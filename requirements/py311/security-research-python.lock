@@ -1,16 +1,150 @@
+annotated-types==0.7.0
+    # via pydantic
+anyio==4.13.0
+    # via httpx
 capstone==5.0.7
     # via -r /in/security-research-python.in
+certifi==2026.4.22
+    # via
+    #   httpcore
+    #   httpx
 cffi==2.0.0
     # via cryptography
+click==8.3.3
+    # via
+    #   ida-hcli
+    #   rich-click
+colorama==0.4.6
+    # via flare-capa
 cryptography==47.0.0
     # via -r /in/security-research-python.in
+cxxfilt==0.3.0
+    # via vivisect
+dncil==1.0.2
+    # via flare-capa
+dnfile==0.18.0
+    # via flare-capa
+flare-capa==9.4.0
+    # via -r /in/security-research-python.in
+funcy==2.0
+    # via viv-utils
+h11==0.16.0
+    # via httpcore
+httpcore==1.0.9
+    # via httpx
+httpx==0.28.1
+    # via ida-hcli
+humanize==4.15.0
+    # via flare-capa
+ida-hcli==0.17.5
+    # via ida-settings
+ida-netnode==3.0
+    # via flare-capa
+ida-settings==3.3.0
+    # via flare-capa
+idapro==0.0.8
+    # via ida-hcli
+idna==3.13
+    # via
+    #   anyio
+    #   httpx
+intervaltree==3.2.1
+    # via viv-utils
+markdown-it-py==4.0.0
+    # via rich
+mdurl==0.1.2
+    # via markdown-it-py
+msgpack==1.1.2
+    # via vivisect
+msgspec==0.21.1
+    # via flare-capa
+networkx==3.6.1
+    # via flare-capa
+packaging==26.2
+    # via ida-hcli
 pefile==2024.8.26
-    # via -r /in/security-research-python.in
+    # via
+    #   -r /in/security-research-python.in
+    #   dnfile
+    #   flare-capa
+    #   viv-utils
+    #   volatility3
+platformdirs==4.9.6
+    # via ida-hcli
+prompt-toolkit==3.0.52
+    # via questionary
+protobuf==7.34.1
+    # via flare-capa
+pyasn1==0.6.3
+    # via
+    #   pyasn1-modules
+    #   vivisect
+pyasn1-modules==0.4.2
+    # via vivisect
 pycparser==3.0
-    # via cffi
+    # via
+    #   cffi
+    #   vivisect
+pydantic==2.13.3
+    # via
+    #   flare-capa
+    #   ida-hcli
+pydantic-core==2.46.3
+    # via pydantic
 pyelftools==0.32
-    # via -r /in/security-research-python.in
+    # via
+    #   -r /in/security-research-python.in
+    #   flare-capa
+pygments==2.20.0
+    # via rich
+python-flirt==0.9.10
+    # via viv-utils
 python-magic==0.4.27
     # via -r /in/security-research-python.in
+pyyaml==6.0.3
+    # via flare-capa
+questionary==2.1.1
+    # via ida-hcli
+rich==15.0.0
+    # via
+    #   flare-capa
+    #   ida-hcli
+    #   rich-click
+rich-click==1.9.7
+    # via ida-hcli
+ruamel-yaml==0.19.1
+    # via flare-capa
+semantic-version==2.10.0
+    # via ida-hcli
+six==1.17.0
+    # via ida-netnode
+sortedcontainers==2.4.0
+    # via intervaltree
+tenacity==9.1.4
+    # via ida-hcli
+typing-extensions==4.15.0
+    # via
+    #   anyio
+    #   pydantic
+    #   pydantic-core
+    #   typing-inspection
+    #   viv-utils
+typing-inspection==0.4.2
+    # via pydantic
+viv-utils==0.8.1
+    # via flare-capa
+vivisect==1.3.2
+    # via
+    #   flare-capa
+    #   viv-utils
+volatility3==2.28.0
+    # via -r /in/security-research-python.in
+wcwidth==0.7.0
+    # via prompt-toolkit
+xmltodict==1.0.4
+    # via flare-capa
 yara-python==4.5.4
     # via -r /in/security-research-python.in
+
+# The following packages are considered to be unsafe in a requirements file:
+# pip

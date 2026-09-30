@@ -30,3 +30,5 @@ $ARTIFACTS_DIR/
   crash output.
 * Mount the AFL++ `crashes/` directory from a previous fuzzing run as
   `CRASH_DIR`.
+* The image includes `gdb-multiarch` for replay/debug workflows that need to
+  inspect non-native Linux ELF targets.

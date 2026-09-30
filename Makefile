@@ -6,7 +6,7 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base python-wheelhouse-py311 frontend-node-toolchain python-runtime schema-validator result-normalizers c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara intel-ingest rag-indexer diff-impact dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner gitnexus semgrep codeql corpus-tools symbolic
+IMAGES     := base python-wheelhouse-py311 frontend-node-toolchain python-runtime schema-validator result-normalizers c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara intel-ingest rag-indexer diff-impact dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner gitnexus semgrep codeql corpus-tools symbolic linux-tools fault-injection
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 GHIDRA_VERSION ?= 12.0.4
@@ -402,6 +402,66 @@ frontend-npm-verify: ## Verify SHA256SUMS of fetched frontend npm cache
 
 frontend-stack-plan: ## Show the frontend stack/toolchain docs
 	@printf 'docs/frontend-node-toolchain.md\n'
+
+## ── Linux Tools (portable static binaries) ──────────────────────────────────
+
+linux-tools-fetch: ## Fetch and staticx-bundle portable Linux analysis tool binaries
+	@bash data-bundles/fetch/fetch-linux-tools.sh "$(DATA_DIR)"
+
+linux-tools-image: ## Build spt-linux-tools portable binary carrier image
+	@test -d "$(DATA_DIR)/linux-tools" && test -f "$(DATA_DIR)/linux-tools/linux-tools-manifest.json" || \
+	    { printf '==> Linux tools not found under %s/linux-tools; fetching now\n' "$(DATA_DIR)" >&2; \
+	      $(MAKE) linux-tools-fetch DATA_DIR="$(DATA_DIR)"; }
+	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \
+	    printf '==> Staging linux-tools from %s into Docker build context\n' "$(DATA_DIR)"; \
+	    mkdir -p data-bundles/sources; \
+	    rm -rf data-bundles/sources/linux-tools; \
+	    cp -a "$(DATA_DIR)/linux-tools" data-bundles/sources/; \
+	fi
+	$(DOCKER_BUILD) \
+	    -t $(REGISTRY)/spt-linux-tools:$(TAG) \
+	    -f images/linux-tools/Dockerfile .
+
+linux-tools: linux-tools-image ## Alias for IMAGES inclusion
+
+linux-tools-smoke: ## Verify linux-tools binaries are present and executable in the image
+	@bash examples/linux-tools-smoke/run-linux-tools-smoke.sh "$(REGISTRY)" "$(TAG)"
+
+linux-tools-verify: ## Verify SHA256SUMS of fetched linux-tools binaries
+	@docker run --rm --network none \
+	    -v "$(abspath $(DATA_DIR))/linux-tools:/linux-tools:ro" \
+	    busybox \
+	    sh -c "cd /linux-tools && sha256sum -c -s SHA256SUMS && echo 'linux-tools SHA256SUMS OK'"
+
+## ── Fault Injection (libfiu + pyfiu) ────────────────────────────────────────
+
+fault-injection-fetch: ## Build libfiu runtime libs and pyfiu wheel for offline deployment
+	@bash data-bundles/fetch/fetch-fault-injection.sh "$(DATA_DIR)"
+
+fault-injection-image: ## Build spt-fault-injection carrier image
+	@test -d "$(DATA_DIR)/fault-injection" && test -f "$(DATA_DIR)/fault-injection/fault-injection-manifest.json" || \
+	    { printf '==> Fault injection artifacts not found under %s/fault-injection; fetching now\n' "$(DATA_DIR)" >&2; \
+	      $(MAKE) fault-injection-fetch DATA_DIR="$(DATA_DIR)"; }
+	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \
+	    printf '==> Staging fault-injection from %s into Docker build context\n' "$(DATA_DIR)"; \
+	    mkdir -p data-bundles/sources; \
+	    rm -rf data-bundles/sources/fault-injection; \
+	    cp -a "$(DATA_DIR)/fault-injection" data-bundles/sources/; \
+	fi
+	$(DOCKER_BUILD) \
+	    -t $(REGISTRY)/spt-fault-injection:$(TAG) \
+	    -f images/fault-injection/Dockerfile .
+
+fault-injection: fault-injection-image ## Alias for IMAGES inclusion
+
+fault-injection-smoke: ## Verify fault-injection artifacts are present in the image
+	@bash examples/fault-injection-smoke/run-fault-injection-smoke.sh "$(REGISTRY)" "$(TAG)"
+
+fault-injection-verify: ## Verify SHA256SUMS of fetched fault-injection artifacts
+	@docker run --rm --network none \
+	    -v "$(abspath $(DATA_DIR))/fault-injection:/fault-injection:ro" \
+	    busybox \
+	    sh -c "cd /fault-injection && sha256sum -c -s SHA256SUMS && echo 'fault-injection SHA256SUMS OK'"
 
 ## ── Inspection ──────────────────────────────────────────────────────────────
 

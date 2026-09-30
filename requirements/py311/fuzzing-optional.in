@@ -6,3 +6,11 @@ pytest-randomly
 pytest-repeat
 faker
 atheris
+boofuzz==0.4.2
+# boofuzz transitively uses psutil; keep it inside currently available
+# manylinux_2_17_x86_64 cp311 wheels.
+psutil<=7.1.1
+# boofuzz also pulls Tornado; keep it inside currently available target wheels.
+tornado<=6.5.4
+# Deferred from this wheelhouse lane:
+# - afl-cov: not published as a PyPI wheel package for this fetch flow.

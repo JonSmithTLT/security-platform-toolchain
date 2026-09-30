@@ -287,6 +287,14 @@ there is a concrete workflow that needs them.
 
 ## Ghidra
 
+- Ghidra analyst plugin/tool expansion.
+  - [x] Add Ghidrathon CPython 3 scripting support to `spt-ghidra-base`.
+  - [x] Add CERT Kaiju for the current Ghidra `12.0.4` lane.
+  - [x] Add standalone Google BinDiff package.
+  - [x] Stage BinExport bundle and document its current Ghidra `11.0.3`
+    compatibility limit.
+  - [x] Stage ret-sync source/GDB helper and document its current Ghidra
+    extension compatibility limit.
 - Add end-to-end `ghidra-mcp` analyst workflow smoke.
   - Start MCP runtime.
   - Connect a test MCP client.
@@ -302,6 +310,15 @@ there is a concrete workflow that needs them.
 
 ## Fuzzing And Triage
 
+- Crash triage and replay debugger/tool expansion.
+  - [x] Replace plain `gdb` with `gdb-multiarch` in `spt-crash-triage` and
+    `spt-replay-runner`.
+  - [x] Add CASR crash report/severity/dedup tooling, with Docker runtime
+    notes for `SYS_PTRACE` and `seccomp=unconfined`.
+  - [x] Add selectable analyst GDB UI plugins (`GDB_UI=pwndbg|gef|none`)
+    without making wrapper output depend on a UI plugin by default.
+  - [x] Add `rr` for privileged replay-debug workflows and document host
+    runtime constraints.
 - Promote honggfuzz from experimental when it meets the same bar as AFL++ and libFuzzer.
   - Real toy smoke.
   - Artifact collection.

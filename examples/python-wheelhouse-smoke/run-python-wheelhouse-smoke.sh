@@ -151,6 +151,7 @@ from cryptography.fernet import Fernet
 from elftools.elf.elffile import ELFFile
 import pefile, capstone
 import yara
+import capa.main
 yara.compile(source='rule t { condition: false }')
 cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
 try:
@@ -189,6 +190,7 @@ print('failure-log-analysis imports OK')
     fuzzing-optional)
         echo "/tmp/venv/bin/python3 -c \"
 import hypothesis, pytest_randomly, pytest_repeat, faker
+import boofuzz
 try:
     import atheris
 except Exception:

@@ -20,3 +20,6 @@ pwntools
 # pwntools transitively uses psutil; keep it inside currently available
 # manylinux_2_17_x86_64 cp311 wheels.
 psutil<=7.1.1
+# Deferred from this binary-only py311 lane:
+# - keystone-engine: no compatible CPython 3.11 Linux wheel under the target query.
+# - unipacker: transitive unicorn-unipacker==1.0.3b7 has no compatible wheel.

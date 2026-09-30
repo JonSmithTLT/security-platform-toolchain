@@ -10,53 +10,95 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@dnd-kit/core": "*",
+    "@dnd-kit/sortable": "*",
+    "@dnd-kit/utilities": "*",
     "@hookform/resolvers": "*",
+    "@radix-ui/react-accordion": "*",
     "@radix-ui/react-alert-dialog": "*",
+    "@radix-ui/react-avatar": "*",
     "@radix-ui/react-checkbox": "*",
+    "@radix-ui/react-collapsible": "*",
     "@radix-ui/react-context-menu": "*",
     "@radix-ui/react-dialog": "*",
     "@radix-ui/react-dropdown-menu": "*",
+    "@radix-ui/react-hover-card": "*",
     "@radix-ui/react-label": "*",
+    "@radix-ui/react-menubar": "*",
+    "@radix-ui/react-navigation-menu": "*",
     "@radix-ui/react-popover": "*",
     "@radix-ui/react-progress": "*",
+    "@radix-ui/react-radio-group": "*",
     "@radix-ui/react-scroll-area": "*",
     "@radix-ui/react-select": "*",
     "@radix-ui/react-separator": "*",
+    "@radix-ui/react-slider": "*",
     "@radix-ui/react-slot": "*",
     "@radix-ui/react-switch": "*",
     "@radix-ui/react-tabs": "*",
     "@radix-ui/react-toast": "*",
+    "@radix-ui/react-toggle": "*",
+    "@radix-ui/react-toggle-group": "*",
     "@radix-ui/react-tooltip": "*",
     "@tanstack/react-query": "*",
     "@tanstack/react-table": "*",
     "@tanstack/react-virtual": "*",
+    "@tiptap/extension-code-block-lowlight": "*",
+    "@tiptap/extension-table": "*",
+    "@tiptap/react": "*",
+    "@tiptap/starter-kit": "*",
+    "@xterm/addon-fit": "*",
+    "@xterm/addon-search": "*",
+    "@xterm/addon-serialize": "*",
+    "@xterm/addon-web-links": "*",
+    "@xterm/xterm": "*",
     "@xyflow/react": "*",
+    "ansi-to-html": "*",
     "class-variance-authority": "*",
     "clsx": "*",
     "cmdk": "*",
+    "comlink": "*",
+    "d3": "*",
+    "d3-sankey": "*",
     "dagre": "*",
     "date-fns": "*",
+    "diff": "*",
+    "elkjs": "*",
     "file-saver": "*",
+    "fuse.js": "*",
+    "html2canvas": "*",
+    "jspdf": "*",
+    "jszip": "*",
+    "lowlight": "*",
     "lucide-react": "*",
+    "maplibre-gl": "*",
+    "minisearch": "*",
+    "monaco-editor": "*",
     "msw": "*",
     "nanoid": "*",
     "openapi-fetch": "*",
     "papaparse": "*",
+    "pdfjs-dist": "*",
     "prismjs": "*",
     "react": "*",
+    "react-diff-viewer-continued": "*",
     "react-dom": "*",
     "react-error-boundary": "*",
     "react-hook-form": "*",
+    "react-hotkeys-hook": "*",
     "react-json-view-lite": "*",
+    "react-map-gl": "*",
     "react-markdown": "*",
     "react-resizable-panels": "*",
     "react-router-dom": "*",
     "recharts": "*",
     "rehype-sanitize": "*",
     "remark-gfm": "*",
+    "shiki": "*",
     "sonner": "*",
     "tailwind-merge": "*",
     "tailwindcss-animate": "*",
+    "xlsx": "*",
     "yaml": "*",
     "zod": "*",
     "zustand": "*"
@@ -66,6 +108,8 @@
     "@playwright/test": "*",
     "@testing-library/jest-dom": "*",
     "@testing-library/react": "*",
+    "@types/d3-sankey": "*",
+    "@types/diff": "*",
     "@types/node": "*",
     "@vitejs/plugin-react": "*",
     "autoprefixer": "*",
@@ -117,22 +161,32 @@
       "lucide-react"
     ],
     "frontend-ui-primitives": [
+      "@radix-ui/react-accordion",
       "@radix-ui/react-alert-dialog",
+      "@radix-ui/react-avatar",
+      "@radix-ui/react-checkbox",
+      "@radix-ui/react-collapsible",
+      "@radix-ui/react-context-menu",
       "@radix-ui/react-dialog",
       "@radix-ui/react-dropdown-menu",
-      "@radix-ui/react-tooltip",
-      "@radix-ui/react-tabs",
-      "@radix-ui/react-popover",
-      "@radix-ui/react-select",
-      "@radix-ui/react-checkbox",
-      "@radix-ui/react-switch",
-      "@radix-ui/react-scroll-area",
-      "@radix-ui/react-separator",
-      "@radix-ui/react-toast",
+      "@radix-ui/react-hover-card",
       "@radix-ui/react-label",
+      "@radix-ui/react-menubar",
+      "@radix-ui/react-navigation-menu",
+      "@radix-ui/react-popover",
+      "@radix-ui/react-progress",
+      "@radix-ui/react-radio-group",
+      "@radix-ui/react-scroll-area",
+      "@radix-ui/react-select",
+      "@radix-ui/react-separator",
+      "@radix-ui/react-slider",
       "@radix-ui/react-slot",
-      "@radix-ui/react-context-menu",
-      "@radix-ui/react-progress"
+      "@radix-ui/react-switch",
+      "@radix-ui/react-tabs",
+      "@radix-ui/react-toast",
+      "@radix-ui/react-toggle",
+      "@radix-ui/react-toggle-group",
+      "@radix-ui/react-tooltip"
     ],
     "frontend-workspace-polish": [
       "cmdk",
@@ -145,7 +199,8 @@
     ],
     "frontend-graph": [
       "@xyflow/react",
-      "dagre"
+      "dagre",
+      "elkjs"
     ],
     "frontend-ops-views": [
       "@tanstack/react-table",
@@ -197,10 +252,58 @@
       "@types/node",
       "vite-tsconfig-paths"
     ],
-    "frontend-heavy-optional": [
-      "elkjs",
+    "frontend-terminal": [
+      "@xterm/xterm",
+      "@xterm/addon-fit",
+      "@xterm/addon-search",
+      "@xterm/addon-serialize",
+      "@xterm/addon-web-links"
+    ],
+    "frontend-viz-advanced": [
+      "d3",
+      "d3-sankey"
+    ],
+    "frontend-editor-rich": [
+      "@tiptap/react",
+      "@tiptap/starter-kit",
+      "@tiptap/extension-table",
+      "@tiptap/extension-code-block-lowlight",
+      "lowlight",
       "monaco-editor",
       "shiki"
+    ],
+    "frontend-diff": [
+      "diff",
+      "react-diff-viewer-continued"
+    ],
+    "frontend-search": [
+      "fuse.js",
+      "minisearch"
+    ],
+    "frontend-export": [
+      "xlsx",
+      "jszip",
+      "jspdf",
+      "html2canvas",
+      "pdfjs-dist"
+    ],
+    "frontend-log-display": [
+      "ansi-to-html"
+    ],
+    "frontend-dnd": [
+      "@dnd-kit/core",
+      "@dnd-kit/sortable",
+      "@dnd-kit/utilities"
+    ],
+    "frontend-input-advanced": [
+      "react-hotkeys-hook"
+    ],
+    "frontend-geo": [
+      "maplibre-gl",
+      "react-map-gl"
+    ],
+    "frontend-worker": [
+      "comlink"
     ]
   }
 }

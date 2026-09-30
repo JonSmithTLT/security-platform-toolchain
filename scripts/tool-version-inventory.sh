@@ -28,7 +28,18 @@ PROBES=(
     "yara|yara|YARA_VERSION|yara --version"
     "osv-scanner|osv-scanner|OSV_SCANNER_VERSION|osv-scanner --version"
     "gitnexus|gitnexus|GITNEXUS_VERSION|gitnexus --version"
+    "crash-triage|gdb-multiarch|none|gdb-multiarch --version | head -n 1"
+    "crash-triage|casr|CASR_VERSION|casr-cli --version"
+    "crash-triage|pwndbg|PWNDBG_VERSION|spt-gdb --ui pwndbg -q -batch -ex 'pi import pwndbg; print(\"pwndbg loaded\")'"
+    "crash-triage|gef|GEF_VERSION|spt-gdb --ui gef -q -batch -ex 'gef version' | head -n 1"
+    "crash-triage|rr|none|rr --version"
+    "replay-runner|gdb-multiarch|none|gdb-multiarch --version | head -n 1"
     "ghidra-base|ghidra|GHIDRA_VERSION|/opt/ghidra/support/analyzeHeadless 2>&1 | head -n 2"
+    "ghidra-base|ghidrathon|GHIDRATHON_VERSION|printf '%s\n' \"\${SPT_GHIDRATHON_VERSION}\""
+    "ghidra-base|kaiju|KAIJU_VERSION|printf '%s\n' \"\${SPT_KAIJU_VERSION}\""
+    "ghidra-base|bindiff|BINDIFF_VERSION|bindiff --version 2>&1 | head -n 1"
+    "ghidra-base|binexport|BINEXPORT_VERSION|printf '%s\n' \"\${SPT_BINEXPORT_VERSION}\""
+    "ghidra-base|ret-sync|RETSYNC_REF|printf '%s\n' \"\${SPT_RETSYNC_REF}\""
     "ghidra-mcp|ghidra-mcp|GHIDRA_MCP_REF|cat /opt/ghidra-mcp/.spt-source-revision"
 )
 

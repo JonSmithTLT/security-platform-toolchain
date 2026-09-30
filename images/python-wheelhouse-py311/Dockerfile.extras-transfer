@@ -1,0 +1,127 @@
+# images/python-wheelhouse-py311/Dockerfile.extras-transfer
+#
+# TEMPORARY transfer carrier — busybox file carrier bundling:
+#   /wheelhouse/   py311 Python wheels (same as canonical image)
+#   /extras/tools/ static/self-contained binaries -> project /tools/
+#   /extras/afl/   AFL++ artifacts -> extract into fuzzing image build
+#   /extras/libs/  libfiu runtime -> extract into images that use pyfiu
+#   /extras/misc/  checksec bash script
+#
+# Extraction:
+#   id=$(docker create <image>)
+#   docker cp "${id}:/wheelhouse/."   ./local-wheels/
+#   docker cp "${id}:/extras/."       ./local-extras/
+#   docker rm "${id}"
+#
+# Retire this file once proper fetch scripts and carrier images are wired up.
+
+ARG TOXIPROXY_VERSION=2.9.0
+ARG AFLPP_VERSION=4.21c
+
+# ── Stage 1: portable binary builds via staticx ──────────────────────────────
+# Install tools from apt, then use staticx to bundle each binary with its
+# exact runtime .so deps into a single self-contained executable.
+FROM ubuntu:24.04 AS static-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -qq && \
+    apt-get install -y --no-install-recommends software-properties-common && \
+    add-apt-repository universe -y && \
+    apt-get update -qq && \
+    apt-get install -y --no-install-recommends \
+        python3-pip patchelf \
+        nasm \
+        stress-ng \
+        ssdeep \
+        hashdeep \
+        dc3dd \
+        foremost \
+        sleuthkit \
+        ltrace \
+        strace \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install staticx --quiet --break-system-packages
+
+RUN mkdir -p /out/tools && \
+    for bin in nasm stress-ng ssdeep hashdeep dc3dd foremost ltrace strace \
+               mmls fls icat blkls tsk_recover md5deep sha1deep sha256deep; do \
+        path=$(which "$bin" 2>/dev/null) || continue; \
+        echo "bundling $bin ..."; \
+        staticx "$path" /out/tools/"$bin" || cp "$path" /out/tools/"$bin"; \
+    done && \
+    # patchelf itself — staticx it so it's portable for /tools use
+    staticx $(which patchelf) /out/tools/patchelf || cp $(which patchelf) /out/tools/patchelf
+
+# ── Stage 2: binary artifact fetch ───────────────────────────────────────────
+FROM ubuntu:24.04 AS artifact-fetcher
+
+ARG TOXIPROXY_VERSION
+ARG AFLPP_VERSION
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+        curl ca-certificates afl++ \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /out/tools /out/afl /out/libs
+
+# toxiproxy — static Go binary
+RUN curl -fsSL \
+    "https://github.com/Shopify/toxiproxy/releases/download/v${TOXIPROXY_VERSION}/toxiproxy-server-linux-amd64" \
+    -o /out/tools/toxiproxy-server && chmod +x /out/tools/toxiproxy-server
+
+# afl-frida-trace.so and afl-qemu-trace — extract from apt afl++ package.
+# AFL++ releases these in their apt package; avoids fragile GitHub release URL pinning.
+RUN for f in \
+        /usr/lib/afl/afl-frida-trace.so \
+        /usr/bin/afl-frida-trace.so \
+        $(find /usr -name 'afl-frida-trace.so' 2>/dev/null | head -1); do \
+        [ -f "$f" ] && cp "$f" /out/afl/afl-frida-trace.so && break; \
+    done; \
+    [ -f /out/afl/afl-frida-trace.so ] || \
+        echo "afl-frida-trace.so not in apt afl++ — download manually from github.com/AFLplusplus/AFLplusplus/releases" \
+            > /out/afl/afl-frida-trace.so.MISSING
+
+RUN if [ -f /usr/bin/afl-qemu-trace ]; then \
+        cp /usr/bin/afl-qemu-trace /out/afl/afl-qemu-trace; \
+    else \
+        echo "not found in apt afl++ — build from source in fuzzing image" \
+            > /out/afl/afl-qemu-trace.MISSING; \
+    fi
+
+# libfiu runtime — goes into images that use pyfiu
+RUN apt-get update -qq && apt-get install -y --no-install-recommends libfiu0 libfiu-dev && \
+    rm -rf /var/lib/apt/lists/* && \
+    find /usr -name 'libfiu*.so*' -exec cp {} /out/libs/ \; && \
+    find /usr -name 'fiu*.h' -exec cp {} /out/libs/ \;
+
+# checksec — install from apt, copy the script out
+RUN apt-get update -qq && apt-get install -y --no-install-recommends checksec && \
+    rm -rf /var/lib/apt/lists/* && \
+    find /usr -name 'checksec' -type f -exec cp {} /out/tools/checksec \; && \
+    chmod +x /out/tools/checksec
+
+# ── Final: busybox carrier ────────────────────────────────────────────────────
+FROM busybox
+
+LABEL org.opencontainers.image.description="SPT frozen CPython 3.11 wheelhouse + extras transfer bundle (temporary)"
+
+# Python wheelhouse — extracted same as canonical image
+COPY data-bundles/sources/python-wheels/py311/ /wheelhouse/py311/
+COPY requirements/py311/                       /requirements/py311/
+COPY data-bundles/sources/python-wheels/py311/locks/ /requirements/py311/
+
+# Static tools — drop into project /tools/
+COPY --from=static-builder   /out/tools/  /extras/tools/
+COPY --from=artifact-fetcher /out/tools/  /extras/tools/
+
+# AFL artifacts — extract into fuzzing image build
+COPY --from=artifact-fetcher /out/afl/    /extras/afl/
+
+# libfiu — extract into images that use pyfiu at runtime
+COPY --from=artifact-fetcher /out/libs/   /extras/libs/
+
+CMD ["find", "/extras", "-type", "f", "-print"]

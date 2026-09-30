@@ -60,7 +60,59 @@ import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import * as Progress from "@radix-ui/react-progress";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import * as Toast from "@radix-ui/react-toast";
+import * as Accordion from "@radix-ui/react-accordion";
+import * as Avatar from "@radix-ui/react-avatar";
+import * as Collapsible from "@radix-ui/react-collapsible";
+import * as Menubar from "@radix-ui/react-menubar";
+import * as NavigationMenu from "@radix-ui/react-navigation-menu";
+import * as RadioGroup from "@radix-ui/react-radio-group";
+import * as Slider from "@radix-ui/react-slider";
+import * as Toggle from "@radix-ui/react-toggle";
+import * as ToggleGroup from "@radix-ui/react-toggle-group";
+import * as HoverCard from "@radix-ui/react-hover-card";
+import xtermPkg from "@xterm/xterm";
+import xtermFitPkg from "@xterm/addon-fit";
+import xtermSearchPkg from "@xterm/addon-search";
+import xtermSerializePkg from "@xterm/addon-serialize";
+import xtermWebLinksPkg from "@xterm/addon-web-links";
+const { Terminal } = xtermPkg;
+const { FitAddon } = xtermFitPkg;
+import * as d3 from "d3";
+import { sankey } from "d3-sankey";
+import { Editor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import { Table } from "@tiptap/extension-table";
+import { CodeBlockLowlight } from "@tiptap/extension-code-block-lowlight";
+import { createLowlight } from "lowlight";
+import { diffLines } from "diff";
+import Fuse from "fuse.js";
+import MiniSearch from "minisearch";
+import * as XLSX from "xlsx";
+import JSZip from "jszip";
+import Convert from "ansi-to-html";
+import { DndContext } from "@dnd-kit/core";
+import { SortableContext } from "@dnd-kit/sortable";
+import { useHotkeys } from "react-hotkeys-hook";
+import { wrap } from "comlink";
+import * as DiffViewer from "react-diff-viewer-continued";
+import { jsPDF } from "jspdf";
 
+// Browser-only packages: verify they resolve but do not instantiate
+const browserOnlyProbes = await Promise.allSettled([
+    import("monaco-editor"),
+    import("shiki"),
+    import("pdfjs-dist"),
+    import("html2canvas"),
+    import("maplibre-gl"),
+    import("react-map-gl"),
+]);
+for (const result of browserOnlyProbes) {
+    if (result.status === "rejected") {
+        console.warn("[WARN] browser-only import probe failed:", result.reason?.message ?? result.reason);
+    }
+}
+
+// Smoke assertions
 const schema = z.object({ name: z.string() });
 schema.parse({ name: "revelations" });
 new QueryClient();
@@ -72,6 +124,24 @@ formatISO(new Date(0));
 yaml.parse("a: 1");
 Papa.parse("a,b\n1,2");
 dagre.graphlib.Graph;
+diffLines("a", "b");
+new Fuse([], { keys: ["name"] });
+new MiniSearch({ fields: ["title"] });
+XLSX.utils.aoa_to_sheet([["a", "b"]]);
+new JSZip();
+new Convert();
+new jsPDF();
+createLowlight();
+void Terminal; void FitAddon;
+void xtermSearchPkg; void xtermSerializePkg; void xtermWebLinksPkg;
+void d3; void sankey;
+void Editor; void StarterKit; void Table; void CodeBlockLowlight;
+void DiffViewer;
+void DndContext; void SortableContext;
+void useHotkeys; void wrap;
+void Accordion; void Avatar; void Collapsible; void Menubar;
+void NavigationMenu; void RadioGroup; void Slider;
+void Toggle; void ToggleGroup; void HoverCard;
 React.createElement(Search);
 React.createElement(Command);
 React.createElement(ResizablePanels.PanelGroup, { direction: "horizontal" });

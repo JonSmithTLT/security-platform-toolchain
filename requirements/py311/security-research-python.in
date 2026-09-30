@@ -1,9 +1,18 @@
 # requirements/py311/security-research-python.in
 # CPython 3.11 / linux_x86_64 — binary analysis and security research utilities
 # python-magic requires libmagic in the runtime image; the wheel itself is pure Python.
+# frida-tools requires frida native wheel; manylinux_2_17_x86_64 cp311 wheels available on PyPI.
+# volatility3 is pure Python; no native deps.
 cryptography
 pyelftools
 pefile
 python-magic
 capstone
 yara-python
+volatility3
+flare-capa==9.4.0
+# Deferred from this binary-only py311 lane:
+# - ropper: transitive filebytes has no compatible wheel for the target query.
+# - flare-floss: transitive halo==0.0.31 has no compatible wheel for the target query.
+# frida-tools excluded: frida only publishes manylinux_2_28 wheels; incompatible
+# with this wheelhouse's manylinux_2_17_x86_64 cp311 target. Deploy via extras carrier.

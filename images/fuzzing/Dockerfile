@@ -37,6 +37,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         llvm-dev \
         pkg-config
 
+# Place AFL++ QEMU and Frida trace artifacts in known locations for air-gap extraction
+RUN find /usr -name 'afl-frida-trace.so' 2>/dev/null | head -1 | xargs -I{} cp {} /usr/lib/afl-frida-trace.so 2>/dev/null || true \
+    && find /usr -name 'afl-qemu-trace' 2>/dev/null | head -1 | xargs -I{} cp {} /usr/bin/afl-qemu-trace 2>/dev/null || true
+
 RUN git clone --depth=1 --branch "${HONGGFUZZ_REF}" "${HONGGFUZZ_REPO}" /tmp/honggfuzz \
     || (git clone --depth=1 "${HONGGFUZZ_REPO}" /tmp/honggfuzz && git -C /tmp/honggfuzz fetch --depth=1 origin "${HONGGFUZZ_REF}" && git -C /tmp/honggfuzz checkout FETCH_HEAD) \
     && make -C /tmp/honggfuzz \

@@ -1,17 +1,52 @@
 atheris==3.0.0
     # via -r /in/fuzzing-optional.in
+attrs==26.1.0
+    # via boofuzz
+blinker==1.9.0
+    # via flask
+boofuzz==0.4.2
+    # via -r /in/fuzzing-optional.in
+click==8.3.3
+    # via
+    #   boofuzz
+    #   flask
+colorama==0.4.6
+    # via boofuzz
 faker==40.15.0
     # via -r /in/fuzzing-optional.in
+flask==3.1.3
+    # via boofuzz
+funcy==2.0
+    # via boofuzz
 hypothesis==6.152.4
     # via -r /in/fuzzing-optional.in
 iniconfig==2.3.0
     # via pytest
+itsdangerous==2.2.0
+    # via flask
+jinja2==3.1.6
+    # via flask
+markupsafe==3.0.3
+    # via
+    #   flask
+    #   jinja2
+    #   werkzeug
 packaging==26.2
     # via pytest
 pluggy==1.6.0
     # via pytest
+psutil==7.1.1
+    # via
+    #   -r /in/fuzzing-optional.in
+    #   boofuzz
+pydot==4.0.1
+    # via boofuzz
 pygments==2.20.0
     # via pytest
+pyparsing==3.3.2
+    # via pydot
+pyserial==3.5
+    # via boofuzz
 pytest==9.0.3
     # via
     #   pytest-randomly
@@ -22,3 +57,9 @@ pytest-repeat==0.9.4
     # via -r /in/fuzzing-optional.in
 sortedcontainers==2.4.0
     # via hypothesis
+tornado==6.5.4
+    # via
+    #   -r /in/fuzzing-optional.in
+    #   boofuzz
+werkzeug==3.1.8
+    # via flask
