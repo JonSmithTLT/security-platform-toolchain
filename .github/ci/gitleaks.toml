@@ -1,0 +1,11 @@
+# Only the exact, intentionally invalid three-line control in the scanner smoke test.
+[extend]
+useDefault = true
+
+[[allowlists]]
+targetRules = ["private-key"]
+description = "Synthetic functional smoke control"
+condition = "AND"
+paths = ['''^examples/functional-smoke/run-functional-smoke\.sh$''']
+regexTarget = "secret"
+regexes = ['''^-{5}BEGIN RSA PRIVATE KEY-{5}\r?\nMIIEpAIBAAKCAQEA(testonly){6}\r?\n-{5}END RSA PRIVATE KEY-{5}$''']

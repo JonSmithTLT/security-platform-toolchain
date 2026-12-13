@@ -1,0 +1,43 @@
+# Pull request checks
+
+[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main`, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
+
+| Check | What makes it fail |
+|---|---|
+| Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
+| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. |
+| Repository contracts | The image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
+| SPT CI gate | Any of the three jobs failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
+
+This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
+
+## Reproduce locally
+
+Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.
+
+```bash
+bash .github/ci/check.sh secrets
+bash .github/ci/check.sh analyze
+```
+
+For the contract checks use CPython 3.11 with venv support. Put the disposable environment outside the repository.
+
+```bash
+venv=$(mktemp -d)
+python3.11 -m venv "$venv"
+"$venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+"$venv/bin/python" -m pip check
+tests=(.github/ci/test_contracts.py)
+if [[ -d tests ]]; then tests+=(tests); fi
+"$venv/bin/python" -m pytest -q "${tests[@]}"
+```
+
+To investigate a failure, rerun the affected command privately. The hosted workflow withholds raw Gitleaks and zizmor output. Keep sensitive details out of PR comments, logs and artifacts.
+
+## Maintaining the checks
+
+- Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
+- For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
+- The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
+- The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.
+- When adding variants or changing the image declaration format, update the inventory contract and check both missing and extra names. The current check reads the single `IMAGES :=` line without evaluating the Makefile.

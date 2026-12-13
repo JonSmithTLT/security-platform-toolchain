@@ -1,0 +1,85 @@
+name: SPT CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  secrets-scan:
+    name: Gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check history and the proposed tree
+        run: bash .github/ci/check.sh secrets
+
+  analysis:
+    name: Source analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check workflows, shell scripts, Dockerfiles and Python
+        run: bash .github/ci/check.sh analyze
+
+  contracts:
+    name: Repository contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install pinned check dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+          "$RUNNER_TEMP/ci/bin/python" -m pip check
+      - name: Verify schemas, manifests, reports and fixture results
+        run: |
+          tests=(.github/ci/test_contracts.py)
+          if [[ -d tests ]]; then
+            tests+=(tests)
+          fi
+          "$RUNNER_TEMP/ci/bin/python" -m pytest -q "${tests[@]}"
+
+  gate:
+    name: SPT CI gate
+    if: ${{ always() }}
+    needs: [secrets-scan, analysis, contracts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every check to succeed
+        env:
+          SCAN: ${{ needs.secrets-scan.result }}
+          ANALYSIS: ${{ needs.analysis.result }}
+          CONTRACTS: ${{ needs.contracts.result }}
+        run: |
+          printf 'Gitleaks %s, source analysis %s, repository contracts %s\n' "$SCAN" "$ANALYSIS" "$CONTRACTS"
+          [[ "$SCAN" == success && "$ANALYSIS" == success && "$CONTRACTS" == success ]]
