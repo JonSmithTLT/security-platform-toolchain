@@ -11,6 +11,59 @@ updates:
       - dependencies
       - release-review-required
 
+  - package-ecosystem: npm
+    directory: /requirements/frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    versioning-strategy: lockfile-only
+    commit-message:
+      prefix: deps
+    labels:
+      - dependencies
+    groups:
+      frontend-build:
+        patterns:
+          - vite
+          - "@vitejs/*"
+          - vite-tsconfig-paths
+          - vitest
+          - "@vitest/*"
+        update-types: [minor, patch]
+      frontend-browser:
+        patterns:
+          - playwright
+          - "@playwright/*"
+        update-types: [minor, patch]
+      frontend-react:
+        patterns:
+          - react
+          - react-dom
+          - react-router-dom
+          - "@types/react*"
+        update-types: [minor, patch]
+      frontend-lint:
+        patterns:
+          - eslint
+          - "@eslint/*"
+          - eslint-*
+          - typescript-eslint
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directory: /.github/ci
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: deps
+    labels:
+      - dependencies
+    groups:
+      ci-python:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
   - package-ecosystem: pip
     directory: /requirements/py311
     schedule:

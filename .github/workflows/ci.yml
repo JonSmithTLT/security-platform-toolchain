@@ -48,6 +48,31 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Check proposed dependency changes
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          # Reduce each page to a verdict. Never write advisories to logs or artifacts.
+          endpoint="repos/$GITHUB_REPOSITORY/dependency-graph/compare/$BASE_SHA...$HEAD_SHA"
+          if ! pages=$(gh api "$endpoint" --paginate --jq '
+              if type == "array" and all(.[];
+                .change_type == "removed" or
+                (.change_type == "added" and (.vulnerabilities | type == "array" and length == 0))
+              ) then "pass" else "review" end
+            ' 2>/dev/null); then
+            echo "GitHub dependency comparison unavailable. Retry the check."
+            exit 1
+          fi
+          while IFS= read -r verdict; do
+            if [[ "$verdict" != pass ]]; then
+              echo "Dependency review requires attention. See docs/dependencies.md."
+              exit 1
+            fi
+          done <<< "$pages"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
