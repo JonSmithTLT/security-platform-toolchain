@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Run from the repository root on Linux x86-64. Never install into the checkout.
+set -euo pipefail
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export PATH="$work:$PATH"
+
+tool() {
+    local name=$1 url=$2 digest=$3 member=$4
+    echo "Verifying $name"
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --retry 2 --max-time 90 --output "$work/download" "$url"
+    printf '%s  %s\n' "$digest" "$work/download" | sha256sum --check --status -
+    if [[ $member == - ]]; then
+        mv "$work/download" "$work/$name"
+    else
+        tar -xOf "$work/download" "$member" > "$work/$name"
+    fi
+    chmod 700 "$work/$name"
+}
+
+# Keep scan details local. Never publish a findings file or raw diagnostics on CI.
+private_check() {
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+        if ! "$@" > /dev/null 2>&1; then
+            echo "$1 failed. Run this check locally to inspect the result." >&2
+            return 1
+        fi
+    else
+        "$@"
+    fi
+}
+
+case ${1:-} in
+secrets)
+    [[ $(git rev-parse --is-shallow-repository) == false ]] || {
+        echo 'Gitleaks requires a full checkout.' >&2
+        exit 1
+    }
+    tool gitleaks \
+        'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz' \
+        '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' 'gitleaks'
+    gitleaks version
+    flags=(--config "$PWD/.github/ci/gitleaks.toml" --redact=100 --no-banner --ignore-gitleaks-allow
+           --gitleaks-ignore-path "$work")
+    # The smoke sample is deliberately invalid. A second, different match must still fail.
+    path=examples/functional-smoke/run-functional-smoke.sh
+    mkdir -p "$work/control/${path%/*}"
+    cp "$path" "$work/control/$path"
+    sed 's/testonly/testunit/g' "$path" >> "$work/control/$path"
+    status=0
+    (cd "$work/control" && gitleaks dir "${flags[@]}" --exit-code 42 .) > /dev/null 2>&1 || status=$?
+    if [[ $status != 42 ]]; then
+        echo 'The scanner did not reject the modified synthetic control.' >&2
+        exit 1
+    fi
+    echo 'Checking commits reachable from HEAD'
+    private_check gitleaks git "${flags[@]}" --log-opts=HEAD .
+    echo 'Checking the working tree, including the proposed merge'
+    private_check gitleaks dir "${flags[@]}" .
+    ;;
+analyze)
+    tool shellcheck \
+        'https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz' \
+        '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754' 'shellcheck-v0.12.0/shellcheck'
+    tool actionlint \
+        'https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz' \
+        '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' 'actionlint'
+    tool zizmor \
+        'https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz' \
+        '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43' 'zizmor'
+    tool hadolint \
+        'https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64' \
+        'a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244' '-'
+    tool ruff \
+        'https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-gnu.tar.gz' \
+        '1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf' 'ruff-x86_64-unknown-linux-gnu/ruff'
+
+    echo 'Checking Actions workflows'
+    actionlint
+    private_check zizmor --offline --no-config --no-ignores --no-progress \
+        --min-severity medium .github/workflows
+
+    git ls-files -z -- '*.sh' > "$work/scripts"
+    mapfile -d '' -t scripts < "$work/scripts"
+    (( ${#scripts[@]} > 0 ))
+    echo "Checking ${#scripts[@]} shell scripts"
+    for script in "${scripts[@]}"; do
+        bash -n -- "$script"
+    done
+    shellcheck --norc --severity=error -- "${scripts[@]}"
+    shellcheck --norc --severity=warning -- .github/ci/*.sh
+
+    dockerfiles=(images/*/Dockerfile)
+    [[ -f ${dockerfiles[0]} ]]
+    echo "Checking ${#dockerfiles[@]} Dockerfiles"
+    hadolint --failure-threshold error --no-color "${dockerfiles[@]}" > "$work/hadolint.log" || {
+        cat "$work/hadolint.log" >&2
+        exit 1
+    }
+    echo 'Checking Python syntax and undefined names'
+    ruff check --isolated --no-cache --select E9,F63,F7,F82 .
+    ruff check --isolated --no-cache .github/ci/test_contracts.py
+    ;;
+*)
+    echo 'Usage: bash .github/ci/check.sh secrets|analyze' >&2
+    exit 2
+    ;;
+esac
