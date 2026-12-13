@@ -65,6 +65,10 @@ def test_py311_download_and_manifest():
     ]
     assert re.findall(r'"python_target":\s*"([^"]+)"', fetch) == [ABI]
     assert re.findall(r'"python":\s*"([^"]+)"', fetch) == [PYTHON_MINOR]
+    platforms = re.findall(r'^"--platform=([^"]+)",', fetch, re.MULTILINE)
+    assert len(platforms) == 1 and re.fullmatch(r"manylinux_\d+_\d+_x86_64", platforms[0])
+    assert re.findall(r'"platform_target":\s*"([^"]+)"', fetch) == ["linux_x86_64"]
+    assert re.findall(r'"platform":\s*"([^"]+)"', fetch) == ["linux_x86_64"]
 
 
 def test_py311_build_default():
