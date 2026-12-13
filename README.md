@@ -231,7 +231,7 @@ make cve-index-cache-store
 make cve-index-smoke TAG=2026-04-25
 make tool-catalog TAG=2026-04-25
 make candidate-correlations
-docker-compose run --rm dependency-review
+WORKSPACE=./examples/cve-index-smoke DEPENDENCY_INPUT=/workspace/bom.json docker-compose run --rm dependency-review
 ```
 
 Use this for OSV databases, CWE, CAPEC, MITRE ATT&CK, CVE/NVD, CISA KEV,
@@ -269,9 +269,17 @@ into one stable handoff layout.
 digest. Restore with
 `make release-sboms-cache-restore RELEASE_SBOMS_DIGEST=sha256:<digest>`.
 
-`make cve-index-smoke` exercises the offline CVE index with a fixture lockfile
-and emits `artifacts/cve-index-smoke/enrichment-candidate.json` containing CVE,
-aliases, CVSS, EPSS, KEV, affected ranges, and source records.
+`make cve-index-smoke` and the dependency triage example query the offline
+index with the [CycloneDX sample](examples/cve-index-smoke/bom.json).
+The historical versions are query data. Do not install them. The smoke writes
+`artifacts/cve-index-smoke/enrichment-candidate.json` with aliases, CVSS,
+EPSS, KEV, affected ranges and source records for each candidate.
+
+Both readers match package names only. A candidate can belong to another
+ecosystem or fall outside an affected range. Check the ecosystem and version
+before acting. Each raw candidate carries `match_status: candidate`,
+`match_basis: package_name` and `version_evaluated: false`. Use a rebuilt
+`spt-dependency-review` image for these labels when running the pipeline.
 
 `make cve-index-cache-store` caches the generated SQLite index by SHA-256.
 Restore with `make cve-index-cache-restore CVE_INDEX_DIGEST=sha256:<digest>`.
@@ -326,8 +334,9 @@ looks up CVEs in the offline CVE index, and emits non-authoritative
 `vulnerability-enrichments.json` context with CVSS, EPSS, KEV, CWE, and aliases.
 
 `spt-dependency-review` consumes a lockfile/SBOM and an offline CVE index
-(`CVE_INDEX_DB`) and emits normalized findings plus enrichment candidates under
-`artifacts/results/dependency-review/`.
+(`CVE_INDEX_DB`) and emits candidate matches under
+`artifacts/results/dependency-review/`. The tool report counts candidates by
+advisory severity. These counts do not establish which versions are affected.
 
 ### Run a thin local pipeline
 
