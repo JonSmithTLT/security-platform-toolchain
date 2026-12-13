@@ -33,6 +33,14 @@ make frontend-node-toolchain DATA_DIR=data-bundles/sources
 make frontend-npm-smoke
 ```
 
+These four targets default to Docker. For native rootless Podman on Linux,
+run `export FRONTEND_ENGINE=podman` before the commands above. Use the
+default `REGISTRY_CACHE=0` with Podman. The fetcher also recognizes a Docker
+compatibility command that reports `Podman Engine` in `docker version`.
+It uses `--userns=keep-id` for Podman and runs the fetch with the caller's
+UID and GID. SELinux relabeling is limited to disposable copies of the
+input files, generated cache files and smoke output.
+
 Generated data lands under:
 
 ```text
@@ -47,14 +55,26 @@ data-bundles/sources/frontend-npm/node22/
 ### Updating the cache
 
 `make frontend-npm-fetch` uses `npm ci` with lifecycle scripts disabled. It
-requires both files in `requirements/frontend/` and mounts them read-only.
+requires both files in `requirements/frontend/` and mounts copies read-only.
+The fetch and build use the same multi-platform Node 22 digest from
+`images/frontend-node-toolchain/Dockerfile`. Refetch and rebuild when it changes.
 It stages a fresh cache and replaces the generated `node22/` directory only
 after the fetch succeeds. Keep personal files outside that directory.
 
 A first build can fetch a missing directory. A stale or incomplete cache
 requires an explicit refresh. After a lockfile change, rerun the four
 commands above in order. Refresh older caches once to regenerate checksums
-without npm logs. The fetch and staging steps use GNU coreutils on Linux.
+without npm logs. The fetcher uses GNU coreutils, findutils and `flock`
+from util-linux. A second fetch against the same cache stops immediately.
+
+On failure, inspect `artifacts/frontend-npm-fetch/frontend-npm-fetch.log`
+locally. The last 40 lines also appear on stderr outside GitHub Actions.
+The next fetch can remove marked, abandoned staging directories after 24
+hours. It leaves unmarked directories and any `.fetch.*/previous` backup
+alone. If a fetch was interrupted and `node22/` is missing, inspect the
+reported backup before deciding whether to restore it. A cleanup warning
+after publication means the new cache is in place. Check the reported
+directory for files owned by a previous build user.
 
 For an intentional update on a connected Node 22 host, work in
 `requirements/frontend/`. For example, to refresh PostCSS within the current

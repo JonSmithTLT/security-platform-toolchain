@@ -369,6 +369,9 @@ python-wheelhouse-plan: ## Show the CPython 3.11 team wheelhouse refresh plan pa
 ## ── Frontend Node Toolchain (Node 22 / npm cache) ───────────────────────────
 
 FRONTEND_NPM_DIR = $(DATA_DIR)/frontend-npm/node22
+FRONTEND_ENGINE ?= docker
+export FRONTEND_ENGINE
+FRONTEND_BUILD = $(if $(filter docker,$(FRONTEND_ENGINE)),$(DOCKER_BUILD),$(FRONTEND_ENGINE) build $(OCI_LABEL_ARGS))
 
 # A cache can have valid checksums and still belong to an older lockfile.
 define check_frontend_cache
@@ -392,7 +395,7 @@ frontend-node-toolchain: ## Build spt-frontend-node-toolchain carrier/toolchain 
 	    rm -rf data-bundles/sources/frontend-npm/node22; \
 	    cp -a "$(DATA_DIR)/frontend-npm/node22" data-bundles/sources/frontend-npm/; \
 	fi
-	$(DOCKER_BUILD) \
+	$(FRONTEND_BUILD) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
 
@@ -401,9 +404,9 @@ frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency 
 
 frontend-npm-verify: ## Match both frontend inputs and verify cache checksums
 	@$(check_frontend_cache)
-	@docker run --rm --network none \
-	    -v "$(abspath $(DATA_DIR))/frontend-npm/node22:/frontend-npm:ro" \
-	    busybox \
+	@$(FRONTEND_ENGINE) run --rm --network none \
+	    -v "$(abspath $(DATA_DIR))/frontend-npm/node22:/frontend-npm:ro,z" \
+	    docker.io/library/busybox \
 	    sh -c "cd /frontend-npm && sha256sum -c -s SHA256SUMS && echo 'frontend npm SHA256SUMS OK'"
 
 frontend-stack-plan: ## Show the frontend stack/toolchain docs

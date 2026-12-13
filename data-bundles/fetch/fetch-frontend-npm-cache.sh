@@ -26,6 +26,11 @@ done
 
 # Keep the last successful cache intact until the replacement is complete.
 mkdir -p "$OUTPUT_ROOT/frontend-npm" "$LOG_DIR"
+exec {cache_lock}<"$OUTPUT_ROOT/frontend-npm"
+if ! flock -n "$cache_lock"; then
+    printf 'ERROR: cannot lock frontend cache. Check flock and other fetches.\n' >&2
+    exit 2
+fi
 if [[ -L "$FRONTEND_ROOT" || ( -e "$FRONTEND_ROOT" && ! -d "$FRONTEND_ROOT" ) ]]; then
     printf 'ERROR: expected a cache directory at %s\n' "$FRONTEND_ROOT" >&2
     exit 2
@@ -39,6 +44,21 @@ if [[ -d "$FRONTEND_ROOT" ]]; then
         exit 2
     fi
 fi
+# Only prune abandoned work we marked. Never remove a possible rollback copy.
+for old in "$OUTPUT_ROOT"/frontend-npm/.fetch.????????; do
+    [[ -d "$old" && -O "$old" && ! -L "$old" ]] || continue
+    if [[ -e "$old/previous" || -L "$old/previous" ]]; then
+        printf 'WARNING: inspect previous cache at %s/previous\n' "$old" >&2
+        continue
+    fi
+    [[ -f "$old/.spt-fetch" && -O "$old/.spt-fetch" && ! -L "$old/.spt-fetch" ]] || continue
+    [[ -n "$(find "$old/.spt-fetch" -mmin +1440 -print)" ]] || continue
+    extra=$(find "$old" -mindepth 1 -maxdepth 1 \
+        ! -name .spt-fetch ! -name inputs ! -name new -print -quit)
+    [[ -z "$extra" ]] || continue
+    rm -rf -- "$old" || printf 'WARNING: could not remove abandoned fetch %s\n' "$old" >&2
+done
+
 stage="$(mktemp -d "$OUTPUT_ROOT/frontend-npm/.fetch.XXXXXXXX")"
 cleanup() {
     if [[ -d "$stage/previous" && -d "$stage/new" ]]; then
@@ -47,20 +67,34 @@ cleanup() {
             return 1
         }
     fi
-    rm -rf -- "$stage"
+    rm -rf -- "$stage" || printf 'WARNING: could not remove fetch directory %s\n' "$stage" >&2
 }
 trap cleanup EXIT
-mkdir "$stage/new"
+touch "$stage/.spt-fetch"
+mkdir "$stage/new" "$stage/inputs"
+# Relabel disposable copies for SELinux without changing the checkout's labels.
+cp -- "$FRONTEND_REQ"/{package.json,package-lock.json} "$stage/inputs/"
 
-printf '==> Fetching locked frontend dependencies (node:22-bookworm-slim)\n'
+engine="${FRONTEND_ENGINE:-docker}"
+userns=()
+# A docker compatibility symlink can report "docker" for --version.
+if [[ ${engine##*/} == podman || "$( "$engine" version 2>/dev/null || true )" == *"Podman Engine"* ]]; then
+    userns+=(--userns=keep-id)
+fi
+image=$(awk '$1 == "FROM" { print $2; exit }' "$ROOT_DIR/images/frontend-node-toolchain/Dockerfile")
+if [[ ! "$image" =~ ^docker\.io/library/node:22-bookworm-slim@sha256:[a-f0-9]{64}$ ]]; then
+    printf 'ERROR: expected a pinned Node 22 base in the frontend Dockerfile\n' >&2
+    exit 2
+fi
+
+printf '==> Fetching locked frontend dependencies (%s)\n' "$image"
 printf '==> Frontend npm fetch log: %s\n' "$LOG_FILE"
 
-if ! docker run --rm -i \
+if ! "$engine" run --rm -i "${userns[@]}" \
     --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_update_notifier=false \
-    -v "$FRONTEND_REQ:/src:ro" \
-    -v "$stage/new:/out" \
-    node:22-bookworm-slim \
-    bash -s 2>&1 <<'SHEOF' | tee "$LOG_FILE"
+    -v "$stage/inputs:/src:ro,Z" \
+    -v "$stage/new:/out:Z" \
+    "$image" bash -s >"$LOG_FILE" 2>&1 <<'SHEOF'
 set -euo pipefail
 
 mkdir -p /out/npm-cache /out/package
@@ -111,11 +145,17 @@ sha256sum frontend-npm-manifest.json >> SHA256SUMS
 SHEOF
 then
     printf 'ERROR: frontend npm fetch failed. See %s\n' "$LOG_FILE" >&2
+    if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+        tail -n 40 "$LOG_FILE" >&2
+    fi
     exit 1
 fi
 
 for name in package.json package-lock.json; do
-    cmp "$FRONTEND_REQ/$name" "$stage/new/package/$name"
+    if ! cmp -s "$FRONTEND_REQ/$name" "$stage/new/package/$name"; then
+        printf 'ERROR: fetched %s does not match %s/%s. Cache unchanged.\n' "$name" "$FRONTEND_REQ" "$name" >&2
+        exit 1
+    fi
 done
 if [[ -e "$FRONTEND_ROOT" ]]; then
     mv -T -- "$FRONTEND_ROOT" "$stage/previous"

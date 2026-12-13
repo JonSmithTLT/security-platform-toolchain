@@ -23,7 +23,9 @@ make frontend-node-toolchain
 make frontend-npm-smoke
 ```
 
-Run the fetch again after changing either input. See the [cache refresh guide](../../docs/frontend-node-toolchain.md#updating-the-cache).
+For rootless Podman, set `export FRONTEND_ENGINE=podman` before running
+the four targets. Run the fetch again after changing either input or the
+Dockerfile's Node digest. See the [cache refresh guide](../../docs/frontend-node-toolchain.md#updating-the-cache).
 
 ## Offline Install Pattern
 
