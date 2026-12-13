@@ -3,7 +3,7 @@
 # This is both a toolchain image and a transport artifact for offline npm cache
 # contents, package manifests, lockfile, checksums, and manifest metadata.
 
-FROM node:22-bookworm-slim
+FROM docker.io/library/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 LABEL org.opencontainers.image.description="SPT Node 22 frontend toolchain with Phase 9 npm dependency cache"
 
@@ -14,14 +14,16 @@ ENV SPT_FRONTEND_NPM_CACHE=/opt/spt-frontend/npm-cache \
     npm_config_update_notifier=false
 
 COPY data-bundles/sources/frontend-npm/node22/npm-cache/ /opt/spt-frontend/npm-cache/
-COPY data-bundles/sources/frontend-npm/node22/package/ /opt/spt-frontend/package/
+# Check the reviewed inputs against the fetcher's checksums, even for a direct build.
+COPY requirements/frontend/package.json requirements/frontend/package-lock.json /opt/spt-frontend/package/
 COPY data-bundles/sources/frontend-npm/node22/frontend-npm-manifest.json /opt/spt-frontend/frontend-npm-manifest.json
 COPY data-bundles/sources/frontend-npm/node22/SHA256SUMS /opt/spt-frontend/SHA256SUMS
 
 RUN corepack enable \
     && node --version \
     && npm --version \
-    && npm cache verify --cache /opt/spt-frontend/npm-cache
+    && cd /opt/spt-frontend \
+    && sha256sum --check --quiet SHA256SUMS
 
 WORKDIR /workspace
 
