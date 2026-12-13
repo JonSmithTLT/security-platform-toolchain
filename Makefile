@@ -490,10 +490,10 @@ cve-index-cache-info: ## Show cached CVE index metadata (set CVE_INDEX_DIGEST=sh
 	@test -n "$(CVE_INDEX_DIGEST)" || { echo "CVE_INDEX_DIGEST is required"; exit 2; }
 	@SPT_ARTIFACT_CACHE="$(SPT_ARTIFACT_CACHE)" CVE_INDEX_OUT="$(CVE_INDEX_OUT)" CVE_INDEX_DIGEST="$(CVE_INDEX_DIGEST)" bash scripts/cache-cve-index.sh info
 
-cve-index-smoke: ## Query fixture lockfile against offline CVE index and emit enrichment candidates
+cve-index-smoke: ## Query the example CycloneDX inventory and emit package-name candidates
 	@python3 scripts/cve-index-smoke.py \
 	    --index "$(CVE_INDEX_OUT)" \
-	    --fixture "examples/cve-index-smoke/requirements.txt" \
+	    --fixture "examples/cve-index-smoke/bom.json" \
 	    --out-dir "$(CVE_INDEX_SMOKE_OUT)"
 
 cve-api: ## Serve the read-only local CVE index API with FastAPI

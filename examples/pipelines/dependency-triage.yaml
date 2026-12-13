@@ -17,7 +17,7 @@ steps:
     required: true
     env:
       TARGET_REPO: /workspace
-      DEPENDENCY_INPUT: /workspace/requirements.txt
+      DEPENDENCY_INPUT: /workspace/bom.json
       CVE_INDEX_DB: /data/spt-cve-index.sqlite
     mounts:
       - source: ../../examples/cve-index-smoke

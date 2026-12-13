@@ -151,6 +151,9 @@ try:
             cvss_score = row[4]
             severity = severity_from_cvss(cvss_score)
             candidate = {
+                "match_status": "candidate",
+                "match_basis": "package_name",
+                "version_evaluated": False,
                 "package": package,
                 "cve": cve,
                 "aliases": aliases,
@@ -182,11 +185,12 @@ try:
             findings.append(
                 {
                     "id": f"dependency-review-{package['name']}-{idx}",
-                    "title": f"{package['name']} potentially affected by {cve}",
+                    "title": f"Candidate for {package['name']} by package name ({cve})",
                     "severity": severity,
                     "rule_id": "dependency-cve-match",
                     "cve": cve,
-                    "message": candidate.get("summary") or f"Offline CVE index match for {package['name']}",
+                    "message": "Package name match only. Version ranges have not been evaluated."
+                               + (f" {candidate['summary']}" if candidate.get("summary") else ""),
                     "raw": candidate,
                 }
             )
