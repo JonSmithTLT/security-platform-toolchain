@@ -368,33 +368,45 @@ python-wheelhouse-plan: ## Show the CPython 3.11 team wheelhouse refresh plan pa
 
 ## ── Frontend Node Toolchain (Node 22 / npm cache) ───────────────────────────
 
-frontend-npm-fetch: ## Resolve frontend package-lock and populate offline npm cache
+FRONTEND_NPM_DIR = $(DATA_DIR)/frontend-npm/node22
+FRONTEND_ENGINE ?= docker
+export FRONTEND_ENGINE
+FRONTEND_BUILD = $(if $(filter docker,$(FRONTEND_ENGINE)),$(DOCKER_BUILD),$(FRONTEND_ENGINE) build $(OCI_LABEL_ARGS))
+
+# A cache can have valid checksums and still belong to an older lockfile.
+define check_frontend_cache
+test -d "$(FRONTEND_NPM_DIR)/npm-cache" && \
+test -s "$(FRONTEND_NPM_DIR)/frontend-npm-manifest.json" && \
+test -s "$(FRONTEND_NPM_DIR)/SHA256SUMS" && \
+cmp -s requirements/frontend/package.json "$(FRONTEND_NPM_DIR)/package/package.json" && \
+cmp -s requirements/frontend/package-lock.json "$(FRONTEND_NPM_DIR)/package/package-lock.json" || \
+    { printf 'ERROR: stale or incomplete frontend cache. Run make frontend-npm-fetch DATA_DIR="%s"\n' "$(DATA_DIR)" >&2; exit 2; }
+endef
+
+frontend-npm-fetch: ## Populate an offline npm cache from the committed frontend lockfile
 	@bash data-bundles/fetch/fetch-frontend-npm-cache.sh "$(DATA_DIR)"
 
 frontend-node-toolchain: ## Build spt-frontend-node-toolchain carrier/toolchain image
-	@test -d "$(DATA_DIR)/frontend-npm/node22/npm-cache" && test -f "$(DATA_DIR)/frontend-npm/node22/package/package-lock.json" || \
-	    { printf '==> Frontend npm cache not found under %s/frontend-npm/node22; fetching it now\n' "$(DATA_DIR)" >&2; \
-	      $(MAKE) frontend-npm-fetch DATA_DIR="$(DATA_DIR)"; }
-	@test -f "$(DATA_DIR)/frontend-npm/node22/frontend-npm-manifest.json" || \
-	    { printf 'ERROR: frontend npm manifest is missing: %s/frontend-npm/node22/frontend-npm-manifest.json\n' "$(DATA_DIR)" >&2; \
-	      printf 'Run: FORCE_FETCH=1 make frontend-npm-fetch DATA_DIR=%s\n' "$(DATA_DIR)" >&2; exit 2; }
+	@test -d "$(FRONTEND_NPM_DIR)" || $(MAKE) frontend-npm-fetch DATA_DIR="$(DATA_DIR)"
+	@$(check_frontend_cache)
 	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \
 	    printf '==> Staging frontend npm cache from %s into Docker build context\n' "$(DATA_DIR)"; \
 	    mkdir -p data-bundles/sources/frontend-npm; \
 	    rm -rf data-bundles/sources/frontend-npm/node22; \
 	    cp -a "$(DATA_DIR)/frontend-npm/node22" data-bundles/sources/frontend-npm/; \
 	fi
-	$(DOCKER_BUILD) \
+	$(FRONTEND_BUILD) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
 	@bash examples/frontend-npm-smoke/run-frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
 
-frontend-npm-verify: ## Verify SHA256SUMS of fetched frontend npm cache
-	@docker run --rm --network none \
-	    -v "$(abspath $(DATA_DIR))/frontend-npm/node22:/frontend-npm:ro" \
-	    busybox \
+frontend-npm-verify: ## Match both frontend inputs and verify cache checksums
+	@$(check_frontend_cache)
+	@$(FRONTEND_ENGINE) run --rm --network none \
+	    -v "$(abspath $(DATA_DIR))/frontend-npm/node22:/frontend-npm:ro,z" \
+	    docker.io/library/busybox \
 	    sh -c "cd /frontend-npm && sha256sum -c -s SHA256SUMS && echo 'frontend npm SHA256SUMS OK'"
 
 frontend-stack-plan: ## Show the frontend stack/toolchain docs

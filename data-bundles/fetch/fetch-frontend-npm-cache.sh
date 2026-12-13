@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # data-bundles/fetch/fetch-frontend-npm-cache.sh
-# Resolve the Phase 9 frontend package lock and populate an npm cache for
-# offline/internal installs. Uses npm as the first blessed validation path.
+# Fill a fresh offline cache from the reviewed frontend manifest and lockfile.
 
 set -euo pipefail
 
@@ -18,45 +17,92 @@ FRONTEND_REQ="${ROOT_DIR}/requirements/frontend"
 FRONTEND_ROOT="${OUTPUT_ROOT}/frontend-npm/node22"
 LOG_DIR="${FRONTEND_NPM_LOG_DIR:-${ROOT_DIR}/artifacts/frontend-npm-fetch}"
 LOG_FILE="${LOG_DIR}/frontend-npm-fetch.log"
-HOST_UID="$(id -u)"
-HOST_GID="$(id -g)"
+for name in package.json package-lock.json; do
+    if [[ ! -f "$FRONTEND_REQ/$name" ]]; then
+        printf 'ERROR: missing frontend input %s/%s\n' "$FRONTEND_REQ" "$name" >&2
+        exit 2
+    fi
+done
 
-mkdir -p "${FRONTEND_ROOT}" "${LOG_DIR}"
+# Keep the last successful cache intact until the replacement is complete.
+mkdir -p "$OUTPUT_ROOT/frontend-npm" "$LOG_DIR"
+exec {cache_lock}<"$OUTPUT_ROOT/frontend-npm"
+if ! flock -n "$cache_lock"; then
+    printf 'ERROR: cannot lock frontend cache. Check flock and other fetches.\n' >&2
+    exit 2
+fi
+if [[ -L "$FRONTEND_ROOT" || ( -e "$FRONTEND_ROOT" && ! -d "$FRONTEND_ROOT" ) ]]; then
+    printf 'ERROR: expected a cache directory at %s\n' "$FRONTEND_ROOT" >&2
+    exit 2
+fi
+if [[ -d "$FRONTEND_ROOT" ]]; then
+    # Never replace a directory containing unrelated files.
+    extra=$(find "$FRONTEND_ROOT" -mindepth 1 -maxdepth 1 \
+        ! -name npm-cache ! -name package ! -name frontend-npm-manifest.json ! -name SHA256SUMS -print -quit)
+    if [[ -n "$extra" ]]; then
+        printf 'ERROR: unexpected cache entry %s\n' "$extra" >&2
+        exit 2
+    fi
+fi
+# Only prune abandoned work we marked. Never remove a possible rollback copy.
+for old in "$OUTPUT_ROOT"/frontend-npm/.fetch.????????; do
+    [[ -d "$old" && -O "$old" && ! -L "$old" ]] || continue
+    if [[ -e "$old/previous" || -L "$old/previous" ]]; then
+        printf 'WARNING: inspect previous cache at %s/previous\n' "$old" >&2
+        continue
+    fi
+    [[ -f "$old/.spt-fetch" && -O "$old/.spt-fetch" && ! -L "$old/.spt-fetch" ]] || continue
+    [[ -n "$(find "$old/.spt-fetch" -mmin +1440 -print)" ]] || continue
+    extra=$(find "$old" -mindepth 1 -maxdepth 1 \
+        ! -name .spt-fetch ! -name inputs ! -name new -print -quit)
+    [[ -z "$extra" ]] || continue
+    rm -rf -- "$old" || printf 'WARNING: could not remove abandoned fetch %s\n' "$old" >&2
+done
 
-restore_host_ownership() {
-    local path="$1"
-    [[ -e "${path}" ]] || return 0
-    docker run --rm \
-        -v "${path}:/target" \
-        node:22-bookworm-slim \
-        sh -c "chown -R ${HOST_UID}:${HOST_GID} /target" >/dev/null 2>&1 || true
+stage="$(mktemp -d "$OUTPUT_ROOT/frontend-npm/.fetch.XXXXXXXX")"
+cleanup() {
+    if [[ -d "$stage/previous" && -d "$stage/new" ]]; then
+        mv -T -- "$stage/previous" "$FRONTEND_ROOT" || {
+            printf 'ERROR: previous cache retained at %s/previous\n' "$stage" >&2
+            return 1
+        }
+    fi
+    rm -rf -- "$stage" || printf 'WARNING: could not remove fetch directory %s\n' "$stage" >&2
 }
+trap cleanup EXIT
+touch "$stage/.spt-fetch"
+mkdir "$stage/new" "$stage/inputs"
+# Relabel disposable copies for SELinux without changing the checkout's labels.
+cp -- "$FRONTEND_REQ"/{package.json,package-lock.json} "$stage/inputs/"
 
-restore_host_ownership "${FRONTEND_ROOT}"
-restore_host_ownership "${FRONTEND_REQ}"
+engine="${FRONTEND_ENGINE:-docker}"
+userns=()
+# A docker compatibility symlink can report "docker" for --version.
+if [[ ${engine##*/} == podman || "$( "$engine" version 2>/dev/null || true )" == *"Podman Engine"* ]]; then
+    userns+=(--userns=keep-id)
+fi
+image=$(awk '$1 == "FROM" { print $2; exit }' "$ROOT_DIR/images/frontend-node-toolchain/Dockerfile")
+if [[ ! "$image" =~ ^docker\.io/library/node:22-bookworm-slim@sha256:[a-f0-9]{64}$ ]]; then
+    printf 'ERROR: expected a pinned Node 22 base in the frontend Dockerfile\n' >&2
+    exit 2
+fi
 
-printf '==> Resolving frontend npm dependencies (node:22-bookworm-slim)\n'
-printf '==> Frontend npm fetch log: %s\n' "${LOG_FILE}"
+printf '==> Fetching locked frontend dependencies (%s)\n' "$image"
+printf '==> Frontend npm fetch log: %s\n' "$LOG_FILE"
 
-set +e
-docker run --rm -i \
-    -v "${FRONTEND_REQ}:/src" \
-    -v "${FRONTEND_ROOT}:/out" \
-    node:22-bookworm-slim \
-    bash -s 2>&1 <<'SHEOF' | tee "${LOG_FILE}"
+if ! "$engine" run --rm -i "${userns[@]}" \
+    --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_update_notifier=false \
+    -v "$stage/inputs:/src:ro,Z" \
+    -v "$stage/new:/out:Z" \
+    "$image" bash -s >"$LOG_FILE" 2>&1 <<'SHEOF'
 set -euo pipefail
 
-rm -rf /tmp/frontend-work
-mkdir -p /tmp/frontend-work /out/npm-cache /out/package
-cp /src/package.json /tmp/frontend-work/package.json
-
-cd /tmp/frontend-work
-npm install --package-lock-only --ignore-scripts --cache /out/npm-cache
-cp package-lock.json /src/package-lock.json
+mkdir -p /out/npm-cache /out/package
+cd "$(mktemp -d)"
+cp /src/package.json /src/package-lock.json .
+npm ci --ignore-scripts --no-audit --no-fund --logs-max=0 --cache /out/npm-cache
+npm cache verify --logs-max=0 --cache /out/npm-cache
 cp package.json package-lock.json /out/package/
-
-npm ci --ignore-scripts --cache /out/npm-cache
-npm cache verify --cache /out/npm-cache
 
 node <<'NODEEOF'
 const fs = require("fs");
@@ -94,20 +140,26 @@ console.log(`frontend npm packages resolved: ${packages.length}`);
 NODEEOF
 
 cd /out
-find npm-cache package -type f -print | sort | xargs sha256sum > SHA256SUMS
-sha256sum frontend-npm-manifest.json package/package-lock.json package/package.json >> SHA256SUMS
+find npm-cache package -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+sha256sum frontend-npm-manifest.json >> SHA256SUMS
 SHEOF
-docker_rc=${PIPESTATUS[0]}
-set -e
-
-restore_host_ownership "${FRONTEND_ROOT}"
-restore_host_ownership "${FRONTEND_REQ}"
-
-if (( docker_rc != 0 )); then
-    printf 'ERROR: frontend npm fetch failed; see %s\n' "${LOG_FILE}" >&2
-    printf '       Last error context:\n' >&2
-    tail -n 40 "${LOG_FILE}" >&2 || true
-    exit "${docker_rc}"
+then
+    printf 'ERROR: frontend npm fetch failed. See %s\n' "$LOG_FILE" >&2
+    if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+        tail -n 40 "$LOG_FILE" >&2
+    fi
+    exit 1
 fi
 
-printf '==> Frontend npm cache written to %s\n' "${FRONTEND_ROOT}"
+for name in package.json package-lock.json; do
+    if ! cmp -s "$FRONTEND_REQ/$name" "$stage/new/package/$name"; then
+        printf 'ERROR: fetched %s does not match %s/%s. Cache unchanged.\n' "$name" "$FRONTEND_REQ" "$name" >&2
+        exit 1
+    fi
+done
+if [[ -e "$FRONTEND_ROOT" ]]; then
+    mv -T -- "$FRONTEND_ROOT" "$stage/previous"
+fi
+mv -T -- "$stage/new" "$FRONTEND_ROOT"
+
+printf '==> Frontend npm cache written to %s\n' "$FRONTEND_ROOT"
