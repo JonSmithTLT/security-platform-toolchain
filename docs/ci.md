@@ -20,7 +20,7 @@ bash .github/ci/check.sh secrets
 bash .github/ci/check.sh analyze
 ```
 
-For the contract checks use CPython 3.11 with venv support. Put the disposable environment outside the repository.
+For the contract checks use Linux, CPython 3.11 with venv support, GNU Make, cmp and flock. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository.
 
 ```bash
 venv=$(mktemp -d)
