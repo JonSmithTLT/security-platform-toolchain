@@ -10,15 +10,22 @@ Check the files changed by a PR before deciding which verification applies.
 | Input | Routine PR limit | Review focus |
 |---|---:|---|
 | Frontend npm lock in `requirements/frontend/` | 2 | Check the resolved versions, peer requirements and the offline build. |
+| Node base in `images/frontend-node-toolchain/` | 1 | Verify the multi-platform digest, refetch the cache and rebuild with the same base. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | Python wheels in `requirements/py311/` | 5 | Check the [consumer target and offline wheelhouse](python-311-wheelhouse-refresh.md). |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
 | Dockerfiles in `images/base`, `images/python-runtime` and `images/python-wheelhouse-py311` | 5 each | Check consumers of the changed base and build them on Linux. |
 
-The frontend uses lockfile-only updates. Related minor and patch releases
-are grouped for Vite and Vitest, Playwright, React and ESLint. A wildcard in
-the manifest can still admit a major release. Review those separately. The
-CI Python group also combines minor and patch updates.
+The npm and both Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
+to routine version updates. Security updates remain eligible immediately.
+Review publication times for indirect changes and hand-generated locks too.
+The schedule is separate from the merge gate.
+
+The frontend uses lockfile-only updates. Dependabot assigns minor and patch
+updates to the first matching group. Vite and Vitest, Playwright, React and
+ESLint have dedicated groups. The final `frontend-other` group collects the
+rest. A wildcard in the manifest can still admit a major release. Review
+those separately. The CI Python group also combines minor and patch updates.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
 separately from the routine limits. Review indirect packages as well as
@@ -30,10 +37,13 @@ and bundled data separately. The schedule does not cover every input.
 
 1. Read the manifest and lock changes together. Check for unintended changes
    to platforms, engines, peer dependencies, registry hosts and integrity
-   hashes. If PRs overlap, compare their final resolved versions.
+   hashes. For overlapping lock changes, update the remaining PR against
+   the new base after the first merge. Recheck the combined dependency tree,
+   rerun CI and rebuild the cache from that exact lock.
 2. Check the proposed dependency comparison and all [CI jobs](ci.md).
    Review results privately. Keep details out of public logs and comments.
 3. For the frontend, use a clean build checkout on a connected Linux host.
+   For native rootless Podman, set `export FRONTEND_ENGINE=podman` first.
    Run the following from the repository root.
 
    ```bash
@@ -59,12 +69,26 @@ It fails if GitHub reports any advisory on an added package version. A removal
 alone passes. The job checks every response page and fails if the comparison
 cannot be read. It uses read-only access and prints a generic result.
 
-If the service is unavailable, retry the check. For a review failure, open
-the PR's dependency review in **Files changed** and inspect the proposed
-versions. Replace the affected version or update the parent that selected it,
-then rerun the applicable checks. Keep the investigation private.
+If GitHub CLI reports an HTTP status, the job prints only the numeric
+status and guidance. For 401, 403 or 404, check dependency graph settings,
+token access and the compared commits. For 429 or a 5xx response, wait for
+the limit or outage to clear and retry. If there is no status, check runner
+connectivity and GitHub CLI availability. Keep diagnostic output private.
+
+For a review failure, open the PR's dependency review in **Files changed**
+and inspect the proposed versions. Replace the affected version or update
+the parent that selected it, then rerun the applicable checks. Keep the
+investigation private.
 
 An empty comparison passes. Unchanged packages, inputs GitHub cannot parse,
 installed operating system packages and runtime behavior need separate review.
 The comparison runs before checkout on the hosted runner. Push and manual
 runs still execute the other repository contracts.
+
+## Historical query examples
+
+Use a non-installable inventory such as CycloneDX JSON when a test needs to
+look up historical package versions. Keep the versions, document the lookup
+semantics and test the actual readers. Leave real build, install and runtime
+inputs in their normal dependency manifests. The gate has no path or
+advisory exceptions.
