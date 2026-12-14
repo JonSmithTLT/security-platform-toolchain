@@ -26,14 +26,17 @@ SOURCE = {"server": "weather-lab", "repository": "Weather", "program_path": "/v1
 COMMAND = [sys.executable, "-B", "-E", "-s", "-m", "commands.saved_search"]
 
 
-def listing(folder, revision=4, count=21, note="Indoor Café"):
+def listing(folder, revision=4, count=21, note="Indoor Café", *, ids=None, thunk=None):
     source = dict(SOURCE, revision=revision)
+    if ids is None:
+        ids = range(count)
+    count = len(ids)
     program = dict(repository=source["repository"], program_path=source["program_path"],
                    revision=revision, listed_function_count=count, function_count=count + 1,
                    import_count=1, read_only=True)
     spool = io.BytesIO()
-    for i in range(count):
-        spool.write(encode(dict(name=f"station_{i}", address=f"{i+1:08x}", is_thunk=False,
+    for i in ids:
+        spool.write(encode(dict(name=f"station_{i}", address=f"{i+1:08x}", is_thunk=i == thunk,
                                 is_external=False, signature=f"int station_{i}(int sample)",
                                 plate_comment=note if i == 0 else None)))
     with patch.object(runtime, "build_id", return_value=BUILD):
@@ -48,6 +51,16 @@ def selection(store, digest, revision=4):
 def ingest(folder, selected, count=21):
     return ["import", str(folder), *selected, "--listed-functions", str(count),
             "--reader-build-sha256", BUILD, "--reader-profile-sha256", PROFILE]
+
+
+def previous(receipt):
+    return ["--previous-revision", str(receipt["source"]["revision"]),
+            "--previous-manifest-sha256", receipt["manifest_sha256"]]
+
+
+def refresh(folder, selected, receipt, count=21):
+    return ["refresh", *ingest(folder, selected, count)[1:], *previous(receipt),
+            "--previous-index-sha256", receipt["index_sha256"]]
 
 
 @pytest.fixture
@@ -77,10 +90,12 @@ def test_reopen_without_source_and_resolve_citation(tmp_path):
     files = (ROOT / "commands/saved_search.files").read_text(encoding="utf-8").splitlines()
     assert all(name.startswith(("commands/", "common/", "schemas/")) and ".." not in name for name in files)
     subprocess.run(["cp", "--parents", "--", *files, str(delivery)], cwd=ROOT, check=True, timeout=10)
+    replies = []
 
     def fresh(*args):
         reply = subprocess.run([*COMMAND, *args], cwd=delivery, capture_output=True, check=True, timeout=20)
         assert not reply.stderr
+        replies.append(reply.stdout)
         document = json.loads(reply.stdout)
         assert document["status"] == "ok"
         return document["result"]
@@ -101,6 +116,18 @@ def test_reopen_without_source_and_resolve_citation(tmp_path):
     assert span["path"] == "evidence/source.bin"
     raw = original[span["offset"]:span["offset"] + span["length"]]
     assert raw == encode(hit["data"]) and hashlib.sha256(raw).hexdigest() == span["sha256"]
+    # Exercise the delivered modules in fresh processes without the prior export.
+    baseline = {**meta, "index_sha256": profile.digest(tmp_path / f"{digest}.sqlite")}
+    new = selection(tmp_path, listing(folder, revision=5, note="Outdoor Café"), revision=5)
+    args = refresh(folder, new, baseline)
+    updated = fresh(*args)
+    assert fresh(*args) == updated
+    assert replies[-1] == replies[-2]
+    folder.rename(tmp_path / "detached-again")
+    result = fresh("changes", *new, *previous(baseline), "--inputs-only")
+    assert result["refresh"] == updated["refresh"]
+    record, = result["records"]
+    assert record["input_text"].endswith("Outdoor Café") and record["previous"]["evidence"] == span
 
 
 def test_page_across_parts_with_duplicate_terms(tmp_path, run):
@@ -218,3 +245,137 @@ def test_corrupt_hit_and_store_inside_export_are_rejected(tmp_path, run):
     with closing(sqlite3.connect(tmp_path / f"{digest}.sqlite")) as db, db:
         db.execute("UPDATE functions SET raw = ? WHERE n = 1", (b"changed",))
     assert run("query", "indoor", *selected, status="error") == "damaged index evidence"
+
+
+def test_refresh_updates_citations_and_only_tokenizes_changed_text(tmp_path, run):
+    a, b = tmp_path / "first", tmp_path / "second"
+    old = selection(tmp_path, listing(a, count=4))
+    first = run(*ingest(a, old, 4), "--with-index-sha256")
+    assert first["index_sha256"] == profile.digest(tmp_path / f"{first['manifest_sha256']}.sqlite")
+    new = selection(tmp_path, listing(b, 5, note="Outside in winter", ids=[0, 2, 3, 4], thunk=3), 5)
+    args = refresh(b, new, first, 4)
+    with patch.object(saved_search, "terms", wraps=saved_search.terms) as tokens:
+        second = run(*args)
+        assert tokens.call_count == 2
+    report = second["refresh"]
+    assert report["previous"] == first
+    assert report["counts"] == {"added": 1, "changed": 2, "unchanged": 1, "removed": 1, "inputs": 2}
+    assert report["rendering"] == "ghidra.listed-functions.text.v1"
+    assert second["index_sha256"] == profile.digest(tmp_path / f"{second['manifest_sha256']}.sqlite")
+    page = ["changes", *new, *previous(first)]
+    result = run(*page)
+    assert result["source"]["revision"] == 5 and result["refresh"] == report
+    rows = result["records"]
+    assert [(r["record_id"], r["change"]) for r in rows] == [
+        ("function-1", "changed"), ("function-3", "unchanged"), ("function-4", "changed"),
+        ("function-5", "added"), ("function-2", "removed"),
+    ]
+    for row in rows:
+        for key, root in [("previous", a), ("current", b)]:
+            ref = row[key]
+            if ref is None:
+                assert (key, row["change"]) in {("previous", "added"), ("current", "removed")}
+                continue
+            span = ref["evidence"]
+            raw = (root / span["path"]).read_bytes()[span["offset"]:][:span["length"]]
+            assert hashlib.sha256(raw).hexdigest() == span["sha256"]
+            data = json.loads(raw)
+            assert row["record_id"] == f"function-{int(data['address'], 16):x}"
+            text = data["address"] + " " + data["name"] + "\n" + data["signature"]
+            if data["plate_comment"]:
+                text += "\n" + data["plate_comment"]
+            assert hashlib.sha256(text.encode()).hexdigest() == ref["input_sha256"]
+            if key == "current" and row["input_text"] is not None:
+                assert row["input_text"] == text
+    # The retained function changed position and offset. A flag changed on the next row.
+    assert rows[1]["previous"]["evidence"]["offset"] != rows[1]["current"]["evidence"]["offset"]
+    assert rows[2]["previous"]["evidence"]["sha256"] != rows[2]["current"]["evidence"]["sha256"]
+    for row in rows[1:3]:
+        assert row["input_text"] is None and row["previous"]["input_sha256"] == row["current"]["input_sha256"]
+    assert rows[-1]["input_text"] is None
+    for offset, index in [(0, 0), (1, 3)]:
+        chunk = run(*page, "--inputs-only", "--limit", "1", "--offset", str(offset))
+        assert chunk["records"] == [rows[index]] and rows[index]["input_text"]
+        assert chunk["page"] == {"total": 2, "limit": 1, "offset": offset, "next_offset": 1 if not offset else None}
+    assert run("query", "station_2", *new)["records"][0]["evidence"] == rows[1]["current"]["evidence"]
+    assert run("query", "outside", *new)["page"]["total"] == 1
+    for term in ("station_1", "indoor"):
+        run("query", term, *new, status="empty")
+        assert run("query", term, *old)["page"]["total"] == 1
+
+
+def test_refresh_retry_and_no_new_inputs_across_parts(tmp_path, run):
+    store = tmp_path / "store"
+    store.mkdir()
+    a, b, c = tmp_path / "first", tmp_path / "second", tmp_path / "third"
+    old = selection(store, listing(a, 9, count=501), 9)
+    first = run(*ingest(a, old, 501), "--with-index-sha256")
+    new = selection(store, listing(b, 10, count=501), 10)
+    args = refresh(b, new, first, 501)
+    with patch.object(Path, "replace", side_effect=OSError("interrupted")):
+        run(*args, status="error")
+    assert len(list(store.iterdir())) == 1
+    assert run("query", "indoor", *old)["page"]["total"] == 1
+    run("query", "indoor", *new, status="error")
+    with patch.object(saved_search, "terms", side_effect=AssertionError("unexpected tokenization")):
+        second = run(*args)
+    assert second["refresh"]["counts"]["unchanged"] == 501
+    assert second["refresh"]["counts"]["inputs"] == 0
+    with patch.object(saved_search, "populate", side_effect=AssertionError("rebuilt on retry")):
+        assert run(*args) == second
+    page = ["changes", *new, *previous(first)]
+    assert run(*page, "--inputs-only", status="empty")["page"]["total"] == 0
+    assert run(*page, "--offset", "480", "--limit", "20")["page"]["next_offset"] == 500
+    tail = run(*page, "--offset", "500")
+    assert tail["page"]["next_offset"] is None and tail["records"][0]["record_id"] == "function-1f5"
+    for invalid in [["--offset", "-1"], ["--limit", "0"], ["--limit", "21"]]:
+        run(*page, *invalid, status="error")
+    # A refreshed generation can itself provide the pinned baseline.
+    latest = selection(store, listing(c, 11, count=2), 11)
+    third = run(*refresh(c, latest, second, 2))
+    assert third["refresh"]["counts"]["removed"] == 499
+    assert run("query", "int", *latest)["page"]["total"] == 2
+    run(*refresh(c, latest, first, 2), status="error")
+    run("changes", *latest, *previous(first), status="error")
+    run(*ingest(c, latest, 2), status="error")
+    assert run("changes", *latest, *previous(second))["refresh"] == third["refresh"]
+
+
+@pytest.mark.parametrize("mismatch", ["repository", "path", "server", "build", "profile"])
+def test_refresh_keeps_unrelated_baselines_separate(tmp_path, run, monkeypatch, mismatch):
+    a, b = tmp_path / "first", tmp_path / "second"
+    with monkeypatch.context() as old:
+        if mismatch == "build":
+            old.setattr(sys.modules[__name__], "BUILD", "b" * 64)
+        elif mismatch == "profile":
+            old.setattr(sys.modules[__name__], "PROFILE", "c" * 64)
+            old.setattr(profile, "profile_id", lambda _: PROFILE)
+        else:
+            key = "program_path" if mismatch == "path" else mismatch
+            old.setitem(SOURCE, key, "/v2/sensor" if mismatch == "path" else "different")
+        first = run(*ingest(a, selection(tmp_path, listing(a))), "--with-index-sha256")
+    new = selection(tmp_path, listing(b, 5), 5)
+    run(*refresh(b, new, first), status="error")
+    assert len(list(tmp_path.glob("*.sqlite"))) == 1
+
+
+def test_refresh_rejects_incorrect_pins_and_corruption(tmp_path, run):
+    a, b = tmp_path / "first", tmp_path / "second"
+    old = selection(tmp_path, listing(a))
+    first = run(*ingest(a, old), "--with-index-sha256")
+    new = selection(tmp_path, listing(b, 5), 5)
+    args = refresh(b, new, first)
+    for flag, value in (("--previous-revision", "3"), ("--previous-revision", "5"),
+                        ("--previous-revision", "6"), ("--previous-manifest-sha256", "f" * 64),
+                        ("--previous-index-sha256", "d" * 64), ("--listed-functions", "19")):
+        wrong = args.copy()
+        wrong[wrong.index(flag) + 1] = value
+        run(*wrong, status="error")
+    assert len(list(tmp_path.glob("*.sqlite"))) == 1
+    second = run(*args)
+    with closing(sqlite3.connect(tmp_path / f"{second['manifest_sha256']}.sqlite")) as db, db:
+        db.execute("DELETE FROM terms WHERE n=2")
+    assert run(*args, status="error") == "damaged refresh"
+    with closing(sqlite3.connect(tmp_path / f"{first['manifest_sha256']}.sqlite")) as db, db:
+        db.execute("DELETE FROM terms WHERE n=3")
+    assert run(*args, status="error") == "wrong previous index digest"

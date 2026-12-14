@@ -1,4 +1,5 @@
 commands/saved_search.py
+commands/saved_changes.py
 commands/ghidra_reader/config.py
 commands/ghidra_reader/profile.py
 commands/ghidra_reader/responses.py

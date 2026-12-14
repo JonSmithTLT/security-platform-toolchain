@@ -158,7 +158,9 @@ launcher=("${local_run[@]}" --entrypoint /opt/reader/bin/python --workdir /searc
 app=("$image" -m commands.saved_search)
 "${launcher[@]}" -v "$store:/index:rw,Z" -v "$jobs/reading-001:/snapshot:ro,Z" \
   "${app[@]}" import /snapshot "${selection[@]}" \
-  --reader-build-sha256 "$build" --reader-profile-sha256 "$profile_id" --listed-functions "$count"
+  --reader-build-sha256 "$build" --reader-profile-sha256 "$profile_id" --listed-functions "$count" \
+  --with-index-sha256 > "$jobs/import.json"
+cat "$jobs/import.json"
 search=("${launcher[@]}" -v "$store:/index:ro,Z" "${app[@]}")
 "${search[@]}" query "$address" "${selection[@]}" --limit 1 > "$jobs/hit.json"
 python3.11 - "$jobs/page.json" "$jobs/hit.json" "$jobs/reading-001/evidence/source.bin" <<'PY'
@@ -196,12 +198,11 @@ appears once in address order. Use `--limit` from 1 to 20 and follow
 no hits has status `empty` and exit 0. A wrong revision against the same
 digest must give `error`, null result and exit 1.
 
-For a refresh, import a new approved digest and verify its control before
-switching readers. A failed import leaves previous generations available.
-Retrying the same digest rebuilds only that generation. To roll back,
-use the previous selection explicitly. There is no automatic latest
-version. Keep the store trusted and protect it like the source. If a file
-is damaged, reimport the approved export into a fresh store.
+Save the approved selection and `result.index_sha256` from `import.json`
+independently of the writable store. Keep each index private, immutable
+and protected like its source. If a digest was never retained or a file
+is damaged, import the approved export into a fresh store. Repeating
+`import` rebuilds a plain index. It refuses to overwrite a change list.
 
 You can also run `python3.11 -m commands.saved_search` directly from
 `delivery/search` or the source root on Linux with SQLite and the
@@ -209,3 +210,116 @@ You can also run `python3.11 -m commands.saved_search` directly from
 Use host paths for the snapshot and `--store`. No FTS extension is needed.
 For synthetic checks in the full checkout, run
 `python3.11 -m pytest -q tests/test_saved_search.py`.
+
+## Refresh one saved listing
+
+Use [refresh](../../commands/saved_search.py) instead of a second
+`import` to see what changed. Use the same authorized server ID, repository,
+full path, reader build and profile. The saved revision must advance.
+Keep both exports for evidence checks. The receiver needs only the
+previous index, its approved receipt and the new export to refresh.
+Transfer the matching [file list](../../commands/saved_search.files)
+again if your previous delivery predates `refresh`.
+
+### Check one annotation change
+
+Continue in the same Bash session. This example assumes a trusted owner
+has checked in revision 5 with a change to the first listed function's
+plate comment and no other changes. Choose an annotation that changes
+the displayed text. The reader only reads the current saved revision.
+
+```bash
+next_program=(--repository Weather --path /products/v1/temperature --revision 5)
+"${reader[@]}" -v "$jobs:/artifacts:rw,Z" "$image" export "${next_program[@]}" \
+  --output /artifacts/reading-002 > "$jobs/result-002.json"
+"${reader[@]}" "$image" read "${next_program[@]}" --limit 1 > "$jobs/page-002.json"
+read -r prior_index next_digest next_count < <(
+  python3.11 - "$jobs" <<'PY'
+import json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+baseline, new, control = (json.loads((root / path).read_bytes()) for path in
+                          ["import.json", "result-002.json", "page-002.json"])
+print(baseline["result"]["index_sha256"], new["result"]["manifest_sha256"], control["page"]["total"])
+PY
+)
+```
+
+Confirm these values against the approved receipts. From here the
+server can be offline. The previous index stays read-only. Use a new
+manifest digest and the same private, single-writer directory.
+
+```bash
+next_selection=(--store /index --server weather-lab "${next_program[@]}" --manifest-sha256 "$next_digest")
+previous=(--previous-revision 4 --previous-manifest-sha256 "$digest")
+refresh=("${launcher[@]}" -v "$store:/index:rw,Z" -v "$jobs/reading-002:/snapshot:ro,Z"
+  "${app[@]}" refresh /snapshot "${next_selection[@]}" "${previous[@]}"
+  --previous-index-sha256 "$prior_index" --reader-build-sha256 "$build"
+  --reader-profile-sha256 "$profile_id" --listed-functions "$next_count")
+"${refresh[@]}" > "$jobs/refresh.json"
+"${refresh[@]}" > "$jobs/retry.json"
+cmp "$jobs/refresh.json" "$jobs/retry.json"
+changes=("${search[@]}" changes "${next_selection[@]}" "${previous[@]}")
+"${changes[@]}" --inputs-only > "$jobs/inputs.json"
+"${search[@]}" query "$address" "${selection[@]}" --limit 1 > "$jobs/old-hit.json"
+"${search[@]}" query "$address" "${next_selection[@]}" --limit 1 > "$jobs/new-hit.json"
+python3.11 - "$jobs" "$store" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+
+root, store = map(Path, sys.argv[1:])
+receipt, inputs, old, new = (json.loads((root / name).read_bytes())["result"] for name in
+                             ["refresh.json", "inputs.json", "old-hit.json", "new-hit.json"])
+with (store / (receipt["manifest_sha256"] + ".sqlite")).open("rb") as db:
+    if hashlib.file_digest(db, "sha256").hexdigest() != receipt["index_sha256"]:
+        raise SystemExit("Index digest mismatch")
+item, = inputs["records"]
+counts = receipt["refresh"]["counts"]
+if (inputs["page"]["total"] != 1 or item["change"] != "changed" or
+        counts != dict(added=0, removed=0, changed=1, unchanged=receipt["listed_function_count"]-1, inputs=1)):
+    raise SystemExit("Expected one changed input")
+if hashlib.sha256(item["input_text"].encode("utf-8")).hexdigest() != item["current"]["input_sha256"]:
+    raise SystemExit("Changed text digest mismatch")
+for side, result, page in [("previous", old, "page.json"), ("current", new, "page-002.json")]:
+    hit, = result["records"]
+    control = json.loads((root / page).read_bytes())
+    if (result["source"] != control["source"] or hit["data"] != control["records"][0]
+            or hit["record_id"] != item["record_id"] or hit["evidence"] != item[side]["evidence"]):
+        raise SystemExit("Wrong citation")
+print(item["record_id"], counts)
+PY
+```
+
+### Consume the change list
+
+- `result` identifies the new generation. `result.refresh.previous` identifies
+  its baseline. Preserve the new receipt for the next refresh. A retry of
+  the same request checks both inputs and the stored change list, then
+  returns the same receipt without rebuilding. A failure leaves the
+  previous generation available through its original selection. There is
+  no automatic switch to a latest index.
+- Use `"${changes[@]}" --limit 20 --offset 0` to read **all** current
+  functions in address order, followed by removals in old address order.
+  Follow `result.page.next_offset` until null with the same flags.
+  `--inputs-only` has its own page offsets. Zero changed inputs returns
+  `empty` with an empty array and exit 0 in that mode.
+- Match `record_id` by address within this one source. A moved function
+  may appear as a removal and an addition. Each record has a `change`
+  of `added`, `changed`, `unchanged` or `removed` for the typed fields.
+  `previous` and `current` hold separate evidence spans and input digests.
+  A missing side is null. Even when text is reused, attach the new
+  citation to the new generation. Handle removals in the new selection
+  only. Keep prior records for authorized rollback.
+- `input_text` is present as a string only for added or changed search text.
+  Otherwise it is null. The [rendering](../../commands/saved_changes.py)
+  uses the export's function text, hashed as UTF-8 without an added newline.
+  A flag-only edit can change the evidence and leave the text identical.
+  The entire new listing is verified and stored. Only changed text needs
+  fresh keyword tokenization. Allow disk space for both generations.
+- No embedding requests are made. A consumer must separately verify
+  cached inputs, permissions, links and the effective encoder profile
+  including model revision, dimensions, preprocessing and context.
+  A different profile or missing data may require additional work.
+  Check each retained database against the independently approved SHA-256
+  before relying on it after transfer. Pages assume trusted local files.
