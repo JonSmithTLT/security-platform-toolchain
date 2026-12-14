@@ -162,3 +162,23 @@ def test_split_metadata_is_rejected_before_publication(tmp_path):
     with pytest.raises(ValueError, match="one metadata directory"):
         profiles.assemble("rag", source.parent, target, approve(source))
     assert not target.exists()
+
+
+def test_source_lock_line_endings_only_are_portable(tmp_path, monkeypatch):
+    source, _ = supply(tmp_path, "core-python")
+    lock = tmp_path / "core-python.lock"
+    original = (profiles.LOCKS / lock.name).read_bytes().replace(b"\r\n", b"\n")
+    monkeypatch.setattr(profiles, "LOCKS", tmp_path)
+    lock.write_bytes(original.replace(b"\n", b"\r\n"))
+    target = tmp_path / "out"
+    digest = profiles.assemble("reporting", source.parent, target, approve(source))
+    lock.write_bytes(original)
+    assert profiles.verify("reporting", target, digest) == digest
+    lock.write_bytes(original + b"# change\n")
+    with pytest.raises(ValueError, match="approved digest"):
+        profiles.verify("reporting", target, digest)
+    lock.write_bytes(original)
+    install = target / "requirements.txt"
+    install.write_bytes(install.read_bytes().replace(b"\n", b"\r\n"))
+    with pytest.raises(ValueError, match="installation requirements"):
+        profiles.verify("reporting", target, digest)

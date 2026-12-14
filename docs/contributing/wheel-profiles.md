@@ -14,7 +14,9 @@ continue to deliver the full catalog.
 ## Prepare the verifier
 
 Use Bash, Linux x86-64 and CPython 3.11 with pip and venv. Start at the
-same trusted source revision on both sides with identical lock bytes.
+same trusted source revision on both sides. The source lock digest uses
+LF line endings so a CRLF checkout gives the same identity. Transfer the
+generated profile byte for byte, including the generated text files.
 The verifier needs the `packaging` wheel. The [CI environment](../ci.md#reproduce-locally)
 already includes it. To support a clean receiver, put the one pinned
 wheel in a separate directory on the connected builder.

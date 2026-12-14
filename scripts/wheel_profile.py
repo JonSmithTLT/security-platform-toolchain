@@ -34,6 +34,9 @@ def require(condition, message):
 
 def selection(profile):
     raw = (LOCKS / f"{GROUPS[profile]}.lock").read_bytes()
+    # Git can check out the same committed text as CRLF on the sender.
+    # Hash the LF representation. Keep wheel and installation file checks byte-exact.
+    raw = raw.replace(b"\r\n", b"\n")
     pins = {}
     for line in raw.decode("utf-8").splitlines():
         line = line.strip()
