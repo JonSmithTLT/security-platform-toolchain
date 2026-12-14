@@ -24,6 +24,7 @@ class Listing:
         self.total = count
         self.fault = fault
         self.events = []
+        self.offsets = []
 
     async def dispatch(self, tool, arguments):
         self.events.append(tool)
@@ -39,6 +40,9 @@ class Listing:
             return response(tool, [arguments])
         assert tool == "functions" and arguments["limit"] == 20
         offset = arguments["offset"]
+        # Terminate on a loop even if the consumer stops detecting a stalled page.
+        assert not self.offsets or offset > self.offsets[-1]
+        self.offsets.append(offset)
         end = min(self.total, offset + 20)
         rows = [dict(name=f"station_{i}", address=f"{i+1:08x}", signature=None, is_thunk=False,
                      is_external=False, plate_comment="Indoor °C" if i == 0 else None) for i in range(offset, end)]
@@ -54,6 +58,10 @@ class Listing:
                 result["source"]["revision"] += 1
             if self.fault == "skip":
                 result["page"]["next_offset"] = 40
+            if self.fault == "stalled":
+                result["page"]["next_offset"] = offset
+            if self.fault == "wrong_echo":
+                result["page"]["offset"] = 0
             if self.fault == "short":
                 result["records"].clear()
         return result
@@ -104,6 +112,24 @@ def test_publish_and_follow_evidence(tmp_path, monkeypatch, total):
 def test_failed_read_cannot_complete(fault):
     with pytest.raises(config.ReaderError):
         stage(Listing(fault=fault))
+
+
+@pytest.mark.parametrize("fault", ["stalled", "wrong_echo"])
+def test_capture_stops_on_an_inconsistent_middle_page(fault):
+    reader = Listing(41, fault=fault)
+    with pytest.raises(config.ReaderError):
+        stage(reader)
+    assert reader.offsets == [0, 20]
+
+
+@pytest.mark.parametrize("total, offsets", [(40, [0, 20]), (41, [0, 20, 40])])
+def test_capture_stops_at_the_last_full_or_short_page(total, offsets):
+    reader = Listing(total)
+    _, spool = stage(reader)
+    assert reader.offsets == offsets
+    assert [json.loads(row)["name"] for row in spool.getvalue().splitlines()] == [
+        f"station_{i}" for i in range(total)
+    ]
 
 
 def test_reject_oversized_snapshot_before_paging():

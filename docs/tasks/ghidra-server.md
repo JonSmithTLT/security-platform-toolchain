@@ -112,6 +112,51 @@ It never infers which program a caller meant. A program handle expires
 on close or disconnect. Start another reader for another repository or
 for files with the same basename. End the session by closing stdin.
 
+## Follow a function listing without repeating a page
+
+Use [the export command](ghidra-export.md) for a whole saved listing.
+For interactive reads, start SPT `functions` at offset zero. Keep one
+position per open program. The limit is **1–20**. A request for 5,000
+rows returns `INVALID_ARGUMENT` and no page.
+
+| Request for 41 listed functions | Rows received | `page.offset` | `page.next_offset` |
+|---|---:|---:|---:|
+| First, limit 20 | 20 | 0 | 20 |
+| Second, limit 20 | 20 | 20 | 40 |
+| Last, limit 20 | 1 | 40 | `null` |
+
+`page.offset` echoes the current request. Sending that value again
+replays the same page on an unchanged program. Use `page.next_offset`
+to advance. An exact multiple can end on a full page with a null continuation.
+
+1. Check the [result status](../contributing/ghidra-results.md), selected
+   source and revision. Require the requested offset and limit, a stable
+   listing total and the expected number of records.
+2. Stage a page once. A retry for the same source and offset must agree
+   with the first result. Never append a replay. Check strictly increasing
+   numeric addresses across the entire listing.
+3. If a continuation exists, require it to equal the requested offset plus
+   the number of returned records and to move forward. Stop on a mismatch.
+   At JSON null, require exactly `page.total` unique records. Keep the prior
+   complete result if any check fails.
+
+### For clients migrating from Bethington 7.1.0
+
+The underlying `find_functions` returns the requested `offset`, `limit`,
+`count` and `total`. SPT adds the continuation. For example, the first
+5,000 inventory rows from an upstream request at zero still say
+`offset=0`. After validating the count against the actual rows and
+checking that more remain, the next request starts at 5,000. An
+unchanged offset in a response can be a correct echo. Compare the
+**next outbound request** with the previous request when diagnosing a loop.
+
+Upstream `get_functions` is a separate detail lookup. Its limit is 20
+addresses. A larger request can return `truncated=true` with both
+`requested` and `count` equal to 20. [SPT checks the original address
+list](../../commands/ghidra_reader/wire.py) and rejects truncated results.
+MCP tool discovery uses a separate cursor. Never use that cursor to
+page through a program.
+
 ## Interpret failures and coverage
 
 Check the [structured result contract](../contributing/ghidra-results.md)
