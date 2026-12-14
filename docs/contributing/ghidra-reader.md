@@ -60,7 +60,8 @@ verified source. Avoid editing checksums to match an unexplained file.
    running Java compiler, bridge, extension, Python and native dependencies.
 3. Against a disposable authorized server, open a named saved program
    read-only with analysis disabled. Verify its revision, an annotation
-   absent from the original file, page boundaries and a second open program.
+   absent from the original file, [structured results and page boundaries](ghidra-results.md)
+   and a second open program.
    Repeat from a clean transferred image. A compatible compiler alone cannot
    establish client and server compatibility.
 4. Record the tested image digest and results. Promote the reviewed profile
