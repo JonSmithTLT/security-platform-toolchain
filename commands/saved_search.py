@@ -12,7 +12,9 @@ from pathlib import Path
 
 from jsonschema import Draft7Validator
 
+from commands import saved_changes
 from commands.ghidra_reader import config, profile, responses, routes, runtime, snapshot
+from commands.saved_changes import EVIDENCE, keywords
 from common import spt_export as export
 from common.spt_export import InvalidExport, require
 from common.write_export import encode
@@ -20,7 +22,6 @@ from common.write_export import encode
 
 FORMAT = "spt.saved-search/1"
 FUNCTION = Draft7Validator(responses.output_schema("functions")["properties"]["records"]["items"])
-EVIDENCE = "evidence/source.bin"
 
 
 def selection(args):
@@ -72,12 +73,11 @@ def overview(row, raw, meta):
     require(raw == encode({"source": data["source"], "program": program}), "overview evidence mismatch")
 
 
-def keywords(data):
-    fields = [data["address"] + " " + data["name"], data["signature"], data["plate_comment"]]
-    return "\n".join(filter(None, fields))
+def terms(text):
+    return sorted(set(re.findall(r"\w+", text.casefold())))
 
 
-def populate(db, root, parts, meta):
+def populate(db, root, parts, meta, refresh=None):
     """Validate the profile semantics beyond generic manifest and span checks."""
     db.execute("CREATE TABLE metadata (value BLOB)")
     db.execute("INSERT INTO metadata VALUES (?)", (encode(meta),))
@@ -106,14 +106,19 @@ def populate(db, root, parts, meta):
             require(raw == encode(data) and text == row["text"], "function evidence mismatch")
             db.execute("INSERT INTO functions VALUES (?, ?, ?, ?, ?)",
                        (n, row["record_id"], span["offset"], raw, hashlib.sha256(raw).hexdigest()))
-            db.executemany("INSERT INTO terms VALUES (?, ?)",
-                           ((term, n) for term in set(re.findall(r"\w+", text.casefold()))))
+            if refresh is not None and refresh.record(row["record_id"], data, text):
+                continue
+            db.executemany("INSERT INTO terms VALUES (?, ?)", ((term, n) for term in terms(text)))
         require(not evidence.read(1), "unclaimed evidence bytes")
 
 
-def read_only(path):
+def index_uri(path):
     require(path.is_file() and not path.is_symlink(), "selected index unavailable")
-    return closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True))
+    return path.absolute().as_uri() + "?mode=ro&immutable=1"
+
+
+def read_only(path):
+    return closing(sqlite3.connect(index_uri(path), uri=True))
 
 
 def metadata(db, expected):
@@ -126,23 +131,51 @@ def metadata(db, expected):
     return meta
 
 
+def predecessor(args, selected, meta):
+    expected = saved_changes.previous_selection(args, selected)
+    path = args.store / (args.previous_manifest_sha256 + ".sqlite")
+    uri = index_uri(path)
+    require(re.fullmatch(profile.DIGEST, args.previous_index_sha256)
+            and profile.digest(path) == args.previous_index_sha256, "wrong previous index digest")
+    with read_only(path) as db:
+        previous = metadata(db, {**expected, "producer": meta["producer"],
+                                 "reader_profile_sha256": meta["reader_profile_sha256"]})
+    return path, uri, {**previous, "index_sha256": args.previous_index_sha256}
+
+
 def publish(args, selected, target):
     require(not args.store.resolve().is_relative_to(args.directory.resolve()),
             "index store must be outside the export")
     parts, meta = check_header(args, selected)
+    incremental = args.action == "refresh"
+    if incremental:
+        prior, uri, previous = predecessor(args, selected, meta)
+    if target.exists() or target.is_symlink():
+        with read_only(target) as db:
+            metadata(db, meta)
+            has_plan = db.execute("SELECT 1 FROM sqlite_master WHERE name='refresh'").fetchone()
+            if incremental:
+                require(has_plan, "target already exists without a refresh")
+                report = saved_changes.receipt(db, previous, retry=True)
+                return {**meta, "index_sha256": profile.digest(target), "refresh": report}
+            require(not has_plan, "use refresh to retain the change list")
     with tempfile.TemporaryDirectory(dir=args.store) as temporary:
         staged = Path(temporary) / "listing.sqlite"
-        with closing(sqlite3.connect(staged)) as db, db:
-            populate(db, args.directory, parts, meta)
+        with closing(sqlite3.connect(staged, uri=True)) as db, db:
+            refresh = saved_changes.Refresh(db, uri, previous) if incremental else None
+            populate(db, args.directory, parts, meta, refresh)
+            if incremental:
+                report = refresh.finish()
+                require(profile.digest(prior) == args.previous_index_sha256, "previous index changed")
         # Catch accidental input changes before publication. Keep the source stable throughout.
         export.check_manifest(export.inventory(args.directory), args.manifest_sha256)
         with read_only(staged) as db:
             metadata(db, meta)
             require(db.execute("PRAGMA quick_check(1)").fetchone() == ("ok",), "invalid staged index")
-        if target.exists() or target.is_symlink():
-            with read_only(target) as db:
-                metadata(db, meta)
-        # A retry replaces only the same approved generation, after a successful rebuild.
+        if incremental or args.with_index_sha256:
+            meta = {**meta, "index_sha256": profile.digest(staged)}
+        if incremental:
+            meta["refresh"] = report
         staged.replace(target)
     return meta
 
@@ -175,15 +208,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     ingest = commands.add_parser("import", help="verify a listing and publish its keyword index")
-    ingest.add_argument("directory", type=Path)
-    ingest.add_argument("--reader-build-sha256", required=True)
-    ingest.add_argument("--reader-profile-sha256", required=True)
-    ingest.add_argument("--listed-functions", type=int, required=True, help="expected page.total from a live read")
+    ingest.add_argument("--with-index-sha256", action="store_true", help="return the digest for future refreshes")
+    refresh = commands.add_parser("refresh", help="index a newer listing against a retained generation")
+    refresh.add_argument("--previous-index-sha256", required=True, help="digest retained at publication")
     query = commands.add_parser("query", help="read a page of matches from an exact saved generation")
     query.add_argument("keyword")
-    query.add_argument("--offset", type=int, default=0)
-    query.add_argument("--limit", type=int, default=10)
-    for task in (ingest, query):
+    changes = commands.add_parser("changes", help="page through the retained refresh and its citations")
+    changes.add_argument("--inputs-only", action="store_true", help="only new or changed search text")
+    for task in (ingest, refresh):
+        task.add_argument("directory", type=Path)
+        task.add_argument("--reader-build-sha256", required=True)
+        task.add_argument("--reader-profile-sha256", required=True)
+        task.add_argument("--listed-functions", type=int, required=True, help="expected page.total from a live read")
+    for task in (refresh, changes):
+        task.add_argument("--previous-revision", type=int, required=True)
+        task.add_argument("--previous-manifest-sha256", required=True)
+    for task in (query, changes):
+        task.add_argument("--offset", type=int, default=0)
+        task.add_argument("--limit", type=int, default=10)
+    for task in (ingest, query, refresh, changes):
         task.add_argument("--store", type=Path, required=True, help="existing private index directory")
         task.add_argument("--manifest-sha256", required=True)
         task.add_argument("--server", required=True, help="stable reader server ID")
@@ -195,11 +238,15 @@ def main():
         selected = selection(args)
         require(args.store.is_dir() and not args.store.is_symlink(), "expected private store directory")
         target = args.store / (args.manifest_sha256 + ".sqlite")
-        if args.action == "import":
+        if args.action in ("import", "refresh"):
             result = publish(args, selected, target)
         else:
             with read_only(target) as db:
-                result = search(db, args, selected)
+                if args.action == "changes":
+                    previous = saved_changes.previous_selection(args, selected)
+                    result = saved_changes.page(db, args, metadata(db, selected), previous)
+                else:
+                    result = search(db, args, selected)
     except InvalidExport as exc:
         message = str(exc)
     except (KeyError, TypeError, ValueError, config.ReaderError, RecursionError):
