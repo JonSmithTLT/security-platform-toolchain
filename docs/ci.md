@@ -47,17 +47,20 @@ separately. No image or archive is published.
 ## Image qualification
 
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
-manual dispatch and relevant pull requests. Check **Offline document search**
+manual dispatch and relevant pull requests. Check **Offline document search and Git comparisons**
 alongside the required SPT CI gate. A disposable Docker runner builds the
-base and Python runtime, then the document pair against each parent used by
-Compose and Make. It saves and reloads the two images on that runner,
+base and Python runtime, then the document pair and diff image against each
+parent used by Compose and Make. It saves and reloads the three images on that runner,
 verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
 with networking disabled. A separate receiving process must find the right
 sentence and version in the saved database, including after a failed retry.
+The [Git check](tasks/diff-impact.md) verifies exact paths between two commits,
+local changes and an inventory. Clean results must have a numeric zero and
+invalid comparisons must fail.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
-CPython 3.11, pip and internet access for the build. The script stages just
+CPython 3.11, Git, pip and internet access for the build. The script stages just
 the core wheel lock, leaves local build images and prints the temporary
 directory containing reports. It publishes nothing. This covers the two
 parent choices and a same-engine round trip. Qualify the actual transfer

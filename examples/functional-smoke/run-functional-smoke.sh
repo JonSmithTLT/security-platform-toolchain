@@ -549,7 +549,7 @@ finalize_artifacts rag-indexer "${OUT_DIR}/rag-indexer"
 assert_contract rag-indexer "${OUT_DIR}/rag-indexer"
 assert_file "${OUT_DIR}/rag-indexer/results/rag-indexer/raw/rag-index.sqlite"
 
-log "Diff impact inventories changed files"
+log "Diff impact inventories a source-only fixture"
 mkdir -p "${OUT_DIR}/diff-impact"
 docker run --rm --network none \
     -e JOB_ID=functional-diff-impact \

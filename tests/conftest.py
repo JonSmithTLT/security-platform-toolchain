@@ -24,7 +24,7 @@ def installed(tmp_path):
         (lib / program).chmod(0o700)
     for image in (
         "eval-runner", "schema-validator", "crash-triage", "result-normalizers",
-        "intel-ingest", "rag-indexer",
+        "intel-ingest", "rag-indexer", "diff-impact",
     ):
         directory = ROOT / "images" / image
         for program in directory.glob("*.py"):
