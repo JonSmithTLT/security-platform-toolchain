@@ -393,6 +393,10 @@ The [shared schemas](schemas/) include these interfaces.
 | `artifact-manifest.schema.json` | File manifest with checksums |
 | `tool-result.schema.json` | Normalised findings |
 | `capability.schema.json` | Definition of an offline batch task |
+| `spt-export.schema.json` | Draft evidence snapshot header and records |
+
+For text with traceable source bytes, [write and verify a sample export](docs/contributing/evidence-export.md).
+The example uses a local folder and requires no running service.
 
 ---
 

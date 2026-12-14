@@ -18,6 +18,7 @@ post-transfer check before use.
 | Which versions should move together? | [Version records](../../catalog/versions/) and [release input checks](../contributing/version-inputs.md) for the families covered |
 | What builds and starts the image? | [Make](../../Makefile), [Compose](../../docker-compose.yml) and the Dockerfile and wrapper under [images](../../images/) |
 | Which behavior is shared? | [Runtime conventions](../contributing/image-runtime.md), [common helpers](../../common/) and [artifact schemas](../../schemas/) |
+| How can another tool reuse and cite records? | [Draft evidence export](../contributing/evidence-export.md) with a writer and offline verifier |
 | What proves it? | [CI checks](../ci.md), [tests](../../tests/) and the documented checks on the delivered image |
 
 Keep existing wrapper paths and Make targets while adding task definitions.
