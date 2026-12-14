@@ -25,7 +25,8 @@ with the candidate. It does not certify an old transferred archive.
 ## Start with a transferred image
 
 The sender supplies an OCI archive, `reader.json`, `temperature.c`,
-the operating guides and `SHA256SUMS`. Work in the `delivery` directory.
+the [Linux access probe](linux-container-access.md), the operating
+guides and `SHA256SUMS`. Work in the `delivery` directory.
 Verify the digest of `SHA256SUMS` through a trusted channel before using
 it to check the files. Use Python 3.11 on the receiver to
 read the build record. The example needs a C compiler on the
@@ -40,16 +41,23 @@ image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])
 expected=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["image_id"])')
 actual=$(podman image inspect --format '{{.Id}}' "$image")
 test "${actual#sha256:}" = "${expected#sha256:}"
+python3.11 scripts/check_runtime_mounts.py --engine podman --mode mapped --parent "$PWD" "$image"
 local_run=(podman run --rm --pull=never --network=none --read-only
   --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m)
 "${local_run[@]}" "$image" doctor
 ```
 
-Expect one JSON object with `status` equal to `ok`. Compare
+The probe should report `owner_matches`, `reopened` and `deleted` as true.
+Repeat it with `--parent` pointing to each intended data filesystem.
+For standard Linux Docker, use the [Docker launch and archive instructions](linux-container-access.md#use-the-exact-flags-that-passed)
+throughout, including in the probe. A separate `doctor` result should
+have `status` equal to `ok`. Compare
 `result.profile_sha256` with `reader.json`. The first 24 characters
 of `result.build_sha256` should match the tag suffix. Check the exact Ghidra,
-Temurin, Python and MCP versions, the wheel count and UID/GID 1001.
+Temurin, Python and MCP versions and the wheel count. Compare the UID
+and GID with the probe's container IDs. Expect 1001:1001 for mapped
+Podman and the host user's numeric IDs for the Docker host launch.
 The command checks the installed compiler, JAR, classpath groups, Python
 packages and the bridge CLI help. Server compatibility needs its own test.
 
@@ -121,14 +129,17 @@ plan, built = (json.load(open(name)) for name in sys.argv[1:])
 if plan["profile_sha256"] != built["profile_sha256"]:
     sys.exit("The selected profile changed since the plan. Stop and verify the inputs.")
 PY
-mkdir -p "$work/delivery/docs/tasks" "$work/delivery/docs/contributing"
+mkdir -p "$work/delivery/docs/tasks" "$work/delivery/docs/contributing" "$work/delivery/scripts"
+cp scripts/check_runtime_mounts.py "$work/delivery/scripts/"
+cp docs/tasks/linux-container-access.md "$work/delivery/docs/tasks/"
 cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
 cp docs/tasks/ghidra-{reader,server,export}.md "$work/delivery/docs/tasks/"
 cp docs/contributing/{ghidra-results,evidence-export}.md "$work/delivery/docs/contributing/"
 cd "$work/delivery"
 image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
 podman save --format oci-archive -o reader.tar "$image"
-sha256sum reader.tar reader.json temperature.c docs/tasks/*.md docs/contributing/*.md > SHA256SUMS
+sha256sum reader.tar reader.json temperature.c scripts/check_runtime_mounts.py \
+  docs/tasks/*.md docs/contributing/*.md > SHA256SUMS
 sha256sum SHA256SUMS
 ```
 

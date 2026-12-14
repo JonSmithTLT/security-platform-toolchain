@@ -58,6 +58,9 @@ verified source. Avoid editing checksums to match an unexplained file.
    fixture. Review [the fast checks](../../tests/test_reader_profile.py).
 2. [Build and check the candidate](../tasks/ghidra-reader.md) with the exact selected base. Verify the
    running Java compiler, bridge, extension, Python and native dependencies.
+   The [Docker qualification job](../ci.md#reader-qualification) uses the
+   checked-in profile. Test a private candidate separately. Verify ownership
+   and reuse with the [receiving user's engine](../tasks/linux-container-access.md).
 3. Against a disposable authorized server, open a named saved program
    read-only with analysis disabled. Verify its revision, an annotation
    absent from the original file, [structured results and page boundaries](ghidra-results.md)

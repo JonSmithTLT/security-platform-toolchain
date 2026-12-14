@@ -11,6 +11,24 @@
 
 This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
 
+## Reader qualification
+
+The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
+runs on manual dispatch and pull requests that touch its workflow, script,
+reader profile, installer, resolver, builder, wheel lock directory, recipe
+or [mount probe](tasks/linux-container-access.md). It is outside the
+required SPT CI gate. Review the **Linux Docker reader** result when it runs.
+
+On a disposable Linux x86-64 Docker host with CPython 3.11, pip, a C compiler
+and internet access, run `bash .github/ci/qualify-reader.sh` as a non-root
+user with access to the local daemon. The [script](../.github/ci/qualify-reader.sh)
+downloads the pinned base and release inputs, checks the inputs, builds the
+candidate with networking disabled for build steps, then checks private
+bind mounts, the installed versions and a small local import. It leaves
+local images on the builder. It never pushes an image or connects to a
+Ghidra Server. Server compatibility, transferred archives and site-specific
+UID mappings require [separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
+
 ## Reproduce locally
 
 Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.
