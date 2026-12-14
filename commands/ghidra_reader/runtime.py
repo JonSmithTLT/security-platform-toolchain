@@ -3,6 +3,7 @@
 import importlib.metadata
 import os
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,6 +14,13 @@ from . import profile
 JDK = Path("/opt/jdk")
 GHIDRA = Path("/opt/ghidra")
 EXTENSION = Path("/opt/reader-extension.jar")
+VERSION = "1.0.0"
+
+
+def build_id():
+    digest = (profile.ROOT / "reader-build.sha256").read_text(encoding="ascii").strip()
+    profile.require(re.fullmatch(profile.DIGEST, digest), "missing build identity")
+    return digest
 
 
 def classpath():
@@ -44,6 +52,7 @@ def doctor():
     subprocess.run(["bridge-mcp-ghidra", "--help"], capture_output=True, check=True, timeout=30)
     return {
         "profile_sha256": profile.profile_id(config),
+        "build_sha256": build_id(),
         "ghidra": app["application.version"], "temurin": release["IMPLEMENTOR_VERSION"],
         "java_major": major, "python": platform.python_version(),
         "mcp": importlib.metadata.version("ghidra-mcp-bridge"), "wheel_count": len(packages),

@@ -24,12 +24,14 @@ def test_staged_files_and_identity(tmp_path, monkeypatch):
     assert tag == build.stage(config, assets, tmp_path / "same")
     files = {str(path.relative_to(first)) for path in first.rglob("*") if path.is_file()}
     assert files == {
-        "Dockerfile", "app/catalog/versions/ghidra-reader.json",
+        "Dockerfile", "app/catalog/versions/ghidra-reader.json", "app/reader-build.sha256",
         "app/" + str(profile.lock_path(config).relative_to(profile.ROOT)),
         *("app/" + name for name in build.SOURCES),
         *(str(Path("assets") / path.relative_to(assets)) for path in paths.values()),
     }
     assert json.loads((first / "app/catalog/versions/ghidra-reader.json").read_text()) == config
+    stamp = (first / "app/reader-build.sha256").read_text().strip()
+    assert len(stamp) == 64 and tag.endswith(stamp[:24])
     for path in (first / "app").rglob("*"):
         assert path.stat().st_mode & stat.S_IROTH
         if path.is_dir():

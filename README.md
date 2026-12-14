@@ -420,6 +420,7 @@ To try an independently versioned Ghidra and JDK together, follow the
 [headless reader build and transfer guide](docs/tasks/ghidra-reader.md).
 Then [browse and read a saved server program](docs/tasks/ghidra-server.md)
 from the command line or through the six read-only MCP tools.
+For an unattended import, [export and verify a complete function listing](docs/tasks/ghidra-export.md).
 The candidate is opt-in and leaves the standard bundle unchanged.
 
 ## Fuzzing And Triage Taxonomy

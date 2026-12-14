@@ -41,7 +41,7 @@ def main():
         return 1
     if args.task == "mcp":
         return 0
-    if args.task not in ("doctor", "describe"):
+    if args.task not in ("doctor", "describe", "export", "verify-export"):
         print(json.dumps(result, allow_nan=False))
         return 0 if result["status"] in ("ok", "empty") else 1
     print(json.dumps({"status": "ok", "result": result, "error": None}))
