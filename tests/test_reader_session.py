@@ -23,7 +23,8 @@ def rejected(result):
 
 
 class Station:
-    def __init__(self):
+    def __init__(self, addresses=ADDRESSES):
+        self.addresses = addresses
         self.opened = []
         self.fault = None
         self.queries = []
@@ -65,11 +66,11 @@ class Station:
     def open_program(self, path, auto_analyze):
         assert auto_analyze is False
         self.opened.append(path)
-        return {"name": basename(path), "path": path, "function_count": 3,
+        return {"name": basename(path), "path": path, "function_count": len(self.addresses),
                 "read_only": self.fault != "writable", "auto_analyzed": False}
 
     def list_open_programs(self):
-        programs = [{"name": basename(path), "path": path, "function_count": 3,
+        programs = [{"name": basename(path), "path": path, "function_count": len(self.addresses),
                      "is_current": path == self.opened[-1]} for path in self.opened]
         return {"count": len(programs), "programs": programs}
 
@@ -80,7 +81,7 @@ class Station:
 
     def get_metadata(self, program):
         assert program in self.opened
-        return {"program_name": basename(program), "function_count": 3}
+        return {"program_name": basename(program), "function_count": len(self.addresses)}
 
     def list_program_items(self, program, kind, offset, limit):
         assert kind == "imports" and program in self.opened and (offset, limit) == (0, 1)
@@ -91,9 +92,9 @@ class Station:
         assert program in self.opened and sort_by == "address"
         self.queries.append(program)
         rows = [{"address": a, "name": basename(program) + "_" + a, "is_external": False,
-                 "is_thunk": False} for a in ADDRESSES[offset:offset + limit]]
+                 "is_thunk": False} for a in self.addresses[offset:offset + limit]]
         return {"program": "other" if self.fault == "wrong_program" else basename(program),
-                "limit": limit, "offset": offset, "total": 3, "functions": rows,
+                "limit": limit, "offset": offset, "total": len(self.addresses), "functions": rows,
                 "count": 0 if self.fault == "count" else len(rows)}
 
     def get_functions(self, program, functions, fields):
@@ -155,6 +156,34 @@ def test_browse_open_and_page_two_programs_by_handle():
                 rejected(await reader.dispatch("functions", page(stale)))
             assert station.queries == before
         assert not station.opened
+
+    asyncio.run(exercise())
+
+
+def test_page_offset_echo_is_distinct_from_the_next_request():
+    # Only read the boundaries here. A large live repository stays outside CI.
+    addresses = [f"{i + 1:08x}" for i in range(10_027)]
+
+    async def exercise():
+        station = Station(addresses)
+        async with Reader(station, server="example") as reader:
+            opened = await reader.dispatch("open_program", selector())
+            handle = opened["records"][0]["program_id"]
+            args = {"program_id": handle, "offset": 0, "limit": 5000}
+            before = list(station.queries)
+            invalid = await reader.dispatch("functions", args)
+            rejected(invalid)
+            assert invalid["error"]["code"] == "INVALID_ARGUMENT" and station.queries == before
+
+            for start, following in ((4980, 5000), (5000, 5020), (9980, 10000),
+                                     (10000, 10020), (10020, None), (10027, None)):
+                args = {"program_id": handle, "offset": start, "limit": 20}
+                reply = await reader.dispatch("functions", args)
+                assert reply["status"] == ("ok" if start < len(addresses) else "empty")
+                assert reply["page"]["offset"] == start and reply["page"]["next_offset"] == following
+                assert reply["page"]["limit"] == 20 and reply["page"]["total"] == len(addresses)
+                assert [row["address"] for row in reply["records"]] == addresses[start:start + 20]
+                assert await reader.dispatch("functions", args) == reply
 
     asyncio.run(exercise())
 
