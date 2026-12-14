@@ -8,9 +8,11 @@ LABEL org.opencontainers.image.description="SPT diff impact image"
 
 USER root
 
+COPY images/diff-impact/diff-impact.py /usr/local/lib/spt/diff-impact.py
 COPY images/diff-impact/run-diff-impact.sh /usr/local/bin/run-diff-impact
-RUN sed -i 's/\r$//' /usr/local/bin/run-diff-impact \
-    && chmod +x /usr/local/bin/run-diff-impact
+RUN sed -i 's/\r$//' /usr/local/bin/run-diff-impact /usr/local/lib/spt/diff-impact.py \
+    && chmod 0644 /usr/local/lib/spt/diff-impact.py \
+    && chmod 0755 /usr/local/bin/run-diff-impact
 
 USER spt
 

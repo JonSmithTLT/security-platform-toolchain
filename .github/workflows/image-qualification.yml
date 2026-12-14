@@ -6,26 +6,35 @@ on:
     paths:
       - .github/workflows/image-qualification.yml
       - .github/ci/qualify-images.sh
+      - .gitattributes
       - .dockerignore
       - Makefile
       - docker-compose.yml
+      - catalog/capabilities/diff-impact.json
       - catalog/capabilities/ingest-documents.json
       - catalog/capabilities/index-documents.json
       - common/**
+      - docs/tasks/diff-impact.md
       - docs/tasks/ingest-documents.md
       - docs/tasks/index-documents.md
       - docs/tasks/offline-document-search.md
+      - examples/diff-impact/**
+      - examples/functional-smoke/run-functional-smoke.sh
       - examples/ingest-documents/**
       - examples/index-documents/**
       - images/base/**
+      - images/diff-impact/**
       - images/intel-ingest/**
       - images/python-runtime/**
       - images/python-wheelhouse-py311/**
       - images/rag-indexer/**
       - requirements/py311/core-python.lock
       - schemas/**
+      - scripts/check_smoke_job.py
+      - scripts/qualify_diff.py
       - scripts/qualify_search.py
       - tests/conftest.py
+      - tests/test_diff_impact.py
       - tests/test_search_outcomes.py
 
 permissions: {}
@@ -36,7 +45,7 @@ concurrency:
 
 jobs:
   offline:
-    name: Offline document search
+    name: Offline document search and Git comparisons
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

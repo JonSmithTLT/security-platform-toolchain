@@ -8,6 +8,7 @@ Makefile text eol=lf
 *.json text eol=lf
 requirements/ghidra/cp311/*.lock text eol=lf
 commands/saved_search.files text eol=lf
+examples/diff-impact/*.env text eol=lf
 *.md text eol=lf
 offline-bundles/out/*.tar filter=lfs diff=lfs merge=lfs -text
 data-bundles/out/*.tar filter=lfs diff=lfs merge=lfs -text

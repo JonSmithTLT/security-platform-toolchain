@@ -51,6 +51,13 @@ def check_fixture(name, root, report):
             Path(hit["File"]).name == "secrets.txt" for hit in hits
         ), "missing the expected synthetic file match")
         expect(report, finding_count=len(hits))
+    elif name == "diff-impact":
+        impact = read(root / "results/diff-impact/raw/impact.json")
+        names = impact["changed_files"]
+        require(isinstance(names, list) and "app.py" in names and "requirements.txt" in names,
+                "missing fixture inputs from inventory")
+        expect(impact, mode="inventory", changed_file_count=len(names))
+        expect(report, mode="inventory", changed_file_count=len(names))
     elif name == "replay-runner":
         expect(report, crashes_total=1, crashes_reproduced=1)
         replay = read(root / "results/replay-runner/normalized/replay-result.json")
