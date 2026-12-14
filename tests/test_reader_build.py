@@ -1,0 +1,68 @@
+"""Verify candidate isolation, identity and offline flags without building an image."""
+
+import json
+import stat
+from pathlib import Path
+
+import pytest
+
+from commands.ghidra_reader import build, profile
+
+
+def test_staged_files_and_identity(tmp_path, monkeypatch):
+    config = profile.load(profile.DEFAULT)
+    assets = tmp_path / "inputs"
+    paths = profile.paths(config, assets)
+    (assets / "wheels").mkdir(parents=True)
+    for key, path in paths.items():
+        path.write_text(key, encoding="ascii")
+    (assets / "unrelated.txt").write_text("unrelated", encoding="ascii")
+    monkeypatch.setattr(profile, "verify", lambda *args: paths)
+    first = tmp_path / "first"
+    tag = build.stage(config, assets, first)
+    assert tag.startswith("localhost/spt-ghidra-reader:")
+    assert tag == build.stage(config, assets, tmp_path / "same")
+    files = {str(path.relative_to(first)) for path in first.rglob("*") if path.is_file()}
+    assert files == {
+        "Dockerfile", "app/catalog/versions/ghidra-reader.json",
+        "app/" + str(profile.lock_path(config).relative_to(profile.ROOT)),
+        *("app/" + name for name in build.SOURCES),
+        *(str(Path("assets") / path.relative_to(assets)) for path in paths.values()),
+    }
+    assert json.loads((first / "app/catalog/versions/ghidra-reader.json").read_text()) == config
+    for path in (first / "app").rglob("*"):
+        assert path.stat().st_mode & stat.S_IROTH
+        if path.is_dir():
+            assert path.stat().st_mode & stat.S_IXOTH
+    config["temurin"]["sha256"] = "b" * 64
+    assert tag != build.stage(config, assets, tmp_path / "different")
+
+
+def test_unverified_inputs_stop_before_build(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(build.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    config = profile.load(profile.DEFAULT)
+    with pytest.raises(profile.Incompatible):
+        build.build(config, tmp_path, "podman")
+    assert calls == [["podman", "image", "inspect", config["python"]["image"]]]
+
+
+@pytest.mark.parametrize("engine,pull", [("podman", "--pull=never"), ("docker", "--pull=false")])
+def test_build_from_local_inputs(tmp_path, monkeypatch, engine, pull):
+    config = profile.load(profile.DEFAULT)
+    calls = []
+
+    def invoke(args, **kwargs):
+        assert kwargs["check"]
+        calls.append(args)
+        if args[1] == "build":
+            Path(args[args.index("--iidfile") + 1]).write_text("test-id\n")
+
+    monkeypatch.setattr(build.subprocess, "run", invoke)
+    monkeypatch.setattr(build, "stage", lambda *args: "candidate")
+    result = build.build(config, tmp_path, engine)
+    assert result == {"image_id": "test-id", "profile_sha256": profile.profile_id(config), "tag": "candidate"}
+    assert len(calls) == 2 and calls[1][:2] == [engine, "build"]
+    assert {"--network=none", pull, "READER_BASE=" + config["python"]["image"],
+            "PROFILE_SHA256=" + result["profile_sha256"]} <= set(calls[1])
+    assert not Path(calls[1][-1]).parent.exists()

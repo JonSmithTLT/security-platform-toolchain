@@ -1,0 +1,115 @@
+# Check the headless Ghidra reader offline
+
+Use this **opt-in candidate** to verify the selected Ghidra, JDK and
+Python bridge, then import a small local program in a disposable project.
+Existing image names, Make targets, Compose services and bundles stay as
+they are. The commands below use Bash and rootless Podman on Linux x86-64.
+
+## Start with a transferred image
+
+The sender supplies an OCI archive, `reader.json`, the
+[temperature example](../../examples/ghidra-reader/temperature.c) and
+this guide. Verify the files against digests received through a trusted
+channel before loading anything. Use Python 3.11 on the receiver to
+read the build record. The example needs a C compiler on the
+host. If the sender includes a trusted, precompiled `temperature` file,
+use it in place of the `cc` command.
+
+```bash
+set -euo pipefail
+podman load -i reader.tar
+image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
+expected=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["image_id"])')
+actual=$(podman image inspect --format '{{.Id}}' "$image")
+test "${actual#sha256:}" = "${expected#sha256:}"
+local_run=(podman run --rm --pull=never --network=none --read-only
+  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL
+  --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m)
+"${local_run[@]}" "$image" doctor
+```
+
+Expect one JSON object with `status` equal to `ok`. Compare
+`result.profile_sha256` with `reader.json`. Check the exact Ghidra,
+Temurin, Python and MCP versions, the wheel count and UID/GID 1001.
+The command checks the installed compiler, JAR, classpath groups, Python
+packages and the bridge CLI help. Server compatibility needs its own test.
+
+```bash
+sample=$(mktemp -d)
+cc -O0 -g -o "$sample/temperature" temperature.c
+sha256sum "$sample/temperature"
+"${local_run[@]}" -v "$sample:/sample:ro,Z" "$image" describe /sample/temperature
+```
+
+Expect `name` equal to `temperature`, the printed SHA-256, processor
+`x86` and `analysis` equal to `disabled`. The function count is what
+Ghidra sees immediately on import and varies with compiler and flags.
+The reader does not execute the program. It copies one regular file of
+1 byte to 16 MiB, disables automatic analysis, runs the packaged metadata
+script and discards the project. Allow 90 seconds for the launcher.
+Use a dedicated directory for `:Z` since Podman can relabel it.
+
+Try a missing filename. Expect exit 1 with `status` equal to `error`,
+`result` equal to `null` and `error.code` equal to `import_failed`.
+
+```bash
+if "${local_run[@]}" -v "$sample:/sample:ro,Z" "$image" describe /sample/missing; then
+  echo "Unexpected success" >&2
+  exit 1
+fi
+```
+
+If `doctor` fails, check the image ID and writable executable scratch
+space first. If only `describe` fails, retry the known example and check
+the mount, file size, available memory and permissions. A successful
+import establishes local metadata access only.
+
+## Build and transfer a candidate
+
+On a connected Linux x86-64 builder with CPython 3.11, pip, a C compiler
+and rootless Podman, work from the source root. For a different version,
+follow the [compatibility procedure](../contributing/ghidra-reader.md)
+and set `READER_PROFILE` to the path of the reviewed copy in the same shell.
+Leave `READER_PROFILE` unset for the repository default. Keep previous inputs and the
+previously accepted archive for rollback.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+profile="${READER_PROFILE:-catalog/versions/ghidra-reader.json}"
+reader=(python3.11 -m commands.ghidra_reader.profile --profile "$profile")
+"${reader[@]}" plan > "$work/plan.json"
+cat "$work/plan.json"
+base=$(python3.11 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$work/plan.json")
+podman pull "$base"
+"${reader[@]}" fetch "$work/assets"
+```
+
+With those inputs local, continue with networking disabled for build
+steps. The [builder](../../commands/ghidra_reader/build.py) copies only
+the recipe, selected assets and application files to an isolated context.
+The tag fingerprints the recipe and application, including the selected
+profile. Record the actual image ID separately. Keep enough space for
+the inputs, build layers, temporary copies and archive.
+
+```bash
+"${reader[@]}" check "$work/assets"
+python3.11 -m commands.ghidra_reader.build --engine podman --profile "$profile" \
+  "$work/assets" > "$work/reader.json"
+python3.11 - "$work/plan.json" "$work/reader.json" <<'PY'
+import json, sys
+plan, built = (json.load(open(name)) for name in sys.argv[1:])
+if plan["profile_sha256"] != built["profile_sha256"]:
+    sys.exit("The selected profile changed since the plan. Stop and verify the inputs.")
+PY
+cp examples/ghidra-reader/temperature.c docs/tasks/ghidra-reader.md "$work/"
+cd "$work"
+image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
+podman save --format oci-archive -o reader.tar "$image"
+sha256sum reader.tar reader.json temperature.c ghidra-reader.md
+```
+
+Transfer those four files. Share the digests independently. Keep the
+build inputs on the builder for future checks. Run the first section in
+a clean Podman store before promoting the candidate. To roll back, verify
+and load the retained archive and use its recorded image identity.

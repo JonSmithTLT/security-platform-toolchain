@@ -56,7 +56,7 @@ verified source. Avoid editing checksums to match an unexplained file.
 
 1. Record the candidate profile digest, target server version and test
    fixture. Review [the fast checks](../../tests/test_reader_profile.py).
-2. Build under a fresh image tag with the exact selected base. Verify the
+2. [Build and check the candidate](../tasks/ghidra-reader.md) with the exact selected base. Verify the
    running Java compiler, bridge, extension, Python and native dependencies.
 3. Against a disposable authorized server, open a named saved program
    read-only with analysis disabled. Verify its revision, an annotation
