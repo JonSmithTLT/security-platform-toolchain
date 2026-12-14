@@ -25,8 +25,9 @@ with the candidate. It does not certify an old transferred archive.
 ## Start with a transferred image
 
 The sender supplies an OCI archive, `reader.json`, `temperature.c`,
-the [Linux access probe](linux-container-access.md), the operating
-guides and `SHA256SUMS`. Work in the `delivery` directory.
+the [Linux access probe](linux-container-access.md), source files for
+[offline listing search](ghidra-export.md#search-that-exact-listing-offline),
+the operating guides and `SHA256SUMS`. Work in the `delivery` directory.
 Verify the digest of `SHA256SUMS` through a trusted channel before using
 it to check the files. Use Python 3.11 on the receiver to
 read the build record. The example needs a C compiler on the
@@ -130,6 +131,9 @@ if plan["profile_sha256"] != built["profile_sha256"]:
     sys.exit("The selected profile changed since the plan. Stop and verify the inputs.")
 PY
 mkdir -p "$work/delivery/docs/tasks" "$work/delivery/docs/contributing" "$work/delivery/scripts"
+mkdir "$work/delivery/search"
+mapfile -t search_files < commands/saved_search.files
+cp --parents -- "${search_files[@]}" "$work/delivery/search/"
 cp scripts/check_runtime_mounts.py "$work/delivery/scripts/"
 cp docs/tasks/linux-container-access.md "$work/delivery/docs/tasks/"
 cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
@@ -139,7 +143,7 @@ cd "$work/delivery"
 image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
 podman save --format oci-archive -o reader.tar "$image"
 sha256sum reader.tar reader.json temperature.c scripts/check_runtime_mounts.py \
-  docs/tasks/*.md docs/contributing/*.md > SHA256SUMS
+  docs/tasks/*.md docs/contributing/*.md "${search_files[@]/#/search/}" > SHA256SUMS
 sha256sum SHA256SUMS
 ```
 
