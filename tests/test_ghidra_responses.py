@@ -10,10 +10,10 @@ from commands.ghidra_reader.responses import output_schema, response
 
 SOURCE = {"server": "example.invalid:13100", "repository": "samples", "program_path": "/v1/weather", "revision": 4}
 PROGRAM = {"program_id": "first", "repository": "samples", "program_path": "/v1/weather",
-           "revision": 4, "function_count": 3, "read_only": True}
+           "revision": 4, "function_count": 4, "listed_function_count": 3, "import_count": 1, "read_only": True}
 FUNCTION = {"address": "001000", "name": "read_temperature", "is_thunk": False, "is_external": False,
             "signature": None, "plate_comment": None}
-PAGE = {"offset": 0, "limit": 1, "total": 3, "next_offset": 1}
+PAGE = {"offset": 0, "limit": 1, "total": 3, "next_offset": 1, "function_count": 4, "import_count": 1}
 EXAMPLES = {
     "repositories": ("repository", {"repository": "samples"}, {}),
     "browse": ("entry", {"name": "v1", "path": "/v1", "kind": "folder", "revision": None}, {}),
@@ -87,7 +87,7 @@ class ReaderResponseTests(TestCase):
                 with self.subTest(tool=tool, source=source), self.assertRaises(ValueError):
                     response(tool, rows, source=source, **options)
         for change in ({"repository": "elsewhere"}, {"program_path": "/new"}, {"revision": 5},
-                       {"read_only": False}, {"read_only": 1}, {"function_count": -1}):
+                       {"read_only": False}, {"read_only": 1}, {"function_count": -1}, {"listed_function_count": 5}):
             with self.assertRaises(ValueError):
                 response("open_program", [{**PROGRAM, **change}], source=SOURCE)
         for tool in ("open_program", "close_program"):
@@ -104,9 +104,11 @@ class ReaderResponseTests(TestCase):
         last = dict(PAGE, offset=2, limit=2, next_offset=None)
         row = dict(FUNCTION, signature="int read_temperature(void)", plate_comment="Sample")
         self.assertEqual(response("functions", [row], source=SOURCE, page=last)["status"], "ok")
-        for page in (dict(PAGE, total=0, next_offset=None), dict(PAGE, offset=3, next_offset=None)):
+        for page in (dict(PAGE, total=0, function_count=0, import_count=0, next_offset=None),
+                     dict(PAGE, offset=3, next_offset=None)):
             self.assertEqual(response("functions", source=SOURCE, page=page)["status"], "empty")
         for page in (None, {}, dict(PAGE, extra=1), dict(PAGE, offset=-1), dict(PAGE, limit=0),
+                     dict(PAGE, function_count=2), dict(PAGE, function_count=5), dict(PAGE, import_count=False),
                      dict(PAGE, limit=True), dict(PAGE, limit=21), dict(PAGE, total=3.0), dict(PAGE, next_offset=0),
                      dict(PAGE, next_offset=2), dict(PAGE, next_offset=None), dict(last, next_offset=3)):
             with self.subTest(page=page), self.assertRaises(ValueError):

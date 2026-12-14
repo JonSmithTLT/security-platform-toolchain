@@ -16,10 +16,12 @@ _POSITIVE = {"type": "integer", "minimum": 1}
 _NULL = {"type": "null"}
 _SOURCE = _object(server=_TEXT, repository=_TEXT, program_path=_TEXT, revision=_POSITIVE)
 _PAGE = _object(offset=_NUMBER, limit={**_POSITIVE, "maximum": 20}, total=_NUMBER,
+                function_count=_NUMBER, import_count=_NUMBER,
                 next_offset={"type": ["integer", "null"], "minimum": 0})
 _ERROR = _object(code={"type": "string", "pattern": r"^[A-Z][A-Z0-9_]*(?![\s\S])"})
 _PROGRAM = _object(program_id=_TEXT, repository=_TEXT, program_path=_TEXT,
-                   revision=_POSITIVE, function_count=_NUMBER, read_only={"type": "boolean", "const": True})
+                   revision=_POSITIVE, function_count=_NUMBER, listed_function_count=_NUMBER,
+                   import_count=_NUMBER, read_only={"type": "boolean", "const": True})
 _TOOLS = {
     "repositories": ("repository", _object(repository=_TEXT)),
     "browse": ("entry", _object(name=_TEXT, path=_TEXT, kind={"enum": ["folder", "program", "other"]},
@@ -95,7 +97,13 @@ def response(tool, records=None, *, source=None, page=None, error=None, partial=
     if tool == "open_program" and rows:
         if any(rows[0][key] != source[key] for key in ("repository", "program_path", "revision")):
             raise ValueError("program and source disagree")
+    if tool in ("open_program", "programs"):
+        for row in rows:
+            if not 0 <= row["function_count"] - row["listed_function_count"] <= row["import_count"]:
+                raise ValueError("inconsistent inventory counts")
     if page is not None:
+        if not 0 <= page["function_count"] - page["total"] <= page["import_count"]:
+            raise ValueError("inconsistent inventory counts")
         addresses = [int(row["address"], 16) for row in rows]
         if addresses != sorted(set(addresses)):
             raise ValueError("unordered or repeated function addresses")
