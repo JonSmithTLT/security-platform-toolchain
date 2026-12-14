@@ -416,6 +416,10 @@ should be deepened in this order:
 ingestion. `ghidra-mcp` should be a separate reusable local RE environment for
 analysts and agentic workflows.
 
+To try an independently versioned Ghidra and JDK together, follow the
+[headless reader build and transfer guide](docs/tasks/ghidra-reader.md).
+The candidate is opt-in and leaves the standard bundle unchanged.
+
 ## Fuzzing And Triage Taxonomy
 
 | Image | Responsibility |

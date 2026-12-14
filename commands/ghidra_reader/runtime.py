@@ -1,0 +1,51 @@
+"""Runtime identity checks for the installed candidate, with no server connection."""
+
+import importlib.metadata
+import os
+import platform
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import profile
+
+
+JDK = Path("/opt/jdk")
+GHIDRA = Path("/opt/ghidra")
+EXTENSION = Path("/opt/reader-extension.jar")
+
+
+def classpath():
+    jars = [EXTENSION]
+    for group in profile.GROUPS:
+        members = sorted((GHIDRA / "Ghidra" / group).glob("*/lib/*.jar"))
+        profile.require(members, "missing classpath group")
+        jars.extend(members)
+    return os.pathsep.join(str(path) for path in jars)
+
+
+def doctor():
+    config = profile.load(profile.DEFAULT)
+    profile.require(os.getuid() != 0 and platform.machine() == "x86_64", "wrong user or platform")
+    profile.require(platform.python_version() == config["python"]["version"], "Python mismatch")
+    release = profile.properties((JDK / "release").read_bytes())
+    app = profile.properties((GHIDRA / "Ghidra/application.properties").read_bytes())
+    extension = profile.properties(Path("/opt/extension.properties").read_bytes())
+    major = profile.java_compatibility(config, app, release, extension)
+    profile.require(profile.digest(EXTENSION) == config["mcp"]["jar_sha256"], "extension mismatch")
+    for tool in ["java", "javac", "jar"]:
+        subprocess.run([str(JDK / "bin" / tool), "--version"], capture_output=True, check=True, timeout=15)
+    classpath()
+    packages = profile.pins(config)
+    for package, (version, _) in packages.items():
+        profile.require(importlib.metadata.version(package) == version, "wheel version mismatch")
+    profile.require(shutil.which("bridge-mcp-ghidra") == "/opt/reader/bin/bridge-mcp-ghidra",
+                    "missing bridge command")
+    subprocess.run(["bridge-mcp-ghidra", "--help"], capture_output=True, check=True, timeout=30)
+    return {
+        "profile_sha256": profile.profile_id(config),
+        "ghidra": app["application.version"], "temurin": release["IMPLEMENTOR_VERSION"],
+        "java_major": major, "python": platform.python_version(),
+        "mcp": importlib.metadata.version("ghidra-mcp-bridge"), "wheel_count": len(packages),
+        "uid": os.getuid(), "gid": os.getgid(),
+    }

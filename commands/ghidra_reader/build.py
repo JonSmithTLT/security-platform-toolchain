@@ -1,0 +1,90 @@
+"""Build an isolated reader candidate from local, previously verified assets."""
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from . import profile
+
+
+RECIPE = "images/ghidra-mcp/Dockerfile.reader"
+SOURCES = (
+    "commands/ghidra_reader/__main__.py",
+    "commands/ghidra_reader/profile.py",
+    "commands/ghidra_reader/install.py",
+    "commands/ghidra_reader/runtime.py",
+    "commands/ghidra_reader/batch.py",
+    "commands/ghidra_reader/SptDescribe.java",
+)
+
+
+def stage(config, directory, context):
+    """Only include the documented build inputs, even if invoked from a busy checkout."""
+    verified = profile.verify(config, directory)
+    app = context / "app"
+    destination = context / "assets"
+    (destination / "wheels").mkdir(parents=True)
+    for key, path in verified.items():
+        if key != "bridge":
+            shutil.copyfile(path, destination / path.name)
+    for wheel in (directory / "wheels").iterdir():
+        shutil.copyfile(wheel, destination / "wheels" / wheel.name)
+
+    dockerfile = context / "Dockerfile"
+    shutil.copyfile(profile.ROOT / RECIPE, dockerfile)
+    lock = profile.lock_path(config).relative_to(profile.ROOT)
+    for name in [*SOURCES, lock]:
+        target = app / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(profile.ROOT / name, target)
+    record = app / profile.DEFAULT.relative_to(profile.ROOT)
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps(config, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    # COPY retains the modes from the staging host. Keep application files readable by UID 1001.
+    app.chmod(0o755)
+    fingerprint = hashlib.sha256(dockerfile.read_bytes())
+    for path in sorted(app.rglob("*")):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+        if path.is_file():
+            fingerprint.update(path.relative_to(app).as_posix().encode() + b"\0")
+            fingerprint.update(bytes.fromhex(profile.digest(path)))
+    return "localhost/spt-ghidra-reader:" + fingerprint.hexdigest()[:24]
+
+
+def build(config, directory, engine):
+    base = config["python"]["image"]
+    # Require the selected image to be present before sending a build context.
+    subprocess.run([engine, "image", "inspect", base], check=True, stdout=subprocess.DEVNULL)
+    digest = profile.profile_id(config)
+    with tempfile.TemporaryDirectory(prefix="reader-build-") as temp:
+        context = Path(temp) / "context"
+        tag = stage(config, directory, context)
+        result = Path(temp) / "image.id"
+        subprocess.run([
+            engine, "build", "--network=none", "--pull=never" if engine == "podman" else "--pull=false",
+            "--build-arg", "READER_BASE=" + base, "--build-arg", "PROFILE_SHA256=" + digest,
+            "--iidfile", str(result), "--tag", tag, str(context),
+        ], check=True, stdout=sys.stderr)
+        return {"profile_sha256": digest, "tag": tag, "image_id": result.read_text().strip()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", type=Path, default=profile.DEFAULT)
+    parser.add_argument("--engine", choices=("podman", "docker"), default="docker")
+    parser.add_argument("assets", type=Path)
+    args = parser.parse_args()
+    try:
+        result = build(profile.load(args.profile), args.assets, args.engine)
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"Reader build failed: {exc}\n")
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()
