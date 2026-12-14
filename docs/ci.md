@@ -44,6 +44,25 @@ without network access inside Rocky 8. This tests the archive round trip on
 one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
 
+## Image qualification
+
+The [image workflow](../.github/workflows/image-qualification.yml) runs on
+manual dispatch and relevant pull requests. Check **Offline document search**
+alongside the required SPT CI gate. A disposable Docker runner builds the
+base and Python runtime, then the document pair against each parent used by
+Compose and Make. It saves and reloads the two images on that runner,
+verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
+with networking disabled. A separate receiving process must find the right
+sentence and version in the saved database, including after a failed retry.
+
+To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
+the repository root on a disposable Linux x86-64 Docker host with Bash,
+CPython 3.11, pip and internet access for the build. The script stages just
+the core wheel lock, leaves local build images and prints the temporary
+directory containing reports. It publishes nothing. This covers the two
+parent choices and a same-engine round trip. Qualify the actual transfer
+and receiving user separately.
+
 ## Reproduce locally
 
 Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.

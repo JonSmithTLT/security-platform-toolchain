@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0.0",
+  "id": "ingest-documents",
+  "purpose": "Turn a local text folder into versioned JSONL chunks.",
+  "owner_role": "intel-ingest-maintainer",
+  "runtime": "intel-ingest",
+  "command": [
+    "run-intel-ingest"
+  ],
+  "kind": "batch",
+  "network": "none",
+  "mounts": [
+    {
+      "path": "/intel",
+      "mode": "ro",
+      "purpose": "An offline text folder"
+    },
+    {
+      "path": "/artifacts",
+      "mode": "rw",
+      "purpose": "Fresh directory for this job's reports and output"
+    }
+  ],
+  "environment": {
+    "INTEL_INPUT": "/intel",
+    "INTEL_DATASET": "bulletins",
+    "INTEL_VERSION": "issue-7"
+  },
+  "persistent_state": [],
+  "outputs": [
+    {
+      "path": "/artifacts/job-report.json",
+      "schema": "schemas/job-report.schema.json"
+    },
+    {
+      "path": "/artifacts/results/intel-ingest/tool-result.json",
+      "schema": "schemas/tool-result.schema.json"
+    },
+    {
+      "path": "/artifacts/results/intel-ingest/raw/chunks.jsonl"
+    },
+    {
+      "path": "/artifacts/results/intel-ingest/raw/ingest-manifest.json"
+    }
+  ],
+  "acceptance": "Require a successful job and one chunk matching the example text, source path, version and hashes. Empty input must fail.",
+  "guide": "docs/tasks/ingest-documents.md",
+  "examples": {
+    "accept": "examples/ingest-documents/accepted/releases/notes.md",
+    "reject": "examples/ingest-documents/rejected/empty.txt"
+  },
+  "test": "tests/test_search_outcomes.py"
+}
