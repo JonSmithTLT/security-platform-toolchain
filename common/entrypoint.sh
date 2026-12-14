@@ -22,7 +22,7 @@ elif [[ -f "/usr/local/lib/spt/logging.sh" ]]; then
     source "/usr/local/lib/spt/logging.sh"
 else
     # Minimal fallback so the container still boots
-    log_info()  { echo "[INFO]  $*"; }
+    log_info()  { echo "[INFO]  $*" >&2; }
     log_warn()  { echo "[WARN]  $*" >&2; }
     log_error() { echo "[ERROR] $*" >&2; }
 fi
@@ -55,6 +55,6 @@ if [[ $# -eq 0 ]]; then
     log_warn "No command supplied; starting interactive shell."
     exec /bin/bash
 else
-    log_info "Executing: $*"
+    log_info "Starting command"
     exec "$@"
 fi

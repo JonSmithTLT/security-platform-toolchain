@@ -420,6 +420,10 @@ analysts and agentic workflows.
 
 ## Contributing
 
+Start with the [image runtime conventions](docs/contributing/image-runtime.md)
+for user identity, input and output mounts, configuration, logs and state.
+For an offline batch task using the shared base, follow these steps.
+
 1. Add a new image directory under `images/<name>/`.
 2. Include a `Dockerfile` that accepts `ARG BASE_IMAGE` and inherits
    `FROM ${BASE_IMAGE}`.
