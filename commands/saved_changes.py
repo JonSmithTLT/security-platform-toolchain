@@ -81,11 +81,13 @@ class Refresh:
             "WHERE NOT EXISTS (SELECT 1 FROM main.functions AS f WHERE f.id = p.id) ORDER BY p.n"
         ):
             self.add(identifier, None, None, (start, raw, digest))
-        # One pass over the old inverted index. Map postings to their new ordinals.
+        # SQLite can start with the many NULL input_n entries and rescan all
+        # prior terms for each function. CROSS JOIN keeps the (term, n) index
+        # outermost. Look up each posting's new ordinal by stable function ID.
         self.db.execute(
             "INSERT INTO main.terms SELECT t.term, f.n FROM prior.terms AS t "
-            "JOIN prior.functions AS p ON p.n = t.n JOIN main.functions AS f ON f.id = p.id "
-            "JOIN changes AS c ON c.id = f.id WHERE c.input_n IS NULL"
+            "CROSS JOIN prior.functions AS p CROSS JOIN main.functions AS f CROSS JOIN main.changes AS c "
+            "WHERE p.n = t.n AND f.id = p.id AND c.id = f.id AND c.input_n IS NULL"
         )
         report = {"format": "spt.saved-changes/1", "rendering": RENDERING,
                   "previous": self.previous, "counts": self.counts}

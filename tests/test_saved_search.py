@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from commands import saved_search
+from commands import saved_changes, saved_search
 from commands.ghidra_reader import profile, runtime, snapshot
 from common.spt_export import verify
 from common.write_export import encode
@@ -302,6 +302,39 @@ def test_refresh_updates_citations_and_only_tokenizes_changed_text(tmp_path, run
     for term in ("station_1", "indoor"):
         run("query", term, *new, status="empty")
         assert run("query", term, *old)["page"]["total"] == 1
+
+
+def test_refresh_reuses_postings_without_per_function_scans(tmp_path, run, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    old = selection(tmp_path, listing(first, count=501))
+    before = run(*ingest(first, old, 501), "--with-index-sha256")
+    new = selection(tmp_path, listing(second, 5, count=501, note="Outside in winter"), 5)
+
+    # Count SQLite work instead of timing a shared runner. In this fixture
+    # rescanning the prior postings for every row takes millions of steps.
+    finish = saved_changes.Refresh.finish
+    ticks = 0
+
+    def progress():
+        nonlocal ticks
+        ticks += 1
+        return 0
+
+    def measured(refresh):
+        refresh.db.set_progress_handler(progress, 1000)
+        try:
+            return finish(refresh)
+        finally:
+            refresh.db.set_progress_handler(None, 0)
+
+    monkeypatch.setattr(saved_changes.Refresh, "finish", measured)
+    after = run(*refresh(second, new, before, 501))
+    assert after["refresh"]["counts"]["inputs"] == 1
+    assert 0 < ticks < 1000, f"unexpected refresh work in thousands of SQLite steps: {ticks}"
+    assert run("query", "int", *new)["page"]["total"] == 501
+    assert run("query", "station_500", *new)["records"][0]["record_id"] == "function-1f5"
+    assert run("query", "outside", *new)["page"]["total"] == 1
+    run("query", "indoor", *new, status="empty")
 
 
 def test_refresh_retry_and_no_new_inputs_across_parts(tmp_path, run):
