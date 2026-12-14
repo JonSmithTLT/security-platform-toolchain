@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0.0",
+  "id": "validate-job-report",
+  "purpose": "Check the structure of one job-report.json before importing it.",
+  "owner_role": "schema-validator-maintainer",
+  "runtime": "schema-validator",
+  "command": [
+    "run-schema-validator"
+  ],
+  "kind": "batch",
+  "network": "none",
+  "mounts": [
+    {
+      "path": "/incoming",
+      "mode": "ro",
+      "purpose": "One job-report.json to check"
+    },
+    {
+      "path": "/artifacts",
+      "mode": "rw",
+      "purpose": "Fresh directory for the validator's report and results"
+    }
+  ],
+  "environment": {
+    "VALIDATE_TARGET": "/incoming/job-report.json"
+  },
+  "persistent_state": [],
+  "outputs": [
+    {
+      "path": "/artifacts/job-report.json",
+      "schema": "schemas/job-report.schema.json"
+    },
+    {
+      "path": "/artifacts/results/schema-validator/tool-result.json",
+      "schema": "schemas/tool-result.schema.json"
+    },
+    {
+      "path": "/artifacts/results/schema-validator/raw/validation-summary.json"
+    }
+  ],
+  "acceptance": "Require a fresh validator report with the requested job ID and status success, exactly one validation of the intended file against job-report.schema.json, and zero errors. Check the input job's outcome separately.",
+  "guide": "docs/tasks/validate-job-report.md",
+  "examples": {
+    "accept": "examples/validate-job-report/valid/job-report.json",
+    "reject": "examples/validate-job-report/invalid/job-report.json"
+  },
+  "test": "tests/test_schema_validator_example.py"
+}

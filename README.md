@@ -6,6 +6,11 @@ air-gapped network without internet access. The repo provides pinned images,
 wrappers, schemas, rules, queries, and examples so external tools emit
 consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 
+**Try a task** · [Check a job report](docs/tasks/validate-job-report.md)
+with two small examples, using a preloaded image or Python.
+The [repository guide](docs/architecture/repository.md) explains how
+to find a task, its runtime, inputs, results and acceptance checks.
+
 ---
 
 ## Repository layout
@@ -13,7 +18,8 @@ consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 ```
 security-platform-toolchain/
 ├── Makefile                    # build-all, lint, test, bundle, push
-├── docker-compose.yml          # all services wired together
+├── docker-compose.yml          # Compose build and service definitions
+├── catalog/                    # explicit batch tasks and version records
 │
 ├── common/                     # shared utilities (copied into every image)
 │   ├── entrypoint.sh           # standard signal-safe entrypoint
@@ -321,9 +327,9 @@ This switches builds to `docker buildx build --load` and uses per-image
 `--cache-from/--cache-to type=registry` refs under
 `REGISTRY_CACHE_REF_PREFIX`.
 
-`make tool-catalog` generates a descriptive MCP/tool catalog under
-`artifacts/tool-catalog/` from wrapper defaults, mount-path hints, schemas, and
-MCP example metadata.
+`make tool-catalog` writes [documented tasks](docs/architecture/repository.md#find-the-task-list)
+to `artifacts/tool-catalog/task-catalog.json` alongside the existing inferred
+MCP/tool inventory. Only tasks with explicit definitions appear in that list.
 
 `make candidate-correlations` derives soft cross-tool correlation suggestions
 and emits per-tool `candidate-correlations.json` artifacts under
@@ -379,13 +385,14 @@ defined in [`common/artifact-layout.md`](common/artifact-layout.md).
 
 ## Schemas
 
-All tool images emit JSON conforming to the schemas in [`schemas/`](schemas/):
+The [shared schemas](schemas/) include these interfaces.
 
 | Schema | Purpose |
 |--------|---------|
 | `job-report.schema.json` | Top-level run report |
 | `artifact-manifest.schema.json` | File manifest with checksums |
 | `tool-result.schema.json` | Normalised findings |
+| `capability.schema.json` | Definition of an offline batch task |
 
 ---
 
@@ -431,6 +438,7 @@ For an offline batch task using the shared base, follow these steps.
    and calls `emit-job-report` at the end.
 4. Ensure the wrapper can run with Docker `--network none`.
 5. Update `Makefile`, `docker-compose.yml`, and add a `README.md` for the image.
+6. [Document the task and test its examples](docs/architecture/repository.md#add-one-offline-batch-task).
 
 ---
 
