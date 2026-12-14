@@ -36,6 +36,7 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 
 ## Maintaining the checks
 
+- Review [Ghidra version inputs](contributing/version-inputs.md) together. The static check compares the reviewed version record with the Make, Compose and Dockerfile defaults, including the archive URL template and Java major.
 - The [Python runtime contract](../tests/test_python_runtime.py) checks the declared interpreter images, wheelhouse inputs, download ABI, architecture and manifest for CPython 3.11 on Linux x86_64. It reads the current Dockerfile, Makefile and script syntax without running them. Keep these declarations and the check together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
