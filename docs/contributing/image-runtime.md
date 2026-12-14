@@ -49,5 +49,10 @@ exit status. Images that replace the entrypoint need their own checks.
 
 Before claiming an image works after transfer, run the documented command
 on a clean recipient with the advertised mounts, identity and network access.
+Use the [Linux access probe](../tasks/linux-container-access.md) on each
+target filesystem when the image has a POSIX shell, `cat` and `id`. Otherwise
+exercise the same host edit, container replacement and host delete sequence
+through the application. Create only managed directories. Preserve the
+ownership and permissions of pre-existing source trees.
 Verify a known result, an invalid input and a restart if state is retained.
 Record the exact image digest and expected outputs with the release.
