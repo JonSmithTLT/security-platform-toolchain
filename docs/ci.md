@@ -36,6 +36,7 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 
 ## Maintaining the checks
 
+- [Evidence export tests](../tests/test_evidence_export.py) cover the [draft snapshot contract](contributing/evidence-export.md). Recompute the inventory when testing a semantic error so a stale checksum cannot mask it.
 - [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
 - The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
 - Review [Ghidra version inputs](contributing/version-inputs.md) together. The static check compares the reviewed version record with the Make, Compose and Dockerfile defaults, including the archive URL template and Java major.
