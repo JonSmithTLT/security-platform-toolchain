@@ -1,0 +1,84 @@
+# Structured results for the saved-program reader
+
+This contract applies to the reader's six operations. It keeps upstream
+representation changes behind one decoder. Local image diagnostics use a
+[separate command interface](../tasks/ghidra-reader.md).
+
+## Consume one object
+
+Use the MCP `structuredContent` object. A text-only client can decode
+the matching JSON text block **once**. If both representations exist,
+they must agree. An MCP tool error or an inconsistent response invalidates
+the result. Do not attempt to extract rows from diagnostic text.
+
+```json
+{
+  "schema": "spt.tool-result/1",
+  "tool": "functions",
+  "kind": "function",
+  "status": "ok",
+  "source": {
+    "server": "example",
+    "repository": "Weather",
+    "program_path": "/v1/temperature",
+    "revision": 4
+  },
+  "records": [
+    {
+      "address": "001000",
+      "name": "read_temperature",
+      "is_thunk": false,
+      "is_external": false,
+      "signature": "int read_temperature(void)",
+      "plate_comment": null
+    }
+  ],
+  "page": {"offset": 0, "limit": 1, "total": 3, "next_offset": 1},
+  "error": null
+}
+```
+
+All eight top-level fields are required. `kind` describes every item
+in `records`. An unavailable optional field is JSON null. An absent
+annotation cannot establish that a program has no comments elsewhere.
+A server ID identifies the configured source. Bind it permanently to
+one server. The path and the numeric Ghidra revision identify the saved
+program together with that server ID and repository. A folder name like
+`v1` alone cannot establish a release.
+
+| Operation | Kind | Contents of a successful row |
+|---|---|---|
+| `repositories` | `repository` | Repository name |
+| `browse` | `entry` | Name, full path, kind and optional revision |
+| `open_program` | `program` | Session handle, repository, program path, revision, function count and read-only flag |
+| `programs` | `program` | Same fields for each open program |
+| `functions` | `function` | Flat hexadecimal address, name, two boolean flags, nullable signature and nullable plate comment |
+| `close_program` | `closed_program` | Closed session handle |
+
+The [schema factory](../../commands/ghidra_reader/responses.py) defines
+the exact keys and types per operation. A successful `open_program` or
+`functions` includes `source`. Only a successful `functions` response
+includes a non-null `page`.
+
+## Decide whether the data can be used
+
+| Status | Consumer action |
+|---|---|
+| `ok` | Accept the validated rows. Follow `next_offset` for function pages. |
+| `empty` | Accept a complete zero-row result. An offset past the end says nothing about earlier pages. |
+| `partial` | Discard this read. Keep the last complete snapshot. |
+| `error` | Stop and handle `error.code`. Keep the last complete snapshot. |
+
+Failed or incomplete reads always have `records: []`, `page: null`
+and a machine-readable error code. Never publish a snapshot if any of its
+pages failed. Keep the chosen source, total and extraction settings fixed.
+Begin at offset zero with a limit of 1 to 20. Require progress, strictly
+increasing numeric addresses across pages and the exact promised count
+at the end. Only JSON null signals the final offset.
+
+The [upstream decoder](../../commands/ghidra_reader/wire.py) accepts
+one logical object up to 8 MiB. It rejects conflicting representations,
+recursive string encodings, duplicate JSON keys, per-row errors, wrong
+types, short pages, unexpected detail keys and mismatched entry points.
+The [decoder cases](../../tests/test_ghidra_wire.py) and
+[result examples](../../tests/test_ghidra_responses.py) run offline.
