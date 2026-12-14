@@ -1,0 +1,275 @@
+"""Offline reader session checks with two synthetic saved programs."""
+
+import asyncio
+from posixpath import basename, dirname
+
+import pytest
+
+from commands.ghidra_reader.config import ReaderError
+from commands.ghidra_reader.session import Reader
+
+
+FIRST, SECOND, ALIAS = "/v2/compass", "/v2/gauge", "/v1/compass"
+ADDRESSES = ["001000", "001010", "001020"]
+
+
+def selector(path=FIRST):
+    return {"repository": "Weather", "program_path": path, "revision": 4}
+
+
+def rejected(result):
+    assert result["status"] in ("error", "partial")
+    assert result["records"] == [] and result["page"] is None and result["error"]["code"]
+
+
+class Station:
+    def __init__(self):
+        self.opened = []
+        self.fault = None
+        self.queries = []
+
+    def project_url(self, repo):
+        return f"ghidra://example.invalid:13100/{repo}"
+
+    async def call(self, tool, /, **kw):
+        return getattr(self, tool)(**kw)
+
+    def server_repositories(self):
+        return {"repositories": ["Weather"], "count": 1}
+
+    def server_repository_file(self, repo, path):
+        assert repo == "Weather" and path in (FIRST, SECOND, ALIAS)
+        return {"name": basename(path), "path": path, "type": "Program", "version": 4}
+
+    def server_repository_files(self, repo, path):
+        files = [self.server_repository_file(repo, p) for p in (FIRST, SECOND, ALIAS) if dirname(p) == path]
+        folders = ["v1", "v2"] if path == "/" else []
+        return {"repository": repo, "path": path, "folders": folders, "files": files,
+                "total_count": len(files) + len(folders)}
+
+    def open_project(self, path):
+        assert path == self.project_url("Weather")
+        return {"shared": True, "project": "Weather", "repository": "Weather"}
+
+    def close_project(self):
+        self.opened.clear()
+        return {"closed": "Weather"}
+
+    def list_project_files(self, folder):
+        files = [{"path": path, "content_type": "Program", "is_versioned": True,
+                  "is_checked_out": self.fault == "checked_out", "is_checked_out_exclusive": False,
+                  "version": 4, "latest_version": 5 if self.fault == "newer" else 4}
+                 for path in (FIRST, SECOND, ALIAS) if dirname(path) == folder]
+        return {"project_name": "Weather", "current_folder": folder, "files": files}
+
+    def open_program(self, path, auto_analyze):
+        assert auto_analyze is False
+        self.opened.append(path)
+        return {"name": basename(path), "path": path, "function_count": 3,
+                "read_only": self.fault != "writable", "auto_analyzed": False}
+
+    def list_open_programs(self):
+        programs = [{"name": basename(path), "path": path, "function_count": 3,
+                     "is_current": path == self.opened[-1]} for path in self.opened]
+        return {"count": len(programs), "programs": programs}
+
+    def close_program(self, name, save):
+        assert save is False
+        self.opened.remove(name)
+        return {"closed_count": 1}
+
+    def get_metadata(self, program):
+        assert program in self.opened
+        return {"program_name": basename(program), "function_count": 3}
+
+    def list_program_items(self, program, kind, offset, limit):
+        assert kind == "imports" and program in self.opened and (offset, limit) == (0, 1)
+        return {"program": basename(program), "kind": kind, "count": 0, "items": [],
+                "total": 0, "offset": offset, "limit": limit}
+
+    def find_functions(self, program, limit, offset, sort_by):
+        assert program in self.opened and sort_by == "address"
+        self.queries.append(program)
+        rows = [{"address": a, "name": basename(program) + "_" + a, "is_external": False,
+                 "is_thunk": False} for a in ADDRESSES[offset:offset + limit]]
+        return {"program": "other" if self.fault == "wrong_program" else basename(program),
+                "limit": limit, "offset": offset, "total": 3, "functions": rows,
+                "count": 0 if self.fault == "count" else len(rows)}
+
+    def get_functions(self, program, functions, fields):
+        assert program in self.opened and fields == "signature,plate_comment,entry_point"
+        self.queries.append(program)
+        addresses = functions.split(",")
+        rows = {a: {"address": a, "name": basename(program) + "_" + a, "entry_point": a,
+                    "signature": "int sample(void)", "plate_comment": basename(program)}
+                for a in reversed(addresses)}
+        if self.fault == "identity":
+            rows[addresses[-1]]["entry_point"] = "ffff"
+        return {"program": "other" if self.fault == "wrong_detail" else basename(program),
+                "count": len(rows), "requested": len(addresses), "functions": rows}
+
+
+async def open_saved(reader, path):
+    result = await reader.dispatch("open_program", selector(path))
+    assert result["status"] == "ok" and result["source"] == {"server": "example", **selector(path)}
+    handle = result["records"][0]["program_id"]
+    assert handle not in (path, basename(path))
+    expected = {**selector(path), "program_id": handle, "function_count": 3,
+                "listed_function_count": 3, "import_count": 0, "read_only": True}
+    assert result["records"] == [expected]
+    return handle
+
+
+def page(handle, offset=0):
+    return {"program_id": handle, "offset": offset, "limit": 2}
+
+
+def test_browse_open_and_page_two_programs_by_handle():
+    async def exercise():
+        station = Station()
+        async with Reader(station, server="example") as reader:
+            repos = await reader.dispatch("repositories", {})
+            assert repos["records"] == [{"repository": "Weather"}]
+            folder = await reader.dispatch("browse", {"repository": "Weather", "path": "/v2"})
+            assert {(row["path"], row["revision"]) for row in folder["records"]} == {(FIRST, 4), (SECOND, 4)}
+            first = await open_saved(reader, FIRST)
+            second = await open_saved(reader, SECOND)
+            listing = await reader.dispatch("programs", {})
+            assert first != second and {row["program_id"] for row in listing["records"]} == {first, second}
+            for handle, path in ((first, FIRST), (second, SECOND)):
+                result = await reader.dispatch("functions", page(handle))
+                assert result["source"] == {"server": "example", **selector(path)}
+                assert result["page"] == {"offset": 0, "limit": 2, "total": 3, "next_offset": 2,
+                                          "function_count": 3, "import_count": 0}
+                assert [row["address"] for row in result["records"]] == ADDRESSES[:2]
+                assert [row["plate_comment"] for row in result["records"]] == [basename(path)] * 2
+                assert station.queries[-2:] == [path, path]
+            last = await reader.dispatch("functions", page(first, 2))
+            assert last["page"] == {"offset": 2, "limit": 2, "total": 3, "next_offset": None,
+                                    "function_count": 3, "import_count": 0}
+            assert [row["address"] for row in last["records"]] == ADDRESSES[2:]
+            closed = await reader.dispatch("close_program", {"program_id": first})
+            assert closed["records"] == [{"program_id": first}] and station.opened == [SECOND]
+            before = list(station.queries)
+            for stale in (first, FIRST, basename(SECOND)):
+                rejected(await reader.dispatch("functions", page(stale)))
+            assert station.queries == before
+        assert not station.opened
+
+    asyncio.run(exercise())
+
+
+def test_revision_change_still_closes_both_without_saving():
+    class Changed(Station):
+        closed = []
+
+        def close_program(self, name, save):
+            self.closed.append(name)
+            return super().close_program(name, save)
+
+    async def exercise():
+        station = Changed()
+        with pytest.raises(ReaderError, match="REVISION_MISMATCH"):
+            async with Reader(station, server="example") as reader:
+                await open_saved(reader, FIRST)
+                await open_saved(reader, SECOND)
+                station.fault = "newer"
+        assert station.closed == [FIRST, SECOND] and not station.opened
+
+    asyncio.run(exercise())
+
+
+def test_duplicate_basename_cannot_replace_open_program():
+    async def exercise():
+        station = Station()
+        async with Reader(station, server="example") as reader:
+            first = await open_saved(reader, FIRST)
+            rejected(await reader.dispatch("open_program", selector(ALIAS)))
+            assert station.opened == [FIRST]
+            assert (await reader.dispatch("functions", page(first)))["status"] == "ok"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("fault", ["wrong_revision", "newer", "checked_out", "writable"])
+def test_require_pinned_saved_read_only_revision(fault):
+    async def exercise():
+        station = Station()
+        station.fault = fault
+        async with Reader(station, server="example") as reader:
+            request = selector()
+            if fault == "wrong_revision":
+                request["revision"] = 3
+            rejected(await reader.dispatch("open_program", request))
+        assert not station.opened
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("fault", ["count", "wrong_program", "wrong_detail", "identity"])
+def test_incomplete_or_misdirected_page_returns_no_rows(fault):
+    async def exercise():
+        station = Station()
+        async with Reader(station, server="example") as reader:
+            handle = await open_saved(reader, FIRST)
+            station.queries.clear()
+            station.fault = fault
+            rejected(await reader.dispatch("functions", page(handle)))
+            assert station.queries
+            assert (await reader.dispatch("programs", {}))["error"]["code"] == "SESSION_ENDED"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("import_count,item,valid", [
+    (0, None, False), (1, None, False), (1, "diagnostic", False),
+    (1, {}, False), (1, {"name": "current", "address": " "}, False),
+    (1, {"address": "EXTERNAL:01", "name": "current"}, True),
+    (2, {"address": "EXTERNAL:01", "name": "current"}, True),
+])
+def test_listing_and_metadata_have_distinct_totals(import_count, item, valid):
+    class Linked(Station):
+        def find_functions(self, **kw):
+            result = super().find_functions(**kw)
+            result["total"] = 2
+            return result
+
+        def list_program_items(self, **kw):
+            result = super().list_program_items(**kw)
+            result.update(total=import_count, count=min(1, import_count), items=[item] if import_count else [])
+            return result
+
+    async def exercise():
+        async with Reader(Linked(), server="example") as reader:
+            opened = await reader.dispatch("open_program", selector())
+            if not valid:
+                rejected(opened)
+                return
+            row, = opened["records"]
+            assert row["function_count"] == 3 and row["listed_function_count"] == 2
+            result = await reader.dispatch("functions", page(row["program_id"]))
+            assert result["page"]["total"] == 2 and result["page"]["next_offset"] is None
+            assert result["page"]["function_count"] == 3 and result["page"]["import_count"] == import_count
+
+    asyncio.run(exercise())
+
+
+def test_reject_repetition_across_pages_and_noncanonical_paths():
+    class Repeated(Station):
+        def find_functions(self, **kw):
+            result = super().find_functions(**kw)
+            if kw["offset"] == 2:
+                result["functions"][0]["address"] = ADDRESSES[1]
+                result["functions"][0]["name"] = "compass_" + ADDRESSES[1]
+            return result
+
+    async def exercise():
+        async with Reader(Repeated(), server="example") as reader:
+            for path in ("/", "compass", "//compass", "/v2/../compass", "/v2/./compass", "/v2/compass/"):
+                invalid = await reader.dispatch("open_program", selector(path))
+                assert invalid["error"]["code"] == "INVALID_ARGUMENT"
+            handle = await open_saved(reader, FIRST)
+            assert (await reader.dispatch("functions", page(handle)))["status"] == "ok"
+            rejected(await reader.dispatch("functions", page(handle, 2)))
+
+    asyncio.run(exercise())

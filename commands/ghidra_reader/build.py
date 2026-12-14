@@ -20,6 +20,14 @@ SOURCES = (
     "commands/ghidra_reader/runtime.py",
     "commands/ghidra_reader/batch.py",
     "commands/ghidra_reader/SptDescribe.java",
+    "commands/ghidra_reader/config.py",
+    "commands/ghidra_reader/responses.py",
+    "commands/ghidra_reader/routes.py",
+    "commands/ghidra_reader/saved.py",
+    "commands/ghidra_reader/service.py",
+    "commands/ghidra_reader/session.py",
+    "commands/ghidra_reader/transport.py",
+    "commands/ghidra_reader/wire.py",
 )
 
 

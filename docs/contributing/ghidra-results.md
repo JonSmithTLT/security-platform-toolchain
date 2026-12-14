@@ -33,7 +33,7 @@ the result. Do not attempt to extract rows from diagnostic text.
       "plate_comment": null
     }
   ],
-  "page": {"offset": 0, "limit": 1, "total": 3, "next_offset": 1},
+  "page": {"offset": 0, "limit": 1, "total": 3, "next_offset": 1, "function_count": 4, "import_count": 1},
   "error": null
 }
 ```
@@ -50,7 +50,7 @@ program together with that server ID and repository. A folder name like
 |---|---|---|
 | `repositories` | `repository` | Repository name |
 | `browse` | `entry` | Name, full path, kind and optional revision |
-| `open_program` | `program` | Session handle, repository, program path, revision, function count and read-only flag |
+| `open_program` | `program` | Session handle, repository, program path, revision, three separate counts and read-only flag |
 | `programs` | `program` | Same fields for each open program |
 | `functions` | `function` | Flat hexadecimal address, name, two boolean flags, nullable signature and nullable plate comment |
 | `close_program` | `closed_program` | Closed session handle |
@@ -59,6 +59,16 @@ The [schema factory](../../commands/ghidra_reader/responses.py) defines
 the exact keys and types per operation. A successful `open_program` or
 `functions` includes `source`. Only a successful `functions` response
 includes a non-null `page`.
+
+The scope of `functions` is the flat, address-sorted listing. The metadata
+count (`function_count`), listing count (`listed_function_count` on the
+program, `total` on each page) and import count (`import_count`) are
+measured independently. Page through `total`. For example, 21 listed
+rows, 26 metadata functions and 5 imports do not prove which imports
+are functions. The reader rejects a listing larger than the metadata
+count or a shortfall larger than the entire import count. It never
+fabricates the missing records. The [route guide](../tasks/ghidra-server.md)
+describes the limits of this selection.
 
 ## Decide whether the data can be used
 

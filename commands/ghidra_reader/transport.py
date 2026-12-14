@@ -1,0 +1,163 @@
+"""Supervise one local headless backend and talk to it through its pinned stdio bridge."""
+
+import asyncio
+import os
+import secrets
+import socket
+from contextlib import asynccontextmanager, suppress
+from urllib.parse import quote
+
+from . import profile, runtime, wire
+from .config import ReaderError, require
+
+
+LOOPBACK = "127.0.0.1"
+ROUTES = {
+    "server_status": set(), "server_connect": set(), "server_disconnect": set(),
+    "server_repositories": set(), "server_repository_files": {"repo", "path"},
+    "server_repository_file": {"repo", "path"}, "open_project": {"path"},
+    "list_project_files": {"folder"}, "close_project": set(),
+    "list_open_programs": set(), "open_program": {"path", "auto_analyze"},
+    "close_program": {"name", "save"}, "get_metadata": {"program"},
+    "find_functions": {"program", "offset", "limit", "sort_by"},
+    "get_functions": {"program", "functions", "fields"},
+    "list_program_items": {"program", "kind", "offset", "limit"},
+}
+
+
+class Upstream:
+    def __init__(self, client, settings):
+        self.client = client
+        self.settings = settings
+
+    def project_url(self, repository):
+        return f"ghidra://{self.settings.host}:{self.settings.port}/{quote(repository, safe='')}"
+
+    async def discover(self):
+        await self.client.initialize()
+        seen, names = set(), set()
+        cursor = None
+        while True:
+            page = await self.client.list_tools(cursor=cursor)
+            for tool in page.tools:
+                require(tool.name not in names, "BRIDGE_INCOMPATIBLE")
+                names.add(tool.name)
+                if tool.name in ROUTES:
+                    keys = ROUTES[tool.name]
+                    schema = tool.inputSchema
+                    require(keys <= set(schema.get("properties", {}))
+                            and set(schema.get("required", [])) <= keys, "BRIDGE_INCOMPATIBLE")
+            cursor = page.nextCursor
+            if cursor is None:
+                break
+            require(cursor and cursor not in seen and len(seen) < 50, "BRIDGE_INCOMPATIBLE")
+            seen.add(cursor)
+        require(ROUTES.keys() <= names, "BRIDGE_INCOMPATIBLE")
+
+    async def call(self, name, /, **arguments):
+        require(name in ROUTES and arguments.keys() == ROUTES[name], "BRIDGE_INCOMPATIBLE")
+        result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=60)
+        return wire.decode_result(result)
+
+    async def connect(self):
+        require((await self.call("server_status")).get("connected") is False, "UNEXPECTED_SESSION")
+        try:
+            login = await self.call("server_connect")
+        except wire.ProtocolError:
+            raise ReaderError("CONNECTION_FAILED") from None
+        s = self.settings
+        require(login.get("status") == "connected" and login.get("host") == s.host
+                and login.get("user") == s.username and type(login.get("port")) is int
+                and login["port"] == s.port, "CONNECTION_FAILED")
+
+    async def disconnect(self):
+        require((await self.call("server_disconnect")).get("status") == "disconnected"
+                and (await self.call("server_status")).get("connected") is False, "DISCONNECT_FAILED")
+
+
+def _environment(home):
+    return {
+        "HOME": str(home), "TMPDIR": str(home), "JAVA_HOME": str(runtime.JDK),
+        "PATH": "/opt/reader/bin:/opt/jdk/bin:/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8", "NO_PROXY": "127.0.0.1,localhost",
+        "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+def _command(s, home, token, port):
+    shared = home / "projects"
+    shared.mkdir()
+    env = dict(_environment(home), GHIDRA_SERVER_HOST=s.host, GHIDRA_SERVER_PORT=str(s.port),
+               GHIDRA_SERVER_USER=s.username, GHIDRA_SERVER_PASSWORD=s.password,
+               GHIDRA_MCP_SHARED_PROJECT_DIR=str(shared), GHIDRA_MCP_AUTH_TOKEN=token,
+               GHIDRA_MCP_ALLOW_SCRIPTS="false", GHIDRA_MCP_BIND_ADDRESS=LOOPBACK)
+    command = [
+        str(runtime.JDK / "bin/java"), "-Xmx768m", "-XX:ActiveProcessorCount=2",
+        "-Djava.awt.headless=true", "-Djava.net.preferIPv4Stack=true",
+        f"-Djava.io.tmpdir={home}", f"-Duser.home={home}", f"-Dghidra.home={runtime.GHIDRA}",
+        f"-Dghidra.cacerts={s.ca}", "-Dapplication.name=GhidraMCP",
+        "-cp", runtime.classpath(), profile.MAIN_CLASS, "--bind", LOOPBACK, "--port", str(port),
+    ]
+    return command, env
+
+
+@asynccontextmanager
+async def _backend(settings, home, token):
+    with socket.socket() as listener:
+        listener.bind((LOOPBACK, 0))
+        port = listener.getsockname()[1]
+    command, env = _command(settings, home, token, port)
+    process = await asyncio.create_subprocess_exec(
+        *command, env=env, cwd=runtime.GHIDRA, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(90):
+            while True:
+                require(process.returncode is None, "BACKEND_FAILED")
+                try:
+                    _, stream = await asyncio.open_connection(LOOPBACK, port)
+                except OSError:
+                    await asyncio.sleep(0.2)
+                else:
+                    stream.close()
+                    await stream.wait_closed()
+                    break
+        yield port
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=5)
+            except TimeoutError:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+
+
+@asynccontextmanager
+async def connected(settings, home):
+    # The full SDK is installed only inside the candidate image.
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    token = secrets.token_hex(32)
+    async with _backend(settings, home, token) as port:
+        env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
+                   GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
+                   GHIDRA_MCP_AUTH_TOKEN=token)
+        params = StdioServerParameters(
+            command="/opt/reader/bin/bridge-mcp-ghidra", args=["--transport", "stdio", "--no-lazy"],
+            env=env, cwd=home,
+        )
+        with open(os.devnull, "w") as log:
+            async with stdio_client(params, errlog=log) as (reader, writer):
+                async with ClientSession(reader, writer) as client:
+                    upstream = Upstream(client, settings)
+                    await asyncio.wait_for(upstream.discover(), timeout=60)
+                    await upstream.connect()
+                    try:
+                        yield upstream
+                    finally:
+                        await upstream.disconnect()

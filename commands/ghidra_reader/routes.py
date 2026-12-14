@@ -1,0 +1,49 @@
+"""Protocol descriptions and input checks shared by the reader CLI and MCP."""
+
+from copy import deepcopy
+
+from jsonschema import Draft7Validator
+
+from .config import require
+
+
+TEXT = {"type": "string", "minLength": 1, "maxLength": 4096}
+HANDLE = {"type": "string", "minLength": 1, "maxLength": 64}
+COUNT = {"type": "integer", "minimum": 0, "maximum": 2147483647}
+TOOLS = {
+    "repositories": ("List repositories visible to this session.", {}),
+    "browse": ("List one repository folder by canonical absolute path, starting at /.",
+               {"repository": TEXT, "path": TEXT}),
+    "open_program": ("Open a saved program read-only if its latest Ghidra revision matches. "
+                     "Use the returned program_id in this session.",
+                     {"repository": TEXT, "program_path": TEXT, "revision": {**COUNT, "minimum": 1}}),
+    "programs": ("List the open programs and their session handles.", {}),
+    "functions": ("Read one page of functions in address order. Start at offset 0 and follow next_offset.",
+                  {"program_id": HANDLE, "offset": COUNT,
+                   "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
+    "close_program": ("Release one handle without saving. The other open program remains available.",
+                      {"program_id": HANDLE}),
+}
+
+
+def input_schema(tool):
+    fields = deepcopy(TOOLS[tool][1])
+    return {"type": "object", "properties": fields, "additionalProperties": False, "required": list(fields)}
+
+
+def leaf(name):
+    return (type(name) is str and name.strip() and name.isprintable() and name not in (".", "..")
+            and "/" not in name and "\\" not in name)
+
+
+def validate(tool, arguments):
+    require(tool in TOOLS and Draft7Validator(input_schema(tool)).is_valid(arguments), "INVALID_ARGUMENT")
+    for key, value in arguments.items():
+        if key in ("revision", "limit", "offset"):
+            require(type(value) is int, "INVALID_ARGUMENT")
+        elif key == "repository":
+            require(leaf(value), "INVALID_ARGUMENT")
+        elif key in ("path", "program_path"):
+            if key == "path" and value == "/":
+                continue
+            require(value.startswith("/") and all(leaf(s) for s in value[1:].split("/")), "INVALID_ARGUMENT")

@@ -1,0 +1,197 @@
+"""One serialized reader session with at most two simultaneously open programs."""
+
+import asyncio
+import secrets
+from posixpath import basename
+
+from . import routes, saved, wire
+from .config import ReaderError, require
+from .responses import response
+
+
+def _source(server, program):
+    return {"server": server, **{k: program[k] for k in ("repository", "program_path", "revision")}}
+
+
+async def _coverage(client, path, count):
+    # Metadata, enumerated functions and imports have different scopes.
+    # Establish each total independently before exposing a handle.
+    page = await client.call("find_functions", program=path, offset=0, limit=1, sort_by="address")
+    total = page["total"]
+    require(page["program"] == basename(path) and type(total) is int and 0 <= total <= count)
+    wire.function_page(page, offset=0, limit=1, total=total)
+    imports = await client.call("list_program_items", program=path, kind="imports", offset=0, limit=1)
+    require(imports["program"] == basename(path) and imports["kind"] == "imports")
+    number = imports["total"]
+    require(type(number) is int and number >= 0 and saved.count(imports["offset"], 0)
+            and saved.count(imports["limit"], 1) and saved.count(imports["count"], min(1, number))
+            and type(imports["items"]) is list and len(imports["items"]) == imports["count"])
+    for item in imports["items"]:
+        require(type(item) is dict and all(type(item.get(key)) is str and item[key].strip()
+                                           for key in ("name", "address")))
+    require(count - total <= number, "INCONSISTENT_RESULT")
+    return dict(listed_function_count=total, import_count=number)
+
+
+async def _rows(client, program, offset, limit):
+    path, total = program["program_path"], program["listed_function_count"]
+    name = basename(path)
+    page = await client.call("find_functions", program=path, limit=limit, offset=offset, sort_by="address")
+    require(page["program"] == name, "PROGRAM_MISMATCH")
+    inventory = wire.function_page(page, offset=offset, limit=limit, total=total)
+    if not inventory:
+        return []
+    addresses = [item["address"] for item in inventory]
+    data = await client.call("get_functions", program=path, functions=",".join(addresses),
+                             fields="signature,plate_comment,entry_point")
+    require(data["program"] == name, "PROGRAM_MISMATCH")
+    details = wire.function_details(data, addresses)
+    rows = []
+    for item, detail in zip(inventory, details, strict=True):
+        require(detail["name"] == item["name"])
+        if "revision" in detail:
+            require(detail["revision"]["unsaved_changes"] is False, "UNSAFE_WORKING_COPY")
+        rows.append({
+            "name": item["name"], "address": item["address"],
+            "is_thunk": item["is_thunk"], "is_external": item["is_external"],
+            "signature": detail.get("signature"), "plate_comment": detail.get("plate_comment"),
+        })
+    return rows
+
+
+class Reader:
+    def __init__(self, upstream, server):
+        self.client = upstream
+        self.server = server
+        self.project = None
+        self.opened = {}
+        self.boundary = {}
+        self.lock = asyncio.Lock()
+        self.stopped = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.stopped = True
+        if self.project is None:
+            return
+        try:
+            failure = None
+            for handle in list(self.opened):
+                try:
+                    await self._close(handle)
+                except Exception as exc:
+                    # Still release the other program if this revision changed during the read.
+                    failure = failure or exc
+            if failure is not None:
+                raise failure
+        finally:
+            closed = await self.client.call("close_project")
+            require(closed["closed"] == self.project, "CLOSE_FAILED")
+
+    async def _open(self, repository, program_path, revision):
+        path = program_path
+        require(self.project in (None, repository), "OTHER_REPOSITORY")
+        require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
+                    for p in self.opened.values()), "DUPLICATE_NAME")
+        require(len(self.opened) < 2, "PROGRAM_LIMIT")
+        require(repository in await saved.repositories(self.client), "REPOSITORY_NOT_FOUND")
+        await saved.revision(self.client, repository, path, revision)
+        if self.project is None:
+            project = await self.client.call("open_project", path=self.client.project_url(repository))
+            self.project = repository
+            require(project["project"] == project["repository"] == repository and project["shared"] is True,
+                    "PROGRAM_MISMATCH")
+        await saved.verify_open(self.client, self.opened.values())
+        await saved.working_copy(self.client, repository, path, revision)
+        data = await self.client.call("open_program", path=path, auto_analyze=False)
+        require(data["path"] == path and data["name"] == basename(path), "PROGRAM_MISMATCH")
+        require(data["read_only"] is True and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
+        total = data["function_count"]
+        require(type(total) is int and 0 <= total <= 2147483647)
+        handle = secrets.token_hex(16)
+        program = dict(program_id=handle, repository=repository, program_path=path,
+                       revision=revision, function_count=total, read_only=True)
+        self.opened[handle] = program
+        await saved.verify_open(self.client, self.opened.values())
+        metadata = await self.client.call("get_metadata", program=path)
+        require(metadata["program_name"] == basename(path) and saved.count(metadata["function_count"], total),
+                "PROGRAM_MISMATCH")
+        program.update(await _coverage(self.client, path, total))
+        await saved.confirm(self.client, program)
+        return response("open_program", [program], source=_source(self.server, program))
+
+    async def _close(self, program_id):
+        program = self.opened[program_id]
+        closed = await self.client.call("close_program", name=program["program_path"], save=False)
+        require(saved.count(closed["closed_count"], 1)
+                and closed.get("name", program["program_path"]) == program["program_path"], "CLOSE_FAILED")
+        del self.opened[program_id]
+        self.boundary.pop(program_id, None)
+        await saved.verify_open(self.client, self.opened.values())
+        await saved.confirm(self.client, program)
+        return response("close_program", [{"program_id": program_id}])
+
+    async def _functions(self, program_id, offset, limit):
+        program = self.opened[program_id]
+        await saved.verify_open(self.client, self.opened.values())
+        rows = await _rows(self.client, program, offset, limit)
+        previous = self.boundary.get(program_id)
+        if rows and previous and offset == previous[0]:
+            require(int(rows[0]["address"], 16) > previous[1], "INCONSISTENT_RESULT")
+        await saved.confirm(self.client, program)
+        await saved.verify_open(self.client, self.opened.values())
+        total, end = program["listed_function_count"], offset + len(rows)
+        page = dict(offset=offset, limit=limit, total=total, next_offset=end if end < total else None,
+                    function_count=program["function_count"], import_count=program["import_count"])
+        if rows:
+            self.boundary[program_id] = (end, int(rows[-1]["address"], 16))
+        return response("functions", rows, source=_source(self.server, program), page=page)
+
+    async def _invoke(self, tool, arguments):
+        if tool == "repositories":
+            return response(tool, [{"repository": name} for name in await saved.repositories(self.client)])
+        if tool == "browse":
+            return response(tool, await saved.browse(self.client, **arguments))
+        if tool == "open_program":
+            return await self._open(**arguments)
+        if tool == "programs":
+            if self.project is not None:
+                await saved.verify_open(self.client, self.opened.values())
+                for program in self.opened.values():
+                    await saved.confirm(self.client, program)
+            return response(tool, list(self.opened.values()))
+        require(arguments["program_id"] in self.opened, "UNKNOWN_PROGRAM")
+        if tool == "functions":
+            return await self._functions(**arguments)
+        return await self._close(**arguments)
+
+    async def dispatch(self, tool, arguments):
+        """Accept only advertised operations. Serialize access even with concurrent MCP requests."""
+        if tool not in routes.TOOLS:
+            raise ReaderError("UNKNOWN_TOOL")
+        async with self.lock:
+            try:
+                require(not self.stopped, "SESSION_ENDED")
+                routes.validate(tool, arguments)
+                return await self._invoke(tool, arguments)
+            except ReaderError as exc:
+                code = str(exc)
+                if code in {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
+                            "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "SESSION_ENDED"}:
+                    return response(tool, error=code)
+            except asyncio.CancelledError:
+                self.stopped = True
+                raise
+            except TimeoutError:
+                code = "TIMEOUT"
+            except wire.ProtocolError as exc:
+                code = "UPSTREAM_FAILED" if str(exc) in ("UPSTREAM_ERROR", "TOOL_ERROR") else "INCONSISTENT_RESULT"
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                code = "INCONSISTENT_RESULT"
+            except Exception:
+                code = "UPSTREAM_FAILED"
+            # A cancelled or ambiguous read may have changed upstream session state.
+            self.stopped = True
+            return response(tool, error=code, partial=tool == "functions")

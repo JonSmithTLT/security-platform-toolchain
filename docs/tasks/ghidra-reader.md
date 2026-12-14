@@ -4,19 +4,22 @@ Use this **opt-in candidate** to verify the selected Ghidra, JDK and
 Python bridge, then import a small local program in a disposable project.
 Existing image names, Make targets, Compose services and bundles stay as
 they are. The commands below use Bash and rootless Podman on Linux x86-64.
+For a saved server program, complete the local checks first and then
+use the [server and MCP walkthrough](ghidra-server.md).
 
 ## Start with a transferred image
 
-The sender supplies an OCI archive, `reader.json`, the
-[temperature example](../../examples/ghidra-reader/temperature.c) and
-this guide. Verify the files against digests received through a trusted
-channel before loading anything. Use Python 3.11 on the receiver to
+The sender supplies an OCI archive, `reader.json`, `temperature.c`,
+the operating guides and `SHA256SUMS`. Work in the `delivery` directory.
+Verify the digest of `SHA256SUMS` through a trusted channel before using
+it to check the files. Use Python 3.11 on the receiver to
 read the build record. The example needs a C compiler on the
 host. If the sender includes a trusted, precompiled `temperature` file,
 use it in place of the `cc` command.
 
 ```bash
 set -euo pipefail
+sha256sum --check SHA256SUMS
 podman load -i reader.tar
 image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
 expected=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["image_id"])')
@@ -102,14 +105,20 @@ plan, built = (json.load(open(name)) for name in sys.argv[1:])
 if plan["profile_sha256"] != built["profile_sha256"]:
     sys.exit("The selected profile changed since the plan. Stop and verify the inputs.")
 PY
-cp examples/ghidra-reader/temperature.c docs/tasks/ghidra-reader.md "$work/"
-cd "$work"
+mkdir -p "$work/delivery/docs/tasks" "$work/delivery/docs/contributing"
+cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
+cp docs/tasks/ghidra-{reader,server}.md "$work/delivery/docs/tasks/"
+cp docs/contributing/ghidra-results.md "$work/delivery/docs/contributing/"
+cd "$work/delivery"
 image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
 podman save --format oci-archive -o reader.tar "$image"
-sha256sum reader.tar reader.json temperature.c ghidra-reader.md
+sha256sum reader.tar reader.json temperature.c docs/tasks/*.md docs/contributing/*.md > SHA256SUMS
+sha256sum SHA256SUMS
 ```
 
-Transfer those four files. Share the digests independently. Keep the
+Transfer the `delivery` directory. Share the digest of `SHA256SUMS`
+independently. Links to implementation and test files in the guides
+are for contributors with the corresponding source checkout. Keep the
 build inputs on the builder for future checks. Run the first section in
 a clean Podman store before promoting the candidate. To roll back, verify
 and load the retained archive and use its recorded image identity.
