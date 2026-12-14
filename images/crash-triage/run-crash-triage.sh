@@ -6,6 +6,7 @@ source /usr/local/lib/spt/logging.sh
 START_TIME=$(date +%s)
 STATUS=success
 
+mkdir -p "${ARTIFACTS_DIR}/logs"
 triage-crash 2>&1 | tee "${ARTIFACTS_DIR}/logs/crash-triage.log" || STATUS=failure
 reproduce-crash || true
 emit-triage-report

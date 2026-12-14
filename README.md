@@ -184,8 +184,8 @@ make load-bundle TAG=1.2.3
 make verify-offline TAG=1.2.3
 ```
 
-`verify-offline` starts each image with Docker networking disabled
-(`--network none`) to catch accidental runtime internet dependencies.
+`verify-offline` runs `/bin/true` in each image with Docker networking disabled
+(`--network none`). This checks image startup only.
 
 ### Run functional smoke tests
 
@@ -201,22 +201,16 @@ make offline-egress-audit \
   DATA_DIR=data-bundles/sources
 ```
 
-This creates tiny local fixtures under `artifacts/functional-smoke`, then runs
-selected images with Docker networking disabled to prove real behavior:
-Semgrep detection, result normalization, schema validation, SBOM generation,
-Gitleaks execution, Grype execution, C/C++ analysis execution, harness build
-and smoke, AFL/libFuzzer campaign execution, boofuzz protocol failure capture,
-ASAN crash triage, coverage output, YARA scanning, lightweight RE triage, intel
-ingestion, RAG indexing, diff-impact output, GitNexus real git repo indexing
-with offline Ladybug extension loading, eval execution, and Ghidra MCP runtime
-metadata.
+Each run replaces `artifacts/functional-smoke`. The [fixture guide](examples/functional-smoke/README.md)
+explains how to inspect the original producer report, separate schema validation,
+two expected negative controls and the limits of each kind of check.
 
 Smoke test levels:
 
 | Target | Purpose |
 |--------|---------|
 | `make verify-offline` | Image-only startup check. Every image starts with Docker networking disabled. |
-| `make functional-smoke` | Fixture and mounted-data check. Tiny local fixtures prove implemented tools work offline; GitNexus also requires staged Ladybug extensions from `DATA_DIR`. |
+| `make functional-smoke` | Selected offline jobs with small fixtures and output checks. GitNexus requires staged Ladybug extensions from `DATA_DIR`. |
 | `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV, Ladybug, YARA, Semgrep, CodeQL, and intel datasets. |
 | `make offline-egress-audit` | Optional observable-egress audit. Re-runs offline functional smoke and scans generated logs for outbound attempt indicators, then writes audit evidence under `artifacts/offline-egress-audit/<TAG>/`. |
 
