@@ -1,0 +1,28 @@
+# Opt-in Linux x86-64 developer image. Build with the repository root as context.
+FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
+
+LABEL org.opencontainers.image.description="Build and test C/C++ projects with Ninja presets on Rocky Linux 8"
+
+# The connected builder selects signed Rocky RPMs. Keep the resolved inventory
+# with the image so recipients can compare two builds without a package mirror.
+RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
+        cmake gcc gcc-c++ libasan libubsan ninja-build python3.11 shadow-utils \
+    && dnf clean all \
+    && groupadd --gid 1001 spt \
+    && useradd --uid 1001 --gid 1001 --no-create-home --home-dir /tmp/spt spt \
+    && mkdir -p /opt/spt \
+    && rpm -qa > /opt/spt/native-rpms.txt \
+    && LC_ALL=C sort -o /opt/spt/native-rpms.txt /opt/spt/native-rpms.txt
+
+COPY common/emit-artifact-manifest.py /opt/spt/common/
+COPY commands/native_ci.py /opt/spt/commands/
+# Build contexts can carry private file modes. A mapped caller can have any UID.
+RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands \
+    && chmod 0644 /opt/spt/common/emit-artifact-manifest.py \
+        /opt/spt/commands/native_ci.py /opt/spt/native-rpms.txt
+
+WORKDIR /opt/spt
+ENV HOME=/tmp/spt
+USER 1001:1001
+ENTRYPOINT ["/usr/bin/python3.11", "-I", "-B", "/opt/spt/commands/native_ci.py"]
+CMD ["--help"]
