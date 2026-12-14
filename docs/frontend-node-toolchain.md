@@ -123,6 +123,8 @@ Resolve the difference on the connected side before transfer.
 - Commit and enforce the lockfile in the real frontend app.
 - Playwright package dependencies are included, but browser binaries require a
   separate offline cache/import strategy.
+  Use the [offline release selector](tasks/frontend-browser-smoke.md)
+  to verify a staged package and browser pair and detect a stale UI result.
 - Raw artifact HTML should never be rendered directly; markdown/code/JSON
   viewers must sanitize or escape untrusted content.
 
