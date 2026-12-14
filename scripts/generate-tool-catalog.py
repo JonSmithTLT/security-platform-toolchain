@@ -86,6 +86,30 @@ def build_tool_entry(
     return entry
 
 
+def task_catalog(registry: str, tag: str) -> dict[str, Any]:
+    """Report explicit tasks separately from the wrapper-based inventory."""
+    images = {
+        path.parent.name: f"{registry}/spt-{path.parent.name}:{tag}"
+        for path in sorted((ROOT / "images").glob("*/Dockerfile"))
+    }
+    tasks = []
+    directory = ROOT / "catalog" / "capabilities"
+    for path in sorted(directory.glob("*.json")):
+        task = json.loads(path.read_text(encoding="utf-8"))
+        if task["id"] != path.stem or task["runtime"] not in images:
+            raise ValueError(f"Check task ID and runtime in {path.name}")
+        tasks.append(task)
+    if not tasks:
+        raise ValueError("No explicit task definitions found")
+    uncovered = sorted(images.keys() - {task["runtime"] for task in tasks})
+    return {
+        "schema_version": "1.0.0",
+        "images": images,
+        "tasks": tasks,
+        "images_without_tasks": uncovered,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--registry", required=True)
@@ -126,6 +150,9 @@ def main() -> int:
         "tools": tools,
     }
 
+    tasks = task_catalog(args.registry, args.tag)
+    tasks_out = out_dir / "task-catalog.json"
+    tasks_out.write_text(json.dumps(tasks, indent=2) + "\n", encoding="utf-8")
     json_out = out_dir / "tool-catalog.json"
     md_out = out_dir / "tool-catalog.md"
     json_out.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
@@ -135,6 +162,12 @@ def main() -> int:
         fh.write(f"- Registry: {args.registry}\n")
         fh.write(f"- Tag: {args.tag}\n")
         fh.write(f"- Tools: {len(tools)}\n\n")
+        fh.write("## Documented tasks\n\n")
+        fh.write("Guide paths are relative to the source tree. See [task-catalog.json](task-catalog.json) for mounts and acceptance criteria.\n\n")
+        for task in tasks["tasks"]:
+            fh.write(f"- `{task['id']}` ({task['runtime']}) — {task['purpose']} See `{task['guide']}`.\n")
+        fh.write("\n## Image inventory\n\n")
+        fh.write("Wrapper defaults and mount hints are inferred. Use the task guide when available.\n\n")
         fh.write("| Tool | Wrapper | Env defaults | Mount hints |\n")
         fh.write("|---|---|---:|---|\n")
         for tool in tools:
@@ -144,6 +177,7 @@ def main() -> int:
                 f"| {tool['id']} | {wrapper} | {len(tool['environment_defaults'])} | {mount_hints} |\n"
             )
 
+    print(f"Task catalog JSON: {tasks_out}")
     print(f"Tool catalog JSON: {json_out}")
     print(f"Tool catalog report: {md_out}")
     return 0

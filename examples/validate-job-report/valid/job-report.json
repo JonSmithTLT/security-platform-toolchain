@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.0.0",
+  "job_id": "example-1",
+  "tool": "example",
+  "status": "failure",
+  "timestamp": "2026-04-25T00:00:00Z"
+}
