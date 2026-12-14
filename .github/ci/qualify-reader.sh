@@ -20,14 +20,23 @@ echo "Testing host ownership and reuse across two containers"
 python3.11 scripts/check_runtime_mounts.py --engine docker --mode host --parent "$work" "$image"
 
 runner=(docker run --rm --pull=never --read-only --network=none
-    --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m
-    --user "$(id -u):$(id -g)")
-"${runner[@]}" "$image" doctor > "$work/doctor.json"
+    --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m')
+operator="$(id -u):$(id -g)"
+"${runner[@]}" --user "$operator" "$image" doctor > "$work/doctor.json"
 mkdir "$work/input"
 cc -g -O0 -o "$work/input/temperature" examples/ghidra-reader/temperature.c
-"${runner[@]}" -v "$work/input:/sample:ro,Z" "$image" describe /sample/temperature > "$work/result.json"
+mount=(-v "$work/input:/sample:ro,Z")
 
-python3.11 -I - "$work" <<'PY'
+# The runner's UID may equal the image default. A working runtime under
+# a different numeric UID must still fail to read the private input.
+other=12345
+if [[ $(id -u) == "$other" ]]; then other=12346; fi
+"${runner[@]}" --user "$other:$other" "$image" doctor > "$work/other.json"
+"${runner[@]}" --user "$other:$other" "${mount[@]}" --entrypoint /bin/sh "$image" \
+    -c 'test -d /sample && test ! -r /sample/temperature'
+"${runner[@]}" --user "$operator" "${mount[@]}" "$image" describe /sample/temperature > "$work/result.json"
+
+python3.11 -I - "$work" "$other" <<'PY'
 import hashlib
 import json
 import os
@@ -57,6 +66,9 @@ for stage in ("plan", "fetch", "checked", "reader"):
     require(read(stage)["profile_sha256"] == identity["profile_sha256"], f"{stage} profile")
 require(reader["tag"].endswith(":" + identity["build_sha256"][:24]), "build fingerprint")
 require((identity["uid"], identity["gid"]) == (os.getuid(), os.getgid()), "operator identity")
+alternate = read("other")
+require(alternate["status"] == "ok", "alternate numeric user")
+require((alternate["result"]["uid"], alternate["result"]["gid"]) == (int(sys.argv[2]),) * 2, "alternate IDs")
 sample = result["result"]
 require(sample["name"] == "temperature" and sample["processor"] == "x86", "sample name and processor")
 require(sample["analysis"] == "disabled", "import mode")
