@@ -38,7 +38,7 @@ bash .github/ci/check.sh secrets
 bash .github/ci/check.sh analyze
 ```
 
-For the contract checks use Linux, CPython 3.11 with venv support, GNU Make, cmp and flock. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository.
+For the contract checks use Linux, CPython 3.11 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository.
 
 ```bash
 venv=$(mktemp -d)
