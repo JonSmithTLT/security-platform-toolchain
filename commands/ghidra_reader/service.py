@@ -5,9 +5,13 @@ import json
 import logging
 import signal
 import sys
+import tempfile
 from builtins import BaseExceptionGroup
+from pathlib import Path
 
-from . import config, routes, transport
+from common.spt_export import InvalidExport, verify
+
+from . import config, routes, runtime, snapshot, transport
 from .responses import output_schema, response
 from .session import Reader
 
@@ -22,6 +26,12 @@ def arguments(commands):
     selection(read)
     read.add_argument("--offset", type=int, default=0)
     read.add_argument("--limit", type=int, default=10)
+    export = commands.add_parser("export", help="save one verified listing to /artifacts/NAME")
+    selection(export)
+    export.add_argument("--output", type=Path, required=True)
+    check = commands.add_parser("verify-export", help="verify an existing /artifacts/NAME without a server")
+    check.add_argument("directory", type=Path)
+    check.add_argument("--manifest-sha256", help="expected digest received independently")
 
 
 def selection(parser):
@@ -35,7 +45,7 @@ async def serve(reader):
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
 
-    server = Server("spt-ghidra-reader", version="1.0.0",
+    server = Server("spt-ghidra-reader", version=runtime.VERSION,
                     instructions="Use open_program with the exact saved path and revision. "
                                  "Keep program handles in this session. Check status before reading records.")
 
@@ -70,10 +80,11 @@ async def read_page(reader, args):
     return await reader.dispatch("functions", {"program_id": handle, "offset": args.offset, "limit": args.limit})
 
 
-async def run(home, args):
+async def run(home, args, spool=None):
+    if args.task in ("read", "export"):
+        selected = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
+        routes.validate("open_program", selected)
     if args.task == "read":
-        routes.validate("open_program", {"repository": args.repository, "program_path": args.path,
-                                         "revision": args.revision})
         # Check the requested page before opening a potentially large program.
         routes.validate("functions", {"program_id": "pending", "offset": args.offset, "limit": args.limit})
     if args.task == "browse":
@@ -88,6 +99,8 @@ async def run(home, args):
                     return await serve(reader)
                 if args.task == "read":
                     return await read_page(reader, args)
+                if args.task == "export":
+                    return await snapshot.capture(reader, selected, spool)
                 if args.task == "browse":
                     return await reader.dispatch("browse", {"repository": args.repository, "path": args.path})
                 if args.task == "repositories":
@@ -98,6 +111,8 @@ async def run(home, args):
 
 
 def error_code(exc):
+    if isinstance(exc, InvalidExport):
+        return "INVALID_EXPORT"
     if isinstance(exc, BaseExceptionGroup):
         return error_code(exc.exceptions[0])
     if isinstance(exc, config.ReaderError):
@@ -112,6 +127,8 @@ def error_code(exc):
 def report_failure(task, code):
     if task == "mcp":
         print(json.dumps({"status": "error", "error": {"code": code}}), file=sys.stderr)
+    elif task in ("export", "verify-export"):
+        print(json.dumps({"status": "error", "result": None, "error": {"code": code}}))
     else:
         print(json.dumps(response("functions" if task == "read" else task, error=code)))
     return 1
@@ -120,4 +137,11 @@ def report_failure(task, code):
 def execute(home, args):
     # The SDK and its child transports can include source content in log messages.
     logging.disable(logging.CRITICAL)
+    if args.task == "verify-export":
+        return verify(snapshot.destination(args.directory, new=False), args.manifest_sha256)
+    if args.task == "export":
+        target = snapshot.destination(args.output, new=True)
+        with tempfile.TemporaryFile(dir=home) as spool:
+            selected = asyncio.run(run(home, args, spool))
+            return snapshot.publish(target, selected, spool)
     return asyncio.run(run(home, args))

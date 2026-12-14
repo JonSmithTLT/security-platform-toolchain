@@ -26,8 +26,14 @@ SOURCES = (
     "commands/ghidra_reader/saved.py",
     "commands/ghidra_reader/service.py",
     "commands/ghidra_reader/session.py",
+    "commands/ghidra_reader/snapshot.py",
     "commands/ghidra_reader/transport.py",
     "commands/ghidra_reader/wire.py",
+    "common/emit-artifact-manifest.py",
+    "common/spt_export.py",
+    "common/write_export.py",
+    "schemas/artifact-manifest.schema.json",
+    "schemas/spt-export.schema.json",
 )
 
 
@@ -61,7 +67,12 @@ def stage(config, directory, context):
         if path.is_file():
             fingerprint.update(path.relative_to(app).as_posix().encode() + b"\0")
             fingerprint.update(bytes.fromhex(profile.digest(path)))
-    return "localhost/spt-ghidra-reader:" + fingerprint.hexdigest()[:24]
+    # Record the full recipe and source fingerprint for machine-readable exports.
+    identity = fingerprint.hexdigest()
+    stamp = app / "reader-build.sha256"
+    stamp.write_text(identity + "\n", encoding="ascii")
+    stamp.chmod(0o644)
+    return "localhost/spt-ghidra-reader:" + identity[:24]
 
 
 def build(config, directory, engine):

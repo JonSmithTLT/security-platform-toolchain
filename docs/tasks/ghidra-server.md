@@ -4,6 +4,8 @@ Use the [opt-in reader image](ghidra-reader.md) with a reachable, authorized
 Ghidra Server. First find the file by browsing, then verify a name or
 annotation saved in that program. Use the shell for individual reads or the
 stdio MCP server to keep two programs open while you work.
+Use [export](ghidra-export.md) to capture the complete listing in one
+session with a verified manifest, without a loop of CLI page requests.
 
 The pilot targets Linux x86-64, Ghidra 12.2 on both sides, a read-only
 username and password, and an explicit trust certificate. It reads

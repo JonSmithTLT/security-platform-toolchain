@@ -4,6 +4,8 @@ Use `spt.export/1-draft` when a task has text worth searching and source bytes
 worth keeping. This is a draft interchange format and a reference implementation
 in the source tree. Existing images keep their current commands and report
 formats. A build-only image need not produce this export.
+The [opt-in saved-program reader](../tasks/ghidra-export.md) can create
+and verify an export with the same writer and verifier used here.
 
 ## Try a complete snapshot
 

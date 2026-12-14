@@ -6,6 +6,21 @@ Existing image names, Make targets, Compose services and bundles stay as
 they are. The commands below use Bash and rootless Podman on Linux x86-64.
 For a saved server program, complete the local checks first and then
 use the [server and MCP walkthrough](ghidra-server.md).
+For an unattended read of a complete listing, use the
+[saved-program export](ghidra-export.md).
+
+## Moving from v0.1.2
+
+This pilot adds a separate reader. Keep the previously accepted tags,
+inputs and invocation for rollback. The following compares commands
+in the [v0.1.2 source](https://github.com/JonSmithTLT/security-platform-toolchain/tree/v0.1.2)
+with the candidate. It does not certify an old transferred archive.
+
+| Previous job | Candidate path | What stays separate |
+|---|---|---|
+| [ghidra-base](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-base/Dockerfile#L12-L31) with the Java 21 runtime | `doctor` checks a full Temurin JDK and Ghidra from one selectable profile. | Keep direct `analyzeHeadless` jobs on their original command. |
+| [ghidra-mcp](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/Makefile#L12-L15) with 12.0.4 and MCP 5.5.0 | The initial profile selects 12.2, Temurin 25.0.5.1+2 and MCP 7.1.0. Use `mcp` for six typed, read-only operations. | Rediscover tools and update clients explicitly. No desktop or writing tools are forwarded. |
+| [ghidra-exporter](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-exporter/Dockerfile#L21-L25) for local batch jobs | `export` captures the listed functions of one saved server program. `describe` reads local import metadata. | Existing local script jobs and formats stay on the original exporter. |
 
 ## Start with a transferred image
 
@@ -32,7 +47,8 @@ local_run=(podman run --rm --pull=never --network=none --read-only
 ```
 
 Expect one JSON object with `status` equal to `ok`. Compare
-`result.profile_sha256` with `reader.json`. Check the exact Ghidra,
+`result.profile_sha256` with `reader.json`. The first 24 characters
+of `result.build_sha256` should match the tag suffix. Check the exact Ghidra,
 Temurin, Python and MCP versions, the wheel count and UID/GID 1001.
 The command checks the installed compiler, JAR, classpath groups, Python
 packages and the bridge CLI help. Server compatibility needs its own test.
@@ -107,8 +123,8 @@ if plan["profile_sha256"] != built["profile_sha256"]:
 PY
 mkdir -p "$work/delivery/docs/tasks" "$work/delivery/docs/contributing"
 cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
-cp docs/tasks/ghidra-{reader,server}.md "$work/delivery/docs/tasks/"
-cp docs/contributing/ghidra-results.md "$work/delivery/docs/contributing/"
+cp docs/tasks/ghidra-{reader,server,export}.md "$work/delivery/docs/tasks/"
+cp docs/contributing/{ghidra-results,evidence-export}.md "$work/delivery/docs/contributing/"
 cd "$work/delivery"
 image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
 podman save --format oci-archive -o reader.tar "$image"
