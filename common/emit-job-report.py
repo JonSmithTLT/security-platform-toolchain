@@ -17,6 +17,7 @@ Options:
     --results-file PATH   Path to a tool-result JSON file to embed
     --manifest-file PATH  Path to an artifact-manifest JSON file to embed
     --extra KEY=VALUE     Extra top-level fields (may be repeated)
+    --extra-string KEY=VALUE  Preserve label text including leading zeros
 
 Environment variables (all overridable by CLI flags):
     JOB_ID        — unique identifier for this pipeline run
@@ -107,13 +108,14 @@ def _coerce_extra_value(value: str) -> Any:
         return value
 
 
-def _parse_extra(pairs: list[str]) -> dict[str, Any]:
+def _parse_extra(pairs: list[str], *, as_text: bool = False) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for pair in pairs or []:
         if "=" not in pair:
-            raise ValueError(f"--extra must be KEY=VALUE, got: {pair!r}")
+            option = "--extra-string" if as_text else "--extra"
+            raise ValueError(f"{option} must be KEY=VALUE, got: {pair!r}")
         k, _, v = pair.partition("=")
-        result[k.strip()] = _coerce_extra_value(v)
+        result[k.strip()] = v if as_text else _coerce_extra_value(v)
     return result
 
 
@@ -177,6 +179,13 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Extra top-level fields (repeatable)",
     )
+    parser.add_argument(
+        "--extra-string",
+        action="append",
+        metavar="KEY=VALUE",
+        default=[],
+        help="Extra text labels, preserving the exact value (repeatable)",
+    )
     args = parser.parse_args(argv)
 
     # ── Resolve output path ────────────────────────────────────────────────
@@ -194,6 +203,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # ── Build report ───────────────────────────────────────────────────────
     extra = _parse_extra(args.extra)
+    labels = _parse_extra(args.extra_string, as_text=True)
+    if extra.keys() & labels.keys():
+        parser.error("choose only one type for each extra field")
+    extra.update(labels)
     report = build_report(
         tool=args.tool,
         job_id=args.job_id,
