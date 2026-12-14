@@ -29,6 +29,21 @@ local images on the builder. It never pushes an image or connects to a
 Ghidra Server. Server compatibility, transferred archives and site-specific
 UID mappings require [separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
 
+## Native qualification
+
+The separate [Native qualification workflow](../.github/workflows/native-qualification.yml)
+runs by request or when a pull request changes the Rocky 8 recipe, build
+context exclusions, example, command, report contracts, task guide or
+qualification checks. Review **Rocky 8 build and offline tests** alongside
+the required SPT CI gate when it runs.
+
+The Linux runner builds the opt-in image with network access, saves it,
+removes its temporary tag and loads the archive into the same Docker engine.
+It checks the image ID before running the [native CI example](tasks/native-ci.md)
+without network access inside Rocky 8. This tests the archive round trip on
+one host. Qualify the receiving engine, actual project presets and mounts
+separately. No image or archive is published.
+
 ## Reproduce locally
 
 Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.
