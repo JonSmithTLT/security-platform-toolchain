@@ -1,5 +1,8 @@
 # Review Ghidra version inputs
 
+For an isolated new pairing, use the [reader candidate profile](ghidra-reader.md).
+The instructions below cover the existing base, exporter and MCP build targets.
+
 The Ghidra image maintainer owns [the version record](../../catalog/versions/ghidra.json).
 Review its release number, archive date, Java major, MCP repository and MCP
 revision together. The existing build files still supply their own defaults so
