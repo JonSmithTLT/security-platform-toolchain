@@ -50,7 +50,9 @@ RUN sed -i 's/\r$//' \
         /usr/local/bin/emit-job-report \
         /usr/local/bin/emit-artifact-manifest \
         /usr/local/bin/spt-stub-tool \
-    && chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/emit-job-report /usr/local/bin/emit-artifact-manifest /usr/local/bin/spt-stub-tool
+    && chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/emit-job-report /usr/local/bin/emit-artifact-manifest /usr/local/bin/spt-stub-tool \
+        /usr/local/share/spt/schemas \
+    && chmod 0644 /usr/local/lib/spt/logging.sh /usr/local/share/spt/schemas/*.schema.json
 
 # ── Non-root user ───────────────────────────────────────────────────────────
 RUN groupadd --gid 1001 spt && \
