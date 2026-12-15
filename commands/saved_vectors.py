@@ -261,6 +261,14 @@ class Collection:
         meta, status = self._record(job)
         return {**meta, **status}
 
+    def _measure(self, job, queries, *, limit):
+        """Read only the named ready job. The active publication can change independently."""
+        meta, status = self._record(job)
+        require(status["state"] == "ready", "job is not ready")
+        recovery = Recovery(self.db, self.points, job, meta, self.dimensions)
+        for hits in recovery.ranked(queries, limit):
+            yield {**meta, "job_id": job, "records": hits}
+
     def query(self, job, query_vector, *, limit=5, expected_record_id=None):
         """Require a unique first hit for a control query. Pass None for the active job."""
         with (self._writer() if expected_record_id is not None else nullcontext()):

@@ -11,6 +11,7 @@ from commands.ghidra_reader.profile import profile_id
 from commands.program_import import ProgramImport, _Rejected, _cite, _expect, _operation, _value
 from commands.saved_vectors import _approved
 from commands.vector_cli import Parser
+from commands.vector_recovery import pack
 from common.spt_export import InvalidExport, decode, read_small, require
 
 
@@ -64,15 +65,19 @@ def evaluate(api, job, snapshot, receipt, cases, client, *, limit=5):
     index, _, _ = _approved(snapshot, api.store, receipt)
     cases, known = _validate(cases, index, client.profile["max_input_bytes"])
     measured = []
-    for case in cases:
-        try:
-            query = client.query(case["question"])
-        except EmbeddingError as exc:
-            raise _Rejected(exc.code) from None
-        with api.jobs._open() as collection:
-            page = collection.query(job, api.jobs._vector(query), limit=limit)
-        result = _cite(job, snapshot, receipt, page)
-        measured.append(_measure(case, result["records"]))
+    with api.jobs._open() as collection:
+        queries = []
+        for case in cases:
+            try:
+                query = client.query(case["question"])
+            except EmbeddingError as exc:
+                raise _Rejected(exc.code) from None
+            # Validate immediately and freeze bytes before another client call.
+            queries.append(pack(api.jobs._vector(query), collection.dimensions))
+        pages = collection._measure(job, queries, limit=limit)
+        for case, page in zip(cases, pages, strict=True):
+            result = _cite(job, snapshot, receipt, page)
+            measured.append(_measure(case, result["records"]))
     return {
         "job_id": job, "source": receipt["source"], "manifest_sha256": receipt["manifest_sha256"],
         "index_sha256": receipt["index_sha256"], "profile_sha256": api.jobs.profile_sha256,

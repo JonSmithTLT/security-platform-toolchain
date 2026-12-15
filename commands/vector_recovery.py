@@ -7,6 +7,7 @@ import sqlite3
 import struct
 import uuid
 from dataclasses import dataclass
+from operator import mul
 
 from commands import saved_changes
 from commands.ghidra_reader.profile import profile_id
@@ -133,25 +134,33 @@ class Recovery:
         self.dimensions = dimensions
         self.generation = profile_id(meta)
 
-    def _member(self, row):
-        identifier, start, raw, digest, expected_input = row
+    def _member(self, row, key, digest, receipt):
+        identifier, start, raw, evidence_sha, expected_input = row
         data = decode(raw)
         text = saved_changes.keywords(data)
-        reference = saved_changes.reference(start, raw, digest, text)
+        reference = saved_changes.reference(start, raw, evidence_sha, text)
         require(reference["input_sha256"] == expected_input, "stored input mismatch")
         profile = self.meta["profile_sha256"]
-        key = profile_id([profile, expected_input])
         chunk = profile_id([self.meta["source_id"], self.meta["source"]["revision"],
                             self.meta["manifest_sha256"], identifier, reference])
         point = str(uuid.UUID(hex=profile_id([self.generation, chunk])[:32]))
         payload = {"generation": self.generation, "chunk_id": chunk, "profile_sha256": profile,
                    "input_sha256": expected_input}
         hit = {"record_id": identifier, "point_id": point, "chunk_id": chunk, "data": data, **reference}
-        expected = self.db.execute("SELECT sha FROM digests WHERE key=?", (key,)).fetchone()
-        receipt = self.db.execute("SELECT point, sha FROM links WHERE job=? AND id=?",
-                                  (self.job, identifier)).fetchone()
-        require(receipt is None or (expected and receipt == (point, expected[0])), "conflicting vector link")
-        return Member(text, key, hit, payload, expected[0] if expected else None, receipt is not None)
+        require(receipt is None or (digest and receipt == (point, digest)), "conflicting vector link")
+        return Member(text, key, hit, payload, digest, receipt is not None)
+
+    def _members(self, group):
+        # Each lookup has at most BATCH keys. Match by identity, then retain
+        # listing order even when the database returns rows in another order.
+        keys = [profile_id([self.meta["profile_sha256"], row[-1]]) for row in group]
+        marks = ",".join("?" for _ in group)
+        digests = dict(self.db.execute(f"SELECT key, sha FROM digests WHERE key IN ({marks})", keys))
+        links = self.db.execute(f"SELECT id, point, sha FROM links WHERE job=? AND id IN ({marks})",
+                                [self.job, *(row[1] for row in group)])
+        receipts = {identifier: (point, digest) for identifier, point, digest in links}
+        return [self._member(row[1:], key, digests.get(key), receipts.get(row[1]))
+                for row, key in zip(group, keys, strict=True)]
 
     def _fetch(self, batch, *, readback=False):
         ids = [item.hit["point_id"] for item in batch]
@@ -171,7 +180,7 @@ class Recovery:
     def batches(self):
         count = 0
         for group in member_batches(self.db, self.job):
-            batch = [self._member(row[1:]) for row in group]
+            batch = self._members(group)
             self._fetch(batch)
             count += len(batch)
             yield batch
@@ -179,12 +188,16 @@ class Recovery:
 
     def _missing(self, writes):
         missing = {}
+        if not writes:
+            return missing
+        keys = [item.key for item in writes]
+        marks = ",".join("?" for _ in keys)
+        cached = dict(self.db.execute(f"SELECT key, vector FROM cache WHERE key IN ({marks})", keys))
         for item in writes:
-            cached = self.db.execute("SELECT vector FROM cache WHERE key=?", (item.key,)).fetchone()
-            if cached is None:
+            if item.key not in cached:
                 missing.setdefault(item.key, []).append(item)
                 continue
-            raw, = cached
+            raw = cached[item.key]
             require(sha(raw) == item.digest, "damaged vector cache")
             item.vector = unpack(raw, self.dimensions)
         return missing
@@ -251,14 +264,50 @@ class Recovery:
                 yield item
 
     def search(self, vector, limit):
+        return next(self.ranked([pack(vector, self.dimensions)], limit))
+
+    def ranked(self, queries, limit):
+        """Yield exact result pages for packed queries after one fully verified scan."""
         require(type(limit) is int and 1 <= limit <= 20, "invalid result limit")
-        query = unpack(pack(vector, self.dimensions), self.dimensions)
-        length = math.hypot(*query)
+        require(1 <= len(queries) <= 32, "invalid query count")
+        rankings = []
+        for raw in queries:
+            query = unpack(raw, self.dimensions)
+            rankings.append((query, math.hypot(*query), []))
+        for position, item in enumerate(self.verified()):
+            length = math.hypot(*item.vector)
+            for query, norm, heap in rankings:
+                # Both vectors were unpacked against the same dimension.
+                score = math.fsum(map(mul, item.vector, query)) / (length * norm)
+                if len(heap) == limit and score <= heap[0][0]:
+                    continue
+                hit = {**item.hit, "score": score, "vector_sha256": item.digest}
+                if len(queries) > 1:
+                    del hit["data"]
+                # Earlier listing rows win equal scores, including at the cutoff.
+                entry = (score, -position, hit)
+                if len(heap) < limit:
+                    heapq.heappush(heap, entry)
+                else:
+                    heapq.heapreplace(heap, entry)
 
-        def ranked():
-            for item in self.verified():
-                score = math.fsum(a * b for a, b in zip(item.vector, query, strict=True))
-                score /= math.hypot(*item.vector) * length
-                yield {**item.hit, "score": score, "vector_sha256": item.digest}
+        for _, _, heap in rankings:
+            hits = [hit for _, _, hit in sorted(heap, reverse=True)]
+            heap.clear()
+            if len(queries) > 1:
+                self._read_page(hits)
+            yield hits
 
-        return heapq.nlargest(limit, ranked(), key=lambda hit: hit["score"])
+    def _read_page(self, hits):
+        # Keep large function comments out of the per-question heaps. Reopen
+        # only one winning page at a time and bind it to the bytes we scored.
+        marks = ",".join("?" for _ in hits)
+        rows = self.db.execute(f"SELECT id, raw FROM members WHERE job=? AND id IN ({marks})",
+                               [self.job, *(hit["record_id"] for hit in hits)])
+        records = dict(rows)
+        for hit in hits:
+            raw = records.get(hit["record_id"])
+            require(isinstance(raw, bytes) and sha(raw) == hit["evidence"]["sha256"], "changed result record")
+            # The same result can win several questions. Keep each citation independent.
+            hit["evidence"] = hit["evidence"].copy()
+            hit["data"] = decode(raw)

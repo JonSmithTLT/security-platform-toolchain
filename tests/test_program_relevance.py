@@ -1,15 +1,18 @@
 """Test pre-publication measurements independently of the encoder service."""
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 
 import pytest
 
 from commands import program_relevance as review
 from commands.embedding_client import EmbeddingError
 from commands.program_import import ProgramImport
-from test_program_import import INDOOR_ROW, V4, approval, dispatch
-from test_saved_jobs import EMPTY, ok, query
+from commands.vector_recovery import SQLitePoints
+from test_program_import import INDOOR_ROW, OUTDOOR_ROW, V4, approval, dispatch
+from test_saved_jobs import EMPTY, V5, ok, query
 from test_saved_vectors import INDOOR, MODEL, OUTDOOR
 
 
@@ -96,6 +99,118 @@ def test_case_changes_during_a_request_do_not_change_later_inputs(ready):
     assert client.seen == [case["question"] for case in CASES]
     assert report["cases_sha256"] == review.profile_id(CASES) != review.profile_id(cases)
     assert report["query_inputs"] == 3
+
+
+def test_one_verified_scan_matches_independent_rankings(tmp_path, monkeypatch):
+    snapshot = tmp_path / "export"
+    for name in ("state", "store"):
+        (tmp_path / name).mkdir(mode=0o700)
+    api = ProgramImport(tmp_path / "state", tmp_path / "store", MODEL)
+    staged = ok(api.prepare("a", snapshot, V4, **approval(snapshot, count=65)))
+    receipt = staged["receipt"]
+
+    # Only the final record matches the second axis. Negating that axis
+    # creates a tie across the batch boundary with one worse score.
+    def encode(texts):
+        return [dict(index=i, embedding=OUTDOOR if "station_64(" in text else INDOOR)
+                for i, text in enumerate(texts)]
+
+    assert dispatch(api, snapshot, receipt, staged["job"], encode)["state"] == "ready"
+    vectors = {"first": INDOOR, "last": OUTDOOR, "tie": [0, -1, 0], "mixed": [0.25, 0.3, 0.9]}
+    cases = [dict(id=str(i), question=name, expected_record_id="function-41" if name == "last" else None)
+             for i, name in enumerate(list(vectors) * 8)]
+    with api.jobs._open() as c:
+        pages = {name: c.query("a", vector, limit=20)["records"] for name, vector in vectors.items()}
+
+    class ReusingClient(Client):
+        buffer = []
+
+        def query(self, question):
+            self.seen.append(question)
+            self.buffer[:] = vectors[question]
+            return query(api.jobs, self.buffer)
+
+    reads = []
+    fetch = SQLitePoints.fetch
+
+    def counted(points, ids):
+        reads.append(len(ids))
+        return fetch(points, ids)
+
+    monkeypatch.setattr(SQLitePoints, "fetch", counted)
+    client = ReusingClient(api.jobs)
+    report = ok(review.evaluate(api, "a", snapshot, receipt, cases, client, limit=20))
+    assert reads == [32, 32, 1]
+    assert client.seen == [case["question"] for case in cases]
+    assert report["unique_first"] == report["known"] == 8
+    assert report["cases"] == [review._measure(case, pages[case["question"]]) for case in cases]
+    first = report["cases"][0]["records"][0]["evidence"]
+    repeat = report["cases"][4]["records"][0]["evidence"]
+    assert first == repeat and first is not repeat
+    assert [row["record_id"] for row in report["cases"][2]["records"]] == [
+        f"function-{i:x}" for i in range(1, 21)]
+    assert ok(api.jobs.active()) == EMPTY
+    assert ok(api.jobs.status("a"))["checked_record_id"] is None
+
+
+def test_damage_outside_every_result_page_discards_entire_report(ready):
+    api, job, snapshot, receipt = ready
+    with api.jobs._open() as c:
+        c.status(job)
+        with c.db:
+            c.db.execute("DELETE FROM links WHERE job=? AND id='function-5'", (job,))
+    report = review.evaluate(*ready, CASES, Client(api.jobs), limit=2)
+    assert report == {"status": "error", "result": None, "error": {"code": "INVALID_REQUEST_OR_DATA"}}
+    assert ok(api.jobs.active()) == EMPTY
+
+
+def test_invalid_vector_stops_before_next_question(ready):
+    class BrokenClient(Client):
+        def query(self, question):
+            self.seen.append(question)
+            return query(ready[0].jobs, [float("inf"), 0, 0])
+
+    client = BrokenClient(ready[0].jobs)
+    report = review.evaluate(*ready, CASES, client)
+    assert report["status"] == "error" and report["result"] is None
+    assert client.seen == ["indoor reading"]
+
+
+def test_publication_change_between_questions_cannot_redirect_the_scan(ready, tmp_path):
+    api, job, snapshot, receipt = ready
+    ok(api.publish(job, snapshot, receipt, query(api.jobs, INDOOR),
+                   expected_record=INDOOR_ROW, expected_revision=0))
+    before = ok(review.evaluate(*ready, CASES, Client(api.jobs)))
+    changed = tmp_path / "changed"
+    second = ok(api.prepare("b", changed, V5, previous=receipt,
+                            **approval(changed, 5, note="Outdoor", count=5)))
+    dispatch(api, changed, second["receipt"], second["job"])
+
+    class PublishingClient(Client):
+        def query(self, question):
+            if len(self.seen) == 1:
+                ok(api.publish("b", changed, second["receipt"], query(api.jobs, OUTDOOR),
+                               expected_record=OUTDOOR_ROW, expected_revision=1))
+            return super().query(question)
+
+    assert ok(review.evaluate(*ready, CASES, PublishingClient(api.jobs))) == before
+    assert ok(api.jobs.active()) == {"job_id": "b", "revision": 2}
+
+
+def test_winner_changed_after_read_cannot_be_returned(ready, monkeypatch):
+    api, job, _, _ = ready
+    fetch = SQLitePoints.fetch
+
+    def change_record(points, ids):
+        result = fetch(points, ids)
+        with closing(sqlite3.connect(api.state / "state.sqlite")) as db, db:
+            db.execute("DELETE FROM members WHERE job=? AND id='function-1'", (job,))
+        return result
+
+    monkeypatch.setattr(SQLitePoints, "fetch", change_record)
+    report = review.evaluate(*ready, CASES, Client(api.jobs))
+    assert report == {"status": "error", "result": None, "error": {"code": "INVALID_REQUEST_OR_DATA"}}
+    assert ok(api.jobs.active()) == EMPTY
 
 
 def test_hold_on_unknown_control_or_configuration_before_sending(ready):

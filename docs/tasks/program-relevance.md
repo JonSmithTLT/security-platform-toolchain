@@ -71,9 +71,18 @@ jq -e 'select(.status == "ok") | .result |
 An application can call `commands.program_relevance.evaluate(api, job,
 snapshot, receipt, cases, client, limit=5)` with the same `ProgramImport`
 instance and a decoded list. An error returns a stable code and no partial
-report. Inspect the saved JSON even on a nonzero exit. Earlier requests may
-already have reached the gateway. Budget one query per case and a local
-scan of the listing per question. No document embeddings are requested.
+report. Inspect the saved JSON even on a nonzero exit. Budget one query
+per case and zero document embeddings. The client validates each query
+vector before requesting the next. All approved questions can reach the
+gateway before the local scan discovers a damaged point.
+
+The check scans the named job once. It verifies every link and point,
+even those outside every result page. It still computes one cosine score
+per function per question. Each question keeps only its best `limit`
+matches, with earlier listing rows first on equal scores. The client
+reopens each winning page and checks the cited bytes before returning
+the report. A different publication becoming active cannot redirect the
+check to another job.
 
 * Compare `unique_first` and `found_in_page` to `known`. A tie can count
   as found but cannot count as a unique first hit. `position` is one-based
