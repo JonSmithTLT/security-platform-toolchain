@@ -183,6 +183,11 @@ verified reader pair and its matching request. Start again without a cursor.
 
 ## Follow callers and plan tests
 
+Have a proposed caller and callee? The optional
+[call check](source-calls.md) joins two file-qualified symbols to the
+same Git commit and keeps literal test references available on a graph
+miss. It has a separate transfer recipe in the SPT checkout.
+
 Use the [GitNexus receiver](gitnexus-reuse.md) when you need graph evidence.
 Verify the same repository, commit and saved generation before following
 callers. Use `context` with an explicit `repo`, `name` and `file_path` to

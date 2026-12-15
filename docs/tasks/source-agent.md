@@ -179,3 +179,9 @@ claiming that the test passed.
    test directory even when the graph returns no tests. If the index
    is stale or unavailable, report the literal evidence and the remaining
    question. Keep suggested tests distinct from tests found and tests run.
+
+For a repeatable check, give the operator the repository ID, exact commit,
+caller and callee names and paths, and a test path if present. The optional
+[call check](source-calls.md) in the SPT checkout can return static evidence
+and Git citations. Keep the operator's image and generation selections
+outside the agent session.

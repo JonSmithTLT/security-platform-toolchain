@@ -190,14 +190,22 @@ Choose a repository explicitly when several are registered. A local
 declaration alone cannot identify an implementation in another project.
 
 For a different project, make a private standalone copy of its exact
-commit. Use a fresh state directory, create the empty `project/.gitnexus`
-mount point and empty sibling `index` and `registry` directories. Repeat
-the launch with `GITNEXUS_MODE=analyze`, `GITNEXUS_ANALYZE_ARGS=--skip-agents-md --name sample`
-as one environment value, and writable index and registry mounts. Keep the
-source itself read-only. Check the job, registry, metadata, commit and
-a known relationship before reusing those two mounts read-only. The
+commit. Check its versioned `.gitignore` for a `.gitnexus` entry.
+GitNexus 1.6.3 can fail trying to write `/workspace/.gitignore` on a
+read-only mount and still leave an index and registry. Keep the source
+read-only and use Git search if analysis fails. Use a fresh state
+directory, create the empty `project/.gitnexus` mount point and empty
+sibling `index`, `registry` and `build` directories. Set `out="$state/build"`
+for the analysis launch. Use `GITNEXUS_MODE=analyze`, `JOB_ID=build`,
+`GITNEXUS_ANALYZE_ARGS=--skip-agents-md --name sample` as one environment
+value, and writable index and registry mounts. Require exit zero,
+`build/job-report.json` with `status=success`, `mode=analyze`,
+`exit_code=0` and `index_present=true`. Check the registry, metadata,
+commit and a known relationship before reusing those two mounts read-only.
+Retain the success evidence with the qualified state. The
 receiver's stale-state controls are specific to its sample. For other
-projects, implement equivalent checks in your launcher. Never reuse an
+projects, use the optional [call check](source-calls.md) from the SPT
+checkout or implement equivalent checks in your launcher. Never reuse an
 index for a different commit or worktree without requalification.
 
 ## Interpret failures and roll back

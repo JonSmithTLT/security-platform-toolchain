@@ -127,7 +127,7 @@ def save(path, obj):
     stage.replace(path)
 
 
-def generation(folder, commit, profile):
+def snapshot(folder, commit, profile, repository):
     """Bind the real index and the separate provider registry to an exact clean worktree."""
     project, index, registry = folder / "project", folder / "index", folder / "registry"
     require(git(project, "rev-parse", "HEAD") == commit, "STALE_COMMIT")
@@ -137,7 +137,7 @@ def generation(folder, commit, profile):
     rows, meta = read(registry / "registry.json"), read(index / "meta.json")
     require(isinstance(rows, list) and len(rows) == 1, "WRONG_REGISTRY")
     entry = rows[0]
-    require(meta["repoPath"] == entry["path"] == mcp.TARGET and entry["name"] == mcp.REPOSITORY
+    require(meta["repoPath"] == entry["path"] == mcp.TARGET and entry["name"] == repository
             and entry["storagePath"] == mcp.TARGET + "/.gitnexus"
             and meta["lastCommit"] == entry["lastCommit"] == commit
             and meta["indexedAt"] == entry["indexedAt"] and meta["indexedAt"]
@@ -152,12 +152,19 @@ def generation(folder, commit, profile):
     require(any(size and (key == "index/lbug" or key.startswith("index/lbug/"))
                 for key, (size, _) in files.items()), "EMPTY_INDEX")
     identity = owner(project)
-    text = git(project, "show", f"{commit}:{mcp.SOURCE}")
-    target, = (name for name in CALLEES if f"return {name}(x);" in text)
     return dict(commit=commit, tree=git(project, "rev-parse", "HEAD^{tree}"),
                 worktree=[identity.st_dev, identity.st_ino], indexed_at=meta["indexedAt"], profile=profile,
                 state_sha256=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
-                bytes=sum(size for size, _ in files.values()),
+                bytes=sum(size for size, _ in files.values()))
+
+
+def generation(folder, commit, profile):
+    """Add the meter fixture's independent controls to the shared generation."""
+    base = snapshot(folder, commit, profile, mcp.REPOSITORY)
+    project = folder / "project"
+    text = git(project, "show", f"{commit}:{mcp.SOURCE}")
+    target, = (name for name in CALLEES if f"return {name}(x);" in text)
+    return dict(**base,
                 caller=citation(project, commit, mcp.SOURCE, mcp.CALLER),
                 callee=citation(project, commit, mcp.SOURCE, target),
                 decoy=citation(project, commit, mcp.DECOY, mcp.CALLER))
@@ -203,17 +210,18 @@ def profile_for(engine, image):
 
 
 @contextmanager
-def invocation(folder, profile, name, *, analyze=False, without_source=False):
+def invocation(folder, profile, name, *, analyze=False, without_source=False, scratch=None):
+    scratch = folder if scratch is None else scratch
     project = folder / "project"
     if without_source:
         # This separate read must resolve the edge without scanning any source.
         require(not analyze, "SOURCE_REQUIRED")
-        project = folder / "empty"
+        project = scratch / "empty"
         project.mkdir(mode=0o700)
         (project / ".gitnexus").mkdir()
-    out = folder / name
+    out = scratch / name
     out.mkdir(mode=0o700)
-    cid = folder / (name + ".cid")
+    cid = scratch / (name + ".cid")
     access = "rw" if analyze else "ro"
     engine = profile["engine"]
     cmd = [
@@ -231,7 +239,7 @@ def invocation(folder, profile, name, *, analyze=False, without_source=False):
     else:
         cmd.extend(["-i", "-e", "GITNEXUS_MODE=mcp"])
     try:
-        with (folder / (name + ".log")).open("xb") as log:
+        with (scratch / (name + ".log")).open("xb") as log:
             yield [*cmd, profile["image"]], log
     finally:
         # A killed client can leave its container running. Only target this launch.
@@ -241,16 +249,24 @@ def invocation(folder, profile, name, *, analyze=False, without_source=False):
                 subprocess.run([engine, "rm", "--force", identifier], timeout=30, capture_output=True)
 
 
+def check_analysis(path):
+    """A failed analyzer can still leave both registry and index files."""
+    require(path.is_file(), "CHECK_BUILD_REPORT")
+    report = read(path)
+    require(isinstance(report, dict) and isinstance(report.get("job_id"), str) and report["job_id"]
+            and report.get("tool") == "gitnexus" and report.get("mode") == "analyze"
+            and report.get("status") == "success" and type(report.get("exit_code")) is int
+            and report["exit_code"] == 0 and report.get("index_present") is True, "CHECK_BUILD_REPORT")
+    return report
+
+
 def analyze(folder, commit, profile):
     (folder / "index").mkdir()
     (folder / "registry").mkdir()
     with invocation(folder, profile, "build", analyze=True) as (cmd, log):
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, timeout=180, stdout=log, stderr=log)
     require(result.returncode == 0, "ANALYSIS_FAILED")
-    report = read(folder / "build/job-report.json")
-    require(report["job_id"] == "build" and report["tool"] == "gitnexus" and report["mode"] == "analyze"
-            and report["status"] == "success" and report["exit_code"] == 0 and report["index_present"] is True,
-            "CHECK_BUILD_REPORT")
+    require(check_analysis(folder / "build/job-report.json")["job_id"] == "build", "CHECK_BUILD_REPORT")
     return generation(folder, commit, profile)
 
 
