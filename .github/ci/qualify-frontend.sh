@@ -73,35 +73,48 @@ reject() {
     jq -e --arg code "$code" '.status == "error" and .result == null and .error.code == $code' "$work/$code.json"
 }
 
-change installed '{"frontend-build":[null,1]}' init "$initial" --sha256 "$node_sha" --select frontend-build
-node_dir=$(jq -er '.result.active["frontend-build"].path' "$work/installed.json")
-load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
-      --engine docker --launcher "$work/spt" --root "$state")
-receiver=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine docker --output "$work/build")
-
-receive() {
-    local component=$1 label=$2
-    "${load[@]}" "$component" | tee "$work/$label.image"
-    jq -es '.[1].result.loaded and .[0].result.config_id == .[1].result.config_id' \
-        "$work/$component.json" "$work/$label.image"
+# Exercise the static instructions printed by the digest-checked launcher.
+# No Markdown from the transfer or component directories is executed.
+run_guide() {
+    local label=$1 block=$2
+    "${spt[@]}" tasks --guide frontend --root "$state" > "$work/$label.md"
+    awk -v wanted="$block" '
+        /^```bash$/ { n++; keep = n == 1 || n == wanted; next }
+        /^```$/ { keep = 0; next }
+        keep
+        END { if (n != 3 || keep) exit 1 }
+    ' "$work/$label.md" > "$work/$label.sh"
+    (
+        cd "$work"
+        printf '%s\n' "$work/spt" "$state" docker "${3:-}" | bash "$work/$label.sh"
+    ) | tee "$work/$label.log"
 }
 
-receive frontend-build node
-node_id=$(jq -er '.result.image_id' "$work/node.image")
+check_loaded() {
+    local component=$1 receipt=$2
+    jq -es '.[1].result.loaded and .[0].result.config_id == .[1].result.config_id' \
+        "$work/$component.json" "$receipt"
+}
+
+change installed '{"frontend-build":[null,1]}' init "$initial" --sha256 "$node_sha" --select frontend-build
+# Recycle only the verified first delivery's temporary parts on this runner.
+rm -- "$initial/parts/frontend-build/"* "$initial/catalog.json"
+run_guide build 2
+saved=$(sed -n 's/^Visit directory    //p' "$work/build.log")
+[[ $saved == "$HOME"/spt-ui.???????? ]]
+check_loaded frontend-build "$saved/node-image.json"
+node_id=$(jq -er '.result.image_id' "$saved/node-image.json")
 other=12345
 if [[ $(id -u) == "$other" ]]; then other=12346; fi
 docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
     --user "$other:$other" -v "$work/stage/requirements/frontend:/inputs:ro" \
     --entrypoint /bin/sh "$node_id" -ec 'test -f /inputs/package.json && test ! -r /inputs/package.json'
-"${receiver[@]}" "$node_id" | tee "$work/build-only.json"
 jq -e --argjson uid "$(id -u)" --argjson gid "$(id -g)" '.status == "ok" and .result.uid == $uid
     and .result.gid == $gid and .result.build.tests == 2 and .result.browser.status == "unavailable"' \
-    "$work/build-only.json"
-sha256sum "$work/build/build.json" > "$work/build.sha256"
+    "$saved/build-only.json"
+sha256sum "$saved/build/build.json" > "$work/build.sha256"
 
-# Recycle only the verified first delivery's temporary parts on this runner.
 # The update receives no build catalog or parts, and uses the retained launcher.
-rm -- "$initial/parts/frontend-build/"* "$initial/catalog.json"
 request=(--root "$state" --select frontend-browser --json)
 reject WRONG_CATALOG "${spt[@]}" update "$addon" --sha256 "$(printf '%064d' 0)" "${request[@]}"
 # Keep every part name and the original catalog. Truncate large parts only in a disposable copy.
@@ -120,12 +133,19 @@ update=('{"frontend-browser":[null,1]}' update "$addon" --sha256 "$browser_sha" 
 change added "${update[@]}"
 jq -es '.[0].result.active["frontend-build"] == .[1].result.active["frontend-build"]' \
     "$work/installed.json" "$work/added.json"
-receive frontend-browser browser
-browser_id=$(jq -er '.result.image_id' "$work/browser.image")
-"${receiver[@]}" --browser "$browser_id" | tee "$work/verified.json"
+run_guide browser 3 "$saved"
+visit=$(sed -n 's/^Visit directory    //p' "$work/browser.log")
+[[ $visit == "$HOME"/spt-ui.???????? && $visit != "$saved" ]]
+check_loaded frontend-browser "$visit/browser-image.json"
+browser_id=$(jq -er '.result.image_id' "$visit/browser-image.json")
+cp "$visit/verified.json" "$work/verified.json"
 jq -es '.[0].result.build == .[1].result.build and .[1].result.browser.status == "ok"
-    and (.[1].result.browser.views | length == 3)' "$work/build-only.json" "$work/verified.json"
+    and (.[1].result.browser.views | length == 3)' "$saved/build-only.json" "$work/verified.json"
 
+node_dir=$(jq -er '.result.active["frontend-build"].path' "$work/installed.json")
+load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
+      --engine docker --launcher "$work/spt" --root "$state")
+receiver=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine docker --output "$saved/build")
 change reverted '{"frontend-browser":[1,null]}' rollback
 jq -es '.[0].result.active == .[1].result.active' "$work/installed.json" "$work/reverted.json"
 reject INACTIVE_COMPONENT "${load[@]}" frontend-browser
@@ -143,7 +163,8 @@ jq -e '.error.stage == "browser" and .error.code == "missing_browser"' "$work/mi
 
 change reselected "${update[@]}"
 jq -es '.[0].result.active == .[1].result.active' "$work/added.json" "$work/reselected.json"
-receive frontend-browser replacement
+"${load[@]}" frontend-browser | tee "$work/replacement.image"
+check_loaded frontend-browser "$work/replacement.image"
 "${receiver[@]}" --browser "$(jq -er '.result.image_id' "$work/replacement.image")" > "$work/restored.json"
 sha256sum --check "$work/build.sha256"
 # Time and engine storage accounting are observations. Retain and display
