@@ -8,12 +8,17 @@ on:
       - .github/ci/qualify-frontend.sh
       - .gitattributes
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
+      - docs/tasks/component-setup.md
       - docs/tasks/frontend-build.md
+      - docs/tasks/frontend-components.md
       - examples/frontend-build/**
       - images/frontend-node-toolchain/Dockerfile
       - requirements/frontend/**
+      - scripts/frontend_component.py
       - scripts/image_config_id.py
       - scripts/qualify_frontend.py
+      - scripts/spt
+      - tests/test_frontend_component.py
       - tests/test_frontend_receiver.cjs
       - tests/test_frontend_receiver.py
       - tests/test_image_config_id.py
@@ -38,14 +43,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - name: Prepare two independent image archives
+      - name: Pack independent build and browser deliveries
         run: bash .github/ci/qualify-frontend.sh send
       - name: Start a separate receiving daemon
         uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
         with:
           version: v29.10.2
           context: spt-frontend-receiver
-      - name: Build offline and check browser replacement
+      - name: Install, build offline, add browser and check rollback
         env:
           DOCKER_CONTEXT: spt-frontend-receiver
         run: bash .github/ci/qualify-frontend.sh receive
