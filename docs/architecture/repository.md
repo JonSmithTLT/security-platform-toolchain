@@ -13,7 +13,9 @@ post-transfer check before use.
 
 | Question | Source |
 |---|---|
-| What can I do, and which image, command and mounts do I need? | [Task definitions](../../catalog/capabilities/) using the [batch task schema](../../schemas/capability.schema.json) |
+| Which offline batch tasks have a machine-readable contract? | [Task definitions](../../catalog/capabilities/) using the [batch task schema](../../schemas/capability.schema.json) |
+| Which guide fits my delivery or session? | [Start with what you received](../../README.md#start-with-what-you-received) covers image archives, component deliveries, interactive readers and local application jobs |
+| How do I select files and their prerequisites? | [Component setup](../tasks/component-setup.md) and the [launcher](../../scripts/spt) read a delivery catalog. Activation selects verified files. Loading and testing a runtime are separate steps. |
 | Where do I see commands, expected results and recovery steps? | [Task guides](../tasks/) and [sample input](../../examples/) |
 | Which versions should move together? | [Version records](../../catalog/versions/) and [release input checks](../contributing/version-inputs.md) for the families covered |
 | What builds and starts the image? | [Make](../../Makefile), [Compose](../../docker-compose.yml) and the Dockerfile and wrapper under [images](../../images/) |

@@ -189,8 +189,9 @@ callers. Use `context` with an explicit `repo`, `name` and `file_path` to
 resolve the decoy. Check the outgoing and incoming edge and reopen the Git
 lines at both ends. An empty graph search cannot establish a literal miss.
 
-For a change plan, request `impact` upstream with `includeTests=true`,
-then also search the test directory directly. An edge can stop at a
+For a change plan, request `impact` upstream. Check the installed tool's
+schema and set `includeTests=true` if supported. Verify a known test and
+search the test directory directly. An edge can stop at a
 declaration and omit a test. Distinguish tests found, proposed and actually
 run. A match in a comment, a static edge and an observed execution each
 answer a different question. If the graph is missing or stale, report the

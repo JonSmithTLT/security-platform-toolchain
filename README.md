@@ -11,6 +11,25 @@ with two small examples, using a preloaded image or Python.
 The [repository guide](docs/architecture/repository.md) explains how
 to find a task, its runtime, inputs, results and acceptance checks.
 
+## Start with what you received
+
+Check the format before choosing a command. For a component delivery,
+verify the launcher against the sender's digest **before** running it.
+For a combined image archive, use the original bundle loader.
+
+| What you have | Where to start | First useful check |
+|---|---|---|
+| `spt`, `catalog.json` and `parts/` | [Select components](docs/tasks/component-setup.md) with `spt init` | Preview dependencies, sizes and guides. `spt status` verifies selected files. Run the task itself next. |
+| A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
+| A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
+| A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then check the saved UI after a browser-only update. |
+| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | Confirm a changed call by commit, blob and line. Use a [verified graph](docs/tasks/gitnexus-reuse.md) for possible callers. |
+| A reader and a shared Ghidra repository | [Open a saved revision](docs/tasks/ghidra-server.md) and [compare two programs](docs/tasks/ghidra-data.md) | Check the revision, page through functions and compare saved layouts. |
+| A [verified function export and keyword index](docs/tasks/ghidra-export.md) | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [run a job](docs/tasks/saved-program-jobs.md) | Trace a hit to its original bytes and replay the job without re-encoding. |
+
+The component format is opt-in. Adding the browser or installing the
+application client does not change the contents of `make bundle`.
+
 ---
 
 ## Repository layout
@@ -413,7 +432,9 @@ analysts and agentic workflows.
 To try an independently versioned Ghidra and JDK together, follow the
 [headless reader build and transfer guide](docs/tasks/ghidra-reader.md).
 Then [browse and read a saved server program](docs/tasks/ghidra-server.md)
-from the command line or through the six read-only MCP tools.
+from the command line or through six default read-only MCP tools.
+Launch `mcp --with-data` for two additional [saved data and structure
+lookups](docs/tasks/ghidra-data.md).
 For an unattended import, [export and verify a complete function listing](docs/tasks/ghidra-export.md).
 The candidate is opt-in and leaves the standard bundle unchanged.
 

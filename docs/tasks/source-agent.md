@@ -173,7 +173,9 @@ claiming that the test passed.
    graph](gitnexus-reuse.md) against the same repository, commit, clean
    worktree and saved generation. Use `context` with `repo`, `name` and
    `file_path`, check both edge directions and verify the cited lines.
-   For a test plan, compare upstream `impact` with `includeTests=true`
-   against a literal search of the test directory. If the index is stale
-   or unavailable, report only the literal evidence and the remaining
+   For a test plan, check the installed `impact` schema first. If it
+   advertises `includeTests`, set it to `true` and verify that upstream
+   results include a known test. Compare with a literal search of the
+   test directory even when the graph returns no tests. If the index
+   is stale or unavailable, report the literal evidence and the remaining
    question. Keep suggested tests distinct from tests found and tests run.

@@ -71,20 +71,23 @@ and receiving user separately.
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
 runs on manual dispatch and relevant pull requests. Check **Offline frontend
 build and Chromium** alongside the required SPT CI gate. The workflow
-prepares separate Node and browser archives on a connected builder. A
-second Docker daemon starts with an empty image store. The receiver
-checks archive and image configuration digests, rejects the wrong user, builds
-the [compiled UI](tasks/frontend-build.md) offline and verifies two
-viewport widths. It removes the received browser, rejects a substitute
-with no Chromium, reloads the original archive and compares the results.
-It reports the two browser timings and engine size estimates separately.
-The build receipt, local browser ID, executable digest and UI must match.
+prepares two [component deliveries](tasks/frontend-components.md).
+The receiver uses an empty Docker daemon. It installs the build component,
+checks the image configuration, rejects the wrong user and builds the
+[example](tasks/frontend-build.md) offline. It discards the original build
+media before requesting the browser. It rejects an incorrect catalog digest
+and a damaged part, then adds the browser and checks the saved UI.
+Rolling back makes the add-on inactive. The check separately removes the
+test image, rejects a substitute without Chromium, reselects the add-on and
+reloads the original image. The build receipt, browser ID, executable digest
+and results must match. Timings and engine size estimates can vary.
 It publishes no images or archives.
 
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own
-Linux Docker or rootless Podman host, follow the [transfer guide](tasks/frontend-build.md).
+Linux Docker or rootless Podman host, follow the [component guide](tasks/frontend-components.md)
+or the [standalone archive guide](tasks/frontend-build.md).
 Check the actual application and target user separately.
 
 ## Reproduce locally

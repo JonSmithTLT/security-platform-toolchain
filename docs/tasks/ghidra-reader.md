@@ -5,7 +5,9 @@ Python bridge, then import a small local program in a disposable project.
 Existing image names, Make targets, Compose services and bundles stay as
 they are. The commands below use Bash and rootless Podman on Linux x86-64.
 For a saved server program, complete the local checks first and then
-use the [server and MCP walkthrough](ghidra-server.md).
+use the [server and MCP walkthrough](ghidra-server.md). The default MCP
+session offers six tools. Use [`mcp --with-data`](ghidra-data.md) to add
+`defined_data` and `struct_layout` for comparisons across two handles.
 For an unattended read of a complete listing, use the
 [saved-program export](ghidra-export.md).
 
