@@ -14,6 +14,9 @@ npm manifest and lock as its own. It exercises Vitest, React, plain CSS,
 Vite and optionally Playwright. Qualify application-specific dependencies
 and scripts separately.
 
+The build stamp hashes the exact inputs. The repository pins LF for this
+example so a Git archive made on Windows and a Linux checkout agree.
+
 An older carrier can contain owner-only copies of the npm inputs. If the
 receiving user cannot read them, rebuild with this recipe. It adjusts the
 packaged copies only. Keep the original project permissions intact.
@@ -155,6 +158,11 @@ the result. The three Gauge controls return stale Compass data (200), an
 empty body (200) and valid Gauge data with HTTP 503. Each must produce
 an error with no old details visible. A skipped view or missing control
 fails the check.
+
+After reloading the same browser archive, compare the saved build, browser
+image ID on the same receiver, executable hash, versions, controls and all
+views. Report elapsed time and the engine's local size separately. Use the
+archive byte count when planning a transfer.
 
 ## Recover a failed check
 

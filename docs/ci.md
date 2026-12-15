@@ -77,6 +77,8 @@ checks archive and image configuration digests, rejects the wrong user, builds
 the [compiled UI](tasks/frontend-build.md) offline and verifies two
 viewport widths. It removes the received browser, rejects a substitute
 with no Chromium, reloads the original archive and compares the results.
+It reports the two browser timings and engine size estimates separately.
+The build receipt, local browser ID, executable digest and UI must match.
 It publishes no images or archives.
 
 To repeat, select **Actions → Frontend qualification → Run workflow**.

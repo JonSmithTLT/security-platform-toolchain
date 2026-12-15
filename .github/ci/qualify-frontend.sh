@@ -78,6 +78,14 @@ jq -e '.error.stage == "browser" and .error.code == "missing_browser"' "$work/mi
 
 receive "$browser" "$work/browser.tar"
 "${receiver[@]}" --browser "$(<"$work/browser.tar.local-id")" > "$work/restored.json"
-jq -e -s '.[0].result.build == .[1].result.build and
-    (.[0].result.browser | del(.seconds)) == (.[1].result.browser | del(.seconds))' \
-    "$work/verified.json" "$work/restored.json"
+# Time and engine storage accounting are observations. Retain and display
+# both. Compare every other field, including the image ID and executable hash.
+for run in verified restored; do
+    jq -ce '.result.browser | {image_id, image_bytes, seconds}' "$work/$run.json"
+    jq -Se 'select(.status == "ok" and .result.browser.status == "ok"
+        and (.result.browser.seconds | type == "number" and . > 0)
+        and (.result.browser.image_bytes | type == "number" and . > 0))
+        | del(.result.browser.seconds, .result.browser.image_bytes)' \
+        "$work/$run.json" > "$work/$run.outcome"
+done
+diff -u "$work/verified.outcome" "$work/restored.outcome"
