@@ -48,11 +48,11 @@ def reply(data):
 def service(tmp_path_factory):
     folder = tmp_path_factory.mktemp("identities")
     cert, key = identity(folder, "service")
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=identity(folder, "user")[0])
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(cert, key)
     tls.verify_mode = ssl.CERT_REQUIRED
-    for name in ("user", "rotated"):
-        tls.load_verify_locations(cafile=identity(folder, name)[0])
+    tls.load_verify_locations(cafile=identity(folder, "rotated")[0])
     identity(folder, "stranger")
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -66,7 +66,8 @@ def service(tmp_path_factory):
             self.send_response(self.server.code)
             self.send_header("Content-Type", self.server.mime)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Location", self.path)
+            if self.server.code == 302:
+                self.send_header("Location", "/redirect-target")
             self.end_headers()
             self.wfile.write(body)
 
