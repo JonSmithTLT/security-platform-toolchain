@@ -107,6 +107,32 @@ def test_fresh_collection_and_restart(unchanged, state):
         assert c.sync("next", *unchanged[1], unexpected)["base_revision"] == 1
 
 
+def test_lookup_cost_is_per_batch_and_late_conflicts_still_fail(unchanged, state):
+    old, new = unchanged
+    counts = {"digests": 0, "links": 0, "cache": 0}
+
+    def count_reads(statement):
+        sql = statement.lower()
+        for table in counts:
+            if sql.startswith("select") and f"from {table} " in sql:
+                counts[table] += 1
+
+    with Collection(state, MODEL) as c:
+        c.sync("first", *old, encode_batch)
+        c.db.set_trace_callback(count_reads)
+        # These 40 unchanged inputs span a full batch and a short final one.
+        assert c.sync("next", *new, unexpected)["cache_hits"] == 40
+        assert counts == {"digests": 2, "links": 2, "cache": 2}
+        c.query("next", INDOOR, limit=1)
+        assert counts == {"digests": 4, "links": 4, "cache": 2}
+        with c.db:
+            c.db.execute("UPDATE links SET point='wrong' WHERE job='next' AND id='function-28'")
+        with pytest.raises(InvalidExport, match="conflicting vector link"):
+            c.query("next", INDOOR, limit=1)
+        # The same stable record ID in another job retains its own generation.
+        verify_hit(c.query("first", INDOOR, limit=1), old)
+
+
 @pytest.mark.parametrize("filename,damage", [
     ("state.sqlite", "missing"), ("state.sqlite", "empty"), ("state.sqlite", "uninitialized"),
     ("state.sqlite", "unbound"), ("state.sqlite", "missing publications"),
