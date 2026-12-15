@@ -1,4 +1,4 @@
-"""Bounded, read-only stdio client for the GitNexus 1.6.3 graph fixture."""
+"""Bounded, read-only stdio client for GitNexus 1.6.3."""
 
 import asyncio
 import json
@@ -45,6 +45,7 @@ def payload(result):
 
 async def discover(call):
     cursor = None
+    impact = None
     seen, names = set(), set()
     for _ in range(16):
         response = await call("tools/list", {} if cursor is None else {"cursor": cursor})
@@ -52,6 +53,8 @@ async def discover(call):
             name = tool["name"]
             require(name and name not in names, "DUPLICATE_TOOL")
             names.add(name)
+            if name == "impact":
+                impact = tool.get("inputSchema")
             if name in ROUTES:
                 keys = ROUTES[name]
                 schema = tool["inputSchema"]
@@ -59,7 +62,7 @@ async def discover(call):
                         and all(schema["properties"][k]["type"] == "string" for k in keys), "TOOL_SCHEMA")
         if "nextCursor" not in response:
             require(ROUTES.keys() <= names, "MISSING_TOOL")
-            return
+            return impact
         cursor = response["nextCursor"]
         require(isinstance(cursor, str) and cursor and cursor not in seen, "BAD_CURSOR")
         seen.add(cursor)
@@ -84,6 +87,15 @@ def calls(data, direction):
     return [{key: row[key] for key in ("name", "filePath", "uid")} for row in rows]
 
 
+def check_registry(repos, repository, expected):
+    require(isinstance(repos, list) and len(repos) == 1, "WRONG_REGISTRY")
+    repo = repos[0]
+    require(repo["name"] == repository and repo["path"] == TARGET
+            and "staleness" not in repo and "error" not in repo
+            and repo["lastCommit"] == expected["commit"] and repo["indexedAt"] == expected["indexed_at"],
+            "STALE_REGISTRY")
+
+
 async def probe(call, expected):
     """Require a directed relationship with independent controls at both ends."""
     await discover(call)
@@ -95,11 +107,7 @@ async def probe(call, expected):
         return payload(await call("tools/call", {"name": "context", "arguments": args}))
 
     repos = payload(await call("tools/call", {"name": "list_repos", "arguments": {}}))
-    require(isinstance(repos, list) and len(repos) == 1, "WRONG_REGISTRY")
-    repo = repos[0]
-    require(repo["name"] == REPOSITORY and repo["path"] == TARGET and "staleness" not in repo
-            and repo["lastCommit"] == expected["commit"] and repo["indexedAt"] == expected["indexed_at"],
-            "STALE_REGISTRY")
+    check_registry(repos, REPOSITORY, expected)
     unqualified = await context(CALLER, None)
     caller = await context(CALLER)
     callee = await context(expected["callee"]["name"])
@@ -120,7 +128,7 @@ async def probe(call, expected):
     return {"from": left, "to": right}
 
 
-async def inspect_graph(command, expected, log):
+async def inspect_graph(command, expected, log, *, reader=probe):
     """Each visit starts and closes a complete JSON-RPC session."""
     process = await asyncio.create_subprocess_exec(
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log, limit=1024 * 1024,
@@ -153,7 +161,7 @@ async def inspect_graph(command, expected, log):
                     and init["serverInfo"]["name"] == "gitnexus" and init["serverInfo"]["version"] == VERSION,
                     "MCP_VERSION")
             await call("notifications/initialized", {}, notification=True)
-            edge = await probe(call, expected)
+            edge = await reader(call, expected)
             process.stdin.close()
             require(await process.wait() == 0, "MCP_EXIT")
             return edge
