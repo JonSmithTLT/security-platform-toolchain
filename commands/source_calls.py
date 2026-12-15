@@ -65,14 +65,18 @@ def _identify(repo, repository, commit, engine, image):
     return project.parent, _snapshot(project.parent, repository, commit, profile)
 
 
-def _check(repo, repository, commit, engine, image, generation, literals):
+def _approved(repo, repository, commit, engine, image, generation):
     folder, before = _identify(repo, repository, commit, engine, image)
     mcp.require(before["generation_sha256"] == generation, "UNAPPROVED_GENERATION")
+    return folder, before
+
+
+def _edge(folder, before, literals):
     profile = before["profile"]
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="spt-call-") as scratch:
         with receiver.invocation(folder, profile, "check", without_source=True, scratch=Path(scratch)) as (cmd, log):
             evidence = asyncio.run(mcp.inspect_graph(cmd, (before, literals), log, reader=source_graph.read))
-    mcp.require(before == _snapshot(folder, repository, commit, profile), "STATE_CHANGED")
+    mcp.require(before == _snapshot(folder, before["repository"], before["commit"], profile), "STATE_CHANGED")
     return source_graph.cite(folder / "project", before, literals, evidence)
 
 
@@ -119,7 +123,8 @@ def inspect_pair(*, repo, repository, commit, caller, caller_path, callee, calle
         source_git.check(len(source_search._json(source)) < source_search.MAX_RESPONSE - 256, "SEARCH_LIMIT")
         result = source
         if graph:
-            full = {**source, "graph": _check(*args, engine, image, generation, source)}
+            folder, before = _approved(*args, engine, image, generation)
+            full = {**source, "graph": _edge(folder, before, source)}
             source_git.check(len(source_search._json(full)) < source_search.MAX_RESPONSE - 256, "SEARCH_LIMIT")
             result = full
         return {"status": "ok", "result": result, "error": None}

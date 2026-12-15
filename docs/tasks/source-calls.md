@@ -16,7 +16,7 @@ set -euo pipefail
 umask 077
 delivery=$(mktemp -d)
 git archive -o "$delivery/calls.tar" HEAD -- \
-    commands/{source_calls,source_graph,source_git,source_search}.py \
+    commands/{source_calls,source_graph,source_git,source_search,source_readiness}.py \
     scripts/{qualify_gitnexus,gitnexus_mcp}.py \
     docs/tasks/{source-calls,source-search,source-agent,gitnexus-reuse}.md
 (cd "$delivery" && sha256sum calls.tar)
@@ -126,6 +126,74 @@ identities in outgoing and incoming calls. It converts zero-based provider
 rows to one-based Git lines. A mention helps locate the text. Review the
 span before claiming a specific call site. Execution and test coverage
 need separate evidence.
+
+### Check two known queries offline
+
+Use the [receiver check](../../commands/source_readiness.py) to decide
+whether a search result can help locate known symbols on this receiver.
+Keep the same shell, `selection`, approved `generation` and `pair` for the
+first commit. The probe runs on Linux with the transferred files above.
+It needs no new dependency, provider install or network connection.
+
+```bash
+ready=(python3.11 -B -E -s -S -m commands.source_readiness)
+if "${ready[@]}" "${selection[@]}" --generation "$generation" "${pair[@]}" > "$work/readiness.json"; then
+    rc=0
+else
+    rc=$?
+fi
+cat "$work/readiness.json"
+printf 'Exit %s\n' "$rc"
+```
+
+Read `status`, `error.code` on failure and the following fields in `result`.
+For example, the receiver may confirm the edge to `scale_reading` yet
+return zero definitions for both known terms. The probe keeps the
+independent Git lines visible when a graph or query cannot be confirmed.
+
+| Outcome | Exit and status | Interpretation |
+|---|---|---|
+| Both controls pass | 0, `ok` | `graph` contains the static call. `query.status` is `passed`. Both symbols appeared in their own distinct, warning-free query results. |
+| Only the edge passes | 2, `partial` | `graph` contains the static call. `query.status` is `inconclusive`. Keep direct context and Git citations. Use exact Git search for text. |
+| Only Git is available | 2, `partial` | `graph` is null and `query.status` is `not_checked`. Check the selection, registry, image, generation or edge. Omit `--engine`, `--image` and `--generation` together to get `GRAPH_NOT_CONFIGURED` without starting a container. |
+| Bad request or unavailable Git evidence | 1, `error` | `result` is null. Check the commit, paths, flags and source limits before trying again. |
+
+The first read checks both directions of the call. A second isolated
+MCP session checks the same registry and runs `query` once for each
+symbol using the explicit repository, `limit=5`, `max_symbols=10` and
+`include_content=false`. Each isolated MCP session uses the index and
+registry without network access, project source or a separately staged
+extension bundle. A changed generation invalidates the graph. These
+extra sessions and state checks are for qualification.
+For everyday lookup use [Git search](source-search.md).
+
+`query.controls` holds both completed observations together, in caller and
+callee order. A reply that cannot be validated leaves the list empty.
+Each target refers to `graph.caller` or `graph.callee`. Check `processes`,
+`definitions` and `process_symbols` for returned counts. `match` is null or
+the group and one-based position in that group. A hit must match the
+selected symbol ID, exact name, file and source lines. The same name in
+`src/decoy.c` cannot pass the test for `src/meter.c`.
+
+- `FTS_UNAVAILABLE` indicates the provider warned about the full-text
+  extension. `PROVIDER_WARNING` records a different warning. A match
+  with a warning remains inconclusive. Check each control's `warning`.
+- `QUERY_CONTROL_MISSED` means at least one symbol was absent from its
+  bounded result. `QUERY_IDENTICAL_RESULTS` means the two ordered symbol
+  lists were indistinguishable. Neither outcome establishes absence.
+- `QUERY_UNSUPPORTED` signals an absent or incompatible query route.
+  `QUERY_SHAPE` indicates unexpected data. For example, the receiver
+  rejects symbols with no matching returned process, repeated IDs,
+  more than ten symbols per process or more than twenty definitions.
+  Check the installed profile and route contract before relying on the
+  search tool.
+
+Passing these two controls says only that the selected queries returned
+the expected symbols. The check cannot identify which search backend
+produced them, establish that any particular extension loaded or certify
+vector search, relevance on other terms or coverage of the full project.
+
+### Compare the second commit
 
 Repeat identification and approval for the second commit. Compare the
 observed and verified state as above before entering the new digest.
