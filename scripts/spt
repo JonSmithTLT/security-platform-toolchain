@@ -528,6 +528,8 @@ FIRST_CHECKS = {
                   "Test two reports with the trusted wheel profile. Expect one valid and one invalid report."),
     "saved-jobs": ("docs/tasks/saved-job-components.md",
                    "Start at Install and check. Verify the reporting profile and reopen a saved citation."),
+    "source-search": ("docs/tasks/source-component.md",
+                      "Check two commits. Distinguish the same-name files and verify line 11 against Git."),
     "ghidra-reader": ("docs/tasks/reader-component.md",
                       "Load the active image explicitly. Prove a local import before connecting to a server."),
     "frontend-build": ("docs/tasks/frontend-components.md",
