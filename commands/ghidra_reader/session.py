@@ -4,7 +4,7 @@ import asyncio
 import secrets
 from posixpath import basename
 
-from . import routes, saved, wire
+from . import definitions, routes, saved, wire
 from .config import ReaderError, require
 from .responses import response
 
@@ -60,7 +60,9 @@ async def _rows(client, program, offset, limit):
 
 
 class Reader:
-    def __init__(self, upstream, server):
+    def __init__(self, upstream, server, *, with_data=False):
+        self.tools = routes.available(with_data)
+        self.data_boundary = {}
         self.client = upstream
         self.server = server
         self.project = None
@@ -129,6 +131,7 @@ class Reader:
                 and closed.get("name", program["program_path"]) == program["program_path"], "CLOSE_FAILED")
         del self.opened[program_id]
         self.boundary.pop(program_id, None)
+        self.data_boundary.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
         await saved.confirm(self.client, program)
         return response("close_program", [{"program_id": program_id}])
@@ -149,6 +152,25 @@ class Reader:
             self.boundary[program_id] = (end, int(rows[-1]["address"], 16))
         return response("functions", rows, source=_source(self.server, program), page=page)
 
+    async def _data(self, tool, program_id, **arguments):
+        program = self.opened[program_id]
+        source = _source(self.server, program)
+        await saved.verify_open(self.client, self.opened.values())
+        if tool == "defined_data":
+            result, boundary = await definitions.listing(
+                self.client, source, self.data_boundary.get(program_id), **arguments)
+            self.data_boundary[program_id] = boundary
+        else:
+            try:
+                result = await definitions.layout(self.client, source, **arguments)
+            except ReaderError as exc:
+                if str(exc) not in {"TYPE_MATCH_LIMIT", "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT"}:
+                    raise
+                result = response(tool, source=source, error=str(exc))
+        await saved.confirm(self.client, program)
+        await saved.verify_open(self.client, self.opened.values())
+        return result
+
     async def _invoke(self, tool, arguments):
         if tool == "repositories":
             return response(tool, [{"repository": name} for name in await saved.repositories(self.client)])
@@ -165,11 +187,14 @@ class Reader:
         require(arguments["program_id"] in self.opened, "UNKNOWN_PROGRAM")
         if tool == "functions":
             return await self._functions(**arguments)
+        if tool in routes.DATA_TOOLS:
+            return await self._data(tool, **arguments)
+        require(tool == "close_program", "UNKNOWN_TOOL")
         return await self._close(**arguments)
 
     async def dispatch(self, tool, arguments):
         """Accept only advertised operations. Serialize access even with concurrent MCP requests."""
-        if tool not in routes.TOOLS:
+        if tool not in self.tools:
             raise ReaderError("UNKNOWN_TOOL")
         async with self.lock:
             try:
@@ -194,4 +219,4 @@ class Reader:
                 code = "UPSTREAM_FAILED"
             # A cancelled or ambiguous read may have changed upstream session state.
             self.stopped = True
-            return response(tool, error=code, partial=tool == "functions")
+            return response(tool, error=code, partial=tool in ("functions", "defined_data"))

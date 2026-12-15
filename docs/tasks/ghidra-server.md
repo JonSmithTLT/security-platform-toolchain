@@ -93,8 +93,10 @@ a prompt. Only MCP protocol messages go to standard output.
 
 For a client that takes a command and an argument list, set the command
 to `podman` and supply each argument from `run` through `mcp` individually.
-Expand shell variables first. The client sends the following six operations
-using MCP `tools/call`. Each advertises an input and output schema.
+Expand shell variables first. This default launch exposes six operations
+through MCP `tools/call`. Each advertises an input and output schema.
+Use [`mcp --with-data`](ghidra-data.md) to add two read-only tools for
+saved data definitions and named C structure layouts.
 
 | Tool | Example arguments | Result and next step |
 |---|---|---|
@@ -232,7 +234,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `UPSTREAM_FAILED`, `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
 
 After any uncertain upstream state the reader stops accepting new reads.
-A page covers the address-sorted function listing only. `page.total` can
+A `functions` page covers the address-sorted function listing only. `page.total` can
 differ from `page.function_count`. `page.import_count` is measured
 separately. Comparing counts cannot establish which imports are functions.
 This interface does not describe all globals, structures, call edges,
