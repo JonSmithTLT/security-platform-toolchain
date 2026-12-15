@@ -3,25 +3,27 @@
 Real GitNexus CLI/MCP code intelligence image based on
 `abhigyanpatwari/GitNexus`.
 
+Start with [reopening a graph after transfer](../../docs/tasks/gitnexus-reuse.md).
+That guide includes a two-commit fixture, an MCP launch and recovery checks.
+The default command prints a version.
+
 The connected Docker build installs the pinned npm package globally
-(`GITNEXUS_VERSION=1.6.3` by default) and applies a build-time patch to
-`lbug-adapter.js` that enables fully offline LadybugDB extension loading.
+(`GITNEXUS_VERSION=1.6.3` by default). It patches the CLI extension loader
+and both [MCP database pool paths](https://github.com/abhigyanpatwari/GitNexus/blob/v1.6.3/gitnexus/src/core/lbug/pool-adapter.ts#L354-L370).
+Set `GITNEXUS_OFFLINE=1` or `SPT_OFFLINE=1` to suppress the extension
+install queries and use `--network none` to isolate the runtime. Rebuild
+older images to pick up the MCP patch. A working graph query alone
+does not verify full-text or vector extension availability.
 
-`spt-gitnexus` supports offline GitNexus analysis with local LadybugDB
-`fts`/`vector` extension loading under `--network none`.
+For a permitted synthetic trial start with the
+[connected build and transfer steps](../../docs/tasks/gitnexus-reuse.md#prepare-a-transfer).
+The source marker is a provenance label. The receiver checks the installed
+version and both patched modules independently.
 
-Build-time provenance can be tightened with:
-
-```bash
-docker build \
-  --build-arg GITNEXUS_VERSION=1.6.3 \
-  --build-arg GITNEXUS_SOURCE_COMMIT=<upstream-tag-or-commit-sha> \
-  ...
-```
-
-Every normal run emits `results/gitnexus/raw/gitnexus-provenance.json` and
-records `gitnexus_version`, `source_ref`, and `source_commit` in
-`job-report.json`.
+Batch modes emit `results/gitnexus/raw/gitnexus-provenance.json` and
+record `gitnexus_version`, `source_ref`, and `source_commit` in
+`job-report.json`. The `mcp` and `serve` modes hand off to the provider
+directly, before the report step.
 
 ## Modes
 
@@ -41,8 +43,10 @@ GitNexus version supports those flags.
 
 ## LadybugDB Extensions
 
-For full offline GitNexus search/vector behavior, mount the data-bundle
-LadybugDB extensions and require them:
+To try separately supplied extensions, first verify their compatibility
+with the installed LadybugDB version. The following analysis example
+requires local files. It cannot establish that subsequent MCP sessions
+loaded the extensions or that full-text or vector queries work.
 
 ```bash
 docker run --rm --network none \
@@ -58,10 +62,11 @@ docker run --rm --network none \
   "$REGISTRY/spt-gitnexus:$TAG"
 ```
 
-Set `GITNEXUS_OFFLINE=1` or `SPT_OFFLINE=1` to put the patched extension loader
-into offline mode. In offline mode the loader attempts a local `LOAD EXTENSION`
-and stops immediately on failure instead of falling back to
-`INSTALL` (which would attempt a network fetch from `extension.ladybugdb.com`).
+In offline mode the analysis loader tries local vector files. The read
+pool tries `LOAD EXTENSION VECTOR` from its local environment. It can
+continue with graph queries when the optional extension is unavailable.
+Both paths use a local full-text extension load. Check each capability
+with a real query before relying on it.
 
 The wrapper stages the mounted files into several Ladybug/Kuzu-compatible local
 cache layouts before running `gitnexus analyze`. When
