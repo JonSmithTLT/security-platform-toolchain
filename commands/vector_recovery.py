@@ -213,6 +213,10 @@ class Recovery:
                     item.vector = unpack(raw, self.dimensions)
 
     def reconcile(self, embed, stats, *, checkpoint=None):
+        # Recheck a cached profile-aware callback against the job consuming it.
+        # Plain application callbacks remain responsible for their own binding.
+        profile = self.meta["profile_sha256"]
+        require(getattr(embed, "profile_sha256", profile) == profile, "wrong document encoder")
         if checkpoint:
             checkpoint()
         for batch in self.batches():
