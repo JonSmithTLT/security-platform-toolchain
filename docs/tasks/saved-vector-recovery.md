@@ -158,6 +158,10 @@ PY
 "${vector[@]}" query "${options[@]}" "${query[@]}"
 ```
 
+The `--expect` check requires a unique highest score for the expected
+record. An exact tie fails even if the expected record sorts first or
+you request just one hit. Ordinary searches can still report tied results.
+
 The first publication returns `{"revision":1,"job_id":"first"}`.
 Its revision counts local selections independently of the saved program
 revision. Omit `--job` on `query` for the active publication. To ask a new

@@ -18,10 +18,12 @@ corresponding export to search or restore an older publication.
 
 ## Capture and approve the input
 
-In Bash, complete the [reader transfer](ghidra-reader.md) and
-[server setup](ghidra-server.md) first. Keep the verified `image`,
-offline `local_run` and authorized `reader` arrays. Change the sample
-selection to the source found by browsing. The last two arguments are a
+On the authorized reader host, use Bash. If you installed the reader
+component, continue in the [saved-program shell](reader-component.md#read-a-saved-program).
+For a standalone archive, follow [reader transfer](ghidra-reader.md)
+and [server setup](ghidra-server.md). In either case keep the verified
+`image`, offline `local_run` and authorized `reader` arrays. Change the
+sample selection to the source found by browsing. The last two arguments are a
 new occurrence ID and an optional previous review file. Choose fresh
 private directories on persistent storage. Only the reader needs the
 server settings.
@@ -56,22 +58,30 @@ The program source is authorized by your site. A hash alone cannot do that.
 ## Prepare the offline receiver
 
 Run from the matching source root on Linux with CPython 3.11, SQLite and
-the [reporting dependencies](../contributing/wheel-profiles.md). For a
-source-only transfer, stage the following files on the sender. This adds
-the handoff module explicitly to the existing client file lists.
+the [reporting dependencies](../contributing/wheel-profiles.md). If you
+[installed saved-jobs version 2](saved-job-components.md), start in the
+selected client directory with its virtual environment on `PATH`. Skip
+this packaging block. For a source-only transfer, stage the following
+files on the sender.
 
 ```bash
 package=$(mktemp -d)
 mapfile -t files < <(cat commands/saved_search.files commands/saved_vectors.files commands/saved_jobs.files)
-files+=(commands/program_import.py docs/tasks/program-import.md docs/tasks/ghidra-export.md
-        docs/tasks/saved-program-jobs.md docs/tasks/saved-vector-recovery.md LICENSE)
+files+=(docs/tasks/ghidra-export.md docs/tasks/saved-vector-recovery.md docs/tasks/saved-program-jobs.md
+        docs/tasks/reader-component.md docs/tasks/ghidra-reader.md docs/tasks/ghidra-server.md
+        docs/tasks/ghidra-data.md docs/tasks/linux-container-access.md
+        docs/tasks/program-import.md docs/tasks/program-job.md docs/tasks/program-relevance.md
+        docs/tasks/embedding-client.md docs/tasks/saved-job-components.md docs/tasks/reporting-component.md
+        docs/tasks/component-setup.md docs/contributing/wheel-profiles.md LICENSE)
 cp --parents -- "${files[@]}" "$package/"
 (cd "$package" && sha256sum "${files[@]}" > SHA256SUMS && sha256sum SHA256SUMS)
 ```
 
-Verify the digest of `SHA256SUMS` through an independent channel before
-running `sha256sum --check SHA256SUMS` from the transferred root. Run the
-next steps there or in the source root. If switching hosts, restore `first`
+For a source-only transfer, verify the digest of `SHA256SUMS` through an
+independent channel before running `sha256sum --check SHA256SUMS`. For
+an installed component, verify `spt status` and the selected files as in
+[setup](saved-job-components.md). Work in the verified client directory
+or matching source root. If switching hosts, restore `first`
 with the local paths to the export parent and approved controls. Keep
 `reading` immutable. Use one writer and two separate mode-0700 directories
 outside every export on trusted storage supporting SQLite, locks and hard

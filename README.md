@@ -23,9 +23,10 @@ For a combined image archive, use the original bundle loader.
 | A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
 | A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then check the saved UI after a browser-only update. |
-| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | Confirm a changed call by commit, blob and line. Use a [verified graph](docs/tasks/gitnexus-reuse.md) for possible callers. |
-| A reader and a shared Ghidra repository | [Open a saved revision](docs/tasks/ghidra-server.md) and [compare two programs](docs/tasks/ghidra-data.md) | Check the revision, page through functions and compare saved layouts. |
-| A [verified function export and keyword index](docs/tasks/ghidra-export.md) | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [run a job](docs/tasks/saved-program-jobs.md) | Trace a hit to its original bytes and replay the job without re-encoding. |
+| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | [Trace callers and identify test candidates](docs/tasks/source-calls.md). Check Git lines even if the optional [graph](docs/tasks/gitnexus-reuse.md) is unavailable. |
+| A reader component | [Load the reader](docs/tasks/reader-component.md) | Check the mounted sample, then [open a saved revision](docs/tasks/ghidra-server.md) or [compare two programs](docs/tasks/ghidra-data.md). |
+| A saved Ghidra function export and its independent controls | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [import the program](docs/tasks/program-import.md) | Reopen a citation locally. With an approved model, [resume a job](docs/tasks/program-job.md) and [measure retrieval](docs/tasks/program-relevance.md) before publishing. |
+| An existing [verified export and keyword index](docs/tasks/ghidra-export.md) | [Run a scheduled delivery offline](docs/tasks/saved-program-jobs.md) | Replay the job without re-encoding unchanged inputs. |
 
 The component format is opt-in. Adding the browser or installing the
 application client does not change the contents of `make bundle`.

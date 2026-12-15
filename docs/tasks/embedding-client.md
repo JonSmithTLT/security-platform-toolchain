@@ -13,8 +13,9 @@ listing and questions first. Use local keyword search if they must stay here.
 ## Check a destination
 
 Use the approved saved-job Python environment, CPython 3.11 on Linux.
-For a source transfer include `commands/embedding_client.py` with the
+Use [saved-jobs version 2](saved-job-components.md) or the matching
 [client sources](saved-program-jobs.md#exercise-a-scheduled-delivery-offline).
+For an end-to-end job, see the [operator guide](program-job.md).
 Start at the directory containing `commands/`. Put the following JSON outside
 the transfer and outside Git, in a private directory. Replace every example
 value, including the model identifier and dimensions. Specify only paths to

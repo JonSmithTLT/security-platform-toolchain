@@ -11,10 +11,10 @@ Follow [program import](program-import.md) with the
 [approved embeddings client](embedding-client.md). Prepare and resume
 using `client.profile` and `client.documents_for(api.jobs)`. Use the same
 model profile for this check. Keep the bare `receipt` from `prepare` as
-a private JSON file alongside the approved controls. Run at the matching
-client source root. For a source-only copy also include
-`commands/program_relevance.py` and `commands/embedding_client.py`.
-Use the CPython 3.11 environment with the reporting dependencies.
+a private JSON file alongside the approved controls. The
+[operator command](program-job.md) writes that file for you. Use
+[saved-jobs version 2](saved-job-components.md) or the matching source
+transfer. Run in the client directory with its CPython 3.11 environment.
 
 Choose real tasks **before** looking at scores. For a known question,
 get the expected function address independently from the saved program

@@ -205,7 +205,7 @@ def test_hold_refresh_failure_resume_and_rollback(api, tmp_path):
 
 def test_transferred_files_can_prepare_without_reader_image(api, tmp_path):
     receiver = tmp_path / "receiver"
-    paths = ["commands/program_import.py"]
+    paths = []
     for name in ("saved_search", "saved_vectors", "saved_jobs"):
         paths.extend((ROOT / f"commands/{name}.files").read_text().splitlines())
     for relative in paths:

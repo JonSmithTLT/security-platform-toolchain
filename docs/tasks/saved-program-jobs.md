@@ -9,7 +9,10 @@ publication stays selected until the caller activates another one.
 
 The application owns authorization, scheduling, retries, model credentials,
 timeouts, storage policy and the decision to publish. Run the Python methods
-locally on Linux. There is no HTTP listener, background worker or model client.
+locally on Linux. This example has no server, worker or network dependency.
+For a saved export without an index, use [program import](program-import.md).
+For separate processes and an approved model service, use the
+[operator command](program-job.md).
 This starts after [export and offline import](ghidra-export.md#import-restart-and-check-a-citation).
 It covers listed functions only. It does not open a live server, enumerate a
 project, analyze a binary or generate answers.
@@ -32,16 +35,21 @@ umask 077
 package=$(mktemp -d)
 mapfile -t files < <(cat commands/saved_search.files commands/saved_vectors.files commands/saved_jobs.files)
 files+=(docs/tasks/ghidra-export.md docs/tasks/saved-vector-recovery.md docs/tasks/saved-program-jobs.md
-        docs/tasks/saved-job-components.md docs/tasks/reporting-component.md
+        docs/tasks/reader-component.md docs/tasks/ghidra-reader.md docs/tasks/ghidra-server.md
+        docs/tasks/ghidra-data.md docs/tasks/linux-container-access.md
+        docs/tasks/program-import.md docs/tasks/program-job.md docs/tasks/program-relevance.md
+        docs/tasks/embedding-client.md docs/tasks/saved-job-components.md docs/tasks/reporting-component.md
         docs/tasks/component-setup.md docs/contributing/wheel-profiles.md LICENSE)
 cp --parents -- "${files[@]}" "$package/"
 (cd "$package" && sha256sum "${files[@]}" > SHA256SUMS && sha256sum SHA256SUMS)
 ```
 
-Transfer the package and verify the digest of `SHA256SUMS` through a trusted
-channel. From the received package root, use CPython 3.11 with SQLite and the
-[reporting wheels](../contributing/wheel-profiles.md). Set `jobs` to the
-absolute directory holding `reading-001` and the approved `import.json` from
+For a source transfer, verify the digest of `SHA256SUMS` through a trusted
+channel and run `sha256sum --check SHA256SUMS`. For an installed component,
+verify `spt status` and the file list as in [setup](saved-job-components.md).
+Use CPython 3.11 with SQLite and the [reporting wheels](../contributing/wheel-profiles.md).
+Set `jobs` to the absolute directory holding `reading-001` and the
+approved `import.json` from
 `import --with-index-sha256`. Set `store` to the immutable keyword index
 directory. Check the receipt's source, reader, count and both digests against
 your independent approval. Keep both inputs stable and read-only.
