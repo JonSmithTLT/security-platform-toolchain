@@ -3,6 +3,9 @@
 *.py text eol=lf
 scripts/spt text eol=lf
 Dockerfile text eol=lf
+images/ghidra-mcp/Dockerfile.reader text eol=lf
+commands/ghidra_reader/*.java text eol=lf
+examples/ghidra-reader/temperature.c text eol=lf
 Makefile text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf

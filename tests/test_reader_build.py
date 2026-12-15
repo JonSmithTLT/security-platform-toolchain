@@ -1,12 +1,46 @@
 """Verify candidate isolation, identity and offline flags without building an image."""
 
+import io
 import json
 import stat
+import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
 
 from commands.ghidra_reader import build, profile
+
+
+def test_reader_inputs_survive_windows_git_export(tmp_path):
+    """A Windows sender and Linux builder must see identical reader sources."""
+    config = profile.load(profile.DEFAULT)
+    paths = (
+        build.RECIPE, *build.SOURCES,
+        profile.DEFAULT.relative_to(profile.ROOT).as_posix(),
+        profile.lock_path(config).relative_to(profile.ROOT).as_posix(),
+        "examples/ghidra-reader/temperature.c",
+    )
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "core.autocrlf=false", "-c", "core.eol=crlf", *args],
+            cwd=tmp_path,
+        )
+
+    git("init", "-q")
+    expected = {}
+    for path in (".gitattributes", *paths):
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        expected[path] = (profile.ROOT / path).read_bytes().replace(b"\r\n", b"\n")
+        target.write_bytes(expected[path])
+    git("add", "--", ".gitattributes", *paths)
+    tree = git("write-tree").decode("ascii").strip()
+    archive = git("archive", "--format=tar", tree)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+        for path in paths:
+            assert source.extractfile(path).read() == expected[path], path
 
 
 def test_staged_files_and_identity(tmp_path, monkeypatch):

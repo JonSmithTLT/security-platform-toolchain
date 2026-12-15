@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - .gitattributes
       - .github/workflows/reader-qualification.yml
       - .github/ci/qualify-reader.sh
       - catalog/versions/ghidra-reader.json
@@ -32,6 +33,7 @@ on:
       - scripts/spt
       - tests/image_engine.py
       - tests/test_image_config_id.py
+      - tests/test_reader_build.py
       - tests/test_reader_component.py
 
 permissions: {}
