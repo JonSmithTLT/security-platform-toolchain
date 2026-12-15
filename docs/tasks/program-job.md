@@ -11,25 +11,32 @@ when the material must stay local.
 ## Bring the receiver and independent controls
 
 Use matching sources with CPython 3.11, SQLite and the offline
-[reporting dependencies](../contributing/wheel-profiles.md). For a
-source transfer, run these commands at the approved sender root.
+[reporting dependencies](../contributing/wheel-profiles.md). For
+[saved-jobs version 2](saved-job-components.md), start in the selected
+client directory with its virtual environment on `PATH` and skip the
+packaging block. For a source transfer, run these commands at the approved
+sender root.
 
 ```bash
 set -euo pipefail
 umask 077
 package=$(mktemp -d)
 mapfile -t files < <(cat commands/saved_search.files commands/saved_vectors.files commands/saved_jobs.files)
-files+=(commands/program_import.py commands/embedding_client.py commands/program_job.py
-        commands/program_relevance.py docs/tasks/program-relevance.md
-        docs/tasks/program-job.md docs/tasks/program-import.md docs/tasks/embedding-client.md
-        docs/tasks/ghidra-export.md docs/tasks/saved-program-jobs.md docs/tasks/saved-vector-recovery.md LICENSE)
+files+=(docs/tasks/ghidra-export.md docs/tasks/saved-vector-recovery.md docs/tasks/saved-program-jobs.md
+        docs/tasks/reader-component.md docs/tasks/ghidra-reader.md docs/tasks/ghidra-server.md
+        docs/tasks/ghidra-data.md docs/tasks/linux-container-access.md
+        docs/tasks/program-import.md docs/tasks/program-job.md docs/tasks/program-relevance.md
+        docs/tasks/embedding-client.md docs/tasks/saved-job-components.md docs/tasks/reporting-component.md
+        docs/tasks/component-setup.md docs/contributing/wheel-profiles.md LICENSE)
 cp --parents -- "${files[@]}" "$package/"
 (cd "$package" && sha256sum "${files[@]}" > SHA256SUMS && sha256sum SHA256SUMS)
 ```
 
-On the receiver, validate the digest of `SHA256SUMS` through a trusted
-channel before `sha256sum --check SHA256SUMS`. Work in that verified
-directory or the matching source root.
+For a source-only transfer, validate the digest of `SHA256SUMS` through
+a trusted channel before `sha256sum --check SHA256SUMS`. For an installed
+component, verify `spt status` and the file list as in
+[setup](saved-job-components.md). Work in that verified directory
+or the matching source root.
 
 1. [Capture and approve](program-import.md#capture-and-approve-the-input)
    the current saved program on the authorized reader host. Retain

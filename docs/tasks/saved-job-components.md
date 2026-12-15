@@ -1,12 +1,20 @@
-# Install the saved-job client and its six Python wheels
+# Install saved-jobs version 2 with six Python wheels
 
-Use this recipe for a Linux x86-64 receiver with CPython 3.11, `venv`,
-SQLite, Bash and `jq`. It leaves the Ghidra reader on the machine that
-can reach the server. The application machine needs the **verified
-export and matching keyword index**. Both stay outside the installation.
-Keep the original manifest digest, reader identity, import receipt and
-source selection with the job. No image engine or package index is
-needed to reopen the saved results.
+Use a Linux x86-64 receiver with CPython 3.11, `venv`, SQLite, Bash
+and `jq`. Choose the workflow that matches your starting point.
+
+| Input | First task |
+|---|---|
+| [Saved function export](reader-component.md) with independent controls | [Import and check a citation locally](program-import.md). |
+| Approved export, matching keyword index and `import.json` from `import --with-index-sha256` | [Replay a scheduled job offline](saved-program-jobs.md). |
+| Approved export, controls and a permitted model endpoint | [Resume and publish from the command line](program-job.md). [Measure retrieval](program-relevance.md) before deciding to publish. |
+
+The Ghidra reader can stay on the machine that reaches the server.
+Keep the source selection, original manifest digest, reader identity,
+controls, snapshots, receipts and state outside the installation.
+Keep model configuration and credentials off the transfer media.
+Reopening saved evidence needs no image engine or package index.
+Already on version 1? [Update just the client](#update-just-the-client).
 
 ## Prepare the two components
 
@@ -29,7 +37,10 @@ deps="$src/reporting"
 mkdir -p "$client" "$deps"
 mapfile -t files < <(cat commands/saved_search.files commands/saved_vectors.files commands/saved_jobs.files)
 files+=(docs/tasks/ghidra-export.md docs/tasks/saved-vector-recovery.md docs/tasks/saved-program-jobs.md
-        docs/tasks/saved-job-components.md docs/tasks/reporting-component.md
+        docs/tasks/reader-component.md docs/tasks/ghidra-reader.md docs/tasks/ghidra-server.md
+        docs/tasks/ghidra-data.md docs/tasks/linux-container-access.md
+        docs/tasks/program-import.md docs/tasks/program-job.md docs/tasks/program-relevance.md
+        docs/tasks/embedding-client.md docs/tasks/saved-job-components.md docs/tasks/reporting-component.md
         docs/tasks/component-setup.md docs/contributing/wheel-profiles.md LICENSE)
 cp --parents -- "${files[@]}" "$client/"
 (cd "$client" && sha256sum "${files[@]}" > SHA256SUMS)
@@ -45,7 +56,7 @@ cat > "$src/components.json" <<'JSON'
     "requires": {}, "guide": "docs/tasks/reporting-component.md"
   },
   "saved-jobs": {
-    "version": 1, "title": "Resume a saved program import and check a citation",
+    "version": 2, "title": "Import a saved program and check cited search results",
     "requires": {"reporting": 1}, "guide": "docs/tasks/saved-job-components.md"
   }
 }
@@ -90,12 +101,12 @@ request=(init "$PWD" --root "$device/components" --select saved-jobs --sha256 "$
 "${spt[@]}" "${request[@]}" | tee "$device/preview.json"
 ```
 
-Review the destination and the two proposed guides. Expect version 1
-of `reporting` and `saved-jobs`, with no other changes. Stop if the
-preview differs. The next block approves exactly those changes.
+Review the destination and the two proposed guides. Expect `reporting`
+version 1 and `saved-jobs` version 2, with no other changes. Stop if
+the preview differs. The next block approves exactly those changes.
 
 ```bash
-plan=$(jq -er 'select(.result.changes == {"reporting":[null,1],"saved-jobs":[null,1]})
+plan=$(jq -er 'select(.result.changes == {"reporting":[null,1],"saved-jobs":[null,2]})
                | .result.plan_sha256' "$device/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan"
 launcher="$device/spt"
@@ -128,28 +139,82 @@ pip=("$py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir)
 "${pip[@]}" check
 cd "$client"
 sha256sum --check SHA256SUMS
+"$py" -B -E -s -m commands.program_job --help
 "$py" -B -E -s -m commands.saved_job_demo --help
 ```
 
-Now run the [scheduled delivery exercise](saved-program-jobs.md#exercise-a-scheduled-delivery-offline)
-from `"$client"`. Use `"$py"` in place of `python3.11`. The application
-should be able to locate the same record after a restart. A repeated
-occurrence should report zero additional document inputs. For a changed
-annotation, check the new citation and compare the old and new evidence
-bytes. The deterministic example checks expected records and citations. It
-cannot judge the relevance of an unfamiliar search query.
+From `"$client"`, use `"$py"` in place of `python3.11`. With a fresh
+capture, [import and check the first hit](program-import.md) locally or
+[run the operator](program-job.md) with an approved endpoint. Keep the
+receipts separate. The local walkthrough nests its receipt in `review.json`.
+The operator writes a bare receipt.
 
-## Later visits and updates
+Use the [scheduled demo](saved-program-jobs.md#exercise-a-scheduled-delivery-offline)
+only with an existing keyword index and the wrapped `import.json` from
+`import --with-index-sha256`. Replaying that job should reuse all document
+inputs. For a changed annotation, compare the old and new evidence bytes.
+The deterministic demo checks citations. It cannot measure relevance
+for an unfamiliar question.
 
-Run `python3.11 -I "$launcher" status --root "$root" --json`
-and resolve the current paths on each visit. Run clients with `-B` or
-direct Python bytecode to a separate cache. A new `__pycache__` inside an
-installed component fails the file inventory check. If code alone changes, the
-sender can issue the next `saved-jobs` version with the same dependency
-and omit the unchanged `reporting` component. Use `update` with the new
-catalog digest. Verify the new files before switching your application.
-For a dependency change, ship the matching pair, install the new profile
-in a separate fresh virtual environment and run the citation check again.
-Keep the previous environment until that check passes. Launcher rollback
-changes the selected files. Virtual environments, database publications
-and application services each have a separate lifecycle.
+## Update just the client
+
+On the sender, use the prepared `src` and `work` from the version 2
+build above. Only omit the wheels if the receiver already has the
+same verified `reporting` version 1. Keep its manifest digest to compare.
+
+```bash
+set -euo pipefail
+umask 077
+update="$work/client-only"
+mkdir "$update"
+cp -R -- "$src/saved-jobs" "$update/saved-jobs"
+jq '{"saved-jobs": .["saved-jobs"]}' "$src/components.json" > "$update/components.json"
+python3.11 -I scripts/spt pack "$update" "$work/upgrade" --part-bytes 131072 --json \
+  | tee "$work/upgrade.json"
+```
+
+Send `upgrade` and convey the new catalog digest separately. On the
+receiver, from inside that directory use the previously verified
+`launcher`, `root`, `device`, `profile_sha` and `py`. Set `catalog_sha`
+to the trusted **upgrade** digest. Pause jobs before switching clients.
+
+```bash
+set -euo pipefail
+umask 077
+spt=(python3.11 -I "${launcher:?}")
+"${spt[@]}" status --root "${root:?}" --json > "${device:?}/before.json"
+deps=$(jq -er 'select(.result.active.reporting.version == 1)
+                 | .result.active.reporting.path' "$device/before.json")
+[[ ${profile_sha:?} =~ ^[0-9a-f]{64}$ && ${catalog_sha:?} =~ ^[0-9a-f]{64}$ ]]
+printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --check -
+request=(update "$PWD" --root "$root" --select saved-jobs --sha256 "$catalog_sha" --json)
+"${spt[@]}" "${request[@]}" | tee "$device/upgrade.json"
+```
+
+Review the proposed destination and guide. Expect only a move from
+`saved-jobs` 1 to 2. If it matches, apply that exact plan.
+
+```bash
+plan=$(jq -er 'select(.result.changes == {"saved-jobs":[1,2]})
+               | .result.plan_sha256' "$device/upgrade.json")
+"${spt[@]}" "${request[@]}" --apply "$plan"
+"${spt[@]}" status --root "$root" --json > "$device/selection.json"
+client=$(jq -er 'select(.result.active["saved-jobs"].version == 2)
+                 | .result.active["saved-jobs"].path' "$device/selection.json")
+cd "$client"
+sha256sum --check SHA256SUMS
+"${py:?}" -B -E -s -m commands.program_job --help
+```
+
+Run the citation check with the retained environment. On failure, inspect
+`python3.11 -I "$launcher" rollback --root "$root" --json`. Expect only
+`{"saved-jobs":[2,1]}`. If approved, repeat with `--apply` and the returned
+`result.plan_sha256`. Rollback changes the last file selection only. It
+leaves virtual environments, database publications and services alone.
+Resolve the current paths with `status` again before resuming work.
+
+Always run clients with `-B` or direct Python bytecode to a separate cache.
+A new `__pycache__` in a selected component fails the inventory check.
+For a dependency change, deliver the matching pair, install the new
+profile in a fresh virtual environment and repeat the citation check.
+Keep the previous environment until that passes.

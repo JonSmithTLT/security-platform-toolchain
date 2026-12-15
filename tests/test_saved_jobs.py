@@ -224,6 +224,14 @@ def test_transferred_scheduled_example(tmp_path, state, sources):
             (delivery / filename).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / filename, delivery / filename)
 
+    for module in ("program_job", "program_relevance", "embedding_client"):
+        help_result = subprocess.run(
+            [*PYTHON, "-m", "commands." + module, "--help"], cwd=delivery,
+            capture_output=True, text=True, timeout=30,
+        )
+        assert help_result.returncode == 0, help_result.stderr
+        assert "usage:" in help_result.stdout.lower()
+
     def invoke(source, job, revision, base, success=True):
         snapshot, store, receipt = source
         path = tmp_path / "receipt.json"
