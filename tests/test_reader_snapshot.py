@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from commands.listing_client import ListingError, complete_listing
 from commands.ghidra_reader import config, runtime, service, snapshot
 from commands.ghidra_reader.responses import response
 from common.spt_export import InvalidExport, verify
@@ -37,6 +38,8 @@ class Listing:
         if tool == "close_program":
             if self.fault == "close":
                 return response(tool, error="CLOSE_FAILED")
+            if self.fault == "close_drift":
+                return response(tool, [arguments], source={**SOURCE, "revision": 5})
             return response(tool, [arguments])
         assert tool == "functions" and arguments["limit"] == 20
         offset = arguments["offset"]
@@ -137,6 +140,152 @@ def test_reject_oversized_snapshot_before_paging():
     with pytest.raises(config.ReaderError, match="EXPORT_LIMIT"):
         stage(reader)
     assert reader.events == ["open_program"]
+
+
+class Replies:
+    """Record every outbound call, including those whose response never arrives."""
+
+    def __init__(self, count=41, fault=None, lost=()):
+        self.reader = Listing(count, fault)
+        self.calls = []
+        self.requests = []
+        self.lost = set(lost)
+        self.fault = fault
+
+    async def call_tool(self, tool, arguments):
+        self.calls.append(tool)
+        if tool == "open_program" and self.fault == "unavailable":
+            raise ConnectionError("transport details")
+        if tool == "functions":
+            self.requests.append(arguments["offset"])
+            assert len(self.requests) <= 6, "outbound call budget exceeded"
+            if len(self.requests) in self.lost:
+                raise TimeoutError
+        result = await self.reader.dispatch(tool, arguments)
+        if tool == "functions" and arguments["offset"] == 20:
+            page = result["page"]
+            if self.fault == "missing":
+                del page["next_offset"]
+            if self.fault == "cycle":
+                page["next_offset"] = 0
+            if self.fault == "early":
+                page["next_offset"] = None
+            if self.fault == "jump":
+                page["next_offset"] = 41
+            if self.fault == "more":
+                page["total"] += 1
+            if self.fault == "wrong_type":
+                page["offset"] = 20.0
+            if self.fault == "large_row":
+                result["records"][-1]["plate_comment"] = "x" * (5 * 1024 * 1024)
+            if self.fault == "same_count":
+                # Every counter and the continuation are plausible, but it is page one again.
+                for i, row in enumerate(result["records"]):
+                    row["address"] = f"{i+1:08x}"
+            if self.fault == "server_timeout":
+                result = response(tool, error="TIMEOUT", partial=True)
+        text = json.dumps(result)
+        if tool == "functions" and arguments["offset"] == 20 and self.fault == "conflict":
+            result["records"][0]["name"] = "different"
+        block = SimpleNamespace(type="text", text=text)
+        return SimpleNamespace(isError=result["error"] is not None, structuredContent=result, content=[block])
+
+
+async def collect(session):
+    async with complete_listing(session, **SOURCE) as rows:
+        assert session.calls[-1] == "close_program"
+        return [int(row["address"], 16) for row in rows]
+
+
+@pytest.mark.parametrize("total", [0, 19, 20, 21, 40, 41])
+def test_client_uses_verified_continuations(total):
+    session = Replies(total)
+    assert asyncio.run(collect(session)) == list(range(1, total + 1))
+    assert session.requests == list(range(0, max(1, total), 20))
+
+
+@pytest.mark.parametrize("fault", [
+    "wrong_echo", "stalled", "cycle", "jump", "early", "more", "drift", "short", "same_count",
+    "missing", "wrong_type", "conflict", "partial", "server_timeout",
+])
+def test_client_rejects_an_invalid_second_page_without_retry_or_exposure(fault):
+    session = Replies(count=40 if fault == "missing" else 41, fault=fault)
+
+    async def reject():
+        async with complete_listing(session, **SOURCE):
+            pytest.fail("unverified listing exposed")
+
+    with pytest.raises(ListingError) as failed:
+        asyncio.run(reject())
+    assert failed.value.verified_rows == 20
+    assert session.requests == [0, 20]
+    assert session.calls == ["open_program", "functions", "functions", "close_program"]
+
+
+def test_lost_reply_is_retried_once_and_staged_once():
+    session = Replies(lost=[2])
+    assert asyncio.run(collect(session)) == list(range(1, 42))
+    assert session.requests == [0, 20, 20, 40]
+    assert session.reader.offsets == [0, 20, 40]
+
+
+@pytest.mark.parametrize("lost, expected", [
+    ([1, 2, 3], [0, 0, 0]),
+    ([2, 3, 4], [0, 20, 20, 20]),
+    ([1, 3, 5], [0, 0, 20, 20, 40]),
+])
+def test_retry_budget_is_shared_by_all_pages(lost, expected):
+    session = Replies(lost=lost)
+    with pytest.raises(ListingError, match="TIMEOUT") as failed:
+        asyncio.run(collect(session))
+    assert failed.value.verified_rows == expected[-1]
+    assert session.requests == expected
+    assert session.calls.count("close_program") == 1
+
+
+def test_client_reports_no_progress_on_open_failure():
+    session = Replies(fault="unavailable")
+    with pytest.raises(ListingError, match="^SESSION_FAILED$") as failed:
+        asyncio.run(collect(session))
+    assert failed.value.verified_rows == 0
+    assert session.calls == ["open_program"]
+
+
+def test_incomplete_oversize_page_does_not_advance_progress():
+    session = Replies(fault="large_row")
+    with pytest.raises(ListingError, match="EXPORT_LIMIT") as failed:
+        asyncio.run(collect(session))
+    assert failed.value.verified_rows == 20
+    assert session.requests == [0, 20]
+    assert session.calls.count("close_program") == 1
+
+
+@pytest.mark.parametrize("step, verified", [("create", 0), ("rewind", 41)])
+def test_spool_failures_preserve_position(monkeypatch, step, verified):
+    class Spool(io.BytesIO):
+        def __init__(self):
+            if step == "create":
+                raise OSError
+            super().__init__()
+
+        def seek(self, *args):
+            raise OSError
+
+    monkeypatch.setattr("commands.listing_client.tempfile.TemporaryFile", Spool)
+    session = Replies()
+    with pytest.raises(ListingError, match="STAGING_FAILED") as failed:
+        asyncio.run(collect(session))
+    assert failed.value.verified_rows == verified
+    assert session.calls.count("close_program") == (step == "rewind")
+
+
+@pytest.mark.parametrize("fault", ["close", "close_drift"])
+def test_client_requires_a_confirmed_close_without_retry(fault):
+    session = Replies(fault=fault)
+    with pytest.raises(ListingError) as failed:
+        asyncio.run(collect(session))
+    assert failed.value.verified_rows == 41
+    assert session.calls.count("close_program") == 1
 
 
 def test_only_new_child_directory(tmp_path, monkeypatch):

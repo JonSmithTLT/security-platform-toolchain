@@ -34,7 +34,7 @@ def _expect(result):
         raise ReaderError(result["error"]["code"])
 
 
-async def capture(reader, selection, spool):
+async def capture(reader, selection, spool, *, on_page=None):
     """Spool only complete typed rows. Do not publish while a connection is open."""
     opened = await reader.dispatch("open_program", selection)
     _expect(opened)
@@ -43,9 +43,11 @@ async def capture(reader, selection, spool):
     program, = opened["records"]
     handle = program["program_id"]
     total = program["listed_function_count"]
-    require(total + 1 <= MAX_RECORDS, "EXPORT_LIMIT")
-    offset, previous = 0, -1
-    while True:
+    require(type(total) is int and 0 <= total < MAX_RECORDS, "EXPORT_LIMIT")
+    previous = -1
+    # Pin the request schedule to the opened program. Even a bad continuation
+    # cannot drive another request. Verify a zero-row listing exactly once.
+    for offset in range(0, max(1, total), LIMIT):
         result = await reader.dispatch("functions", {"program_id": handle, "offset": offset, "limit": LIMIT})
         _expect(result)
         require(result["source"] == source)
@@ -64,12 +66,11 @@ async def capture(reader, selection, spool):
             line = encode(row)
             require(spool.tell() + len(line) <= MAX_BYTES, "EXPORT_LIMIT")
             spool.write(line)
-        if end == total:
-            break
-        require(end > offset)
-        offset = end
+        if on_page is not None:
+            on_page(end)
     closed = await reader.dispatch("close_program", {"program_id": handle})
     _expect(closed)
+    require(closed["source"] is None or closed["source"] == source)
     require(closed["records"] == [{"program_id": handle}])
     return source, {k: v for k, v in program.items() if k != "program_id"}
 

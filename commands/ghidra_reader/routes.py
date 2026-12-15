@@ -18,7 +18,8 @@ TOOLS = {
                      "Use the returned program_id in this session.",
                      {"repository": TEXT, "program_path": TEXT, "revision": {**COUNT, "minimum": 1}}),
     "programs": ("List the open programs and their session handles.", {}),
-    "functions": ("Read one page of functions in address order. Start at offset 0 and follow next_offset.",
+    "functions": ("Read 1–20 functions per page in address order. Start at offset 0. "
+                  "page.offset echoes the start. Follow page.next_offset until null.",
                   {"program_id": HANDLE, "offset": COUNT,
                    "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
     "close_program": ("Release one handle without saving. The other open program remains available.",
