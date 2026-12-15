@@ -262,7 +262,7 @@ class Collection:
         return {**meta, **status}
 
     def query(self, job, query_vector, *, limit=5, expected_record_id=None):
-        """Supply a known first hit to check a candidate. Pass None for the active job."""
+        """Require a unique first hit for a control query. Pass None for the active job."""
         with (self._writer() if expected_record_id is not None else nullcontext()):
             current = self.active()
             if job is None:
@@ -273,9 +273,14 @@ class Collection:
                 with self.db:
                     self.db.execute("UPDATE jobs SET checked=NULL WHERE job=?", (job,))
             recovery = Recovery(self.db, self.points, job, meta, self.dimensions)
-            hits = recovery.search(query_vector, limit)
+            # A one-hit control still needs the runner-up. Preserve the original limit
+            # validation for non-integer inputs and rank ordinary searches as before.
+            check_one = expected_record_id is not None and type(limit) is int and limit == 1
+            hits = recovery.search(query_vector, 2 if check_one else limit)
             if expected_record_id is not None:
                 require(hits and hits[0]["record_id"] == expected_record_id, "unexpected first hit")
+                require(len(hits) == 1 or hits[0]["score"] > hits[1]["score"], "ambiguous first hit")
+                hits = hits[:limit]
                 with self.db:
                     self.db.execute("UPDATE jobs SET checked=? WHERE job=?", (expected_record_id, job))
             return {**meta, "job_id": job, "records": hits, "query_vectors": 1, "document_inputs": 0}
