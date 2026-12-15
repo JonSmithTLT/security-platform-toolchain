@@ -29,6 +29,9 @@ Dockerfile's Node digest. See the [cache refresh guide](../../docs/frontend-node
 
 ## Offline Install Pattern
 
+Use the [transferred frontend example](../../docs/tasks/frontend-build.md)
+for an offline build with an optional Playwright check on the compiled UI.
+
 Run the example in a disposable container with networking disabled. It installs
 the package set shipped in the image and leaves the host project untouched.
 
