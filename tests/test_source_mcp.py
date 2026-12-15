@@ -1,0 +1,146 @@
+"""Exercise the stdio handlers locally without installing the optional MCP SDK."""
+
+import asyncio
+import json
+import logging
+import threading
+from types import SimpleNamespace
+
+import pytest
+from jsonschema import Draft7Validator
+
+from commands import source_git, source_mcp, source_search
+from scripts import qualify_gitnexus as sample
+
+
+class Registry:
+    def list_tools(self):
+        return lambda fn: setattr(self, "tools", fn)
+
+    def call_tool(self, *, validate_input):
+        assert validate_input is False
+        return lambda fn: setattr(self, "call", fn)
+
+
+@pytest.fixture
+def session(tmp_path):
+    first, second = sample.history(tmp_path)
+    argv = ["--repo", str(tmp_path / "original"), "--repository", "spt-meter", "--commit", first]
+    target = source_mcp.selection(argv)
+    server = Registry()
+    types = SimpleNamespace(Tool=SimpleNamespace, ToolAnnotations=SimpleNamespace,
+                            CallToolResult=SimpleNamespace, TextContent=SimpleNamespace)
+    source_mcp.register(server, types, target)
+    return server, target, second, argv
+
+
+def call(server, arguments, name="search_source"):
+    reply = asyncio.run(server.call(name, arguments))
+    body = reply.structuredContent
+    assert reply.isError is (body["status"] == "error")
+    text, = reply.content
+    assert text.type == "text" and text.text == json.dumps(body, separators=(",", ":"), allow_nan=False)
+    return body
+
+
+def test_discovery_and_paged_citations(session):
+    server, target, second, _ = session
+    tool, = asyncio.run(server.tools())
+    assert tool.name == "search_source"
+    assert tool.annotations.readOnlyHint and not tool.annotations.destructiveHint
+    assert not tool.annotations.openWorldHint
+    for schema in (tool.inputSchema, tool.outputSchema):
+        Draft7Validator.check_schema(schema)
+    query = dict(query="meter_report", limit=1)
+    assert Draft7Validator(tool.inputSchema).is_valid(query)
+    output = Draft7Validator(tool.outputSchema)
+    first = call(server, query)
+    assert first == source_search.search_source(target.repo, target.commit, repository=target.repository, **query)
+    cursor = first["result"]["page"]["next_cursor"]
+    last = call(server, dict(query, cursor=cursor))
+    assert [part["result"]["records"][0]["path"] for part in (first, last)] == ["src/decoy.c", "src/meter.c"]
+    assert last["result"]["page"] == dict(offset=1, returned=1, total=2, limit=1, next_offset=None, next_cursor=None)
+    selected = call(server, dict(query="return scale_reading(x);", path="src/meter.c"))
+    assert selected["result"]["records"][0]["line"] == 11
+    empty = call(server, dict(query="return offset_reading(x);", path="src/meter.c"))
+    assert empty["status"] == "empty" and empty["result"]["coverage"]["complete"]
+    failure = call(server, dict(query, cursor=cursor, path="src"))
+    assert failure["error"]["code"] == "INVALID_CURSOR"
+    for reply in (first, last, selected, empty, failure):
+        output.validate(reply)
+    assert not output.is_valid(dict(first, status="empty"))
+    assert not output.is_valid(dict(failure, result=last["result"]))
+    last["result"]["page"]["next_cursor"] = cursor
+    assert not output.is_valid(last)
+    first["result"]["records"][0]["commit"] = second
+    assert not output.is_valid(first)
+
+
+def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
+    server, target, second, _ = session
+    monkeypatch.setattr(source_git, "blobs", lambda *args: pytest.fail("unexpected read"))
+    tool, = asyncio.run(server.tools())
+    inputs = Draft7Validator(tool.inputSchema)
+    for overrides in (dict(repo=str(target.repo)), dict(repository="other"), dict(commit=second),
+                      dict(offset=1), dict(limit=True), dict(limit=21), dict(query=""),
+                      dict(query="a\nb"), dict(path=None), dict(path="src/../src"),
+                      dict(path="/tmp"), dict(path="src/"), dict(cursor=None)):
+        args = dict({"query": "meter_report"}, **overrides)
+        assert not inputs.is_valid(args)
+        assert call(server, args) == source_search._error("INVALID_REQUEST")
+    for args in ({}, None, [], {"query": "β" * 129}, {"query": "x", "limit": 1.0}):
+        assert call(server, args) == source_search._error("INVALID_REQUEST")
+    assert call(server, {"query": "x"}, "other") == source_search._error("INVALID_REQUEST")
+    assert call(server, {"query": "x", "cursor": "bad"}) == source_search._error("INVALID_CURSOR")
+    assert inputs.is_valid({"query": "\t-β", "path": "src/:\t\n*"})
+
+
+def test_startup_rejects_ambiguous_or_missing_selection(session, capsys):
+    _, _, other, argv = session
+    logging_level = logging.root.manager.disable
+    try:
+        for bad in (argv[:-2], argv + ["--commit", other], argv[:-1] + ["HEAD"],
+                    argv + ["--query", "x"], ["--repo", ""] + argv[2:]):
+            assert source_mcp.main(bad) == 1
+            captured = capsys.readouterr()
+            assert captured.out == ""
+            assert json.loads(captured.err) == {"status": "error", "error": {"code": "INVALID_REQUEST"}}
+    finally:
+        logging.disable(logging_level)
+
+
+def test_unexpected_reader_failures_withhold_private_data(session, monkeypatch):
+    server, target, _, _ = session
+
+    def fail(*args):
+        raise RuntimeError(str(target.repo))
+
+    for worker in (fail, lambda *args: {"status": "ok", "result": str(target.repo), "error": None}):
+        monkeypatch.setattr(source_mcp, "dispatch", worker)
+        assert call(server, {"query": "x"}) == source_search._error("SOURCE_READ_FAILED")
+
+
+def test_cancelled_call_still_owns_worker_slot(session, monkeypatch):
+    server, _, _, _ = session
+    started, release = threading.Event(), threading.Event()
+
+    def delayed(*args):
+        started.set()
+        assert release.wait(5)
+        return source_search._error("SEARCH_TIMEOUT")
+
+    monkeypatch.setattr(source_mcp, "dispatch", delayed)
+
+    async def exercise():
+        pending = asyncio.create_task(server.call("search_source", {"query": "x"}))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            busy = await server.call("search_source", {"query": "x"})
+            assert busy.isError and busy.structuredContent["error"]["code"] == "SEARCH_BUSY"
+        finally:
+            release.set()
+
+    asyncio.run(exercise())
