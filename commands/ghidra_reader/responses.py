@@ -78,7 +78,8 @@ def output_schema(tool):
 
 def response(tool, records=None, *, source=None, page=None, error=None, partial=False):
     """Build a validated result. Failed and incomplete calls must withhold all rows."""
-    schema = output_schema(tool)
+    if not isinstance(tool, str) or tool not in _TOOLS:
+        raise ValueError("unknown reader tool")
     if not isinstance(partial, bool):
         raise ValueError("expected a boolean partial flag")
     rows = [] if records is None else records
@@ -92,8 +93,15 @@ def response(tool, records=None, *, source=None, page=None, error=None, partial=
         "source": source, "records": rows, "page": page,
         "error": None if error is None else {"code": error},
     }
-    if not _Validator(schema).is_valid(result):
+    validate_result(tool, result)
+    return deepcopy(result)
+
+
+def validate_result(tool, result):
+    """Enforce the same schema and semantic checks on either side of the wire."""
+    if not _Validator(output_schema(tool)).is_valid(result):
         raise ValueError("invalid reader result")
+    rows, source, page = result["records"], result["source"], result["page"]
     if tool == "open_program" and rows:
         if any(rows[0][key] != source[key] for key in ("repository", "program_path", "revision")):
             raise ValueError("program and source disagree")
@@ -112,4 +120,3 @@ def response(tool, records=None, *, source=None, page=None, error=None, partial=
         following = offset + count if offset + count < total else None
         if len(rows) != count or page["next_offset"] != following:
             raise ValueError("inconsistent page boundaries")
-    return deepcopy(result)

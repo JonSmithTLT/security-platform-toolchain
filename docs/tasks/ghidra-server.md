@@ -140,6 +140,55 @@ to advance. An exact multiple can end on a full page with a null continuation.
    At JSON null, require exactly `page.total` unique records. Keep the prior
    complete result if any check fails.
 
+### Use an existing Python MCP session
+
+For an application that already controls an initialized SPT MCP session, the
+[listing client](../../commands/listing_client.py) can take over the walk.
+Use Python 3.11 with the reader dependencies, the matching source tree on
+the Python path and a dedicated session. The caller owns that session and
+must close its transport even on failure.
+
+```python
+from commands.listing_client import complete_listing
+
+
+async def verify_saved_label(session):
+    async with complete_listing(
+        session, server="example", repository="Weather",
+        program_path="/v1/temperature", revision=4,
+    ) as rows:
+        return [row["address"] for row in rows if row["name"] == "read_temperature"]
+```
+
+Use the server ID from the mounted configuration. The example names match
+the [sample response](../contributing/ghidra-results.md). Substitute a real
+selection and a known name. Process the iterator inside the context. The
+client spools the listing to a temporary file, validates every page and
+confirms the handle closed before exposing the first row. An empty listing
+can be valid. For persistent search use the complete export and its receipt.
+
+With 41 rows, expect requests at 0, 20 and 40. A lost response to the
+second call can produce 0, 20, 20, 40 with exactly 41 rows exposed. The
+client retries only unanswered `functions` calls that raise `TimeoutError`,
+at most twice across the whole walk. A tool error, conflicting content,
+missing `next_offset`, repeated address or unexpected total aborts the walk.
+Opening and closing are never retried. Discard the session on failure.
+
+Catch `commands.listing_client.ListingError` for a failed walk. Its
+`verified_rows` counts only fully checked and staged pages in rows. A bad
+second page leaves 20 verified rows. A conflicting close after 41 rows
+reports 41 and still exposes no results. Use the number for diagnostics
+only. MCP tool failures surface as `TOOL_ERROR`. Other SDK failures,
+including SDK-specific timeout exceptions, stop with `SESSION_FAILED`.
+Only a Python `TimeoutError` on a page is eligible for another call.
+
+The default limits are 60 seconds per call and 1,800 seconds for the walk,
+plus at most one bounded cleanup attempt. Adjust `call_seconds` and
+`walk_seconds` to positive integer seconds for the selected job. Enforce
+an outer deadline for transport shutdown. A new invocation starts at zero.
+Bound retries across invocations in the scheduler. Keep the last successful
+result available while handling a failed attempt.
+
 ### For clients migrating from Bethington 7.1.0
 
 The underlying `find_functions` returns the requested `offset`, `limit`,
@@ -149,6 +198,11 @@ The underlying `find_functions` returns the requested `offset`, `limit`,
 checking that more remain, the next request starts at 5,000. An
 unchanged offset in a response can be a correct echo. Compare the
 **next outbound request** with the previous request when diagnosing a loop.
+
+For a hypothetical 14,027-row upstream listing, the second page happens to
+have both `offset=5000` and `count=5000`. The last has `offset=10000`
+and `count=4027`. Checking the echo against the limit cannot detect the
+end. An exact multiple can finish with a full page too.
 
 Upstream `get_functions` is a separate detail lookup. Its limit is 20
 addresses. A larger request can return `truncated=true` with both
