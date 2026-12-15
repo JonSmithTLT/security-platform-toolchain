@@ -95,6 +95,10 @@ Compatibility decision:
 
 ## Offline Use
 
+To compile and inspect a real example, follow the [offline React build](tasks/frontend-build.md).
+It checks a fresh install, two builds and optional Chromium interactions
+using separate transfers for the Node carrier and browser.
+
 Run the example in a disposable container with networking disabled. It installs
 the package set shipped in the image and leaves the host project untouched.
 

@@ -66,6 +66,25 @@ directory containing reports. It publishes nothing. This covers the two
 parent choices and a same-engine round trip. Qualify the actual transfer
 and receiving user separately.
 
+## Frontend qualification
+
+The [frontend workflow](../.github/workflows/frontend-qualification.yml)
+runs on manual dispatch and relevant pull requests. Check **Offline frontend
+build and Chromium** alongside the required SPT CI gate. The workflow
+prepares separate Node and browser archives on a connected builder. A
+second Docker daemon starts with an empty image store. The receiver
+checks the archive digests and image IDs, rejects the wrong user, builds
+the [compiled UI](tasks/frontend-build.md) offline and verifies two
+viewport widths. It removes the received browser, rejects a substitute
+with no Chromium, reloads the original archive and compares the results.
+It publishes no images or archives.
+
+To repeat, select **Actions → Frontend qualification → Run workflow**.
+The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
+steps and a fresh `spt-frontend-receiver` Docker context. For your own
+Linux Docker or rootless Podman host, follow the [transfer guide](tasks/frontend-build.md).
+Check the actual application and target user separately.
+
 ## Reproduce locally
 
 Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.

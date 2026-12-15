@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Disposable connected Linux x86-64 Docker runner. The receiver is offline.
+set -euo pipefail
+work="${RUNNER_TEMP:?}/spt-ui"
+carrier=spt-frontend:qualified
+browser=spt-browser:qualified
+# Linux amd64 manifest of the Playwright 1.59.1 Noble image.
+runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
+
+pack() {
+    local image=$1 archive=$2
+    docker image inspect --format '{{.Id}}' "$image" > "$archive.id"
+    docker image save --output "$archive" "$image"
+    stat --printf='%n %s bytes\n' "$archive"
+    sha256sum "$archive" > "$archive.sha256"
+}
+
+receive() {
+    local image=$1 archive=$2
+    sha256sum --check "$archive.sha256"
+    docker image load --input "$archive"
+    docker image inspect --format '{{.Id}}' "$image" | cmp - "$archive.id"
+    echo "Restored $image $(cat "$archive.id")"
+}
+
+if [[ $1 == send ]]; then
+    mkdir -m 0700 "$work"
+    # COPY retains input modes. Exercise owner-only originals.
+    stage="$work/stage"
+    for file in requirements/frontend/package{,-lock}.json images/frontend-node-toolchain/Dockerfile \
+                data-bundles/fetch/fetch-frontend-npm-cache.sh; do
+        install -D -m 0600 "$file" "$stage/$file"
+    done
+    FRONTEND_ENGINE=docker bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
+    docker build --network=none -t "$carrier" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
+    for input in "$stage"/requirements/frontend/package{,-lock}.json; do
+        [[ $(stat -c %a "$input") == 600 ]]
+    done
+    pack "$carrier" "$work/node.tar"
+    docker pull "$runtime"
+    docker tag "$(docker image inspect --format '{{.Id}}' "$runtime")" "$browser"
+    pack "$browser" "$work/browser.tar"
+    exit 0
+fi
+
+[[ $1 == receive && $(docker context show) == spt-frontend-receiver ]]
+images=$(docker image ls --all --quiet)
+[[ -z $images ]]
+receive "$carrier" "$work/node.tar"
+other=12345
+if [[ $(id -u) == "$other" ]]; then other=12346; fi
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
+    --user "$other:$other" -v "$work/stage/requirements/frontend:/inputs:ro" \
+    --entrypoint /bin/sh "$carrier" -ec 'test -f /inputs/package.json && test ! -r /inputs/package.json'
+receiver=(python3.11 scripts/qualify_frontend.py --engine docker --output "$work/build")
+"${receiver[@]}" "$carrier" | tee "$work/build-only.json"
+jq -e '.status == "ok" and .result.browser.status == "unavailable"' "$work/build-only.json"
+
+receive "$browser" "$work/browser.tar"
+"${receiver[@]}" --browser "$browser" | tee "$work/verified.json"
+jq -e '.status == "ok" and .result.browser.status == "ok" and (.result.browser.views | length == 3)' \
+    "$work/verified.json"
+
+# Remove only the copy loaded into this initially empty receiving store.
+docker image rm --no-prune "$browser"
+if docker image inspect "$browser" >/dev/null 2>&1; then exit 1; fi
+if "${receiver[@]}" --browser "$carrier" > "$work/missing.json"; then
+    echo 'An absent browser was accepted' >&2
+    exit 1
+fi
+jq -e '.error.stage == "browser" and .error.code == "missing_browser"' "$work/missing.json"
+
+receive "$browser" "$work/browser.tar"
+"${receiver[@]}" --browser "$browser" > "$work/restored.json"
+jq -e -s '.[0].result.build == .[1].result.build and
+    (.[0].result.browser | del(.seconds)) == (.[1].result.browser | del(.seconds))' \
+    "$work/verified.json" "$work/restored.json"

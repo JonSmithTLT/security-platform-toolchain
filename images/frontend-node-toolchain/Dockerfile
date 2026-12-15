@@ -19,10 +19,15 @@ COPY requirements/frontend/package.json requirements/frontend/package-lock.json 
 COPY data-bundles/sources/frontend-npm/node22/frontend-npm-manifest.json /opt/spt-frontend/frontend-npm-manifest.json
 COPY data-bundles/sources/frontend-npm/node22/SHA256SUMS /opt/spt-frontend/SHA256SUMS
 
+# COPY can preserve mode 0600 from the builder. Make the packaged inputs
+# readable by a mapped receiver UID without changing the source checkout.
 RUN corepack enable \
     && node --version \
     && npm --version \
     && cd /opt/spt-frontend \
+    && chmod 0644 package/package.json package/package-lock.json frontend-npm-manifest.json SHA256SUMS \
+    && find npm-cache -type d ! -perm -055 -exec chmod 0755 {} + \
+    && find npm-cache -type f ! -perm -044 -exec chmod 0644 {} + \
     && sha256sum --check --quiet SHA256SUMS
 
 WORKDIR /workspace
