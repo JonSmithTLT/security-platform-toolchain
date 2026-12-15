@@ -137,7 +137,10 @@ def load(args):
     alias, local = image
     # A local image ID may differ from its content-addressed configuration.
     # Stream the engine's own archive back without storing another tar.
-    with subprocess.Popen([args.engine, "image", "save", local], stdout=subprocess.PIPE) as proc:
+    # Docker can interpret bare 64-character IDs as invalid repository names
+    # during save. Keep the algorithm on that engine's immutable reference.
+    reference = f"sha256:{local}" if args.engine == "docker" else local
+    with subprocess.Popen([args.engine, "image", "save", reference], stdout=subprocess.PIPE) as proc:
         with proc.stdout as stream:
             config = image_config_id.identity(stream)
         require(proc.wait() == 0, "SAVE_FAILED")

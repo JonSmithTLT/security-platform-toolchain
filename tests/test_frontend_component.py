@@ -32,7 +32,9 @@ case "$2" in
             [[ $5 == "localhost/$TAG" ]]
             cp "$here/source.tar" "$4"
         else
-            [[ $3 == "$LOCAL_ID" ]]
+            expected=$LOCAL_ID
+            if [[ ${0##*/} == docker ]]; then expected="sha256:$LOCAL_ID"; fi
+            [[ $3 == "$expected" ]]
             cat "$here/$TAG"
         fi
         ;;
