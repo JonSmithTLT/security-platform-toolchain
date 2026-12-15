@@ -7,11 +7,12 @@ as any other producer of `spt.export/1-draft`.
 
 ## Run and verify
 
-First complete the [server walkthrough](ghidra-server.md) to set `image`
-and the Bash `reader` array. Choose a known program and current saved
-revision. Replace the sample selection below. Use a new directory name
-for each import. The writable mount is a private, single-writer staging
-area. Do not put it inside the server settings directory.
+Keep `image` and the offline `local_run` array from the transfer guide.
+Use the [server walkthrough](ghidra-server.md) with the same engine
+to set the `reader` array for authorized server access. Choose a known
+program and current saved revision. Replace the sample selection below.
+Use a new directory name for each import. The writable mount is a
+private, single-writer staging area outside the server settings directory.
 
 ```bash
 set -euo pipefail
@@ -33,10 +34,8 @@ Verify the files offline, without mounting settings or starting Java.
 
 ```bash
 digest=$(python3.11 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["manifest_sha256"])' "$jobs/result.json")
-podman run --rm --pull=never --network=none --read-only --cap-drop=ALL \
-  --userns=keep-id:uid=1001,gid=1001 --security-opt=no-new-privileges \
-  --tmpfs /tmp:rw,nosuid,nodev -v "$jobs:/artifacts:ro,Z" \
-  "$image" verify-export /artifacts/reading-001 --manifest-sha256 "$digest"
+"${local_run[@]}" -v "$jobs:/artifacts:ro,Z" "$image" verify-export \
+  /artifacts/reading-001 --manifest-sha256 "$digest"
 ```
 
 The result must agree with the producer. Try substituting a 64-character
@@ -153,15 +152,15 @@ umask 077
 store=$(mktemp -d "$HOME/spt-listings.XXXXXXXX")
 printf 'Index directory %s\n' "$store"
 selection=(--store /index --server weather-lab "${program[@]}" --manifest-sha256 "$digest")
-launcher=("${local_run[@]}" --entrypoint /opt/reader/bin/python --workdir /search
+search_run=("${local_run[@]}" --entrypoint /opt/reader/bin/python --workdir /search
   -v "$PWD/search:/search:ro,Z")
 app=("$image" -m commands.saved_search)
-"${launcher[@]}" -v "$store:/index:rw,Z" -v "$jobs/reading-001:/snapshot:ro,Z" \
+"${search_run[@]}" -v "$store:/index:rw,Z" -v "$jobs/reading-001:/snapshot:ro,Z" \
   "${app[@]}" import /snapshot "${selection[@]}" \
   --reader-build-sha256 "$build" --reader-profile-sha256 "$profile_id" --listed-functions "$count" \
   --with-index-sha256 > "$jobs/import.json"
 cat "$jobs/import.json"
-search=("${launcher[@]}" -v "$store:/index:ro,Z" "${app[@]}")
+search=("${search_run[@]}" -v "$store:/index:ro,Z" "${app[@]}")
 "${search[@]}" query "$address" "${selection[@]}" --limit 1 > "$jobs/hit.json"
 python3.11 - "$jobs/page.json" "$jobs/hit.json" "$jobs/reading-001/evidence/source.bin" <<'PY'
 import hashlib, json, sys
@@ -204,7 +203,7 @@ and protected like its source. If a digest was never retained or a file
 is damaged, import the approved export into a fresh store. Repeating
 `import` rebuilds a plain index. It refuses to overwrite a change list.
 
-You can also run `python3.11 -m commands.saved_search` directly from
+You can also run `python3.11 -B -m commands.saved_search` directly from
 `delivery/search` or the source root on Linux with SQLite and the
 [reporting wheels](../contributing/wheel-profiles.md) or [CI environment](../ci.md#reproduce-locally).
 Use host paths for the snapshot and `--store`. No FTS extension is needed.
@@ -253,7 +252,7 @@ manifest digest and the same private, single-writer directory.
 ```bash
 next_selection=(--store /index --server weather-lab "${next_program[@]}" --manifest-sha256 "$next_digest")
 previous=(--previous-revision 4 --previous-manifest-sha256 "$digest")
-refresh=("${launcher[@]}" -v "$store:/index:rw,Z" -v "$jobs/reading-002:/snapshot:ro,Z"
+refresh=("${search_run[@]}" -v "$store:/index:rw,Z" -v "$jobs/reading-002:/snapshot:ro,Z"
   "${app[@]}" refresh /snapshot "${next_selection[@]}" "${previous[@]}"
   --previous-index-sha256 "$prior_index" --reader-build-sha256 "$build"
   --reader-profile-sha256 "$profile_id" --listed-functions "$next_count")

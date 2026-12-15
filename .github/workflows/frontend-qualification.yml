@@ -15,12 +15,14 @@ on:
       - images/frontend-node-toolchain/Dockerfile
       - requirements/frontend/**
       - scripts/frontend_component.py
+      - scripts/image_component.py
       - scripts/image_config_id.py
       - scripts/qualify_frontend.py
       - scripts/spt
       - tests/test_frontend_component.py
       - tests/test_frontend_receiver.cjs
       - tests/test_frontend_receiver.py
+      - tests/image_engine.py
       - tests/test_image_config_id.py
 
 permissions: {}
