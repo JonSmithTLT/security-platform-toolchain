@@ -178,7 +178,7 @@ model.
 
 ```bash
 read -r manifest address < <(
-  python3.11 -B -E -s - "$store" "$approval" <<'PY'
+  python3.11 -B -E -s - "$store" "${first[1]}" <<'PY'
 import sys
 from pathlib import Path
 from commands.ghidra_reader.profile import digest
@@ -222,20 +222,24 @@ the complete immutable inputs and [consistent backups](saved-vector-recovery.md#
 
 ## Refresh, hold and roll back
 
-After an authorized owner saves revision 5 of the same program, capture
-and approve it as before. The earlier review supplies its approved index
-digest. Continue with the original `state` and `store`.
+After an authorized owner saves revision 5 of the same program, run
+`capture` again on the reader host. The earlier review can stay on the
+application host.
 
 ```bash
 next_inputs=$(mktemp -d "$HOME/spt-export.XXXXXXXX")
 next_approval=$(mktemp -d "$HOME/spt-control.XXXXXXXX")
-second=("$next_inputs" "$next_approval" weather-lab Weather /products/v1/temperature 5 run-2 "$approval/review.json")
+second=("$next_inputs" "$next_approval" weather-lab Weather /products/v1/temperature 5 run-2 -)
 capture "${second[@]}"
 ```
 
-After checking the new controls, verify that the old result stays live.
+Transfer and approve the new inputs as before. On the application host,
+restore `second` with its two local directories if needed. Reuse `first`,
+`state` and `store` from the previous run. Pass the previous review for
+its approved index digest. Verify that the old result stays live.
 
 ```bash
+second[7]="${first[1]}/review.json"
 exercise hold 1 "${second[@]}"
 exercise search 1 "${first[@]}"
 ```
