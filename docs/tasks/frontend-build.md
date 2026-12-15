@@ -25,7 +25,7 @@ unused local tags. Use `engine=podman` for native Podman. Keep the two
 archives separate so the browser can arrive later.
 
 ```bash
-set -eu
+set -euo pipefail
 engine=docker
 delivery=$(mktemp -d)
 echo "$delivery"
@@ -33,9 +33,9 @@ node=localhost/spt-ui:example-1
 FRONTEND_ENGINE="$engine" bash data-bundles/fetch/fetch-frontend-npm-cache.sh
 "$engine" build --network=none -f images/frontend-node-toolchain/Dockerfile -t "$node" .
 "$engine" image save -o "$delivery/node.tar" "$node"
-"$engine" image inspect --format '{{.Id}}' "$node" > "$delivery/node.id"
+python3.11 scripts/image_config_id.py < "$delivery/node.tar" > "$delivery/node.id"
 git archive -o "$delivery/receiver.tar" HEAD -- scripts/qualify_frontend.py \
-    scripts/check_runtime_mounts.py examples/frontend-build requirements/frontend \
+    scripts/check_runtime_mounts.py scripts/image_config_id.py examples/frontend-build requirements/frontend \
     images/frontend-node-toolchain docs/frontend-node-toolchain.md \
     docs/tasks/{frontend-build,frontend-browser-smoke,linux-container-access}.md
 (cd "$delivery" && sha256sum node.tar node.id receiver.tar > node.sha256)
@@ -51,13 +51,21 @@ browser=localhost/spt-ui-browser:example-1
 "$engine" pull "$runtime"
 "$engine" tag "$("$engine" image inspect --format '{{.Id}}' "$runtime")" "$browser"
 "$engine" image save -o "$delivery/browser.tar" "$browser"
-"$engine" image inspect --format '{{.Id}}' "$browser" > "$delivery/browser.id"
+python3.11 scripts/image_config_id.py < "$delivery/browser.tar" > "$delivery/browser.id"
 (cd "$delivery" && sha256sum browser.tar browser.id > browser.sha256)
 ```
 
 Record the sizes of `node.tar`, `receiver.tar` and `browser.tar` separately.
-Deliver the files, corresponding IDs and independently trusted checksums.
+Deliver the files, corresponding config digests and independently trusted checksums.
 Retain the previous verified set for rollback.
+
+An archive checksum verifies the transfer. The `.id` file contains the
+digest of the exact image configuration, including the ordered filesystem
+layer digests. Docker's classic and containerd stores can report different
+local IDs. The [identity reader](../../scripts/image_config_id.py) compares
+content across stores using a streamed save of the loaded image. Use one
+trusted, uncompressed Linux amd64 Docker archive per image. This check does
+not establish trust in the sender.
 
 ## On the offline receiver
 
@@ -65,15 +73,16 @@ Start in the directory containing the transferred files. Use the builder's
 engine and tags. This example expects a fresh local store or unused tags.
 
 ```bash
-set -eu
+set -euo pipefail
 engine=docker
 node=localhost/spt-ui:example-1
 sha256sum --check node.sha256
-"$engine" image load -i node.tar
-test "$("$engine" image inspect --format '{{.Id}}' "$node")" = "$(cat node.id)"
 mkdir -m 700 receiver
 tar -xf receiver.tar -C receiver
-python3.11 receiver/scripts/qualify_frontend.py --engine "$engine" --output build "$node" > install.json
+"$engine" image load -i node.tar
+node_id=$("$engine" image inspect --format '{{.Id}}' "$node")
+"$engine" image save "$node_id" | python3.11 receiver/scripts/image_config_id.py | cmp - node.id
+python3.11 receiver/scripts/qualify_frontend.py --engine "$engine" --output build "$node_id" > install.json
 cat install.json
 ```
 
@@ -114,14 +123,15 @@ and the packages installed in the build step. A local checksum catches
 accidental changes. Only reopen output you trust.
 
 ```bash
-set -eu
+set -euo pipefail
 engine=docker
 browser=localhost/spt-ui-browser:example-1
 sha256sum --check browser.sha256
 "$engine" image load -i browser.tar
-test "$("$engine" image inspect --format '{{.Id}}' "$browser")" = "$(cat browser.id)"
+browser_id=$("$engine" image inspect --format '{{.Id}}' "$browser")
+"$engine" image save "$browser_id" | python3.11 receiver/scripts/image_config_id.py | cmp - browser.id
 python3.11 receiver/scripts/qualify_frontend.py --engine "$engine" --output build \
-    --browser "$browser" > interaction.json
+    --browser "$browser_id" > interaction.json
 cat interaction.json
 ```
 
@@ -154,7 +164,8 @@ stopped the shell script.
 
 | Code or symptom | Next step |
 |---|---|
-| `image_not_loaded` or `check_image_and_mounts` | Check the archive ID, local tag and [private mounts](linux-container-access.md) with the same engine. |
+| Configuration mismatch from `cmp` | Stop before running the image. Check the tag, platform and independently verified sender files. Restore the previous verified set if needed. |
+| `image_not_loaded` or `check_image_and_mounts` | Check the local ID, tag and [private mounts](linux-container-access.md) with the same engine. |
 | `damaged_carrier` or `carrier_mismatch` | Check the transferred carrier checksums, Node version and both original input hashes. |
 | `missing_cached_package` | The initial offline install reported `ENOTCACHED`. Recreate the matching [cache](../frontend-node-toolchain.md#updating-the-cache) and carrier on the connected side, then retry with a new output directory. |
 | `unreviewed_install_hook` | Review the project’s install and prepare scripts separately. Keep scripts disabled for this example. |

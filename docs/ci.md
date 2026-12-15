@@ -73,7 +73,7 @@ runs on manual dispatch and relevant pull requests. Check **Offline frontend
 build and Chromium** alongside the required SPT CI gate. The workflow
 prepares separate Node and browser archives on a connected builder. A
 second Docker daemon starts with an empty image store. The receiver
-checks the archive digests and image IDs, rejects the wrong user, builds
+checks archive and image configuration digests, rejects the wrong user, builds
 the [compiled UI](tasks/frontend-build.md) offline and verifies two
 viewport widths. It removes the received browser, rejects a substitute
 with no Chromium, reloads the original archive and compares the results.

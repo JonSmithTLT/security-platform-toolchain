@@ -12,9 +12,11 @@ on:
       - examples/frontend-build/**
       - images/frontend-node-toolchain/Dockerfile
       - requirements/frontend/**
+      - scripts/image_config_id.py
       - scripts/qualify_frontend.py
       - tests/test_frontend_receiver.cjs
       - tests/test_frontend_receiver.py
+      - tests/test_image_config_id.py
 
 permissions: {}
 
