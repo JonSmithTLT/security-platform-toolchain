@@ -43,9 +43,10 @@ def payload(result):
     return data
 
 
-async def discover(call):
+async def discover(call, *, optional="impact"):
+    """Verify required graph routes and return one optional route's schema."""
     cursor = None
-    impact = None
+    selected = None
     seen, names = set(), set()
     for _ in range(16):
         response = await call("tools/list", {} if cursor is None else {"cursor": cursor})
@@ -53,8 +54,8 @@ async def discover(call):
             name = tool["name"]
             require(name and name not in names, "DUPLICATE_TOOL")
             names.add(name)
-            if name == "impact":
-                impact = tool.get("inputSchema")
+            if name == optional:
+                selected = tool.get("inputSchema")
             if name in ROUTES:
                 keys = ROUTES[name]
                 schema = tool["inputSchema"]
@@ -62,7 +63,7 @@ async def discover(call):
                         and all(schema["properties"][k]["type"] == "string" for k in keys), "TOOL_SCHEMA")
         if "nextCursor" not in response:
             require(ROUTES.keys() <= names, "MISSING_TOOL")
-            return impact
+            return selected
         cursor = response["nextCursor"]
         require(isinstance(cursor, str) and cursor and cursor not in seen, "BAD_CURSOR")
         seen.add(cursor)
