@@ -12,7 +12,7 @@ when the material must stay local.
 
 Use matching sources with CPython 3.11, SQLite and the offline
 [reporting dependencies](../contributing/wheel-profiles.md). For
-[saved-jobs version 2](saved-job-components.md), start in the selected
+[saved-jobs version 3](saved-job-components.md), start in the selected
 client directory with its virtual environment on `PATH` and skip the
 packaging block. For a source transfer, run these commands at the approved
 sender root.

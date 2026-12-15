@@ -1,4 +1,4 @@
-# Install saved-jobs version 2 with six Python wheels
+# Install saved-jobs version 3 with six Python wheels
 
 Use a Linux x86-64 receiver with CPython 3.11, `venv`, SQLite, Bash
 and `jq`. Choose the workflow that matches your starting point.
@@ -14,7 +14,10 @@ Keep the source selection, original manifest digest, reader identity,
 controls, snapshots, receipts and state outside the installation.
 Keep model configuration and credentials off the transfer media.
 Reopening saved evidence needs no image engine or package index.
-Already on version 1? [Update just the client](#update-just-the-client).
+Already on version 1 or 2? [Update just the client](#update-just-the-client).
+Version 3 checks up to 32 [retrieval questions](program-relevance.md)
+in one verified scan of a job. It still scores every listed function
+against every question. The `reporting` component stays at version 1.
 
 ## Prepare the two components
 
@@ -56,7 +59,7 @@ cat > "$src/components.json" <<'JSON'
     "requires": {}, "guide": "docs/tasks/reporting-component.md"
   },
   "saved-jobs": {
-    "version": 2, "title": "Import a saved program and check cited search results",
+    "version": 3, "title": "Import a saved program and check cited search results",
     "requires": {"reporting": 1}, "guide": "docs/tasks/saved-job-components.md"
   }
 }
@@ -102,11 +105,11 @@ request=(init "$PWD" --root "$device/components" --select saved-jobs --sha256 "$
 ```
 
 Review the destination and the two proposed guides. Expect `reporting`
-version 1 and `saved-jobs` version 2, with no other changes. Stop if
+version 1 and `saved-jobs` version 3, with no other changes. Stop if
 the preview differs. The next block approves exactly those changes.
 
 ```bash
-plan=$(jq -er 'select(.result.changes == {"reporting":[null,1],"saved-jobs":[null,2]})
+plan=$(jq -er 'select(.result.changes == {"reporting":[null,1],"saved-jobs":[null,3]})
                | .result.plan_sha256' "$device/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan"
 launcher="$device/spt"
@@ -128,8 +131,10 @@ umask 077
 [[ ${profile_sha:?} =~ ^[0-9a-f]{64}$ ]]
 spt=(python3.11 -I "${launcher:?}")
 "${spt[@]}" status --root "${root:?}" --json > "${device:?}/selection.json"
-deps=$(jq -er '.result.active.reporting.path' "$device/selection.json")
-client=$(jq -er '.result.active["saved-jobs"].path' "$device/selection.json")
+deps=$(jq -er 'select(.result.active.reporting.version == 1)
+               | .result.active.reporting.path' "$device/selection.json")
+client=$(jq -er 'select(.result.active["saved-jobs"].version == 3)
+                 | .result.active["saved-jobs"].path' "$device/selection.json")
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --check -
 python3.11 -I -m venv "$device/env"
 py="$device/env/bin/python"
@@ -158,9 +163,9 @@ for an unfamiliar question.
 
 ## Update just the client
 
-On the sender, use the prepared `src` and `work` from the version 2
-build above. Only omit the wheels if the receiver already has the
-same verified `reporting` version 1. Keep its manifest digest to compare.
+On the sender, use `src` and `work` from the version 3 build above.
+Omit the wheels only when the receiver has the same verified `reporting`
+version 1. Compare the approved profile digest on both sides.
 
 ```bash
 set -euo pipefail
@@ -174,44 +179,97 @@ python3.11 -I scripts/spt pack "$update" "$work/upgrade" --part-bytes 131072 --j
 ```
 
 Send `upgrade` and convey the new catalog digest separately. On the
-receiver, from inside that directory use the previously verified
-`launcher`, `root`, `device`, `profile_sha` and `py`. Set `catalog_sha`
-to the trusted **upgrade** digest. Pause jobs before switching clients.
+receiver, pause jobs. Start inside that directory. Restore `launcher`,
+`root`, `device` and `py` to the absolute paths from the previous install.
+Keep its trusted `profile_sha` and set `catalog_sha` to the trusted
+**upgrade** digest. Keep the old environment and data available.
+
+With the current verified launcher you can first run
+`python3.11 -I "$launcher" tasks . --sha256 "$catalog_sha" --root "$root"`.
+Expect an update to `saved-jobs` v3 and `Reuse installed reporting v1`.
+If the prerequisite is missing, request both components. Older verified
+launchers can proceed directly to the same preview below.
 
 ```bash
 set -euo pipefail
 umask 077
 spt=(python3.11 -I "${launcher:?}")
-"${spt[@]}" status --root "${root:?}" --json > "${device:?}/before.json"
+visit=$(mktemp -d "${device:?}/change.XXXXXXXX")
+echo "$visit"
+"${spt[@]}" status --root "${root:?}" --json > "$visit/before.json"
+old=$(jq -er '.result.active["saved-jobs"].version | select(. == 1 or . == 2)' "$visit/before.json")
 deps=$(jq -er 'select(.result.active.reporting.version == 1)
-                 | .result.active.reporting.path' "$device/before.json")
+               | .result.active.reporting.path' "$visit/before.json")
 [[ ${profile_sha:?} =~ ^[0-9a-f]{64}$ && ${catalog_sha:?} =~ ^[0-9a-f]{64}$ ]]
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --check -
+"${py:?}" -I -m pip --isolated --disable-pip-version-check check
 request=(update "$PWD" --root "$root" --select saved-jobs --sha256 "$catalog_sha" --json)
-"${spt[@]}" "${request[@]}" | tee "$device/upgrade.json"
+"${spt[@]}" "${request[@]}" | tee "$visit/upgrade.json"
 ```
 
-Review the proposed destination and guide. Expect only a move from
-`saved-jobs` 1 to 2. If it matches, apply that exact plan.
+Review the proposed destination and guide. Expect only
+`{"saved-jobs":[2,3]}` or `{"saved-jobs":[1,3]}` for an older client.
+Apply only after reviewing this exact plan.
 
 ```bash
-plan=$(jq -er 'select(.result.changes == {"saved-jobs":[1,2]})
-               | .result.plan_sha256' "$device/upgrade.json")
+plan=$(jq -er --argjson old "$old" 'select(.result.changes == {"saved-jobs":[$old,3]})
+               | .result.plan_sha256' "$visit/upgrade.json")
 "${spt[@]}" "${request[@]}" --apply "$plan"
-"${spt[@]}" status --root "$root" --json > "$device/selection.json"
-client=$(jq -er 'select(.result.active["saved-jobs"].version == 2)
-                 | .result.active["saved-jobs"].path' "$device/selection.json")
+"${spt[@]}" status --root "$root" --json > "$visit/after.json"
+client=$(jq -er --arg deps "$deps" 'select(.result.active.reporting.path == $deps
+               and .result.active["saved-jobs"].version == 3)
+               | .result.active["saved-jobs"].path' "$visit/after.json")
 cd "$client"
 sha256sum --check SHA256SUMS
-"${py:?}" -B -E -s -m commands.program_job --help
+"$py" -B -E -s -m commands.program_job --help
 ```
 
-Run the citation check with the retained environment. On failure, inspect
-`python3.11 -I "$launcher" rollback --root "$root" --json`. Expect only
-`{"saved-jobs":[2,1]}`. If approved, repeat with `--apply` and the returned
-`result.plan_sha256`. Rollback changes the last file selection only. It
+Use `"$py"` in place of `python3.11` to [check a known citation](program-import.md#hold-a-candidate-then-publish-and-search).
+Use fresh test state. Copy only the approved `doctor.json`, `page.json`
+and `export.json` into a new private controls directory. Restore `first`
+with that path, the original export parent and the approved selection.
+Stop after `hold` and check that the record, source revision and bytes
+agree. If you have the version 1 inputs, you can instead
+[replay the scheduled example](saved-program-jobs.md#exercise-a-scheduled-delivery-offline)
+with your original index and wrapped receipt. Keep that receipt separate
+from new operator receipts. Version 3 requires a unique first hit for
+publication checks. A tie needs investigation before publishing.
+
+## Restore the previous client
+
+For a failed workload check, keep jobs paused. Restore the paths above
+and `visit` if you changed shells. Preview the last change before any
+other updates. Only one rollback is available.
+
+```bash
+set -euo pipefail
+umask 077
+spt=(python3.11 -I "${launcher:?}")
+old=$(jq -er '.result.active["saved-jobs"].version | select(. == 1 or . == 2)' "${visit:?}/before.json")
+undo=(rollback --root "${root:?}" --json)
+"${spt[@]}" "${undo[@]}" | tee "$visit/rollback.json"
+```
+
+Expect only `{"saved-jobs":[3,2]}` or `{"saved-jobs":[3,1]}` and the
+original paths. If you approve, restore and verify that selection.
+
+```bash
+plan=$(jq -er --argjson old "$old" --slurpfile before "$visit/before.json" '
+  select(.result.changes == {"saved-jobs":[3,$old]} and
+         .result.proposed == $before[0].result.active) | .result.plan_sha256' "$visit/rollback.json")
+"${spt[@]}" "${undo[@]}" --apply "$plan"
+"${spt[@]}" status --root "$root" --json > "$visit/restored.json"
+client=$(jq -er --slurpfile before "$visit/before.json" '
+  select(.result.active == $before[0].result.active)
+  | .result.active["saved-jobs"].path' "$visit/restored.json")
+cd "$client"
+sha256sum --check SHA256SUMS
+```
+
+Check the restored client's workload before resuming work. For version 1
+use the scheduled demo. The operator CLI arrived in version 2.
+Rollback restores the selected files. It
 leaves virtual environments, database publications and services alone.
-Resolve the current paths with `status` again before resuming work.
 
 Always run clients with `-B` or direct Python bytecode to a separate cache.
 A new `__pycache__` in a selected component fails the inventory check.

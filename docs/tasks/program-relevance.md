@@ -13,7 +13,7 @@ using `client.profile` and `client.documents_for(api.jobs)`. Use the same
 model profile for this check. Keep the bare `receipt` from `prepare` as
 a private JSON file alongside the approved controls. The
 [operator command](program-job.md) writes that file for you. Use
-[saved-jobs version 2](saved-job-components.md) or the matching source
+[saved-jobs version 3](saved-job-components.md) or the matching source
 transfer. Run in the client directory with its CPython 3.11 environment.
 
 Choose real tasks **before** looking at scores. For a known question,

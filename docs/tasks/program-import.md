@@ -59,7 +59,7 @@ The program source is authorized by your site. A hash alone cannot do that.
 
 Run from the matching source root on Linux with CPython 3.11, SQLite and
 the [reporting dependencies](../contributing/wheel-profiles.md). If you
-[installed saved-jobs version 2](saved-job-components.md), start in the
+[installed saved-jobs version 3](saved-job-components.md), start in the
 selected client directory with its virtual environment on `PATH`. Skip
 this packaging block. For a source-only transfer, stage the following
 files on the sender.
