@@ -1,0 +1,618 @@
+#!/usr/bin/env -S python3.11 -I
+"""Pack, preview and activate verified components on a disconnected Linux host."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import sys
+import tempfile
+from contextlib import nullcontext
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+
+
+BLOCK = 1024 * 1024
+MAX_JSON = 8 * BLOCK
+FORMAT = "spt.components/1"
+TARGET = "linux/amd64"
+FIELDS = {"version", "title", "requires", "guide"}
+ID = re.compile(r"[a-z][a-z0-9-]{0,62}")
+SHA = re.compile(r"[0-9a-f]{64}")
+BAD = "Invalid component metadata. Request a corrected delivery."
+START = """# Welcome to SPT
+
+Verify this launcher and the catalog against SHA-256 values received through
+an independent trusted channel. Keep the verified launcher for future updates.
+
+On Linux x86-64 with Python 3.11, start here as your ordinary user.
+
+    python3.11 -I spt init .
+    python3.11 -I spt status
+
+Choose tasks by ID. Review the plan before applying it. Read the installed
+guide for each task. Setup copies files only. It never starts services or
+loads images. Keep your results and settings outside the installed folders.
+
+For another delivery use the trusted launcher with update instead of init.
+Run rollback to review and undo the last selection change.
+"""
+
+
+class Problem(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def require(condition, code="INVALID_CATALOG", message=BAD):
+    if not condition:
+        raise Problem(code, message)
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
+    return obj
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def file(path):
+    # Refuse pipes, devices and symlinks before reading any payload.
+    require(stat.S_ISREG(path.lstat().st_mode), "UNSAFE_PATH", "Expected a regular file.")
+    return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+
+
+def read(path, expected=None):
+    with file(path) as stream:
+        raw = stream.read(MAX_JSON + 1)
+    require(len(raw) <= MAX_JSON)
+    if expected is not None:
+        require(sha(raw) == expected, "WRONG_CATALOG", "Check the independent catalog SHA-256.")
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+
+
+def directory(path):
+    require(path.resolve() == path and path.is_dir(), "UNSAFE_PATH", "Use an ordinary directory without links.")
+    return path
+
+
+def relative(name):
+    segments = name.split("/")
+    require(len(segments) <= 32 and len(name) <= 1024 and all(
+        re.fullmatch(r"[-.A-Za-z0-9_+@ ]{1,160}", s) and s == s.strip() and s not in (".", "..")
+        for s in segments
+    ), "UNSAFE_PATH", "Use simple relative component paths without traversal.")
+
+
+def inventory(folder):
+    directory(folder)
+    files = {}
+    for base, dirs, names in os.walk(folder, onerror=propagate):
+        for entry in dirs + names:
+            path = Path(base) / entry
+            name = path.relative_to(folder).as_posix()
+            relative(name)
+            mode = path.lstat().st_mode
+            require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "UNSAFE_PATH", "No links or special files.")
+            if stat.S_ISREG(mode):
+                files[name] = path
+    return dict(sorted(files.items()))
+
+
+def propagate(error):
+    raise error
+
+
+def version(value):
+    return type(value) is int and 0 < value < 2**31
+
+
+def validate(components, *, source=False, split=None):
+    require(isinstance(components, dict) and len(components) <= 256)
+    for name, c in components.items():
+        require(ID.fullmatch(name) and isinstance(c, dict))
+        require(c.keys() == (FIELDS if source else FIELDS | {"files"}))
+        require(version(c["version"]) and isinstance(c["requires"], dict))
+        require(all(ID.fullmatch(k) and version(v) for k, v in c["requires"].items()))
+        title = c["title"]
+        require(isinstance(title, str) and title.strip() and title.isprintable() and len(title) <= 120)
+        require(isinstance(c["guide"], str))
+        relative(c["guide"])
+        if source:
+            continue
+        files = c["files"]
+        require(isinstance(files, dict) and c["guide"] in files)
+        for path, item in files.items():
+            relative(path)
+            require(not any(str(parent) in files for parent in Path(path).parents))
+            keys = {"bytes", "sha256"}
+            require(isinstance(item, dict) and item.keys() == (keys | {"parts"} if split else keys))
+            size = item["bytes"]
+            require(type(size) is int and 0 <= size < 2**63)
+            require(isinstance(item["sha256"], str) and SHA.fullmatch(item["sha256"]))
+            if split:
+                parts = item["parts"]
+                require(isinstance(parts, list) and len(parts) == (size + split - 1) // split)
+                require(all(isinstance(p, str) and SHA.fullmatch(p) for p in parts))
+        require(files[c["guide"]]["bytes"] > 0)
+
+
+def check_graph(components, *, partial=False):
+    for name, c in components.items():
+        for dep, expected in c["requires"].items():
+            if partial and dep not in components:
+                continue
+            require(dep in components and components[dep]["version"] == expected, "DEPENDENCY",
+                    f"{name} needs {dep} version {expected}. Bring a compatible set.")
+    try:
+        TopologicalSorter({k: c["requires"] for k, c in components.items()}).prepare()
+    except CycleError as exc:
+        raise Problem("DEPENDENCY", "Circular dependencies. Request a corrected delivery.") from exc
+
+
+def transfer(source, count, total, output=None):
+    """Read exactly count bytes. Only one bounded block is held in memory."""
+    part = hashlib.sha256()
+    while count:
+        block = source.read(min(count, BLOCK))
+        require(block, "SHORT_READ", "File changed or ended early. Verify the transfer again.")
+        part.update(block)
+        total.update(block)
+        if output is not None:
+            output.write(block)
+        count -= len(block)
+    return part.hexdigest()
+
+
+def part_name(index, number):
+    return f"{index:06d}.{number:06d}"
+
+
+def pack_file(path, folder, index, split):
+    with file(path) as stream:
+        size = os.fstat(stream.fileno()).st_size
+        require(size <= split * 100000, "TOO_MANY_PARTS", "Increase --part-bytes.")
+        hashes, total = [], hashlib.sha256()
+        for i, offset in enumerate(range(0, size, split)):
+            with (folder / part_name(index, i)).open("xb") as out:
+                hashes.append(transfer(stream, min(split, size - offset), total, out))
+        require(not stream.read(1), "SOURCE_CHANGED", "Pack a stable source directory.")
+    return {"bytes": size, "sha256": total.hexdigest(), "parts": hashes}
+
+
+def size(c):
+    return sum(row["bytes"] for row in c["files"].values())
+
+
+def pack(source, dest, split):
+    directory(source)
+    directory(dest.parent)
+    require(not os.path.lexists(dest) and source not in dest.parents, "NEW_DELIVERY",
+            "Choose a new delivery path outside the source.")
+    require(0 < split < 2**63)
+    entries = read(source / "components.json")
+    validate(entries, source=True)
+    require(entries and {p.name for p in source.iterdir()} == set(entries) | {"components.json"})
+    check_graph(entries, partial=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        stage = Path(tmp)
+        for name, c in entries.items():
+            folder = stage / "parts" / name
+            folder.mkdir(parents=True)
+            c["files"] = {k: pack_file(p, folder, i, split)
+                          for i, (k, p) in enumerate(inventory(source / name).items())}
+        validate(entries, split=split)
+        raw = encode({"format": FORMAT, "platform": TARGET, "part_bytes": split, "components": entries})
+        require(len(raw) <= MAX_JSON)
+        (stage / "catalog.json").write_bytes(raw)
+        launcher = Path(__file__).read_bytes()
+        (stage / "spt").write_bytes(launcher)
+        (stage / "spt").chmod(0o700)
+        (stage / "START-HERE.md").write_text(START, encoding="utf-8")
+        stage.rename(dest)
+    return {"kind": "packed", "delivery": str(dest), "sha256": sha(raw), "launcher_sha256": sha(launcher),
+            "payload_bytes": {k: size(c) for k, c in entries.items()}}
+
+
+def receive(delivery, expected):
+    directory(delivery)
+    data = read(delivery / "catalog.json", expected)
+    require(isinstance(data, dict) and data.keys() == {"format", "platform", "part_bytes", "components"})
+    require(data["format"] == FORMAT and data["platform"] == TARGET, "UNSUPPORTED",
+            "Request a compatible Linux amd64 component catalog.")
+    split = data["part_bytes"]
+    require(type(split) is int and 0 < split < 2**63)
+    entries = data["components"]
+    require(entries)
+    validate(entries, split=split)
+    return entries, split
+
+
+def material(c):
+    """Component identity is independent of the sender's transfer part size."""
+    files = {k: {"bytes": v["bytes"], "sha256": v["sha256"]} for k, v in c["files"].items()}
+    return {**c, "files": files}
+
+
+def resolve(active, entries, selection):
+    target, requested = dict(active), {}
+    pending = list(selection)
+    while pending:
+        name = pending.pop()
+        if name in requested:
+            continue
+        require(name in entries, "UNAVAILABLE", "Request the selected component from the sender.")
+        c = material(entries[name])
+        if name in active:
+            old = active[name]
+            require(c["version"] >= old["version"], "DOWNGRADE", f"Use rollback to revert {name}.")
+            require(c["version"] != old["version"] or c == old, "VERSION_CONFLICT",
+                    f"{name} changed without a version increase. Request a new version.")
+        target[name] = requested[name] = c
+        for dep, expected in c["requires"].items():
+            if dep not in target or target[dep]["version"] != expected:
+                require(dep in entries and entries[dep]["version"] == expected,
+                        "DEPENDENCY", f"{name} needs {dep} version {expected}. Bring a compatible set.")
+                pending.append(dep)
+    validate(target)
+    check_graph(target)
+    # An installed prerequisite can be reused without its parts. Follow the
+    # installed graph even through components omitted from a partial delivery.
+    seen, pending = set(requested), list(requested)
+    while pending:
+        for dep in target[pending.pop()]["requires"]:
+            if dep in seen:
+                continue
+            seen.add(dep)
+            pending.append(dep)
+            if dep in entries and entries[dep]["version"] == target[dep]["version"]:
+                require(material(entries[dep]) == target[dep], "VERSION_CONFLICT",
+                        f"{dep} changed without a version increase. Request a new version.")
+    return target, requested
+
+
+def location(root, name, c):
+    return root / f"{name}-{c['version']}-{sha(encode(c))}"
+
+
+def describe(root, components):
+    result = {}
+    for name, c in sorted(components.items()):
+        path = location(root, name, c)
+        result[name] = {k: c[k] for k in ("title", "requires", "version")}
+        result[name].update(path=str(path), guide=str(path / c["guide"]), bytes=size(c), sha256=sha(encode(c)))
+    return result
+
+
+def check_installed(root, name, c):
+    message = f"Check installed files for {name}. Restore a known good selection or use rollback."
+    folder = location(root, name, c)
+    require(folder.is_dir(), "DAMAGED_STATE", message)
+    files = inventory(folder)
+    require(files.keys() == c["files"].keys(), "DAMAGED_STATE", message)
+    for key, path in files.items():
+        expected = c["files"][key]
+        with file(path) as stream:
+            require(os.fstat(stream.fileno()).st_size == expected["bytes"]
+                    and hashlib.file_digest(stream, "sha256").hexdigest() == expected["sha256"],
+                    "DAMAGED_STATE", f"{message} File {key}")
+
+
+def assemble(delivery, name, c, split, stage=None):
+    folder = delivery / "parts" / name
+    require(folder.is_dir(), "MISSING_PART", f"Request parts/{name} from the sender.")
+    directory(folder)
+    remaining = {p.name for p in folder.iterdir()}
+    for i, (key, row) in enumerate(sorted(c["files"].items())):
+        total = hashlib.sha256()
+        destination = nullcontext()
+        if stage:
+            target = stage / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            destination = target.open("xb")
+        with destination as out:
+            for j, expected in enumerate(row["parts"]):
+                leaf = part_name(i, j)
+                message = f"Request parts/{name}/{leaf} again for {key}."
+                require(leaf in remaining, "MISSING_PART", message)
+                remaining.remove(leaf)
+                amount = min(split, row["bytes"] - j * split)
+                with file(folder / leaf) as part:
+                    require(os.fstat(part.fileno()).st_size == amount
+                            and transfer(part, amount, total, out) == expected and not part.read(1),
+                            "DAMAGED_PART", message)
+            require(total.hexdigest() == row["sha256"], "BAD_FILE", f"Verify the complete file {key}.")
+            if stage:
+                out.flush()
+                os.fsync(out)
+    require(not remaining, "EXTRA_PART", f"Use a fresh transfer directory for parts/{name}.")
+
+
+def state(root):
+    directory(root.parent)
+    empty = {"format": "spt.selection/1", "revision": 0, "active": {}, "previous": None}
+    if not os.path.lexists(root):
+        return empty
+    info = directory(root).stat()
+    require(info.st_uid == os.getuid() and not info.st_mode & 0o077, "PRIVATE_ROOT",
+            "Choose your own private directory with mode 0700.")
+    if not any(root.iterdir()):
+        return empty
+    path = root / "selection.json"
+    require(path.is_file(), "FOREIGN_STATE", "Select a new private root or recover the original selection.")
+    data = read(path)
+    require(isinstance(data, dict) and data.keys() == empty.keys() and data["format"] == empty["format"])
+    require(type(data["revision"]) is int and data["revision"] >= 0)
+    validate(data["active"])
+    check_graph(data["active"])
+    if data["previous"] is not None:
+        validate(data["previous"])
+        check_graph(data["previous"])
+    return data
+
+
+def publish(root, data):
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        path = Path(work) / "selection.json"
+        with path.open("xb") as stream:
+            stream.write(encode(data))
+            stream.flush()
+            os.fsync(stream)
+        os.replace(path, root / "selection.json")
+
+
+def status(root, record):
+    return {"kind": "active", "root": str(root), "revision": record["revision"],
+            "active": describe(root, record["active"]), "can_rollback": record["previous"] is not None}
+
+
+def verify(root, components):
+    for name, c in components.items():
+        check_installed(root, name, c)
+
+
+def commit(root, before, after, incoming, requested):
+    """Stage complete files privately. Switch one reference, never overwrite a version."""
+    root.mkdir(mode=0o700, exist_ok=True)
+    lock = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Problem("BUSY", "Another setup is writing. Preview again when it finishes.") from exc
+        require(state(root) == before, "STALE_PLAN", "Selection changed. Review a new plan.")
+        if not before["revision"]:
+            publish(root, before)
+        if incoming is not None:
+            delivery, entries, split = incoming
+            # Retained components are checked with the complete target below.
+            verify(root, {k: c for k, c in before["active"].items() if after["active"][k] != c})
+            for name, c in requested.items():
+                dest = location(root, name, c)
+                if os.path.lexists(dest):
+                    assemble(delivery, name, entries[name], split)
+                    continue
+                with tempfile.TemporaryDirectory(dir=root) as work:
+                    stage = Path(work)
+                    assemble(delivery, name, entries[name], split, stage)
+                    for base, _, _ in os.walk(stage, topdown=False, onerror=propagate):
+                        fd = os.open(base, os.O_DIRECTORY)
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                    stage.rename(dest)
+        verify(root, after["active"])
+        os.fsync(lock)
+        publish(root, after)
+        os.fsync(lock)
+        return status(root, after)
+    finally:
+        os.close(lock)
+
+
+def review(args, root, before, target, incoming, requested):
+    active = before["active"]
+    changes = {k: [active[k]["version"] if k in active else None,
+                   target[k]["version"] if k in target else None]
+               for k in sorted(active.keys() | target.keys()) if active.get(k) != target.get(k)}
+    require(args.command != "init" or not active or not changes, "USE_UPDATE",
+            "A selection is active. Review additions and replacements with update.")
+    after = {**before, "revision": before["revision"] + 1, "active": target,
+             "previous": None if incoming is None else active}
+    require(not changes or len(encode(after)) <= MAX_JSON, "SELECTION_LIMIT", "Choose a smaller set.")
+    install = sum(size(c) for k, c in requested.items() if not os.path.lexists(location(root, k, c)))
+    free = shutil.disk_usage(root if root.exists() else root.parent).free
+    require(not changes or install + len(encode(after)) <= free, "NO_SPACE",
+            f"Need at least {install} payload bytes plus metadata. {free} bytes free.")
+    # Capacity is measured again at apply. The review binds the exact prior
+    # selection, destination, request, catalog and the prospective active set.
+    plan = {"kind": "plan", "command": args.command, "root": str(root), "revision": before["revision"],
+            "changes": changes, "proposed": describe(root, target), "selection": sorted(args.select),
+            "catalog_sha256": args.sha256}
+    token = sha(encode([before, plan]))
+    plan.update(plan_sha256=token, staging_bytes=install, free_bytes=free)
+
+    if args.apply is None or not changes:
+        verify(root, active if incoming else target)
+        if incoming:
+            delivery, entries, split = incoming
+            for name in requested:
+                assemble(delivery, name, entries[name], split)
+            verify(root, {k: c for k, c in requested.items()
+                          if active.get(k) != c and os.path.lexists(location(root, k, c))})
+        if args.interactive and changes:
+            display(plan, prompt=True)
+            if input("Type apply to continue, or press Enter to cancel > ").strip() != "apply":
+                return {"kind": "cancelled"}
+            # Re-read the catalog, state and capacity after the operator prompt.
+            args.apply = token
+            args.interactive = False
+            return execute(args)
+        if args.apply is None:
+            return plan
+    require(args.apply == token, "STALE_PLAN", "Review a new plan before applying.")
+    if not changes:
+        return {**status(root, before), "unchanged": True}
+    return commit(root, before, after, incoming, requested)
+
+
+def execute(args):
+    require(sys.platform == "linux" and platform.machine() in ("x86_64", "amd64"),
+            "UNSUPPORTED", "Use Linux x86-64.")
+    if args.command == "pack":
+        return pack(args.source.absolute(), args.delivery.absolute(), args.part_bytes)
+    root = args.root.absolute()
+    before = state(root)
+    active = before["active"]
+    if args.command == "status":
+        verify(root, active)
+        return status(root, before)
+    if args.command == "rollback":
+        require(before["previous"] is not None, "NO_ROLLBACK", "No prior selection is available.")
+        return review(args, root, before, before["previous"], None, {})
+
+    delivery = args.delivery.absolute()
+    require(not delivery.is_relative_to(root) and not root.is_relative_to(delivery),
+            "OVERLAP", "Keep incoming transfers and installed state separate.")
+    if not args.sha256 and args.interactive:
+        args.sha256 = input("Trusted catalog SHA-256 > ").strip()
+    require(args.sha256 and SHA.fullmatch(args.sha256), "TRUST_REQUIRED",
+            "Supply --sha256 with the independent catalog digest.")
+    entries, split = receive(delivery, args.sha256)
+    if not args.select:
+        require(not args.apply, "SELECTION_REQUIRED", "Specify --select with the reviewed component IDs.")
+        catalog = {"kind": "available", "available": {
+            k: {"version": v["version"], "title": v["title"], "requires": v["requires"], "bytes": size(v)}
+            for k, v in entries.items()}}
+        if not args.interactive:
+            return catalog
+        display(catalog)
+        args.select = input("Choose IDs separated by spaces, or press Enter to cancel > ").split()
+        if not args.select:
+            return {"kind": "cancelled"}
+    target, requested = resolve(active, entries, args.select)
+    return review(args, root, before, target, (delivery, entries, split), requested)
+
+
+def display(result, *, prompt=False):
+    kind = result["kind"]
+    if kind == "packed":
+        print("Delivery", result["delivery"])
+        print("Share these SHA-256 digests independently.")
+        print("spt", result["launcher_sha256"])
+        print("catalog.json", result["sha256"])
+        print("Payload bytes", result["payload_bytes"])
+        return
+    if kind == "cancelled":
+        print("Cancelled. No files were installed.")
+        return
+    if kind == "available":
+        print("Available components")
+        items = result["available"]
+    elif kind == "plan":
+        print("Proposed selection in", result["root"])
+        for name, (old, new) in result["changes"].items():
+            print(f"  {name}  {old or 'absent'} -> {new or 'absent'}")
+        if not result["changes"]:
+            print("Already active. No changes.")
+        print(f"Stage {result['staging_bytes']} payload bytes. Free {result['free_bytes']} bytes.")
+        items = result["proposed"]
+    else:
+        print(f"Verified selection {result['revision']} in {result['root']}")
+        if not result["active"]:
+            print("No active components. Start with spt init DELIVERY.")
+        if result.get("unchanged"):
+            print("Already active. No changes.")
+        items = result["active"]
+    for name, info in items.items():
+        print(f"  {name} v{info['version']}  {info['title']}  ({info['bytes']} bytes)")
+        for dep, pin in info["requires"].items():
+            print(f"    Needs {dep} v{pin}")
+        if "guide" in info:
+            print("    Guide", info["guide"])
+    if kind == "plan" and result["changes"] and not prompt:
+        print("To confirm, repeat the command with --apply", result["plan_sha256"])
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Problem("USAGE", "Check arguments with spt --help or spt COMMAND --help.")
+
+
+def arguments():
+    parser = Parser(prog="spt", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command, help_text in [
+        ("pack", "Build an offline delivery from a curated directory"),
+        ("init", "Choose components for a new installation"),
+        ("update", "Add or replace components in an existing selection"),
+        ("status", "Verify active files and find the task guides"),
+        ("rollback", "Restore the previous selection"),
+    ]:
+        op = commands.add_parser(command, help=help_text)
+        op.add_argument("--json", action="store_true", help="Print one JSON response and never prompt")
+        if command == "pack":
+            op.add_argument("source", type=Path)
+            op.add_argument("--part-bytes", type=int, default=1024 * BLOCK)
+        else:
+            op.add_argument("--root", type=Path, default=Path.home() / ".spt", help="Private installation directory")
+        if command == "pack":
+            op.add_argument("delivery", type=Path)
+        if command in ("init", "update"):
+            op.add_argument("delivery", type=Path, nargs="?", default=Path("."))
+            op.add_argument("--sha256", help="Independently trusted SHA-256 of catalog.json")
+            op.add_argument("--select", nargs="+", action="extend", help="One or more component IDs")
+        if command in ("init", "update", "rollback"):
+            op.add_argument("--apply", metavar="PLAN_SHA256", help="Confirm an exact preview")
+    parser.set_defaults(sha256=None, select=None)
+    args = parser.parse_args(sys.argv[1:] or ["status"])
+    args.select = args.select or []
+    args.interactive = not args.json and getattr(args, "apply", None) is None and sys.stdin.isatty()
+    return args
+
+
+def main():
+    os.umask(0o077)
+    try:
+        args = arguments()
+        if args.interactive and args.command in ("init", "update"):
+            print("Welcome to SPT")
+        result = execute(args)
+    except Problem as exc:
+        code, message = exc.code, str(exc)
+    except (EOFError, KeyboardInterrupt):
+        code, message = "CANCELLED", "Interrupted. Check the current selection with status."
+    except (ValueError, RecursionError):
+        code, message = "INVALID_METADATA", "Check the JSON metadata and retry."
+    except (OSError, RuntimeError) as exc:
+        code = "IO_ERROR"
+        message = f"Check paths, permissions and capacity, then run status. ({type(exc).__name__})"
+    else:
+        if args.json:
+            print(json.dumps({"status": "ok", "result": result, "error": None}))
+        else:
+            display(result)
+        return 0
+    if "--json" in sys.argv[1:]:
+        print(json.dumps({"status": "error", "result": None, "error": {"code": code, "message": message}}))
+    else:
+        print(f"{code}  {message}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
