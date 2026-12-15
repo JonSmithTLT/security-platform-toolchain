@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from commands import saved_changes, saved_search
 from commands.ghidra_reader import profile as reader
-from commands.vector_recovery import Recovery, SQLitePoints, fingerprint, reopen, sha
+from commands.vector_recovery import Recovery, SQLitePoints, fingerprint, member_batches, reopen, sha
 from common import spt_export as export
 from common.spt_export import InvalidExport, require
 from common.write_export import encode
@@ -81,6 +81,10 @@ def _progress(total):
                 point_writes=0, receipt_writes=0, receipt_repairs=0)
 
 
+class WriterBusy(InvalidExport):
+    """Another process owns the worker lock."""
+
+
 class Collection:
     """One private program and one writer. Supply a fetch/put adapter or use SQLite."""
 
@@ -122,7 +126,7 @@ class Collection:
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise InvalidExport("another writer is active") from None
+            raise WriterBusy("another writer is active") from None
         self.busy = True
         try:
             yield
@@ -176,7 +180,7 @@ class Collection:
         self.db = db
         return True
 
-    def _stage(self, job, snapshot, store, receipt):
+    def _stage(self, job, snapshot, store, receipt, *, checkpoint=None):
         require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", job), "invalid job ID")
         require(not any(self.root.resolve().is_relative_to(path.resolve()) for path in (snapshot, store)),
                 "state must be outside the export and index directories")
@@ -195,11 +199,12 @@ class Collection:
                                     ((job, *entry) for entry in entries))
             else:
                 require(old[0] == key and export.decode(old[1]) == meta, "job belongs to another request")
-                stored = self.db.execute("SELECT n, id, start, raw, sha, input_sha FROM members "
-                                         "WHERE job=? ORDER BY n", (job,))
-                for row in entries:
-                    require(row == stored.fetchone(), "damaged stored member")
-                require(stored.fetchone() is None, "unexpected stored member")
+                for group in member_batches(self.db, job):
+                    if checkpoint:
+                        checkpoint()
+                    for row in group:
+                        require(row == next(entries, None), "damaged stored member")
+                require(next(entries, None) is None, "unexpected listing member")
         return Recovery(self.db, self.points, job, meta, self.dimensions)
 
     def inputs(self, job, snapshot, store, receipt, output):

@@ -10,6 +10,7 @@ Makefile text eol=lf
 requirements/ghidra/cp311/*.lock text eol=lf
 commands/saved_search.files text eol=lf
 commands/saved_vectors.files text eol=lf
+commands/saved_jobs.files text eol=lf
 examples/diff-impact/*.env text eol=lf
 examples/frontend-build/** text eol=lf
 *.md text eol=lf

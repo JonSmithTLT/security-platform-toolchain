@@ -17,6 +17,15 @@ from common.write_export import encode
 BATCH = 32
 
 
+def member_batches(db, job):
+    """Finish each SELECT before yielding so a controller can commit a stop request."""
+    sql = "SELECT n, id, start, raw, sha, input_sha FROM members WHERE job=?"
+    page, args = sql, (job,)
+    while rows := db.execute(page + " ORDER BY n LIMIT ?", (*args, BATCH)).fetchall():
+        yield rows
+        page, args = sql + " AND n>?", (job, rows[-1][0])
+
+
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -160,11 +169,9 @@ class Recovery:
             item.vector = unpack(raw, self.dimensions)
 
     def batches(self):
-        rows = self.db.execute("SELECT id, start, raw, sha, input_sha FROM members WHERE job=? ORDER BY n",
-                               (self.job,))
         count = 0
-        while group := rows.fetchmany(BATCH):
-            batch = [self._member(row) for row in group]
+        for group in member_batches(self.db, self.job):
+            batch = [self._member(row[1:]) for row in group]
             self._fetch(batch)
             count += len(batch)
             yield batch
@@ -205,7 +212,9 @@ class Recovery:
                     item.digest = digest
                     item.vector = unpack(raw, self.dimensions)
 
-    def reconcile(self, embed, stats):
+    def reconcile(self, embed, stats, *, checkpoint=None):
+        if checkpoint:
+            checkpoint()
         for batch in self.batches():
             writes = [item for item in batch if item.vector is None]
             repairs = [item for item in batch if item.vector is not None and not item.linked]
@@ -228,6 +237,8 @@ class Recovery:
                 stats["pending"] -= len(batch)
                 stats["verified"] += len(batch)
                 self.db.execute("UPDATE jobs SET progress=? WHERE job=?", (encode(stats), self.job))
+            if checkpoint:
+                checkpoint()
 
     def verified(self):
         for batch in self.batches():
