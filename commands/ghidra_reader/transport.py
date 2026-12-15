@@ -25,8 +25,15 @@ ROUTES = {
 }
 
 
+DATA_ROUTES = {
+    "find_data_types": {"program", "pattern", "offset", "limit"},
+    "get_struct_layout": {"program", "struct_name"},
+}
+
+
 class Upstream:
-    def __init__(self, client, settings):
+    def __init__(self, client, settings, *, with_data=False):
+        self.routes = {**ROUTES, **DATA_ROUTES} if with_data else ROUTES
         self.client = client
         self.settings = settings
 
@@ -42,8 +49,8 @@ class Upstream:
             for tool in page.tools:
                 require(tool.name not in names, "BRIDGE_INCOMPATIBLE")
                 names.add(tool.name)
-                if tool.name in ROUTES:
-                    keys = ROUTES[tool.name]
+                if tool.name in self.routes:
+                    keys = self.routes[tool.name]
                     schema = tool.inputSchema
                     require(keys <= set(schema.get("properties", {}))
                             and set(schema.get("required", [])) <= keys, "BRIDGE_INCOMPATIBLE")
@@ -52,10 +59,10 @@ class Upstream:
                 break
             require(cursor and cursor not in seen and len(seen) < 50, "BRIDGE_INCOMPATIBLE")
             seen.add(cursor)
-        require(ROUTES.keys() <= names, "BRIDGE_INCOMPATIBLE")
+        require(self.routes.keys() <= names, "BRIDGE_INCOMPATIBLE")
 
     async def call(self, name, /, **arguments):
-        require(name in ROUTES and arguments.keys() == ROUTES[name], "BRIDGE_INCOMPATIBLE")
+        require(name in self.routes and arguments.keys() == self.routes[name], "BRIDGE_INCOMPATIBLE")
         result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=60)
         return wire.decode_result(result)
 
@@ -137,7 +144,7 @@ async def _backend(settings, home, token):
 
 
 @asynccontextmanager
-async def connected(settings, home):
+async def connected(settings, home, *, with_data=False):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -154,7 +161,7 @@ async def connected(settings, home):
         with open(os.devnull, "w") as log:
             async with stdio_client(params, errlog=log) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
-                    upstream = Upstream(client, settings)
+                    upstream = Upstream(client, settings, with_data=with_data)
                     await asyncio.wait_for(upstream.discover(), timeout=60)
                     await upstream.connect()
                     try:

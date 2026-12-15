@@ -17,7 +17,8 @@ from .session import Reader
 
 
 def arguments(commands):
-    commands.add_parser("mcp", help="serve the six read-only tools over stdio")
+    mcp = commands.add_parser("mcp", help="serve the six read-only tools over stdio")
+    mcp.add_argument("--with-data", action="store_true", help="also read defined data and named C layouts")
     commands.add_parser("repositories", help="list repositories available to the mounted account")
     browse = commands.add_parser("browse", help="list a repository folder")
     browse.add_argument("--repository", required=True)
@@ -52,12 +53,12 @@ async def serve(reader):
     @server.list_tools()
     async def tools():
         return [types.Tool(name=name, description=description, inputSchema=routes.input_schema(name),
-                           outputSchema=output_schema(name)) for name, (description, _) in routes.TOOLS.items()]
+                           outputSchema=output_schema(name)) for name, (description, _) in reader.tools.items()]
 
     @server.call_tool(validate_input=False)
     async def call(name, arguments):
         # Validate in dispatch so invalid arguments follow the same error contract.
-        if name not in routes.TOOLS:
+        if name not in reader.tools:
             return types.CallToolResult(isError=True, content=[types.TextContent(type="text", text="UNKNOWN_TOOL")])
         result = await reader.dispatch(name, arguments)
         text = json.dumps(result, allow_nan=False, separators=(",", ":"))
@@ -93,8 +94,9 @@ async def run(home, args, spool=None):
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     try:
-        async with transport.connected(settings, home) as client:
-            async with Reader(client, server=settings.id) as reader:
+        extra = {"with_data": True} if args.task == "mcp" and args.with_data else {}
+        async with transport.connected(settings, home, **extra) as client:
+            async with Reader(client, server=settings.id, **extra) as reader:
                 if args.task == "mcp":
                     return await serve(reader)
                 if args.task == "read":

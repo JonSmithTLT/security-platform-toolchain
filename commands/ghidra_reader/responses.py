@@ -22,6 +22,16 @@ _ERROR = _object(code={"type": "string", "pattern": r"^[A-Z][A-Z0-9_]*(?![\s\S])
 _PROGRAM = _object(program_id=_TEXT, repository=_TEXT, program_path=_TEXT,
                    revision=_POSITIVE, function_count=_NUMBER, listed_function_count=_NUMBER,
                    import_count=_NUMBER, read_only={"type": "boolean", "const": True})
+_ADDRESS = {"type": "string", "pattern": r"^[A-Fa-f0-9]{1,64}(?![\s\S])"}
+_NAME = {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])", "maxLength": 128}
+_LABEL = {**_TEXT, "maxLength": 1024}
+_DATA_PAGE = _object(offset=_NUMBER, limit={**_POSITIVE, "maximum": 20}, returned=_NUMBER,
+                     total=_NUMBER, next_offset={"type": ["integer", "null"], "minimum": 0})
+_FIELD = _object(name=_NAME, offset=_NUMBER, type=_LABEL, size=_POSITIVE)
+_LAYOUT = _object(name=_NAME, type_path={**_TEXT, "maxLength": 4096}, size=_POSITIVE,
+                  alignment=_POSITIVE, fields={"type": "array", "items": _FIELD, "minItems": 1, "maxItems": 256})
+_DATA = _object(block=_LABEL, address=_ADDRESS, label=_LABEL, type=_LABEL, size=_POSITIVE)
+_PAGES = {"functions": _PAGE, "defined_data": _DATA_PAGE}
 _TOOLS = {
     "repositories": ("repository", _object(repository=_TEXT)),
     "browse": ("entry", _object(name=_TEXT, path=_TEXT, kind={"enum": ["folder", "program", "other"]},
@@ -33,6 +43,8 @@ _TOOLS = {
                                       is_external={"type": "boolean"}, signature={"type": ["string", "null"]},
                                       plate_comment={"type": ["string", "null"]})),
     "close_program": ("closed_program", _object(program_id=_TEXT)),
+    "defined_data": ("defined_data", _DATA),
+    "struct_layout": ("structure", _LAYOUT),
 }
 
 # Draft 7 treats 1.0 as an integer. Emit integer tokens for revisions and paging.
@@ -49,19 +61,19 @@ def output_schema(tool):
     kind, record = _TOOLS[tool]
     single = tool in ("open_program", "close_program")
     records = {"type": "array", "items": record}
-    if single:
+    if single or tool == "struct_layout":
         records["maxItems"] = 1
     schema = _object(
         schema={"const": "spt.tool-result/1"}, tool={"const": tool}, kind={"const": kind},
         status={"enum": ["ok", "empty", "partial", "error"]},
         source={"anyOf": [_NULL, _SOURCE]}, records=records,
-        page={"anyOf": [_NULL, _PAGE]} if tool == "functions" else _NULL,
+        page={"anyOf": [_NULL, _PAGES[tool]]} if tool in _PAGES else _NULL,
         error={"anyOf": [_NULL, _ERROR]},
     )
     success = {"error": _NULL}
-    if tool in ("open_program", "functions"):
+    if tool in ("open_program", "functions", "defined_data", "struct_layout"):
         success["source"] = {"type": "object"}
-    if tool == "functions":
+    if tool in _PAGES:
         success["page"] = {"type": "object"}
     schema["$schema"] = "http://json-schema.org/draft-07/schema#"
     schema["oneOf"] = [
@@ -109,14 +121,46 @@ def validate_result(tool, result):
         for row in rows:
             if not 0 <= row["function_count"] - row["listed_function_count"] <= row["import_count"]:
                 raise ValueError("inconsistent inventory counts")
-    if page is not None:
+    if tool == "struct_layout" and rows:
+        row, = rows
+        path = row["type_path"]
+        if (not path.startswith("/") or not path.isprintable() or not path.endswith("/" + row["name"])
+                or any(part in ("", ".", "..") for part in path[1:].split("/"))):
+            raise ValueError("inconsistent structure identity")
+        end = 0
+        names = set()
+        for field in row["fields"]:
+            if (field["name"] in names or field["offset"] < end or not field["type"].isprintable()
+                    or field["offset"] + field["size"] > row["size"]):
+                raise ValueError("unsupported or inconsistent field")
+            end = field["offset"] + field["size"]
+            names.add(field["name"])
+    if page is not None and tool == "defined_data":
+        if len(rows) != page["returned"]:
+            raise ValueError("inconsistent returned count")
+        advance_blocks({}, rows)
+    if page is not None and tool == "functions":
         if not 0 <= page["function_count"] - page["total"] <= page["import_count"]:
             raise ValueError("inconsistent inventory counts")
         addresses = [int(row["address"], 16) for row in rows]
         if addresses != sorted(set(addresses)):
             raise ValueError("unordered or repeated function addresses")
+    if page is not None:
         offset, limit, total = page["offset"], page["limit"], page["total"]
         count = min(limit, max(0, total - offset))
         following = offset + count if offset + count < total else None
         if len(rows) != count or page["next_offset"] != following:
             raise ValueError("inconsistent page boundaries")
+
+
+def advance_blocks(previous, rows):
+    """Listing addresses can restart at zero in another block."""
+    high = previous.copy()
+    for row in rows:
+        block = row["block"]
+        address = int(row["address"], 16)
+        if (address <= high.get(block, -1)
+                or not all(row[key].isprintable() for key in ("label", "type", "block"))):
+            raise ValueError("invalid data definition or repeated position")
+        high[block] = address
+    return high

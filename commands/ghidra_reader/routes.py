@@ -27,8 +27,24 @@ TOOLS = {
 }
 
 
+DATA_TOOLS = {
+    "defined_data": ("Read 1–20 saved data definitions in listing order, including generated labels. "
+                     "Cite source, block and address together. Start at 0 and follow page.next_offset until null.",
+                     {"program_id": HANDLE, "offset": COUNT,
+                      "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
+    "struct_layout": ("Look up one exact C structure name on this handle. Check the type path and byte "
+                      "offsets. Missing names return empty. Ambiguous names are refused.",
+                      {"program_id": HANDLE, "name": {"type": "string", "maxLength": 128,
+                                                        "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])"}}),
+}
+
+
+def available(with_data=False):
+    return {**TOOLS, **DATA_TOOLS} if with_data else TOOLS
+
+
 def input_schema(tool):
-    fields = deepcopy(TOOLS[tool][1])
+    fields = deepcopy(available(True)[tool][1])
     return {"type": "object", "properties": fields, "additionalProperties": False, "required": list(fields)}
 
 
@@ -38,7 +54,7 @@ def leaf(name):
 
 
 def validate(tool, arguments):
-    require(tool in TOOLS and Draft7Validator(input_schema(tool)).is_valid(arguments), "INVALID_ARGUMENT")
+    require(tool in available(True) and Draft7Validator(input_schema(tool)).is_valid(arguments), "INVALID_ARGUMENT")
     for key, value in arguments.items():
         if key in ("revision", "limit", "offset"):
             require(type(value) is int, "INVALID_ARGUMENT")

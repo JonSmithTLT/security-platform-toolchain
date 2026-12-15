@@ -26,6 +26,7 @@ SOURCES = (
     "commands/ghidra_reader/saved.py",
     "commands/ghidra_reader/service.py",
     "commands/ghidra_reader/session.py",
+    "commands/ghidra_reader/definitions.py",
     "commands/ghidra_reader/snapshot.py",
     "commands/ghidra_reader/transport.py",
     "commands/ghidra_reader/wire.py",
