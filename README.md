@@ -13,23 +13,32 @@ to find a task, its runtime, inputs, results and acceptance checks.
 
 ## Start with what you received
 
-Check the format before choosing a command. For a component delivery,
-verify the launcher against the sender's digest **before** running it.
-For a combined image archive, use the original bundle loader.
+For a component delivery on Linux x86-64, [verify the launcher and
+catalog](docs/tasks/component-setup.md#first-visit) against the sender's
+independent digests before running anything. Save the verified launcher
+outside the delivery. For a combined image archive, use the original
+bundle loader.
 
 | What you have | Where to start | First useful check |
 |---|---|---|
-| `spt`, `catalog.json` and `parts/` | [Select components](docs/tasks/component-setup.md) with `spt init` | Preview dependencies, sizes and guides. `spt status` verifies selected files. Run the task itself next. |
+| `spt`, `catalog.json` and `parts/` | [Choose a task](docs/tasks/receiver-tasks.md) with `spt init` | Review required parts, sizes and paths. After approval, run the first check in the installed guide. |
+| A previous installation | [Run `spt tasks` without the transfer drive](docs/tasks/receiver-tasks.md#come-back-without-the-transfer-drive) | Verify installed files and find the next check. [Compare a new delivery](docs/tasks/receiver-tasks.md#compare-a-later-delivery) to see missing parts and reusable prerequisites before updating. |
 | A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
-| A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then check the saved UI after a browser-only update. |
-| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | [Trace callers and identify test candidates](docs/tasks/source-calls.md). Check Git lines even if the optional [graph](docs/tasks/gitnexus-reuse.md) is unavailable. |
+| A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
+| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | [Trace callers](docs/tasks/source-calls.md). If using a [saved graph](docs/tasks/gitnexus-reuse.md), [check two known queries](docs/tasks/source-calls.md#check-two-known-queries-offline) separately. Keep the Git citations on a partial result. |
 | A reader component | [Load the reader](docs/tasks/reader-component.md) | Check the mounted sample, then [open a saved revision](docs/tasks/ghidra-server.md) or [compare two programs](docs/tasks/ghidra-data.md). |
 | A saved Ghidra function export and its independent controls | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [import the program](docs/tasks/program-import.md) | Reopen a citation locally. With an approved model, [resume a job](docs/tasks/program-job.md) and [measure retrieval](docs/tasks/program-relevance.md) before publishing. |
 | An existing [verified export and keyword index](docs/tasks/ghidra-export.md) | [Run a scheduled delivery offline](docs/tasks/saved-program-jobs.md) | Replay the job without re-encoding unchanged inputs. |
 
-The component format is opt-in. Adding the browser or installing the
-application client does not change the contents of `make bundle`.
+Use [`spt tasks DELIVERY --sha256 HASH`](docs/tasks/receiver-tasks.md#compare-a-later-delivery)
+with the trusted catalog digest to check the incoming layout and see
+component sizes. Preview a selection to verify its contents. Run the
+workload to check the result. An older launcher can still verify files
+with `status` and accept IDs for `update`.
+You can [update only the saved-jobs client](docs/tasks/saved-job-components.md#update-just-the-client)
+and reuse the verified wheels. Component transfers are separate from
+`make bundle`.
 
 ---
 
