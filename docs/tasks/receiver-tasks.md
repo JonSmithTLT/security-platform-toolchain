@@ -20,6 +20,7 @@ are specific to that menu. In scripts use `--select` with IDs only.
 |---|---|---|
 | A shared program and an authorized reader host | `ghidra-reader` | [Load explicitly and check the local example](reader-component.md#load-the-active-image). Compare the input digest before trying a server. |
 | A saved export with independent reader controls | `saved-jobs` with the import tools | [Install the reporting environment](saved-job-components.md#install-and-check) and [reopen a citation](program-import.md). The reader can stay on another host. |
+| A local Git project and a full commit ID | `source-search` | [Check two commits](source-component.md#check-two-commits), then search your project for a literal and reopen its cited line. |
 | Job reports only | `reporting` | [Test two reports](reporting-component.md#test-two-reports). Check that the valid sample passes and the invalid one fails. |
 | A frontend task | `frontend-build` | [Build from the existing selection](#use-the-selected-frontend). Save the compiled sites. |
 | The saved frontend build and the optional browser | `frontend-browser` | [Check the saved output](#use-the-selected-frontend). Retain the matching build component. |
