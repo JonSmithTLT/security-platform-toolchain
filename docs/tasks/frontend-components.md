@@ -20,6 +20,21 @@ as an ordinary user. Use the same engine on both ends. Work on a private
 local filesystem with executable mounts. Use trusted images and unused
 tags. Review redistribution terms before sending anything.
 
+## Existing transfers
+
+An installed build keeps its original receiver tools. Reopen it with
+those tools. The current build delivery includes a shared image helper
+and both components include this revised guide. The version 1 examples
+below assume a fresh selection. If you already distributed version 1,
+advance the build and browser versions and image tags together. Set
+`--build-version` to the new build version and adjust the version check
+after installation.
+Reusing a version for changed files causes `VERSION_CONFLICT`.
+
+If a browser is already selected, it pins the previous build. For these
+separate deliveries, install the matched pair in a fresh `--root` and
+keep the previous selection available until the checks pass.
+
 ## Send the build
 
 Start in a matching reviewed source checkout on the connected builder.

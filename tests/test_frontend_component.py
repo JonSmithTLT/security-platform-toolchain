@@ -10,60 +10,16 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import frontend_component as frontend
-from test_component_setup import invoke
+from scripts.image_config_id import identity
+from image_engine import install_engine
+from test_component_setup import apply, entry, invoke, prepare, select
 from test_image_config_id import archive
 
 
 @pytest.fixture(params=["docker", "podman"])
 def engine(request, tmp_path, monkeypatch):
-    # Keep the two engine identities distinct from archive config digests.
-    # Simulate a Podman store that resolves the imported short name only.
     name = request.param
-    executable = tmp_path / name
-    executable.write_text("""#!/usr/bin/env bash
-set -eu
-here=${0%/*}
-[[ $1 == image ]]
-alias="localhost/$TAG"
-if [[ ${0##*/} == podman ]]; then alias="$TAG"; fi
-case "$2" in
-    save)
-        if [[ $3 == --output ]]; then
-            [[ $5 == "localhost/$TAG" ]]
-            cp "$here/source.tar" "$4"
-        else
-            expected=$LOCAL_ID
-            if [[ ${0##*/} == docker ]]; then expected="sha256:$LOCAL_ID"; fi
-            [[ $3 == "$expected" ]]
-            cat "$here/$TAG"
-        fi
-        ;;
-    ls)
-        [[ ${0##*/} == docker && $3 == --all && $4 == --format ]]
-        [[ ${LOOKUP_ERROR:-} != storage ]] || exit 1
-        printf '%s-other\\n' "$alias"
-        if [[ -f "$here/$TAG" ]]; then printf '%s\\n' "$alias"; fi
-        ;;
-    exists)
-        [[ ${0##*/} == podman ]]
-        [[ ${LOOKUP_ERROR:-} != storage ]] || exit 125
-        [[ $3 == "$alias" && -f "$here/$TAG" ]] || exit 1
-        ;;
-    inspect)
-        [[ ${LOOKUP_ERROR:-} != inspect ]] || exit 1
-        [[ $3 == --format && $5 == "$alias" && -f "$here/$TAG" ]] || exit 1
-        printf 'sha256:%s\\n' "$LOCAL_ID"
-        ;;
-    load)
-        printf '%s\\n' "$TAG" >> "$here/loads"
-        [[ $3 == --input && ! -e "$here/$TAG" ]]
-        cp "$4" "$here/$TAG"
-        ;;
-    *) exit 2 ;;
-esac
-""")
-    executable.chmod(0o700)
-    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    install_engine(name, tmp_path, monkeypatch)
     monkeypatch.setattr(frontend, "PART_BYTES", 4096)
     return name
 
@@ -83,6 +39,8 @@ def test_selection_controls_load_and_checks_existing_content(tmp_path, engine, m
         files = catalog["components"][component]["files"]
         assert len(files["image.tar"]["parts"]) == 3
         assert "docs/tasks/component-setup.md" in files
+        if component == frontend.BUILD:
+            assert "scripts/image_component.py" in files
         if component == frontend.BROWSER:
             assert set(files) == {"LICENSE", frontend.GUIDE, "docs/tasks/component-setup.md", "config.id", "image.tar"}
         return delivery, result
@@ -148,3 +106,21 @@ def test_selection_controls_load_and_checks_existing_content(tmp_path, engine, m
 def test_explicit_build_dependency_only_for_browser(component, dep):
     with pytest.raises(frontend.Failure, match="SET_BUILD_VERSION_FOR_BROWSER_ONLY"):
         frontend.pack(SimpleNamespace(component=component, build_version=dep))
+
+
+def test_reopen_previous_frontend_layout_without_new_helper(tmp_path, engine, monkeypatch):
+    # Earlier selections contain image.tar + config.id and their own existing
+    # launcher tools. A new loader must not require any newly added payload.
+    component = frontend.BUILD
+    source = prepare(tmp_path / "before", {component: entry()})
+    folder = source / component
+    (folder / "image.tar").write_bytes(archive().getvalue())
+    (folder / "config.id").write_text(identity(archive()) + "\n")
+    media, state = tmp_path / "media", tmp_path / "state"
+    receipt = invoke("pack", source, media)
+    apply(select("init", state, [media, "--sha256", receipt["sha256"]], component))
+    monkeypatch.setenv("TAG", f"spt-{component}:1")
+    monkeypatch.setenv("LOCAL_ID", "3" * 64)
+    args = SimpleNamespace(root=state, launcher=media / "spt", component=component, engine=engine)
+    assert frontend.load(args)["loaded"]
+    assert not frontend.load(args)["loaded"]

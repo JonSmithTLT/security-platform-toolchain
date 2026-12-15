@@ -1,30 +1,74 @@
 #!/usr/bin/env bash
-# Run on a disposable Linux Docker runner with a local daemon and CPython 3.11.
+# Disposable Linux x86-64 Docker host. The hosted receiver has an independent daemon.
 set -euo pipefail
 umask 077
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+phase=${1:-local}
+case "$phase" in
+    local)
+        work=$(mktemp -d)
+        trap 'rm -rf -- "$work"' EXIT
+        ;;
+    send|receive) work="${RUNNER_TEMP:?}/spt-reader" ;;
+    *) exit 2 ;;
+esac
 
-echo "Checking the selected profile and acquiring its pinned inputs"
-python3.11 -m commands.ghidra_reader.profile plan > "$work/plan.json"
-base=$(python3.11 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$work/plan.json")
-docker pull "$base" >/dev/null
-python3.11 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
-python3.11 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
-echo "Building with networking disabled for build steps"
-python3.11 -m commands.ghidra_reader.build --engine docker "$work/assets" > "$work/reader.json"
-image=$(python3.11 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag"])' "$work/reader.json")
-docker image inspect --format '{{.Id}}' "$image" > "$work/actual-id"
+if [[ $phase != receive ]]; then
+    if [[ $phase == send ]]; then mkdir -m 0700 "$work"; fi
+    echo "Checking the selected profile and acquiring its pinned inputs"
+    python3.11 -m commands.ghidra_reader.profile plan > "$work/plan.json"
+    base=$(jq -er .image "$work/plan.json")
+    docker pull "$base" >/dev/null
+    python3.11 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
+    python3.11 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
+    echo "Building with networking disabled for build steps"
+    python3.11 -m commands.ghidra_reader.build --engine docker "$work/assets" > "$work/reader.json"
+    tag=$(jq -er .tag "$work/reader.json")
+    docker image inspect --format '{{.Id}}' "$tag" > "$work/actual-id"
+    python3.11 -B -E -s scripts/reader_component.py pack --engine docker --version 1 \
+        --build-receipt "$work/reader.json" --delivery "$work/delivery" | tee "$work/packed.json"
+    jq -e '(.components | keys) == ["ghidra-reader"]
+        and (.components["ghidra-reader"].files["image.tar"].parts | length > 1)' \
+        "$work/delivery/catalog.json"
+    if [[ $phase == send ]]; then exit 0; fi
+else
+    [[ $(docker context show) == spt-reader-receiver ]]
+    images=$(docker image ls --all --quiet)
+    [[ -z $images ]]
+fi
+
+# Simulate independently received digests. Use only transferred code from here.
+cd "$work"
+launcher_sha=$(jq -er .result.launcher_sha256 packed.json)
+catalog_sha=$(jq -er .result.sha256 packed.json)
+install -m 0600 delivery/spt spt
+printf '%s  spt\n' "$launcher_sha" | sha256sum --check -
+spt=(python3.11 -I "$work/spt")
+request=(init "$work/delivery" --root "$work/state" --select ghidra-reader --sha256 "$catalog_sha" --json)
+"${spt[@]}" "${request[@]}" > plan-init.json
+plan=$(jq -er 'select(.result.changes == {"ghidra-reader":[null,1]}) | .result.plan_sha256' plan-init.json)
+"${spt[@]}" "${request[@]}" --apply "$plan" > installed.json
+mv delivery detached
+"${spt[@]}" status --root "$work/state" --json > selection.json
+jq -es '.[0] == .[1]' installed.json selection.json
+reader_dir=$(jq -er '.result.active["ghidra-reader"].path' selection.json)
+python3.11 -B -E -s "$reader_dir/scripts/reader_component.py" load --engine docker \
+    --launcher "$work/spt" --root "$work/state" | tee loaded.json
+jq -es '.[0].result.config_id == .[1].result.config_id
+    and .[0].result.build_sha256 == .[1].result.build_sha256
+    and .[0].result.profile_sha256 == .[1].result.profile_sha256' packed.json loaded.json
+if [[ $phase == receive ]]; then jq -e .result.loaded loaded.json; fi
+image=$(jq -er .result.image_id loaded.json)
 
 echo "Testing host ownership and reuse across two containers"
-python3.11 scripts/check_runtime_mounts.py --engine docker --mode host --parent "$work" "$image"
+python3.11 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" --engine docker --mode host \
+    --parent "$work" "$image"
 
 runner=(docker run --rm --pull=never --read-only --network=none
     --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m')
 operator="$(id -u):$(id -g)"
 "${runner[@]}" --user "$operator" "$image" doctor > "$work/doctor.json"
 mkdir "$work/input"
-cc -g -O0 -o "$work/input/temperature" examples/ghidra-reader/temperature.c
+cc -g -O0 -o "$work/input/temperature" "$reader_dir/temperature.c"
 mount=(-v "$work/input:/sample:ro,Z")
 
 # The runner's UID may equal the image default. A working runtime under
@@ -62,6 +106,7 @@ actual_id = (work / "actual-id").read_text().strip().removeprefix("sha256:")
 require(reader["image_id"].removeprefix("sha256:") == actual_id, "image ID")
 require(doctor["status"] == "ok" and result["status"] == "ok", "doctor and sample status")
 identity = doctor["result"]
+require(identity == read("loaded")["result"]["doctor"], "transferred doctor")
 for stage in ("plan", "fetch", "checked", "reader"):
     require(read(stage)["profile_sha256"] == identity["profile_sha256"], f"{stage} profile")
 require(reader["tag"].endswith(":" + identity["build_sha256"][:24]), "build fingerprint")
@@ -73,5 +118,5 @@ sample = result["result"]
 require(sample["name"] == "temperature" and sample["processor"] == "x86", "sample name and processor")
 require(sample["analysis"] == "disabled", "import mode")
 require(sample["sha256"] == hashlib.sha256((work / "input/temperature").read_bytes()).hexdigest(), "sample digest")
-print("Verified the image ID, release profile, build fingerprint, runtime identity and local import")
+print("Verified the sender ID, transferred image configuration, release profile, build fingerprint, runtime identity and local import")
 PY

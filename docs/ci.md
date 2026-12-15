@@ -14,20 +14,25 @@ This workflow checks source and small fixtures. A green gate makes no claim abou
 ## Reader qualification
 
 The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
-runs on manual dispatch and pull requests that touch its workflow, script,
-reader profile, installer, resolver, builder, wheel lock directory, recipe
-or [mount probe](tasks/linux-container-access.md). It is outside the
-required SPT CI gate. Review the **Linux Docker reader** result when it runs.
+runs on manual dispatch and pull requests matching its reader, profile,
+transfer, guide and test paths. Review **Linux Docker reader** alongside
+the required SPT CI gate when it runs.
 
-On a disposable Linux x86-64 Docker host with CPython 3.11, pip, a C compiler
-and internet access, run `bash .github/ci/qualify-reader.sh` as a non-root
-user with access to the local daemon. The [script](../.github/ci/qualify-reader.sh)
-downloads the pinned base and release inputs, checks the inputs, builds the
-candidate with networking disabled for build steps, then checks private
-bind mounts, the installed versions and a small local import. It leaves
-local images on the builder. It never pushes an image or connects to a
-Ghidra Server. Server compatibility, transferred archives and site-specific
-UID mappings require [separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
+The [script](../.github/ci/qualify-reader.sh) checks pinned inputs, builds
+with networking disabled for build steps and packs a [reader component](tasks/reader-component.md).
+A second Docker daemon starts with an empty image store. The receiver
+verifies the launcher and catalog, installs from parts, sets the media
+aside and checks the loaded image configuration, build fingerprint,
+versions and runtime identity. It tests private mounts under two different
+users and imports a locally compiled example with networking disabled.
+The job publishes no images or artifacts.
+
+On a disposable Linux x86-64 Docker host with CPython 3.11, pip, jq,
+a C compiler and internet access, run `bash .github/ci/qualify-reader.sh`
+as a non-root user. This one-daemon variant rechecks the existing image
+and leaves local images on the builder. Use the hosted workflow to prove
+a fresh load. Server compatibility and site-specific UID mappings require
+[separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
 
 ## Native qualification
 

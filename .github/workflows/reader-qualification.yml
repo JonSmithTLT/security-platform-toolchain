@@ -7,12 +7,32 @@ on:
       - .github/workflows/reader-qualification.yml
       - .github/ci/qualify-reader.sh
       - catalog/versions/ghidra-reader.json
-      - commands/ghidra_reader/build.py
-      - commands/ghidra_reader/install.py
-      - commands/ghidra_reader/profile.py
-      - requirements/ghidra/cp311/**
+      - commands/ghidra_reader/**
+      - commands/listing_client.py
+      - commands/saved_changes.py
+      - commands/saved_search.files
+      - commands/saved_search.py
+      - common/spt_export.py
+      - common/write_export.py
+      - docs/contributing/evidence-export.md
+      - docs/contributing/ghidra-results.md
+      - docs/tasks/component-setup.md
+      - docs/tasks/ghidra-*.md
+      - docs/tasks/linux-container-access.md
+      - docs/tasks/reader-component.md
+      - examples/ghidra-reader/temperature.c
       - images/ghidra-mcp/Dockerfile.reader
+      - requirements/ghidra/cp311/**
+      - schemas/artifact-manifest.schema.json
+      - schemas/spt-export.schema.json
       - scripts/check_runtime_mounts.py
+      - scripts/image_component.py
+      - scripts/image_config_id.py
+      - scripts/reader_component.py
+      - scripts/spt
+      - tests/image_engine.py
+      - tests/test_image_config_id.py
+      - tests/test_reader_component.py
 
 permissions: {}
 
@@ -34,5 +54,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - name: Verify the candidate on a private bind mount with Docker
-        run: bash .github/ci/qualify-reader.sh
+      - name: Check the release profile, build and pack one reader
+        run: bash .github/ci/qualify-reader.sh send
+      - name: Start a separate receiving daemon
+        uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+        with:
+          version: v29.10.2
+          context: spt-reader-receiver
+      - name: Install, verify the receiving image and import a local sample
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: bash .github/ci/qualify-reader.sh receive

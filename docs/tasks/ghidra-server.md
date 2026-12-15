@@ -35,13 +35,16 @@ The reader neither upgrades the project nor starts automatic analysis.
 {"id":"weather-lab","host":"ghidra.example.invalid","port":13100,"username":"viewer"}
 ```
 
-Use the Bash session from the transfer guide with `image` set to the
-verified tag. Set `READER_SETTINGS` to the absolute path of the dedicated
-directory in that shell. The `:Z` option relabels it for private use.
+Use the Bash session from the transfer guide with `image` set to its
+verified ID or tag. Set `READER_SETTINGS` to the absolute path of the
+dedicated directory. The `:Z` option relabels it for private use.
 Run readers sequentially or use a separate dedicated settings directory
-for each simultaneous container. The example uses Podman's
-default network and a read-only mount. Limit the network to the authorized
-service in your environment. No Internet service is required at runtime.
+for each simultaneous container. Limit network access to the authorized
+service. No Internet service is required at runtime.
+
+For a component install, keep the `reader` array from its guide for
+Docker or rootless Podman. For a standalone Podman archive, set up
+that array and list the repositories as follows.
 
 ```bash
 settings="${READER_SETTINGS:?Set READER_SETTINGS to the absolute configuration directory}"
@@ -91,10 +94,12 @@ a prompt. Only MCP protocol messages go to standard output.
 "${reader[@]}" -i "$image" mcp
 ```
 
-For a client that takes a command and an argument list, set the command
-to `podman` and supply each argument from `run` through `mcp` individually.
-Expand shell variables first. This default launch exposes six operations
-through MCP `tools/call`. Each advertises an input and output schema.
+For a client that takes a command and an argument list, use the engine
+in `${reader[0]}` (`docker` or `podman`) as the command. Expand shell
+variables and pass each argument from `run` through `mcp` individually,
+including the same user mapping and settings mount. This default launch
+exposes six operations through MCP `tools/call`. Each advertises an input
+and output schema.
 Use [`mcp --with-data`](ghidra-data.md) to add two read-only tools for
 saved data definitions and named C structure layouts.
 
