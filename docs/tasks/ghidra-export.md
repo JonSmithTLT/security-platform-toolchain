@@ -323,3 +323,8 @@ PY
   A different profile or missing data may require additional work.
   Check each retained database against the independently approved SHA-256
   before relying on it after transfer. Pages assume trusted local files.
+
+For a separate optional consumer that verifies every retained function,
+repairs missing vector links and activates a checked result, follow
+[saved vector recovery](saved-vector-recovery.md). Bring the matching
+source files, the original export, the approved receipt and your encoder.

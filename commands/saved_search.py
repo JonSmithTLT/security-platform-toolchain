@@ -77,12 +77,8 @@ def terms(text):
     return sorted(set(re.findall(r"\w+", text.casefold())))
 
 
-def populate(db, root, parts, meta, refresh=None):
-    """Validate the profile semantics beyond generic manifest and span checks."""
-    db.execute("CREATE TABLE metadata (value BLOB)")
-    db.execute("INSERT INTO metadata VALUES (?)", (encode(meta),))
-    db.execute("CREATE TABLE functions (n INTEGER PRIMARY KEY, id TEXT UNIQUE, start INTEGER, raw BLOB, sha TEXT)")
-    db.execute("CREATE TABLE terms (term TEXT, n INTEGER, PRIMARY KEY(term, n)) WITHOUT ROWID")
+def listing(root, parts, meta):
+    """Yield ordered function rows and rendered text. Consume fully before publication."""
     records = (row for part in parts for row in export.rows(root / part))
     previous = -1
     with (root / EVIDENCE).open("rb") as evidence:
@@ -104,12 +100,21 @@ def populate(db, root, parts, meta, refresh=None):
             previous = address
             text = keywords(data)
             require(raw == encode(data) and text == row["text"], "function evidence mismatch")
-            db.execute("INSERT INTO functions VALUES (?, ?, ?, ?, ?)",
-                       (n, row["record_id"], span["offset"], raw, hashlib.sha256(raw).hexdigest()))
-            if refresh is not None and refresh.record(row["record_id"], data, text):
-                continue
-            db.executemany("INSERT INTO terms VALUES (?, ?)", ((term, n) for term in terms(text)))
+            yield (n, row["record_id"], span["offset"], raw, hashlib.sha256(raw).hexdigest()), data, text
         require(not evidence.read(1), "unclaimed evidence bytes")
+
+
+def populate(db, root, parts, meta, refresh=None):
+    """Validate the profile semantics beyond generic manifest and span checks."""
+    db.execute("CREATE TABLE metadata (value BLOB)")
+    db.execute("INSERT INTO metadata VALUES (?)", (encode(meta),))
+    db.execute("CREATE TABLE functions (n INTEGER PRIMARY KEY, id TEXT UNIQUE, start INTEGER, raw BLOB, sha TEXT)")
+    db.execute("CREATE TABLE terms (term TEXT, n INTEGER, PRIMARY KEY(term, n)) WITHOUT ROWID")
+    for row, data, text in listing(root, parts, meta):
+        db.execute("INSERT INTO functions VALUES (?, ?, ?, ?, ?)", row)
+        if refresh is not None and refresh.record(row[1], data, text):
+            continue
+        db.executemany("INSERT INTO terms VALUES (?, ?)", ((term, row[0]) for term in terms(text)))
 
 
 def index_uri(path):
