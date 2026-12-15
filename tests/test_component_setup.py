@@ -322,6 +322,7 @@ def test_wizard_reviews_before_apply(tmp_path, monkeypatch, capsys):
     state = tmp_path / "state"
     monkeypatch.setattr(sys, "argv", [str(CLI), "init", str(delivery), "--root", str(state)])
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     answers = iter([trusted, "image", "", trusted, "image", "apply"])
     monkeypatch.setattr(builtins, "input", lambda prompt: next(answers))
     assert SETUP["execute"](SETUP["arguments"]())["kind"] == "cancelled"

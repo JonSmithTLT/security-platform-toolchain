@@ -27,20 +27,122 @@ SHA = re.compile(r"[0-9a-f]{64}")
 BAD = "Invalid component metadata. Request a corrected delivery."
 START = """# Welcome to SPT
 
-Verify this launcher and the catalog against SHA-256 values received through
-an independent trusted channel. Keep the verified launcher for future updates.
+Use Bash on Linux x86-64 with Python 3.11 as your ordinary user. Start in
+the received folder. Obtain the SHA-256 values for `spt` and `catalog.json`
+over an independent trusted channel. Verify both before running any code.
+Keep the launcher in a separate private directory for later visits.
 
-On Linux x86-64 with Python 3.11, start here as your ordinary user.
+```bash
+set -euo pipefail
+umask 077
+read -rp 'Trusted launcher SHA-256 > ' launcher_sha
+read -rp 'Trusted catalog SHA-256 > ' catalog_sha
+[[ $launcher_sha =~ ^[0-9a-f]{64}$ && $catalog_sha =~ ^[0-9a-f]{64}$ ]]
+tools=$(mktemp -d "$HOME/spt-tools.XXXXXXXX")
+launcher="$tools/spt"
+install -m 0600 spt "$launcher"
+(cd "$tools" && printf '%s  spt\\n' "$launcher_sha" | sha256sum --check -)
+printf '%s  catalog.json\\n' "$catalog_sha" | sha256sum --check -
+echo "Keep this launcher     $launcher"
+python3.11 -I "$launcher" init . --sha256 "$catalog_sha"
+```
 
-    python3.11 -I spt init .
-    python3.11 -I spt status
+Choose tasks by number or ID. Include only the tasks you want. Setup
+resolves prerequisites and checks the selected files. Read the whole plan
+before typing `apply`. Enter alone cancels. The default root is `$HOME/.spt`.
+For a different private installation add `--root DIR` to every command.
 
-Choose tasks by ID. Review the plan before applying it. Read the installed
-guide for each task. Setup copies files only. It never starts services or
-loads images. Keep your results and settings outside the installed folders.
+Save the printed launcher path. On a later visit restore `launcher` to that
+absolute path. Run `python3.11 -I "$launcher" tasks` to check the installed
+files and find each guide. Follow the guide to try a real task. Setup never
+loads images or starts services. Keep results and settings outside the root.
+For an already selected frontend use `python3.11 -I "$launcher" tasks
+--guide frontend` to build or check the saved sites without transfer media.
 
-For another delivery use the trusted launcher with update instead of init.
-Run rollback to review and undo the last selection change.
+For the next delivery, open its directory and get the new trusted catalog
+digest. Use the retained launcher. Each command prompts for that digest.
+
+    python3.11 -I "$launcher" tasks .
+    python3.11 -I "$launcher" update .
+
+The first compares tasks without installing anything. The second lets you
+choose changes for review. To review undoing the last file selection, run
+`python3.11 -I "$launcher" rollback`. This leaves application data in place.
+"""
+
+# This return path travels with the launcher. Repacking the same frontend
+# payload with a different guide would invalidate the installed version.
+FRONTEND_GUIDE = r"""# Use the selected frontend
+
+Keep the same verified launcher, installation root and local engine store.
+Use Bash, jq and Python 3.11 as your ordinary user. Keep the selection
+stable during a check. These instructions run no commands by themselves.
+
+## Start each visit here
+
+Use the original absolute paths, including the installation root even
+when it is the default ($HOME/.spt). Keep the visit directory private
+and outside the installation.
+
+```bash
+set -euo pipefail
+umask 077
+read -rp 'Verified launcher path > ' launcher
+read -rp 'Existing installation root > ' root
+read -rp 'Engine (docker or podman) > ' engine
+visit=$(mktemp -d "$HOME/spt-ui.XXXXXXXX")
+echo "Visit directory    $visit"
+python3.11 -I "$launcher" status --root "$root" --json > "$visit/selection.json"
+node_dir=$(jq -er '.result.active["frontend-build"].path' "$visit/selection.json")
+load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
+      --engine "$engine" --launcher "$launcher" --root "$root")
+check=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine")
+```
+
+## Build the example once
+
+Skip this block to reopen a saved build. Loading and checking the images
+are explicit actions. Keep the printed directory, including the compiled
+sites in build/proof and the selection, image and build receipts.
+
+```bash
+run="$visit"
+cp "$visit/selection.json" "$run/initial.json"
+"${load[@]}" frontend-build | tee "$run/node-image.json"
+node_id=$(jq -er '.result.image_id' "$run/node-image.json")
+"${check[@]}" --output "$run/build" "$node_id" | tee "$run/build-only.json"
+jq -e '.status == "ok" and .result.build.tests == 2 and
+       .result.browser.status == "unavailable"' "$run/build-only.json"
+```
+
+Expect true. The two build checks ran without a browser. If the add-on
+is missing, select frontend-browser with update using its trusted catalog
+and the same root. Repeat the first block after changing the selection.
+
+## Check the saved sites in Chromium
+
+Use the run directory containing initial.json, node-image.json and build-only.json.
+The checks require the same selected build, its matched browser component,
+and the unchanged proof. A failed comparison means stop and check the
+selection and run paths.
+
+```bash
+read -rp 'Saved run directory > ' run
+jq -es '.[0].result.active["frontend-build"] == .[1].result.active["frontend-build"] and
+        (.[1].result.active | .["frontend-browser"].requires["frontend-build"] ==
+         .["frontend-build"].version)' "$run/initial.json" "$visit/selection.json"
+jq -es '.[0].result.active["frontend-build"].sha256 == .[1].result.component_sha256 and
+        .[1].result.image_id == .[2].result.build.image_id and .[2].result.build == .[3]' \
+    "$run/initial.json" "$run/node-image.json" "$run/build-only.json" "$run/build/build.json"
+"${load[@]}" frontend-browser | tee "$visit/browser-image.json"
+browser_id=$(jq -er '.result.image_id' "$visit/browser-image.json")
+"${check[@]}" --output "$run/build" --browser "$browser_id" | tee "$visit/verified.json"
+jq -es '.[0].result.build == .[1].result.build and .[1].result.browser.status == "ok" and
+        (.[1].result.browser.views | length == 3)' "$run/build-only.json" "$visit/verified.json"
+```
+
+Expect true and inspect verified.json for both desktop views, the mobile
+view and their release citations. No rebuild or original drive is needed.
 """
 
 
@@ -248,6 +350,7 @@ def material(c):
 
 
 def resolve(active, entries, selection):
+    """Resolve one or more choices from validated, part-independent descriptors."""
     target, requested = dict(active), {}
     pending = list(selection)
     while pending:
@@ -255,7 +358,7 @@ def resolve(active, entries, selection):
         if name in requested:
             continue
         require(name in entries, "UNAVAILABLE", "Request the selected component from the sender.")
-        c = material(entries[name])
+        c = entries[name]
         if name in active:
             old = active[name]
             require(c["version"] >= old["version"], "DOWNGRADE", f"Use rollback to revert {name}.")
@@ -267,7 +370,7 @@ def resolve(active, entries, selection):
                 require(dep in entries and entries[dep]["version"] == expected,
                         "DEPENDENCY", f"{name} needs {dep} version {expected}. Bring a compatible set.")
                 pending.append(dep)
-    validate(target)
+    require(len(target) <= 256)
     check_graph(target)
     # An installed prerequisite can be reused without its parts. Follow the
     # installed graph even through components omitted from a partial delivery.
@@ -279,9 +382,9 @@ def resolve(active, entries, selection):
             seen.add(dep)
             pending.append(dep)
             if dep in entries and entries[dep]["version"] == target[dep]["version"]:
-                require(material(entries[dep]) == target[dep], "VERSION_CONFLICT",
+                require(entries[dep] == target[dep], "VERSION_CONFLICT",
                         f"{dep} changed without a version increase. Request a new version.")
-    return target, requested
+    return target, requested, seen - requested.keys()
 
 
 def location(root, name, c):
@@ -311,12 +414,49 @@ def check_installed(root, name, c):
                     "DAMAGED_STATE", f"{message} File {key}")
 
 
-def assemble(delivery, name, c, split, stage=None):
+def payload_files(delivery, name, c, split):
+    """Both the passive inventory and the full verifier use the same part layout."""
     folder = delivery / "parts" / name
     require(folder.is_dir(), "MISSING_PART", f"Request parts/{name} from the sender.")
     directory(folder)
-    remaining = {p.name for p in folder.iterdir()}
+    extra = f"Use a fresh transfer directory for parts/{name}."
+    count = sum(len(row["parts"]) for row in c["files"].values())
+    remaining = set()
+    with os.scandir(folder) as paths:
+        for path in paths:
+            require(len(remaining) < count, "EXTRA_PART", extra)
+            remaining.add(path.name)
+
+    def parts(i, key, row):
+        for j, expected in enumerate(row["parts"]):
+            leaf = part_name(i, j)
+            message = f"Request parts/{name}/{leaf} again for {key}."
+            require(leaf in remaining, "MISSING_PART", message)
+            remaining.remove(leaf)
+            yield folder / leaf, min(split, row["bytes"] - j * split), expected, message
+
     for i, (key, row) in enumerate(sorted(c["files"].items())):
+        yield key, row, parts(i, key, row)
+    require(not remaining, "EXTRA_PART", extra)
+
+
+def inspect_parts(delivery, name, c, split):
+    """Check names and lengths without opening or hashing the incoming payload."""
+    try:
+        for _, _, parts in payload_files(delivery, name, c, split):
+            for path, amount, _, message in parts:
+                info = path.lstat()
+                require(stat.S_ISREG(info.st_mode), "UNSAFE_PATH", message)
+                require(info.st_size == amount, "DAMAGED_PART", message)
+    except Problem as exc:
+        return {"code": exc.code, "message": str(exc)}
+    except (OSError, RuntimeError):
+        return {"code": "IO_ERROR", "message": f"Check access to parts/{name} and retry."}
+    return None
+
+
+def assemble(delivery, name, c, split, stage=None):
+    for key, row, parts in payload_files(delivery, name, c, split):
         total = hashlib.sha256()
         destination = nullcontext()
         if stage:
@@ -324,13 +464,8 @@ def assemble(delivery, name, c, split, stage=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             destination = target.open("xb")
         with destination as out:
-            for j, expected in enumerate(row["parts"]):
-                leaf = part_name(i, j)
-                message = f"Request parts/{name}/{leaf} again for {key}."
-                require(leaf in remaining, "MISSING_PART", message)
-                remaining.remove(leaf)
-                amount = min(split, row["bytes"] - j * split)
-                with file(folder / leaf) as part:
+            for path, amount, expected, message in parts:
+                with file(path) as part:
                     require(os.fstat(part.fileno()).st_size == amount
                             and transfer(part, amount, total, out) == expected and not part.read(1),
                             "DAMAGED_PART", message)
@@ -338,7 +473,6 @@ def assemble(delivery, name, c, split, stage=None):
             if stage:
                 out.flush()
                 os.fsync(out)
-    require(not remaining, "EXTRA_PART", f"Use a fresh transfer directory for parts/{name}.")
 
 
 def state(root):
@@ -382,6 +516,84 @@ def status(root, record):
 def verify(root, components):
     for name, c in components.items():
         check_installed(root, name, c)
+
+
+# These are directions to sections in the installed guides, never commands
+# from a catalog. Custom components always have their own guide to consult.
+FIRST_CHECKS = {
+    "identity": ("image-config.md", "Try a known answer. Compare the two configuration digests."),
+    "mount-probe": ("docs/tasks/linux-container-access.md",
+                    "Use the mount probe with a trusted image. Check ownership and reopen a test file."),
+    "reporting": ("docs/tasks/reporting-component.md",
+                  "Test two reports with the trusted wheel profile. Expect one valid and one invalid report."),
+    "saved-jobs": ("docs/tasks/saved-job-components.md",
+                   "Start at Install and check. Verify the reporting profile and reopen a saved citation."),
+    "ghidra-reader": ("docs/tasks/reader-component.md",
+                      "Load the active image explicitly. Prove a local import before connecting to a server."),
+    "frontend-build": ("docs/tasks/frontend-components.md",
+                       "Use this launcher with tasks --guide frontend and the same root. Keep the compiled sites."),
+    "frontend-browser": ("docs/tasks/frontend-components.md",
+                         "Use tasks --guide frontend with the same root to check the saved sites in Chromium."),
+}
+
+
+def next_step(name, info):
+    check = FIRST_CHECKS.get(name)
+    if check and Path(info["guide"]) == Path(info["path"]) / check[0]:
+        return check[1]
+    return "Read the installed guide and check a known result before relying on this task."
+
+
+def task_report(root, before, available, digest):
+    verify(root, before["active"])
+    result = status(root, before)
+    for name, info in result["active"].items():
+        info["next_step"] = next_step(name, info)
+    command = "update" if result["active"] else "init"
+    return {**result, "kind": "tasks", "available": available, "catalog_sha256": digest,
+            "command": command if available else None,
+            "checks": {"installed": "verified" if result["active"] else None,
+                       "incoming": "layout_only" if available else None, "workloads": "not_checked"}}
+
+
+def frontend_guide(root, record):
+    build = record["active"].get("frontend-build")
+    require(build is not None, "INACTIVE_COMPONENT", "Select frontend-build before using its guide.")
+    verify(root, record["active"])
+    required = {"scripts/frontend_component.py", "scripts/qualify_frontend.py", "image.tar", "config.id"}
+    require(build["guide"] == FIRST_CHECKS["frontend-build"][0] and required <= build["files"].keys(),
+            "UNSUPPORTED", "Check the installed frontend guide and tools.")
+    return {"kind": "guide", "subject": "frontend", "revision": record["revision"],
+            "root": str(root), "text": FRONTEND_GUIDE}
+
+
+def summary(c):
+    return {"version": c["version"], "title": c["title"], "requires": c["requires"], "bytes": size(c)}
+
+
+def choices(active, descriptors, incoming):
+    """Assess each task on its own. The final multi-task selection is resolved afresh."""
+    delivery, entries, split = incoming
+    available, inspected = {}, {}
+    for name, c in sorted(descriptors.items()):
+        current = active.get(name, {}).get("version")
+        action = "add" if current is None else "unchanged" if current == c["version"] else "update"
+        item = {**summary(c), "active_version": current, "include": {}, "reuse": {}, "issue": None}
+        try:
+            target, requested, reused = resolve(active, descriptors, [name])
+            item["include"] = {k: target[k]["version"] for k in sorted(requested) if k != name}
+            item["reuse"] = {k: target[k]["version"] for k in sorted(reused)}
+            for k in sorted(requested):
+                if k not in inspected:
+                    inspected[k] = inspect_parts(delivery, k, entries[k], split)
+                if inspected[k]:
+                    item["issue"] = inspected[k]
+                    break
+        except Problem as exc:
+            item["issue"] = {"code": exc.code, "message": str(exc)}
+        item["action"] = "blocked" if item["issue"] else action
+        available[name] = item
+    return available
 
 
 def commit(root, before, after, incoming, requested):
@@ -481,6 +693,12 @@ def execute(args):
     if args.command == "status":
         verify(root, active)
         return status(root, before)
+    if args.command == "tasks" and args.guide:
+        require(args.delivery is None and args.sha256 is None, "USAGE", "Use --guide without a delivery.")
+        return frontend_guide(root, before)
+    if args.command == "tasks" and args.delivery is None:
+        require(args.sha256 is None, "USAGE", "Supply a delivery directory with --sha256.")
+        return task_report(root, before, {}, None)
     if args.command == "rollback":
         require(before["previous"] is not None, "NO_ROLLBACK", "No prior selection is available.")
         return review(args, root, before, before["previous"], None, {})
@@ -493,23 +711,46 @@ def execute(args):
     require(args.sha256 and SHA.fullmatch(args.sha256), "TRUST_REQUIRED",
             "Supply --sha256 with the independent catalog digest.")
     entries, split = receive(delivery, args.sha256)
+    incoming = delivery, entries, split
+    descriptors = {k: material(c) for k, c in entries.items()}
+    if args.command == "tasks":
+        return task_report(root, before, choices(active, descriptors, incoming), args.sha256)
     if not args.select:
         require(not args.apply, "SELECTION_REQUIRED", "Specify --select with the reviewed component IDs.")
-        catalog = {"kind": "available", "available": {
-            k: {"version": v["version"], "title": v["title"], "requires": v["requires"], "bytes": size(v)}
-            for k, v in entries.items()}}
         if not args.interactive:
-            return catalog
-        display(catalog)
-        args.select = input("Choose IDs separated by spaces, or press Enter to cancel > ").split()
+            return {"kind": "available", "available": {k: summary(v) for k, v in entries.items()}}
+        options = choices(active, descriptors, incoming)
+        display_choices(options)
+        numbers = {str(i): name for i, name in enumerate(options, 1)}
+        selected = input("Choose task numbers or IDs separated by spaces, or press Enter to cancel > ").split()
+        args.select = [numbers.get(token, token) for token in selected]
         if not args.select:
             return {"kind": "cancelled"}
-    target, requested = resolve(active, entries, args.select)
-    return review(args, root, before, target, (delivery, entries, split), requested)
+    target, requested, _ = resolve(active, descriptors, args.select)
+    validate(target)
+    return review(args, root, before, target, incoming, requested)
+
+
+def display_choices(options):
+    print("Incoming tasks by purpose")
+    print("Each choice checks versions, part names and lengths. Preview verifies the selected contents.")
+    for i, (name, item) in enumerate(options.items(), 1):
+        current = item["active_version"]
+        old = f"active v{current} -> " if current else ""
+        print(f"  {i}. {item['title']}  [{name}]")
+        print(f"     {item['action']}  {old}v{item['version']}  ({item['bytes']} bytes)")
+        for label, field in (("Include", "include"), ("Reuse installed", "reuse")):
+            for dep, version in item[field].items():
+                print(f"     {label} {dep} v{version}")
+        if item["issue"]:
+            print(f"     {item['issue']['code']}  {item['issue']['message']}")
 
 
 def display(result, *, prompt=False):
     kind = result["kind"]
+    if kind == "guide":
+        print(result["text"], end="")
+        return
     if kind == "packed":
         print("Delivery", result["delivery"])
         print("Share these SHA-256 digests independently.")
@@ -527,12 +768,17 @@ def display(result, *, prompt=False):
         print("Proposed selection in", result["root"])
         for name, (old, new) in result["changes"].items():
             print(f"  {name}  {old or 'absent'} -> {new or 'absent'}")
+        if result["changes"]:
+            for name, info in result["proposed"].items():
+                if name not in result["changes"]:
+                    print(f"  Keep {name} v{info['version']}")
         if not result["changes"]:
             print("Already active. No changes.")
         print(f"Stage {result['staging_bytes']} payload bytes. Free {result['free_bytes']} bytes.")
         items = result["proposed"]
     else:
         print(f"Verified selection {result['revision']} in {result['root']}")
+        print("Setup checks files only. Environments and workloads are untested.")
         if not result["active"]:
             print("No active components. Start with spt init DELIVERY.")
         if result.get("unchanged"):
@@ -544,6 +790,11 @@ def display(result, *, prompt=False):
             print(f"    Needs {dep} v{pin}")
         if "guide" in info:
             print("    Guide", info["guide"])
+        if kind in ("active", "tasks"):
+            print("    Next", next_step(name, info))
+    if kind == "tasks" and result["available"]:
+        display_choices(result["available"])
+        print(f"Use {result['command']} on this delivery with the same root and catalog digest to review a selection.")
     if kind == "plan" and result["changes"] and not prompt:
         print("To confirm, repeat the command with --apply", result["plan_sha256"])
 
@@ -560,6 +811,7 @@ def arguments():
         ("pack", "Build an offline delivery from a curated directory"),
         ("init", "Choose components for a new installation"),
         ("update", "Add or replace components in an existing selection"),
+        ("tasks", "Check installed files and compare tasks with an optional delivery"),
         ("status", "Verify active files and find the task guides"),
         ("rollback", "Restore the previous selection"),
     ]:
@@ -572,16 +824,20 @@ def arguments():
             op.add_argument("--root", type=Path, default=Path.home() / ".spt", help="Private installation directory")
         if command == "pack":
             op.add_argument("delivery", type=Path)
-        if command in ("init", "update"):
-            op.add_argument("delivery", type=Path, nargs="?", default=Path("."))
+        if command in ("init", "update", "tasks"):
+            op.add_argument("delivery", type=Path, nargs="?", default=None if command == "tasks" else Path("."))
             op.add_argument("--sha256", help="Independently trusted SHA-256 of catalog.json")
+        if command == "tasks":
+            op.add_argument("--guide", choices=["frontend"], help="Print instructions for the selected frontend")
+        if command in ("init", "update"):
             op.add_argument("--select", nargs="+", action="extend", help="One or more component IDs")
         if command in ("init", "update", "rollback"):
             op.add_argument("--apply", metavar="PLAN_SHA256", help="Confirm an exact preview")
     parser.set_defaults(sha256=None, select=None)
     args = parser.parse_args(sys.argv[1:] or ["status"])
     args.select = args.select or []
-    args.interactive = not args.json and getattr(args, "apply", None) is None and sys.stdin.isatty()
+    args.interactive = (not args.json and getattr(args, "apply", None) is None
+                        and sys.stdin.isatty() and sys.stdout.isatty())
     return args
 
 

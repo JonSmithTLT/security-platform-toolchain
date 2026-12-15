@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,17 @@ def test_selection_controls_load_and_checks_existing_content(tmp_path, engine, m
     monkeypatch.delenv("LOOKUP_ERROR")
 
     first.rename(tmp_path / "detached")
+    # The old medium is gone. The retained launcher has the exact commands
+    # for the selected build and a later browser check. Reading is passive.
+    guide = invoke("tasks", "--guide", "frontend", "--root", state, launcher=launcher)
+    assert guide["kind"] == "guide" and guide["revision"] == 1
+    blocks = re.findall(r"^```bash\n(.*?)^```$", guide["text"], re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 3
+    assert "status --root" in blocks[0] and "init " not in guide["text"]
+    assert "frontend-build" in blocks[1] and "--browser" in blocks[2]
+    for block in blocks:
+        subprocess.run(["bash", "-n"], input=block, text=True, check=True, timeout=10)
+    assert loads.read_text().splitlines() == [os.environ["TAG"]]
     second, browser = send(frontend.BROWSER, "1101", 1, dep=3)
     assert browser["config_id"] != node["config_id"]
     args.component = frontend.BROWSER
@@ -83,6 +95,8 @@ def test_selection_controls_load_and_checks_existing_content(tmp_path, engine, m
         frontend.load(args)
     updated = select("update", second, browser)
     assert installed[frontend.BUILD] == updated[frontend.BUILD]
+    active = invoke("tasks", "--root", state, launcher=launcher)["active"]
+    assert all("tasks --guide frontend" in active[name]["next_step"] for name in [frontend.BUILD, frontend.BROWSER])
     monkeypatch.setenv("LOCAL_ID", "2" * 64)
     loaded = frontend.load(args)
     assert loaded["config_id"] == browser["config_id"] and loaded["image_id"] == "2" * 64
