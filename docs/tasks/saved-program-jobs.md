@@ -16,6 +16,13 @@ project, analyze a binary or generate answers.
 
 ## Exercise a scheduled delivery offline
 
+If you [installed the client and its reporting profile](saved-job-components.md),
+skip the packaging block below. Start in the installed client directory,
+use the verified environment's Python for the example and supply the
+approved job inputs and index as described below. Keep `-B` when running
+application code from an installed component. Write state and caches
+outside that component so `spt status` can verify it again.
+
 On the sender, use the matching source root and Bash. Include the existing
 keyword and vector modules with the application interface and example caller.
 
@@ -24,7 +31,9 @@ set -euo pipefail
 umask 077
 package=$(mktemp -d)
 mapfile -t files < <(cat commands/saved_search.files commands/saved_vectors.files commands/saved_jobs.files)
-files+=(docs/tasks/ghidra-export.md docs/tasks/saved-vector-recovery.md docs/tasks/saved-program-jobs.md)
+files+=(docs/tasks/ghidra-export.md docs/tasks/saved-vector-recovery.md docs/tasks/saved-program-jobs.md
+        docs/tasks/saved-job-components.md docs/tasks/reporting-component.md
+        docs/tasks/component-setup.md docs/contributing/wheel-profiles.md LICENSE)
 cp --parents -- "${files[@]}" "$package/"
 (cd "$package" && sha256sum "${files[@]}" > SHA256SUMS && sha256sum SHA256SUMS)
 ```

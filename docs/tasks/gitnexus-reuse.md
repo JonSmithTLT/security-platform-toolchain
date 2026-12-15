@@ -181,7 +181,11 @@ direct caller. Check its source before recommending tests. A graph
 edge is a possible dependency. It does not show runtime coverage.
 Treat an empty `query` result as inconclusive. On this example with
 no extension bundle, `query` returned no definitions for `meter_report`
-even though `context` found both candidates. Use Git for literal matches.
+even though `context` found both candidates. For literal matches, see the separate source recipes for
+[Git search](source-search.md) and [agent sessions](source-agent.md).
+These recipes live outside the graph receiver archive. Check whether the installed `impact` tool
+supports `includeTests`. Where available, request it explicitly and check
+a known caller in the test tree. A default query can omit tests.
 Choose a repository explicitly when several are registered. A local
 declaration alone cannot identify an implementation in another project.
 

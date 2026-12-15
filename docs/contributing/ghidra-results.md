@@ -1,8 +1,8 @@
 # Structured results for the saved-program reader
 
-This contract applies to the reader's six operations. It keeps upstream
-representation changes behind one decoder. Local image diagnostics use a
-[separate command interface](../tasks/ghidra-reader.md).
+This contract covers six default reader operations and two additional
+read-only operations enabled by [`mcp --with-data`](../tasks/ghidra-data.md).
+Local image diagnostics use a [separate command interface](../tasks/ghidra-reader.md).
 
 ## Consume one object
 
@@ -54,11 +54,16 @@ program together with that server ID and repository. A folder name like
 | `programs` | `program` | Same fields for each open program |
 | `functions` | `function` | Flat hexadecimal address, name, two boolean flags, nullable signature and nullable plate comment |
 | `close_program` | `closed_program` | Closed session handle |
+| `defined_data` (opt-in) | `defined_data` | Block, hexadecimal address, label, type and size in bytes |
+| `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and named fields with byte offsets, sizes and types |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
-the exact keys and types per operation. A successful `open_program` or
-`functions` includes `source`. Only a successful `functions` response
-includes a non-null `page`.
+the exact keys and types per operation. Successful `open_program`,
+`functions`, `defined_data` and `struct_layout` results include `source`.
+Only `functions` and `defined_data` have a non-null `page` on success,
+including an empty page. An empty `struct_layout` means this lookup did
+not return a matching name. A populated layout describes saved fields,
+without proving runtime targets or source-level packing.
 
 The scope of `functions` is the flat, address-sorted listing. The metadata
 count (`function_count`), listing count (`listed_function_count` on the
@@ -74,7 +79,7 @@ describes the limits of this selection.
 
 | Status | Consumer action |
 |---|---|
-| `ok` | Accept the validated rows. Follow `next_offset` for function pages. |
+| `ok` | Accept the validated rows. Follow `next_offset` on either paged route. |
 | `empty` | Accept a complete zero-row result. An offset past the end says nothing about earlier pages. |
 | `partial` | Discard this read. Keep the last complete snapshot. |
 | `error` | Stop and handle `error.code`. Keep the last complete snapshot. |
@@ -82,9 +87,18 @@ describes the limits of this selection.
 Failed or incomplete reads always have `records: []`, `page: null`
 and a machine-readable error code. Never publish a snapshot if any of its
 pages failed. Keep the chosen source, total and extraction settings fixed.
-Begin at offset zero with a limit of 1 to 20. Require progress, strictly
-increasing numeric addresses across pages and the exact promised count
-at the end. Only JSON null signals the final offset.
+Begin at offset zero with a limit of 1 to 20. Count the actual records
+in each page. For `defined_data`, also check `page.returned` against that
+count. The function page has no `returned` key. On both routes, `offset`
+echoes the request. Follow only `next_offset`. A non-null value must equal
+the requested offset plus the row count and advance. Only JSON null ends
+the scan. Require the exact promised total at the end.
+
+Function addresses must increase numerically across pages. For defined
+data, check increasing numeric addresses **within each block** across the
+page chain. Different blocks may reuse an address. Cite the source, block
+and address together. The [saved function export](../tasks/ghidra-export.md)
+does not include the two optional data routes.
 
 The [upstream decoder](../../commands/ghidra_reader/wire.py) accepts
 one logical object up to 8 MiB. It rejects conflicting representations,
