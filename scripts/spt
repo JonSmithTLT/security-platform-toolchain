@@ -331,7 +331,11 @@ def pack(source, dest, split):
 
 def receive(delivery, expected):
     directory(delivery)
-    data = read(delivery / "catalog.json", expected)
+    return catalog(delivery / "catalog.json", expected)
+
+
+def catalog(path, expected):
+    data = read(path, expected)
     require(isinstance(data, dict) and data.keys() == {"format", "platform", "part_bytes", "components"})
     require(data["format"] == FORMAT and data["platform"] == TARGET, "UNSUPPORTED",
             "Request a compatible Linux amd64 component catalog.")
@@ -347,6 +351,29 @@ def material(c):
     """Component identity is independent of the sender's transfer part size."""
     files = {k: {"bytes": v["bytes"], "sha256": v["sha256"]} for k, v in c["files"].items()}
     return {**c, "files": files}
+
+
+def checked_update(args, root, delivery, target, reused):
+    """Compare a client and its installed dependency closure with the approved full catalog."""
+    require(reused, "DEPENDENCY", "This command requires installed prerequisites.")
+    require(SHA.fullmatch(args.reference_sha256), "TRUST_REQUIRED",
+            "Supply the independent SHA-256 of the full reference catalog.")
+    path = args.reference.absolute()
+    directory(path.parent)
+    require(not path.is_relative_to(root) and not path.is_relative_to(delivery), "OVERLAP",
+            "Keep the reference catalog outside the installation and client delivery.")
+    require(path.is_file(), "MISSING_REFERENCE", "Request the approved full catalog from the sender.")
+    approved, _ = catalog(path, args.reference_sha256)
+    for name in [*args.select, *sorted(reused)]:
+        require(name in approved, "MISSING_REFERENCE", f"Request a full catalog that includes {name}.")
+        require(material(approved[name]) == target[name], "REFERENCE_MISMATCH",
+                f"{name} differs from the approved full catalog. Request a compatible set.")
+    check_graph(approved)
+    with file(Path(__file__)) as stream:
+        launcher = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"reference_sha256": args.reference_sha256, "launcher_sha256": launcher,
+            "reused": {k: {"version": target[k]["version"], "sha256": sha(encode(target[k]))}
+                       for k in sorted(reused)}}
 
 
 def resolve(active, entries, selection):
@@ -638,7 +665,7 @@ def commit(root, before, after, incoming, requested):
         os.close(lock)
 
 
-def review(args, root, before, target, incoming, requested):
+def review(args, root, before, target, incoming, requested, *, binding=None):
     active = before["active"]
     changes = {k: [active[k]["version"] if k in active else None,
                    target[k]["version"] if k in target else None]
@@ -657,10 +684,13 @@ def review(args, root, before, target, incoming, requested):
     plan = {"kind": "plan", "command": args.command, "root": str(root), "revision": before["revision"],
             "changes": changes, "proposed": describe(root, target), "selection": sorted(args.select),
             "catalog_sha256": args.sha256}
+    if binding is not None:
+        plan.update(binding)
     token = sha(encode([before, plan]))
     plan.update(plan_sha256=token, staging_bytes=install, free_bytes=free)
 
-    if args.apply is None or not changes:
+    # A checked update also re-verifies installed and incoming bytes before staging on apply.
+    if args.apply is None or not changes or binding is not None:
         verify(root, active if incoming else target)
         if incoming:
             delivery, entries, split = incoming
@@ -728,9 +758,13 @@ def execute(args):
         args.select = [numbers.get(token, token) for token in selected]
         if not args.select:
             return {"kind": "cancelled"}
-    target, requested, _ = resolve(active, descriptors, args.select)
+    if args.command == "update-checked":
+        require(set(entries) == set(args.select), "USAGE", "Supply a delivery containing only the selected client.")
+        require(args.select[0] in active, "INACTIVE_COMPONENT", "Select an already installed client.")
+    target, requested, reused = resolve(active, descriptors, args.select)
     validate(target)
-    return review(args, root, before, target, incoming, requested)
+    binding = checked_update(args, root, delivery, target, reused) if args.command == "update-checked" else None
+    return review(args, root, before, target, incoming, requested, binding=binding)
 
 
 def display_choices(options):
@@ -768,6 +802,11 @@ def display(result, *, prompt=False):
         items = result["available"]
     elif kind == "plan":
         print("Proposed selection in", result["root"])
+        if result["command"] == "update-checked":
+            print("Launcher SHA-256", result["launcher_sha256"])
+            print("Full catalog SHA-256", result["reference_sha256"])
+            for name, info in result["reused"].items():
+                print(f"  Reuse verified {name} v{info['version']}  {info['sha256']}")
         for name, (old, new) in result["changes"].items():
             print(f"  {name}  {old or 'absent'} -> {new or 'absent'}")
         if result["changes"]:
@@ -806,6 +845,12 @@ class Parser(argparse.ArgumentParser):
         raise Problem("USAGE", "Check arguments with spt --help or spt COMMAND --help.")
 
 
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        require(getattr(namespace, self.dest) is None, "USAGE", f"Specify {option_string} only once.")
+        setattr(namespace, self.dest, values)
+
+
 def arguments():
     parser = Parser(prog="spt", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -813,12 +858,22 @@ def arguments():
         ("pack", "Build an offline delivery from a curated directory"),
         ("init", "Choose components for a new installation"),
         ("update", "Add or replace components in an existing selection"),
+        ("update-checked", "Check one client and all reused prerequisites against a trusted full catalog"),
         ("tasks", "Check installed files and compare tasks with an optional delivery"),
         ("status", "Verify active files and find the task guides"),
         ("rollback", "Restore the previous selection"),
     ]:
-        op = commands.add_parser(command, help=help_text)
+        op = commands.add_parser(command, help=help_text, allow_abbrev=command != "update-checked")
         op.add_argument("--json", action="store_true", help="Print one JSON response and never prompt")
+        if command == "update-checked":
+            op.add_argument("delivery", type=Path, help="Client-only delivery")
+            op.add_argument("--root", type=Path, required=True, action=Once, help="Existing private installation")
+            op.add_argument("--select", nargs=1, required=True, action=Once, metavar="ID", help="Installed client ID")
+            op.add_argument("--sha256", required=True, action=Once, help="Trusted client catalog SHA-256")
+            op.add_argument("--reference", type=Path, required=True, action=Once, help="Full sender catalog file")
+            op.add_argument("--reference-sha256", required=True, action=Once, help="Trusted full catalog SHA-256")
+            op.add_argument("--apply", action=Once, metavar="PLAN_SHA256", help="Confirm an exact preview")
+            continue
         if command == "pack":
             op.add_argument("source", type=Path)
             op.add_argument("--part-bytes", type=int, default=1024 * BLOCK)

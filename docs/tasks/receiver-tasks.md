@@ -103,6 +103,11 @@ and `Reuse installed reporting v1`. With no prerequisite installed, expect
 to a shared runtime can be blocked alone while the matching application
 and runtime together form a valid selection.
 
+If the client catalog omits a prerequisite, that reuse message checks
+its revision. For exact file and metadata matching, ask for the approved
+full catalog and [use `update-checked`](checked-update.md) instead of the
+ordinary update below. You can still leave the wheels on the sender.
+
 An older delivery may contain a CRLF copy of `LICENSE`. New Git exports
 use LF. Even that difference changes the file hash and can trigger
 `VERSION_CONFLICT` for the same component version. Leave the installed
