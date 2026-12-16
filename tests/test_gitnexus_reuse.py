@@ -162,7 +162,8 @@ def test_bounded_discovery(fault):
 
 @pytest.mark.parametrize("fault", [None, "registry", "hint", "error", "wrong-file", "wrong-line", "wrong-link",
                                    "duplicates", "no-incoming", "decoy", "absent", "silent-choice",
-                                   "duplicate-candidate", "wrong-candidate"])
+                                   "duplicate-candidate", "wrong-candidate", "partial-candidate",
+                                   "warn-symbol", "warn-direction", "partial-call", "registry-status"])
 def test_context_requires_matching_evidence(fault):
     def subject(name, path, uid):
         return dict(name=name, filePath=path, uid=uid, startLine=1, endLine=3)
@@ -189,6 +190,12 @@ def test_context_requires_matching_evidence(fault):
         symbols[(b["name"], b["filePath"])]["incoming"] = {}
     elif fault == "decoy":
         symbols[(decoy["name"], decoy["filePath"])]["outgoing"] = {"calls": [b]}
+    elif fault == "warn-symbol":
+        symbols[(a["name"], a["filePath"])]["symbol"] = {**a, "warning": "incomplete"}
+    elif fault == "warn-direction":
+        symbols[(a["name"], a["filePath"])]["outgoing"]["warning"] = "incomplete"
+    elif fault == "partial-call":
+        symbols[(b["name"], b["filePath"])]["incoming"]["calls"] = [{**a, "partial": True}]
 
     async def call(method, params):
         if method == "tools/list":
@@ -201,6 +208,8 @@ def test_context_requires_matching_evidence(fault):
             repo = dict(name="spt-meter", path="/workspace", lastCommit="one", indexedAt="then")
             if fault == "registry":
                 repo["lastCommit"] = "another"
+            if fault == "registry-status":
+                return {**text_result([repo]), "status": "partial"}
             return text_result([repo])
         assert params["name"] == "context"
         args = params["arguments"]
@@ -214,6 +223,8 @@ def test_context_requires_matching_evidence(fault):
                 choices.append(a)
             elif fault == "wrong-candidate":
                 choices[0] = b
+            elif fault == "partial-candidate":
+                choices[0] = {**decoy, "partial": True}
             return text_result({"status": "ambiguous", "candidates": choices})
         missing = {"error": "unavailable" if fault == "absent" else "Symbol 'meter_absent' not found"}
         result = text_result(symbols.get((args["name"], args["file_path"]), missing))

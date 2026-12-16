@@ -76,8 +76,13 @@ def _provider(state, fault, seen):
             return {"tools": [] if fault == "missing" else [{"name": "query", "inputSchema": schema}]}
         assert method == "tools/call"
         if params["name"] == "list_repos":
-            return text_result([dict(name=state["repository"], path="/workspace", lastCommit=state["commit"],
-                                     indexedAt="stale" if fault == "registry" else state["indexed_at"])])
+            repo = dict(name=state["repository"], path="/workspace", lastCommit=state["commit"],
+                        indexedAt="stale" if fault == "registry" else state["indexed_at"])
+            if fault == "registry-row":
+                repo["warning"] = "private provider diagnostic"
+            if fault == "registry-envelope":
+                return {**text_result([repo]), "status": None}
+            return text_result([repo])
         name = [LEFT, RIGHT][len(seen)]["name"]
         assert params == dict(name="query", arguments=dict(
             repo=state["repository"], query=name, limit=5, max_symbols=10, include_content=False))
@@ -88,6 +93,8 @@ def _provider(state, fault, seen):
             if fault == "orphaned":
                 return text_result(dict(processes=[], process_symbols=[LEFT], definitions=[]))
             rows = [OTHER] if fault == "decoy" else [OTHER, LEFT]
+            if fault == "warn-definition":
+                rows = [{**OTHER, "warning": "private provider diagnostic"}, LEFT]
             return text_result(dict(processes=[], process_symbols=[], definitions=rows))
         step = {**RIGHT, "process_id": "p", "step_index": 1}
         data = dict(processes=[{"id": "p"}], process_symbols=[step], definitions=[])
@@ -101,6 +108,16 @@ def _provider(state, fault, seen):
             data["status"] = "ambiguous"
         if fault == "partial-envelope":
             return {**text_result(data), "partial": True}
+        if fault == "warn-envelope":
+            return {**text_result(data), "warning": "private provider diagnostic"}
+        if fault == "warn-content":
+            reply = text_result(data)
+            reply["content"][0]["warning"] = "private provider diagnostic"
+            return reply
+        if fault == "warn-process":
+            data["processes"][0]["warning"] = "private provider diagnostic"
+        if fault == "warn-symbol":
+            step["warning"] = "FTS extension unavailable - keyword search degraded."
         if fault in ("fts", "warning"):
             data["warning"] = ("FTS extension unavailable - keyword search degraded." if fault == "fts"
                                else "private provider diagnostic")
@@ -133,6 +150,8 @@ def test_distinguish_known_queries(fault, code):
         assert controls[0]["match"] is None
     if fault in ("id", "empty"):
         assert controls[1]["match"] is None
+    if fault in ("warning", "fts"):
+        assert controls[1]["warning"] == code and controls[1]["match"] is None
     if fault is None:
         assert controls == [
             dict(target="caller", warning=None, processes=0, definitions=2, process_symbols=0,
@@ -197,6 +216,7 @@ def test_invalid_process_cannot_back_a_symbol(processes):
     {"partial": True}, {"partial": 0}, {"partial": None}, {"partial": "false"},
     {"status": "error"}, {"status": "partial"}, {"status": "ambiguous"},
     {"status": "unknown"}, {"status": None},
+    {"warning": None}, {"warning": ""}, {"warning": False}, {"isError": None}, {"error": None},
 ])
 def test_matching_rows_cannot_override_incomplete_results(change):
     symbol = dict(uid=RIGHT["id"], name=RIGHT["name"], path=RIGHT["filePath"], line=2, end_line=4)
@@ -246,6 +266,10 @@ def test_second_session_and_failure_handling(tmp_path, monkeypatch, capsys):
                         ("orphaned", "QUERY_SHAPE"), ("partial", "QUERY_SHAPE"),
                         ("failed", "QUERY_SHAPE"), ("ambiguous", "QUERY_SHAPE"),
                         ("partial-envelope", "QUERY_SHAPE"),
+                        ("warn-envelope", "PROVIDER_WARNING"), ("warn-content", "PROVIDER_WARNING"),
+                        ("warn-process", "PROVIDER_WARNING"), ("warn-symbol", "FTS_UNAVAILABLE"),
+                        ("warn-definition", "PROVIDER_WARNING"), ("registry-envelope", "WRONG_REGISTRY"),
+                        ("registry-row", "WRONG_REGISTRY"),
                         ("hint", "BAD_HINT"), ("timeout", "TIMEOUT"), ("registry", "STALE_REGISTRY"),
                         ("changed", "STATE_CHANGED")):
         seen.clear()
@@ -253,11 +277,12 @@ def test_second_session_and_failure_handling(tmp_path, monkeypatch, capsys):
         answer = json.loads(capsys.readouterr().out)
         assert answer["status"] == ("partial" if code else "ok")
         assert answer["error"] == ({"code": code} if code else None)
+        assert "private provider diagnostic" not in json.dumps(answer)
         result = answer["result"]
         assert result["references"]["records"][1]["line"] == 11
         if fault == "orphaned":
             assert seen == ["meter_report"]
-        if fault in ("registry", "changed"):
+        if fault in ("registry", "registry-envelope", "registry-row", "changed"):
             assert result["graph"] is None
             assert result["query"] == {"status": "not_checked", "controls": []}
         else:

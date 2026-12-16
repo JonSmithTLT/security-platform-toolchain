@@ -11,6 +11,8 @@ LadybugDB Core 0.15.4 on Linux x86-64. Resolve the full local image ID
 after [the archive check](gitnexus-reuse.md#run-the-check). Work as a normal user on a local Docker
 or rootless Podman host. Each run uses a new private directory. Keep the
 extension checks separate from the ordinary graph receiver and its state.
+Once this trial passes, [prepare one selected commit](source-prepared.md)
+to check a known call on a permitted local project.
 
 ## Transfer the optional check
 
@@ -23,8 +25,8 @@ umask 077
 sender=$(mktemp -d)
 git archive -o "$sender/fts-check.tar" HEAD -- \
     scripts/{qualify_gitnexus,qualify_gitnexus_fts,gitnexus_mcp}.py \
-    commands/{source_calls,source_git,source_graph,source_readiness,source_search}.py \
-    docs/tasks/{gitnexus-fts,gitnexus-reuse,source-search,source-calls}.md
+    commands/{source_calls,source_git,source_graph,source_prepared,source_readiness,source_search}.py \
+    docs/tasks/{gitnexus-fts,gitnexus-reuse,source-search,source-calls,source-prepared}.md
 sha256sum "$sender/fts-check.tar"
 ```
 

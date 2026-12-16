@@ -10,7 +10,7 @@ from scripts import gitnexus_mcp as mcp
 
 
 def _symbol(data, selection):
-    mcp.require(data.get("status") == "found" and "error" not in data, "SYMBOL_UNAVAILABLE")
+    mcp.require(mcp.complete(data, status="found") and mcp.complete(data.get("symbol")), "SYMBOL_UNAVAILABLE")
     row = data["symbol"]
     start, end = row["startLine"], row["endLine"]
     mcp.require(row["name"] == selection["query"] and row["filePath"] == selection["path"]
@@ -50,7 +50,7 @@ def _supports_tests(schema):
 
 def _same(row, endpoint):
     # Context calls the identifier uid. Impact calls the same field id.
-    return (isinstance(row, dict) and row.get("id") == endpoint["uid"]
+    return (mcp.complete(row) and row.get("id") == endpoint["uid"]
             and row.get("name") == endpoint["name"] and row.get("filePath") == endpoint["filePath"])
 
 
@@ -61,7 +61,7 @@ async def _test_files(tool, schema, repository, tests, caller, callee):
     impact = await tool("impact", repo=repository, target=callee["name"],
                         direction="upstream", maxDepth=2, includeTests=True)
     uncertain = dict(status="inconclusive", code="IMPACT_NOT_CORROBORATED", paths=[])
-    if (not isinstance(impact, dict) or "error" in impact or impact.get("direction") != "upstream"
+    if (not mcp.complete(impact) or impact.get("direction") != "upstream"
             or not _same(impact.get("target"), callee) or not isinstance(impact.get("byDepth"), dict)
             or not impact["byDepth"].keys() <= {"1", "2"}):
         return uncertain
@@ -71,7 +71,7 @@ async def _test_files(tool, schema, repository, tests, caller, callee):
         if not isinstance(rows, list):
             return uncertain
         for row in rows:
-            if (not isinstance(row, dict) or type(row.get("depth")) is not int or row["depth"] != depth
+            if (not mcp.complete(row) or type(row.get("depth")) is not int or row["depth"] != depth
                     or not all(isinstance(row.get(k), str) and row[k] for k in ("id", "name", "filePath", "relationType"))
                     or row["id"] in seen):
                 return uncertain
@@ -94,9 +94,10 @@ async def read(call, expected):
     impact = await mcp.discover(call)
 
     async def tool(route, **args):
-        return mcp.payload(await call("tools/call", {"name": route, "arguments": args}))
+        reply = await call("tools/call", {"name": route, "arguments": args})
+        return mcp.payload(reply, code="SYMBOL_UNAVAILABLE" if route == "context" else "TOOL_ERROR")
 
-    mcp.check_registry(await tool("list_repos"), state["repository"], state)
+    await mcp.registry(call, state["repository"], state)
 
     async def context(selection):
         result = await tool("context", repo=state["repository"], name=selection["query"],

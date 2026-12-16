@@ -30,11 +30,20 @@ def unique(pairs):
     return obj
 
 
-def payload(result):
+def complete(row, *, status=None):
+    """Only context has an expected status. Missing flags and literal false are equivalent."""
+    return (isinstance(row, dict) and not {"error", "warning", "warnings"}.intersection(row)
+            and row.get("partial", False) is False and row.get("isError", False) is False
+            and ("status" not in row if status is None else row.get("status") == status))
+
+
+def payload(result, *, validate=complete, code="TOOL_ERROR"):
     """The pinned provider appends a display hint after its JSON text."""
-    require(result.get("isError", False) is False and "structuredContent" not in result, "TOOL_ERROR")
+    require(validate(result) and "structuredContent" not in result, code)
     content = result["content"]
-    require(isinstance(content, list) and len(content) == 1 and content[0]["type"] == "text", "BAD_CONTENT")
+    require(isinstance(content, list) and len(content) == 1, "BAD_CONTENT")
+    require(validate(content[0]), code)
+    require(content[0]["type"] == "text", "BAD_CONTENT")
     text = content[0]["text"]
     data, end = json.JSONDecoder(object_pairs_hook=unique).raw_decode(text)
     prefix = "\n\n---\n**Next:** "
@@ -50,7 +59,9 @@ async def discover(call, *, optional="impact"):
     seen, names = set(), set()
     for _ in range(16):
         response = await call("tools/list", {} if cursor is None else {"cursor": cursor})
+        require(complete(response), "TOOL_SCHEMA")
         for tool in response["tools"]:
+            require(complete(tool), "TOOL_SCHEMA")
             name = tool["name"]
             require(name and name not in names, "DUPLICATE_TOOL")
             names.add(name)
@@ -71,7 +82,7 @@ async def discover(call, *, optional="impact"):
 
 
 def check_symbol(data, citation):
-    require(data.get("status") == "found" and "error" not in data, "SYMBOL_UNAVAILABLE")
+    require(complete(data, status="found") and complete(data.get("symbol")), "SYMBOL_UNAVAILABLE")
     symbol = data["symbol"]
     # GitNexus 1.6.3 exposes zero-based parser rows. Git citations start at one.
     require(symbol["name"] == citation["name"] and symbol["filePath"] == citation["path"]
@@ -83,18 +94,29 @@ def check_symbol(data, citation):
 
 
 def calls(data, direction):
+    require(complete(data.get(direction)), "CALLS_UNAVAILABLE")
     rows = data[direction].get("calls", [])
-    require(isinstance(rows, list), "CALLS_UNAVAILABLE")
+    require(isinstance(rows, list) and all(complete(row) for row in rows), "CALLS_UNAVAILABLE")
     return [{key: row[key] for key in ("name", "filePath", "uid")} for row in rows]
 
 
 def check_registry(repos, repository, expected):
     require(isinstance(repos, list) and len(repos) == 1, "WRONG_REGISTRY")
     repo = repos[0]
-    require(repo["name"] == repository and repo["path"] == TARGET
-            and "staleness" not in repo and "error" not in repo
-            and repo["lastCommit"] == expected["commit"] and repo["indexedAt"] == expected["indexed_at"],
+    require(complete(repo), "WRONG_REGISTRY")
+    require(repo.get("name") == repository and repo.get("path") == TARGET and "staleness" not in repo
+            and repo.get("lastCommit") == expected["commit"] and repo.get("indexedAt") == expected["indexed_at"],
             "STALE_REGISTRY")
+
+
+async def registry(call, repository, expected):
+    """A failed registry check invalidates the graph even in a later keyword session."""
+    try:
+        rows = payload(await call("tools/call", {"name": "list_repos", "arguments": {}}))
+    except (Failed, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError,
+            OSError) as exc:
+        raise Failed("WRONG_REGISTRY") from exc
+    check_registry(rows, repository, expected)
 
 
 async def probe(call, expected):
@@ -107,8 +129,7 @@ async def probe(call, expected):
             args["file_path"] = path
         return payload(await call("tools/call", {"name": "context", "arguments": args}))
 
-    repos = payload(await call("tools/call", {"name": "list_repos", "arguments": {}}))
-    check_registry(repos, REPOSITORY, expected)
+    await registry(call, REPOSITORY, expected)
     unqualified = await context(CALLER, None)
     caller = await context(CALLER)
     callee = await context(expected["callee"]["name"])
@@ -116,10 +137,9 @@ async def probe(call, expected):
     left = check_symbol(caller, expected["caller"])
     right = check_symbol(callee, expected["callee"])
     other = check_symbol(decoy, expected["decoy"])
-    require(unqualified.get("status") == "ambiguous" and "error" not in unqualified,
-            "AMBIGUITY_LOST")
+    require(complete(unqualified, status="ambiguous"), "AMBIGUITY_LOST")
     candidates = unqualified["candidates"]
-    require(isinstance(candidates, list) and len(candidates) == 2
+    require(isinstance(candidates, list) and len(candidates) == 2 and all(complete(row) for row in candidates)
             and {(row["uid"], row["filePath"], row["name"]) for row in candidates}
             == {(left["uid"], SOURCE, CALLER), (other["uid"], DECOY, CALLER)}, "WRONG_CANDIDATES")
     require(len({left["uid"], right["uid"], other["uid"]}) == 3
@@ -149,8 +169,8 @@ async def inspect_graph(command, expected, log, *, reader=probe):
         line = await process.stdout.readline()
         require(line.endswith(b"\n"), "MCP_CLOSED")
         response = json.loads(line, object_pairs_hook=unique)
-        require(response.get("jsonrpc") == "2.0" and type(response.get("id")) is int
-                and response["id"] == request_id and "error" not in response
+        require(complete(response) and response.get("jsonrpc") == "2.0" and type(response.get("id")) is int
+                and response["id"] == request_id
                 and isinstance(response.get("result"), dict), "BAD_RPC_REPLY")
         return response["result"]
 
@@ -158,8 +178,9 @@ async def inspect_graph(command, expected, log, *, reader=probe):
         async with asyncio.timeout(90):
             init = await call("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                              "clientInfo": {"name": "spt-graph-check", "version": "1"}})
-            require(init["protocolVersion"] == PROTOCOL and "tools" in init["capabilities"]
-                    and init["serverInfo"]["name"] == "gitnexus" and init["serverInfo"]["version"] == VERSION,
+            require(complete(init) and init["protocolVersion"] == PROTOCOL and "tools" in init["capabilities"]
+                    and complete(init["serverInfo"]) and init["serverInfo"]["name"] == "gitnexus"
+                    and init["serverInfo"]["version"] == VERSION,
                     "MCP_VERSION")
             await call("notifications/initialized", {}, notification=True)
             edge = await reader(call, expected)
