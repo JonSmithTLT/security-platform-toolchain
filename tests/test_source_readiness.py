@@ -93,6 +93,14 @@ def _provider(state, fault, seen):
         data = dict(processes=[{"id": "p"}], process_symbols=[step], definitions=[])
         if fault == "empty":
             data = dict(processes=[], process_symbols=[], definitions=[])
+        if fault == "partial":
+            data["partial"] = True
+        if fault == "failed":
+            data["status"] = "error"
+        if fault == "ambiguous":
+            data["status"] = "ambiguous"
+        if fault == "partial-envelope":
+            return {**text_result(data), "partial": True}
         if fault in ("fts", "warning"):
             data["warning"] = ("FTS extension unavailable - keyword search degraded." if fault == "fts"
                                else "private provider diagnostic")
@@ -185,6 +193,24 @@ def test_invalid_process_cannot_back_a_symbol(processes):
                             definitions=[]), "callee", symbol)
 
 
+@pytest.mark.parametrize("change", [
+    {"partial": True}, {"partial": 0}, {"partial": None}, {"partial": "false"},
+    {"status": "error"}, {"status": "partial"}, {"status": "ambiguous"},
+    {"status": "unknown"}, {"status": None},
+])
+def test_matching_rows_cannot_override_incomplete_results(change):
+    symbol = dict(uid=RIGHT["id"], name=RIGHT["name"], path=RIGHT["filePath"], line=2, end_line=4)
+    process = {"id": "p"}
+    row = {**RIGHT, "process_id": "p"}
+    complete = dict(processes=[process], process_symbols=[row], definitions=[], partial=False)
+    control, _ = check._control(complete, "callee", symbol)
+    assert control["match"] == dict(group="process_symbols", position=1)
+    for reply in ({**complete, **change}, {**complete, "processes": [{**process, **change}]},
+                  {**complete, "process_symbols": [{**row, **change}]}):
+        with pytest.raises(mcp.Failed, match="QUERY_SHAPE"):
+            check._control(reply, "callee", symbol)
+
+
 def test_process_membership_and_disjoint_symbol_groups():
     symbol = dict(uid=RIGHT["id"], name=RIGHT["name"], path=RIGHT["filePath"], line=2, end_line=4)
     step = {**RIGHT, "process_id": "p"}
@@ -217,7 +243,9 @@ def test_second_session_and_failure_handling(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(mcp, "inspect_graph", dispatch)
     for fault, code in ((None, None), ("fts", "FTS_UNAVAILABLE"), ("missing", "QUERY_UNSUPPORTED"),
-                        ("orphaned", "QUERY_SHAPE"),
+                        ("orphaned", "QUERY_SHAPE"), ("partial", "QUERY_SHAPE"),
+                        ("failed", "QUERY_SHAPE"), ("ambiguous", "QUERY_SHAPE"),
+                        ("partial-envelope", "QUERY_SHAPE"),
                         ("hint", "BAD_HINT"), ("timeout", "TIMEOUT"), ("registry", "STALE_REGISTRY"),
                         ("changed", "STATE_CHANGED")):
         seen.clear()

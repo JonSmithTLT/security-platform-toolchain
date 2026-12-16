@@ -184,6 +184,8 @@ no extension bundle, `query` returned no definitions for `meter_report`
 even though `context` found both candidates. To compare a known edge with
 two known terms, transfer the [source tools](source-calls.md#start-with-git-alone)
 and [check the queries](source-calls.md#check-two-known-queries-offline).
+To compare the bare image with a separately approved extension and a
+freshly prepared index, use the [offline full-text check](gitnexus-fts.md).
 For literal matches, see the separate source recipes for
 [Git search](source-search.md) and [agent sessions](source-agent.md).
 These recipes live outside the graph receiver archive. Check whether the installed `impact` tool
