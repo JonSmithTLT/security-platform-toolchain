@@ -103,6 +103,14 @@ and `Reuse installed reporting v1`. With no prerequisite installed, expect
 to a shared runtime can be blocked alone while the matching application
 and runtime together form a valid selection.
 
+An older delivery may contain a CRLF copy of `LICENSE`. New Git exports
+use LF. Even that difference changes the file hash and can trigger
+`VERSION_CONFLICT` for the same component version. Leave the installed
+files and catalogs untouched. For a reissue ask for the original verified
+delivery. For a newer client with a compatible installed `reporting` v1,
+verify the approved profile digest and request the client-only update.
+Otherwise install a complete verified set in a fresh private `--root`.
+
 When you want to review a change, run `"${spt[@]}" update "${incoming[@]}"`.
 Select the task. Confirm that unrelated components stay in place. After
 the change repeat the actual workload check. To review restoring the
