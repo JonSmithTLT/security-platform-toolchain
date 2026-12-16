@@ -21,6 +21,7 @@ bundle loader.
 
 | What you have | Where to start | First useful check |
 |---|---|---|
+| The opt-in research kit and a trusted receipt | [Check the starter and select tasks](docs/tasks/research-delivery.md) | Verify the installed files, check a Git line or reopen a saved citation without the drive. Senders can [preview the selection](docs/tasks/delivery-plan.md) and [leave the reader image behind](docs/tasks/research-delivery.md#transfer-only-the-file-jobs). |
 | `spt`, `catalog.json` and `parts/` | [Choose a task](docs/tasks/receiver-tasks.md) with `spt init` | Review required parts, sizes and paths. After approval, run the first check in the installed guide. |
 | A previous installation | [Run `spt tasks` without the transfer drive](docs/tasks/receiver-tasks.md#come-back-without-the-transfer-drive) | Verify installed files and find the next check. [Compare a new delivery](docs/tasks/receiver-tasks.md#compare-a-later-delivery) to see missing parts and reusable prerequisites before updating. |
 | A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
