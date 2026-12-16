@@ -59,8 +59,11 @@ rollback. Never use a preview as an installation catalog.
   selected image roles. `recipient.needs` lists host requirements to check.
 * `combined_media` lists the full kit regardless of selection. Its setup
   examples require GNU coreutils and `jq` even on a host without an engine.
-* `sender.inputs` lists the sender guide first and key checkout files for
-  each role. `sender.image_recipes` is empty for file-only plans. For
+* `sender.inputs` lists the task guide first and key checkout files for
+  each role. To prepare reporting, follow the
+  [two-component recipe](saved-job-components.md#prepare-the-two-components).
+  The saved client uses Python's SQLite module. It needs no FTS5 extension.
+  `sender.image_recipes` is empty for file-only plans. For
   the reader follow the [isolated build procedure](ghidra-reader.md).
 * `comparison` lists the 32 literal Make names and their direct Make
   prerequisites. It also lists two alternate recipes (Rocky Native and

@@ -56,7 +56,9 @@ def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     assert tuple(plan["recipient"]["components"]) == IDS[:-1]
     assert set(plan["sender"]["inputs"]) == set(IDS[:-1])
     assert not set(old["make_images"]) & plan["recipient"]["components"].keys()
-    assert {"Git", "venv", "SQLite with FTS5"} <= set(plan["recipient"]["needs"])
+    needs = plan["recipient"]["needs"]
+    assert {"Git in /usr/bin or /bin", "venv", "SQLite via Python sqlite3"} <= set(needs)
+    assert all("FTS5" not in item for item in needs)
 
 
 @pytest.mark.parametrize(("task", "included"), [
@@ -72,7 +74,7 @@ def test_smallest_plans(task, included):
     assert {"GNU coreutils", "jq"} <= set(result["recipient"]["needs"])
     assert list(result["sender"]["inputs"]) == list(result["checks_to_run"]) == included
     if task == "source-search":
-        assert "Git" in result["recipient"]["needs"]
+        assert "Git in /usr/bin or /bin" in result["recipient"]["needs"]
         assert "venv" not in result["recipient"]["needs"]
         assert result["recipient"]["images"] == []
 

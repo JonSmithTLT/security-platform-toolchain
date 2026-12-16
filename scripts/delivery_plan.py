@@ -42,22 +42,22 @@ TASKS = {
     "reporting": Task(
         "reporting-component", "Validator, samples, schemas and six reporting wheels", ("venv", "jq"),
         "Accept the valid report and reject the invalid one.",
-        ("scripts/wheel_profile.py", "requirements/py311/core-python.lock",
+        ("docs/tasks/saved-job-components.md", "scripts/wheel_profile.py", "requirements/py311/core-python.lock",
          "images/schema-validator/schema-validator.py"),
     ),
     "saved-jobs": Task(
-        "saved-job-components", "Saved-program client", ("SQLite with FTS5",),
+        "saved-job-components", "Saved-program client", ("SQLite via Python sqlite3",),
         "Import a saved export with independent controls and reopen a citation offline.",
         ("commands/saved_search.files", "commands/saved_vectors.files", "commands/saved_jobs.files"),
     ),
     "source-search": Task(
-        "source-component", "Exact Git reader and sample history", ("Git", "GNU coreutils", "writable /tmp"),
+        "source-component", "Exact Git reader and sample history", ("Git in /usr/bin or /bin", "writable /tmp"),
         "Search the sample at two commits and reopen the cited line.",
         ("commands/source_git.py", "commands/source_search.py", "scripts/qualify_gitnexus.py"),
     ),
     "ghidra-reader": Task(
         "reader-component", "Headless reader image, profile, receipt, tools and sample",
-        ("jq", "matching Docker or rootless Podman", "cc for the sample"),
+        ("jq", "matching Docker or rootless Podman with keep-id:uid=1001,gid=1001", "cc for the sample"),
         "Load explicitly and check the local sample offline. Check saved server access separately.",
         ("scripts/reader_component.py", "catalog/versions/ghidra-reader.json",
          "commands/ghidra_reader/build.py", READER),
@@ -186,7 +186,7 @@ def describe(result):
         for dep, version in row["requires"].items():
             print(f"    Requires {dep} {version}")
         print("    Check:", result["checks_to_run"][name])
-        print("    Sender guide:", result["sender"]["inputs"][name][0])
+        print("    Task guide:", result["sender"]["inputs"][name][0])
     print("Receiver needs:", ", ".join(delivery["needs"]))
     print("Sender image recipes:", ", ".join(result["sender"]["image_recipes"]) or "none")
     parents = sorted({dep for deps in old["make_prerequisites"].values() for dep in deps})
