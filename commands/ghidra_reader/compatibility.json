@@ -1,0 +1,45 @@
+{
+  "schema": "spt.reader-compatibility/1",
+  "component": "ghidra-reader",
+  "candidate": "0.1.0-dev.1",
+  "previous": null,
+  "change": "initial",
+  "legacy_impact": "additive",
+  "reason": "First component declaration. Existing callers keep the same defaults. Operators can opt in to bounded capture and verified resume.",
+  "platform": "linux/amd64",
+  "contracts": {
+    "mcp_server_version": "1.0.0",
+    "tool_result": "spt.tool-result/1",
+    "default_tools": [
+      "repositories",
+      "browse",
+      "open_program",
+      "programs",
+      "functions",
+      "close_program"
+    ],
+    "functions": {
+      "max_limit": 20,
+      "offset": "requested_start",
+      "continue_with": "next_offset",
+      "stop_on": null
+    },
+    "export": "spt.export/1-draft",
+    "producer_version": "1.0.0",
+    "listing": "ghidra.listed-functions.v1"
+  },
+  "recovery": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "export --checkpoint",
+    "resume": "--resume-sha256",
+    "store": "spt.reader-checkpoint/1",
+    "progress": "spt.capture-progress/1",
+    "same_build_only": true,
+    "session_seconds": {
+      "min": 1,
+      "default": 3600,
+      "max": 86400
+    }
+  }
+}

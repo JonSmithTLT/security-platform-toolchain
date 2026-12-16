@@ -15,6 +15,7 @@ from . import profile
 RECIPE = "images/ghidra-mcp/Dockerfile.reader"
 SOURCES = (
     "commands/ghidra_reader/__main__.py",
+    "commands/ghidra_reader/compatibility.json",
     "commands/ghidra_reader/profile.py",
     "commands/ghidra_reader/install.py",
     "commands/ghidra_reader/runtime.py",
@@ -28,6 +29,8 @@ SOURCES = (
     "commands/ghidra_reader/session.py",
     "commands/ghidra_reader/definitions.py",
     "commands/ghidra_reader/snapshot.py",
+    "commands/ghidra_reader/checkpoint.py",
+    "commands/ghidra_reader/supervisor.py",
     "commands/ghidra_reader/transport.py",
     "commands/ghidra_reader/wire.py",
     "common/emit-artifact-manifest.py",

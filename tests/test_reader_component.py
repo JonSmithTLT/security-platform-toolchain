@@ -72,6 +72,33 @@ def test_pack_rejects_unbound_input_or_changed_tag(tmp_path, sender, monkeypatch
     assert not sender.delivery.exists()
 
 
+def version():
+    result = json.loads((reader.ROOT / reader.DECLARATION).read_bytes())
+    return dict(status="ok", result=result, error=None)
+
+
+@pytest.mark.parametrize("fault", ["missing", "store", "opt_in", "type", "extra"])
+def test_recovery_transfer_requires_matching_reader(tmp_path, sender, monkeypatch, fault):
+    sender.with_recovery = True
+    reply = version()
+    preview = reply["result"]["recovery"]
+    if fault == "store":
+        preview["store"] = "spt.reader-checkpoint/2"
+    if fault == "opt_in":
+        preview["default"] = True
+    if fault == "type":
+        preview["default"] = 0
+    if fault == "extra":
+        reply["extra"] = "unrecognized"
+    if fault != "missing":
+        monkeypatch.setenv("READER_VERSION", json.dumps(reply))
+    else:
+        monkeypatch.delenv("READER_VERSION", raising=False)
+    with pytest.raises(image_component.Failure, match="RECOVERY_MISMATCH"):
+        reader.pack(sender)
+    assert not sender.delivery.exists()
+
+
 def test_transfer_reopen_update_and_restore(tmp_path, sender, monkeypatch):
     first = reader.pack(sender)
     initial = sender.delivery
@@ -86,8 +113,14 @@ def test_transfer_reopen_update_and_restore(tmp_path, sender, monkeypatch):
     search = (reader.ROOT / "commands/saved_search.files").read_text().splitlines()
     assert all("search/" + key in files for key in search)
     assert not any(path.endswith((".lock", ".whl", "server.json", "password", ".crt")) for path in files)
+    assert reader.RECOVERY not in files and reader.DECLARATION not in files
     sender.version, sender.delivery = 2, tmp_path / "second"
+    sender.with_recovery = True
+    monkeypatch.setenv("READER_VERSION", json.dumps(version()))
     second = reader.pack(sender)
+    changed = json.loads((sender.delivery / "catalog.json").read_bytes())["components"][reader.COMPONENT]
+    assert changed["guide"] == reader.RECOVERY
+    assert {reader.RECOVERY, reader.GUIDE, reader.DECLARATION} <= changed["files"].keys()
     launcher, root = tmp_path / "spt", tmp_path / "installation"
     shutil.copyfile(initial / "spt", launcher)
     monkeypatch.delenv("SENDER")
@@ -143,9 +176,18 @@ def test_transfer_reopen_update_and_restore(tmp_path, sender, monkeypatch):
     assert tag.read_bytes() == wrong_config and (tmp_path / "doctors").read_bytes() == before
     tag.write_bytes(existing)
     updated = change(select("update", root, [sender.delivery, "--sha256", second["sha256"]], reader.COMPONENT))
+    task = invoke("tasks", "--root", root, launcher=launcher)["active"][reader.COMPONENT]
+    assert "verify version offline" in task["next_step"]
     assert load(updated)["revision"] == 2
+    assert json.loads((updated / reader.DECLARATION).read_bytes()) == version()["result"]
+    with monkeypatch.context() as wrong:
+        wrong.delenv("READER_VERSION")
+        load(updated, "RECOVERY_MISMATCH")
+    monkeypatch.delenv("READER_VERSION")
     (updated / "image.tar").write_bytes(b"damaged")
     invoke("status", "--root", root, launcher=launcher, error="DAMAGED_STATE")
     restored = change(["rollback", "--root", root])
     assert restored == installed and load(restored)["revision"] == 3
+    task = invoke("tasks", "--root", root, launcher=launcher)["active"][reader.COMPONENT]
+    assert "Load the active image" in task["next_step"]
     assert loads.read_text().splitlines() == [os.environ["TAG"]]

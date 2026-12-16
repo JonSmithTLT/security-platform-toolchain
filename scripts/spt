@@ -567,6 +567,8 @@ FIRST_CHECKS = {
 
 
 def next_step(name, info):
+    if name == "ghidra-reader" and Path(info["guide"]) == Path(info["path"]) / "docs/tasks/ghidra-recovery.md":
+        return "Load the reader and verify version offline. Prove a local import before trying a checkpoint."
     check = FIRST_CHECKS.get(name)
     if check and Path(info["guide"]) == Path(info["path"]) / check[0]:
         return check[1]
