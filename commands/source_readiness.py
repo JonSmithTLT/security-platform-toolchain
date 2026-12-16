@@ -32,12 +32,19 @@ def _schema(schema):
             require(type(low) in (int, float) and type(high) in (int, float) and low <= QUERY_ARGS[name] <= high)
 
 
+def _complete(row):
+    # Pinned 1.6.3 sends no status on a successful query. A matching symbol
+    # cannot turn an incomplete response into evidence of working search.
+    return (isinstance(row, dict) and "error" not in row and "status" not in row
+            and row.get("partial", False) is False)
+
+
 def _control(data, target, symbol):
     """Use positions in the symbol lists. Process titles and snippets are insufficient."""
     def require(valid):
         mcp.require(valid, "QUERY_SHAPE")
 
-    require(isinstance(data, dict) and "error" not in data)
+    require(_complete(data))
     warning = None
     if "warning" in data:
         require(isinstance(data["warning"], str) and data["warning"].strip())
@@ -47,7 +54,7 @@ def _control(data, target, symbol):
     require(isinstance(processes, list) and len(processes) <= QUERY_ARGS["limit"])
     counts = {}
     for item in processes:
-        require(isinstance(item, dict) and "error" not in item and isinstance(item.get("id"), str)
+        require(_complete(item) and isinstance(item.get("id"), str)
                 and item["id"] and item["id"] not in counts)
         counts[item["id"]] = 0
     control = dict(target=target, warning=warning, processes=len(processes), match=None)
@@ -60,7 +67,7 @@ def _control(data, target, symbol):
         require(isinstance(rows, list) and len(rows) <= maximum)
         control[group] = len(rows)
         for rank, row in enumerate(rows, 1):
-            require(isinstance(row, dict) and "error" not in row and all(
+            require(_complete(row) and all(
                 isinstance(row.get(k), str) and row[k] for k in ("name", "filePath", "id")))
             uid = row["id"]
             require(uid not in seen)
@@ -83,7 +90,9 @@ async def _read(call, expected):
     schema = await mcp.discover(call, optional="query")
 
     async def tool(name, **args):
-        return mcp.payload(await call("tools/call", {"name": name, "arguments": args}))
+        reply = await call("tools/call", {"name": name, "arguments": args})
+        mcp.require(_complete(reply), "QUERY_SHAPE")
+        return mcp.payload(reply)
 
     mcp.check_registry(await tool("list_repos"), state["repository"], state)
     _schema(schema)

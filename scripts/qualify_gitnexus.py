@@ -238,9 +238,14 @@ def invocation(folder, profile, name, *, analyze=False, without_source=False, sc
         cmd.extend(["-e", "GITNEXUS_MODE=analyze", "-e", "GITNEXUS_ANALYZE_ARGS=" + ANALYZE_ARGS])
     else:
         cmd.extend(["-i", "-e", "GITNEXUS_MODE=mcp"])
+    with cleanup(engine, cid), (scratch / (name + ".log")).open("xb") as log:
+        yield [*cmd, profile["image"]], log
+
+
+@contextmanager
+def cleanup(engine, cid):
     try:
-        with (scratch / (name + ".log")).open("xb") as log:
-            yield [*cmd, profile["image"]], log
+        yield
     finally:
         # A killed client can leave its container running. Only target this launch.
         if cid.is_file():

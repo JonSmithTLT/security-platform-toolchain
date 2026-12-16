@@ -185,6 +185,9 @@ selected symbol ID, exact name, file and source lines. The same name in
   `QUERY_SHAPE` indicates unexpected data. For example, the receiver
   rejects symbols with no matching returned process, repeated IDs,
   more than ten symbols per process or more than twenty definitions.
+  The pinned provider sends no `status` field on successful queries.
+  An explicit status or a `partial` field other than the Boolean
+  `false` leaves the result inconclusive even with a matching symbol.
   Check the installed profile and route contract before relying on the
   search tool.
 
