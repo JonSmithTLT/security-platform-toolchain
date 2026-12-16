@@ -10,6 +10,10 @@ _MAX_BYTES = 8 * 1024 * 1024
 class ProtocolError(ValueError):
     """The response cannot be used as evidence. Messages contain only fixed codes."""
 
+    def __init__(self, *args, reason=None):
+        super().__init__(*args)
+        self.reason = reason
+
 
 def _unique_object(pairs):
     obj = dict(pairs)
@@ -21,30 +25,39 @@ def _unique_object(pairs):
 def _check_object(obj):
     if type(obj) is not dict:
         raise ProtocolError("EXPECTED_OBJECT")
+    status = obj.get("status", "")
+    if type(status) is str and status.strip().casefold() == "timeout":
+        raise ProtocolError("UPSTREAM_ERROR", reason="provider_timeout")
     if obj.get("error") is not None or obj.get("success", True) is not True:
         raise ProtocolError("UPSTREAM_ERROR")
     if obj.get("isError", False) is not False or obj.get("errors"):
         raise ProtocolError("UPSTREAM_ERROR")
-    status = obj.get("status", "")
-    if type(status) is not str or status.strip().casefold() in {
-        "error", "failure", "failed", "partial", "incomplete", "cancelled", "canceled", "truncated", "timeout",
+    if type(status) is not str:
+        raise ProtocolError("UPSTREAM_ERROR", reason="invalid_response")
+    if status.strip().casefold() in {
+        "error", "failure", "failed", "partial", "incomplete", "cancelled", "canceled", "truncated",
     }:
-        raise ProtocolError("UPSTREAM_ERROR")
+        raise ProtocolError("UPSTREAM_ERROR", reason="provider_status")
     if obj.get("truncated", False) is not False or obj.get("truncation"):
         raise ProtocolError("TRUNCATED_RESULT")
 
 
-def _check_tree(value):
+def _check_tree(value, *, nested=False):
     # json.dumps otherwise accepts non-JSON input such as tuples and numeric keys.
     if type(value) is dict:
-        _check_object(value)
+        try:
+            _check_object(value)
+        except ProtocolError as exc:
+            if nested and str(exc) == "UPSTREAM_ERROR":
+                raise ProtocolError("UPSTREAM_ERROR", reason="nested_marker") from None
+            raise
         for key, item in value.items():
             if type(key) is not str:
                 raise ProtocolError("INVALID_JSON")
-            _check_tree(item)
+            _check_tree(item, nested=True)
     elif type(value) is list:
         for item in value:
-            _check_tree(item)
+            _check_tree(item, nested=True)
     elif value is not None and type(value) not in (str, int, float, bool):
         raise ProtocolError("INVALID_JSON")
 
@@ -68,8 +81,9 @@ def _canonical(obj):
 
 def decode_result(result) -> dict:
     """Accept one object, with at most one equivalent legacy text block."""
-    if getattr(result, "isError", None) is not False:
-        raise ProtocolError("TOOL_ERROR")
+    flag = getattr(result, "isError", None)
+    if flag is not False:
+        raise ProtocolError("TOOL_ERROR", reason="mcp_tool_error" if flag is True else "invalid_envelope")
     blocks = getattr(result, "content", None)
     structured = getattr(result, "structuredContent", None)
     if type(blocks) is not list or len(blocks) > 1 or (not blocks and structured is None):

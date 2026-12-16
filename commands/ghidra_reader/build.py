@@ -30,6 +30,7 @@ SOURCES = (
     "commands/ghidra_reader/definitions.py",
     "commands/ghidra_reader/snapshot.py",
     "commands/ghidra_reader/checkpoint.py",
+    "commands/ghidra_reader/diagnostics.py",
     "commands/ghidra_reader/supervisor.py",
     "commands/ghidra_reader/transport.py",
     "commands/ghidra_reader/wire.py",

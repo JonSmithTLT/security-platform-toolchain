@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+import re
 import signal
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from common.spt_export import InvalidExport, verify
 
-from . import config, routes, runtime, snapshot, transport
+from . import config, diagnostics, routes, runtime, snapshot, transport
 from .responses import output_schema, response
 from .session import Reader
 
@@ -43,6 +44,8 @@ def arguments(commands):
     export.add_argument("--checkpoint", type=Path, action=_Once, help="private page directory under /artifacts, enables progress")
     export.add_argument("--resume-sha256", action=_Once, help="trusted checkpoint digest from an earlier run")
     export.add_argument("--timeout-seconds", type=int, action=_Once, help="checkpointed server session budget, default 3600")
+    export.add_argument("--diagnostics", type=Path, action=_Once, help="optional private /artifacts/NAME report for --checkpoint")
+    export.add_argument("--operation-id", action=_Once, help="opaque 32-digit lowercase hex ID to group diagnostic reports")
     check = commands.add_parser("verify-export", help="verify an existing /artifacts/NAME without a server")
     check.add_argument("directory", type=Path)
     check.add_argument("--manifest-sha256", help="expected digest received independently")
@@ -160,19 +163,30 @@ def execute(home, args):
         return verify(snapshot.destination(args.directory, new=False), args.manifest_sha256)
     if args.task == "export":
         target = snapshot.destination(args.output, new=True)
+        directory = getattr(args, "checkpoint", None)
+        report_path = getattr(args, "diagnostics", None)
+        operation_id = getattr(args, "operation_id", None)
+        if operation_id is not None:
+            config.require(report_path is not None and re.fullmatch(r"[0-9a-f]{32}", operation_id), "INVALID_ARGUMENT")
+        if report_path is not None:
+            config.require(directory is not None, "INVALID_ARGUMENT")
+            config.require(report_path not in (target, directory), "INVALID_DESTINATION")
+            snapshot.destination(report_path, new=True)
         with tempfile.TemporaryFile(dir=home) as spool:
-            directory = getattr(args, "checkpoint", None)
             if directory is None:
                 config.require(getattr(args, "resume_sha256", None) is None
                                and getattr(args, "timeout_seconds", None) is None, "INVALID_ARGUMENT")
                 selected = asyncio.run(run(home, args, spool))
-            else:
-                from .supervisor import collect
+                return snapshot.publish(target, selected, spool)
+            from .supervisor import collect
 
-                config.require(target != directory, "INVALID_DESTINATION")
-                snapshot.destination(directory, new=args.resume_sha256 is None)
-                seconds = 3600 if args.timeout_seconds is None else args.timeout_seconds
-                config.require(1 <= seconds <= 86400, "INVALID_ARGUMENT")
+            config.require(target != directory, "INVALID_DESTINATION")
+            snapshot.destination(directory, new=args.resume_sha256 is None)
+            seconds = 3600 if args.timeout_seconds is None else args.timeout_seconds
+            config.require(1 <= seconds <= 86400, "INVALID_ARGUMENT")
+            with diagnostics.recording(report_path, operation_id, error_code) as report:
                 selected = collect(home, args, spool, directory, seconds)
-            return snapshot.publish(target, selected, spool)
+                if report is not None:
+                    report.publication = "unconfirmed"
+                return snapshot.publish(target, selected, spool)
     return asyncio.run(run(home, args))

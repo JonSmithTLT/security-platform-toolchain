@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from common.spt_export import MAX_BYTES, MAX_JSON, MAX_RECORDS
 from common.write_export import encode
 
-from . import runtime, snapshot
+from . import diagnostics, runtime, snapshot
 from .responses import response
 from .config import ReaderError, require
 
@@ -170,7 +170,18 @@ class Journal:
         self.reader, self.server, self.spool = reader, reader.server, spool
         self.limit = snapshot.LIMIT
         self.pages = None
-        return await snapshot.capture(self, selection, spool, on_page=self._accepted)
+        report = diagnostics.current.get()
+        if report is not None:
+            report.update(phase="capture", last_success="connected")
+        try:
+            return await snapshot.capture(self, selection, spool, on_page=self._accepted)
+        except BaseException as exc:
+            if report is not None:
+                report.failure(exc, "storage" if isinstance(exc, OSError) else "validation")
+            raise
+        finally:
+            if report is not None:
+                report.update(phase="cleanup", page_offset=None, page_limit=None)
 
     async def dispatch(self, tool, args):
         if tool == "open_program":
@@ -180,12 +191,18 @@ class Journal:
                 self.program = {k: v for k, v in result["records"][0].items() if k != "program_id"}
             return result
         if tool == "close_program":
+            if report := diagnostics.current.get():
+                report.update(phase="cleanup", page_offset=None, page_limit=None)
             self.event("closing")
             return await self.reader.dispatch(tool, args)
         require(tool == "functions" and args["limit"] == self.limit, INVALID)
+        if report := diagnostics.current.get():
+            report.update(page_offset=args["offset"], page_limit=self.limit)
         if self.pages is None:
             # The loop has already checked this session's identity and opening count.
             self.total = self.program["listed_function_count"]
+            if report := diagnostics.current.get():
+                report.update(last_success="opened", total=self.total)
             self.identity = digest(encode([self.endpoint, runtime.build_id(), snapshot.PROFILE,
                                            self.limit, self.source, self.program]))
             self.pages = {start: (name, header) for start, name, header in self._chain()}
@@ -261,5 +278,7 @@ class Journal:
             return
         self.receipt = name
         self.verified = end
+        if report := diagnostics.current.get():
+            report.update(last_success="checkpoint", verified=end, page_offset=None, page_limit=None)
         self.note(None)
         self.event("checkpoint")

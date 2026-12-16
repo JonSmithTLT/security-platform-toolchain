@@ -4,7 +4,7 @@ import asyncio
 import secrets
 from posixpath import basename
 
-from . import definitions, routes, saved, wire
+from . import definitions, diagnostics, routes, saved, wire
 from .config import ReaderError, require
 from .responses import response
 
@@ -82,15 +82,17 @@ class Reader:
             failure = None
             for handle in list(self.opened):
                 try:
-                    await self._close(handle)
+                    with diagnostics.validating():
+                        await self._close(handle)
                 except Exception as exc:
                     # Still release the other program if this revision changed during the read.
                     failure = failure or exc
             if failure is not None:
                 raise failure
         finally:
-            closed = await self.client.call("close_project")
-            require(closed["closed"] == self.project, "CLOSE_FAILED")
+            with diagnostics.validating():
+                closed = await self.client.call("close_project")
+                require(closed["closed"] == self.project, "CLOSE_FAILED")
 
     async def _open(self, repository, program_path, revision):
         path = program_path
@@ -200,7 +202,8 @@ class Reader:
             try:
                 require(not self.stopped, "SESSION_ENDED")
                 routes.validate(tool, arguments)
-                return await self._invoke(tool, arguments)
+                with diagnostics.validating():
+                    return await self._invoke(tool, arguments)
             except ReaderError as exc:
                 code = str(exc)
                 if code in {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
