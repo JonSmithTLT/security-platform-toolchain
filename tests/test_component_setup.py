@@ -77,6 +77,35 @@ def apply(args):
     return invoke(*args, "--apply", plan["plan_sha256"])
 
 
+def test_component_text_is_identical_in_lf_and_crlf_git_archives(tmp_path):
+    """Check tracked sender inputs before adding the verified wheels or generated Git bundle."""
+    paths = (
+        "LICENSE", "scripts/spt",
+        "docs/tasks/reporting-component.md", "images/schema-validator/schema-validator.py",
+        "schemas/job-report.schema.json", "schemas/tool-result.schema.json", "schemas/artifact-manifest.schema.json",
+        "examples/validate-job-report/valid/job-report.json", "examples/validate-job-report/invalid/job-report.json",
+        "docs/tasks/source-component.md", "commands/source_git.py", "commands/source_search.py",
+    )
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "core.autocrlf=false", *args], cwd=tmp_path)
+
+    git("init", "-q")
+    expected = {}
+    for path in (".gitattributes", *paths):
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        expected[path] = (ROOT / path).read_bytes().replace(b"\r\n", b"\n")
+        target.write_bytes(expected[path])
+    git("add", "--", ".gitattributes", *paths)
+    tree = git("write-tree").decode("ascii").strip()
+    for eol in ("lf", "crlf"):
+        archive = git("-c", f"core.eol={eol}", "archive", "--format=tar", tree)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+            for path in paths:
+                assert source.extractfile(path).read() == expected[path], (eol, path)
+
+
 def test_only_the_recipient_delivery_is_needed(tmp_path):
     source = prepare(tmp_path / "source", {"image": entry(), "optional": entry()})
     check = source / "image/scripts/image_config_id.py"
