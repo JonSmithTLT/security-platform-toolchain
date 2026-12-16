@@ -24,7 +24,7 @@ if [[ $phase != receive ]]; then
     python3.11 -m commands.ghidra_reader.build --engine docker "$work/assets" > "$work/reader.json"
     tag=$(jq -er .tag "$work/reader.json")
     docker image inspect --format '{{.Id}}' "$tag" > "$work/actual-id"
-    python3.11 -B -E -s scripts/reader_component.py pack --engine docker --version 1 \
+    python3.11 -B -E -s scripts/reader_component.py pack --engine docker --version 2 --with-recovery \
         --build-receipt "$work/reader.json" --delivery "$work/delivery" | tee "$work/packed.json"
     jq -e '(.components | keys) == ["ghidra-reader"]
         and (.components["ghidra-reader"].files["image.tar"].parts | length > 1)' \
@@ -45,7 +45,7 @@ printf '%s  spt\n' "$launcher_sha" | sha256sum --check -
 spt=(python3.11 -I "$work/spt")
 request=(init "$work/delivery" --root "$work/state" --select ghidra-reader --sha256 "$catalog_sha" --json)
 "${spt[@]}" "${request[@]}" > plan-init.json
-plan=$(jq -er 'select(.result.changes == {"ghidra-reader":[null,1]}) | .result.plan_sha256' plan-init.json)
+plan=$(jq -er 'select(.result.changes == {"ghidra-reader":[null,2]}) | .result.plan_sha256' plan-init.json)
 "${spt[@]}" "${request[@]}" --apply "$plan" > installed.json
 mv delivery detached
 "${spt[@]}" status --root "$work/state" --json > selection.json
@@ -67,6 +67,11 @@ runner=(docker run --rm --pull=never --read-only --network=none
     --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m')
 operator="$(id -u):$(id -g)"
 "${runner[@]}" --user "$operator" "$image" doctor > "$work/doctor.json"
+"${runner[@]}" --user "$operator" "$image" version > "$work/version.json"
+jq -es '.[0] == {"status":"ok","result":.[1],"error":null}
+    and .[1].recovery.default == false and .[1].contracts.functions.continue_with == "next_offset"' \
+    "$work/version.json" "$reader_dir/commands/ghidra_reader/compatibility.json"
+jq -e '.result.active["ghidra-reader"].guide | endswith("/docs/tasks/ghidra-recovery.md")' selection.json
 mkdir "$work/input"
 cc -g -O0 -o "$work/input/temperature" "$reader_dir/temperature.c"
 mount=(-v "$work/input:/sample:ro,Z")

@@ -1,5 +1,6 @@
 """Expose a small stdio interface and the same read operations for shell callers."""
 
+import argparse
 import asyncio
 import json
 import logging
@@ -16,6 +17,15 @@ from .responses import output_schema, response
 from .session import Reader
 
 
+class _Once(argparse.Action):
+    """Do not silently override a checkpoint destination, approval or budget."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(self, "supply this option only once")
+        setattr(namespace, self.dest, values)
+
+
 def arguments(commands):
     mcp = commands.add_parser("mcp", help="serve the six read-only tools over stdio")
     mcp.add_argument("--with-data", action="store_true", help="also read defined data and named C layouts")
@@ -30,6 +40,9 @@ def arguments(commands):
     export = commands.add_parser("export", help="save one verified listing to /artifacts/NAME")
     selection(export)
     export.add_argument("--output", type=Path, required=True)
+    export.add_argument("--checkpoint", type=Path, action=_Once, help="private page directory under /artifacts, enables progress")
+    export.add_argument("--resume-sha256", action=_Once, help="trusted checkpoint digest from an earlier run")
+    export.add_argument("--timeout-seconds", type=int, action=_Once, help="checkpointed server session budget, default 3600")
     check = commands.add_parser("verify-export", help="verify an existing /artifacts/NAME without a server")
     check.add_argument("directory", type=Path)
     check.add_argument("--manifest-sha256", help="expected digest received independently")
@@ -81,7 +94,7 @@ async def read_page(reader, args):
     return await reader.dispatch("functions", {"program_id": handle, "offset": args.offset, "limit": args.limit})
 
 
-async def run(home, args, spool=None):
+async def run(home, args, spool=None, *, journal=None):
     if args.task in ("read", "export"):
         selected = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
         routes.validate("open_program", selected)
@@ -91,6 +104,8 @@ async def run(home, args, spool=None):
     if args.task == "browse":
         routes.validate("browse", {"repository": args.repository, "path": args.path})
     settings = config.load()
+    if journal is not None:
+        journal.bind(settings)
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     try:
@@ -102,6 +117,8 @@ async def run(home, args, spool=None):
                 if args.task == "read":
                     return await read_page(reader, args)
                 if args.task == "export":
+                    if journal is not None:
+                        return await journal.capture(reader, selected, spool)
                     return await snapshot.capture(reader, selected, spool)
                 if args.task == "browse":
                     return await reader.dispatch("browse", {"repository": args.repository, "path": args.path})
@@ -144,6 +161,18 @@ def execute(home, args):
     if args.task == "export":
         target = snapshot.destination(args.output, new=True)
         with tempfile.TemporaryFile(dir=home) as spool:
-            selected = asyncio.run(run(home, args, spool))
+            directory = getattr(args, "checkpoint", None)
+            if directory is None:
+                config.require(getattr(args, "resume_sha256", None) is None
+                               and getattr(args, "timeout_seconds", None) is None, "INVALID_ARGUMENT")
+                selected = asyncio.run(run(home, args, spool))
+            else:
+                from .supervisor import collect
+
+                config.require(target != directory, "INVALID_DESTINATION")
+                snapshot.destination(directory, new=args.resume_sha256 is None)
+                seconds = 3600 if args.timeout_seconds is None else args.timeout_seconds
+                config.require(1 <= seconds <= 86400, "INVALID_ARGUMENT")
+                selected = collect(home, args, spool, directory, seconds)
             return snapshot.publish(target, selected, spool)
     return asyncio.run(run(home, args))

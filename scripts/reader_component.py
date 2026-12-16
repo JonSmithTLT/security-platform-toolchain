@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ROOT / "catalog/versions/ghidra-reader.json"
 COMPONENT = "ghidra-reader"
 GUIDE = "docs/tasks/reader-component.md"
+RECOVERY = "docs/tasks/ghidra-recovery.md"
+DECLARATION = "commands/ghidra_reader/compatibility.json"
 PART_BYTES = 128 * 1024 * 1024
 TAG = "localhost/spt-ghidra-reader:"
 DIGEST = r"[0-9a-f]{64}"
@@ -76,7 +78,26 @@ def doctor(engine, local, record, config):
     return expected
 
 
-def payload():
+def confirm_recovery(engine, local, folder):
+    """Never advertise checkpoint support by pairing a new sender with an older reader."""
+    flags, _ = check_runtime_mounts.identity(engine, "mapped" if engine == "podman" else "host")
+    proc = subprocess.run([
+        engine, "run", "--rm", "--pull=never", "--network=none", "--read-only",
+        "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", *flags, local, "version",
+    ], capture_output=True, timeout=30)
+    require(proc.returncode == 0, "RECOVERY_MISMATCH")
+    expected = json.loads((folder / DECLARATION).read_bytes(), object_pairs_hook=unique)
+    response = json.loads(proc.stdout, object_pairs_hook=unique)
+    # Compare typed JSON values as well as the complete set of declared fields.
+    require(json.dumps(response, sort_keys=True) ==
+            json.dumps({"status": "ok", "result": expected, "error": None}, sort_keys=True), "RECOVERY_MISMATCH")
+
+
+def payload(with_recovery=False):
+    if with_recovery:
+        yield RECOVERY, RECOVERY
+        yield DECLARATION, DECLARATION
     for path in (
         "LICENSE", GUIDE, "docs/tasks/component-setup.md", "docs/tasks/linux-container-access.md",
         "docs/tasks/ghidra-reader.md", "docs/tasks/ghidra-server.md", "docs/tasks/ghidra-data.md",
@@ -108,13 +129,16 @@ def pack(args):
     tag, local = record["tag"], record["image_id"].removeprefix("sha256:")
     require(image_component.local_image(args.engine, tag) == (tag, local), "BUILD_IMAGE_MISMATCH")
     record["build_sha256"] = doctor(args.engine, local, record, config)["build_sha256"]
+    recovery = getattr(args, "with_recovery", False)
+    if recovery:
+        confirm_recovery(args.engine, local, ROOT)
     descriptor = {"title": "Read one saved Ghidra program", "version": args.version,
-                  "requires": {}, "guide": GUIDE}
+                  "requires": {}, "guide": RECOVERY if recovery else GUIDE}
     with tempfile.TemporaryDirectory(dir=args.delivery.parent) as tmp:
         source = Path(tmp)
         (source / "components.json").write_text(json.dumps({COMPONENT: descriptor}))
         folder = source / COMPONENT
-        for path, relative in payload():
+        for path, relative in payload(recovery):
             target = folder / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, target)
@@ -132,6 +156,8 @@ def load(args):
     record = receipt(folder / "reader.json", config, transferred=True)
     result = image_component.load(args.engine, record["tag"], item)
     identity = doctor(args.engine, result["image_id"], record, config)
+    if Path(item["guide"]) == folder / RECOVERY:
+        confirm_recovery(args.engine, result["image_id"], folder)
     return {"component": COMPONENT, "revision": revision, **result, "doctor": identity,
             "profile_sha256": identity["profile_sha256"], "build_sha256": identity["build_sha256"]}
 
@@ -146,6 +172,8 @@ def main():
     sender.add_argument("--build-receipt", type=Path, required=True, help="JSON from commands.ghidra_reader.build")
     sender.add_argument("--profile", type=Path, default=DEFAULT)
     sender.add_argument("--version", type=int, required=True)
+    sender.add_argument("--with-recovery", action="store_true",
+                        help="verify and transfer the experimental recovery contract and guide")
     sender.add_argument("--delivery", type=Path, required=True)
     receiver.add_argument("--launcher", type=Path, required=True, help="independently verified spt launcher")
     receiver.add_argument("--root", type=Path, required=True, help="private installation root")

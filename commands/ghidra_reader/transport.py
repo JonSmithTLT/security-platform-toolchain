@@ -7,7 +7,7 @@ import socket
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import quote
 
-from . import profile, runtime, wire
+from . import checkpoint, profile, runtime, wire
 from .config import ReaderError, require
 
 
@@ -63,8 +63,9 @@ class Upstream:
 
     async def call(self, name, /, **arguments):
         require(name in self.routes and arguments.keys() == self.routes[name], "BRIDGE_INCOMPATIBLE")
-        result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=60)
-        return wire.decode_result(result)
+        with checkpoint.track(name):
+            result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=60)
+            return wire.decode_result(result)
 
     async def connect(self):
         require((await self.call("server_status")).get("connected") is False, "UNEXPECTED_SESSION")

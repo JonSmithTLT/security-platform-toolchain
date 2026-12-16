@@ -11,7 +11,13 @@ def install_engine(name, tmp_path, monkeypatch):
 set -eu
 here=${0%/*}
 if [[ $1 == run ]]; then
-    [[ $* == "run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m $CALLER_FLAG $LOCAL_ID doctor" ]]
+    prefix="run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m $CALLER_FLAG $LOCAL_ID"
+    if [[ $* == "$prefix version" ]]; then
+        [[ -n ${READER_VERSION:-} ]]
+        printf '%s\\n' "$READER_VERSION"
+        exit 0
+    fi
+    [[ $* == "$prefix doctor" ]]
     printf '%s\\n' "$LOCAL_ID" >> "$here/doctors"
     printf '%s\\n' "$DOCTOR"
     exit 0
