@@ -57,11 +57,13 @@ def operator(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(EmbeddingClient, "_post", transport)
 
-    def run(action, args, *, stdin="", code=None, incomplete=False, **options):
+    def run(action, args, *, stdin="", code=None, incomplete=False, shared=False, **options):
         base = dict(config=config, state=state, store=store)
         selected = dict(job=args["job"]) if action == "status" else args
         values = {**base, **selected, **options}
         argv = ["program_job", action]
+        if shared:
+            argv.append("--shared-vectors")
         for name, value in values.items():
             argv.extend(["--" + name.replace("_", "-"), str(value)])
         monkeypatch.setattr(sys, "argv", argv)
@@ -79,6 +81,22 @@ def operator(tmp_path, monkeypatch, capsys):
             return ok(reply)
 
     return run, sent, capture(tmp_path, V4, INDOOR_ROW)
+
+
+def test_operator_can_choose_shared_storage_and_read_back_counters(operator, tmp_path):
+    run, sent, first = operator
+    run("prepare", first, shared=True)
+    assert run("resume", first, shared=True, **START)["vector_writes"] == 3
+    run("status", first, code="INVALID_REQUEST_OR_DATA")
+    run("verify", first, shared=True, **CONTROL)
+    assert run("publish", first, shared=True, **CONTROL)["revision"] == 1
+    second = capture(tmp_path, V5, OUTDOOR_ROW)
+    run("prepare", second, shared=True, previous=first["receipt"])
+    report = run("resume", second, shared=True, **START)
+    assert report["vector_writes"] == report["document_inputs"] == 1
+    assert report["vector_reuses"] == 2 and report["point_writes"] == 3
+    assert run("status", second, shared=True)["job"] == report
+    assert len(sent) == 6
 
 
 def test_recover_interrupted_receipt_at_a_new_path_without_dispatch(operator, tmp_path):

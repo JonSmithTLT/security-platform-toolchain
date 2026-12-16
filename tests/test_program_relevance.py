@@ -10,7 +10,7 @@ import pytest
 from commands import program_relevance as review
 from commands.embedding_client import EmbeddingError
 from commands.program_import import ProgramImport
-from commands.vector_recovery import SQLitePoints
+from commands.vector_recovery import SQLitePoints, SQLiteSharedPoints
 from test_program_import import INDOOR_ROW, OUTDOOR_ROW, V4, approval, dispatch
 from test_saved_jobs import EMPTY, V5, ok, query
 from test_saved_vectors import INDOOR, MODEL, OUTDOOR
@@ -101,11 +101,12 @@ def test_case_changes_during_a_request_do_not_change_later_inputs(ready):
     assert report["query_inputs"] == 3
 
 
-def test_one_verified_scan_matches_independent_rankings(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shared", [False, True])
+def test_one_verified_scan_matches_independent_rankings(tmp_path, monkeypatch, shared):
     snapshot = tmp_path / "export"
     for name in ("state", "store"):
         (tmp_path / name).mkdir(mode=0o700)
-    api = ProgramImport(tmp_path / "state", tmp_path / "store", MODEL)
+    api = ProgramImport(tmp_path / "state", tmp_path / "store", MODEL, shared_vectors=shared)
     staged = ok(api.prepare("a", snapshot, V4, **approval(snapshot, count=65)))
     receipt = staged["receipt"]
 
@@ -131,13 +132,14 @@ def test_one_verified_scan_matches_independent_rankings(tmp_path, monkeypatch):
             return query(api.jobs, self.buffer)
 
     reads = []
-    fetch = SQLitePoints.fetch
+    adapter = SQLiteSharedPoints if shared else SQLitePoints
+    fetch = adapter.fetch
 
     def counted(points, ids):
         reads.append(len(ids))
         return fetch(points, ids)
 
-    monkeypatch.setattr(SQLitePoints, "fetch", counted)
+    monkeypatch.setattr(adapter, "fetch", counted)
     client = ReusingClient(api.jobs)
     report = ok(review.evaluate(api, "a", snapshot, receipt, cases, client, limit=20))
     assert reads == [32, 32, 1]

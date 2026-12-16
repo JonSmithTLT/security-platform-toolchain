@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from commands import saved_changes, saved_search
 from commands.ghidra_reader import profile as reader
-from commands.vector_recovery import Recovery, SQLitePoints, fingerprint, member_batches, reopen, sha
+from commands.vector_recovery import Recovery, SQLitePoints, SQLiteSharedPoints, fingerprint, member_batches, reopen, sha
 from common import spt_export as export
 from common.spt_export import InvalidExport, require
 from common.write_export import encode
@@ -76,11 +76,6 @@ def _members(snapshot, index, parts, meta, maximum):
     require(reader.digest(index) == meta["index_sha256"], "listing changed during verification")
 
 
-def _progress(total):
-    return dict(pending=total, verified=0, document_inputs=0, cache_hits=0,
-                point_writes=0, receipt_writes=0, receipt_repairs=0)
-
-
 class WriterBusy(InvalidExport):
     """Another process owns the worker lock."""
 
@@ -88,17 +83,28 @@ class WriterBusy(InvalidExport):
 class Collection:
     """One private program and one writer. Supply a fetch/put adapter or use SQLite."""
 
-    def __init__(self, state_dir, profile, *, points=None):
+    def __init__(self, state_dir, profile, *, points=None, shared_vectors=False):
+        require(type(shared_vectors) is bool and not (shared_vectors and points is not None)
+                and not isinstance(points, SQLiteSharedPoints), "shared vectors require local storage")
         self.root = Path(state_dir)
         self.profile_sha256 = fingerprint(profile)
         self.dimensions = profile["dimensions"]
         self.maximum = profile["max_input_bytes"]
         self.local = points is None
-        self.boundary = (profile["scope"], profile["destination"], "sqlite" if self.local else "adapter")
+        self.shared_vectors = shared_vectors
+        backend = "sqlite-shared-v1" if shared_vectors else ("sqlite" if self.local else "adapter")
+        self.boundary = (profile["scope"], profile["destination"], backend)
         self.points = points
         self.db = None
         self.fd = None
         self.busy = False
+
+    def _progress(self, total):
+        stats = dict(pending=total, verified=0, document_inputs=0, cache_hits=0,
+                     point_writes=0, receipt_writes=0, receipt_repairs=0)
+        if self.shared_vectors:
+            stats.update(vector_writes=0, vector_reuses=0)
+        return stats
 
     def __enter__(self):
         self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -137,7 +143,7 @@ class Collection:
     def _check_binding(self, db, source):
         binding = db.execute("SELECT scope, destination, backend, source FROM binding").fetchall()
         require(len(binding) == 1 and binding[0][3], "missing collection binding")
-        require(binding[0][:3] == self.boundary, "wrong collection scope or destination")
+        require(binding[0][:3] == self.boundary, "wrong collection scope, destination or storage mode")
         require(source is None or binding[0][3] == source, "use a separate collection for this program")
 
     def _open(self, *, source=None, allow_empty=False):
@@ -151,6 +157,7 @@ class Collection:
                         for suffix in ("", "-journal", "-wal", "-shm"))
         if fresh:
             require(self.db is None, "missing collection files")
+            require(not self.shared_vectors or not names, "expected an empty shared vector directory")
             if allow_empty:
                 return False
             require(source is not None, "missing collection files")
@@ -171,8 +178,18 @@ class Collection:
                 with db:
                     db.executescript("BEGIN;\n" + SCHEMA)
                     db.execute("INSERT INTO binding VALUES (?, ?, ?, ?)", (*self.boundary, source))
+                    if self.shared_vectors:
+                        db.execute("CREATE TABLE point_set (id BLOB NOT NULL)")
+                        db.execute("INSERT INTO point_set VALUES (randomblob(16))")
             self._check_binding(db, source)
-            if self.local:
+            if self.shared_vectors:
+                # Two valid databases from different collections can have the same
+                # program, scope and destination. Do not combine their histories.
+                ids = db.execute("SELECT id FROM point_set").fetchall()
+                require(len(ids) == 1 and type(ids[0][0]) is bytes and len(ids[0][0]) == 16,
+                        "invalid shared store identity")
+                self.points = SQLiteSharedPoints(points, ids[0][0], create=fresh)
+            elif self.local:
                 self.points = SQLitePoints(points, create=fresh)
         except Exception:
             db.close()
@@ -194,7 +211,7 @@ class Collection:
             if old is None:
                 self.db.execute("INSERT INTO jobs VALUES (?, ?, ?, ?, 0, 'prepared', ?, NULL)",
                                 (job, key, encode(meta), self.active()["revision"],
-                                 encode(_progress(meta["listed_function_count"]))))
+                                 encode(self._progress(meta["listed_function_count"]))))
                 self.db.executemany("INSERT INTO members VALUES (?, ?, ?, ?, ?, ?, ?)",
                                     ((job, *entry) for entry in entries))
             else:
@@ -226,7 +243,7 @@ class Collection:
         """Recheck all points. Only send confirmed misses without cached vectors to embed."""
         with self._writer():
             recovery = self._stage(job, snapshot, store, receipt)
-            stats = _progress(recovery.meta["listed_function_count"])
+            stats = self._progress(recovery.meta["listed_function_count"])
             with self.db:
                 self.db.execute("UPDATE jobs SET attempt=attempt+1, state='pending', progress=?, checked=NULL "
                                 "WHERE job=?", (encode(stats), job))

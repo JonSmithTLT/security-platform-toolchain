@@ -12,7 +12,7 @@ when the material must stay local.
 
 Use matching sources with CPython 3.11, SQLite and the offline
 [reporting dependencies](../contributing/wheel-profiles.md). For
-[saved-jobs version 3](saved-job-components.md), start in the selected
+[saved-jobs version 4](saved-job-components.md), start in the selected
 client directory with its virtual environment on `PATH` and skip the
 packaging block. For a source transfer, run these commands at the approved
 sender root.
@@ -62,6 +62,14 @@ Use Bash. Replace the selection below with the exact approved values.
 `--revision 4` is the saved Ghidra revision. `--expected-revision 0` is
 the initial local publication counter. A version in the path is part of
 the filename selection.
+
+For repeated revisions you can select [shared vectors](saved-vector-recovery.md#choose-how-to-store-vectors).
+Check that `python3.11 -B -m commands.program_job prepare --help` lists
+`--shared-vectors`. With new, empty state insert `local_args+=(--shared-vectors)`
+immediately after defining `local_args` below, before constructing
+`first`. Retain the flag on every visit and on `commands.program_relevance`
+for that state. In each `resume` result, compare `vector_writes` and
+`vector_reuses` with `point_writes` before estimating storage costs.
 
 ```bash
 set -euo pipefail

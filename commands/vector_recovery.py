@@ -111,6 +111,80 @@ class SQLitePoints:
         self.db.close()
 
 
+class SQLiteSharedPoints:
+    """Opt-in local store. Keep immutable dense bytes apart from revision-specific points."""
+
+    def __init__(self, path, identity, *, create):
+        self.db = sqlite3.connect(path) if create else reopen(path, {"vectors", "memberships", "point_set"})
+        try:
+            self.db.execute("PRAGMA foreign_keys=ON")
+            if create:
+                with self.db:
+                    self.db.executescript("""
+                        BEGIN;
+                        CREATE TABLE point_set (id BLOB NOT NULL);
+                        CREATE TABLE vectors (
+                            profile TEXT NOT NULL, input TEXT NOT NULL, vector BLOB NOT NULL,
+                            PRIMARY KEY (profile, input)
+                        );
+                        CREATE TABLE memberships (
+                            id TEXT PRIMARY KEY, generation TEXT NOT NULL, chunk TEXT NOT NULL,
+                            profile TEXT NOT NULL, input TEXT NOT NULL, digest TEXT NOT NULL,
+                            FOREIGN KEY (profile, input) REFERENCES vectors (profile, input)
+                        ) WITHOUT ROWID;
+                    """)
+                    self.db.execute("INSERT INTO point_set VALUES (?)", (identity,))
+            require(self.db.execute("SELECT id FROM point_set").fetchall() == [(identity,)],
+                    "wrong shared point store")
+        except Exception:
+            self.close()
+            raise
+
+    def payloads(self, profile, inputs):
+        marks = ",".join("?" for _ in inputs)
+        return dict(self.db.execute(f"SELECT input, vector FROM vectors WHERE profile=? AND input IN ({marks})",
+                                    [profile, *inputs]))
+
+    def fetch(self, ids):
+        marks = ",".join("?" for _ in ids)
+        # An inner join would mistake a dangling membership for a missing point.
+        rows = self.db.execute(f"""
+            SELECT id, generation, chunk, m.profile, m.input, digest, vector
+            FROM memberships m LEFT JOIN vectors USING (profile, input)
+            WHERE id IN ({marks})""", ids)
+        found = {}
+        for key, generation, chunk, profile, source, digest, raw in rows:
+            require(type(raw) is bytes and len(raw) <= 4 * 16384, "missing or invalid shared vector")
+            payload = dict(generation=generation, chunk_id=chunk, profile_sha256=profile,
+                           input_sha256=source, vector_sha256=digest)
+            found[key] = dict(id=key, vector=unpack(raw, len(raw) // 4), payload=payload)
+        return found
+
+    def put(self, points):
+        """Atomically add a batch. Return the number of new dense rows, excluding reused bytes."""
+        profile = points[0]["payload"]["profile_sha256"]
+        vectors, rows = {}, []
+        for point in points:
+            payload = point["payload"]
+            source = payload["input_sha256"]
+            raw = pack(point["vector"], len(point["vector"]))
+            require(payload["profile_sha256"] == profile and sha(raw) == payload["vector_sha256"]
+                    and vectors.setdefault(source, raw) == raw, "conflicting shared vector")
+            rows.append((point["id"], payload["generation"], payload["chunk_id"], profile,
+                         source, payload["vector_sha256"]))
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for source, raw in self.payloads(profile, vectors).items():
+                require(vectors.pop(source) == raw, "conflicting shared vector")
+            self.db.executemany("INSERT INTO vectors VALUES (?, ?, ?)",
+                                ((profile, source, raw) for source, raw in vectors.items()))
+            self.db.executemany("INSERT INTO memberships VALUES (?, ?, ?, ?, ?, ?)", rows)
+        return len(vectors)
+
+    def close(self):
+        self.db.close()
+
+
 @dataclass
 class Member:
     text: str
@@ -129,6 +203,7 @@ class Recovery:
     def __init__(self, db, points, job, meta, dimensions):
         self.db = db
         self.points = points
+        self.shared = isinstance(points, SQLiteSharedPoints)
         self.job = job
         self.meta = meta
         self.dimensions = dimensions
@@ -193,12 +268,24 @@ class Recovery:
         keys = [item.key for item in writes]
         marks = ",".join("?" for _ in keys)
         cached = dict(self.db.execute(f"SELECT key, vector FROM cache WHERE key IN ({marks})", keys))
+        shared = {}
+        if self.shared:
+            shared = self.points.payloads(self.meta["profile_sha256"],
+                                          [item.payload["input_sha256"] for item in writes])
         for item in writes:
-            if item.key not in cached:
+            source = item.payload["input_sha256"]
+            if source in shared:
+                raw = shared[source]
+                require(cached.get(item.key, raw) == raw, "conflicting pending vector")
+            elif item.key in cached:
+                raw = cached[item.key]
+            else:
+                # Shared storage retains all confirmed bytes. A known digest with
+                # neither durable nor pending bytes indicates a partial restore.
+                require(not self.shared or item.digest is None, "missing shared vector")
                 missing.setdefault(item.key, []).append(item)
                 continue
-            raw = cached[item.key]
-            require(sha(raw) == item.digest, "damaged vector cache")
+            require(type(raw) is bytes and sha(raw) == item.digest, "damaged vector cache")
             item.vector = unpack(raw, self.dimensions)
         return missing
 
@@ -241,19 +328,31 @@ class Recovery:
                 self._encode(missing, embed)
                 stats["document_inputs"] += len(missing)
             if writes:
-                self.points.put([dict(id=item.hit["point_id"], vector=item.vector,
-                                      payload=item.expected_payload()) for item in writes])
+                created = self.points.put([dict(id=item.hit["point_id"], vector=item.vector,
+                                                payload=item.expected_payload()) for item in writes])
                 self._fetch(writes, readback=True)
                 stats["point_writes"] += len(writes)
+                if self.shared:
+                    stats["vector_writes"] += created
+                    stats["vector_reuses"] += len(writes) - created
+            # Point writes are durable independently. A failed ledger commit must
+            # leave these members pending, including previously unlinked points.
+            next_stats = stats.copy()
+            next_stats["receipt_writes"] += len(writes) + len(repairs)
+            next_stats["receipt_repairs"] += len(repairs)
+            next_stats["pending"] -= len(batch)
+            next_stats["verified"] += len(batch)
             with self.db:
                 self.db.executemany("INSERT OR REPLACE INTO links VALUES (?, ?, ?, ?)",
                                     ((self.job, item.hit["record_id"], item.hit["point_id"], item.digest)
                                      for item in writes + repairs))
-                stats["receipt_writes"] += len(writes) + len(repairs)
-                stats["receipt_repairs"] += len(repairs)
-                stats["pending"] -= len(batch)
-                stats["verified"] += len(batch)
-                self.db.execute("UPDATE jobs SET progress=? WHERE job=?", (encode(stats), self.job))
+                if self.shared:
+                    # Keep the independent digest. Retire transient encoder bytes
+                    # only together with receipts for verified durable memberships.
+                    marks = ",".join("?" for _ in batch)
+                    self.db.execute(f"DELETE FROM cache WHERE key IN ({marks})", [item.key for item in batch])
+                self.db.execute("UPDATE jobs SET progress=? WHERE job=?", (encode(next_stats), self.job))
+            stats.update(next_stats)
             if checkpoint:
                 checkpoint()
 

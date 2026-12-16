@@ -35,6 +35,38 @@ then run `sha256sum --check SHA256SUMS` from its root. Links to implementation
 and test files in the guides assume the matching source checkout. This
 opt-in package adds three modules to the existing keyword reader.
 
+## Choose how to store vectors
+
+**Keep an existing collection in its original format.** The default local
+format stores one vector per point plus a reusable encoder cache.
+Clients that used this format can keep using the same state directory
+with no new options.
+
+**To share bytes across revisions of one program**, choose `--shared-vectors`
+on a client whose `python3.11 -B -m commands.saved_vectors sync --help`
+lists that option. Start with an empty, private state directory. Include
+the flag on **every** operation for that directory, including status,
+search and rollback. For the example below, insert `options+=(--shared-vectors)`
+immediately after defining `options` and before the first `inputs` call.
+In Python use `Collection(state_dir, profile, shared_vectors=True)`.
+The option requires local SQLite storage and cannot be combined with
+an external point adapter.
+
+The shared format keeps one durable float32 vector for each combination
+of encoder profile and rendered input in this collection. A new saved
+revision still has its own membership per listed function, with a new
+point ID, chunk ID, receipt and exact evidence. Changing an annotation
+can move later byte offsets even when the later text stays the same.
+The worker verifies the full listing and every membership. Sharing saves
+vector writes. It does not make listing, checking or scoring incremental.
+
+Switch formats by preparing **separate** state from approved inputs and
+checking the new results before selecting that state in your application.
+Plan for fresh encoder requests. There is no in-place conversion. A mode
+mismatch stops the operation. Retain the original application settings,
+state and inputs for a return to the earlier client. Publication rollback
+only changes the selected job within one collection.
+
 ## Decide what needs embedding
 
 Continue on the receiver from the verified package root. Set `jobs` to the
@@ -202,7 +234,7 @@ prepare a candidate against a different publication.
 |---|---|
 | Stop during `sync` | Repeat the same job, receipt, snapshot, index and profile. Reuse the trusted vector file, or run `inputs` with a **new** output path to request only missing work. An interrupted process may leave `state=pending`. |
 | Point written, receipt lost | Retry `sync`. A verified point repairs its link without another embedding or point write. |
-| Point absent | Restore it from a verified cache. If both are absent, supply the missing embedding even when no function text changed. |
+| Point absent | The default format can restore it from cached bytes or request an embedding. Shared mode can recreate a membership from a vector matching its retained digest. A missing referenced vector or a conflicting digest requires investigation and a consistent restore. |
 | Unknown lookup or conflicting point | Stop and check the store. A timeout cannot establish absence. Restore matching state and points together from a known-good backup if damaged. |
 | Missing input, changed profile or failed control | Keep the old selection. Verify the receipt, request profile and row mapping. Use a new job for a changed profile. Recheck `--expect` after every sync. |
 
@@ -215,6 +247,30 @@ vectors are separate. An unchanged replay should have zero document inputs,
 point writes and receipt writes. A new saved revision can require new
 points for all functions even when it reuses most embeddings.
 
+Shared storage reports two extra counters. `vector_writes` counts new
+dense rows and `vector_reuses` counts new memberships that use existing
+bytes. Their sum equals `point_writes`. For example, with 33 distinct
+functions, one new annotation input and 32 unchanged inputs in a new
+revision, an uninterrupted refresh should report the following.
+
+| Counter | Value |
+|---|---:|
+| `document_inputs` | 1 |
+| `vector_writes` | 1 |
+| `vector_reuses` | 32 |
+| `point_writes` | 33 |
+| `receipt_writes` | 33 |
+
+Counts apply to confirmed work on the **latest attempt**. In shared mode,
+`cache_hits` includes durable vectors and pending encoder bytes reused
+after a stop. A pending copy can still need a vector write. A crash after
+the point transaction commits can instead leave a verified membership
+with no receipt. The next attempt counts a receipt repair without a new
+vector write or reuse. The ledger keeps a separate digest for each
+encoded input. It retires pending bytes in the same transaction that
+records the verified links. These are logical row counts. File sizes
+also reflect indexes, journal space, free pages and history.
+
 Back up and restore `state.sqlite`, `points.sqlite` and any SQLite side files
 together with the collection closed. On a fresh local directory, `active`
 reports revision 0 without creating files. The first `inputs` or `sync`
@@ -223,6 +279,8 @@ its required tables, or the ledger has lost its binding, stop and restore
 the complete backup. A missing point within an intact database can still
 be repaired by `sync`.
 
+Shared mode checks that the two files were initialized together. Damage
+to one shared vector affects every revision that references it.
 The file checks cannot detect total loss of both databases and their side
 files or prove that two initialized databases came from the same backup.
 Keep an independent record of the published revision and job ID and check
@@ -266,5 +324,5 @@ destination is new. For a restart, restore its matching ledger and point
 store together and verify the published revision and job ID.
 
 For the synthetic crash, consistency and transfer controls in a full
-source copy, run `python3.11 -m pytest -q tests/test_saved_vectors.py tests/test_vector_recovery.py`
+source copy, run `python3.11 -m pytest -q tests/test_saved_vectors.py tests/test_vector_recovery.py tests/test_shared_vectors.py`
 in the [Linux CI environment](../ci.md#reproduce-locally).

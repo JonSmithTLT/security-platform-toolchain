@@ -13,7 +13,7 @@ from commands.ghidra_reader.profile import profile_id
 from commands.program_import import ProgramImport, _Rejected, _expect, _operation, _retained, _value
 from commands.saved_changes import EVIDENCE
 from commands.saved_jobs import _counter
-from commands.vector_cli import Parser
+from commands.vector_cli import Parser, storage_option
 from common.spt_export import MAX_JSON, check_manifest, decode, inventory, read_small, require
 from common.write_export import encode
 
@@ -31,6 +31,7 @@ def arguments():
         ("search", "send a question and search the active job"),
     ):
         task = commands.add_parser(action, help=help_text, allow_abbrev=False)
+        storage_option(task)
         for name in ("config", "state", "store"):
             task.add_argument("--" + name, type=Path, required=True)
         task.add_argument("--job", required=True)
@@ -215,7 +216,7 @@ def _dispatch(args, api, client):
 def run(args):
     try:
         client = _client(args)
-        api = ProgramImport(args.state, args.store, client.profile)
+        api = ProgramImport(args.state, args.store, client.profile, shared_vectors=args.shared_vectors)
         if args.action != "status":
             _counter(args.expected_revision)
         if args.action == "prepare":

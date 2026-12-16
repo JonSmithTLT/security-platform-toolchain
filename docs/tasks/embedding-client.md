@@ -13,7 +13,7 @@ listing and questions first. Use local keyword search if they must stay here.
 ## Check a destination
 
 Use the approved saved-job Python environment, CPython 3.11 on Linux.
-Use [saved-jobs version 3](saved-job-components.md) or the matching
+Use [saved-jobs version 4](saved-job-components.md) or the matching
 [client sources](saved-program-jobs.md#exercise-a-scheduled-delivery-offline).
 For an end-to-end job, see the [operator guide](program-job.md).
 Start at the directory containing `commands/`. Put the following JSON outside

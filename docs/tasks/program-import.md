@@ -59,7 +59,7 @@ The program source is authorized by your site. A hash alone cannot do that.
 
 Run from the matching source root on Linux with CPython 3.11, SQLite and
 the [reporting dependencies](../contributing/wheel-profiles.md). If you
-[installed saved-jobs version 3](saved-job-components.md), start in the
+[installed saved-jobs version 4](saved-job-components.md), start in the
 selected client directory with its virtual environment on `PATH`. Skip
 this packaging block. For a source-only transfer, stage the following
 files on the sender.
@@ -87,6 +87,12 @@ with the local paths to the export parent and approved controls. Keep
 outside every export on trusted storage supporting SQLite, locks and hard
 links. Record both paths for restart. Dedicate them to one authorized
 program and encoder profile.
+
+For [shared vector storage](saved-vector-recovery.md#choose-how-to-store-vectors),
+use a matching client that supports `--shared-vectors` in
+`python3.11 -B -m commands.program_job prepare --help`. Start with empty state and use
+`ProgramImport(state, store, PROFILE, shared_vectors=True)` in the
+function below on every visit. The default keeps the original format.
 
 ## Hold a candidate, then publish and search
 
