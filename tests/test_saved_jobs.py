@@ -217,8 +217,16 @@ def test_failed_schedule_keeps_publication_and_repaired_result_cites_new_revisio
 
 def test_transferred_scheduled_example(tmp_path, state, sources):
     delivery = tmp_path / "package"
-    for name in ("saved_search", "saved_vectors", "saved_jobs"):
-        files = (ROOT / "commands" / f"{name}.files").read_text(encoding="utf-8").splitlines()
+    # Check the client version and transfer the precise module lists used
+    # by the documented sender without executing commands from the guide.
+    guide = (ROOT / "docs/tasks/saved-job-components.md").read_text(encoding="utf-8")
+    spec = json.loads(guide.split("<<'JSON'\n", 1)[1].split("\nJSON\n", 1)[0])
+    assert spec["saved-jobs"]["version"] == 4
+    assert spec["reporting"]["version"] == 1 and spec["saved-jobs"]["requires"] == {"reporting": 1}
+    manifests = guide.split("mapfile -t files < <(cat ", 1)[1].split(")", 1)[0].split()
+    assert manifests == ["commands/saved_search.files", "commands/saved_vectors.files", "commands/saved_jobs.files"]
+    for manifest in manifests:
+        files = (ROOT / manifest).read_text(encoding="utf-8").splitlines()
         for filename in files:
             assert filename.startswith(("commands/", "common/", "schemas/")) and ".." not in filename
             (delivery / filename).parent.mkdir(parents=True, exist_ok=True)
@@ -232,15 +240,16 @@ def test_transferred_scheduled_example(tmp_path, state, sources):
         assert help_result.returncode == 0, help_result.stderr
         assert "usage:" in help_result.stdout.lower()
 
-    def invoke(source, job, revision, base, success=True):
+    def invoke(source, job, revision, base, success=True, *, shared=None):
         snapshot, store, receipt = source
         path = tmp_path / "receipt.json"
         path.write_bytes(encode({"status": "ok", "result": receipt, "error": None}))
         proc = subprocess.run([
             *PYTHON, "-m", "commands.saved_job_demo", snapshot, "--store", store, "--receipt", path,
-            "--state", state, "--server", SOURCE["server"], "--repository", SOURCE["repository"],
+            "--state", shared or state, "--server", SOURCE["server"], "--repository", SOURCE["repository"],
             "--path", SOURCE["program_path"], "--revision", str(revision), "--job", job,
             "--expected-revision", str(base),
+            *(["--shared-vectors"] if shared is not None else []),
         ], cwd=delivery, capture_output=True, timeout=15)
         assert proc.returncode == (0 if success else 1), (proc.stdout, proc.stderr)
         assert not proc.stderr
@@ -260,4 +269,13 @@ def test_transferred_scheduled_example(tmp_path, state, sources):
     assert refreshed["hit"]["evidence"] != first["hit"]["evidence"]
     assert refreshed["publication"] == {"job_id": "run2", "revision": 2}
     error(invoke(old, "run1", 4, 0, success=False), "JOB_CONFLICT")
-    assert ok(invoke(new, "run2", 5, 1))["publication"] == refreshed["publication"]
+    previous = ok(invoke(new, "run2", 5, 1))
+    assert previous["publication"] == refreshed["publication"]
+
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o700)
+    assert ok(invoke(old, "run1", 4, 0, shared=shared))["hit"] == first["hit"]
+    result = ok(invoke(new, "run2", 5, 1, shared=shared))
+    assert result["hit"] == refreshed["hit"] and result["point_writes_this_run"] == 65
+    assert result["vector_writes_this_run"] == 1 and result["vector_reuses_this_run"] == 64
+    assert ok(invoke(new, "run2", 5, 1)) == previous

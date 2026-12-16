@@ -7,7 +7,7 @@ from pathlib import Path
 
 from commands import saved_changes
 from commands.saved_jobs import SavedJobs
-from commands.vector_cli import Parser
+from commands.vector_cli import Parser, storage_option
 from common.spt_export import MAX_JSON, decode, read_small, require
 
 
@@ -49,7 +49,7 @@ def exercise(args):
     original = decode(read_small(args.receipt))
     require(original["status"] == "ok" and original["error"] is None, "invalid import receipt")
     receipt = original["result"]
-    jobs = SavedJobs(args.state, PROFILE)
+    jobs = SavedJobs(args.state, PROFILE, shared_vectors=args.shared_vectors)
     selection = dict(server=args.server, repository=args.repository, program_path=args.path, revision=args.revision)
     request = (args.job, args.snapshot, args.store, receipt)
     accepted = result(jobs.submit(*request, selection, expected_revision=args.expected_revision))
@@ -60,6 +60,7 @@ def exercise(args):
     query = {"profile_sha256": jobs.profile_sha256, "embedding": embedding}
     count = 0
     stopped = None
+    totals = dict(point_writes=0, vector_writes=0, vector_reuses=0) if args.shared_vectors else {}
 
     def embed(texts):
         nonlocal count
@@ -71,8 +72,11 @@ def exercise(args):
         return [{"index": i, "embedding": vector(text)} for i, text in enumerate(texts)]
 
     def run(current):
-        return result(jobs.resume(*request, embed, expected_attempt=current["attempt"],
-                                  expected_state=current["state"]))
+        completed = result(jobs.resume(*request, embed, expected_attempt=current["attempt"],
+                                       expected_state=current["state"]))
+        for field in totals:
+            totals[field] += completed[field]
+        return completed
 
     if report["state"] != "ready":
         report = run(report)
@@ -103,12 +107,14 @@ def exercise(args):
     record = check(found)
     return {"encoder": "test-only", "source": selection, "publication": target, "verified": report["verified"],
             "attempt": report["attempt"], "stopped_after": stopped, "document_inputs_this_run": count,
+            **{key + "_this_run": value for key, value in totals.items()},
             "source_sha256": found["source_sha256"], "manifest_sha256": found["manifest_sha256"],
             "hit": {name: record[name] for name in ("record_id", "chunk_id", "point_id", "evidence")}}
 
 
 def main():
     parser = Parser(description=__doc__)
+    storage_option(parser)
     parser.add_argument("snapshot", type=Path)
     for name in ("store", "receipt", "state"):
         parser.add_argument("--" + name, type=Path, required=True)

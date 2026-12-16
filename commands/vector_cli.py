@@ -17,6 +17,11 @@ class Parser(argparse.ArgumentParser):
         raise InvalidExport("invalid arguments, see --help")
 
 
+def storage_option(parser):
+    parser.add_argument("--shared-vectors", action="store_true",
+                        help="use the shared vector format in a separate state directory on every open")
+
+
 def arguments():
     parser = Parser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -30,6 +35,7 @@ def arguments():
     ):
         task = commands.add_parser(name, help=help_text)
         task.add_argument("--state", type=Path, required=True)
+        storage_option(task)
         task.add_argument("--profile", type=Path, required=True)
         if name != "active":
             task.add_argument("--job", required=name != "query", help="omit on query for the active job")
@@ -118,7 +124,8 @@ def run(collection, args):
 def main(collection_type):
     try:
         args = arguments()
-        with collection_type(args.state, decode(read_small(args.profile))) as collection:
+        with collection_type(args.state, decode(read_small(args.profile)),
+                             shared_vectors=args.shared_vectors) as collection:
             result = run(collection, args)
     except InvalidExport as exc:
         message = str(exc)

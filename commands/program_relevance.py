@@ -10,7 +10,7 @@ from commands.embedding_client import EmbeddingError, load_client
 from commands.ghidra_reader.profile import profile_id
 from commands.program_import import ProgramImport, _Rejected, _cite, _expect, _operation, _value
 from commands.saved_vectors import _approved
-from commands.vector_cli import Parser
+from commands.vector_cli import Parser, storage_option
 from commands.vector_recovery import pack
 from common.spt_export import InvalidExport, decode, read_small, require
 
@@ -91,6 +91,7 @@ def evaluate(api, job, snapshot, receipt, cases, client, *, limit=5):
 
 def main():
     parser = Parser(description=__doc__)
+    storage_option(parser)
     for name in ("config", "state", "store", "snapshot", "receipt", "cases"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--job", required=True)
@@ -98,7 +99,7 @@ def main():
     try:
         args = parser.parse_args()
         client = load_client(args.config)
-        api = ProgramImport(args.state, args.store, client.profile)
+        api = ProgramImport(args.state, args.store, client.profile, shared_vectors=args.shared_vectors)
         reply = evaluate(api, args.job, args.snapshot, decode(read_small(args.receipt)),
                          decode(read_small(args.cases)), client, limit=args.limit)
     except (InvalidExport, OSError, ValueError, EmbeddingError) as exc:

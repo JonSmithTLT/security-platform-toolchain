@@ -115,10 +115,10 @@ def _cite(job, snapshot, receipt, result):
 class ProgramImport:
     """One authorized program. The caller owns model dispatch and the publication decision."""
 
-    def __init__(self, state, store, profile):
+    def __init__(self, state, store, profile, *, shared_vectors=False):
         self.state = Path(state).absolute()
         self.store = Path(store).absolute()
-        self.jobs = SavedJobs(self.state, profile)
+        self.jobs = SavedJobs(self.state, profile, shared_vectors=shared_vectors)
 
     def _key(self, job, source_id=None):
         """Read the submit key without submitting, creating a ledger or confusing a bad state with a new job."""

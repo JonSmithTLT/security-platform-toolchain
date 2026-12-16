@@ -57,6 +57,12 @@ your independent approval. Keep both inputs stable and read-only.
 Replace the sample source with your selection. Use a fresh private directory
 for this example. Keep it separate from real encoder state.
 
+To try [shared vector storage](saved-vector-recovery.md#choose-how-to-store-vectors),
+check that `python3.11 -B -m commands.saved_job_demo --help` lists
+`--shared-vectors`. Insert `demo+=(--shared-vectors)` after defining
+`demo` and before running it. Keep the option on every visit to this
+state directory.
+
 ```bash
 set -euo pipefail
 umask 077
@@ -105,7 +111,19 @@ function. Reusing text can still require new points and citations.
   --job schedule-002 --expected-revision 1
 ```
 
+With shared storage and 65 distinct inputs, one new annotation input
+in revision 5 should give `document_inputs_this_run=1`,
+`vector_writes_this_run=1`, `vector_reuses_this_run=64` and
+`point_writes_this_run=65`. The demo adds confirmed work across its
+stop and restart. Running the same completed occurrence again gives
+zero for all four counters and the same cited hit.
+
 ## Connect your application
+
+To use the shared format in your application, pass `shared_vectors=True`
+to every `SavedJobs` constructor, including the controller. Start with
+a separate empty directory. The default remains compatible with existing
+collections.
 
 Use a trusted local filesystem with SQLite transactions, advisory locking
 and a mode-0700 state directory outside the inputs. Dedicate it to one

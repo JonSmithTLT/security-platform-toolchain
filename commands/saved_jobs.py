@@ -8,7 +8,7 @@ from pathlib import Path
 
 from commands.ghidra_reader.config import ReaderError
 from commands.ghidra_reader.profile import profile_id
-from commands.saved_vectors import Collection, WriterBusy, _progress
+from commands.saved_vectors import Collection, WriterBusy
 from commands.vector_recovery import fingerprint
 from common.spt_export import InvalidExport, require
 from common.write_export import encode
@@ -114,14 +114,15 @@ def _run(collection, job, snapshot, store, receipt, embed, attempt, stats):
 class SavedJobs:
     """A synchronous local API. The application owns dispatch, identity and access checks."""
 
-    def __init__(self, state, profile, *, points=None):
+    def __init__(self, state, profile, *, points=None, shared_vectors=False):
         self._state = Path(state)
         self._profile = deepcopy(profile)
         self.profile_sha256 = fingerprint(self._profile)
         self._points = points
+        self._shared_vectors = shared_vectors
 
     def _open(self):
-        return Collection(self._state, self._profile, points=self._points)
+        return Collection(self._state, self._profile, points=self._points, shared_vectors=self._shared_vectors)
 
     @_operation
     def submit(self, job, snapshot, store, receipt, selection, *, expected_revision):
@@ -170,7 +171,7 @@ class SavedJobs:
                 return report
             _match(c.active()["revision"] == report["base_revision"])
             snapshot, store = Path(snapshot), Path(store)
-            stats = _progress(report["listed_function_count"])
+            stats = c._progress(report["listed_function_count"])
             with c.db:
                 changed = c.db.execute(
                     "UPDATE jobs SET attempt=attempt+1, state='pending', progress=?, checked=NULL "

@@ -13,7 +13,7 @@ using `client.profile` and `client.documents_for(api.jobs)`. Use the same
 model profile for this check. Keep the bare `receipt` from `prepare` as
 a private JSON file alongside the approved controls. The
 [operator command](program-job.md) writes that file for you. Use
-[saved-jobs version 3](saved-job-components.md) or the matching source
+[saved-jobs version 4](saved-job-components.md) or the matching source
 transfer. Run in the client directory with its CPython 3.11 environment.
 
 Choose real tasks **before** looking at scores. For a known question,
@@ -53,6 +53,10 @@ With `config` set to your trusted local gateway settings, supply the original
 job ID, private state and index directories, approved snapshot directory,
 receipt file and question file. The limit can be 2–20. Choose a new output
 file so a failed retry cannot replace an earlier measurement.
+
+If the job uses [shared vectors](saved-vector-recovery.md#choose-how-to-store-vectors),
+include `--shared-vectors` alongside `--state` in the command below.
+Use the same client version and storage option as the worker.
 
 ```bash
 set -euo pipefail
