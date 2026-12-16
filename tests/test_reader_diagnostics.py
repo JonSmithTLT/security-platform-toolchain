@@ -146,6 +146,49 @@ def test_precise_fault_with_legacy_output(tmp_path, site, monkeypatch, capfd, fa
     assert event["timeout_ms"] == (100 if fault == "wait" else None)
 
 
+@pytest.mark.parametrize("code", [
+    "REPOSITORY_NOT_FOUND", "UNSUPPORTED_ADDRESS_SPACE", "UNEXPECTED_SESSION", "INVALID_ARGUMENT",
+    "SESSION_FAILED", "SESSION_ENDED", "UNKNOWN_PROGRAM", "OTHER_REPOSITORY", "PROGRAM_LIMIT",
+    "DUPLICATE_NAME", "UNKNOWN_TOOL", "INVALID_DESTINATION", "OUTPUT_UNWRITABLE", "CAPTURE_TIMEOUT",
+    "CANCELLED", "TIMEOUT",
+])
+def test_fixed_reader_error_reports_both_code_and_kind(tmp_path, site, code):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    with pytest.raises(config.ReaderError), diagnostics.recording(args.diagnostics, None, service.error_code):
+        raise config.ReaderError(code)
+    data = read(args)
+    assert data["terminal_code"] == code
+    event, = data["events"]
+    assert event["kind"] == ("timeout_unknown" if code == "TIMEOUT" else code.lower())
+    assert event["timeout_ms"] is None
+
+
+@pytest.mark.parametrize("text", [MARKER, "REPOSITORY_NOT_FOUND\n" + MARKER, "UNRECOGNIZED_PUBLIC_LOOKALIKE"])
+def test_arbitrary_reader_error_is_never_copied_to_diagnostics(tmp_path, site, text):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    with pytest.raises(config.ReaderError), diagnostics.recording(args.diagnostics, None, service.error_code):
+        raise config.ReaderError(text)
+    data = read(args)
+    assert data["terminal_code"] == "unknown" and data["events"][0]["kind"] == "reader_error"
+    assert text not in args.diagnostics.read_text()
+
+
+def test_missing_repository_survives_dispatch_and_checkpoint(tmp_path, site, monkeypatch, capfd):
+    class NoRepositories:
+        async def call_tool(self, method, arguments):
+            return envelope({"count": 0, "repositories": []})
+
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    mock_session(monkeypatch, Reader(transport.Upstream(NoRepositories(), site), site.id))
+    with pytest.raises(config.ReaderError, match="^REPOSITORY_NOT_FOUND$"):
+        service.execute(tmp_path, args)
+    data = read(args)
+    assert events(capfd)[-1]["code"] == data["terminal_code"] == "REPOSITORY_NOT_FOUND"
+    event, = data["events"]
+    assert (event["operation"], event["kind"]) == ("server_repositories", "repository_not_found")
+    assert event["request_state"] == "answered" and not args.output.exists()
+
+
 def test_preserve_primary_and_cleanup_fault(tmp_path, site, monkeypatch):
     mock_session(monkeypatch, Fault("reset", tmp_path / "observed"))
 

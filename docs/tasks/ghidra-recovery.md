@@ -151,15 +151,21 @@ server outcome unknown. The report excludes raw traffic and error text.
 | `mcp_tool_error` | The MCP error flag was set. Check tool availability, bridge version and service health. |
 | `provider_error`, `provider_status`, `provider_timeout` | The response signaled an error, a failure status or a timeout status. Correlate authorized provider records by time. A marker alone cannot establish which timer fired. |
 | `connection_reset`, `connection_error`, `connection_failed` | Check connectivity and reconcile remote session state before a new read. |
-| `timeout_exception` | The timer origin is unknown. Check the observed layer and tool if present. |
+| `timeout_exception`, `timeout_unknown` | The timer origin is unknown. Check the observed layer and tool if present. |
 | `readiness_timeout`, `discovery_timeout`, `reader_call_timeout`, `capture_timeout` | Check `timeout_ms` against the reader's backend startup, tool discovery, individual call or whole-session deadline respectively. |
 | `cancelled`, `worker_exit` | Check operator signals, container exit and resources. Wait for the previous session to stop. |
 | `nested_marker`, `invalid_envelope`, `invalid_json`, `invalid_response`, `validation_failed` | A nested marker only identifies a rejected inner object. Verify bridge compatibility, page counts and ordering. Withhold the result. |
 | `program_mismatch`, `revision_mismatch`, `unsafe_working_copy` | Verify the saved identity and working copy. Use a new capture if inputs changed. |
+| `repository_not_found` | List repositories using the same account. Check the exact name and access before choosing a saved program. |
+| `unsupported_address_space` | Stop the export. Check whether the program uses multiple address spaces. This reader requires a single address space. |
+| `invalid_argument` | Check the repository name, absolute saved path and positive revision against the browse result. |
+| `unexpected_session`, `session_ended`, `session_failed` | Verify the previous session has stopped and the reader starts disconnected in its own container. |
+| `other_repository`, `duplicate_name`, `program_limit`, `unknown_program`, `unknown_tool` | Check the selected reader and bridge. A checkpointed export expects one program in a fresh session. |
+| `invalid_destination`, `output_unwritable`, `target_exists` | Check the mapped UID, mount permissions and unused output names. |
 | `export_limit` | Check supported listing and byte limits before choosing a smaller scope. |
 | `configuration_invalid`, `backend_failed`, `bridge_incompatible` | Check mounted settings, offline `doctor` and the matching image and bridge. |
 | `close_failed`, `disconnect_failed`, `io_error`, `invalid_export` | Reconcile cleanup and check storage, permissions and any output offline. |
-| `unexpected_exception`, `upstream_unknown` or an unfamiliar cause | Preserve the observation and ordinary error for review. Avoid guessing a cause or looping without new durable progress. |
+| `unexpected_exception`, `upstream_unknown`, `reader_error` or an unfamiliar cause | Preserve the observation and ordinary error for review. Avoid guessing a cause or looping without new durable progress. |
 
 For changed identity, checkpoints and existing destinations follow
 the recovery checks below.

@@ -22,10 +22,28 @@ SCHEMA = "spt.capture-diagnostic/1"
 MAX_BYTES = 16384
 MAX_EVENTS = 8
 current = ContextVar("capture_diagnostic", default=None)
+# Only these exact public codes may pass through to terminal_code. A
+# dispatch or SDK observation can still be more specific than the code.
 READER_KINDS = {
+    "INVALID_ARGUMENT": "invalid_argument",
+    "INVALID_DESTINATION": "invalid_destination",
+    "OUTPUT_UNWRITABLE": "output_unwritable",
     "INVALID_CHECKPOINT": "invalid_checkpoint",
     "CHECKPOINT_MISMATCH": "checkpoint_mismatch",
     "CHECKPOINT_BUSY": "checkpoint_busy",
+    "REPOSITORY_NOT_FOUND": "repository_not_found",
+    "UNSUPPORTED_ADDRESS_SPACE": "unsupported_address_space",
+    "UNEXPECTED_SESSION": "unexpected_session",
+    "SESSION_ENDED": "session_ended",
+    "SESSION_FAILED": "session_failed",
+    "OTHER_REPOSITORY": "other_repository",
+    "DUPLICATE_NAME": "duplicate_name",
+    "PROGRAM_LIMIT": "program_limit",
+    "UNKNOWN_PROGRAM": "unknown_program",
+    "UNKNOWN_TOOL": "unknown_tool",
+    "CANCELLED": "cancelled",
+    "CAPTURE_TIMEOUT": "capture_timeout",
+    "TIMEOUT": "timeout_unknown",
     "REVISION_MISMATCH": "revision_mismatch",
     "UNSAFE_WORKING_COPY": "unsafe_working_copy",
     "PROGRAM_MISMATCH": "program_mismatch",
@@ -249,7 +267,7 @@ class Attempt:
             identity = runtime.build_id()
             if re.fullmatch(r"[0-9a-f]{64}", identity):
                 build = identity
-        if code not in READER_KINDS and code not in (None, "SESSION_FAILED", "TIMEOUT", "CANCELLED", "CAPTURE_TIMEOUT"):
+        if code is not None and code not in READER_KINDS:
             code = "unknown"
         _write(path, dict(schema=SCHEMA, component="ghidra-reader", route="export", build_sha256=build, **self.ids,
                           terminal_code=code,

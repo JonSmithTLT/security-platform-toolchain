@@ -40,7 +40,8 @@ def arguments(commands):
     read.add_argument("--limit", type=int, default=10)
     export = commands.add_parser("export", help="save one verified listing to /artifacts/NAME")
     selection(export)
-    export.add_argument("--output", type=Path, required=True)
+    # --o was an unambiguous abbreviation before --operation-id was added.
+    export.add_argument("--output", "--o", type=Path, required=True)
     export.add_argument("--checkpoint", type=Path, action=_Once, help="private page directory under /artifacts, enables progress")
     export.add_argument("--resume-sha256", action=_Once, help="trusted checkpoint digest from an earlier run")
     export.add_argument("--timeout-seconds", type=int, action=_Once, help="checkpointed server session budget, default 3600")

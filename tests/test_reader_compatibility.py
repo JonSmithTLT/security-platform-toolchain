@@ -76,6 +76,15 @@ def test_recovery_contract_requires_explicit_selection():
     assert args.checkpoint == Path("/artifacts/pages") and args.timeout_seconds == 31
 
 
+def test_legacy_output_abbreviation_remains_required_and_unambiguous():
+    parser, request = export_options()
+    without_output = request[:-2]
+    assert parser.parse_args(without_output + ["--o", request[-1]]) == parser.parse_args(request)
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(without_output + ["--operation-id", "f" * 32])
+    assert exc.value.code == 2
+
+
 def test_diagnostics_contract_and_build_inputs():
     info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["diagnostics"]
     assert "commands/ghidra_reader/diagnostics.py" in build.SOURCES
