@@ -32,11 +32,16 @@ def _schema(schema):
             require(type(low) in (int, float) and type(high) in (int, float) and low <= QUERY_ARGS[name] <= high)
 
 
+def _warning(row):
+    """Classify a provider diagnostic without including its text in the answer."""
+    mcp.require(isinstance(row["warning"], str) and row["warning"].strip(), "QUERY_SHAPE")
+    return "FTS_UNAVAILABLE" if row["warning"].startswith("FTS extension unavailable") else "PROVIDER_WARNING"
+
+
 def _complete(row):
-    # Pinned 1.6.3 sends no status on a successful query. A matching symbol
-    # cannot turn an incomplete response into evidence of working search.
-    return (isinstance(row, dict) and "error" not in row and "status" not in row
-            and row.get("partial", False) is False)
+    if isinstance(row, dict) and "warning" in row:
+        raise mcp.Failed(_warning(row))
+    return mcp.complete(row)
 
 
 def _control(data, target, symbol):
@@ -44,12 +49,13 @@ def _control(data, target, symbol):
     def require(valid):
         mcp.require(valid, "QUERY_SHAPE")
 
-    require(_complete(data))
     warning = None
-    if "warning" in data:
-        require(isinstance(data["warning"], str) and data["warning"].strip())
-        warning = ("FTS_UNAVAILABLE" if data["warning"].startswith("FTS extension unavailable")
-                   else "PROVIDER_WARNING")
+    if isinstance(data, dict) and "warning" in data:
+        # The pinned query route can send a diagnostic alongside usable counts.
+        # Keep the counts, but never accept a match from a warned response.
+        warning = _warning(data)
+        data = {k: v for k, v in data.items() if k != "warning"}
+    require(_complete(data))
     processes = data.get("processes")
     require(isinstance(processes, list) and len(processes) <= QUERY_ARGS["limit"])
     counts = {}
@@ -81,7 +87,8 @@ def _control(data, target, symbol):
                 require(row["name"] == symbol["name"] and row["filePath"] == symbol["path"]
                         and type(row.get("startLine")) is int and row["startLine"] + 1 == symbol["line"]
                         and type(row.get("endLine")) is int and row["endLine"] + 1 == symbol["end_line"])
-                control["match"] = dict(group=group, position=rank)
+                if not warning:
+                    control["match"] = dict(group=group, position=rank)
     return control, signature
 
 
@@ -89,17 +96,14 @@ async def _read(call, expected):
     state, graph = expected
     schema = await mcp.discover(call, optional="query")
 
-    async def tool(name, **args):
-        reply = await call("tools/call", {"name": name, "arguments": args})
-        mcp.require(_complete(reply), "QUERY_SHAPE")
-        return mcp.payload(reply)
-
-    mcp.check_registry(await tool("list_repos"), state["repository"], state)
+    await mcp.registry(call, state["repository"], state)
     _schema(schema)
     controls, signatures = [], []
     for target in ("caller", "callee"):
         symbol = graph[target]
-        data = await tool("query", repo=state["repository"], query=symbol["name"], **QUERY_ARGS)
+        args = dict(repo=state["repository"], query=symbol["name"], **QUERY_ARGS)
+        reply = await call("tools/call", {"name": "query", "arguments": args})
+        data = mcp.payload(reply, validate=_complete, code="QUERY_SHAPE")
         control, signature = _control(data, target, symbol)
         controls.append(control)
         signatures.append(signature)

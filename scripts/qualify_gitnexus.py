@@ -142,7 +142,16 @@ def snapshot(folder, commit, profile, repository):
             and meta["lastCommit"] == entry["lastCommit"] == commit
             and meta["indexedAt"] == entry["indexedAt"] and meta["indexedAt"]
             and meta["stats"]["nodes"] > 0 and meta["stats"]["edges"] > 0, "STALE_REGISTRY")
+    identity = owner(project)
+    return dict(commit=commit, tree=git(project, "rev-parse", "HEAD^{tree}"),
+                worktree=[identity.st_dev, identity.st_ino], indexed_at=meta["indexedAt"], profile=profile,
+                **state_files(folder))
+
+
+def state_files(folder):
+    """Fingerprint the registry and database independently of their mount location."""
     files = {}
+    registry, index = folder / "registry", folder / "index"
     for root in (registry, index):
         owner(root)
         for path in root.rglob("*"):
@@ -151,10 +160,7 @@ def snapshot(folder, commit, profile, repository):
                 files[str(path.relative_to(folder))] = [info.st_size, digest(path)]
     require(any(size and (key == "index/lbug" or key.startswith("index/lbug/"))
                 for key, (size, _) in files.items()), "EMPTY_INDEX")
-    identity = owner(project)
-    return dict(commit=commit, tree=git(project, "rev-parse", "HEAD^{tree}"),
-                worktree=[identity.st_dev, identity.st_ino], indexed_at=meta["indexedAt"], profile=profile,
-                state_sha256=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
+    return dict(state_sha256=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
                 bytes=sum(size for size, _ in files.values()))
 
 
@@ -198,6 +204,8 @@ def profile_for(engine, image):
     inspected, = json.loads(check.stdout)
     identifier = (inspected.get("Id") or inspected["ID"]).removeprefix("sha256:")
     require(re.fullmatch("[a-f0-9]{64}", identifier), "BAD_IMAGE_ID")
+    if re.fullmatch("(sha256:)?[a-f0-9]{64}", image):
+        require(image.removeprefix("sha256:") == identifier, "WRONG_PROFILE")
     result = subprocess.run([*command(engine), "--entrypoint", "node", identifier, "-e", PROFILE_JS],
                             capture_output=True, timeout=30)
     require(result.returncode == 0, "PROVIDER_UNAVAILABLE")
@@ -210,7 +218,7 @@ def profile_for(engine, image):
 
 
 @contextmanager
-def invocation(folder, profile, name, *, analyze=False, without_source=False, scratch=None):
+def invocation(folder, profile, name, *, analyze=False, without_source=False, scratch=None, repository=mcp.REPOSITORY):
     scratch = folder if scratch is None else scratch
     project = folder / "project"
     if without_source:
@@ -235,7 +243,8 @@ def invocation(folder, profile, name, *, analyze=False, without_source=False, sc
         "-e", "GITNEXUS_FIXTURE_REPO=0", "-e", f"JOB_ID={name}",
     ]
     if analyze:
-        cmd.extend(["-e", "GITNEXUS_MODE=analyze", "-e", "GITNEXUS_ANALYZE_ARGS=" + ANALYZE_ARGS])
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", repository), "INVALID_REQUEST")
+        cmd.extend(["-e", "GITNEXUS_MODE=analyze", "-e", "GITNEXUS_ANALYZE_ARGS=--skip-agents-md --name " + repository])
     else:
         cmd.extend(["-i", "-e", "GITNEXUS_MODE=mcp"])
     with cleanup(engine, cid), (scratch / (name + ".log")).open("xb") as log:
@@ -265,13 +274,17 @@ def check_analysis(path):
     return report
 
 
-def analyze(folder, commit, profile):
+def build_index(folder, profile, repository):
     (folder / "index").mkdir()
     (folder / "registry").mkdir()
-    with invocation(folder, profile, "build", analyze=True) as (cmd, log):
+    with invocation(folder, profile, "build", analyze=True, repository=repository) as (cmd, log):
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, timeout=180, stdout=log, stderr=log)
     require(result.returncode == 0, "ANALYSIS_FAILED")
     require(check_analysis(folder / "build/job-report.json")["job_id"] == "build", "CHECK_BUILD_REPORT")
+
+
+def analyze(folder, commit, profile):
+    build_index(folder, profile, mcp.REPOSITORY)
     return generation(folder, commit, profile)
 
 

@@ -167,6 +167,11 @@ extension bundle. A changed generation invalidates the graph. These
 extra sessions and state checks are for qualification.
 For everyday lookup use [Git search](source-search.md).
 
+If keywords matter, the optional [prepared receiver](source-prepared.md)
+can test a fresh copy of a selected commit with five full-text indexes.
+Use the separate `fts-check.tar` transfer in that guide. The ordinary
+call check and agent tool do not install or enable an extension.
+
 `query.controls` holds both completed observations together, in caller and
 callee order. A reply that cannot be validated leaves the list empty.
 Each target refers to `graph.caller` or `graph.callee`. Check `processes`,
@@ -176,8 +181,10 @@ selected symbol ID, exact name, file and source lines. The same name in
 `src/decoy.c` cannot pass the test for `src/meter.c`.
 
 - `FTS_UNAVAILABLE` indicates the provider warned about the full-text
-  extension. `PROVIDER_WARNING` records a different warning. A match
-  with a warning remains inconclusive. Check each control's `warning`.
+  extension. `PROVIDER_WARNING` records a different warning. A nonempty
+  warning in a query body can preserve counts but leaves `match` null.
+  A warning on a reply, content item, process or symbol leaves the
+  controls empty. In either case the verified call remains available.
 - `QUERY_CONTROL_MISSED` means at least one symbol was absent from its
   bounded result. `QUERY_IDENTICAL_RESULTS` means the two ordered symbol
   lists were indistinguishable. Neither outcome establishes absence.
@@ -188,6 +195,7 @@ selected symbol ID, exact name, file and source lines. The same name in
   The pinned provider sends no `status` field on successful queries.
   An explicit status or a `partial` field other than the Boolean
   `false` leaves the result inconclusive even with a matching symbol.
+  A null, empty or non-string warning is malformed.
   Check the installed profile and route contract before relying on the
   search tool.
 
@@ -302,7 +310,13 @@ tied to the expected Git text. Neither establishes absence.
 
 `DIRTY_PROJECT`, `STALE_COMMIT`, `STALE_REGISTRY`, `MISSING_INDEX`,
 `MISSING_REGISTRY` and `UNAPPROVED_GENERATION` require checking the saved
-state. Keep the last verified copy available. `CHECK_OFFLINE_PATCH` or
+state. `WRONG_REGISTRY` in either session invalidates the graph. The
+reader requires a complete, warning-free registry, symbol and both
+directions of the edge, including individual call rows. Only the
+context body should have `status=found`. Elsewhere `status` and
+`error` must be absent. `partial` and `isError` may be absent or
+Boolean `false`. A null marker never confirms completeness.
+Keep the last verified copy available. `CHECK_OFFLINE_PATCH` or
 `MCP_VERSION` requires checking the provider. A replacement version needs
 fresh checks for both adapters, registry shape, tool schemas, response
 format, line numbering and test resolution. Empty full-text search results

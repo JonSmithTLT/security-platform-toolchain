@@ -222,6 +222,7 @@ def provider(tmp_path, monkeypatch, mode, native, fault=None):
     ("mounted", "loaded", "failed", "QUERY_SHAPE"),
     ("prepared", "loaded", "partial", "QUERY_SHAPE"),
     ("prepared", "loaded", "ambiguous", "QUERY_SHAPE"),
+    ("prepared", "loaded", "warn-definition", "PROVIDER_WARNING"),
     ("prepared", "loaded", "fts", "FTS_UNAVAILABLE"),
     ("prepared", "loaded", None, None),
 ])
@@ -243,7 +244,7 @@ def test_preserve_distinct_evidence(tmp_path, monkeypatch, capsys, mode, native,
         assert row["graph"]["caller"]["line"] == 10
         assert (row["analyzed_sha256"] != row["state_sha256"]) == (mode == "prepared")
         assert row["query"]["status"] == ("inconclusive" if fault else "passed")
-        assert len(row["query"]["controls"]) == (0 if code == "QUERY_SHAPE" else 2)
+        assert len(row["query"]["controls"]) == (0 if code == "QUERY_SHAPE" or fault == "warn-definition" else 2)
     assert not list((tmp_path / "work").rglob(check.FILE))
 
 
@@ -267,6 +268,7 @@ def test_supplied_extension_must_load_before_build(tmp_path, monkeypatch, capsys
 
 @pytest.mark.parametrize(("fault", "stage", "code"), [
     ("mutation", "keywords", "STATE_CHANGED"), ("registry", "keywords", "STALE_REGISTRY"),
+    ("registry-envelope", "keywords", "WRONG_REGISTRY"),
     ("no_change", "verify", "CHECK_PREPARATION"), ("edge", "edge", "WRONG_EDGE"),
     ("timeout_prepare", "prepare", "TIMEOUT"),
 ])
