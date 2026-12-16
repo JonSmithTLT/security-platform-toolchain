@@ -218,14 +218,17 @@ def test_detached_session_after_disconnect_failure(tmp_path, site, monkeypatch, 
 
 def test_blocked_provider_cannot_publish_or_advance(tmp_path, site, monkeypatch, capfd):
     class Blocked(Listing):
+        async def call_tool(self, name, arguments):
+            time.sleep(25)
+
         async def dispatch(self, tool, args):
             if tool == "functions" and args["offset"] == 20:
                 # An unresponsive provider cannot defeat the outer deadline by blocking asyncio.
-                with checkpoint.track("find_functions"):
-                    time.sleep(25)
+                await service.transport.Upstream(self, None).call(
+                    "find_functions", program="/Indoor", offset=20, limit=20, sort_by="address")
             return await super().dispatch(tool, args)
 
-    args = request(tmp_path, timeout_seconds=1)
+    args = request(tmp_path, timeout_seconds=1, diagnostics=tmp_path / "deadline.json")
     mock_session(monkeypatch, Blocked(41))
     started = time.monotonic()
     with pytest.raises(config.ReaderError, match="CAPTURE_TIMEOUT"):
@@ -239,6 +242,13 @@ def test_blocked_provider_cannot_publish_or_advance(tmp_path, site, monkeypatch,
     assert last["stage"] == "interrupted" and last["code"] == "CAPTURE_TIMEOUT"
     assert last["operation"] == "find_functions" and last["offset"] == last["verified"] == 20
     assert last["resume_sha256"] == saved[0]["resume_sha256"]
+    report = json.loads(args.diagnostics.read_text())
+    event, = report["events"]
+    assert event["kind"] == "capture_timeout" and event["layer"] == "supervisor"
+    assert event["timeout_ms"] == 1000 and event["operation"] == "find_functions"
+    assert event["request_state"] == "unknown" and event["verified"] == report["verified"] == 20
+    assert event["wait_ms"] >= 0 and event["decode_ms"] is None and event["call_id"] == 1
+    args.diagnostics = None
     args.resume_sha256 = saved[0]["resume_sha256"]
     args.timeout_seconds = 15
     mock_session(monkeypatch, Listing(41))
@@ -248,7 +258,7 @@ def test_blocked_provider_cannot_publish_or_advance(tmp_path, site, monkeypatch,
 def test_cancel_during_store_waits_for_final_progress(tmp_path, site, monkeypatch, capfd):
     # Trigger only the currently installed supervisor callback in the parent.
     # The worker receives a real SIGTERM while persisting the second page.
-    args = request(tmp_path)
+    args = request(tmp_path, diagnostics=tmp_path / "cancel.json")
     ready = tmp_path / "storing"
     original, finished = checkpoint.Journal._store, supervisor._finished
     sent = False
@@ -286,6 +296,11 @@ def test_cancel_during_store_waits_for_final_progress(tmp_path, site, monkeypatc
     last = evidence[-1]
     assert last["stage"] == "interrupted" and last["code"] == "CANCELLED"
     assert last["resume_sha256"] == saved[-1]["resume_sha256"] and last["verified"] == 40
+    report = json.loads(args.diagnostics.read_text())
+    event = report["events"][0]
+    assert event["layer"] == "supervisor" and event["kind"] == "cancelled"
+    assert event["request_state"] == "none" and event["timeout_ms"] is None
+    assert event["verified"] == 20 and report["verified"] == 40
 
 
 def test_worker_crash_cleans_up_same_group_child(tmp_path, site, monkeypatch):

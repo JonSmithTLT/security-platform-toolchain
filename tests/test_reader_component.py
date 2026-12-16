@@ -77,7 +77,24 @@ def version():
     return dict(status="ok", result=result, error=None)
 
 
-@pytest.mark.parametrize("fault", ["missing", "store", "opt_in", "type", "extra"])
+def test_earlier_recovery_delivery_uses_its_own_declaration(tmp_path, sender, monkeypatch):
+    old = version()
+    old["result"].pop("diagnostics")
+    old["result"].update(candidate="0.1.0-dev.1", previous=None, change="initial",
+                         reason="First component declaration. Existing callers keep the same defaults. "
+                                "Operators can opt in to bounded capture and verified resume.")
+    previous = tmp_path / "revision-2"
+    declaration = previous / reader.DECLARATION
+    declaration.parent.mkdir(parents=True)
+    declaration.write_text(json.dumps(old["result"]))
+    monkeypatch.setenv("READER_VERSION", json.dumps(old))
+    reader.confirm_recovery(sender.engine, os.environ["LOCAL_ID"], previous)
+    monkeypatch.setenv("READER_VERSION", json.dumps(version()))
+    with pytest.raises(image_component.Failure, match="RECOVERY_MISMATCH"):
+        reader.confirm_recovery(sender.engine, os.environ["LOCAL_ID"], previous)
+
+
+@pytest.mark.parametrize("fault", ["missing", "store", "opt_in", "type", "extra", "diagnostics"])
 def test_recovery_transfer_requires_matching_reader(tmp_path, sender, monkeypatch, fault):
     sender.with_recovery = True
     reply = version()
@@ -90,6 +107,8 @@ def test_recovery_transfer_requires_matching_reader(tmp_path, sender, monkeypatc
         preview["default"] = 0
     if fault == "extra":
         reply["extra"] = "unrecognized"
+    if fault == "diagnostics":
+        reply["result"].pop("diagnostics")
     if fault != "missing":
         monkeypatch.setenv("READER_VERSION", json.dumps(reply))
     else:

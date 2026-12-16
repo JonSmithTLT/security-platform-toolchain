@@ -7,11 +7,14 @@ import socket
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import quote
 
-from . import checkpoint, profile, runtime, wire
+from . import checkpoint, diagnostics, profile, runtime, wire
 from .config import ReaderError, require
 
 
 LOOPBACK = "127.0.0.1"
+CALL_SECONDS = 60
+READY_SECONDS = 90
+DISCOVERY_SECONDS = 60
 ROUTES = {
     "server_status": set(), "server_connect": set(), "server_disconnect": set(),
     "server_repositories": set(), "server_repository_files": {"repo", "path"},
@@ -64,7 +67,10 @@ class Upstream:
     async def call(self, name, /, **arguments):
         require(name in self.routes and arguments.keys() == self.routes[name], "BRIDGE_INCOMPATIBLE")
         with checkpoint.track(name):
-            result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=60)
+            report = diagnostics.current.get()
+            if report is not None:
+                return await report.call(self.client, name, arguments, CALL_SECONDS)
+            result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
             return wire.decode_result(result)
 
     async def connect(self):
@@ -109,6 +115,41 @@ def _command(s, home, token, port):
     return command, env
 
 
+async def _ready(process, port):
+    deadline = asyncio.timeout(READY_SECONDS)
+    report = diagnostics.current.get()
+    try:
+        async with deadline:
+            while True:
+                require(process.returncode is None, "BACKEND_FAILED")
+                try:
+                    _, stream = await asyncio.open_connection(LOOPBACK, port)
+                except OSError:
+                    await asyncio.sleep(0.2)
+                else:
+                    stream.close()
+                    await stream.wait_closed()
+                    break
+    except BaseException as exc:
+        if report is not None:
+            if isinstance(exc, TimeoutError) and deadline.expired():
+                report.failure(exc, "reader", "readiness_timeout", int(READY_SECONDS * 1000))
+            else:
+                report.failure(exc, "backend")
+        raise
+    if report is not None:
+        report.update(last_success="ready")
+
+
+async def _discover(upstream):
+    report = diagnostics.current.get()
+    if report is None:
+        await asyncio.wait_for(upstream.discover(), timeout=DISCOVERY_SECONDS)
+    else:
+        await report.wait(upstream.discover, DISCOVERY_SECONDS, "discovery", "discovery_timeout")
+        report.update(last_success="discovered")
+
+
 @asynccontextmanager
 async def _backend(settings, home, token):
     with socket.socket() as listener:
@@ -120,17 +161,7 @@ async def _backend(settings, home, token):
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        async with asyncio.timeout(90):
-            while True:
-                require(process.returncode is None, "BACKEND_FAILED")
-                try:
-                    _, stream = await asyncio.open_connection(LOOPBACK, port)
-                except OSError:
-                    await asyncio.sleep(0.2)
-                else:
-                    stream.close()
-                    await stream.wait_closed()
-                    break
+        await _ready(process, port)
         yield port
     finally:
         if process.returncode is None:
@@ -163,9 +194,11 @@ async def connected(settings, home, *, with_data=False):
             async with stdio_client(params, errlog=log) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
                     upstream = Upstream(client, settings, with_data=with_data)
-                    await asyncio.wait_for(upstream.discover(), timeout=60)
-                    await upstream.connect()
+                    await _discover(upstream)
+                    with diagnostics.validating():
+                        await upstream.connect()
                     try:
                         yield upstream
                     finally:
-                        await upstream.disconnect()
+                        with diagnostics.validating():
+                            await upstream.disconnect()

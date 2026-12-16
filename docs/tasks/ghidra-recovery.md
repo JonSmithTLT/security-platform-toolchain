@@ -12,12 +12,14 @@ For a short job, use the [ordinary export](ghidra-export.md#run-and-verify).
 1. Follow [install and load](reader-component.md#install-on-the-receiving-host)
    and [prove a local import](reader-component.md#prove-a-local-import).
    Keep that Bash session, `tools`, `image` and the `local_run` array.
-2. Read the installed `commands/ghidra_reader/compatibility.json`. The
-   first component candidate is `0.1.0-dev.1`. It adds opt-in recovery
-   without changing ordinary exports. This is an initial development
-   declaration, independent of the integer transfer revision, the MCP
-   server version and the export producer version. An approved image
-   and its exact build fingerprint are still required.
+2. Read the installed `commands/ghidra_reader/compatibility.json`.
+   Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` adds
+   an optional private diagnostic report. This MINOR change preserves
+   ordinary exports, progress, receipts and MCP results. Earlier
+   deliveries still use their own declarations and readers. Component
+   candidates are independent of integer transfer revisions, MCP versions
+   and export producer versions. Require an approved image and its exact
+   build fingerprint.
 3. Check discovery without a connection. An older ordinary delivery can
    keep using the [original workflow](ghidra-export.md). If an explicitly
    selected recovery delivery lacks `version` or its declaration differs,
@@ -50,7 +52,9 @@ the result as private. Keep progress outside the writable mount.
 
 Replace the example selection and record the printed work directory.
 Use an unused output and checkpoint name directly under `/artifacts`.
-This example allows 30 minutes for a single remote session.
+This example allows 30 minutes for a single remote session. To diagnose
+the attempt, see [the optional flags](#diagnose-one-attempt) **before**
+running the capture.
 
 ```bash
 job=$(mktemp -d "$tools/capture.XXXXXXXX")
@@ -82,6 +86,89 @@ result. An engine failure or hard kill can leave it empty.
 | `checking_boundary` | Re-reading the last accepted page from the server. Earlier pages stay provisional until this check passes. |
 | `slow_call`, `call_failed` | Fixed operation name and duration. A successful call taking at least five seconds gets a slow event. |
 | `failed`, `interrupted` | Check the exit code and stdout error. Never use a diagnostic event as approval to resume. |
+
+## Diagnose one attempt
+
+Check support offline and generate a random operation ID once per job.
+Use only opaque, nonsecret IDs with exactly 32 lowercase hex digits.
+Omitting `--operation-id` generates a new one for each report.
+
+```bash
+"${local_run[@]}" "$image" version |
+  jq -e '.result.diagnostics.report == "spt.capture-diagnostic/1" and
+         .result.diagnostics.default == false'
+operation_id=$(python3.11 -I -c 'import secrets; print(secrets.token_hex(16))')
+```
+
+In the example above replace the line invoking `capture` with these
+lines. For an approved retry keep `--resume-sha256 "$receipt"` on the
+invocation and reuse the operation ID with a fresh `attempt` directory.
+The reader assigns a fresh `attempt_id` each time.
+
+```bash
+report="${attempt##*/}.json"
+"${capture[@]}" --diagnostics "/artifacts/$report" --operation-id "$operation_id" \
+  > "$attempt/result.json" 2> "$attempt/progress.jsonl" || rc=$?
+if [[ -f "$job/files/$report" ]]; then
+  jq '{operation_id,attempt_id,last_success,verified,total,publication,terminal_code,
+       primary:.events[0],additional:.events[1:],omitted}' "$job/files/$report"
+fi
+```
+
+**Preflight is strict.** Choose an unused name directly under `/artifacts`,
+separate from the output and checkpoint. Invalid options or occupied
+destinations fail before login with no new report.
+**Late writes are best effort.** The supervisor tries to write one private
+file (0600, at most 16 KiB, requires local hard links). Disk failure, a
+race for the name or a hard kill can leave no report for this attempt.
+Check exit code, stdout and verification for
+the actual outcome. Never use a report as a receipt or authority to retry.
+Limit attempts, follow local retention policy and exclude private reports
+from exports and CI logs.
+
+`started_utc`, `elapsed_ms` and `build_sha256` give the UTC start,
+monotonic duration and reader build when available. `events` is empty
+on ordinary success. The first event is the primary observation. Up to
+seven later events preserve additional evidence, including cleanup
+failures which can change `terminal_code` (public error, `unknown`
+for an unrecognized code, `null` on success). `omitted` counts
+discarded events. Event `verified` is the count at observation. The
+top-level count can advance during shutdown. `publication` is
+`not_attempted`, `unconfirmed` or `confirmed`.
+
+Each event has a sequence, phase, layer and kind. Tool calls have an
+attempt-local `call_id`, fixed `operation` name and, for paged calls,
+the requested `offset` and `limit`. `page_offset` and `page_limit`
+identify the outer listing page. `wait_ms` measures the SDK wait and
+`decode_ms` measures local decoding. `null` means unavailable.
+`request_state` is `answered` for a received MCP result, `unknown` when
+dispatch or outcome cannot be confirmed and `none` outside an observed
+call. Even a returned tool error leaves internal bridge attempts and the
+server outcome unknown. The report excludes raw traffic and error text.
+
+| Observation | Next safe check |
+|---|---|
+| `mcp_tool_error` | The MCP error flag was set. Check tool availability, bridge version and service health. |
+| `provider_error`, `provider_status`, `provider_timeout` | The response signaled an error, a failure status or a timeout status. Correlate authorized provider records by time. A marker alone cannot establish which timer fired. |
+| `connection_reset`, `connection_error`, `connection_failed` | Check connectivity and reconcile remote session state before a new read. |
+| `timeout_exception`, `timeout_unknown` | The timer origin is unknown. Check the observed layer and tool if present. |
+| `readiness_timeout`, `discovery_timeout`, `reader_call_timeout`, `capture_timeout` | Check `timeout_ms` against the reader's backend startup, tool discovery, individual call or whole-session deadline respectively. |
+| `cancelled`, `worker_exit` | Check operator signals, container exit and resources. Wait for the previous session to stop. |
+| `nested_marker`, `invalid_envelope`, `invalid_json`, `invalid_response`, `validation_failed` | A nested marker only identifies a rejected inner object. Verify bridge compatibility, page counts and ordering. Withhold the result. |
+| `program_mismatch`, `revision_mismatch`, `unsafe_working_copy` | Verify the saved identity and working copy. Use a new capture if inputs changed. |
+| `repository_not_found` | List repositories using the same account. Check the exact name and access before choosing a saved program. |
+| `unsupported_address_space` | Stop the export. Check whether the program uses multiple address spaces. This reader requires a single address space. |
+| `invalid_argument` | Check the repository name, absolute saved path and positive revision against the browse result. |
+| `unexpected_session`, `session_ended`, `session_failed` | Verify the previous session has stopped and the reader starts disconnected in its own container. |
+| `other_repository`, `duplicate_name`, `program_limit`, `unknown_program`, `unknown_tool` | Check the selected reader and bridge. A checkpointed export expects one program in a fresh session. |
+| `invalid_destination`, `output_unwritable`, `target_exists` | Check the mapped UID, mount permissions and unused output names. |
+| `export_limit` | Check supported listing and byte limits before choosing a smaller scope. |
+| `configuration_invalid`, `backend_failed`, `bridge_incompatible` | Check mounted settings, offline `doctor` and the matching image and bridge. |
+| `close_failed`, `disconnect_failed`, `io_error`, `invalid_export` | Reconcile cleanup and check storage, permissions and any output offline. |
+| `unexpected_exception`, `upstream_unknown`, `reader_error` or an unfamiliar cause | Preserve the observation and ordinary error for review. Avoid guessing a cause or looping without new durable progress. |
+
+For changed identity, checkpoints and existing destinations follow
+the recovery checks below.
 
 ## Recover after interruption
 
@@ -168,11 +255,11 @@ uses recovery only when the operator passes `export --checkpoint`.
 On the sender, follow [prepare a delivery](reader-component.md#prepare-a-delivery-on-the-sender)
 through the build step. **Replace** its final pack command with the one
 below. Choose a fresh, increasing integer for changed payloads. The
-example uses 2 for a test series whose prior delivery used 1.
+example uses 3 for a test series whose prior recovery delivery used 2.
 
 ```bash
 python3.11 -B -E -s scripts/reader_component.py pack --engine "$engine" \
-  --with-recovery --version 2 --profile "$profile" \
+  --with-recovery --version 3 --profile "$profile" \
   --build-receipt "$work/reader.json" --delivery "$work/delivery" |
   tee "$work/receipt.json"
 ```

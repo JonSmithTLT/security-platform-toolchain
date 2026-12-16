@@ -13,7 +13,7 @@ from contextlib import suppress
 
 from common.write_export import encode
 
-from . import checkpoint, service
+from . import checkpoint, diagnostics, service
 from .config import ReaderError, require
 
 
@@ -28,6 +28,8 @@ def _worker(home, args, spool, journal, reply):
         spool.flush()
         result = {"selected": selected}
     except BaseException as exc:
+        if report := diagnostics.current.get():
+            report.failure(exc, "session")
         code = service.error_code(exc)
         journal.event("failed", code=code)
         result = {"error": code}
@@ -71,6 +73,9 @@ def _supervise(worker, journal, seconds):
                 break
         if cancelled or time.monotonic() >= deadline:
             code = "CANCELLED" if cancelled else "CAPTURE_TIMEOUT"
+            if report := diagnostics.current.get():
+                report.interrupted("cancelled" if cancelled else "capture_timeout",
+                                   None if cancelled else seconds * 1000)
             # Capture which operation stalled but refresh counters only once
             # the child can no longer advance or write progress to stderr.
             with suppress(ValueError, KeyError, TypeError):
@@ -83,6 +88,8 @@ def _supervise(worker, journal, seconds):
         try:
             if worker.pid is not None:
                 _stop(worker)
+                if worker.exitcode and code is None and (report := diagnostics.current.get()):
+                    report.interrupted("worker_exit")
                 if code is not None:
                     with suppress(OSError, ValueError):
                         journal.last_call()

@@ -1,16 +1,15 @@
-"""Old contracts and first opt-in reader declaration on Linux."""
+"""Old contracts and opt-in reader capabilities on Linux."""
 
 import argparse
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
 import pytest
 
 from commands.ghidra_reader import __main__ as cli
-from commands.ghidra_reader import build, checkpoint, responses, routes, runtime, service, snapshot
+from commands.ghidra_reader import build, checkpoint, diagnostics, responses, routes, runtime, service, snapshot
 from scripts import reader_component as sender
 from test_reader_snapshot import Listing, stage
 
@@ -19,9 +18,9 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     expected = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
-    # No integer-to-SemVer conversion, previous release or implicit promotion.
-    assert expected["previous"] is None and expected["change"] == "initial"
-    assert re.fullmatch(r"0\.1\.0-dev\.[1-9][0-9]*", expected["candidate"])
+    # A new opt-in capability advances the minor version even in the preview channel.
+    assert expected["previous"] == "0.1.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.2.0-dev.1"
     assert expected["legacy_impact"] == "additive" and "opt in" in expected["reason"]
     assert expected["platform"] == "linux/amd64"
     monkeypatch.setattr(service, "execute", lambda *_: pytest.fail("unexpected session"))
@@ -72,12 +71,36 @@ def test_recovery_contract_requires_explicit_selection():
     parser, request = export_options()
     args = parser.parse_args(request)
     assert args.checkpoint is args.resume_sha256 is args.timeout_seconds is None
+    assert args.diagnostics is args.operation_id is None
     args = parser.parse_args(request + ["--checkpoint", "/artifacts/pages", "--timeout-seconds", "31"])
     assert args.checkpoint == Path("/artifacts/pages") and args.timeout_seconds == 31
 
 
+def test_legacy_output_abbreviation_remains_required_and_unambiguous():
+    parser, request = export_options()
+    without_output = request[:-2]
+    assert parser.parse_args(without_output + ["--o", request[-1]]) == parser.parse_args(request)
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(without_output + ["--operation-id", "f" * 32])
+    assert exc.value.code == 2
+
+
+def test_diagnostics_contract_and_build_inputs():
+    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["diagnostics"]
+    assert "commands/ghidra_reader/diagnostics.py" in build.SOURCES
+    assert info == {"stability": "experimental", "default": False,
+                    "enable": "export --checkpoint --diagnostics", "correlate": "--operation-id",
+                    "report": diagnostics.SCHEMA, "max_bytes": diagnostics.MAX_BYTES,
+                    "max_events": diagnostics.MAX_EVENTS}
+    parser, request = export_options()
+    args = parser.parse_args(request + ["--checkpoint", "/artifacts/pages", "--diagnostics",
+                                       "/artifacts/report.json", "--operation-id", "f" * 32])
+    assert args.diagnostics == Path("/artifacts/report.json") and args.operation_id == "f" * 32
+
+
 @pytest.mark.parametrize("option,value", [
     ("--checkpoint", "/artifacts/pages"), ("--timeout-seconds", "60"), ("--resume-sha256", "e" * 64),
+    ("--diagnostics", "/artifacts/report.json"), ("--operation-id", "b" * 32),
 ])
 def test_no_ambiguous_resume_options(option, value):
     parser, request = export_options()

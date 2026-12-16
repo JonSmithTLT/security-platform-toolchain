@@ -1,11 +1,11 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.1.0-dev.1",
-  "previous": null,
-  "change": "initial",
+  "candidate": "0.2.0-dev.1",
+  "previous": "0.1.0-dev.1",
+  "change": "minor",
   "legacy_impact": "additive",
-  "reason": "First component declaration. Existing callers keep the same defaults. Operators can opt in to bounded capture and verified resume.",
+  "reason": "Operators can opt in to a separate diagnostic report for checkpointed exports. Existing callers keep their defaults, results and progress format.",
   "platform": "linux/amd64",
   "contracts": {
     "mcp_server_version": "1.0.0",
@@ -41,5 +41,14 @@
       "default": 3600,
       "max": 86400
     }
+  },
+  "diagnostics": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "export --checkpoint --diagnostics",
+    "correlate": "--operation-id",
+    "report": "spt.capture-diagnostic/1",
+    "max_bytes": 16384,
+    "max_events": 8
   }
 }
