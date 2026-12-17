@@ -1,0 +1,98 @@
+{
+  "format": "spt.file-jobs/1",
+  "roles": {
+    "reporting": {
+      "version": 1,
+      "title": "Validate a job report with six pinned wheels",
+      "requires": {},
+      "guide": "docs/tasks/reporting-component.md",
+      "files": [
+        "images/schema-validator/schema-validator.py",
+        "schemas/job-report.schema.json",
+        "schemas/tool-result.schema.json",
+        "schemas/artifact-manifest.schema.json",
+        "examples/validate-job-report/valid/job-report.json",
+        "examples/validate-job-report/invalid/job-report.json"
+      ]
+    },
+    "job-output": {
+      "version": 1,
+      "title": "Shared file job support only (select a task to run)",
+      "requires": {
+        "reporting": 1
+      },
+      "guide": "docs/tasks/file-jobs.md",
+      "files": [
+        "common/emit-job-report.py",
+        "common/emit-artifact-manifest.py",
+        "scripts/file_jobs.py",
+        "catalog/file-jobs.json"
+      ]
+    },
+    "report-convert": {
+      "version": 1,
+      "title": "Convert saved tool reports to JSON and SARIF",
+      "requires": {
+        "job-output": 1
+      },
+      "guide": "docs/tasks/file-conversion.md",
+      "module": "commands/file_jobs/convert.py",
+      "commands": {
+        "convert": "result-normalizers"
+      },
+      "files": [
+        "images/result-normalizers/result-normalizers.py"
+      ]
+    },
+    "documents": {
+      "version": 1,
+      "title": "Export text, build a local index or reopen a cited result",
+      "requires": {
+        "job-output": 1
+      },
+      "guide": "docs/tasks/file-documents.md",
+      "module": "commands/file_jobs/documents.py",
+      "commands": {
+        "export": "intel-ingest",
+        "index": "rag-indexer",
+        "query": "search-documents"
+      },
+      "files": [
+        "images/intel-ingest/intel-ingest.py",
+        "images/rag-indexer/rag-indexer.py",
+        "images/rag-indexer/search-documents.py",
+        "examples/file-jobs/documents.sh"
+      ]
+    },
+    "source-diff": {
+      "version": 1,
+      "title": "Compare local commits, a worktree or a source-only folder",
+      "requires": {
+        "job-output": 1
+      },
+      "guide": "docs/tasks/file-diff.md",
+      "module": "commands/file_jobs/diff.py",
+      "commands": {
+        "diff": "diff-impact"
+      },
+      "files": [
+        "images/diff-impact/diff-impact.py"
+      ]
+    },
+    "qa-checks": {
+      "version": 1,
+      "title": "Run file and text assertions with per-case results",
+      "requires": {
+        "job-output": 1
+      },
+      "guide": "docs/tasks/file-evaluation.md",
+      "module": "commands/file_jobs/evaluate.py",
+      "commands": {
+        "eval": "eval-runner"
+      },
+      "files": [
+        "images/eval-runner/eval-runner.py"
+      ]
+    }
+  }
+}
