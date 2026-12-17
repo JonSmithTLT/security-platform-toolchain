@@ -5,6 +5,8 @@
 scripts/spt text eol=lf
 Dockerfile text eol=lf
 images/ghidra-mcp/Dockerfile.reader text eol=lf
+images/python-runtime/Dockerfile.offline text eol=lf
+requirements/py311-wheels.sha256 text eol=lf
 commands/ghidra_reader/*.java text eol=lf
 examples/ghidra-reader/temperature.c text eol=lf
 Makefile text eol=lf

@@ -66,8 +66,9 @@ rollback. Never use a preview as an installation catalog.
   `sender.image_recipes` is empty for file-only plans. For
   the reader follow the [isolated build procedure](ghidra-reader.md).
 * `comparison` lists the 32 literal Make names and their direct Make
-  prerequisites. It also lists two alternate recipes (Rocky Native and
-  the reader) and the external browser pinned in frontend qualification.
+  prerequisites. It also lists the alternate recipes for Rocky Native, the
+  reader and the [staged Python parent](offline-python-runtime.md), plus
+  the external browser pinned in frontend qualification.
   These have separate identities from the standard Make images.
   Building an image can need intermediate targets. Those targets do
   not become separate receiver selections.

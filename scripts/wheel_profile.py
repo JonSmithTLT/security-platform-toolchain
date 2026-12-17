@@ -19,7 +19,15 @@ from packaging.version import Version
 
 
 LOCKS = Path(__file__).resolve().parents[1] / "requirements" / "py311"
-GROUPS = {"reporting": "core-python", "security-research": "security-research-python", "rag": "rag-light"}
+# Outside py311/ so the legacy carrier never overlays this ledger with unrelated staged locks.
+CHECKSUMS = LOCKS.parent / "py311-wheels.sha256"
+# Reporting can reuse the runtime supply, but has its own six-wheel identity.
+GROUPS = {
+    "reporting": "core-python",
+    "runtime": "core-python",
+    "security-research": "security-research-python",
+    "rag": "rag-light",
+}
 REPORTING = {"attrs", "jsonschema", "jsonschema-specifications", "referencing", "rpds-py", "typing-extensions"}
 PLATFORMS = [f"manylinux_2_{minor}_x86_64" for minor in range(5, 18)] + [
     "manylinux1_x86_64", "manylinux2010_x86_64", "manylinux2014_x86_64",
@@ -88,6 +96,9 @@ def check_metadata(path, name, version):
                  if item.filename.partition("/")[0].endswith(".dist-info")}
         require(len(roots) == 1, f"expected one metadata directory for {name}")
         root = roots.pop()
+        distribution, sep, release = root.removesuffix(".dist-info").rpartition("-")
+        require(sep and canonicalize_name(distribution, validate=True) == name and str(Version(release)) == version,
+                f"wrong metadata directory for {name}")
 
         def headers(kind):
             entries = [item for item in archive.infolist() if item.filename == f"{root}/{kind}"]
