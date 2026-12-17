@@ -22,6 +22,7 @@ bundle loader.
 | What you have | Where to start | First useful check |
 |---|---|---|
 | Offline text, reports, local source or QA cases | [Choose file jobs](docs/tasks/file-jobs.md) | Convert reports, export and search text, compare paths or verify file contents without loading an image. |
+| A complete job, local package list or file transfer | [Check a job](docs/tasks/file-validation.md), [look up name candidates](docs/tasks/file-candidates.md) or [verify an inventory](docs/tasks/file-inventory.md) | Verify a producer receipt, select a dated data snapshot or compare file paths, lengths and hashes offline. |
 | The opt-in research kit and a trusted receipt | [Check the starter and select tasks](docs/tasks/research-delivery.md) | Verify the installed files, check a Git line or reopen a saved citation without the drive. Senders can [preview the selection](docs/tasks/delivery-plan.md) and [leave the reader image behind](docs/tasks/research-delivery.md#transfer-only-the-file-jobs). |
 | `spt`, `catalog.json` and `parts/` | [Choose a task](docs/tasks/receiver-tasks.md) with `spt init` | Review required parts, sizes and paths. After approval, run the first check in the installed guide. |
 | A previous installation | [Run `spt tasks` without the transfer drive](docs/tasks/receiver-tasks.md#come-back-without-the-transfer-drive) | Verify installed files and find the next check. [Compare a new delivery](docs/tasks/receiver-tasks.md#compare-a-later-delivery) to see missing parts and reusable prerequisites before updating. |
@@ -375,7 +376,8 @@ advisory severity. These counts do not establish which versions are affected.
 parses YAML, runs declared containers, passes artifact directories, checks
 expected artifacts, validates declared JSON schemas, and emits
 `pipeline-report.json`. It does not create canonical findings or write platform
-state.
+state. For a local review without an image engine see the [file versions
+of dependency triage and release evidence review](examples/pipelines/README.md).
 
 ```bash
 make pipeline-validate PIPELINE_FILE=examples/pipelines/pipeline-smoke.yaml
