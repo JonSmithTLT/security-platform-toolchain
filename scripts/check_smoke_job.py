@@ -89,13 +89,14 @@ def check_manifest(root, job_id):
         with path.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
-        expect(entry, size_bytes=path.stat().st_size, sha256=digest.hexdigest())
+        try:
+            expect(entry, size_bytes=path.stat().st_size, sha256=digest.hexdigest())
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
 
 
-def check_validation(root, output, job_id, name):
-    validator = check_report(output / "job-report.json", job_id, "schema-validator", "success")
-    summary = read(output / "results/schema-validator/raw/validation-summary.json")
-    # The validator works in the read-only producer mount, so paths are relative.
+def required_validations(root, name, *schema_dirs):
+    """Coverage is independent of the validator's decision to include a file."""
     required = {
         "job-report.json": "job-report.schema.json",
         "manifest.json": "artifact-manifest.schema.json",
@@ -110,8 +111,16 @@ def check_validation(root, output, job_id, name):
         required[path.relative_to(root).as_posix()] = "tool-result.schema.json"
     for path in root.glob("results/*/normalized/*.json"):
         schema = path.stem + ".schema.json"
-        if (SCHEMAS / schema).is_file():
+        if any((directory / schema).is_file() for directory in schema_dirs):
             required[path.relative_to(root).as_posix()] = schema
+    return required
+
+
+def check_validation(root, output, job_id, name):
+    validator = check_report(output / "job-report.json", job_id, "schema-validator", "success")
+    summary = read(output / "results/schema-validator/raw/validation-summary.json")
+    # The validator works in the read-only producer mount, so paths are relative.
+    required = required_validations(root, name, SCHEMAS)
 
     expect(summary, target=".", validated_count=len(required), error_count=0)
     expect(validator, validated_count=len(required), error_count=0)

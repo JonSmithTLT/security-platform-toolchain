@@ -2,6 +2,20 @@
 
 Use the [functional smoke target](../../README.md#run-functional-smoke-tests) on a disposable Linux runner with Bash, Python 3, Docker, the matching image set and the staged data directory. The [driver](run-functional-smoke.sh) creates its own fixtures. It replaces `artifacts/functional-smoke` at startup, including when the offline egress audit reruns it. Copy any evidence you need before the next run.
 
+## Choose the validator
+
+The default driver uses the validator image. For the optional file
+validator, set `SPT_FILE_VALIDATOR_PYTHON` to the absolute Python
+executable of a verified reporting environment (for example
+`export SPT_FILE_VALIDATOR_PYTHON="$tools/env/bin/python"` after
+[file setup](../../docs/tasks/file-jobs.md)). Use a trusted checkout.
+The [host validator](../../docs/tasks/file-validation.md) checks the
+same fixture coverage and manifest, plus agreement between inline and
+separate results. It rejects links and incomplete or changing input.
+A failed check stops the driver. Unset the variable to return to the
+image checker. The other driver steps still require Docker. The standalone
+`validate --smoke` command covers the validation step only.
+
 ## Inspect one result
 
 After a run reaches the evaluation step, use these paths from the repository root.
@@ -19,7 +33,7 @@ The first report must name `functional-eval-runner`, report `success` and show o
 ## Interpret the checks
 
 - A nonzero producer or validator command stops the run. Inspect the last job's logs. A command that stops early may leave incomplete artifacts.
-- The [checker](../../scripts/check_smoke_job.py) mounts the producer directory read-only, starts the validator in that directory and writes to a fresh `validation/<fixture>/` directory. Paths in the summary are relative to the producer. The producer report must match the original job ID, tool, expected status and manifest checksum. A reported nonzero exit code also fails the check.
+- The default [checker](../../scripts/check_smoke_job.py) mounts the producer directory read-only, starts the validator in that directory and writes to a fresh `validation/<fixture>/` directory. Paths in the summary are relative to the producer. The producer report must match the original job ID, tool, expected status and manifest checksum. A reported nonzero exit code also fails the check.
 - The checker compares every artifact with the manifest by path, size and digest. All producers except the legacy C/C++ and secrets wrappers must supply their tool result. The normalizer must supply both its aggregate and the converted Semgrep result. Zero validations, omitted checks, duplicate paths or schema errors fail the run. See the [job report guide](../../docs/tasks/validate-job-report.md) for a single-file example.
 - Two negative controls require a producer status of `failure` and matching fixture evidence. The `secrets` job must identify the synthetic sample file. The `replay-runner` job must report the single expected fixture outcome. A command error cannot satisfy either check.
 - Semgrep's original output stays in `semgrep/`. Its separate conversion job writes to `normalizers/`, including `normalizers/results/semgrep/tool-result.json`.

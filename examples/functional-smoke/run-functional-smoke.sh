@@ -83,8 +83,14 @@ assert_contract() {
         printf 'missing expected results directory: %s/results\n' "${dir}" >&2
         exit 1
     fi
-    python3 "${ROOT_DIR}/scripts/check_smoke_job.py" "${name}" "${dir}" \
-        "${OUT_DIR}/validation/${name}" "$(image schema-validator)"
+    if [[ -n "${SPT_FILE_VALIDATOR_PYTHON:-}" ]]; then
+        JOB_ID="functional-${name}-validator" "${SPT_FILE_VALIDATOR_PYTHON}" -I -B \
+            "${ROOT_DIR}/scripts/file_jobs.py" validate --smoke "${name}" --input "${dir}" \
+            --artifacts "${OUT_DIR}/validation/${name}"
+    else
+        python3 "${ROOT_DIR}/scripts/check_smoke_job.py" "${name}" "${dir}" \
+            "${OUT_DIR}/validation/${name}" "$(image schema-validator)"
+    fi
 }
 
 write_coverage_inventory() {

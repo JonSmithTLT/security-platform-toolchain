@@ -1,8 +1,8 @@
 # Choose offline file jobs
 
-Bring just the jobs you need. These commands use ordinary files, the
-same Python workers as the images and six reporting wheels. They run
-as your account. Use trusted inputs, including any Git configuration
+Bring just the jobs you need. These commands use ordinary files, shared
+Python workers and six reporting wheels. They run as your account.
+Use trusted inputs, including any Git configuration
 and file paths in QA cases. Keep private reports on private storage.
 
 | Select in setup | Run | First useful check |
@@ -11,12 +11,20 @@ and file paths in QA cases. Keep private reports on private storage.
 | `report-convert` | `convert` | Check a saved report against its JSON and SARIF projections. |
 | `source-diff` | `diff` | Distinguish a committed edit from the working tree. |
 | `qa-checks` | `eval` | Run one passing and one failing file assertion. |
+| `report-directory` | `validate` | Check producer identity, required artifacts and a trusted manifest. |
+| `candidate-lookup` | `candidates` | Compare a dependency list with a separately dated index. |
+| `file-inventory` | `inventory`, `verify` | Transfer files and reject an altered or missing file. |
 
 Use Linux x86-64 with glibc 2.17 or later (the wheel target is
 `manylinux_2_17_x86_64`), CPython 3.11, `venv`, Bash, GNU coreutils and
 `jq`. Git comparisons need a local Git executable in `/usr/bin` or
 `/bin`. Only document indexing and queries need SQLite FTS5. No job
 requires a model, image pull, Internet access or a running service.
+Candidate lookup needs Python's SQLite module and a separate data
+directory. See `docs/tasks/file-candidate-data.md` in the candidate
+component for a synthetic example and data-only updates. Optional
+`inventory --inspect` needs `file` with magic data and GNU `strings`.
+For a previous file delivery see [upgrade](#upgrade-an-installation-with-job-output-1).
 
 ## First visit
 
@@ -39,6 +47,7 @@ tools=$(mktemp -d "$HOME/file-jobs.XXXXXXXX")
 echo "$tools"
 install -m 0600 "${receipt:?}" "$tools/receipt.json"
 install -m 0600 "${media:?}/spt" "$tools/spt"
+install -m 0600 "$media/START-HERE.md" "$tools/START-HERE.md"
 trusted() {
     jq -er ".result.$1 | select(test(\"^[0-9a-f]{64}$\"))" "$tools/receipt.json"
 }
@@ -46,7 +55,7 @@ catalog_sha=$(trusted sha256)
 launcher_sha=$(trusted launcher_sha256)
 start_sha=$(trusted start_sha256)
 printf '%s  %s\n' "$launcher_sha" "$tools/spt" \
-    "$catalog_sha" "$media/catalog.json" "$start_sha" "$media/START-HERE.md" \
+    "$catalog_sha" "$media/catalog.json" "$start_sha" "$tools/START-HERE.md" \
     | sha256sum --strict --check -
 root="$tools/components"
 spt=(python3.11 -I "$tools/spt")
@@ -54,8 +63,8 @@ spt=(python3.11 -I "$tools/spt")
 ```
 
 Choose one or more available IDs from the table. The example selects
-documents. To choose all four set
-`chosen=(documents report-convert source-diff qa-checks)`. Setup adds
+documents. To choose all seven set
+`chosen=(documents report-convert source-diff qa-checks report-directory candidate-lookup file-inventory)`. Setup adds
 `job-output` and `reporting` automatically. Selecting only the shared
 runner gives no runnable jobs. Review the destination,
 components, guide paths, sizes and digests before applying.
@@ -90,20 +99,24 @@ pip=("$tools/env/bin/python" -I -m pip --isolated --disable-pip-version-check --
 ## Return without the drive
 
 Disconnect the media. In a fresh Bash session set `tools` to the
-saved absolute path. Keep this directory, its original receipt and
+saved absolute path. For a fresh install leave `file_record` unset.
+After an upgrade set it to the saved upgrade directory. Each installation
+or upgrade record retains `START-HERE.md`. Check its hash against that
+record's `result.start_sha256` before following it offline.
+Keep this directory, its original receipt and
 your inputs and data private. Repeat these checks after any change.
 
 ```bash
 set -euo pipefail
 umask 077
 root="${tools:?}/components"
-receipt="$tools/receipt.json"
+receipt="${file_record:-$tools}/receipt.json"
 launcher="$tools/spt"
 launcher_sha=$(jq -er '.result.launcher_sha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
 runner_sha=$(jq -er '.result.runner_sha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
 printf '%s  %s\n' "$launcher_sha" "$launcher" | sha256sum --strict --check -
 spt=(python3.11 -I "$launcher")
-common=$(jq -er '.result.active["job-output"].path | select(type=="string")' "$tools/applied.json")
+common=$(jq -er '.result.active["job-output"].path | select(type=="string")' "${file_record:-$tools}/applied.json")
 runner="$common/scripts/file_jobs.py"
 printf '%s  %s\n' "$runner_sha" "$runner" | sha256sum --strict --check -
 jobs=("$tools/env/bin/python" -I -B "$runner" --root "$root" --launcher "$launcher" --receipt "$receipt")
@@ -120,6 +133,10 @@ repeat the return block through the `jobs=(...)` line, then run the
 unaffected command directly. Stop if any of its checks fail.
 `check` also compares installed Python distribution versions with
 the approved profile. Only active tasks covered by this receipt appear.
+The same receipt must cover every task used in a pipeline. For separate
+deliveries ask for a combined receipt matching the installed identities.
+A new receipt with identical components can be used without reinstalling
+them. Keep the old receipts and verify the new one independently.
 These checks do not run a workload. Before relying on the job run the
 guide's positive and negative examples. Use `"${jobs[@]}" diff --help`
 for individual command options when that role is selected.
@@ -147,6 +164,16 @@ The historical Docker example `re-export-rag.yaml` mounts exporter
 output at `/workspace` and supplies no chunk file to the indexer.
 Its optional step cannot prove this handoff. The file example accepts
 text. Saved Ghidra listings still use the separate saved-jobs workflow.
+
+## Review a set of files
+
+For release evidence, use `validate --mode schemas` on the directory.
+Check the list of skipped files. For a completed job use `validate`
+with the expected job ID, tool and independent manifest digest.
+Use `inventory` and `verify` for file transfer. See the individual
+guides from `check` for worked examples. For a candidate lookup handoff
+select all three new tasks and follow `docs/tasks/file-candidate-data.md`
+in the candidate component. The pipeline records each step separately.
 
 ## Read a job from an application
 
@@ -202,7 +229,7 @@ applying it. An earlier plan cannot authorize a different selection.
 
 ```bash
 plan=$(jq -er --slurpfile approved "$qa_receipt" '
-    .result | select(.changes=={"qa-checks":[null,1]}) | .proposed as $items |
+    .result | select(.changes=={"qa-checks":[null,2]}) | .proposed as $items |
     select(["reporting","job-output","qa-checks"] |
         all($items[.].sha256 == $approved[0].result.component_sha256[.])) |
     .plan_sha256' "$tools/add.json")
@@ -223,6 +250,97 @@ using the prior receipt and compatible environment. Rollback affects one
 component selection. Environments, jobs and databases retain their own
 state. The old image commands remain available.
 
+## Upgrade an installation with job-output 1
+
+Keep the original tools directory, approved receipts, environment and
+applied record. Pause jobs and further updates. This walkthrough covers a
+dedicated file-job root at revision 1 of the runner. It keeps every active
+task and adds the three new choices. To add fewer, edit `extra`. Use a
+fresh root instead if the launcher, wheel profile or reporting identity
+differs, if the root is shared with another kit or if prior state is missing.
+
+Run the return checks with the **old** receipt first. Set `media` to the
+new transfer and `next_receipt` to its separately trusted receipt. Verify
+the new starter against `result.start_sha256` before reading it. Request
+a single catalog covering **all** your active tasks plus your additions.
+The old tasks pin the previous runner. Upgrading one of them in isolation
+would leave incompatible requirements. Component revisions are install
+identifiers. No previously distributed files have been renumbered.
+
+```bash
+set -euo pipefail
+umask 077
+extra=(report-directory candidate-lookup file-inventory)
+upgrade=$(mktemp -d "$tools/upgrade.XXXXXXXX")
+echo "$upgrade"
+install -m 0600 "${next_receipt:?}" "$upgrade/receipt.json"
+install -m 0600 "${media:?}/START-HERE.md" "$upgrade/START-HERE.md"
+start_sha=$(jq -er '.result.start_sha256 | select(test("^[0-9a-f]{64}$"))' "$upgrade/receipt.json")
+printf '%s  %s\n' "$start_sha" "$upgrade/START-HERE.md" | sha256sum --strict --check -
+"${spt[@]}" status --root "$root" --json > "$upgrade/before.json"
+jq -e --slurpfile old "$receipt" --slurpfile state "$upgrade/before.json" '
+    .result as $r | $old[0].result as $p | $state[0].result.active as $a |
+    .status=="ok" and $r.kind=="file-jobs" and $r.launcher_sha256==$p.launcher_sha256
+    and $r.profile_sha256==$p.profile_sha256 and $r.versions["job-output"]==2
+    and $a.reporting.sha256==$r.component_sha256.reporting
+    and $a["job-output"].version==1 and $a["job-output"].sha256==$p.component_sha256["job-output"]
+    and ($a|keys - ["reporting","job-output"] | length>0 and
+        all(.[]; .=="documents" or .=="qa-checks" or .=="source-diff" or .=="report-convert"))' \
+    "$upgrade/receipt.json"
+prior=$(jq -er '.result.active | keys - ["job-output","reporting"] | .[]' "$upgrade/before.json")
+mapfile -t retained <<<"$prior"
+new_sha=$(jq -er '.result.sha256 | select(test("^[0-9a-f]{64}$"))' "$upgrade/receipt.json")
+update=(update "${media:?}" --root "$root" --sha256 "$new_sha" --json --select "${retained[@]}" "${extra[@]}")
+"${spt[@]}" "${update[@]}" | tee "$upgrade/preview.json"
+```
+
+Compare `changes` with your request. Expect `job-output` and all old
+tasks to change from 1 to 2. New choices start at 1. The runner now
+checks a command map in each task against `result.tasks` in the trusted
+receipt, so adding future choices need not change the shared component.
+The verified six-wheel component stays at 1 and can be omitted from
+the drive when bringing only `START-HERE.md`, `catalog.json` and the changed parts.
+
+```bash
+plan=$(jq -er --slurpfile receipt "$upgrade/receipt.json" '
+    .result | select(.changes["job-output"]==[1,2] and (.changes|has("reporting")|not)) |
+    select(.proposed | to_entries | all(.value.sha256==$receipt[0].result.component_sha256[.key]))
+    | .plan_sha256' "$upgrade/preview.json")
+"${spt[@]}" "${update[@]}" --apply "$plan" | tee "$upgrade/applied.json"
+file_record="$upgrade"
+```
+
+Return without the media using the same `tools` and the saved absolute
+`file_record`. Run a known task and its negative control. Keep the latest
+record with your installation. Use a separate trusted receipt for any
+subsequently added task. To undo **this** update, before making any other
+change, preview a rollback and compare with the saved active identities.
+
+```bash
+upgrade="${file_record:?}"
+undo=(rollback --root "$root" --json)
+"${spt[@]}" "${undo[@]}" | tee "$upgrade/rollback.json"
+```
+
+Proceed only if this restores the intended selection.
+
+```bash
+plan=$(jq -er --slurpfile before "$upgrade/before.json" '
+    .result | select(.proposed==$before[0].result.active) | .plan_sha256' "$upgrade/rollback.json")
+"${spt[@]}" "${undo[@]}" --apply "$plan"
+unset file_record
+```
+
+Repeat the original return checks and a known task. Rollback restores
+one selection. It leaves user inputs, candidate snapshots, generated
+reports and inactive files alone. A later selection replaces the undo
+point. After an interruption, run `spt status` with the retained verified
+launcher. If the old set is active, preview again. If the new set matches
+the approved proposal exactly, save a fresh status response as the new
+record's `applied.json` and resume return checks. Stop on any other state
+or a verification failure. Recover in a separate clean root from retained
+approved media, receipts and data.
+
 ## Prepare a delivery on the sender
 
 Start in a trusted Linux source checkout. Use Python 3.11 with the
@@ -232,13 +350,13 @@ six reporting wheels. Keep `folder` set to the profile directory,
 `digest` to its independently approved SHA-256 and `verify_py` to
 the verifier interpreter. Set `delivery` and `receipt` to fresh,
 separate absolute paths in existing directories. Select only needed
-roles. This example prepares all four choices. To send only documents
+roles. This example prepares all seven choices. To send only documents
 use `roles=(documents)`. The other two components are shared prerequisites.
 
 ```bash
 set -euo pipefail
 umask 077
-roles=(documents report-convert source-diff qa-checks)
+roles=(documents report-convert source-diff qa-checks report-directory candidate-lookup file-inventory)
 (
     set -o noclobber
     "${verify_py:?}" -I -B scripts/file_job_pack.py --profile "${folder:?}" \

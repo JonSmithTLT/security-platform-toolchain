@@ -16,24 +16,23 @@
       ]
     },
     "job-output": {
-      "version": 1,
+      "version": 2,
       "title": "Shared file job support only (select a task to run)",
       "requires": {
         "reporting": 1
       },
-      "guide": "docs/tasks/file-jobs.md",
+      "guide": "docs/tasks/file-runner.md",
       "files": [
         "common/emit-job-report.py",
         "common/emit-artifact-manifest.py",
-        "scripts/file_jobs.py",
-        "catalog/file-jobs.json"
+        "scripts/file_jobs.py"
       ]
     },
     "report-convert": {
-      "version": 1,
+      "version": 2,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
-        "job-output": 1
+        "job-output": 2
       },
       "guide": "docs/tasks/file-conversion.md",
       "module": "commands/file_jobs/convert.py",
@@ -45,10 +44,10 @@
       ]
     },
     "documents": {
-      "version": 1,
+      "version": 2,
       "title": "Export text, build a local index or reopen a cited result",
       "requires": {
-        "job-output": 1
+        "job-output": 2
       },
       "guide": "docs/tasks/file-documents.md",
       "module": "commands/file_jobs/documents.py",
@@ -65,10 +64,10 @@
       ]
     },
     "source-diff": {
-      "version": 1,
+      "version": 2,
       "title": "Compare local commits, a worktree or a source-only folder",
       "requires": {
-        "job-output": 1
+        "job-output": 2
       },
       "guide": "docs/tasks/file-diff.md",
       "module": "commands/file_jobs/diff.py",
@@ -80,10 +79,10 @@
       ]
     },
     "qa-checks": {
-      "version": 1,
+      "version": 2,
       "title": "Run file and text assertions with per-case results",
       "requires": {
-        "job-output": 1
+        "job-output": 2
       },
       "guide": "docs/tasks/file-evaluation.md",
       "module": "commands/file_jobs/evaluate.py",
@@ -93,6 +92,66 @@
       "files": [
         "images/eval-runner/eval-runner.py"
       ]
+    },
+    "report-directory": {
+      "version": 1,
+      "title": "Check a report, a complete job or a smoke fixture",
+      "requires": {
+        "job-output": 2
+      },
+      "guide": "docs/tasks/file-validation.md",
+      "module": "commands/file_jobs/validate.py",
+      "commands": {
+        "validate": "schema-validator"
+      },
+      "files": [
+        "scripts/check_smoke_job.py",
+        "schemas/candidate-correlations.schema.json",
+        "schemas/capability.schema.json",
+        "schemas/corpus-summary.schema.json",
+        "schemas/crash-triage.schema.json",
+        "schemas/crashes.schema.json",
+        "schemas/fuzz-campaign.schema.json",
+        "schemas/harness-manifest.schema.json",
+        "schemas/pipeline.schema.json",
+        "schemas/platform-handoff-bundle.schema.json",
+        "schemas/protocol-campaign.schema.json",
+        "schemas/replay-result.schema.json",
+        "schemas/spt-export.schema.json",
+        "schemas/vulnerability-enrichments.schema.json"
+      ]
+    },
+    "candidate-lookup": {
+      "version": 1,
+      "title": "Look up package names against a separate dated index",
+      "requires": {
+        "job-output": 2
+      },
+      "guide": "docs/tasks/file-candidates.md",
+      "module": "commands/file_jobs/candidates.py",
+      "commands": {
+        "candidates": "dependency-review"
+      },
+      "files": [
+        "scripts/cve-index-smoke.py",
+        "scripts/candidate_data.py",
+        "docs/tasks/file-candidate-data.md",
+        "examples/file-jobs/dependency-triage.sh"
+      ]
+    },
+    "file-inventory": {
+      "version": 1,
+      "title": "Record and verify file sets, sizes and hashes",
+      "requires": {
+        "job-output": 2
+      },
+      "guide": "docs/tasks/file-inventory.md",
+      "module": "commands/file_jobs/inventory.py",
+      "commands": {
+        "inventory": "re-lightweight",
+        "verify": "re-lightweight"
+      },
+      "files": []
     }
   }
 }

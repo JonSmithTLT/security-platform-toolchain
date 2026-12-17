@@ -68,11 +68,17 @@ def compose(args):
         source, packed = Path(temp) / "source", Path(temp) / "delivery"
         for name in entries:
             copy_role(source, name, roles[name])
-        # Carry only the dispatch map at runtime. Updating a leaf's recipe or
-        # revision alone must not change the common runner's installed identity.
-        dispatch = {name: {"commands": item["commands"], "module": item["module"], "guide": item["guide"]}
-                    for name, item in roles.items() if item.get("commands")}
-        (source / "job-output" / CATALOG).write_bytes(spt.encode({"roles": dispatch}))
+        # Bind each command map to the task itself. A new task must not change
+        # the identity of the shared installed runner or other selected tasks.
+        dispatch = {}
+        seen = {"list", "check"}
+        for name in entries:
+            item = roles[name]
+            if item.get("commands"):
+                spt.require(not seen.intersection(item["commands"]), "SELECTION", "Use unique command names.")
+                seen.update(item["commands"])
+                dispatch[name] = {key: item[key] for key in ("commands", "module", "guide")}
+                (source / name / "command-map.json").write_bytes(spt.encode(dispatch[name]))
         deps = source / "reporting/profile"
         shutil.copytree(profile, deps, symlinks=True)
         spt.inventory(deps)
@@ -85,15 +91,17 @@ def compose(args):
             spt.assemble(packed, role, entry, split)
         material = {key: spt.material(item) for key, item in parts.items()}
         common = material["job-output"]
-        guide = common["guide"]
-        shutil.copyfile(source / "job-output" / guide, packed / "START-HERE.md")
+        start = ROOT / "docs/tasks/file-jobs.md"
+        spt.require(start.resolve() == start and start.is_file(), "MISSING_SOURCE", "Restore the setup guide.")
+        shutil.copyfile(start, packed / "START-HERE.md")
         outer = sum((packed / p).stat().st_size for p in ("START-HERE.md", "catalog.json", "spt"))
         receipt.update(
             kind="file-jobs", delivery=str(destination), profile_sha256=args.manifest_sha256,
             component_sha256={k: spt.sha(spt.encode(c)) for k, c in material.items()},
             versions={k: c["version"] for k, c in material.items()},
             runner_sha256=common["files"]["scripts/file_jobs.py"]["sha256"],
-            start_sha256=common["files"][guide]["sha256"],
+            start_sha256=spt.sha((packed / "START-HERE.md").read_bytes()), tasks=dispatch,
+            known_commands=sorted(cmd for item in roles.values() for cmd in item.get("commands", {})),
             transfer_bytes=outer + sum(receipt["payload_bytes"].values()),
         )
         publish(packed, destination)
@@ -112,7 +120,7 @@ def main():
     parser.add_argument("--manifest-sha256", required=True, action=spt.Once)
     parser.add_argument("--delivery", required=True, type=Path, action=spt.Once)
     parser.add_argument("--select", required=True, nargs="+", action=spt.Once,
-                        help="documents, report-convert, source-diff or qa-checks")
+                        help="one or more task IDs from docs/tasks/file-jobs.md")
     try:
         result = compose(parser.parse_args())
     except spt.Problem as exc:

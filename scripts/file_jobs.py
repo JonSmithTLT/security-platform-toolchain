@@ -105,13 +105,26 @@ def installed(options):
 
         paths = {role: verified(role) for role in ("job-output", "reporting")}
         require(paths["job-output"] == BASE, "Resolve the active runner again with spt status.")
-        roles = load(BASE / "catalog/file-jobs.json")["roles"]
+        roles = trusted["tasks"]
+        require(roles.keys() == approved.keys() - paths.keys(),
+                "Use the complete receipt for this selection.", "TRUST_MISMATCH")
+        seen = {"list", "check"}
         for role, entry in roles.items():
-            if options.command in ("list", "check"):
-                if role in active and role in approved:
-                    paths[role] = verified(role)
-            elif options.command in entry["commands"]:
-                paths[role] = verified(role)
+            require(entry["commands"] and not seen.intersection(entry["commands"]),
+                    "Use a delivery with unambiguous commands.", "TRUST_MISMATCH")
+            seen.update(entry["commands"])
+            if ((options.command in ("list", "check") and role in active)
+                    or options.command in entry["commands"]):
+                folder = verified(role)
+                item = active[role]
+                spt.relative(entry["module"])
+                require(entry["module"] in item["files"] and entry["guide"] == item["guide"]
+                        and "command-map.json" in item["files"]
+                        and (folder / "command-map.json").read_bytes() == spt.encode(entry),
+                        f"Restore the matching task receipt for {role}.", "TRUST_MISMATCH")
+                paths[role] = folder
+        if options.command not in seen and options.command in trusted["known_commands"]:
+            raise Problem("NOT_INSTALLED", "Use a verified receipt covering this command and its installation.")
         return paths, roles
     except spt.Problem as exc:
         raise Problem(exc.code, str(exc)) from exc
@@ -141,11 +154,11 @@ class Job:
         output = args.artifacts.absolute()
         require(output == resolved(output) and not os.path.lexists(output),
                 "Choose a new artifact directory without links or '..'.", "NEW_DIRECTORY")
-        selected = resolved(source)
-        require(not output.is_relative_to(selected) and not selected.is_relative_to(output)
-                and not output.is_relative_to(source.absolute())
-                and not any(output.is_relative_to(folder) for folder in protected),
-                "Keep outputs outside the input and installation.", "OVERLAP")
+        inputs = [source, getattr(args, "inventory", None), getattr(args, "data", None)]
+        for path in [p for p in inputs if p is not None] + protected:
+            for folder in (path.absolute(), resolved(path)):
+                require(not output.is_relative_to(folder) and not folder.is_relative_to(output),
+                        "Keep outputs outside all inputs and the installation.", "OVERLAP")
         self.job_id = os.environ.get("JOB_ID") or "unknown"
         self.emitter = SimpleNamespace(**runpy.run_path(str(BASE / "common/emit-job-report.py")))
         require(self.emitter._HAS_JSONSCHEMA, "Install the reporting wheels before running a job.", "RUNTIME")
@@ -237,7 +250,7 @@ def execute():
     parser.add_argument("--root", type=Path, help="private component selection root")
     parser.add_argument("--launcher", type=Path, help="retained spt launcher")
     parser.add_argument("--receipt", type=Path, help="separately trusted file delivery receipt")
-    parser.add_argument("command", help="list, check, convert, export, index, query, diff or eval")
+    parser.add_argument("command", help="list, check or a command shown by list")
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     receiving = any((options.root, options.launcher, options.receipt))
@@ -253,7 +266,7 @@ def execute():
         if options.arguments:
             parser.error(f"{name} takes no extra arguments")
         require(any(role in paths for role in commands.values()),
-                "Select documents, report-convert, source-diff or qa-checks with its matching receipt.",
+                "Select a file job with its matching receipt.",
                 "NO_SELECTED_JOB")
         if name == "check" and receiving:
             check_runtime(paths["reporting"] / "profile")
