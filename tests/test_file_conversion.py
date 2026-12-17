@@ -194,6 +194,17 @@ def test_unsupported_or_malformed_cannot_report_success(tmp_path, name, body, fm
     assert summary["errors"][0]["input"] == str(source)
 
 
+@pytest.mark.parametrize("name", ["sanitizer.log", "valgrind.txt"])
+def test_unreadable_text_is_not_an_empty_success(tmp_path, name):
+    report = tmp_path / name
+    original = b"saved text\n\xff\n"
+    report.write_bytes(original)
+    summary = convert(report, tmp_path / "failed", code=1)
+    assert summary["normalized_count"] == 0 and summary["error_count"] == 1
+    assert "utf-8" in summary["errors"][0]["error"].lower()
+    assert report.read_bytes() == original
+
+
 def test_empty_selection_and_incomplete_batch_differ_from_a_clean_report(tmp_path):
     source = tmp_path / "batch"
     source.mkdir()

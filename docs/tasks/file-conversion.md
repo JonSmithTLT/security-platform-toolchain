@@ -70,6 +70,13 @@ unreadable branch or a symbolic link there fails the batch.
 | `valgrind-text` | `*valgrind*.log`, `*valgrind*.txt` |
 | `afl-crash` | `afl-out/*/crashes/id*` records filename and size only |
 
+Use UTF-8 for JSON, JSONL, sanitizer and Valgrind text reports. The
+file command rejects undecodable text and records a conversion error.
+Preserve the original bytes. If you know the encoding, convert a copy
+and retain the mapping to its source. For workflows that depend on
+replacement characters in sanitizer or Valgrind text, keep using the
+original `run-result-normalizers` wrapper and review the original log.
+
 Gitleaks accepts an empty array or records with a nonblank `RuleID`
 or `rule`. Semgrep records require a nonblank `check_id`. Each SARIF run
 needs a driver name. Send separate reports for different producers
