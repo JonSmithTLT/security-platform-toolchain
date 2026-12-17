@@ -50,11 +50,17 @@ def check_tags(tool, tags):
     spt.require(not existing.intersection(tags), "TAG_EXISTS", "Choose a new tag for the whole build.")
 
 
+def default_driver():
+    # Some Buildx releases have no inspect --format. Accept just one explicit daemon driver.
+    details = engine("docker", "buildx", "inspect", "default")
+    return re.findall(r"(?m)^Driver:[ \t]*(\S+)[ \t]*$", details) == ["docker"]
+
+
 def check_inputs(args, tags):
     if args.engine == "docker":
         spt.require(os.environ.get("BUILDX_BUILDER", "default") == "default" and not os.environ.get("BUILDKIT_HOST")
                     and os.environ.get("DOCKER_BUILDKIT") != "0"
-                    and engine("docker", "buildx", "inspect", "default", "--format", "{{.Driver}}").strip() == "docker",
+                    and default_driver(),
                     "BUILDER", "Use the default Docker daemon builder with BuildKit and preloaded images.")
     check_tags(args.engine, tags.values())
     for ref, digest in ((args.base, args.base_id), (args.python, args.python_id)):

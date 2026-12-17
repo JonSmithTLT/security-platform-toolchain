@@ -113,7 +113,8 @@ needs that domain's kit and trusted receipt.
 
 ## Restore on the disconnected builder
 
-Use a clean, private installation root and a fresh image store. Keep them
+Use ordinary absolute paths without symlinks or `..` segments. Use a
+clean, private installation root and a fresh image store. Keep them
 separate from the incoming drive. Disconnect external access. This also
 covers registry lookups, which a build's `--network=none` alone cannot
 prevent. Work from the verified checkout on the receiving machine.
@@ -217,9 +218,11 @@ results because some wrappers exit zero even for a failed job.
 
 The seventh Make consumer, `symbolic`, installs more OS and Python packages
 on a connected builder. It stays on its existing route. Its availability
-after a new build remains unqualified. If separately prepared, a full
-local image ID without the `sha256:` prefix can replace `--defer-symbolic`
-with `--symbolic ID` for imports and the missing-input diagnostic only.
+after a new build remains unqualified. A separate compatibility check
+requires a child built from this same staged parent with both receipts.
+For that child only, replace `--defer-symbolic` with `--symbolic ID`
+using its full local ID without the `sha256:` prefix. This checks imports
+and the missing-input diagnostic only. The original parent has no receipts.
 
 ## Recovery and extraction
 

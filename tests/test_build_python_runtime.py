@@ -32,8 +32,8 @@ def simulate(monkeypatch, options, existing="", platform="linux amd64", driver="
     def execute(tool, *argv, build=False):
         assert tool == options.engine
         if argv[:2] == ("buildx", "inspect"):
-            assert argv[2] == "default" and tool == "docker"
-            return driver
+            assert argv == ("buildx", "inspect", "default") and tool == "docker"
+            return f"Name:          default\nDriver:        {driver}\n\nNodes:\n"
         if argv[:2] == ("image", "ls"):
             return existing
         if argv[:2] == ("image", "inspect"):
@@ -115,6 +115,15 @@ def test_preflight_stops_before_building(monkeypatch, options, failure):
     with pytest.raises((builder.spt.Problem, ValueError)):
         builder.build(options, {})
     assert not builds
+
+
+@pytest.mark.parametrize("details", [
+    "", "Name: docker", "Driver: docker-container", "Driver: remote\nDriver: docker",
+    "Driver: docker\nDriver: docker", "Driver: docker external",
+])
+def test_docker_builder_requires_an_unambiguous_local_driver(monkeypatch, details):
+    monkeypatch.setattr(builder, "engine", lambda *args: details)
+    assert not builder.default_driver()
 
 
 def test_cli_missing_inputs_are_machine_readable(monkeypatch, capsys):
