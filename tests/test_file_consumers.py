@@ -86,7 +86,7 @@ def test_evidence_walkthrough_requires_an_independent_hash(tmp_path):
     send, receive = blocks(ROOT / "examples/pipelines/README.md")
     evidence, out = tmp_path / "artifacts", tmp_path / "sender"
     shutil.copytree(ROOT / "examples/validate-job-report/valid", evidence)
-    start = 'set -euo pipefail\njobs=("$py" -I -B "$runner")\n'
+    start = 'jobs=("$py" -I -B "$runner")\n'
     env = dict(py=sys.executable, runner=RUNNER)
     digest_line = bash(tmp_path, start + send, out=out, evidence=evidence, **env)[-1]
     inventory = out / "inventory/results/re-lightweight/raw/inventory.jsonl"
@@ -94,6 +94,8 @@ def test_evidence_walkthrough_requires_an_independent_hash(tmp_path):
     inputs = dict(received=tmp_path / "moved", inventory=inventory, approved=digest_line)
     shutil.copytree(evidence, inputs["received"])
     bash(tmp_path, start + receive, review=tmp_path / "review", **inputs, **env)
+    # A failed request must not fall through to a prior successful report.
+    bash(tmp_path, start + receive, failure=True, review=tmp_path / "review", **inputs, **env)
     (inputs["received"] / "unplanned.txt").touch()
     bash(tmp_path, start + receive, failure=True, review=tmp_path / "rejected", **inputs, **env)
 

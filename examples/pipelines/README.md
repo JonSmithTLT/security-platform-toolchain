@@ -41,6 +41,8 @@ to the transferred inventory file, `received` to the copied tree and
 `review` to a fresh output directory.
 
 ```bash
+set -euo pipefail
+umask 077
 JOB_ID=evidence-receive "${jobs[@]}" verify --input "${received:?}" \
     --inventory "${inventory:?}" --inventory-sha256 "${approved:?}" --artifacts "${review:?}"
 jq -e '.status=="success" and .verified' "$review/job-report.json"
