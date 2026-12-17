@@ -71,6 +71,24 @@ directory containing reports. It publishes nothing. This covers the two
 parent choices and a same-engine round trip. Qualify the actual transfer
 and receiving user separately.
 
+Also check **Offline Python parent and six jobs** on applicable pull requests.
+The [staged build](../.github/ci/qualify-python.sh) prepares both inputs
+on a connected host, exercises a wheel transfer through `spt init`, rejects
+an incorrect image ID, then uses local images and disables networking for
+build steps and job containers. Verification reads the full image IDs from
+the immediate build receipt and checks real results and invalid cases.
+The workflow keeps the existing carrier comparison. The new job covers
+the core profile. The optional research and RAG libraries need separate
+[offline installation checks](tasks/wheel-components.md). The symbolic
+image remains unqualified. The GitNexus-only dispatch skips this job.
+
+Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
+x86-64 Docker host as a non-root user with the default BuildKit builder,
+Buildx, Bash, Make, Git, jq, CPython 3.11, venv, pip and sender internet
+access. It leaves local images and a private temporary evidence directory.
+For an actual disconnected builder, transfer the two input images and
+follow the [offline procedure](tasks/offline-python-runtime.md).
+
 ## Frontend qualification
 
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
