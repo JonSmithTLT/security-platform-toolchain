@@ -78,14 +78,18 @@ def test_unverified_inputs_stop_before_build(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(build.subprocess, "run", lambda args, **kwargs: calls.append(args))
     config = profile.load(profile.DEFAULT)
-    with pytest.raises(profile.Incompatible):
+    with pytest.raises(profile.Incompatible, match="Rocky 8 profile requires"):
         build.build(config, tmp_path, "podman")
-    assert calls == [["podman", "image", "inspect", config["python"]["image"]]]
+    assert calls == []
+    with pytest.raises(profile.Incompatible):
+        build.build(config, tmp_path, "podman", base_image="localhost/spt-base-rocky8:test")
+    assert calls == [["podman", "image", "inspect", "localhost/spt-base-rocky8:test"]]
 
 
 @pytest.mark.parametrize("engine,pull", [("podman", "--pull=never"), ("docker", "--pull=false")])
 def test_build_from_local_inputs(tmp_path, monkeypatch, engine, pull):
     config = profile.load(profile.DEFAULT)
+    base_image = "localhost/spt-base-rocky8:test"
     calls = []
 
     def invoke(args, **kwargs):
@@ -96,9 +100,9 @@ def test_build_from_local_inputs(tmp_path, monkeypatch, engine, pull):
 
     monkeypatch.setattr(build.subprocess, "run", invoke)
     monkeypatch.setattr(build, "stage", lambda *args: "candidate")
-    result = build.build(config, tmp_path, engine)
+    result = build.build(config, tmp_path, engine, base_image=base_image)
     assert result == {"image_id": "test-id", "profile_sha256": profile.profile_id(config), "tag": "candidate"}
     assert len(calls) == 2 and calls[1][:2] == [engine, "build"]
-    assert {"--network=none", pull, "READER_BASE=" + config["python"]["image"],
+    assert {"--network=none", pull, "READER_BASE=" + base_image,
             "PROFILE_SHA256=" + result["profile_sha256"]} <= set(calls[1])
     assert not Path(calls[1][-1]).parent.exists()

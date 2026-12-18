@@ -46,7 +46,8 @@ def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     assert set(old["make_images"]) == {p.parent.name for p in ROOT.glob("images/*/Dockerfile")}
     assert old["make_prerequisites"]["ghidra-mcp"] == ["ghidra-base"]
     assert old["make_prerequisites"]["python-runtime"] == ["base", "python-wheelhouse-image"]
-    assert old["alternate_recipes"] == ["images/c-cpp-analysis/Dockerfile.rocky8",
+    assert old["alternate_recipes"] == ["images/base/Dockerfile.rocky8",
+                                        "images/c-cpp-analysis/Dockerfile.rocky8",
                                         "images/ghidra-mcp/Dockerfile.reader",
                                         "images/python-runtime/Dockerfile.offline"]
     assert re.fullmatch(r"mcr\.microsoft\.com/playwright@sha256:[a-f0-9]{64}", old["external_browser"])

@@ -13,6 +13,7 @@ on:
       - commands/saved_changes.py
       - commands/saved_search.files
       - commands/saved_search.py
+      - common/emit-job-report.py
       - common/spt_export.py
       - common/write_export.py
       - docs/contributing/evidence-export.md
@@ -22,10 +23,13 @@ on:
       - docs/tasks/linux-container-access.md
       - docs/tasks/reader-component.md
       - examples/ghidra-reader/temperature.c
+      - images/base/Dockerfile.rocky8
       - images/ghidra-mcp/Dockerfile.reader
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json
+      - schemas/job-report.schema.json
       - schemas/spt-export.schema.json
+      - schemas/tool-result.schema.json
       - scripts/check_runtime_mounts.py
       - scripts/image_component.py
       - scripts/image_config_id.py

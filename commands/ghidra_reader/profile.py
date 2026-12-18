@@ -62,11 +62,21 @@ def load(path):
     fields(config["temurin"], {"version": r"[1-9][0-9](?:\.[0-9]+){0,3}\+[0-9]+", "sha256": DIGEST})
     fields(config["mcp"], {"version": RELEASE, "extension_sha256": DIGEST, "jar_sha256": DIGEST})
     fields(config["python"], {
-        "version": r"3\.11\.[0-9]+",
-        "image": r"docker\.io/library/python@sha256:" + DIGEST,
+        "version": r"3\.11(?:\.[0-9]+)?",
+        "image": r"docker\.io/library/(?:rockylinux:8\.10|python)@sha256:" + DIGEST,
         "lock_sha256": DIGEST,
     })
     return config
+
+
+def python_matches(actual: str, expected: str) -> bool:
+    if expected == "3.11":
+        return bool(re.fullmatch(r"3\.11\.[0-9]+", actual))
+    return actual == expected
+
+
+def uses_rocky_base(config) -> bool:
+    return config["python"]["image"].startswith("docker.io/library/rockylinux:")
 
 
 def profile_id(config):

@@ -13,6 +13,7 @@ from . import profile
 
 
 RECIPE = "images/ghidra-mcp/Dockerfile.reader"
+BASE_RECIPE = "images/base/Dockerfile.rocky8"
 SOURCES = (
     "commands/ghidra_reader/__main__.py",
     "commands/ghidra_reader/compatibility.json",
@@ -20,6 +21,8 @@ SOURCES = (
     "commands/ghidra_reader/install.py",
     "commands/ghidra_reader/runtime.py",
     "commands/ghidra_reader/batch.py",
+    "commands/ghidra_reader/local_batch.py",
+    "commands/ghidra_reader/local_mcp.py",
     "commands/ghidra_reader/SptDescribe.java",
     "commands/ghidra_reader/config.py",
     "commands/ghidra_reader/responses.py",
@@ -35,10 +38,13 @@ SOURCES = (
     "commands/ghidra_reader/transport.py",
     "commands/ghidra_reader/wire.py",
     "common/emit-artifact-manifest.py",
+    "common/emit-job-report.py",
     "common/spt_export.py",
     "common/write_export.py",
     "schemas/artifact-manifest.schema.json",
+    "schemas/job-report.schema.json",
     "schemas/spt-export.schema.json",
+    "schemas/tool-result.schema.json",
 )
 
 
@@ -80,8 +86,15 @@ def stage(config, directory, context):
     return "localhost/spt-ghidra-reader:" + identity[:24]
 
 
-def build(config, directory, engine):
-    base = config["python"]["image"]
+def build(config, directory, engine, *, base_image=None):
+    if base_image is not None:
+        base = base_image
+    elif profile.uses_rocky_base(config):
+        raise profile.Incompatible(
+            f"Rocky 8 profile requires building {BASE_RECIPE} first and passing --base-image"
+        )
+    else:
+        base = config["python"]["image"]
     # Require the selected image to be present before sending a build context.
     subprocess.run([engine, "image", "inspect", base], check=True, stdout=subprocess.DEVNULL)
     digest = profile.profile_id(config)
@@ -101,10 +114,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, default=profile.DEFAULT)
     parser.add_argument("--engine", choices=("podman", "docker"), default="docker")
+    parser.add_argument("--base-image", default=None, help="pre-built local base image (required for Rocky 8 profiles)")
     parser.add_argument("assets", type=Path)
     args = parser.parse_args()
     try:
-        result = build(profile.load(args.profile), args.assets, args.engine)
+        result = build(profile.load(args.profile), args.assets, args.engine, base_image=args.base_image)
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Reader build failed: {exc}\n")
     print(json.dumps(result))

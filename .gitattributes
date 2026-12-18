@@ -4,6 +4,7 @@
 *.py text eol=lf
 scripts/spt text eol=lf
 Dockerfile text eol=lf
+images/base/Dockerfile.rocky8 text eol=lf
 images/ghidra-mcp/Dockerfile.reader text eol=lf
 images/python-runtime/Dockerfile.offline text eol=lf
 requirements/py311-wheels.sha256 text eol=lf

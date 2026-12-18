@@ -1,12 +1,13 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.2.0-dev.1",
-  "previous": "0.1.0-dev.1",
+  "candidate": "0.3.0-dev.1",
+  "previous": "0.2.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Operators can opt in to a separate diagnostic report for checkpointed exports. Existing callers keep their defaults, results and progress format.",
+  "reason": "Operators can opt in to Rocky Linux 8.10 builds, local binary batch analysis/scripts, and guardrailed local-only headless/bridge analyst modes without Ghidra Server writes. Existing callers keep their defaults, results and read-only server contracts.",
   "platform": "linux/amd64",
+  "base_os": "rockylinux-8.10",
   "contracts": {
     "mcp_server_version": "1.0.0",
     "tool_result": "spt.tool-result/1",
@@ -50,5 +51,24 @@
     "report": "spt.capture-diagnostic/1",
     "max_bytes": 16384,
     "max_events": 8
+  },
+  "local_batch": {
+    "stability": "experimental",
+    "default": false,
+    "commands": [
+      "analyze",
+      "run-script"
+    ],
+    "server_access": false
+  },
+  "local_analyst": {
+    "stability": "experimental",
+    "default": false,
+    "commands": [
+      "headless",
+      "bridge"
+    ],
+    "server_writes_allowed": false,
+    "loopback_only": true
   }
 }

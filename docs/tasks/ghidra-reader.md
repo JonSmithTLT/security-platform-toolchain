@@ -10,6 +10,9 @@ session offers six tools. Use [`mcp --with-data`](ghidra-data.md) to add
 `defined_data` and `struct_layout` for comparisons across two handles.
 For an unattended read of a complete listing, use the
 [saved-program export](ghidra-export.md).
+For local binary batch analysis, allowlisted post-scripts, and guardrailed
+local-only `headless`/`bridge` analyst modes (with Ghidra Server writes
+forbidden), see [local Ghidra workflows](ghidra-local.md).
 
 ## Moving from v0.1.2
 
@@ -112,6 +115,8 @@ reader=(python3.11 -m commands.ghidra_reader.profile --profile "$profile")
 cat "$work/plan.json"
 base=$(python3.11 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$work/plan.json")
 podman pull "$base"
+base_tag="localhost/spt-base-rocky8:8.10"
+podman build --pull=never -f images/base/Dockerfile.rocky8 -t "$base_tag" .
 "${reader[@]}" fetch "$work/assets"
 ```
 
@@ -125,7 +130,7 @@ the inputs, build layers, temporary copies and archive.
 ```bash
 "${reader[@]}" check "$work/assets"
 python3.11 -m commands.ghidra_reader.build --engine podman --profile "$profile" \
-  "$work/assets" > "$work/reader.json"
+  --base-image "$base_tag" "$work/assets" > "$work/reader.json"
 python3.11 - "$work/plan.json" "$work/reader.json" <<'PY'
 import json, sys
 plan, built = (json.load(open(name)) for name in sys.argv[1:])

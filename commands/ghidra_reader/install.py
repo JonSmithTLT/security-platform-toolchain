@@ -14,7 +14,7 @@ from . import profile
 def install(expected):
     config = profile.load(profile.DEFAULT)
     profile.require(profile.profile_id(config) == expected, "build profile changed")
-    profile.require(platform.python_version() == config["python"]["version"]
+    profile.require(profile.python_matches(platform.python_version(), config["python"]["version"])
                     and platform.machine() == "x86_64", "unexpected Python or machine")
     directory = Path("/stage/assets")
     inputs = profile.verify(config, directory)

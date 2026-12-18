@@ -35,7 +35,7 @@ def classpath():
 def doctor():
     config = profile.load(profile.DEFAULT)
     profile.require(os.getuid() != 0 and platform.machine() == "x86_64", "wrong user or platform")
-    profile.require(platform.python_version() == config["python"]["version"], "Python mismatch")
+    profile.require(profile.python_matches(platform.python_version(), config["python"]["version"]), "Python mismatch")
     release = profile.properties((JDK / "release").read_bytes())
     app = profile.properties((GHIDRA / "Ghidra/application.properties").read_bytes())
     extension = profile.properties(Path("/opt/extension.properties").read_bytes())

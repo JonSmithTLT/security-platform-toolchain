@@ -15,8 +15,8 @@
     "jar_sha256": "1dc1e0aa7b8f0baafe620168fccc4b868ae61c0cd17b6e531b39e60789c8367a"
   },
   "python": {
-    "version": "3.11.18",
-    "image": "docker.io/library/python@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+    "version": "3.11",
+    "image": "docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b",
     "lock_sha256": "55243346ebdbb73d8c92152abf928b7e3d895326734dca92496c7f71f1c6de51"
   }
 }

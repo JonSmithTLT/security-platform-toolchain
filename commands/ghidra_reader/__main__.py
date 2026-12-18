@@ -1,13 +1,14 @@
-"""Check the image, import local metadata or read saved programs from an authorized server."""
+"""Check the image, import local metadata, analyze locally or read saved programs from an authorized server."""
 
 import argparse
 import asyncio
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
 
-from . import batch, runtime, service
+from . import batch, local_batch, local_mcp, runtime, service
 
 
 def main():
@@ -17,6 +18,8 @@ def main():
     commands.add_parser("doctor", help="verify local versions, compiler and bridge CLI availability")
     local = commands.add_parser("describe", help="import one small local program without analysis")
     local.add_argument("file", type=Path)
+    local_batch.arguments(commands)
+    local_mcp.arguments(commands)
     service.arguments(commands)
     args = parser.parse_args()
     os.umask(0o077)
@@ -29,22 +32,30 @@ def main():
                 result = runtime.doctor()
             elif args.task == "describe":
                 result = batch.describe(args.file)
+            elif args.task in ("analyze", "run-script"):
+                result = local_batch.execute(args)
+            elif args.task in ("headless", "bridge"):
+                return local_mcp.execute(Path(home), args)
             else:
                 result = service.execute(Path(home), args)
+    except local_mcp.LocalMcpError as exc:
+        error = {"code": exc.code, "message": exc.message}
+        print(json.dumps({"status": "error", "result": None, "error": error}), file=sys.stderr)
+        return 1
     except batch.BatchError as exc:
         error = {"code": "import_failed", "message": str(exc)}
         print(json.dumps({"status": "error", "result": None, "error": error}))
         return 1
     except (Exception, asyncio.CancelledError, KeyboardInterrupt) as exc:
         # Child process output can include local paths. Keep it off the wire.
-        if args.task not in ("version", "doctor", "describe"):
+        if args.task not in ("version", "doctor", "describe", "analyze", "run-script"):
             return service.report_failure(args.task, service.error_code(exc))
         error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
         print(json.dumps({"status": "error", "result": None, "error": error}))
         return 1
     if args.task == "mcp":
         return 0
-    if args.task not in ("version", "doctor", "describe", "export", "verify-export"):
+    if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export", "verify-export"):
         print(json.dumps(result, allow_nan=False))
         return 0 if result["status"] in ("ok", "empty") else 1
     print(json.dumps({"status": "ok", "result": result, "error": None}))
