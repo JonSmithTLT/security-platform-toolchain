@@ -78,9 +78,9 @@ def _pkg_version(name: str) -> str:
 
 def _inspect_boofuzz_db(db_path: Path) -> tuple[int, int, list[str]]:
     """Read test case and failure counts directly from Boofuzz's SQLite DB."""
-    if not db_path.is_file():
+    if db_path.is_symlink() or not db_path.is_file():
         return 0, 0, []
-    conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     try:
         cur = conn.cursor()
         tables = {row[0] for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -343,8 +343,12 @@ def _run_campaign(args: argparse.Namespace) -> int:
                     "BOOFUZZ_DB_MISSING",
                     "Boofuzz campaign did not produce a SQLite results database",
                 )
+            if db_files[0].is_symlink() or not db_files[0].is_file():
+                raise qa_tools.QAToolError("SYMLINK_REJECTED", "Refusing symlink Boofuzz results database")
             db_cases, db_failures, db_failing_ids = _inspect_boofuzz_db(db_files[0])
             summary_path = boofuzz_out / "campaign-summary.json"
+            if summary_path.is_symlink():
+                raise qa_tools.QAToolError("SYMLINK_REJECTED", "Refusing symlink campaign-summary.json")
             summary_data = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
             test_case_count = max(db_cases, int(summary_data.get("test_case_count", 0)))
             failing_ids = sorted(set(db_failing_ids) | set(summary_data.get("failing_case_ids", [])))
@@ -404,12 +408,14 @@ def _run_campaign(args: argparse.Namespace) -> int:
                     pcap_proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     pcap_proc.kill()
+                    pcap_proc.wait(timeout=3)
             if target_proc is not None and target_proc.poll() is None:
                 target_proc.terminate()
                 try:
                     target_proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     target_proc.kill()
+                    target_proc.wait(timeout=3)
         print(report.get("message", ""), file=log_stream, flush=True)
 
     report["duration_seconds"] = int(time.monotonic() - started)

@@ -231,6 +231,17 @@ def signal_name_from_exit(exit_code: int) -> str:
         return f"SIG{sig_num}"
 
 
+def read_tail_text(path: Path, max_bytes: int = MAX_STDOUT_BYTES) -> str:
+    if not path.is_file():
+        return ""
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        if size > max_bytes:
+            fh.seek(size - max_bytes)
+        data = fh.read(max_bytes)
+    return data.decode("utf-8", errors="replace")
+
+
 def read_bounded_text(path: Path, max_bytes: int = MAX_STDOUT_BYTES) -> str:
     if not path.is_file():
         return ""
@@ -560,7 +571,7 @@ def run_fuzz_native(
                 stdout_path=engine_log,
             )
             echo_bounded(engine_log, log_stream)
-            log_text = read_bounded_text(engine_log, max_bytes=MAX_LOG_BYTES)
+            log_text = read_tail_text(engine_log, max_bytes=MAX_STDOUT_BYTES)
             exec_matches = LIBFUZZER_EXECS_RE.findall(log_text)
             if exec_matches:
                 exec_count = int(exec_matches[-1])
@@ -569,6 +580,9 @@ def run_fuzz_native(
             )
             if crash_count > 0:
                 stop_reason = "crash_found"
+                job_status = "success"
+            elif hang_count > 0:
+                stop_reason = "hang_found"
                 job_status = "success"
             elif timed_out or rc == 124:
                 stop_reason = "timeout"
@@ -637,6 +651,9 @@ def run_fuzz_native(
                         corpus_out_count += 1
             if crash_count > 0:
                 stop_reason = "crash_found"
+                job_status = "success"
+            elif hang_count > 0:
+                stop_reason = "hang_found"
                 job_status = "success"
             elif timed_out or rc == 124:
                 stop_reason = "timeout"
@@ -1057,6 +1074,10 @@ def replay_cases(
             "status": "environment_error",
             "reason": "no_cases_found",
             "case_count": 0,
+            "fixed_count": 0,
+            "reproduced_count": 0,
+            "timeout_count": 0,
+            "environment_error_count": 0,
             "results": [],
         }
         write_json(normalized_dir / "replay-result.json", empty_result)

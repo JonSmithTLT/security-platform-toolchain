@@ -126,6 +126,8 @@ def test_replay_cases_zero_and_mixed(tmp_path):
             log_stream=ls,
         )
     assert st_empty == "error" and res_empty["reason"] == "no_cases_found"
+    assert res_empty["fixed_count"] == 0 and res_empty["reproduced_count"] == 0
+    assert res_empty["timeout_count"] == 0 and res_empty["environment_error_count"] == 0
     Draft7Validator(_load_schema("replay-result.schema.json")).validate(res_empty)
 
     cases = tmp_path / "cases"
@@ -224,6 +226,14 @@ def test_qa_protocol_loopback_guardrail_and_pcap_classification():
     assert qa_protocol._classify_pcap_error("tcpdump: lo: You don't have permission") == "unavailable_unprivileged"
     assert qa_protocol._classify_pcap_error("Operation not permitted") == "unavailable_unprivileged"
     assert qa_protocol._classify_pcap_error("tcpdump not installed") == "unavailable_missing_tool"
+
+
+def test_read_tail_text_preserves_final_stats(tmp_path):
+    log = tmp_path / "libfuzzer.log"
+    log.write_text("noise\n" * 20000 + "stat::number_of_executed_units: 4242\n", encoding="utf-8")
+    tail = qa_tools.read_tail_text(log, max_bytes=1024)
+    matches = qa_tools.LIBFUZZER_EXECS_RE.findall(tail)
+    assert matches == ["4242"]
 
 
 def test_qa_native_cli_doctor_and_host_triage(tmp_path, monkeypatch, capsys):

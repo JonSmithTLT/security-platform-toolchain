@@ -56,7 +56,7 @@ COPY commands/qa_native.py commands/qa_tools.py /opt/spt/commands/
 COPY examples/qa/native/ /opt/spt/examples/qa/native/
 
 # Minimal Rocky 8.10 omits findutils; normalize permissions with Python 3.11.
-RUN /usr/bin/python3.11 -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*")]'
+RUN /usr/bin/python3.11 -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
 
 WORKDIR /opt/spt
 ENV HOME=/tmp/spt \
