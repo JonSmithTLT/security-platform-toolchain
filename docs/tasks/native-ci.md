@@ -153,3 +153,27 @@ Transfer this directory and send the digest independently. Source links in
 these guides refer to the matching repository snapshot. Keep the previous
 verified archive and tag to roll back. Run the receiving checks after
 each change to the image or project presets.
+
+## Phase 12 P6 additions: analysis, coverage and fixture packaging
+
+The Rocky Linux 8.10 Native image (`images/c-cpp-analysis/Dockerfile.rocky8`)
+adds opt-in workflows replacing the legacy Ubuntu `c-cpp-analysis` (`22`),
+`coverage-tools` (`23`), and `harness-builder` (`24`) roles while keeping all
+legacy recipes intact until retirement approval:
+
+| Legacy image | Rocky 8 Native command | Outputs under `results/native-ci/` |
+|---|---|---|
+| `c-cpp-analysis` (22) | `<preset> --with-analysis` or `analyze-source [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `tool-result.json` findings |
+| `coverage-tools` (23) | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV) |
+| `harness-builder` (24) | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
+
+- Coverage runs **before** the temporary preset build tree is discarded. Missing
+  `.gcda` files fail with `status="error"` and `stage="coverage"` instead of
+  passing as `0%`.
+- Standalone `analyze-source` treats a missing `compile_commands.json` as
+  `completeness="incomplete"` (`status="error"`). Pass
+  `--allow-missing-compile-commands` explicitly for `cppcheck`-only partial
+  runs (`completeness="partial"`).
+- `package-fixture` validates template names against `/opt/spt/harness-templates`
+  and writes deterministic tarballs (`mtime=0`, `uid=0`, `gid=0`). Use `--smoke`
+  to execute the built binary once before packaging.

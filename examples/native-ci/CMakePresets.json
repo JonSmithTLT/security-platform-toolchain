@@ -21,18 +21,25 @@
       "name": "empty",
       "inherits": "debug",
       "cacheVariables": {"NATIVE_TESTS": "OFF"}
+    },
+    {
+      "name": "coverage",
+      "inherits": "debug",
+      "cacheVariables": {"NATIVE_COVERAGE": "ON"}
     }
   ],
   "buildPresets": [
     {"name": "debug", "configurePreset": "debug"},
     {"name": "sanitized", "configurePreset": "sanitized"},
     {"name": "failing", "configurePreset": "failing"},
-    {"name": "empty", "configurePreset": "empty"}
+    {"name": "empty", "configurePreset": "empty"},
+    {"name": "coverage", "configurePreset": "coverage"}
   ],
   "testPresets": [
     {"name": "debug", "configurePreset": "debug"},
     {"name": "sanitized", "configurePreset": "sanitized"},
     {"name": "failing", "configurePreset": "failing"},
-    {"name": "empty", "configurePreset": "empty"}
+    {"name": "empty", "configurePreset": "empty"},
+    {"name": "coverage", "configurePreset": "coverage"}
   ]
 }

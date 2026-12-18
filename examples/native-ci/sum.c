@@ -3,5 +3,8 @@
 #endif
 
 int sum(int left, int right) {
+    if (left < 0) {
+        return right - left;
+    }
     return left + right;
 }

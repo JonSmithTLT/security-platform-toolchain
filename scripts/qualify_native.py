@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import uuid
 import xml.etree.ElementTree as ET
@@ -97,7 +98,133 @@ def qualify(engine, image, source, output):
             versions = (raw / "native-rpms.txt").read_text().splitlines()
             print(meta["os"], marker)
             print(*[rpm for rpm in versions if rpm.startswith(("cmake-", "gcc-", "ninja-build-"))])
-    print("All six Native qualification cases passed.")
+
+    # ── P6: coverage + analysis (inside preset build before build tree discard) ──
+    cov_job = f"native-coverage-{uuid.uuid4().hex[:12]}"
+    cov_out = output / "coverage-with-analysis"
+    cov_out.mkdir(mode=0o700)
+    print(f"Checking {cov_out.name}", flush=True)
+    run = subprocess.run(
+        [*command, "-v", f"{cov_out}:/artifacts:rw,Z", "-e", f"JOB_ID={cov_job}",
+         image, "coverage", "--expect-tests", "2", "--with-coverage", "--with-analysis"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=180,
+    )
+    report = json.loads((cov_out / "job-report.json").read_bytes())
+    require(run.returncode == 0 and report["status"] == "success", "coverage preset failed")
+    verify_artifacts(cov_out, cov_job)
+    cov_meta = report["coverage"]
+    require(cov_meta["gcda_count"] > 0 and cov_meta["lines_hit"] > 0 and cov_meta["lines_missed"] > 0,
+            "expected both hit and missed lines in coverage")
+    cov_raw = cov_out / "results/native-ci/raw"
+    cov_doc = json.loads((cov_raw / "coverage.json").read_bytes())
+    sum_entries = [f for f in cov_doc["files"] if f["path"].endswith("sum.c")]
+    require(len(sum_entries) == 1 and sum_entries[0]["lines_hit"] >= 1 and sum_entries[0]["lines_missed"] >= 1,
+            "expected known hit and miss in sum.c")
+    require((cov_raw / "coverage.info").stat().st_size > 0, "empty coverage.info")
+    ana_meta = report["analysis"]
+    require(ana_meta["cppcheck"] == "ran" and ana_meta["clang_tidy"] == "ran",
+            "expected cppcheck and clang-tidy to run")
+    require((cov_raw / "cppcheck.xml").is_file() and (cov_raw / "clang-tidy.txt").is_file(),
+            "missing analysis outputs")
+
+    # ── P6 negative: missing .gcda must error, never pass as 0% ──
+    nocov_job = f"native-nocov-{uuid.uuid4().hex[:12]}"
+    nocov_out = output / "debug-missing-coverage"
+    nocov_out.mkdir(mode=0o700)
+    print(f"Checking {nocov_out.name}", flush=True)
+    run = subprocess.run(
+        [*command, "-v", f"{nocov_out}:/artifacts:rw,Z", "-e", f"JOB_ID={nocov_job}",
+         image, "debug", "--expect-tests", "2", "--with-coverage"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
+    )
+    report = json.loads((nocov_out / "job-report.json").read_bytes())
+    require(run.returncode != 0 and report["status"] == "error" and report["stage"] == "coverage",
+            "expected missing coverage to fail with error at coverage stage")
+    verify_artifacts(nocov_out, nocov_job)
+
+    # ── P6 negative: analyze-source without compile_commands.json is incomplete ──
+    inc_job = f"native-incomplete-{uuid.uuid4().hex[:12]}"
+    inc_out = output / "analyze-incomplete"
+    inc_out.mkdir(mode=0o700)
+    print(f"Checking {inc_out.name}", flush=True)
+    run = subprocess.run(
+        [*command, "-v", f"{inc_out}:/artifacts:rw,Z", "-e", f"JOB_ID={inc_job}",
+         image, "analyze-source"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
+    )
+    report = json.loads((inc_out / "job-report.json").read_bytes())
+    require(run.returncode != 0 and report["status"] == "error" and report.get("completeness") == "incomplete",
+            "expected analyze-source without compile_commands.json to report incomplete")
+    verify_artifacts(inc_out, inc_job)
+
+    # ── P6: analyze-source partial with --allow-missing-compile-commands ──
+    part_job = f"native-partial-{uuid.uuid4().hex[:12]}"
+    part_out = output / "analyze-partial"
+    part_out.mkdir(mode=0o700)
+    print(f"Checking {part_out.name}", flush=True)
+    run = subprocess.run(
+        [*command, "-v", f"{part_out}:/artifacts:rw,Z", "-e", f"JOB_ID={part_job}",
+         image, "analyze-source", "--allow-missing-compile-commands"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
+    )
+    report = json.loads((part_out / "job-report.json").read_bytes())
+    require(run.returncode == 0 and report["status"] == "success" and report.get("completeness") == "partial",
+            "expected analyze-source --allow-missing-compile-commands to succeed as partial")
+    require((part_out / "results/native-ci/raw/cppcheck.xml").is_file(), "missing partial cppcheck.xml")
+    verify_artifacts(part_out, part_job)
+
+    # ── P6 negative: package-fixture traversal rejected ──
+    bad_job = f"native-badfix-{uuid.uuid4().hex[:12]}"
+    bad_out = output / "fixture-traversal"
+    bad_out.mkdir(mode=0o700)
+    print(f"Checking {bad_out.name}", flush=True)
+    run = subprocess.run(
+        [*command, "-v", f"{bad_out}:/artifacts:rw,Z", "-e", f"JOB_ID={bad_job}",
+         image, "package-fixture", "--template", "../escape"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60,
+    )
+    report = json.loads((bad_out / "job-report.json").read_bytes())
+    require(run.returncode != 0 and report["status"] == "error",
+            "expected traversal template to fail")
+    verify_artifacts(bad_out, bad_job)
+
+    # ── P6: package-fixture + clean second-recipient execution ──
+    fix_job = f"native-fix-{uuid.uuid4().hex[:12]}"
+    fix_out = output / "fixture-unit-derived"
+    fix_out.mkdir(mode=0o700)
+    print(f"Checking {fix_out.name}", flush=True)
+    run = subprocess.run(
+        [*command, "-v", f"{fix_out}:/artifacts:rw,Z", "-e", f"JOB_ID={fix_job}",
+         image, "package-fixture", "--template", "unit-derived", "--name", "spt_unit_fixture", "--smoke"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
+    )
+    report = json.loads((fix_out / "job-report.json").read_bytes())
+    require(run.returncode == 0 and report["status"] == "success", "package-fixture failed")
+    verify_artifacts(fix_out, fix_job)
+    fix_results = fix_out / "results/native-ci"
+    manifest = json.loads((fix_results / "normalized/harness-manifest.json").read_bytes())
+    require(manifest["status"] == "smoked" and manifest["engine"] == "unit", "unexpected harness manifest")
+    pkg = fix_results / "raw/harness-package.tar.gz"
+    require(pkg.is_file(), "missing harness-package.tar.gz")
+    with tempfile.TemporaryDirectory(prefix="native-recipient-") as recipient_tmp:
+        recipient = Path(recipient_tmp).resolve()
+        with tarfile.open(pkg, "r:gz") as tar:
+            tar.extractall(recipient, filter="data")
+        extracted_bin = recipient / "build/spt_unit_fixture"
+        require(extracted_bin.is_file(), "missing extracted fixture binary")
+        extracted_sha = hashlib.sha256(extracted_bin.read_bytes()).hexdigest()
+        require(extracted_sha == manifest["binary_sha256"], "extracted fixture SHA-256 mismatch")
+        extracted_bin.chmod(0o755)
+        verify_run = subprocess.run(
+            [engine, "run", "--rm", "--pull=never", "--network=none", "--read-only",
+             *identity, "--cap-drop=ALL", "--security-opt=no-new-privileges",
+             "-v", f"{recipient}:/pkg:ro,Z", "--entrypoint", "/pkg/build/spt_unit_fixture", image],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+        )
+        require(verify_run.returncode == 0 and "spt-unit-fixture:ok" in verify_run.stdout,
+                "clean recipient fixture execution failed")
+
+    print("All twelve Native P6 qualification cases passed.")
 
 
 def main():
