@@ -18,10 +18,12 @@ if [[ $phase != receive ]]; then
     python3.11 -m commands.ghidra_reader.profile plan > "$work/plan.json"
     base=$(jq -er .image "$work/plan.json")
     docker pull "$base" >/dev/null
+    base_tag="localhost/spt-base-rocky8:qualify"
+    docker build --pull=false -f images/base/Dockerfile.rocky8 -t "$base_tag" . >/dev/null
     python3.11 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
     python3.11 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
     echo "Building with networking disabled for build steps"
-    python3.11 -m commands.ghidra_reader.build --engine docker "$work/assets" > "$work/reader.json"
+    python3.11 -m commands.ghidra_reader.build --engine docker --base-image "$base_tag" "$work/assets" > "$work/reader.json"
     tag=$(jq -er .tag "$work/reader.json")
     docker image inspect --format '{{.Id}}' "$tag" > "$work/actual-id"
     python3.11 -B -E -s scripts/reader_component.py pack --engine docker --version 3 --with-recovery \
@@ -99,6 +101,75 @@ if [[ $(id -u) == "$other" ]]; then other=12346; fi
 "${runner[@]}" --user "$other:$other" "${mount[@]}" --entrypoint /bin/sh "$image" \
     -c 'test -d /sample && test ! -r /sample/temperature'
 "${runner[@]}" --user "$operator" "${mount[@]}" "$image" describe /sample/temperature > "$work/result.json"
+
+echo "Checking local batch analyze, allowlisted run-script and server-write guardrails"
+mkdir -m 700 "$work/analyze" "$work/scripted" "$work/escape" "$work/scripts" "$work/project"
+cat > "$work/scripts/BenignProbe.java" <<'JAVA'
+//@category SPT
+import ghidra.app.script.GhidraScript;
+public class BenignProbe extends GhidraScript {
+    @Override
+    protected void run() throws Exception {
+        println("spt-benign-probe:" + currentProgram.getName());
+    }
+}
+JAVA
+probe_sha=$(sha256sum "$work/scripts/BenignProbe.java" | awk '{print $1}')
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/analyze:/artifacts:rw,Z" \
+    "$image" analyze /sample/temperature --output /artifacts > "$work/analyze.json"
+jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"' \
+    "$work/analyze.json"
+for artifact in raw/analyzeHeadless.log normalized/ghidra-export.json reports/ghidra-export-summary.md \
+    tool-result.json job-report.json artifact-manifest.json; do
+    test -s "$work/analyze/$artifact"
+done
+
+if ! "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/scripted:/artifacts:rw,Z" \
+    "$image" run-script /sample/temperature --output /artifacts \
+    --script-dir /scripts --post-script BenignProbe.java > "$work/scripted.json"; then
+    cat "$work/scripted.json" >&2 || true
+    tail -n 80 "$work/scripted/raw/analyzeHeadless.log" >&2 || true
+    exit 1
+fi
+jq -e --arg sha "$probe_sha" \
+    '.status == "ok" and .result.export_mode == "run-script" and .result.post_script == "BenignProbe.java" and .result.script_sha256 == $sha' \
+    "$work/scripted.json"
+grep -q 'spt-benign-probe:temperature' "$work/scripted/raw/analyzeHeadless.log"
+
+rc=0
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/escape:/artifacts:rw,Z" \
+    "$image" run-script /sample/temperature --output /artifacts \
+    --script-dir /scripts --post-script ../escape.java > "$work/escape.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.status == "error" and .error.code == "batch_failed"' "$work/escape.json"
+
+rc=0
+"${runner[@]}" --user "$operator" -v "$work/project:/project:rw,Z" \
+    "$image" headless --project-dir /project --bind 0.0.0.0 \
+    > /dev/null 2> "$work/headless-bind.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "LOCAL_ENDPOINT_ONLY"' "$work/headless-bind.json"
+
+rc=0
+"${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \
+    -v "$work/project:/project:rw,Z" "$image" headless --project-dir /project \
+    > /dev/null 2> "$work/headless-guard.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "SERVER_WRITE_FORBIDDEN"' "$work/headless-guard.json"
+
+rc=0
+"${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \
+    "$image" bridge > /dev/null 2> "$work/bridge-guard.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "SERVER_WRITE_FORBIDDEN"' "$work/bridge-guard.json"
+
+rc=0
+"${runner[@]}" --user "$operator" \
+    "$image" bridge --url http://10.0.0.1:8089 > /dev/null 2> "$work/bridge-loopback.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "LOCAL_ENDPOINT_ONLY"' "$work/bridge-loopback.json"
 
 python3.11 -I - "$work" "$other" <<'PY'
 import hashlib

@@ -200,10 +200,12 @@ profile="${READER_PROFILE:-catalog/versions/ghidra-reader.json}"
 resolver=(python3.11 -B -m commands.ghidra_reader.profile --profile "$profile")
 "${resolver[@]}" plan > "$work/plan.json"
 "$engine" pull "$(jq -er .image "$work/plan.json")"
+base_tag="localhost/spt-base-rocky8:8.10"
+"$engine" build --pull=false -f images/base/Dockerfile.rocky8 -t "$base_tag" .
 "${resolver[@]}" fetch "$work/assets"
 "${resolver[@]}" check "$work/assets"
 python3.11 -B -m commands.ghidra_reader.build --engine "$engine" --profile "$profile" \
-  "$work/assets" > "$work/reader.json"
+  --base-image "$base_tag" "$work/assets" > "$work/reader.json"
 python3.11 -B -E -s scripts/reader_component.py pack --engine "$engine" --version 1 \
   --profile "$profile" --build-receipt "$work/reader.json" \
   --delivery "$work/delivery" | tee "$work/receipt.json"

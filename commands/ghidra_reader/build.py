@@ -13,6 +13,7 @@ from . import profile
 
 
 RECIPE = "images/ghidra-mcp/Dockerfile.reader"
+BASE_RECIPE = "images/base/Dockerfile.rocky8"
 SOURCES = (
     "commands/ghidra_reader/__main__.py",
     "commands/ghidra_reader/compatibility.json",
@@ -20,6 +21,8 @@ SOURCES = (
     "commands/ghidra_reader/install.py",
     "commands/ghidra_reader/runtime.py",
     "commands/ghidra_reader/batch.py",
+    "commands/ghidra_reader/local_batch.py",
+    "commands/ghidra_reader/local_mcp.py",
     "commands/ghidra_reader/SptDescribe.java",
     "commands/ghidra_reader/config.py",
     "commands/ghidra_reader/responses.py",
@@ -35,14 +38,17 @@ SOURCES = (
     "commands/ghidra_reader/transport.py",
     "commands/ghidra_reader/wire.py",
     "common/emit-artifact-manifest.py",
+    "common/emit-job-report.py",
     "common/spt_export.py",
     "common/write_export.py",
     "schemas/artifact-manifest.schema.json",
+    "schemas/job-report.schema.json",
     "schemas/spt-export.schema.json",
+    "schemas/tool-result.schema.json",
 )
 
 
-def stage(config, directory, context):
+def stage(config, directory, context, *, base_image_id=None):
     """Only include the documented build inputs, even if invoked from a busy checkout."""
     verified = profile.verify(config, directory)
     app = context / "app"
@@ -72,7 +78,9 @@ def stage(config, directory, context):
         if path.is_file():
             fingerprint.update(path.relative_to(app).as_posix().encode() + b"\0")
             fingerprint.update(bytes.fromhex(profile.digest(path)))
-    # Record the full recipe and source fingerprint for machine-readable exports.
+    # Record the full recipe, optional base image ID, and source fingerprint for machine-readable exports.
+    if base_image_id is not None:
+        fingerprint.update(b"base-image-id\0" + base_image_id.encode("utf-8") + b"\0")
     identity = fingerprint.hexdigest()
     stamp = app / "reader-build.sha256"
     stamp.write_text(identity + "\n", encoding="ascii")
@@ -80,14 +88,27 @@ def stage(config, directory, context):
     return "localhost/spt-ghidra-reader:" + identity[:24]
 
 
-def build(config, directory, engine):
-    base = config["python"]["image"]
-    # Require the selected image to be present before sending a build context.
-    subprocess.run([engine, "image", "inspect", base], check=True, stdout=subprocess.DEVNULL)
+def build(config, directory, engine, *, base_image=None):
+    if base_image is not None:
+        if not base_image or base_image.startswith("-") or any(ch.isspace() for ch in base_image):
+            raise profile.Incompatible("invalid --base-image reference")
+        base = base_image
+    elif profile.uses_rocky_base(config):
+        raise profile.Incompatible(
+            f"Rocky 8 profile requires building {BASE_RECIPE} first and passing --base-image"
+        )
+    else:
+        base = config["python"]["image"]
+    # Require the selected image to be present and bind its immutable ID before staging.
+    inspected = subprocess.run(
+        [engine, "image", "inspect", "--format", "{{.Id}}", base],
+        check=True, capture_output=True, text=True,
+    )
+    base_image_id = (inspected.stdout or "").strip() or None
     digest = profile.profile_id(config)
     with tempfile.TemporaryDirectory(prefix="reader-build-") as temp:
         context = Path(temp) / "context"
-        tag = stage(config, directory, context)
+        tag = stage(config, directory, context, base_image_id=base_image_id)
         result = Path(temp) / "image.id"
         subprocess.run([
             engine, "build", "--network=none", "--pull=never" if engine == "podman" else "--pull=false",
@@ -101,10 +122,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, default=profile.DEFAULT)
     parser.add_argument("--engine", choices=("podman", "docker"), default="docker")
+    parser.add_argument("--base-image", default=None, help="pre-built local base image (required for Rocky 8 profiles)")
     parser.add_argument("assets", type=Path)
     args = parser.parse_args()
     try:
-        result = build(profile.load(args.profile), args.assets, args.engine)
+        result = build(profile.load(args.profile), args.assets, args.engine, base_image=args.base_image)
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Reader build failed: {exc}\n")
     print(json.dumps(result))

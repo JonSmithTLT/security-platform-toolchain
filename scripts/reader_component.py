@@ -68,10 +68,15 @@ def doctor(engine, local, record, config):
     build = actual["build_sha256"]
     require(re.fullmatch(DIGEST, build) and record["tag"] == TAG + build[:24], "READER_MISMATCH")
     jdk = config["temurin"]["version"]
+    expected_python = config["python"]["version"]
+    if expected_python == "3.11":
+        actual_python = actual.get("python", "")
+        require(isinstance(actual_python, str) and re.fullmatch(r"3\.11\.[0-9]+", actual_python), "READER_MISMATCH")
+        expected_python = actual_python
     expected = {
         "profile_sha256": record["profile_sha256"], "build_sha256": record.get("build_sha256", build),
         "ghidra": config["ghidra"]["version"], "temurin": "Temurin-" + jdk,
-        "java_major": int(jdk.partition("+")[0].split(".")[0]), "python": config["python"]["version"],
+        "java_major": int(jdk.partition("+")[0].split(".")[0]), "python": expected_python,
         "mcp": config["mcp"]["version"], "wheel_count": record["wheel_count"], "uid": uid, "gid": gid,
     }
     require(actual == expected, "READER_MISMATCH")
@@ -101,7 +106,7 @@ def payload(with_recovery=False):
     for path in (
         "LICENSE", GUIDE, "docs/tasks/component-setup.md", "docs/tasks/linux-container-access.md",
         "docs/tasks/ghidra-reader.md", "docs/tasks/ghidra-server.md", "docs/tasks/ghidra-data.md",
-        "docs/tasks/ghidra-export.md", "docs/contributing/ghidra-results.md",
+        "docs/tasks/ghidra-local.md", "docs/tasks/ghidra-export.md", "docs/contributing/ghidra-results.md",
         "docs/contributing/evidence-export.md", "scripts/reader_component.py", "scripts/image_component.py",
         "scripts/image_config_id.py", "scripts/check_runtime_mounts.py",
     ):

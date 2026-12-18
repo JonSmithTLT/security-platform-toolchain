@@ -16,7 +16,20 @@ def test_default_plan():
     packages = p.pins(config)
     assert {"mcp", "ghidra-mcp-bridge", "jsonschema"} <= packages.keys()
     assert set(p.assets(config)) == {"ghidra", "jdk", "bridge", "extension"}
+    assert config["python"]["version"] == "3.11"
+    assert p.uses_rocky_base(config) is True
     assert len(p.profile_id(config)) == 64
+
+
+@pytest.mark.parametrize(("actual", "expected", "ok"), [
+    ("3.11.9", "3.11", True),
+    ("3.11.18", "3.11", True),
+    ("3.12.0", "3.11", False),
+    ("3.11.18", "3.11.18", True),
+    ("3.11.9", "3.11.18", False),
+])
+def test_python_matches(actual, expected, ok):
+    assert p.python_matches(actual, expected) is ok
 
 
 def test_jdk_change_leaves_other_inputs_alone():
@@ -43,6 +56,7 @@ def test_ghidra_change_leaves_jdk_alone():
     ("temurin", "version", "../other"),
     ("ghidra", "date", "20260230"),
     ("python", "image", "python:latest"),
+    ("python", "image", "docker.io/library/ubuntu:24.04@sha256:" + "a" * 64),
     ("python", "version", "3.13.0"),
     ("mcp", "jar_sha256", "unknown"),
 ])

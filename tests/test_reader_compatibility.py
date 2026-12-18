@@ -19,10 +19,20 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
     # A new opt-in capability advances the minor version even in the preview channel.
-    assert expected["previous"] == "0.1.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.2.0-dev.1"
+    assert expected["previous"] == "0.2.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.3.0-dev.1"
     assert expected["legacy_impact"] == "additive" and "opt in" in expected["reason"]
     assert expected["platform"] == "linux/amd64"
+    assert expected["base_os"] == "rockylinux-8.10"
+    assert expected["local_batch"] == {
+        "stability": "experimental", "default": False,
+        "commands": ["analyze", "run-script"], "server_access": False,
+    }
+    assert expected["local_analyst"] == {
+        "stability": "experimental", "default": False,
+        "commands": ["headless", "bridge"],
+        "server_writes_allowed": False, "loopback_only": True,
+    }
     monkeypatch.setattr(service, "execute", lambda *_: pytest.fail("unexpected session"))
     monkeypatch.setattr(runtime, "doctor", lambda: pytest.fail("doctor is a separate contract"))
     monkeypatch.setenv("HOME", "offline")

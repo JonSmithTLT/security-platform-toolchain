@@ -19,7 +19,7 @@ MAKE_IMAGES = tuple("""
     semgrep codeql corpus-tools symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
-ALTERNATES = ("images/c-cpp-analysis/Dockerfile.rocky8", READER, "images/python-runtime/Dockerfile.offline")
+ALTERNATES = ("images/base/Dockerfile.rocky8", "images/c-cpp-analysis/Dockerfile.rocky8", READER, "images/python-runtime/Dockerfile.offline")
 BROWSER = "mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645"
 EVIDENCE = ("sbom", "image-scanner", "secrets", "osv-scanner")
 DUTIES = (".github/workflows/ci.yml", "make test", "make verify-offline")
@@ -60,7 +60,7 @@ TASKS = {
         ("jq", "matching Docker or rootless Podman with keep-id:uid=1001,gid=1001", "cc for the sample"),
         "Load explicitly and check the local sample offline. Check saved server access separately.",
         ("scripts/reader_component.py", "catalog/versions/ghidra-reader.json",
-         "commands/ghidra_reader/build.py", READER),
+         "commands/ghidra_reader/build.py", "images/base/Dockerfile.rocky8", READER),
     ),
 }
 REQUIRES = {"saved-jobs": {"reporting": 1}}

@@ -29,7 +29,7 @@ def sender(request, tmp_path, monkeypatch):
         "build_sha256": "a" * 64, "profile_sha256": profile.profile_id(config),
         "wheel_count": len(profile.pins(config)), "ghidra": config["ghidra"]["version"],
         "temurin": "Temurin-" + jdk, "java_major": int(jdk.partition("+")[0].split(".")[0]),
-        "mcp": config["mcp"]["version"], "python": config["python"]["version"], "uid": uid, "gid": gid,
+        "mcp": config["mcp"]["version"], "python": "3.11.9", "uid": uid, "gid": gid,
     }
     tag = "spt-ghidra-reader:" + doctor["build_sha256"][:24]
     record = {"tag": "localhost/" + tag, "image_id": "sha256:" + "1" * 64,
@@ -128,7 +128,8 @@ def test_transfer_reopen_update_and_restore(tmp_path, sender, monkeypatch):
     files = item["files"]
     assert len(files["image.tar"]["parts"]) == 3
     assert {"scripts/image_component.py", "scripts/check_runtime_mounts.py", "temperature.c",
-            "reader.json", "profile.json", "docs/tasks/ghidra-server.md"} <= files.keys()
+            "reader.json", "profile.json", "docs/tasks/ghidra-server.md",
+            "docs/tasks/ghidra-local.md"} <= files.keys()
     search = (reader.ROOT / "commands/saved_search.files").read_text().splitlines()
     assert all("search/" + key in files for key in search)
     assert not any(path.endswith((".lock", ".whl", "server.json", "password", ".crt")) for path in files)
