@@ -37,7 +37,7 @@ python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --p
 python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
 ```
 
-Expect six cases to pass with a read-only source directory (mode 0555).
+Expect twelve cases to pass with a read-only source directory (mode 0555).
 Two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -163,17 +163,19 @@ legacy recipes intact until retirement approval:
 
 | Legacy image | Rocky 8 Native command | Outputs under `results/native-ci/` |
 |---|---|---|
-| `c-cpp-analysis` (22) | `<preset> --with-analysis` or `analyze-source [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `tool-result.json` findings |
+| `c-cpp-analysis` (22) | `<preset> --with-analysis` or `analyze-source [--allow-missing-compile-commands]` | `raw/cppcheck.xml`, `raw/clang-tidy.txt`, `raw/analysis-summary.json`, normalized `cppcheck` findings in `tool-result.json` (`clang-tidy` diagnostics are counted in `analysis-summary.json`) |
 | `coverage-tools` (23) | `<preset> --with-coverage` or `collect-coverage [--coverage-root SUBDIR]` | `raw/coverage.json`, `raw/coverage.info` (LCOV) |
 | `harness-builder` (24) | `package-fixture --template NAME [--name BIN] [--from-workspace] [--smoke]` | `normalized/harness-manifest.json`, `raw/harness-package.tar.gz` |
 
 - Coverage runs **before** the temporary preset build tree is discarded. Missing
-  `.gcda` files fail with `status="error"` and `stage="coverage"` instead of
-  passing as `0%`.
+  `.gcda` files or failed `gcov` runs fail with `status="error"` and
+  `stage="coverage"` instead of passing as `0%`.
 - Standalone `analyze-source` treats a missing `compile_commands.json` as
   `completeness="incomplete"` (`status="error"`). Pass
   `--allow-missing-compile-commands` explicitly for `cppcheck`-only partial
   runs (`completeness="partial"`).
-- `package-fixture` validates template names against `/opt/spt/harness-templates`
-  and writes deterministic tarballs (`mtime=0`, `uid=0`, `gid=0`). Use `--smoke`
-  to execute the built binary once before packaging.
+- `package-fixture` allowlists Rocky 8-supported templates (`unit-derived`) and
+  writes deterministic gzip tarballs (`mtime=0`, empty gzip filename, `uid=0`,
+  `gid=0`, normalized `0755`/`0644` modes). Use `--smoke` to execute the built
+  binary once before packaging. `--from-workspace` and `--smoke` compile and
+  execute workspace code inside the container with writable `/artifacts`.

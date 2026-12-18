@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -16,11 +17,17 @@ from pathlib import Path
 
 
 DEFAULT_CLANG_TIDY_CHECKS = "-*,clang-analyzer-*,cert-*,bugprone-*"
+CHECKS_RE = re.compile(r"^[A-Za-z0-9_.*,-]+$")
 TEMPLATES_DIR = Path("/opt/spt/harness-templates")
 TEMPLATE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 HARNESS_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
+RESERVED_HARNESS_NAMES = frozenset({"file.txt", "smoke.log"})
 SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx"})
 MAX_HARNESS_SOURCE_BYTES = 1024 * 1024
+MAX_ANALYSIS_FILES = 200
+MAX_LOG_ECHO_BYTES = 256 * 1024
+TOOL_TIMEOUT_SECONDS = 300
+GCOV_TIMEOUT_SECONDS = 60
 
 CPPCHECK_SEVERITY_MAP = {
     "error": "high",
@@ -39,32 +46,59 @@ TEMPLATE_ENGINE_MAP = {
     "boofuzz-protocol": "boofuzz",
 }
 
+SUPPORTED_ROCKY8_TEMPLATES = frozenset({"unit-derived"})
+
 
 class CoverageMissingError(ValueError):
-    """Raised when no .gcda coverage measurements were generated."""
+    """Raised when no usable .gcda coverage measurements were generated."""
 
 
 class AnalysisIncompleteError(ValueError):
     """Raised when required build inputs (compile_commands.json) are missing."""
 
 
-def _is_under_build_dir(rel_parts: tuple[str, ...]) -> bool:
-    return "build" in rel_parts
+def _clean_env(scratch_dir: Path) -> dict[str, str]:
+    return {
+        "HOME": str(scratch_dir),
+        "TMPDIR": str(scratch_dir),
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "LC_ALL": "C",
+    }
 
 
-def _collect_source_files(source_root: Path, limit: int = 200) -> list[Path]:
-    files: list[Path] = []
+def _is_excluded(path: Path, source_root: Path, exclude_dirs: tuple[Path, ...]) -> bool:
+    rel = path.relative_to(source_root)
+    if ".git" in rel.parts:
+        return True
+    if exclude_dirs:
+        resolved = path.resolve()
+        for ex in exclude_dirs:
+            try:
+                resolved.relative_to(ex.resolve())
+                return True
+            except ValueError:
+                continue
+        return False
+    return "build" in rel.parts
+
+
+def _collect_source_files(
+    source_root: Path,
+    *,
+    exclude_dirs: tuple[Path, ...] = (),
+    limit: int = MAX_ANALYSIS_FILES,
+) -> tuple[list[Path], int, bool]:
+    all_files: list[Path] = []
     for path in sorted(source_root.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
-        rel = path.relative_to(source_root)
-        if _is_under_build_dir(rel.parts) or ".git" in rel.parts:
+        if _is_excluded(path, source_root, exclude_dirs):
             continue
         if path.suffix.lower() in SOURCE_SUFFIXES:
-            files.append(path)
-            if len(files) >= limit:
-                break
-    return files
+            all_files.append(path)
+    total = len(all_files)
+    truncated = total > limit
+    return all_files[:limit], total, truncated
 
 
 def parse_cppcheck_xml(xml_path: Path, source_root: Path | None = None) -> list[dict]:
@@ -89,16 +123,19 @@ def parse_cppcheck_xml(xml_path: Path, source_root: Path | None = None) -> list[
         if loc is not None and loc.get("file"):
             file_str = loc.get("file", "")
             if source_root is not None:
+                candidate = Path(file_str)
+                resolved_base = source_root.resolve()
+                resolved_file = candidate.resolve() if candidate.is_absolute() else (resolved_base / candidate).resolve()
                 try:
-                    file_str = Path(file_str).resolve().relative_to(source_root.resolve()).as_posix()
+                    file_str = resolved_file.relative_to(resolved_base).as_posix()
                 except ValueError:
                     pass
             location: dict = {"file": file_str}
             line_attr = loc.get("line")
-            if line_attr and line_attr.isdigit() and int(line_attr) >= 1:
+            if line_attr and line_attr.isascii() and line_attr.isdigit() and int(line_attr) >= 1:
                 location["line_start"] = int(line_attr)
             col_attr = loc.get("column")
-            if col_attr and col_attr.isdigit() and int(col_attr) >= 0:
+            if col_attr and col_attr.isascii() and col_attr.isdigit() and int(col_attr) >= 0:
                 location["col_start"] = int(col_attr)
             finding["location"] = location
         findings.append(finding)
@@ -106,13 +143,14 @@ def parse_cppcheck_xml(xml_path: Path, source_root: Path | None = None) -> list[
 
 
 def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> Path | None:
-    candidates: list[Path] = []
     if compile_db_dir is not None:
-        candidates.append(compile_db_dir / "compile_commands.json")
-    candidates.append(source_root / "compile_commands.json")
-    for candidate in candidates:
+        candidate = compile_db_dir / "compile_commands.json"
         if candidate.is_file() and not candidate.is_symlink():
             return candidate.parent
+        return None
+    root_candidate = source_root / "compile_commands.json"
+    if root_candidate.is_file() and not root_candidate.is_symlink():
+        return root_candidate.parent
     for found in sorted(source_root.rglob("compile_commands.json")):
         if found.is_file() and not found.is_symlink():
             return found.parent
@@ -120,8 +158,20 @@ def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> Pa
 
 
 def _count_clang_tidy_diagnostics(text: str) -> int:
-    pattern = re.compile(r":\d+:\d+:\s+(?:warning|error):")
+    pattern = re.compile(r":\d+:\d+:\s+(?:warning|(?:fatal )?error):")
     return sum(1 for line in text.splitlines() if pattern.search(line))
+
+
+def _echo_bounded(path: Path, log) -> None:
+    if not path.is_file():
+        return
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        data = handle.read(MAX_LOG_ECHO_BYTES + 1)
+    if len(data) > MAX_LOG_ECHO_BYTES:
+        log.write(data[:MAX_LOG_ECHO_BYTES])
+        print("\n[... output truncated in log; see raw artifact ...]", file=log, flush=True)
+    elif data:
+        log.write(data)
 
 
 def run_source_analysis(
@@ -132,79 +182,105 @@ def run_source_analysis(
     *,
     require_compile_commands: bool = True,
     checks: str = DEFAULT_CLANG_TIDY_CHECKS,
+    exclude_dirs: tuple[Path, ...] = (),
 ) -> tuple[dict, list[dict]]:
+    if not checks or not CHECKS_RE.fullmatch(checks):
+        raise ValueError("invalid --checks expression")
+
     raw_dir.mkdir(parents=True, exist_ok=True)
     cppcheck_xml = raw_dir / "cppcheck.xml"
     clang_tidy_txt = raw_dir / "clang-tidy.txt"
 
-    cppcheck_cmd = [
-        "cppcheck",
-        "--enable=warning,style,performance,portability",
-        "--xml",
-        "--xml-version=2",
-        "--suppress=missingIncludeSystem",
-        "-ibuild",
-        f"--output-file={cppcheck_xml}",
-        str(source_root),
-    ]
-    print("--- cppcheck ---", file=log, flush=True)
-    cpp_proc = subprocess.run(
-        cppcheck_cmd,
-        cwd=source_root,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        check=False,
+    sources, sources_total, sources_truncated = _collect_source_files(
+        source_root, exclude_dirs=exclude_dirs, limit=MAX_ANALYSIS_FILES,
     )
-    findings = parse_cppcheck_xml(cppcheck_xml, source_root)
-
-    db_dir = _find_compile_commands(source_root, compile_db_dir)
-    clang_tidy_status = "skipped_missing_compile_commands"
-    clang_tidy_exit: int | None = None
-    clang_tidy_count = 0
-    completeness = "complete"
-
-    if db_dir is None:
-        completeness = "incomplete" if require_compile_commands else "partial"
-        print(
-            f"compile_commands.json missing; clang-tidy skipped (completeness={completeness})",
-            file=log,
-            flush=True,
-        )
-    else:
-        sources = _collect_source_files(source_root, limit=200)
+    with tempfile.TemporaryDirectory(prefix="spt-analysis-") as scratch:
+        env = _clean_env(Path(scratch))
+        print(f"--- cppcheck ({len(sources)}/{sources_total} files) ---", file=log, flush=True)
         if not sources:
+            cppcheck_xml.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<results version="2"><errors/></results>\n', encoding="utf-8")
+            cpp_exit = 0
+            findings: list[dict] = []
+        else:
+            file_list = "\n".join(str(p.resolve()) for p in sources) + "\n"
+            cppcheck_cmd = [
+                "cppcheck",
+                "--enable=warning,style,performance,portability",
+                "--xml",
+                "--xml-version=2",
+                "--suppress=missingIncludeSystem",
+                "--file-list=-",
+                f"--output-file={cppcheck_xml}",
+            ]
+            cpp_proc = subprocess.run(
+                cppcheck_cmd,
+                cwd=source_root,
+                env=env,
+                input=file_list.encode("utf-8"),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=TOOL_TIMEOUT_SECONDS,
+                check=False,
+            )
+            cpp_exit = cpp_proc.returncode
+            findings = parse_cppcheck_xml(cppcheck_xml, source_root)
+
+        db_dir = _find_compile_commands(source_root, compile_db_dir)
+        clang_tidy_status = "skipped_missing_compile_commands"
+        clang_tidy_exit: int | None = None
+        clang_tidy_count = 0
+        completeness = "complete"
+
+        if sources_truncated:
+            completeness = "partial"
+        if cpp_exit != 0 or not cppcheck_xml.is_file():
+            completeness = "partial"
+
+        if db_dir is None:
+            completeness = "incomplete" if require_compile_commands else "partial"
+            print(
+                f"compile_commands.json missing; clang-tidy skipped (completeness={completeness})",
+                file=log,
+                flush=True,
+            )
+        elif not sources:
             clang_tidy_status = "skipped_no_sources"
             completeness = "partial"
         else:
             print(f"--- clang-tidy ({len(sources)} files) ---", file=log, flush=True)
-            tidy_proc = subprocess.run(
-                [
-                    "clang-tidy",
-                    "-p",
-                    str(db_dir),
-                    f"-checks={checks}",
-                    *[str(p) for p in sources],
-                ],
-                cwd=source_root,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-            clang_tidy_txt.write_text(tidy_proc.stdout or "", encoding="utf-8")
-            clang_tidy_status = "ran"
+            with clang_tidy_txt.open("w", encoding="utf-8") as tidy_out:
+                tidy_proc = subprocess.run(
+                    [
+                        "clang-tidy",
+                        "-p",
+                        str(db_dir),
+                        f"-checks={checks}",
+                        *[str(p.resolve()) for p in sources],
+                    ],
+                    cwd=source_root,
+                    env=env,
+                    stdout=tidy_out,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    timeout=TOOL_TIMEOUT_SECONDS,
+                    check=False,
+                )
             clang_tidy_exit = tidy_proc.returncode
-            clang_tidy_count = _count_clang_tidy_diagnostics(tidy_proc.stdout or "")
-            if tidy_proc.stdout:
-                log.write(tidy_proc.stdout)
+            clang_tidy_status = "ran" if tidy_proc.returncode == 0 else f"exit_{tidy_proc.returncode}"
+            tidy_text = clang_tidy_txt.read_text(encoding="utf-8", errors="replace")
+            clang_tidy_count = _count_clang_tidy_diagnostics(tidy_text)
+            _echo_bounded(clang_tidy_txt, log)
+            if tidy_proc.returncode != 0:
+                completeness = "partial"
 
     summary = {
         "schema_version": "1.0.0",
         "completeness": completeness,
-        "cppcheck": "ran" if cpp_proc.returncode == 0 else f"exit_{cpp_proc.returncode}",
-        "cppcheck_exit_code": cpp_proc.returncode,
+        "sources_scanned": len(sources),
+        "sources_total": sources_total,
+        "sources_truncated": sources_truncated,
+        "cppcheck": "ran" if cpp_exit == 0 else f"exit_{cpp_exit}",
+        "cppcheck_exit_code": cpp_exit,
         "cppcheck_findings": len(findings),
         "compile_commands": "present" if db_dir is not None else "missing",
         "clang_tidy": clang_tidy_status,
@@ -213,10 +289,14 @@ def run_source_analysis(
     }
     (raw_dir / "analysis-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
+    if cpp_exit != 0 or not cppcheck_xml.is_file():
+        raise ValueError(f"cppcheck failed with exit code {cpp_exit}")
     if db_dir is None and require_compile_commands:
         raise AnalysisIncompleteError(
             "compile_commands.json not found; pass --allow-missing-compile-commands for cppcheck-only analysis"
         )
+    if clang_tidy_exit is not None and clang_tidy_exit != 0:
+        raise ValueError(f"clang-tidy failed with exit code {clang_tidy_exit}")
     return summary, findings
 
 
@@ -233,7 +313,7 @@ def parse_gcov_text(text: str) -> tuple[str | None, dict[int, int]]:
             if content.startswith("Source:"):
                 source_path = content.removeprefix("Source:").strip()
             continue
-        if not lineno_raw.isdigit():
+        if not (lineno_raw.isascii() and lineno_raw.isdigit()):
             continue
         lineno = int(lineno_raw)
         if lineno < 1:
@@ -244,24 +324,27 @@ def parse_gcov_text(text: str) -> tuple[str | None, dict[int, int]]:
             lines[lineno] = 0
             continue
         cleaned = count_raw.rstrip("*")
-        if cleaned.isdigit():
+        if cleaned.isascii() and cleaned.isdigit():
             lines[lineno] = int(cleaned)
     return source_path, lines
 
 
-def _normalize_coverage_path(source_str: str, source_root: Path) -> str | None:
+def _normalize_coverage_path(source_str: str, source_root: Path, base_dir: Path | None = None) -> str | None:
     if not source_str or source_str.startswith("/usr/"):
         return None
     resolved_root = source_root.resolve()
     candidate = Path(source_str)
     if not candidate.is_absolute():
-        candidate = (resolved_root / candidate).resolve()
+        candidate = ((base_dir or resolved_root) / candidate).resolve()
     else:
         candidate = candidate.resolve()
     try:
-        return candidate.relative_to(resolved_root).as_posix()
+        rel = candidate.relative_to(resolved_root).as_posix()
     except ValueError:
         return None
+    if "\n" in rel or "\r" in rel:
+        return None
+    return rel
 
 
 def _write_lcov(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
@@ -291,29 +374,44 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
 
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     aggregated: dict[str, dict[int, int]] = {}
+    failed_count = 0
     with tempfile.TemporaryDirectory(prefix="spt-gcov-") as gcov_tmp:
-        tmp_path = Path(gcov_tmp)
-        for gcda in gcda_files:
+        tmp_root = Path(gcov_tmp)
+        env = _clean_env(tmp_root)
+        for idx, gcda in enumerate(gcda_files):
+            gcno = gcda.with_suffix(".gcno")
+            if gcno.is_symlink():
+                raise CoverageMissingError(f"refusing symlinked coverage note for {gcda.name}")
+            # Isolate each gcov invocation so shared headers never overwrite prior .gcov outputs.
+            run_dir = tmp_root / f"gcda-{idx}"
+            run_dir.mkdir()
             proc = subprocess.run(
-                ["gcov", "--preserve-paths", str(gcda)],
-                cwd=tmp_path,
+                ["gcov", "--preserve-paths", str(gcda.resolve())],
+                cwd=run_dir,
+                env=env,
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
+                timeout=GCOV_TIMEOUT_SECONDS,
                 check=False,
             )
             if proc.returncode != 0:
+                failed_count += 1
                 print(f"gcov exited {proc.returncode} for {gcda.name}", file=log, flush=True)
-        for gcov_file in sorted(tmp_path.glob("*.gcov")):
-            source_str, line_map = parse_gcov_text(gcov_file.read_text(encoding="utf-8", errors="replace"))
-            if not source_str or not line_map:
                 continue
-            rel_path = _normalize_coverage_path(source_str, source_root)
-            if rel_path is None:
-                continue
-            bucket = aggregated.setdefault(rel_path, {})
-            for lineno, count in line_map.items():
-                bucket[lineno] = max(bucket.get(lineno, 0), count)
+            for gcov_file in sorted(run_dir.glob("*.gcov")):
+                source_str, line_map = parse_gcov_text(gcov_file.read_text(encoding="utf-8", errors="replace"))
+                if not source_str or not line_map:
+                    continue
+                rel_path = _normalize_coverage_path(source_str, source_root, base_dir=gcda.parent)
+                if rel_path is None:
+                    continue
+                bucket = aggregated.setdefault(rel_path, {})
+                for lineno, count in line_map.items():
+                    bucket[lineno] = max(bucket.get(lineno, 0), count)
+
+    if failed_count > 0:
+        raise CoverageMissingError(f"gcov failed for {failed_count} of {len(gcda_files)} .gcda files")
 
     file_records: list[dict] = []
     total_hit = 0
@@ -338,6 +436,9 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
         })
 
     grand_total = total_hit + total_missed
+    if grand_total == 0:
+        raise CoverageMissingError("gcov produced zero executable line records under source root")
+
     coverage_doc = {
         "schema_version": "1.0.0",
         "gcda_count": len(gcda_files),
@@ -345,7 +446,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
             "lines_hit": total_hit,
             "lines_missed": total_missed,
             "lines_total": grand_total,
-            "line_rate": round(total_hit / grand_total, 4) if grand_total else 0.0,
+            "line_rate": round(total_hit / grand_total, 4),
         },
         "files": file_records,
     }
@@ -389,11 +490,25 @@ def _add_deterministic_tree(tar: tarfile.TarFile, base_dir: Path, arc_prefix: st
         info.gid = 0
         info.uname = ""
         info.gname = ""
-        if path.is_file():
+        if path.is_dir():
+            info.mode = 0o755
+            tar.addfile(info)
+        elif path.is_file():
+            is_exec = bool(info.mode & 0o111) or path.suffix == ".sh"
+            info.mode = 0o755 if is_exec else 0o644
             with path.open("rb") as handle:
                 tar.addfile(info, handle)
-        elif path.is_dir():
-            tar.addfile(info)
+
+
+def _hash_regular_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("fixture build output must be a regular file")
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def package_fixture(
@@ -407,11 +522,16 @@ def package_fixture(
     workspace: Path = Path("/workspace"),
     smoke: bool = False,
     templates_dir: Path = TEMPLATES_DIR,
+    allowed_templates: frozenset[str] = SUPPORTED_ROCKY8_TEMPLATES,
 ) -> dict:
     if not TEMPLATE_NAME_RE.fullmatch(template) or template in (".", ".."):
         raise ValueError("invalid --template name")
+    if template not in allowed_templates:
+        raise ValueError(f"unsupported template for Rocky 8 Native: {template}")
     if not HARNESS_NAME_RE.fullmatch(harness_name) or harness_name in (".", ".."):
         raise ValueError("invalid --name harness identifier")
+    if harness_name in RESERVED_HARNESS_NAMES:
+        raise ValueError(f"reserved --name not allowed: {harness_name}")
     if templates_dir.is_symlink() or not templates_dir.is_dir():
         raise ValueError("templates directory unavailable")
     src_template = templates_dir / template
@@ -429,7 +549,10 @@ def package_fixture(
         os.chmod(root, 0o700)
         generated = root / "generated"
         build_dir = root / "build"
-        shutil.copytree(src_template, generated, symlinks=False)
+        shutil.copytree(src_template, generated, symlinks=True)
+        for item in generated.rglob("*"):
+            if item.is_symlink():
+                raise ValueError("template directory must not contain symlinks")
         for script_file in generated.glob("*.sh"):
             if script_file.is_file():
                 script_file.chmod(0o755)
@@ -440,9 +563,7 @@ def package_fixture(
             (generated / "harness.c").write_bytes(ws_source)
 
         env = {
-            "HOME": str(root),
-            "TMPDIR": str(root),
-            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            **_clean_env(root),
             "HARNESS_NAME": harness_name,
             "HARNESS_WORK_DIR": str(generated),
             "HARNESS_BUILD_DIR": str(build_dir),
@@ -464,10 +585,12 @@ def package_fixture(
         binary = build_dir / harness_name
         if binary.is_symlink() or not binary.is_file():
             raise ValueError("fixture build did not produce the expected binary")
-        binary_sha = hashlib.sha256(binary.read_bytes()).hexdigest()
+        binary_sha = _hash_regular_file(binary)
 
         file_info = subprocess.run(
-            ["file", str(binary)],
+            ["file", harness_name],
+            cwd=build_dir,
+            env=_clean_env(root),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -479,24 +602,26 @@ def package_fixture(
 
         status = "built"
         if smoke:
+            smoke_log = raw_dir / "smoke.log"
             print(f"--- smoke fixture ({harness_name}) ---", file=log, flush=True)
-            smoke_proc = subprocess.run(
-                [str(binary)],
-                cwd=root,
-                env={"HOME": str(root), "TMPDIR": str(root), "PATH": "/usr/bin:/bin"},
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                stdin=subprocess.DEVNULL,
-                timeout=30,
-                check=False,
-            )
-            (build_dir / "smoke.log").write_text(smoke_proc.stdout or "", encoding="utf-8")
+            with smoke_log.open("wb") as smoke_handle:
+                smoke_proc = subprocess.run(
+                    [str(binary)],
+                    cwd=root,
+                    env={"HOME": str(root), "TMPDIR": str(root), "PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                    stdout=smoke_handle,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    timeout=30,
+                    check=False,
+                )
+            _echo_bounded(smoke_log, log)
             if smoke_proc.returncode != 0:
                 raise ValueError(f"fixture smoke failed with exit code {smoke_proc.returncode}")
+            shutil.copyfile(smoke_log, build_dir / "smoke.log")
             status = "smoked"
 
-        engine = TEMPLATE_ENGINE_MAP.get(template, "unknown")
+        engine = TEMPLATE_ENGINE_MAP[template]
         manifest = {
             "schema_version": "1.0.0",
             "tool": "native-ci",
@@ -510,8 +635,8 @@ def package_fixture(
             "status": status,
             "artifacts": [
                 "harness-manifest.json",
-                "raw/harness-package.tar.gz",
                 f"build/{harness_name}",
+                "build/file.txt",
             ],
         }
         manifest_path = normalized_dir / "harness-manifest.json"
@@ -520,17 +645,20 @@ def package_fixture(
         (root / "harness-manifest.json").write_bytes(manifest_bytes)
 
         package_path = raw_dir / "harness-package.tar.gz"
-        with tarfile.open(package_path, "w:gz") as tar:
-            _add_deterministic_tree(tar, generated, "generated")
-            _add_deterministic_tree(tar, build_dir, "build")
-            info = tar.gettarinfo(str(root / "harness-manifest.json"), arcname="harness-manifest.json")
-            info.mtime = 0
-            info.uid = 0
-            info.gid = 0
-            info.uname = ""
-            info.gname = ""
-            with (root / "harness-manifest.json").open("rb") as handle:
-                tar.addfile(info, handle)
+        with package_path.open("wb") as fp:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=fp, mtime=0) as gz:
+                with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                    _add_deterministic_tree(tar, generated, "generated")
+                    _add_deterministic_tree(tar, build_dir, "build")
+                    info = tar.gettarinfo(str(root / "harness-manifest.json"), arcname="harness-manifest.json")
+                    info.mtime = 0
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    info.mode = 0o644
+                    with (root / "harness-manifest.json").open("rb") as handle:
+                        tar.addfile(info, handle)
 
     return {
         "harness": harness_name,

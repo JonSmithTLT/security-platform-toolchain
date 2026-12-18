@@ -122,8 +122,11 @@ def qualify(engine, image, source, output):
             "expected known hit and miss in sum.c")
     require((cov_raw / "coverage.info").stat().st_size > 0, "empty coverage.info")
     ana_meta = report["analysis"]
-    require(ana_meta["cppcheck"] == "ran" and ana_meta["clang_tidy"] == "ran",
-            "expected cppcheck and clang-tidy to run")
+    require(ana_meta["cppcheck"] == "ran" and ana_meta["cppcheck_exit_code"] == 0,
+            "expected cppcheck exit 0")
+    require(ana_meta["clang_tidy"] == "ran" and ana_meta["clang_tidy_exit_code"] == 0,
+            "expected clang-tidy exit 0")
+    require(ana_meta["completeness"] == "complete", "expected complete analysis")
     require((cov_raw / "cppcheck.xml").is_file() and (cov_raw / "clang-tidy.txt").is_file(),
             "missing analysis outputs")
 
@@ -214,7 +217,7 @@ def qualify(engine, image, source, output):
         require(extracted_bin.is_file(), "missing extracted fixture binary")
         extracted_sha = hashlib.sha256(extracted_bin.read_bytes()).hexdigest()
         require(extracted_sha == manifest["binary_sha256"], "extracted fixture SHA-256 mismatch")
-        extracted_bin.chmod(0o755)
+        # Binary mode must already be executable without host chmod.
         verify_run = subprocess.run(
             [engine, "run", "--rm", "--pull=never", "--network=none", "--read-only",
              *identity, "--cap-drop=ALL", "--security-opt=no-new-privileges",

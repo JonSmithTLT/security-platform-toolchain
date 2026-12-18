@@ -146,7 +146,9 @@ def test_run_source_analysis_runs_clang_tidy_and_skips_build_dir(tmp_path, monke
 
     def fake_run(cmd, **kwargs):
         if cmd[0] == "cppcheck":
-            assert "-ibuild" in cmd
+            assert "--file-list=-" in cmd
+            assert b"app.c" in kwargs["input"]
+            assert b"generated.c" not in kwargs["input"]
             out_arg = next(a for a in cmd if a.startswith("--output-file="))
             Path(out_arg.split("=", 1)[1]).write_text(
                 '<?xml version="1.0"?><results version="2"><errors/></results>',
@@ -155,18 +157,64 @@ def test_run_source_analysis_runs_clang_tidy_and_skips_build_dir(tmp_path, monke
             return subprocess.CompletedProcess(cmd, 0)
         if cmd[0] == "clang-tidy":
             seen_tidy.extend(cmd)
-            return subprocess.CompletedProcess(cmd, 0, stdout="app.c:1:5: warning: sample [bugprone-foo]\n")
+            kwargs["stdout"].write("app.c:1:5: warning: sample [bugprone-foo]\napp.c:2:1: fatal error: missing.h\n")
+            return subprocess.CompletedProcess(cmd, 0)
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
     summary, _ = native_tools.run_source_analysis(
         src_root, src_root / "build", tmp_path / "raw", io.StringIO(),
+        exclude_dirs=(src_root / "build",),
     )
     assert summary["completeness"] == "complete"
     assert summary["clang_tidy"] == "ran"
-    assert summary["clang_tidy_diagnostics"] == 1
+    assert summary["clang_tidy_diagnostics"] == 2
+    assert summary["sources_scanned"] == 1
+    assert summary["sources_truncated"] is False
     assert any(a.endswith("app.c") for a in seen_tidy)
     assert not any("generated.c" in a for a in seen_tidy)
+
+
+def test_run_source_analysis_rejects_bad_checks_and_nonzero_exits(tmp_path, monkeypatch):
+    src_root = tmp_path / "src"
+    src_root.mkdir()
+    (src_root / "a.c").write_text("int a(void){return 0;}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid --checks"):
+        native_tools.run_source_analysis(src_root, None, tmp_path / "raw", io.StringIO(), checks="bad value!")
+
+    monkeypatch.setattr(native_tools.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2))
+    with pytest.raises(ValueError, match="cppcheck failed"):
+        native_tools.run_source_analysis(src_root, None, tmp_path / "raw2", io.StringIO(), require_compile_commands=False)
+
+
+def test_collect_gcov_coverage_isolates_shared_headers_and_fails_on_error(tmp_path, monkeypatch):
+    source_root = tmp_path / "src"
+    source_root.mkdir()
+    (source_root / "common.h").write_text("static inline int f(int x){return x?1:0;}\n", encoding="utf-8")
+    build_root = source_root / "build"
+    build_root.mkdir()
+    (build_root / "a.gcda").write_bytes(b"a")
+    (build_root / "b.gcda").write_bytes(b"b")
+    cwds = []
+
+    def fake_run(cmd, cwd, **kwargs):
+        cwds.append(Path(cwd))
+        hits = "1" if "a.gcda" in cmd[-1] else "0"
+        c_line = f"        {hits}:    1:line1\n" if hits == "1" else "    #####:    1:line1\n"
+        (Path(cwd) / "common.h.gcov").write_text(
+            f"        -:    0:Source:{source_root / 'common.h'}\n" + c_line,
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
+    summary = native_tools.collect_gcov_coverage(build_root, source_root, tmp_path / "raw", io.StringIO())
+    assert len(set(cwds)) == 2
+    assert summary["lines_hit"] == 1 and summary["lines_missed"] == 0
+
+    monkeypatch.setattr(native_tools.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1))
+    with pytest.raises(native_tools.CoverageMissingError, match="gcov failed"):
+        native_tools.collect_gcov_coverage(build_root, source_root, tmp_path / "raw2", io.StringIO())
 
 
 def test_package_fixture_deterministic_and_smoke(tmp_path):
@@ -200,14 +248,51 @@ def test_package_fixture_deterministic_and_smoke(tmp_path):
     assert manifest["binary_sha256"] == result["binary_sha256"]
 
     pkg = raw_dir / "harness-package.tar.gz"
+    first_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
     with tarfile.open(pkg, "r:gz") as tar:
         names = tar.getnames()
         assert "harness-manifest.json" in names
         assert "build/my_fixture" in names
         for member in tar.getmembers():
             assert member.mtime == 0 and member.uid == 0 and member.gid == 0
-        binary_bytes = tar.extractfile("build/my_fixture").read()
+        bin_info = tar.getmember("build/my_fixture")
+        assert bin_info.mode == 0o755
+        binary_bytes = tar.extractfile(bin_info).read()
         assert hashlib.sha256(binary_bytes).hexdigest() == result["binary_sha256"]
+
+    raw_dir2 = tmp_path / "raw2"
+    norm_dir2 = tmp_path / "normalized2"
+    with (tmp_path / "fixture2.log").open("w", encoding="utf-8") as log_handle2:
+        native_tools.package_fixture(
+            "unit-derived", "my_fixture", raw_dir2, norm_dir2, log_handle2,
+            smoke=True, templates_dir=templates,
+        )
+    assert hashlib.sha256((raw_dir2 / "harness-package.tar.gz").read_bytes()).hexdigest() == first_sha
+
+
+@pytest.mark.parametrize("bad_name", ["file.txt", "smoke.log", "../evil"])
+def test_package_fixture_rejects_reserved_or_bad_names(tmp_path, bad_name):
+    templates = tmp_path / "templates"
+    unit = templates / "unit-derived"
+    unit.mkdir(parents=True)
+    (unit / "build.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        native_tools.package_fixture(
+            "unit-derived", bad_name, tmp_path / "raw", tmp_path / "norm",
+            io.StringIO(), templates_dir=templates,
+        )
+
+
+def test_package_fixture_rejects_unsupported_template(tmp_path):
+    templates = tmp_path / "templates"
+    afl = templates / "afl-c"
+    afl.mkdir(parents=True)
+    (afl / "build.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unsupported template"):
+        native_tools.package_fixture(
+            "afl-c", "ok_name", tmp_path / "raw", tmp_path / "norm",
+            io.StringIO(), templates_dir=templates,
+        )
 
 
 @pytest.mark.parametrize("bad_template", ["../escape", "sub/dir", ".hidden", "missing"])

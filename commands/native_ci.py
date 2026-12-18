@@ -212,9 +212,15 @@ def execute_preset(args, raw, log, report, result):
         if args.with_analysis:
             report["stage"] = "analysis"
             summary, findings = native_tools.run_source_analysis(
-                source, build_dir, raw, log, require_compile_commands=True,
+                source,
+                build_dir,
+                raw,
+                log,
+                require_compile_commands=True,
+                exclude_dirs=(build_dir,) if build_dir is not None else (),
             )
             report["analysis"] = result["analysis"] = summary
+            report["completeness"] = result["completeness"] = summary["completeness"]
             result["findings"] = findings
     report.update(status="success", message="build and tests passed")
 
@@ -247,6 +253,8 @@ def execute_collect_coverage(args, raw, log, report, result):
         target.relative_to(WORKSPACE.resolve())
     except ValueError:
         raise ValueError("--coverage-root must stay inside /workspace") from None
+    if not target.is_dir():
+        raise ValueError("--coverage-root must be an existing directory")
     cov = native_tools.collect_gcov_coverage(target, WORKSPACE, raw, log)
     report["coverage"] = result["coverage"] = cov
     report.update(status="success", exit_code=0, message="coverage collected")
