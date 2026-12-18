@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""Verify supplied local Rocky Linux 8 qa-native and qa-protocol images offline."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES_NATIVE = ROOT / "examples/qa/native"
+
+
+def require(condition: bool, reason: str) -> None:
+    if not condition:
+        raise SystemExit(f"QA qualification failed: {reason}")
+
+
+def verify_artifacts(out: Path, job_id: str) -> None:
+    manifest = json.loads((out / "manifest.json").read_bytes())
+    require(manifest["job_id"] == job_id, f"wrong manifest job_id in {out}")
+    entries = {entry["path"]: entry for entry in manifest["artifacts"]}
+    require(len(entries) == len(manifest["artifacts"]), "duplicate manifest path")
+    files = {p.relative_to(out).as_posix(): p for p in out.rglob("*") if p.is_file()}
+    require(set(entries) == files.keys() - {"manifest.json"}, f"manifest mismatch in {out}")
+    for name, path in files.items():
+        info = path.stat()
+        require(
+            (info.st_uid, info.st_gid) == (os.getuid(), os.getgid()) and os.access(path, os.R_OK | os.W_OK),
+            f"{name} is not owned and writable by recipient",
+        )
+        if name in entries:
+            require(
+                info.st_size == entries[name]["size_bytes"]
+                and hashlib.sha256(path.read_bytes()).hexdigest() == entries[name]["sha256"],
+                f"wrong size or sha256 for {name}",
+            )
+
+
+def _base_cmd(engine: str, image: str, mounts: list[str], job_id: str | None = None) -> list[str]:
+    identity = (
+        ["--userns=keep-id:uid=1001,gid=1001"]
+        if engine == "podman"
+        else ["--user", f"{os.getuid()}:{os.getgid()}"]
+    )
+    cmd = [
+        engine,
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        *identity,
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--tmpfs",
+        "/tmp:rw,exec,nosuid,nodev,size=512m",
+        *mounts,
+    ]
+    if job_id:
+        cmd.extend(["-e", f"JOB_ID={job_id}"])
+    cmd.append(image)
+    return cmd
+
+
+def _run_case(
+    name: str,
+    engine: str,
+    image: str,
+    output_root: Path,
+    extra_mounts: list[str],
+    args: list[str],
+    *,
+    expect_exit: int,
+    timeout: int = 120,
+) -> tuple[Path, dict, subprocess.CompletedProcess]:
+    job_id = f"qa-{name}-{uuid.uuid4().hex[:10]}"
+    out = output_root / name
+    out.mkdir(mode=0o700)
+    print(f"Checking {name}", flush=True)
+    cmd = _base_cmd(engine, image, [*extra_mounts, "-v", f"{out}:/artifacts:rw,Z"], job_id) + args
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    require(
+        proc.returncode == expect_exit,
+        f"{name} exited {proc.returncode}, expected {expect_exit}; stderr={proc.stderr.decode('utf-8', 'replace')[:400]}",
+    )
+    report = json.loads((out / "job-report.json").read_bytes())
+    require(report["job_id"] == job_id, f"{name} job_id mismatch")
+    require(report["exit_code"] == expect_exit, f"{name} report exit_code mismatch")
+    verify_artifacts(out, job_id)
+    return out, report, proc
+
+
+def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
+    print(f"=== Qualifying qa-native ({image}) ===", flush=True)
+    doc = subprocess.run(
+        _base_cmd(engine, image, []) + ["doctor"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        check=True,
+    )
+    doc_data = json.loads(doc.stdout)
+    require(doc_data["os"].startswith("Rocky Linux 8."), "qa-native not Rocky Linux 8")
+    require(doc_data["engines"]["libfuzzer"]["status"] == "first-class", "libfuzzer missing")
+    require(doc_data["engines"]["afl"]["status"] == "first-class", "afl missing")
+    require(doc_data["engines"]["honggfuzz"]["status"] == "deferred", "honggfuzz should be deferred")
+    summary["native_doctor"] = {
+        "os": doc_data["os"],
+        "python": doc_data["python"],
+        "afl_version": doc_data["afl_version"],
+        "rpm_count": doc_data["rpm_count"],
+    }
+
+    ws = work / "ws-native"
+    ws.mkdir(mode=0o755)
+    for name in ("libfuzzer_target.c", "afl_target.c"):
+        (ws / name).write_bytes((EXAMPLES_NATIVE / name).read_bytes())
+    seeds_dir = ws / "seeds"
+    seeds_dir.mkdir(mode=0o755)
+    (seeds_dir / "s1").write_bytes(b"BU\n")
+    (seeds_dir / "s2").write_bytes(b"Ahello\n")
+
+    cases_dir = ws / "cases"
+    cases_dir.mkdir(mode=0o755)
+    (cases_dir / "01-ok").write_bytes(b"OK\n")
+    (cases_dir / "02-crash").write_bytes(b"CRASH\n")
+    (cases_dir / "03-hang").write_bytes(b"HANG\n")
+
+    fix1 = ws / "fix1"
+    fix2 = ws / "fix2"
+    fix1.mkdir(mode=0o755)
+    fix2.mkdir(mode=0o755)
+    (fix1 / "a1").write_bytes(b"A1\n")
+    (fix1 / "dup").write_bytes(b"A1\n")
+    (fix1 / "b1").write_bytes(b"B1\n")
+    (fix2 / "c1").write_bytes(b"C1\n")
+    (fix2 / "dup2").write_bytes(b"B1\n")
+
+    empty_dir = ws / "empty"
+    empty_dir.mkdir(mode=0o755)
+
+    # Precompile afl_target inside the image to simulate a P6 native-rocky8 artifact for replay/cmin.
+    bin_dir = ws / "bin"
+    bin_dir.mkdir(mode=0o700)
+    compile_cmd = [
+        engine,
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        *(["--userns=keep-id:uid=1001,gid=1001"] if engine == "podman" else ["--user", f"{os.getuid()}:{os.getgid()}"]),
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--tmpfs",
+        "/tmp:rw,exec,nosuid,nodev,size=256m",
+        "-v",
+        f"{ws}:/workspace:ro,Z",
+        "-v",
+        f"{bin_dir}:/out:rw,Z",
+        "--entrypoint",
+        "afl-clang-fast",
+        image,
+        "-O1",
+        "/workspace/afl_target.c",
+        "-o",
+        "/out/afl_target",
+    ]
+    subprocess.run(compile_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True)
+    require((bin_dir / "afl_target").is_file(), "failed to build afl_target")
+
+    # Save a malformed log and a real libFuzzer crash log.
+    malformed = ws / "malformed.log"
+    malformed.write_bytes(b"bad\x00log\x00data")
+
+    mounts = ["-v", f"{ws}:/workspace:ro,Z"]
+    out_root = work / "out-native"
+    out_root.mkdir(mode=0o700)
+
+    # 1. libFuzzer campaign (finds deterministic ASan bug on "BUG")
+    lf_out, lf_rep, _ = _run_case(
+        "fuzz-libfuzzer",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["fuzz", "--engine", "libfuzzer", "--build-source", "libfuzzer_target.c", "--corpus", "seeds", "--timeout", "15"],
+        expect_exit=0,
+    )
+    lf_camp = json.loads((lf_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(lf_camp["exec_count"] > 0, "libFuzzer executed 0 units")
+    require(lf_camp["crash_count"] >= 1, "libFuzzer did not trigger benign BUG crash")
+    require(lf_camp["stop_reason"] == "crash_found", f"unexpected stop_reason {lf_camp['stop_reason']}")
+    summary["fuzz_libfuzzer"] = {
+        "exec_count": lf_camp["exec_count"],
+        "crash_count": lf_camp["crash_count"],
+        "stop_reason": lf_camp["stop_reason"],
+    }
+
+    # 2. AFL++ bounded campaign
+    afl_out, _afl_rep, _ = _run_case(
+        "fuzz-afl",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["fuzz", "--engine", "afl", "--target", "bin/afl_target", "--corpus", "seeds", "--timeout", "6"],
+        expect_exit=0,
+    )
+    afl_camp = json.loads((afl_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(afl_camp["exec_count"] > 0, "AFL++ executed 0 units")
+    summary["fuzz_afl"] = {
+        "exec_count": afl_camp["exec_count"],
+        "crash_count": afl_camp["crash_count"],
+        "stop_reason": afl_camp["stop_reason"],
+    }
+
+    # 3. Deferred engine control (honggfuzz)
+    _hf_out, hf_rep, _ = _run_case(
+        "fuzz-honggfuzz-deferred",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["fuzz", "--engine", "honggfuzz", "--target", "bin/afl_target", "--allow-default-seed"],
+        expect_exit=2,
+    )
+    require(hf_rep.get("error_code") == "ENGINE_DEFERRED", "honggfuzz should return ENGINE_DEFERRED")
+
+    # 4. triage-log on real libFuzzer ASan crash log
+    triage_in = ws / "asan.log"
+    triage_in.write_bytes((lf_out / "results/fuzzing/raw/libfuzzer.log").read_bytes())
+    tr_out, _tr_rep, _ = _run_case(
+        "triage-asan",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["triage-log", "--log", "asan.log"],
+        expect_exit=0,
+    )
+    triage_data = json.loads((tr_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())
+    require(triage_data["parse_status"] == "parsed", "expected parsed ASan log")
+    require(triage_data["sanitizer"] == "asan", "expected sanitizer=asan")
+    require(triage_data["reproduction"]["status"] == "not_attempted", "expected explicit not_attempted repro")
+    summary["triage_asan"] = {
+        "sanitizer": triage_data["sanitizer"],
+        "crash_type": triage_data["crash_type"],
+        "reproduction_status": triage_data["reproduction"]["status"],
+    }
+
+    # 5. triage-log malformed log
+    mal_out, _mal_rep, _ = _run_case(
+        "triage-malformed",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["triage-log", "--log", "malformed.log"],
+        expect_exit=1,
+    )
+    mal_data = json.loads((mal_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())
+    require(mal_data["parse_status"] == "malformed", "expected malformed parse_status")
+
+    # 6. triage-log with real reproduction (SIGABRT on CRASH)
+    repro_log = ws / "sigabrt.log"
+    repro_log.write_text("AddressSanitizer:DEADLYSIGNAL SIGABRT\n", encoding="utf-8")
+    rep_out, _rep_rep, _ = _run_case(
+        "triage-repro",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["triage-log", "--log", "sigabrt.log", "--binary", "bin/afl_target", "--input", "cases/02-crash", "--require-repro"],
+        expect_exit=0,
+    )
+    rep_data = json.loads((rep_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())
+    require(rep_data["reproduction"]["status"] == "reproduced", "expected reproduced status")
+
+    # 7. replay mixed (ok=fixed, crash=still_repro, hang=timeout)
+    rpl_out, _rpl_rep, _ = _run_case(
+        "replay-mixed",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["replay", "--target", "bin/afl_target", "--cases", "cases", "--timeout", "2"],
+        expect_exit=1,
+    )
+    rpl_data = json.loads((rpl_out / "results/replay-runner/normalized/replay-result.json").read_bytes())
+    require(rpl_data["status"] == "mixed", f"expected mixed replay, got {rpl_data['status']}")
+    require(rpl_data["case_count"] == 3, "expected 3 replay entries")
+    require(rpl_data["fixed_count"] == 1 and rpl_data["reproduced_count"] == 1 and rpl_data["timeout_count"] == 1, "bad replay counts")
+    summary["replay_mixed"] = {k: rpl_data[k] for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count")}
+
+    # 8. replay zero-case rejection
+    z_out, _z_rep, _ = _run_case(
+        "replay-empty",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["replay", "--target", "bin/afl_target", "--cases", "empty"],
+        expect_exit=2,
+    )
+    z_data = json.loads((z_out / "results/replay-runner/normalized/replay-result.json").read_bytes())
+    require(z_data["reason"] == "no_cases_found", "expected no_cases_found")
+
+    # 9. fixtures deduplicate
+    dd_out, _dd_rep, _ = _run_case(
+        "fixtures-dedupe",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["fixtures", "--mode", "deduplicate", "--input", "fix1", "--input", "fix2"],
+        expect_exit=0,
+    )
+    dd_data = json.loads((dd_out / "results/corpus-tools/normalized/corpus-summary.json").read_bytes())
+    require(dd_data["input_file_count"] == 5 and dd_data["output_file_count"] == 3 and dd_data["duplicate_count"] == 2, "bad dedupe counts")
+    require(dd_data["inputs_immutable"] is True, "inputs_immutable must be true")
+    summary["fixtures_dedupe"] = {
+        k: dd_data[k] for k in ("input_file_count", "output_file_count", "duplicate_count", "inputs_immutable")
+    }
+
+    # 10. fixtures minimise (afl-cmin)
+    cm_out, _cm_rep, _ = _run_case(
+        "fixtures-minimise",
+        engine,
+        image,
+        out_root,
+        mounts,
+        ["fixtures", "--mode", "minimise", "--input", "fix1", "--input", "fix2", "--target", "bin/afl_target"],
+        expect_exit=0,
+    )
+    cm_data = json.loads((cm_out / "results/corpus-tools/normalized/corpus-summary.json").read_bytes())
+    require(cm_data["output_file_count"] >= 1 and cm_data["output_file_count"] <= 3, "unexpected afl-cmin count")
+    summary["fixtures_minimise"] = {
+        "input_file_count": cm_data["input_file_count"],
+        "output_file_count": cm_data["output_file_count"],
+    }
+
+
+def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None:
+    print(f"=== Qualifying qa-protocol ({image}) ===", flush=True)
+    doc = subprocess.run(
+        _base_cmd(engine, image, []) + ["doctor"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        check=True,
+    )
+    doc_data = json.loads(doc.stdout)
+    require(doc_data["os"].startswith("Rocky Linux 8."), "qa-protocol not Rocky Linux 8")
+    require(doc_data["boofuzz_version"] == "0.4.2", f"unexpected boofuzz version {doc_data['boofuzz_version']}")
+    summary["protocol_doctor"] = {
+        "os": doc_data["os"],
+        "python": doc_data["python"],
+        "boofuzz_version": doc_data["boofuzz_version"],
+        "scapy_version": doc_data["scapy_version"],
+        "rpm_count": doc_data["rpm_count"],
+    }
+
+    out_root = work / "out-protocol"
+    out_root.mkdir(mode=0o700)
+
+    # 11. Real Boofuzz fault campaign + graceful unprivileged pcap check
+    pf_out, _pf_rep, _ = _run_case(
+        "protocol-boofuzz-fault",
+        engine,
+        image,
+        out_root,
+        [],
+        ["run", "--builtin-benign", "--mode", "fault", "--max-cases", "8", "--pcap"],
+        expect_exit=0,
+    )
+    pf_data = json.loads((pf_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(pf_data["test_case_count"] > 0, "boofuzz ran 0 test cases")
+    require(pf_data["failure_count"] >= 1, "boofuzz fault mode recorded 0 failures")
+    require(pf_data["pcap_status"] in {"unavailable_unprivileged", "captured"}, f"unexpected pcap_status {pf_data['pcap_status']}")
+    summary["protocol_fault"] = {
+        "boofuzz_version": pf_data["boofuzz_version"],
+        "test_case_count": pf_data["test_case_count"],
+        "failure_count": pf_data["failure_count"],
+        "pcap_status": pf_data["pcap_status"],
+    }
+
+    # 12. Real Boofuzz clean campaign
+    pc_out, _pc_rep, _ = _run_case(
+        "protocol-boofuzz-clean",
+        engine,
+        image,
+        out_root,
+        [],
+        ["run", "--builtin-benign", "--mode", "clean", "--max-cases", "4"],
+        expect_exit=0,
+    )
+    pc_data = json.loads((pc_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(pc_data["test_case_count"] > 0, "clean boofuzz ran 0 test cases")
+    require(pc_data["failure_count"] == 0, f"clean boofuzz expected 0 failures, got {pc_data['failure_count']}")
+
+    # 13. Non-loopback host guardrail
+    _nl_out, nl_rep, _ = _run_case(
+        "protocol-non-loopback",
+        engine,
+        image,
+        out_root,
+        [],
+        ["run", "--host", "10.0.0.1", "--port", "9001", "--builtin-benign"],
+        expect_exit=1,
+    )
+    require(nl_rep.get("error_code") == "LOCAL_TARGET_ONLY", "expected LOCAL_TARGET_ONLY guardrail")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Qualify Rocky Linux 8 qa-native and qa-protocol images offline.")
+    parser.add_argument("--engine", choices=["docker", "podman"], default="docker")
+    parser.add_argument("--native-image", default=None)
+    parser.add_argument("--protocol-image", default=None)
+    parser.add_argument("--summary-out", type=Path, default=None)
+    args = parser.parse_args()
+    if not args.native_image and not args.protocol_image:
+        parser.error("provide --native-image and/or --protocol-image")
+
+    summary: dict = {"engine": args.engine}
+    with tempfile.TemporaryDirectory(prefix="spt-qa-qualify-") as tmp:
+        work = Path(tmp)
+        os.chmod(work, 0o755)
+        if args.native_image:
+            qualify_native(args.engine, args.native_image, work, summary)
+        if args.protocol_image:
+            qualify_protocol(args.engine, args.protocol_image, work, summary)
+    if args.summary_out:
+        args.summary_out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print("ALL QA QUALIFICATION CHECKS PASSED", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

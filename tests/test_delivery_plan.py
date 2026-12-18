@@ -48,7 +48,9 @@ def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     assert old["make_prerequisites"]["python-runtime"] == ["base", "python-wheelhouse-image"]
     assert old["alternate_recipes"] == ["images/base/Dockerfile.rocky8",
                                         "images/c-cpp-analysis/Dockerfile.rocky8",
+                                        "images/fuzzing/Dockerfile.rocky8",
                                         "images/ghidra-mcp/Dockerfile.reader",
+                                        "images/protocol-fuzzing/Dockerfile.rocky8",
                                         "images/python-runtime/Dockerfile.offline"]
     assert re.fullmatch(r"mcr\.microsoft\.com/playwright@sha256:[a-f0-9]{64}", old["external_browser"])
     assert set(old["release_evidence_tools"]) == {"sbom", "image-scanner", "secrets", "osv-scanner"}

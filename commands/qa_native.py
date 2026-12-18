@@ -1,0 +1,321 @@
+"""Entrypoint for Rocky Linux 8 qa-native (IDs 25, 27, 28, 29).
+
+Also supports host-side execution of stdlib-only subcommands (triage-log and
+fixtures --mode deduplicate|merge) without requiring a container runtime.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+import qa_tools  # noqa: E402
+
+BUILTIN_NATIVE_EXAMPLES = ROOT / "examples/qa/native"
+RPM_LIST = ROOT / "qa-native-rpms.txt"
+AFL_VERSION = ROOT / "afl-version.txt"
+
+
+def _os_release() -> str:
+    path = Path("/etc/os-release")
+    if not path.is_file():
+        return f"{platform.system()} {platform.release()}"
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            values[k] = v.strip().strip('"')
+    return values.get("PRETTY_NAME") or values.get("NAME") or platform.platform()
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="qa_native.py",
+        description="SPT Rocky Linux 8 QA native runtime (libFuzzer, AFL++, triage, replay, fixtures).",
+        allow_abbrev=False,
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    doc = subparsers.add_parser("doctor", help="Inspect installed QA toolchain and supported engines")
+    doc.add_argument("--artifacts-dir", type=Path, default=None)
+
+    fuzz = subparsers.add_parser("fuzz", help="Run a bounded offline native fuzzing campaign")
+    fuzz.add_argument("--engine", required=True, help="Fuzz engine (libfuzzer, afl; honggfuzz is deferred)")
+    fuzz.add_argument("--target", type=Path, default=None, help="Prebuilt executable target path")
+    fuzz.add_argument("--build-source", type=Path, default=None, help="C/C++ source file to compile inside /tmp")
+    fuzz.add_argument("--corpus", type=Path, default=None, help="Read-only seed corpus directory")
+    fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
+    fuzz.add_argument("--timeout", type=int, default=15, help="Campaign duration cap in seconds")
+    fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
+    fuzz.add_argument("--workspace", type=Path, default=None)
+    fuzz.add_argument("--artifacts-dir", type=Path, default=None)
+
+    triage = subparsers.add_parser("triage-log", help="Deterministically classify a saved crash log")
+    triage.add_argument("--log", type=Path, required=True, help="Saved sanitizer or Valgrind crash log")
+    triage.add_argument("--binary", type=Path, default=None, help="Optional binary for reproduction check")
+    triage.add_argument("--input", dest="crash_input", type=Path, default=None, help="Optional input for reproduction")
+    triage.add_argument("--repro-timeout", type=int, default=15)
+    triage.add_argument("--require-repro", action="store_true", help="Fail unless reproduction succeeds")
+    triage.add_argument("--workspace", type=Path, default=None)
+    triage.add_argument("--artifacts-dir", type=Path, default=None)
+
+    replay = subparsers.add_parser("replay", help="Replay regression cases with 1:1 per-case outcomes")
+    replay.add_argument("--target", type=Path, required=True, help="Executable target binary")
+    replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
+    replay.add_argument("--timeout", type=int, default=15, help="Per-case timeout in seconds")
+    replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
+    replay.add_argument("--workspace", type=Path, default=None)
+    replay.add_argument("--artifacts-dir", type=Path, default=None)
+
+    fix = subparsers.add_parser("fixtures", help="Manage fixture collections without mutating inputs")
+    fix.add_argument("--mode", choices=["deduplicate", "merge", "minimise"], required=True)
+    fix.add_argument("--input", dest="inputs", type=Path, action="append", required=True)
+    fix.add_argument("--target", type=Path, default=None, help="Executable target (required for minimise)")
+    fix.add_argument("--timeout", type=int, default=120)
+    fix.add_argument("--workspace", type=Path, default=None)
+    fix.add_argument("--artifacts-dir", type=Path, default=None)
+
+    args = parser.parse_args(argv)
+    args.job_id = os.environ.get("JOB_ID", "").strip()
+    if args.command != "doctor" and not args.job_id:
+        parser.error("set JOB_ID to a unique job identifier")
+    return args
+
+
+def _resolve_input_path(path: Path | None, workspace: Path) -> Path | None:
+    if path is None:
+        return None
+    if path.is_absolute():
+        return path
+    return workspace / path
+
+
+def _doctor_info() -> dict[str, Any]:
+    engines = {
+        name: {
+            "status": spec.status,
+            "compiler": spec.compiler,
+            "instrumentation": spec.instrumentation,
+            "detail": spec.detail,
+        }
+        for name, spec in qa_tools.ENGINE_REGISTRY.items()
+    }
+    tools = {
+        tool: shutil.which(tool) or ""
+        for tool in ("clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-cmin", "gdb", "valgrind", "strace")
+    }
+    afl_ver = AFL_VERSION.read_text(encoding="utf-8", errors="replace").strip() if AFL_VERSION.is_file() else ""
+    rpm_count = (
+        len(RPM_LIST.read_text(encoding="utf-8", errors="replace").splitlines()) if RPM_LIST.is_file() else 0
+    )
+    return {
+        "os": _os_release(),
+        "python": platform.python_version(),
+        "uid": os.geteuid() if hasattr(os, "geteuid") else -1,
+        "gid": os.getegid() if hasattr(os, "getegid") else -1,
+        "engines": engines,
+        "tools": tools,
+        "afl_version": afl_ver,
+        "rpm_count": rpm_count,
+        "builtin_examples": BUILTIN_NATIVE_EXAMPLES.is_dir(),
+    }
+
+
+def _run_job(args: argparse.Namespace) -> int:
+    artifacts_dir = (
+        args.artifacts_dir if args.artifacts_dir is not None else Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))
+    ).resolve()
+    workspace = (
+        args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
+    ).resolve()
+
+    if not artifacts_dir.is_dir() or any(artifacts_dir.iterdir()):
+        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
+
+    logs_dir = artifacts_dir / "logs"
+    logs_dir.mkdir(parents=True)
+    tool_name = {
+        "fuzz": "fuzzing",
+        "triage-log": "crash-triage",
+        "replay": "replay-runner",
+        "fixtures": "corpus-tools",
+    }[args.command]
+    results_dir = artifacts_dir / "results" / tool_name
+    raw_dir = results_dir / "raw"
+    evidence_dir = results_dir / "evidence"
+    normalized_dir = results_dir / "normalized"
+    report_dir = results_dir / "reports"
+    raw_dir.mkdir(parents=True)
+    normalized_dir.mkdir(parents=True)
+    report_dir.mkdir(parents=True)
+
+    started = time.monotonic()
+    report: dict[str, Any] = {
+        "schema_version": qa_tools.SCHEMA_VERSION,
+        "tool": tool_name,
+        "job_id": args.job_id,
+        "timestamp": qa_tools.utc_now(),
+        "status": "error",
+        "stage": args.command,
+        "exit_code": 1,
+        "metadata": {
+            "os": _os_release(),
+            "uid": str(os.geteuid() if hasattr(os, "geteuid") else -1),
+            "gid": str(os.getegid() if hasattr(os, "getegid") else -1),
+            "command": args.command,
+        },
+    }
+    tool_result: dict[str, Any] = {
+        "schema_version": qa_tools.SCHEMA_VERSION,
+        "tool": tool_name,
+        "summary": {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+        "findings": [],
+    }
+    log_path = logs_dir / f"{tool_name}.log"
+    with log_path.open("x", encoding="utf-8") as log_stream:
+        try:
+            if args.command == "fuzz":
+                target = _resolve_input_path(args.target, workspace)
+                build_src = _resolve_input_path(args.build_source, workspace)
+                corpus = _resolve_input_path(args.corpus, workspace)
+                campaign, status = qa_tools.run_fuzz_native(
+                    args.engine,
+                    target_path=target,
+                    build_source=build_src,
+                    corpus_dir=corpus,
+                    allow_default_seed=args.allow_default_seed,
+                    timeout_seconds=args.timeout,
+                    max_runs=args.max_runs,
+                    raw_dir=raw_dir,
+                    evidence_dir=evidence_dir,
+                    normalized_dir=normalized_dir,
+                    report_dir=report_dir,
+                    log_stream=log_stream,
+                )
+                report["metadata"]["engine"] = campaign["engine"]
+                report["campaign"] = campaign
+                crashes = int(campaign["crash_count"])
+                tool_result["target"] = campaign["target"]
+                tool_result["summary"].update(total=crashes, high=crashes)
+                report["status"] = status
+                report["exit_code"] = 0 if status == "success" else 1
+                report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
+            elif args.command == "triage-log":
+                log_in = _resolve_input_path(args.log, workspace)
+                assert log_in is not None
+                binary = _resolve_input_path(args.binary, workspace)
+                crash_in = _resolve_input_path(args.crash_input, workspace)
+                triage, status = qa_tools.triage_crash_log(
+                    log_in,
+                    binary_path=binary,
+                    crash_input_path=crash_in,
+                    repro_timeout=args.repro_timeout,
+                    require_repro=args.require_repro,
+                    raw_dir=raw_dir,
+                    normalized_dir=normalized_dir,
+                    report_dir=report_dir,
+                    log_stream=log_stream,
+                )
+                report["triage"] = triage
+                tool_result["target"] = log_in.name
+                report["status"] = status
+                report["exit_code"] = 0 if status == "success" else 1
+                report["message"] = f"triage {triage['parse_status']} ({triage['reproduction']['status']})"
+            elif args.command == "replay":
+                target = _resolve_input_path(args.target, workspace)
+                cases = _resolve_input_path(args.cases, workspace)
+                assert target is not None and cases is not None
+                replay_res, status = qa_tools.replay_cases(
+                    target,
+                    cases,
+                    timeout_seconds=args.timeout,
+                    use_valgrind=args.valgrind,
+                    raw_dir=raw_dir,
+                    evidence_dir=evidence_dir,
+                    normalized_dir=normalized_dir,
+                    report_dir=report_dir,
+                    log_stream=log_stream,
+                )
+                report["replay"] = {
+                    k: replay_res.get(k)
+                    for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count", "environment_error_count")
+                }
+                reproduced = int(replay_res.get("reproduced_count", 0))
+                tool_result["target"] = target.name
+                tool_result["summary"].update(total=reproduced, high=reproduced)
+                report["status"] = status
+                if status == "success":
+                    report["exit_code"] = 0
+                elif status == "failure":
+                    report["exit_code"] = 1
+                else:
+                    report["exit_code"] = 2
+                report["message"] = f"replay {replay_res['status']}"
+            elif args.command == "fixtures":
+                inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
+                input_dirs = [p for p in inputs if p is not None]
+                target = _resolve_input_path(args.target, workspace)
+                summary, status = qa_tools.manage_fixtures(
+                    args.mode,
+                    input_dirs,
+                    results_dir / "corpus-out",
+                    target_path=target,
+                    timeout_seconds=args.timeout,
+                    raw_dir=raw_dir,
+                    normalized_dir=normalized_dir,
+                    report_dir=report_dir,
+                    log_stream=log_stream,
+                )
+                report["fixtures"] = {
+                    k: summary[k]
+                    for k in ("mode", "input_file_count", "output_file_count", "unique_hashes", "duplicate_count", "inputs_immutable")
+                }
+                tool_result["target"] = args.mode
+                report["status"] = status
+                report["exit_code"] = 0 if status == "success" else 1
+                report["message"] = f"fixtures {args.mode} completed"
+        except qa_tools.UnsupportedEngineError as exc:
+            report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
+        except qa_tools.QAToolError as exc:
+            report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            report.update(status="error", exit_code=1, message=str(exc))
+        print(report.get("message", ""), file=log_stream, flush=True)
+
+    report["duration_seconds"] = int(time.monotonic() - started)
+    tool_result["status"] = report["status"]
+    tool_result["stage"] = report["stage"]
+    qa_tools.write_json(results_dir / "tool-result.json", tool_result)
+    qa_tools.write_json(artifacts_dir / "job-report.json", report)
+    qa_tools.emit_manifest(artifacts_dir, args.job_id)
+    print(json.dumps(report))
+    return int(report["exit_code"])
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    os.umask(0o077)
+    if args.command == "doctor":
+        print(json.dumps(_doctor_info(), indent=2))
+        return 0
+    try:
+        return _run_job(args)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"qa-native: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

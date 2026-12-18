@@ -1,0 +1,101 @@
+version: 1
+pipeline_id: qa-native-rocky8
+request_correlation_id: auto
+
+runtime:
+  engine: docker
+  default_network: none
+  registry: registry.internal/security-platform
+  tag: p7-rocky8
+
+artifacts_root: ../../artifacts/pipelines/qa-native-rocky8
+
+steps:
+  - id: qa-fuzz-libfuzzer
+    image: spt-qa-native
+    command:
+      - fuzz
+      - --engine
+      - libfuzzer
+      - --build-source
+      - /workspace/examples/qa/native/libfuzzer_target.c
+      - --allow-default-seed
+      - --timeout
+      - "10"
+    required: true
+    mounts:
+      - source: ../..
+        target: /workspace
+        mode: ro
+      - source: ../../artifacts/pipelines/qa-native-rocky8/steps/01-fuzz
+        target: /artifacts
+        mode: rw
+    expected_artifacts:
+      - /artifacts/job-report.json
+      - /artifacts/results/fuzzing/normalized/fuzz-campaign.json
+      - /artifacts/results/fuzzing/normalized/crashes.json
+
+  - id: qa-triage-log
+    depends_on: [qa-fuzz-libfuzzer]
+    image: spt-qa-native
+    command:
+      - triage-log
+      - --log
+      - /workspace/results/fuzzing/raw/libfuzzer.log
+    required: false
+    continue_on_failure: true
+    mounts:
+      - source: ../../artifacts/pipelines/qa-native-rocky8/steps/01-fuzz
+        target: /workspace
+        mode: ro
+      - source: ../../artifacts/pipelines/qa-native-rocky8/steps/02-triage
+        target: /artifacts
+        mode: rw
+    expected_artifacts:
+      - /artifacts/job-report.json
+      - /artifacts/results/crash-triage/normalized/crash-triage.json
+
+  - id: qa-replay
+    depends_on: [qa-triage-log]
+    image: spt-qa-native
+    command:
+      - replay
+      - --target
+      - /workspace/target
+      - --cases
+      - /workspace/cases
+      - --timeout
+      - "5"
+    required: false
+    continue_on_failure: true
+    mounts:
+      - source: ../../artifacts/pipelines/qa-native-rocky8/steps/01-fuzz
+        target: /workspace
+        mode: ro
+      - source: ../../artifacts/pipelines/qa-native-rocky8/steps/03-replay
+        target: /artifacts
+        mode: rw
+    expected_artifacts:
+      - /artifacts/job-report.json
+      - /artifacts/results/replay-runner/normalized/replay-result.json
+
+  - id: qa-fixtures-dedupe
+    depends_on: [qa-fuzz-libfuzzer]
+    image: spt-qa-native
+    command:
+      - fixtures
+      - --mode
+      - deduplicate
+      - --input
+      - /workspace/results/fuzzing/evidence/seeds
+    required: false
+    mounts:
+      - source: ../../artifacts/pipelines/qa-native-rocky8/steps/01-fuzz
+        target: /workspace
+        mode: ro
+      - source: ../../artifacts/pipelines/qa-native-rocky8/steps/04-fixtures
+        target: /artifacts
+        mode: rw
+    expected_artifacts:
+      - /artifacts/job-report.json
+      - /artifacts/results/corpus-tools/normalized/corpus-summary.json
