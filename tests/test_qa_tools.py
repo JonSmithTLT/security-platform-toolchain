@@ -105,7 +105,7 @@ def test_replay_cases_zero_and_mixed(tmp_path):
         "if data.startswith(b'CRASH'):\n"
         "    os.kill(os.getpid(), signal.SIGABRT)\n"
         "if data.startswith(b'HANG'):\n"
-        "    time.sleep(5)\n"
+        "    time.sleep(10)\n"
         "sys.exit(0)\n",
         encoding="utf-8",
     )
@@ -140,7 +140,7 @@ def test_replay_cases_zero_and_mixed(tmp_path):
         res_mix, st_mix = qa_tools.replay_cases(
             target,
             cases,
-            timeout_seconds=1,
+            timeout_seconds=3,
             raw_dir=out_mix / "raw",
             evidence_dir=out_mix / "ev",
             normalized_dir=out_mix / "norm",
