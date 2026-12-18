@@ -103,7 +103,7 @@ if [[ $(id -u) == "$other" ]]; then other=12346; fi
 "${runner[@]}" --user "$operator" "${mount[@]}" "$image" describe /sample/temperature > "$work/result.json"
 
 echo "Checking local batch analyze, allowlisted run-script and server-write guardrails"
-mkdir -m 700 "$work/analyze" "$work/scripted" "$work/scripts" "$work/project"
+mkdir -m 700 "$work/analyze" "$work/scripted" "$work/escape" "$work/scripts" "$work/project"
 cat > "$work/scripts/BenignProbe.java" <<'JAVA'
 //@category SPT
 import ghidra.app.script.GhidraScript;
@@ -114,6 +114,7 @@ public class BenignProbe extends GhidraScript {
     }
 }
 JAVA
+probe_sha=$(sha256sum "$work/scripts/BenignProbe.java" | awk '{print $1}')
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/analyze:/artifacts:rw,Z" \
     "$image" analyze /sample/temperature --output /artifacts > "$work/analyze.json"
 jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"' \
@@ -123,20 +124,33 @@ for artifact in raw/analyzeHeadless.log normalized/ghidra-export.json reports/gh
     test -s "$work/analyze/$artifact"
 done
 
-"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
+if ! "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
     -v "$work/scripted:/artifacts:rw,Z" \
     "$image" run-script /sample/temperature --output /artifacts \
-    --script-dir /scripts --post-script BenignProbe.java > "$work/scripted.json"
-jq -e '.status == "ok" and .result.export_mode == "run-script" and .result.post_script == "BenignProbe.java"' \
-    "$work/scripted.json"
-
-if "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
-    -v "$work/scripted:/artifacts:rw,Z" \
-    "$image" run-script /sample/temperature --output /artifacts \
-    --script-dir /scripts --post-script ../escape.java > "$work/escape.json"; then
-    echo "Expected traversal post-script to fail" >&2
+    --script-dir /scripts --post-script BenignProbe.java > "$work/scripted.json"; then
+    cat "$work/scripted.json" >&2 || true
+    tail -n 80 "$work/scripted/raw/analyzeHeadless.log" >&2 || true
     exit 1
 fi
+jq -e --arg sha "$probe_sha" \
+    '.status == "ok" and .result.export_mode == "run-script" and .result.post_script == "BenignProbe.java" and .result.script_sha256 == $sha' \
+    "$work/scripted.json"
+grep -q 'spt-benign-probe:temperature' "$work/scripted/raw/analyzeHeadless.log"
+
+rc=0
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/escape:/artifacts:rw,Z" \
+    "$image" run-script /sample/temperature --output /artifacts \
+    --script-dir /scripts --post-script ../escape.java > "$work/escape.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.status == "error" and .error.code == "batch_failed"' "$work/escape.json"
+
+rc=0
+"${runner[@]}" --user "$operator" -v "$work/project:/project:rw,Z" \
+    "$image" headless --project-dir /project --bind 0.0.0.0 \
+    > /dev/null 2> "$work/headless-bind.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "LOCAL_ENDPOINT_ONLY"' "$work/headless-bind.json"
 
 rc=0
 "${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \

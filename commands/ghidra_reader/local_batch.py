@@ -15,17 +15,18 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from jsonschema import Draft7Validator
+from jsonschema import Draft7Validator, FormatChecker
 
-from . import batch, profile, runtime
+from . import batch, local_mcp, profile, runtime
 
 
 PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-SCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(?:java|py)$")
+SCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:java|py)$")
 SCHEMAS_DIR = profile.ROOT / "schemas"
 EMIT_JOB_REPORT = profile.ROOT / "common/emit-job-report.py"
 EMIT_MANIFEST = profile.ROOT / "common/emit-artifact-manifest.py"
 ANALYZE_HEADLESS = "/opt/ghidra/support/analyzeHeadless"
+CHUNK_SIZE = 1024 * 1024
 
 
 def _add_common_args(parser) -> None:
@@ -52,21 +53,37 @@ def arguments(commands) -> None:
     script.add_argument("--script-arg", action="append", default=[], help="argument passed to the post-script")
 
 
-def _read_binary(path: Path, max_file_mib: int) -> bytes:
+def _stage_binary(source_path: Path, target_path: Path, max_file_mib: int) -> str:
     limit = max_file_mib * 1024 * 1024
+    digest = hashlib.sha256()
+    total = 0
     try:
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(path, flags), "rb") as source:
+        with os.fdopen(os.open(source_path, flags), "rb") as source, target_path.open("wb") as target:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise batch.BatchError("expected a regular file")
-            data = source.read(limit + 1)
+            while True:
+                chunk = source.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB")
+                digest.update(chunk)
+                target.write(chunk)
     except batch.BatchError:
+        with suppress(OSError):
+            target_path.unlink(missing_ok=True)
         raise
     except (OSError, ValueError):
+        with suppress(OSError):
+            target_path.unlink(missing_ok=True)
         raise batch.BatchError("expected a readable regular file") from None
-    if not data or len(data) > limit:
+    if total == 0:
+        with suppress(OSError):
+            target_path.unlink(missing_ok=True)
         raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB")
-    return data
+    return digest.hexdigest()
 
 
 def _require_dir(path: Path, label: str) -> Path:
@@ -75,20 +92,40 @@ def _require_dir(path: Path, label: str) -> Path:
     return path.resolve()
 
 
-def _validate_script(script_dir: Path, post_script: str) -> tuple[Path, str]:
+def _read_and_hash_script(script_dir: Path, post_script: str) -> tuple[bytes, str]:
     root = _require_dir(script_dir, "script directory")
+    if os.pathsep in str(root):
+        raise batch.BatchError("script directory path must not contain path separator")
     if not SCRIPT_NAME_RE.fullmatch(post_script) or post_script in (".", ".."):
         raise batch.BatchError("post-script must be a leaf .java or .py filename")
+    if post_script == batch.SCRIPT.name:
+        raise batch.BatchError("post-script name conflicts with internal metadata script")
     candidate = root / post_script
-    if candidate.is_symlink() or not candidate.is_file():
-        raise batch.BatchError("post-script must be a regular non-symlink file inside script directory")
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(candidate, flags), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise batch.BatchError("post-script must be a regular non-symlink file inside script directory")
+            data = handle.read(4 * 1024 * 1024 + 1)
+    except batch.BatchError:
+        raise
+    except (OSError, ValueError):
+        raise batch.BatchError("post-script must be a regular non-symlink file inside script directory") from None
+    if len(data) > 4 * 1024 * 1024:
+        raise batch.BatchError("post-script exceeds 4 MiB limit")
     resolved = candidate.resolve()
     try:
         resolved.relative_to(root)
     except ValueError:
         raise batch.BatchError("post-script escapes script directory") from None
-    sha256 = hashlib.sha256(resolved.read_bytes()).hexdigest()
-    return root, sha256
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def _validate_script_args(script_args: list[str]) -> list[str]:
+    for item in script_args:
+        if item.startswith("-"):
+            raise batch.BatchError("script arguments must not start with '-'")
+    return script_args
 
 
 def _child_env(scratch_root: Path) -> dict[str, str]:
@@ -121,7 +158,12 @@ def _profile_identity() -> tuple[str | None, str | None]:
 def _validate_tool_result(payload: dict) -> None:
     schema_path = SCHEMAS_DIR / "tool-result.schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    Draft7Validator(schema).validate(payload)
+    Draft7Validator(schema, format_checker=FormatChecker()).validate(payload)
+
+
+def _check_not_symlink(path: Path, label: str) -> None:
+    if path.is_symlink():
+        raise batch.BatchError(f"{label} must not be a symlink")
 
 
 def _write_outputs(
@@ -139,6 +181,8 @@ def _write_outputs(
 ) -> dict[str, str]:
     norm_dir = output_dir / "normalized"
     report_dir = output_dir / "reports"
+    _check_not_symlink(norm_dir, "normalized output directory")
+    _check_not_symlink(report_dir, "reports output directory")
     norm_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
 
@@ -159,6 +203,7 @@ def _write_outputs(
         "build_sha256": build_sha,
     }
     export_path = norm_dir / "ghidra-export.json"
+    _check_not_symlink(export_path, "export file")
     export_path.write_text(json.dumps(export_record, indent=2) + "\n", encoding="utf-8")
 
     summary_lines = [
@@ -177,6 +222,7 @@ def _write_outputs(
     if script_sha256:
         summary_lines.append(f"- Script SHA-256: {script_sha256}")
     summary_path = report_dir / "ghidra-export-summary.md"
+    _check_not_symlink(summary_path, "summary file")
     summary_path.write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
 
     tool_result = {
@@ -188,9 +234,11 @@ def _write_outputs(
     }
     _validate_tool_result(tool_result)
     tool_result_path = output_dir / "tool-result.json"
+    _check_not_symlink(tool_result_path, "tool-result file")
     tool_result_path.write_text(json.dumps(tool_result, indent=2) + "\n", encoding="utf-8")
 
     job_report_path = output_dir / "job-report.json"
+    _check_not_symlink(job_report_path, "job-report file")
     subprocess.run(
         [
             sys.executable,
@@ -222,6 +270,7 @@ def _write_outputs(
     )
 
     manifest_path = output_dir / "artifact-manifest.json"
+    _check_not_symlink(manifest_path, "artifact-manifest file")
     subprocess.run(
         [
             sys.executable,
@@ -266,6 +315,7 @@ def _run_headless(
     post_script: str | None = None,
     script_args: list[str] | None = None,
 ) -> dict:
+    local_mcp.ensure_no_server_env()
     if not (1 <= max_file_mib <= 1024):
         raise batch.BatchError("--max-file-mib must be between 1 and 1024")
     if not (10 <= timeout_seconds <= 7200):
@@ -274,30 +324,33 @@ def _run_headless(
         raise batch.BatchError("--max-cpu must be between 1 and 16")
     if not PROJECT_NAME_RE.fullmatch(project_name):
         raise batch.BatchError("invalid --project-name")
-    if output_dir.is_symlink():
-        raise batch.BatchError("--output must not be a symlink")
+    _check_not_symlink(output_dir, "--output")
+    if job_id is not None and not job_id.strip():
+        raise batch.BatchError("--job-id must not be empty")
 
     scratch_base = _require_dir(scratch_dir, "scratch directory")
     persistent_project = project_dir is not None
     resolved_project_dir = _require_dir(project_dir, "project directory") if project_dir is not None else None
 
     is_run_script = post_script is not None
-    resolved_script_dir: Path | None = None
+    script_bytes: bytes | None = None
     script_sha256: str | None = None
+    safe_script_args: list[str] = []
     if is_run_script:
         if script_dir is None:
             raise batch.BatchError("--script-dir is required for run-script")
-        resolved_script_dir, script_sha256 = _validate_script(script_dir, post_script)
+        script_bytes, script_sha256 = _read_and_hash_script(script_dir, post_script)
+        safe_script_args = _validate_script_args(list(script_args or []))
 
-    data = _read_binary(file, max_file_mib)
-    expected_sha256 = hashlib.sha256(data).hexdigest()
     export_mode = "run-script" if is_run_script else "analyze"
     project_state = "persistent_local_project" if persistent_project else "fresh_headless_analysis"
-    effective_job_id = job_id or f"ghidra-{export_mode}-{int(time.time())}"
+    effective_job_id = job_id.strip() if job_id is not None else f"ghidra-{export_mode}-{int(time.time())}"
 
     raw_dir = output_dir / "raw"
+    _check_not_symlink(raw_dir, "raw output directory")
     raw_dir.mkdir(parents=True, exist_ok=True)
     log_path = raw_dir / "analyzeHeadless.log"
+    _check_not_symlink(log_path, "log file")
 
     with tempfile.TemporaryDirectory(prefix="spt-local-batch-", dir=scratch_base) as scratch:
         root = Path(scratch)
@@ -305,21 +358,23 @@ def _run_headless(
         target_dir = root / "input"
         target_dir.mkdir()
         target = target_dir / file.name
-        target.write_bytes(data)
+        expected_sha256 = _stage_binary(file, target, max_file_mib)
 
         scripts_dir = root / "scripts"
         scripts_dir.mkdir()
+        if os.pathsep in str(scripts_dir):
+            raise batch.BatchError("scratch directory path must not contain path separator")
         (scripts_dir / batch.SCRIPT.name).write_bytes(batch.SCRIPT.read_bytes())
+        if is_run_script and script_bytes is not None and post_script is not None:
+            staged_script = scripts_dir / post_script
+            staged_script.write_bytes(script_bytes)
+            staged_script.chmod(0o644)
 
         active_project_dir = resolved_project_dir if persistent_project else (root / "project")
         if not persistent_project:
             active_project_dir.mkdir()
 
         report_file = root / "import.txt"
-        script_paths = str(scripts_dir)
-        if resolved_script_dir is not None:
-            script_paths = f"{scripts_dir}{os.pathsep}{resolved_script_dir}"
-
         command = [
             ANALYZE_HEADLESS,
             str(active_project_dir),
@@ -339,13 +394,13 @@ def _run_headless(
             command.append("-deleteProject")
         command.extend([
             "-scriptPath",
-            script_paths,
+            str(scripts_dir),
             "-postScript",
             batch.SCRIPT.name,
             str(report_file),
         ])
-        if is_run_script:
-            command.extend(["-postScript", post_script, *(script_args or [])])
+        if is_run_script and post_script is not None:
+            command.extend(["-postScript", post_script, *safe_script_args])
 
         env = _child_env(root)
         with log_path.open("wb") as log_handle:
@@ -358,12 +413,22 @@ def _run_headless(
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,
             ) as child:
+                def _terminate(signum, _frame):
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                    raise batch.BatchError("Ghidra analysis interrupted")
+
+                prev_term = signal.signal(signal.SIGTERM, _terminate)
+                prev_int = signal.signal(signal.SIGINT, _terminate)
                 try:
                     status = child.wait(timeout=timeout_seconds + 30)
                 except subprocess.TimeoutExpired:
                     with suppress(ProcessLookupError):
                         os.killpg(child.pid, signal.SIGKILL)
                     raise batch.BatchError("Ghidra analysis timed out") from None
+                finally:
+                    signal.signal(signal.SIGTERM, prev_term)
+                    signal.signal(signal.SIGINT, prev_int)
 
         if status != 0:
             raise batch.BatchError("Ghidra analysis failed")
@@ -424,8 +489,10 @@ def execute(args) -> dict:
                 post_script=args.post_script,
                 script_args=list(args.script_arg),
             )
+    except local_mcp.LocalMcpError:
+        raise
     except batch.BatchError:
         raise
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        raise batch.BatchError(f"local batch failed: {exc}") from None
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        raise batch.BatchError("local batch failed") from None
     raise batch.BatchError("unknown local batch task")

@@ -48,7 +48,7 @@ SOURCES = (
 )
 
 
-def stage(config, directory, context):
+def stage(config, directory, context, *, base_image_id=None):
     """Only include the documented build inputs, even if invoked from a busy checkout."""
     verified = profile.verify(config, directory)
     app = context / "app"
@@ -78,7 +78,9 @@ def stage(config, directory, context):
         if path.is_file():
             fingerprint.update(path.relative_to(app).as_posix().encode() + b"\0")
             fingerprint.update(bytes.fromhex(profile.digest(path)))
-    # Record the full recipe and source fingerprint for machine-readable exports.
+    # Record the full recipe, optional base image ID, and source fingerprint for machine-readable exports.
+    if base_image_id is not None:
+        fingerprint.update(b"base-image-id\0" + base_image_id.encode("utf-8") + b"\0")
     identity = fingerprint.hexdigest()
     stamp = app / "reader-build.sha256"
     stamp.write_text(identity + "\n", encoding="ascii")
@@ -88,6 +90,8 @@ def stage(config, directory, context):
 
 def build(config, directory, engine, *, base_image=None):
     if base_image is not None:
+        if not base_image or base_image.startswith("-") or any(ch.isspace() for ch in base_image):
+            raise profile.Incompatible("invalid --base-image reference")
         base = base_image
     elif profile.uses_rocky_base(config):
         raise profile.Incompatible(
@@ -95,12 +99,16 @@ def build(config, directory, engine, *, base_image=None):
         )
     else:
         base = config["python"]["image"]
-    # Require the selected image to be present before sending a build context.
-    subprocess.run([engine, "image", "inspect", base], check=True, stdout=subprocess.DEVNULL)
+    # Require the selected image to be present and bind its immutable ID before staging.
+    inspected = subprocess.run(
+        [engine, "image", "inspect", "--format", "{{.Id}}", base],
+        check=True, capture_output=True, text=True,
+    )
+    base_image_id = (inspected.stdout or "").strip() or None
     digest = profile.profile_id(config)
     with tempfile.TemporaryDirectory(prefix="reader-build-") as temp:
         context = Path(temp) / "context"
-        tag = stage(config, directory, context)
+        tag = stage(config, directory, context, base_image_id=base_image_id)
         result = Path(temp) / "image.id"
         subprocess.run([
             engine, "build", "--network=none", "--pull=never" if engine == "podman" else "--pull=false",

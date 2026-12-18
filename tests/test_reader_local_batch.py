@@ -44,9 +44,11 @@ def _make_args(tmp_path, **overrides):
 
 @pytest.fixture
 def fake_headless(tmp_path, monkeypatch):
-    monkeypatch.setenv("GHIDRA_SERVER_HOST", "shared.example.internal")
-    monkeypatch.setenv("GHIDRA_SERVER_PASSWORD", "secret")
-    state = SimpleNamespace(calls=[], record=RECORD, child=MagicMock(), returncode=0)
+    for var in ("GHIDRA_SERVER_HOST", "GHIDRA_SERVER_PORT", "GHIDRA_SERVER_USER",
+                "GHIDRA_SERVER_PASSWORD", "SPT_GHIDRA_CONFIG", "SPT_GHIDRA_SERVER_CONFIG"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("UNRELATED_SECRET", "do-not-leak")
+    state = SimpleNamespace(calls=[], staged_scripts={}, record=RECORD, child=MagicMock(), returncode=0)
     state.child.__enter__.return_value = state.child
     state.child.wait.side_effect = lambda timeout: state.returncode
     state.child.pid = 4321
@@ -59,9 +61,14 @@ def fake_headless(tmp_path, monkeypatch):
         state.calls.append((command, options))
         assert options["start_new_session"] is True
         assert not any(k.startswith("GHIDRA_SERVER_") for k in options["env"])
+        assert "UNRELATED_SECRET" not in options["env"]
         assert options["stdin"] == subprocess.DEVNULL
         assert options["stderr"] == subprocess.STDOUT
         options["stdout"].write(b"headless log line\n")
+        script_path = Path(command[command.index("-scriptPath") + 1])
+        for entry in script_path.iterdir():
+            if entry.is_file():
+                state.staged_scripts[entry.name] = entry.read_bytes()
         report = Path(command[command.index("-postScript") + 2])
         if state.record is not None:
             report.write_bytes(state.record)
@@ -136,14 +143,37 @@ def test_run_script_allowlisted_and_hashed(tmp_path, fake_headless, script_name)
     assert result["script_sha256"] == expected_sha
     command, _ = fake_headless.calls[0]
     assert command[-4:] == ["-postScript", script_name, "arg1", "arg2"]
+    script_path = Path(command[command.index("-scriptPath") + 1])
+    assert script_path != script_dir.resolve()
+    assert fake_headless.staged_scripts[script_name] == script_file.read_bytes()
 
 
-@pytest.mark.parametrize("bad_script", ["../escape.java", "sub/Probe.java", "bad.sh", "missing.java"])
+@pytest.mark.parametrize("bad_script", [
+    "../escape.java", "sub/Probe.java", "bad.sh", "missing.java", ".java", "SptDescribe.java",
+])
 def test_run_script_rejects_disallowed_scripts(tmp_path, fake_headless, bad_script):
     script_dir = tmp_path / "scripts"
     script_dir.mkdir()
+    if bad_script in (".java", "SptDescribe.java"):
+        (script_dir / bad_script).write_text("// bad\n", encoding="utf-8")
     args = _make_args(tmp_path, task="run-script", script_dir=script_dir, post_script=bad_script)
     with pytest.raises(batch.BatchError):
+        local_batch.execute(args)
+    assert not fake_headless.calls
+
+
+def test_run_script_rejects_flag_injection_script_arg(tmp_path, fake_headless):
+    script_dir = tmp_path / "scripts"
+    script_dir.mkdir()
+    (script_dir / "Probe.java").write_text("// benign\n", encoding="utf-8")
+    args = _make_args(
+        tmp_path,
+        task="run-script",
+        script_dir=script_dir,
+        post_script="Probe.java",
+        script_arg=["-connect", "shared:13100/repo"],
+    )
+    with pytest.raises(batch.BatchError, match="must not start with '-'"):
         local_batch.execute(args)
     assert not fake_headless.calls
 

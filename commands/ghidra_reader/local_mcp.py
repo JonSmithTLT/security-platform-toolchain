@@ -1,4 +1,4 @@
-"""Guardrailed local-only headless server and stdio bridge modes (no Ghidra Server writes)."""
+"""Guardrailed local-only headless server and stdio bridge modes (no Ghidra Server env)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import secrets
 import signal
 import stat
 import subprocess
+import tempfile
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -17,6 +19,7 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 LOOPBACK_BIND_ADDRS = frozenset({"127.0.0.1", "::1"})
 FORBIDDEN_ENV_NAMES = frozenset({"SPT_GHIDRA_CONFIG", "SPT_GHIDRA_SERVER_CONFIG"})
 BRIDGE_BIN = "/opt/reader/bin/bridge-mcp-ghidra"
+MAX_TOKEN_BYTES = 4096
 
 
 class LocalMcpError(RuntimeError):
@@ -74,26 +77,54 @@ def _read_token_file(path: Path) -> str:
         with os.fdopen(os.open(path, flags), "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise LocalMcpError("INVALID_TOKEN_FILE", "Auth token file must be a regular file.")
-            token = handle.read(4096).decode("utf-8").strip()
+            raw = handle.read(MAX_TOKEN_BYTES + 1)
     except LocalMcpError:
         raise
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, ValueError):
         raise LocalMcpError("INVALID_TOKEN_FILE", "Could not read auth token file.") from None
-    if not token:
-        raise LocalMcpError("INVALID_TOKEN_FILE", "Auth token file must not be empty.")
+    if len(raw) > MAX_TOKEN_BYTES:
+        raise LocalMcpError("INVALID_TOKEN_FILE", "Auth token file exceeds 4096 bytes.")
+    try:
+        token = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise LocalMcpError("INVALID_TOKEN_FILE", "Could not decode auth token file.") from None
+    if not token or any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
+        raise LocalMcpError("INVALID_TOKEN_FILE", "Auth token file must contain a single printable token.")
     return token
 
 
 def _write_token_file(path: Path, token: str) -> None:
     if path.is_symlink():
         raise LocalMcpError("INVALID_TOKEN_FILE", "Token output path must not be a symlink.")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    if path.exists():
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            raise LocalMcpError("INVALID_TOKEN_FILE", "Could not inspect token output path.") from None
+        if not stat.S_ISREG(mode):
+            raise LocalMcpError("INVALID_TOKEN_FILE", "Token output path must be a regular file.")
     try:
-        fd = os.open(path, flags, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(token + "\n")
+        fd, tmp_name = tempfile.mkstemp(prefix=".spt-token-", dir=path.parent)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(token + "\n")
+            os.replace(tmp_name, path)
+        except Exception:
+            with suppress(OSError):
+                os.unlink(tmp_name)
+            raise
     except OSError:
         raise LocalMcpError("INVALID_TOKEN_FILE", "Could not write auth token file.") from None
+
+
+def _env_token() -> str | None:
+    if "GHIDRA_MCP_AUTH_TOKEN" not in os.environ:
+        return None
+    token = os.environ["GHIDRA_MCP_AUTH_TOKEN"].strip()
+    if not token or any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
+        raise LocalMcpError("INVALID_ARGUMENT", "GHIDRA_MCP_AUTH_TOKEN must not be blank or contain control chars.")
+    return token
 
 
 def _base_env(home: Path) -> dict[str, str]:
@@ -110,10 +141,28 @@ def _base_env(home: Path) -> dict[str, str]:
     }
 
 
+def _run_with_signals(command: list[str], env: dict[str, str], cwd: Path) -> int:
+    process = None
+
+    def _forward(signum, _frame):
+        if process is not None and process.poll() is None:
+            with suppress(ProcessLookupError):
+                process.send_signal(signum)
+
+    prev_term = signal.signal(signal.SIGTERM, _forward)
+    prev_int = signal.signal(signal.SIGINT, _forward)
+    try:
+        process = subprocess.Popen(command, env=env, cwd=cwd)
+        return process.wait()
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+
+
 def arguments(commands) -> None:
     headless = commands.add_parser(
         "headless",
-        help="run local-only Bethington headless server on a local project directory (no Ghidra Server)",
+        help="run local-only Bethington headless server on a local project directory (no Ghidra Server env)",
     )
     headless.add_argument("--project-dir", type=Path, required=True, help="existing local project directory")
     headless.add_argument("--bind", default="127.0.0.1", help="bind address (loopback unless --allow-non-loopback)")
@@ -127,7 +176,7 @@ def arguments(commands) -> None:
 
     bridge = commands.add_parser(
         "bridge",
-        help="run Bethington stdio MCP bridge against a loopback Ghidra endpoint (no Ghidra Server)",
+        help="run Bethington stdio MCP bridge against a loopback Ghidra endpoint (no Ghidra Server env)",
     )
     bridge.add_argument("--url", default="http://127.0.0.1:8089", help="loopback Ghidra HTTP endpoint URL")
     bridge.add_argument("--auth-token-file", type=Path, default=None, help="read auth token from file")
@@ -137,6 +186,8 @@ def arguments(commands) -> None:
 def run_headless(args, home: Path) -> int:
     ensure_no_server_env()
     project_dir = _require_dir(args.project_dir, "project directory")
+    if not args.bind or args.bind.startswith("-") or any(ch.isspace() for ch in args.bind):
+        raise LocalMcpError("INVALID_ARGUMENT", "Invalid --bind address.")
     if args.bind not in LOOPBACK_BIND_ADDRS and not args.allow_non_loopback:
         raise LocalMcpError(
             "LOCAL_ENDPOINT_ONLY",
@@ -149,10 +200,11 @@ def run_headless(args, home: Path) -> int:
     if not (1 <= args.max_cpu <= 16):
         raise LocalMcpError("INVALID_ARGUMENT", "max-cpu must be between 1 and 16.")
 
+    env_token = _env_token()
     if args.auth_token_file is not None:
         token = _read_token_file(args.auth_token_file)
-    elif os.environ.get("GHIDRA_MCP_AUTH_TOKEN"):
-        token = os.environ["GHIDRA_MCP_AUTH_TOKEN"].strip()
+    elif env_token is not None:
+        token = env_token
     else:
         token = secrets.token_hex(32)
         token_out = args.write_token_file or (project_dir / ".spt-headless-token")
@@ -165,12 +217,13 @@ def run_headless(args, home: Path) -> int:
         GHIDRA_MCP_AUTH_TOKEN=token,
         GHIDRA_MCP_ALLOW_SCRIPTS="true" if args.allow_scripts else "false",
     )
+    ip_flag = "-Djava.net.preferIPv6Addresses=true" if ":" in args.bind else "-Djava.net.preferIPv4Stack=true"
     command = [
         str(runtime.JDK / "bin/java"),
         f"-Xmx{args.heap_mb}m",
         f"-XX:ActiveProcessorCount={args.max_cpu}",
         "-Djava.awt.headless=true",
-        "-Djava.net.preferIPv4Stack=true",
+        ip_flag,
         f"-Djava.io.tmpdir={home}",
         f"-Duser.home={home}",
         f"-Dghidra.home={runtime.GHIDRA}",
@@ -183,20 +236,7 @@ def run_headless(args, home: Path) -> int:
         "--port",
         str(args.port),
     ]
-
-    process = subprocess.Popen(command, env=env, cwd=runtime.GHIDRA)
-
-    def _forward(signum, _frame):
-        if process.poll() is None:
-            process.send_signal(signum)
-
-    prev_term = signal.signal(signal.SIGTERM, _forward)
-    prev_int = signal.signal(signal.SIGINT, _forward)
-    try:
-        return process.wait()
-    finally:
-        signal.signal(signal.SIGTERM, prev_term)
-        signal.signal(signal.SIGINT, prev_int)
+    return _run_with_signals(command, env, runtime.GHIDRA)
 
 
 def run_bridge(args, home: Path) -> int:
@@ -207,16 +247,16 @@ def run_bridge(args, home: Path) -> int:
         GHIDRA_MCP_URL=url,
         GHIDRA_MCP_PIN_URL="1",
     )
+    env_token = _env_token()
     if args.auth_token_file is not None:
         env["GHIDRA_MCP_AUTH_TOKEN"] = _read_token_file(args.auth_token_file)
-    elif os.environ.get("GHIDRA_MCP_AUTH_TOKEN"):
-        env["GHIDRA_MCP_AUTH_TOKEN"] = os.environ["GHIDRA_MCP_AUTH_TOKEN"].strip()
+    elif env_token is not None:
+        env["GHIDRA_MCP_AUTH_TOKEN"] = env_token
 
     command = [BRIDGE_BIN, "--transport", "stdio"]
     if not args.lazy:
         command.append("--no-lazy")
-    completed = subprocess.run(command, env=env, cwd=home, check=False)
-    return completed.returncode
+    return _run_with_signals(command, env, home)
 
 
 def execute(home: Path, args) -> int:

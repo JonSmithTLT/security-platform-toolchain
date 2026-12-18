@@ -144,7 +144,7 @@ cp --parents -- "${search_files[@]}" "$work/delivery/search/"
 cp scripts/check_runtime_mounts.py "$work/delivery/scripts/"
 cp docs/tasks/linux-container-access.md "$work/delivery/docs/tasks/"
 cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
-cp docs/tasks/ghidra-{reader,server,export}.md "$work/delivery/docs/tasks/"
+cp docs/tasks/ghidra-{reader,server,local,export}.md "$work/delivery/docs/tasks/"
 cp docs/contributing/{ghidra-results,evidence-export}.md "$work/delivery/docs/contributing/"
 cd "$work/delivery"
 image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')

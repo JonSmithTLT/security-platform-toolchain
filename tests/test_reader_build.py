@@ -72,18 +72,27 @@ def test_staged_files_and_identity(tmp_path, monkeypatch):
             assert path.stat().st_mode & stat.S_IXOTH
     config["temurin"]["sha256"] = "b" * 64
     assert tag != build.stage(config, assets, tmp_path / "different")
+    assert build.stage(config, assets, tmp_path / "base-a", base_image_id="sha256:aaa") != \
+        build.stage(config, assets, tmp_path / "base-b", base_image_id="sha256:bbb")
 
 
 def test_unverified_inputs_stop_before_build(tmp_path, monkeypatch):
     calls = []
-    monkeypatch.setattr(build.subprocess, "run", lambda args, **kwargs: calls.append(args))
+
+    def inspect_only(args, **kwargs):
+        calls.append(args)
+        return type("Proc", (), {"stdout": "sha256:base1\n"})()
+
+    monkeypatch.setattr(build.subprocess, "run", inspect_only)
     config = profile.load(profile.DEFAULT)
     with pytest.raises(profile.Incompatible, match="Rocky 8 profile requires"):
         build.build(config, tmp_path, "podman")
     assert calls == []
+    with pytest.raises(profile.Incompatible, match="invalid --base-image"):
+        build.build(config, tmp_path, "podman", base_image="--bad")
     with pytest.raises(profile.Incompatible):
         build.build(config, tmp_path, "podman", base_image="localhost/spt-base-rocky8:test")
-    assert calls == [["podman", "image", "inspect", "localhost/spt-base-rocky8:test"]]
+    assert calls == [["podman", "image", "inspect", "--format", "{{.Id}}", "localhost/spt-base-rocky8:test"]]
 
 
 @pytest.mark.parametrize("engine,pull", [("podman", "--pull=never"), ("docker", "--pull=false")])
@@ -97,9 +106,11 @@ def test_build_from_local_inputs(tmp_path, monkeypatch, engine, pull):
         calls.append(args)
         if args[1] == "build":
             Path(args[args.index("--iidfile") + 1]).write_text("test-id\n")
+            return None
+        return type("Proc", (), {"stdout": "sha256:base1\n"})()
 
     monkeypatch.setattr(build.subprocess, "run", invoke)
-    monkeypatch.setattr(build, "stage", lambda *args: "candidate")
+    monkeypatch.setattr(build, "stage", lambda *args, **kwargs: "candidate")
     result = build.build(config, tmp_path, engine, base_image=base_image)
     assert result == {"image_id": "test-id", "profile_sha256": profile.profile_id(config), "tag": "candidate"}
     assert len(calls) == 2 and calls[1][:2] == [engine, "build"]

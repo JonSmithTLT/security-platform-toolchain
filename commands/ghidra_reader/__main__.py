@@ -43,11 +43,16 @@ def main():
         print(json.dumps({"status": "error", "result": None, "error": error}), file=sys.stderr)
         return 1
     except batch.BatchError as exc:
-        error = {"code": "import_failed", "message": str(exc)}
+        code = "import_failed" if args.task == "describe" else "batch_failed"
+        error = {"code": code, "message": str(exc)}
         print(json.dumps({"status": "error", "result": None, "error": error}))
         return 1
     except (Exception, asyncio.CancelledError, KeyboardInterrupt) as exc:
         # Child process output can include local paths. Keep it off the wire.
+        if args.task in ("headless", "bridge"):
+            error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
+            print(json.dumps({"status": "error", "result": None, "error": error}), file=sys.stderr)
+            return 1
         if args.task not in ("version", "doctor", "describe", "analyze", "run-script"):
             return service.report_failure(args.task, service.error_code(exc))
         error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}

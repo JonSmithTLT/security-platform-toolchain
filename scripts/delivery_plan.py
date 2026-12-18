@@ -60,7 +60,7 @@ TASKS = {
         ("jq", "matching Docker or rootless Podman with keep-id:uid=1001,gid=1001", "cc for the sample"),
         "Load explicitly and check the local sample offline. Check saved server access separately.",
         ("scripts/reader_component.py", "catalog/versions/ghidra-reader.json",
-         "commands/ghidra_reader/build.py", READER),
+         "commands/ghidra_reader/build.py", "images/base/Dockerfile.rocky8", READER),
     ),
 }
 REQUIRES = {"saved-jobs": {"reporting": 1}}

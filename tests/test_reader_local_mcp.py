@@ -100,6 +100,24 @@ def test_headless_guardrails_and_token_generation(tmp_path, monkeypatch):
     args.allow_scripts = True
     assert local_mcp.execute(tmp_path / "home", args) == 0
     assert captured["env"]["GHIDRA_MCP_ALLOW_SCRIPTS"] == "true"
+    assert "-Djava.net.preferIPv4Stack=true" in captured["command"]
+
+    args.bind = "::1"
+    assert local_mcp.execute(tmp_path / "home", args) == 0
+    assert "-Djava.net.preferIPv6Addresses=true" in captured["command"]
+    assert "-Djava.net.preferIPv4Stack=true" not in captured["command"]
+
+    token_file.chmod(0o644)
+    monkeypatch.delenv("GHIDRA_MCP_AUTH_TOKEN", raising=False)
+    args.bind = "127.0.0.1"
+    assert local_mcp.execute(tmp_path / "home", args) == 0
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+
+    monkeypatch.setenv("GHIDRA_MCP_AUTH_TOKEN", "   ")
+    with pytest.raises(local_mcp.LocalMcpError) as exc:
+        local_mcp.execute(tmp_path / "home", args)
+    assert exc.value.code == "INVALID_ARGUMENT"
+    monkeypatch.delenv("GHIDRA_MCP_AUTH_TOKEN", raising=False)
 
     args.bind = "0.0.0.0"
     with pytest.raises(local_mcp.LocalMcpError) as exc:
@@ -123,12 +141,22 @@ def test_bridge_runs_loopback_with_clean_env(tmp_path, monkeypatch):
     token_file.write_text("abc123\n", encoding="utf-8")
     captured = {}
 
-    def fake_run(command, **options):
+    class FakeProc:
+        def poll(self):
+            return 0
+
+        def wait(self):
+            return 0
+
+        def send_signal(self, signum):
+            pass
+
+    def fake_popen(command, **options):
         captured["command"] = command
         captured["env"] = options["env"]
-        return SimpleNamespace(returncode=0)
+        return FakeProc()
 
-    monkeypatch.setattr(local_mcp.subprocess, "run", fake_run)
+    monkeypatch.setattr(local_mcp.subprocess, "Popen", fake_popen)
     args = SimpleNamespace(
         task="bridge",
         url="http://127.0.0.1:8089",
@@ -153,3 +181,17 @@ def test_cli_reports_guardrail_errors_on_stderr(monkeypatch, capsys):
     assert payload["status"] == "error"
     assert payload["result"] is None
     assert payload["error"]["code"] == "SERVER_WRITE_FORBIDDEN"
+
+
+def test_cli_handles_unexpected_bridge_error_on_stderr(monkeypatch, capsys):
+    for var in ("GHIDRA_SERVER_HOST", "GHIDRA_SERVER_PORT", "GHIDRA_SERVER_USER",
+                "GHIDRA_SERVER_PASSWORD", "SPT_GHIDRA_CONFIG", "SPT_GHIDRA_SERVER_CONFIG"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(local_mcp, "execute", lambda *_: (_ for _ in ()).throw(OSError("missing bin")))
+    monkeypatch.setattr(sys, "argv", ["reader", "bridge", "--url", "http://127.0.0.1:8089"])
+    assert cli.main() == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    payload = json.loads(out.err)
+    assert payload["status"] == "error"
+    assert payload["error"]["code"] == "runtime_failed"

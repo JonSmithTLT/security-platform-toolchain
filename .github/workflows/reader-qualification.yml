@@ -13,6 +13,7 @@ on:
       - commands/saved_changes.py
       - commands/saved_search.files
       - commands/saved_search.py
+      - common/emit-artifact-manifest.py
       - common/emit-job-report.py
       - common/spt_export.py
       - common/write_export.py
@@ -38,7 +39,11 @@ on:
       - tests/image_engine.py
       - tests/test_image_config_id.py
       - tests/test_reader_build.py
+      - tests/test_reader_compatibility.py
       - tests/test_reader_component.py
+      - tests/test_reader_local_batch.py
+      - tests/test_reader_local_mcp.py
+      - tests/test_reader_profile.py
 
 permissions: {}
 

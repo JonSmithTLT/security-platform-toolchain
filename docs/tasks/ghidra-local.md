@@ -5,18 +5,22 @@ operations (`repositories`, `browse`, `read`, `export`, `verify-export`, and
 `mcp`) **strictly read-only**. For local binaries you control, the same image
 provides explicit opt-in batch and interactive analyst modes.
 
-## Guardrail: no Ghidra Server writes
+## Guardrail: no Ghidra Server env
 
-`headless` and `bridge` refuse to run (`SERVER_WRITE_FORBIDDEN`) if any
-`GHIDRA_SERVER_*` variable, `SPT_GHIDRA_CONFIG`, or `SPT_GHIDRA_SERVER_CONFIG`
-is set. Their child environments are strictly allowlisted, so server
-credentials cannot leak into a write-capable session.
+`analyze`, `run-script`, `headless`, and `bridge` refuse to run
+(`SERVER_WRITE_FORBIDDEN`) if any `GHIDRA_SERVER_*` variable,
+`SPT_GHIDRA_CONFIG`, or `SPT_GHIDRA_SERVER_CONFIG` is set. Their child
+environments are strictly allowlisted, so server credentials cannot leak into a
+write-capable session.
 
 - `headless` requires an existing local `--project-dir` and binds to loopback
   (`127.0.0.1` or `::1`) unless `--allow-non-loopback` is passed. Scripts stay
   disabled unless `--allow-scripts` is passed.
 - `bridge` only connects to loopback URLs (`http`/`https` on `127.0.0.1`,
   `localhost`, or `::1`) without embedded credentials (`LOCAL_ENDPOINT_ONLY`).
+- Hard network isolation against connecting to an external Ghidra Server (or a
+  local GUI already connected to one) still relies on running with
+  `--network=none` and choosing only local projects.
 
 ## Mapping from legacy images
 
@@ -73,14 +77,15 @@ accepted. The script SHA-256 is recorded in `normalized/ghidra-export.json`.
 
 ```bash
 # Start local-only headless server (generates 0600 .spt-headless-token in /project)
-podman run --rm --pull=never --network=none \
+# Give bridge access via --network=container:<headless-name> or run both on --network=host.
+podman run --rm --name spt-headless --pull=never --network=host \
   --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
   --security-opt=no-new-privileges \
   -v "$PWD/project:/project:rw,Z" \
   "$image" headless --project-dir /project --bind 127.0.0.1 --port 8089
 
-# Connect stdio bridge to a loopback headless or GUI endpoint
-podman run --rm -i --pull=never --network=host \
+# Connect stdio bridge to the loopback headless endpoint
+podman run --rm -i --pull=never --network=container:spt-headless \
   --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
   --security-opt=no-new-privileges \
   -v "$PWD/project/.spt-headless-token:/run/token:ro,Z" \
