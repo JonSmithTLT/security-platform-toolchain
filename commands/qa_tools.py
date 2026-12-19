@@ -821,13 +821,7 @@ def run_fuzz_native(
         if build_source is not None:
             binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream)
             target_label = build_source.name
-            # Keep the binary that ran, so triage-log and replay can reproduce its
-            # findings against the same bytes recorded in target_sha256.
-            target_ev = evidence_dir / "target"
-            target_ev.mkdir(parents=True, exist_ok=True)
-            built_target = target_ev / binary.name
-            shutil.copyfile(binary, built_target)
-            os.chmod(built_target, 0o700)
+            built_target = evidence_dir / "target" / binary.name
             # Both paths resolve from results/fuzzing/evidence.
             replay_label = f"target/{built_target.name}"
             case_prefix = f"{crashes_ev.name}/"
@@ -849,6 +843,17 @@ def run_fuzz_native(
                     "RESUME_MISMATCH",
                     "Existing campaign-state.json does not match requested engine or target SHA-256",
                 )
+        if built_target is not None:
+            # Keep the binary that ran, so triage-log and replay can reproduce its
+            # findings against the bytes recorded in target_sha256. The engine still
+            # runs the /tmp copy, because /artifacts may be mounted noexec.
+            built_target.parent.mkdir(parents=True, exist_ok=True)
+            partial = built_target.with_name(built_target.name + ".partial")
+            shutil.copyfile(binary, partial)
+            os.chmod(partial, 0o700)
+            os.replace(partial, built_target)
+            if hash_regular_file(built_target) != target_sha:
+                raise QAToolError("TARGET_COPY_MISMATCH", f"Saved copy of the built target differs: {built_target}")
         if state_file is not None:
             # Record the campaign identity before the engine writes into the state
             # directory, so a run killed mid-flight can still be verified on resume.

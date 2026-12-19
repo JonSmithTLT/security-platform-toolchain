@@ -495,6 +495,27 @@ def test_build_source_keeps_the_binary_that_ran(tmp_path, monkeypatch):
     Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(supplied)
 
 
+def test_collect_crashes_names_saved_target_and_crash_for_both_engines(tmp_path):
+    layouts = {
+        "afl": ("afl-out/default/crashes/id:000000,sig:06", "afl-out/default/hangs/id:000001"),
+        "libfuzzer": ("libfuzzer-out/crash-abc", "libfuzzer-out/timeout-def"),
+    }
+    for engine, (crash_rel, hang_rel) in layouts.items():
+        raw = tmp_path / engine / "raw"
+        for rel in (crash_rel, hang_rel):
+            (raw / rel).parent.mkdir(parents=True, exist_ok=True)
+            (raw / rel).write_bytes(rel.encode())
+        evidence = tmp_path / engine / "ev" / "crashes"
+        crashes, hangs, commands = qa_tools._collect_crashes(
+            engine, f"target/{engine}_target", raw, evidence, tmp_path / engine / "crashes.json", "crashes/"
+        )
+        assert (crashes, hangs) == (1, 1)
+        for command in commands:
+            binary_rel, case_rel = command.split(" ", 1)
+            assert binary_rel == f"target/{engine}_target"
+            assert (evidence.parent / case_rel).is_file()
+
+
 def test_engine_state_without_state_file_is_refused(tmp_path):
     state = tmp_path / "state"
     (state / "libfuzzer-corpus").mkdir(parents=True)
