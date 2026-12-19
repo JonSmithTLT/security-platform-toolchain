@@ -34,8 +34,8 @@ PLANTED_BUGS: dict[bytes, dict] = {
 }
 PLANTED_SOURCES = ("campaign_bugs.h", "campaign_libfuzzer.c", "campaign_file.c")
 # AFL++ must find at least this many of the plain build's crashing bugs from the benign seeds.
-# On the Docker lab host (~3k execs/s) 30 s found 1-3 of the 4 in each of 5 runs, so the floor
-# is 1; the summary and the log record which were found.
+# On the Docker lab host (~3k execs/s) 60 s found 2-4 of the 4 in each campaign that ran its full
+# time, so the floor is 1; the summary and the log record which were found.
 PLANTED_AFL_MIN_CRASH_KEYS = 1
 PLANTED_AFL_SECONDS = 60
 # AFL++ on the GCC build with the libFuzzer-style harness (persistent mode); see qualify_planted_gcc.
@@ -561,6 +561,16 @@ def _compile_in_image(
     )
 
 
+def _campaign_facts(out: Path, campaign: dict) -> str:
+    """Say how a fuzz campaign ended, for a failure message: a campaign that found nothing often stopped early."""
+    log = out / "logs" / "fuzzing.log"
+    tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-12:] if log.is_file() else []
+    return (
+        f"stop_reason={campaign.get('stop_reason')} duration={campaign.get('duration_seconds')}s "
+        f"execs={campaign.get('exec_count')}; log tail:\n" + "\n".join(tail)
+    )
+
+
 def _finding_keys(out: Path) -> dict[str, list[bytes]]:
     """Group a fuzz job's saved findings by kind ("crash" or "hang") and planted key."""
     found: dict[str, list[bytes]] = {"crash": [], "hang": []}
@@ -657,7 +667,8 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
     crash_keys = sorted(set(afl_found["crash"]))
     require(
         len(crash_keys) >= PLANTED_AFL_MIN_CRASH_KEYS,
-        f"AFL++ found {len(crash_keys)} of {len(plain_crash_keys)} planted crashes in {PLANTED_AFL_SECONDS}s: {crash_keys}",
+        f"AFL++ found {len(crash_keys)} of {len(plain_crash_keys)} planted crashes in {PLANTED_AFL_SECONDS}s: {crash_keys}; "
+        + _campaign_facts(afl_out, afl),
     )
     require(afl["crash_count"] == len(afl_found["crash"]), "AFL++ crash_count does not match its saved crashes")
     report["afl_discovery"] = {
@@ -729,8 +740,9 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
     """AFL++'s GCC plugin with GCC's ASan, for code that only builds with GCC.
 
     Fuzz the libFuzzer-style harness built with afl-gcc-fast -fsanitize=fuzzer (AFL++'s driver, persistent
-    mode), replay every crash against the GCC ASan file build and its patched copy, then triage each
-    distinct bug from the output replay captured. Runs after qualify_planted, which writes the sources.
+    mode) and replay every crash against the GCC ASan file build and its patched copy. Then replay each
+    GCC-visible bug from its own key and triage it from the output replay captured, so every expected
+    name is checked on every run. Runs after qualify_planted, which writes the sources.
     """
     mounts = ["-v", f"{ws}:/workspace:ro,Z"]
     asan = {"AFL_USE_ASAN": "1"}
@@ -756,7 +768,8 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
     g_keys = sorted(set(g_found["crash"]))
     require(
         len(g_keys) >= PLANTED_GCC_MIN_CRASH_KEYS,
-        f"AFL++ (GCC) found {len(g_keys)} of {len(gcc_crash_keys)} planted crashes in {PLANTED_GCC_SECONDS}s: {g_keys}",
+        f"AFL++ (GCC) found {len(g_keys)} of {len(gcc_crash_keys)} planted crashes in {PLANTED_GCC_SECONDS}s: {g_keys}; "
+        + _campaign_facts(g_out, g_camp),
     )
     require(set(g_keys) & SANITIZER_ONLY_KEYS, f"AFL++ (GCC) found no ASan-only bug ({sorted(SANITIZER_ONLY_KEYS)}): {g_keys}")
     require(g_camp["crash_count"] == len(g_found["crash"]), "AFL++ (GCC) crash_count does not match its saved crashes")
@@ -784,18 +797,30 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
         )
         replays[label] = rp
 
-    # G3. Triage names each distinct bug from replay's captured output and reproduces it.
+    # G3. Every GCC-visible bug, from its own key rather than whatever the campaign found:
+    # replay reproduces it, and triage names it from the output replay captured.
+    keys_dir = ws / "planted" / "gcc-keys"
+    keys_dir.mkdir(mode=0o755)
+    for key in sorted(gcc_crash_keys):
+        (keys_dir / key.decode().lower()).write_bytes(key + b"\n")
+    k_out, _rep, _ = _run_case(
+        "planted-gcc-replay-keys", engine, image, out_root, mounts,
+        ["replay", "--target", "bin/gcc_asan", "--cases", "planted/gcc-keys", "--timeout", "5"],
+        expect_exit=1,
+    )
+    k_rp = json.loads((k_out / "results/replay-runner/normalized/replay-result.json").read_bytes())
+    require(
+        k_rp["case_count"] == len(gcc_crash_keys) and k_rp["reproduced_count"] == k_rp["case_count"],
+        f"replay of each GCC key: {k_rp['case_count']} cases, reproduced={k_rp['reproduced_count']}",
+    )
     named: dict[str, str] = {}
-    for entry in replays["asan"]["results"]:
-        data = (cases_dir / Path(entry["input"]).name).read_bytes()
-        key = data[:3]
-        if key.decode("latin-1") in named:
-            continue
-        label = key.decode("latin-1").lower()
+    for entry in k_rp["results"]:
+        label = Path(entry["input"]).name
+        key = label.upper().encode()
         tri_dir = ws / "planted" / "gcc-triage" / label
         tri_dir.mkdir(mode=0o755, parents=True)
         (tri_dir / "crash.log").write_text(entry["stderr"], encoding="utf-8")
-        (tri_dir / "crash.input").write_bytes(data)
+        (tri_dir / "crash.input").write_bytes(key + b"\n")
         tr_out, _rep, _ = _run_case(
             f"planted-gcc-triage-{label}", engine, image, out_root, mounts,
             [
@@ -808,7 +833,8 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
         got = (tri["sanitizer"], tri["crash_type"])
         require(got == PLANTED_BUGS[key]["gcc"], f"triage named GCC {key!r} as {got}, expected {PLANTED_BUGS[key]['gcc']}")
         require(tri["reproduction"]["status"] == "reproduced", f"GCC {key!r} did not reproduce: {tri['reproduction']}")
-        named[key.decode("latin-1")] = "/".join(got)
+        named[key.decode()] = "/".join(got)
+    require(sorted(named) == sorted(k.decode() for k in gcc_crash_keys), f"GCC triage covered {sorted(named)}")
 
     report = {
         "crash_keys": [k.decode() for k in g_keys],
@@ -819,6 +845,7 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
     }
     summary["planted_bugs_gcc"] = report
     print(f"planted-bug GCC results: {json.dumps(report, sort_keys=True)}", flush=True)
+
 
 def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None:
     print(f"=== Qualifying qa-protocol ({image}) ===", flush=True)
