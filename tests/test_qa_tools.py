@@ -127,6 +127,39 @@ def test_triage_crash_log_schema_and_repro_states(tmp_path):
     assert status2 == "failure"
 
 
+def test_replay_and_triage_reproduction_let_asan_report_abort(tmp_path):
+    # Without handle_abort=1, ASan ignores SIGABRT, so abort() and failed assert() in an ASan build
+    # leave an empty log that triage-log can only call malformed.
+    target = _exe(
+        tmp_path / "abort.sh",
+        "#!/bin/sh\necho \"options=$ASAN_OPTIONS\" >&2\nkill -ABRT $$\n",
+    )
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    (cases / "crash-1").write_bytes(b"ABR")
+    out = tmp_path / "out"
+    with (tmp_path / "r.log").open("w", encoding="utf-8") as ls:
+        res, _st = qa_tools.replay_cases(
+            target, cases, timeout_seconds=5, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=ls,
+        )
+    assert res["results"][0]["status"] == "still_repro"
+    assert "handle_abort=1" in res["results"][0]["stderr"]
+
+    log = tmp_path / "crash.log"
+    log.write_text("==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0\n", encoding="utf-8")
+    tri_out = tmp_path / "tri"
+    with (tmp_path / "t.log").open("w", encoding="utf-8") as ls:
+        triage, status = qa_tools.triage_crash_log(
+            log, binary_path=target, crash_input_path=cases / "crash-1", require_repro=True,
+            raw_dir=tri_out / "raw", normalized_dir=tri_out / "norm", report_dir=tri_out / "rep", log_stream=ls,
+        )
+    assert status == "success"
+    assert (triage["sanitizer"], triage["crash_type"]) == ("asan", "ABRT")
+    assert triage["reproduction"]["status"] == "reproduced"
+    assert "handle_abort=1" in (tri_out / "raw" / "repro.log").read_text(encoding="utf-8")
+
+
 def test_replay_cases_zero_and_mixed(tmp_path):
     target = tmp_path / "dummy.py"
     target.write_text(
@@ -679,6 +712,226 @@ def test_afl_resume_reports_findings_a_killed_job_never_reported(tmp_path, monke
     assert (campaign["crash_count"], found) == (2, [b"NEWCRASH", b"OLDCRASH"])
     names = sorted(p.name for p in (tmp_path / "j2" / "raw" / "afl-out" / "default" / "crashes").iterdir())
     assert any(name.endswith(",from-killed-job") for name in names)
+
+
+def test_afl_run_that_dies_early_is_reported_even_with_findings(tmp_path, monkeypatch):
+    # AFL++ runs its whole -V budget; one that exits after a moment with a crash saved has died,
+    # and the campaign must say so instead of looking like a normal crash_found run.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n")
+    out = tmp_path / "j1"
+    hb = tmp_path / "hb.jsonl"
+    with (tmp_path / "j1.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=60, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-j1",
+            heartbeat_file=hb,
+        )
+    assert (campaign["stop_reason"], status, campaign["crash_count"]) == ("crash_found", "success", 1)
+    assert campaign["ended_early"] is True and campaign["planned_seconds"] == 60
+    assert campaign["engine_seconds"] < 55 and campaign["exit_code"] == 0
+    assert "stopped by itself" in (tmp_path / "j1.log").read_text(encoding="utf-8")
+    assert "Ended early" in (out / "rep" / "fuzz-summary.md").read_text(encoding="utf-8")
+    last = json.loads(hb.read_text(encoding="utf-8").splitlines()[-1])
+    assert last["ended_early"] is True and last["state"] == "crash_found"
+    Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(campaign)
+
+
+# A fake afl-fuzz that runs until SIGTERM like the real one without -V: on SIGTERM it writes its
+# stats and exits 0. Its "target" is a child in the same process group; afl-fuzz must be signalled
+# alone (the real one stops its target itself), so the target records any SIGTERM it receives.
+FAKE_AFL_UNTIL_TERM = (
+    "#!/bin/bash\n"
+    'out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+    'printf "%s\\n" "$@" > "$out/../afl-args"\n'
+    'mkdir -p "$out/default/crashes" "$out/default/hangs" "$out/default/queue"\n'
+    'echo "[*] Entering queue cycle 1"\n'
+    "bash -c 'trap \"echo TERM > $0/../target-got-term\" TERM; echo $$ > $0/../target-pid; "
+    "while :; do sleep 0.1; done' \"$out\" &\n"
+    'trap \'printf "execs_done        : 4242\\n" > "$out/default/fuzzer_stats"; exit 0\' TERM\n'
+    "while :; do sleep 0.1; done\n"
+)
+
+
+def test_afl_campaign_ends_at_its_budget_on_the_monotonic_clock(tmp_path, monkeypatch):
+    import os
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", FAKE_AFL_UNTIL_TERM)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n")
+    out = tmp_path / "j1"
+    with (tmp_path / "j1.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=2, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-j1",
+        )
+    args = (out / "raw" / "afl-args").read_text(encoding="utf-8").split()
+    assert "-V" not in args  # AFL++'s -V reads the wall clock
+    assert (campaign["stop_reason"], status, campaign["exec_count"]) == ("completed", "success", 4242)
+    assert campaign["ended_early"] is False and 2 <= campaign["engine_seconds"] < 10
+    assert not (out / "raw" / "target-got-term").exists()  # only afl-fuzz was sent SIGTERM
+    pid = int((out / "raw" / "target-pid").read_text(encoding="utf-8"))
+    assert _gone_or_zombie(pid)  # and the rest of its group was killed
+
+
+def _gone_or_zombie(pid: int, wait_seconds: float = 3.0) -> bool:
+    """A killed process whose parent has not reaped it yet is a zombie: dead, but still listed."""
+    import os
+    import time
+
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            if stat[stat.rindex(")") + 2] == "Z":
+                return True
+        except (OSError, ValueError, IndexError):
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
+
+
+def _afl_budget_job(tmp_path: Path, monkeypatch, fake_afl: str, timeout_seconds: int = 2):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", fake_afl)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n")
+    out = tmp_path / "j1"
+    with (tmp_path / "j1.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=timeout_seconds, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-j1",
+        )
+    return campaign, status, (tmp_path / "j1.log").read_text(encoding="utf-8")
+
+
+def test_afl_stopped_while_calibrating_is_not_a_completed_campaign(tmp_path, monkeypatch):
+    # Without the fuzzing loop's first line, the budget ran out during seed calibration.
+    fake = FAKE_AFL_UNTIL_TERM.replace('echo "[*] Entering queue cycle 1"\n', "")
+    campaign, status, log = _afl_budget_job(tmp_path, monkeypatch, fake)
+    assert (campaign["stop_reason"], status) == ("timeout", "error")
+    assert "before it finished calibrating" in log
+
+
+def test_afl_killed_after_its_stop_grace_is_not_a_completed_campaign(tmp_path, monkeypatch):
+    monkeypatch.setattr(qa_tools, "AFL_STOP_GRACE_SECONDS", 1.0)
+    fake = (
+        "#!/bin/bash\n"
+        'out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+        'mkdir -p "$out/default"; printf "execs_done        : 9\\n" > "$out/default/fuzzer_stats"\n'
+        'echo "[*] Entering queue cycle 1"\n'
+        "trap '' TERM\n"
+        "while :; do sleep 0.1; done\n"
+    )
+    campaign, status, log = _afl_budget_job(tmp_path, monkeypatch, fake)
+    assert (campaign["stop_reason"], status, campaign["engine_signal"]) == ("timeout", "error", "SIGKILL")
+    assert "was killed" in log
+
+
+def test_libfuzzer_campaign_ends_at_its_budget_on_the_monotonic_clock(tmp_path):
+    # libFuzzer reads -max_total_time on the wall clock, so it is only a far backstop: qa-native
+    # sends SIGUSR1 at the budget, and libFuzzer finishes its input, prints its final stats and exits 0.
+    # SIGTERM would stop it at once, even mid crash report, so this fake treats SIGTERM as a failure.
+    target = _exe(
+        tmp_path / "lf_until_term",
+        "#!/bin/bash\n"
+        'printf "%s\\n" "$@" > "$(dirname "$0")/lf-args"\n'
+        "trap 'echo \"==1== libFuzzer: exiting as requested\"; "
+        "echo \"stat::number_of_executed_units: 31337\"; exit 0' USR1\n"
+        "trap 'echo GOT-SIGTERM; exit 72' TERM\n"
+        "while :; do sleep 0.1; done\n",
+    )
+    out = tmp_path / "lf"
+    with (tmp_path / "lf.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "libfuzzer", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=2, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-lf",
+        )
+    args = (tmp_path / "lf-args").read_text(encoding="utf-8").split()
+    assert "-max_total_time=64" in args  # the backstop, far past the 2 s budget
+    assert (campaign["stop_reason"], status, campaign["exec_count"]) == ("completed", "success", 31337)
+    assert campaign["ended_early"] is False and 2 <= campaign["engine_seconds"] < 8
+    assert "GOT-SIGTERM" not in (out / "raw" / "libfuzzer.log").read_text(encoding="utf-8")
+
+
+def test_libfuzzer_crash_reported_but_not_saved_is_an_error(tmp_path):
+    # A libFuzzer killed while reporting a crash leaves the report in its log and no crash file.
+    target = _exe(
+        tmp_path / "lf_lost",
+        "#!/bin/bash\n"
+        "echo '==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1'\n"
+        "echo 'stat::number_of_executed_units: 2'\n"
+        "exit 72\n",
+    )
+    out = tmp_path / "lf"
+    with (tmp_path / "lf.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "libfuzzer", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=5, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-lf",
+        )
+    assert (campaign["stop_reason"], status, campaign["crash_count"]) == ("crash_unsaved", "error", 0)
+    assert "no crash file was saved" in (tmp_path / "lf.log").read_text(encoding="utf-8")
+
+
+def test_afl_started_fuzzing_finds_a_marker_across_chunks(tmp_path):
+    log = tmp_path / "afl.log"
+    log.write_bytes(b"x" * 10 + b"Entering queue cycle 1\n")
+    assert qa_tools.afl_started_fuzzing(log, chunk_bytes=16) is True
+    log.write_bytes(b"[*] Attempting dry run with 'id:000000'...\n" * 50)
+    assert qa_tools.afl_started_fuzzing(log, chunk_bytes=16) is False
+    assert qa_tools.afl_started_fuzzing(tmp_path / "missing.log") is False
+
+
+def test_afl_that_exits_by_itself_without_a_run_limit_is_an_engine_error(tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", '#!/bin/bash\nout=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+         'mkdir -p "$out/default"; printf "execs_done        : 10\\n" > "$out/default/fuzzer_stats"\nexit 0\n')
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n")
+    out = tmp_path / "j1"
+    with (tmp_path / "j1.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=60, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-j1",
+        )
+    assert (campaign["stop_reason"], status) == ("engine_error(exit=0)", "error")
+    assert campaign["ended_early"] is True
+
+
+@pytest.mark.parametrize(
+    ("engine", "seconds", "kwargs", "early"),
+    [
+        ("afl", 3.0, {}, True),
+        ("afl", 58.0, {}, False),  # within the grace
+        ("afl", 3.0, {"cancelled": True}, False),
+        ("afl", 3.0, {"max_runs": 1000}, False),
+        ("libfuzzer", 3.0, {"findings": 1}, False),  # libFuzzer stops at its first finding
+        ("libfuzzer", 3.0, {}, True),
+        ("afl", 0.5, {}, False),  # a 5 s budget: the 5 s grace covers it
+    ],
+)
+def test_engine_ended_early(engine, seconds, kwargs, early):
+    planned = 5 if seconds == 0.5 else 60
+    args = {"cancelled": False, "max_runs": None, "findings": 0, **kwargs}
+    assert qa_tools.engine_ended_early(engine, seconds, planned, **args) is early
 
 
 def test_failing_progress_callback_is_recorded_in_heartbeat_error(tmp_path, monkeypatch):
