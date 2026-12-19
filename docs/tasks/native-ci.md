@@ -130,15 +130,15 @@ The base digest is pinned. Rocky package repositories can change.
 Compare the installed versions in `results/native-ci/raw/native-rpms.txt`
 between builds and retain the exact tested image ID and archive.
 
-On a Rocky Linux 8 builder, rootless Podman commits layers through
-`fuse-overlayfs` and briefly holds about four copies of the largest layer.
+On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers
+through `fuse-overlayfs` and briefly held about four copies of the largest layer.
 The measured peak was 4.0 GB with the base image already present. Keep at
 least 5.5 GB free for Podman's storage and `TMPDIR` together. If
 `~/.local/share/containers` sits on a small `/home`, pass `--root` and
-`--runroot`, and set `TMPDIR`, to a larger filesystem. A `storage.conf` named by
-`CONTAINERS_STORAGE_CONF` does not move rootless Podman's store through
-`graphroot` alone: set `rootless_storage_path` too, and check the result with
-`podman info --format '{{.Store.GraphRoot}}'`.
+`--runroot`, and set `TMPDIR`, to a larger filesystem. On that builder, a
+`storage.conf` named by `CONTAINERS_STORAGE_CONF` did not move rootless
+Podman's store through `graphroot` alone: set `rootless_storage_path` too, and
+check the result with `podman info --format '{{.Store.GraphRoot}}'`.
 
 ```bash
 set -euo pipefail
