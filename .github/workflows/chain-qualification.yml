@@ -1,0 +1,73 @@
+name: Chain qualification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/chain-qualification.yml
+      - .github/ci/requirements.txt
+      - .dockerignore
+      - catalog/file-jobs.json
+      - commands/file_jobs/**
+      - commands/native_ci.py
+      - commands/native_tools.py
+      - commands/qa_native.py
+      - commands/qa_protocol.py
+      - commands/qa_tools.py
+      - common/emit-artifact-manifest.py
+      - examples/qa/native/**
+      - images/c-cpp-analysis/Dockerfile.rocky8
+      - images/c-cpp-analysis/templates-rocky8/**
+      - images/fuzzing/Dockerfile.rocky8
+      - images/protocol-fuzzing/Dockerfile.rocky8
+      - images/result-normalizers/result-normalizers.py
+      - images/schema-validator/schema-validator.py
+      - schemas/**
+      - scripts/file_jobs.py
+      - scripts/qualify_chain.py
+      - scripts/qualify_qa.py
+
+permissions: {}
+
+concurrency:
+  group: chain-qualification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rocky-chain:
+    name: Rocky 8 image chain on the planted-bug target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install pinned check dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+          "$RUNNER_TEMP/ci/bin/python" -m pip check
+      - name: Build native-rocky8, qa-native and qa-protocol on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker build --pull --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "spt-chain-native:$tag" .
+          docker build --pull --file images/fuzzing/Dockerfile.rocky8 --tag "spt-chain-qa-native:$tag" .
+          docker build --pull --file images/protocol-fuzzing/Dockerfile.rocky8 --tag "spt-chain-qa-protocol:$tag" .
+      - name: Chain the images offline and check every hand-off
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          "$RUNNER_TEMP/ci/bin/python" scripts/qualify_chain.py --engine docker \
+            --native-image "spt-chain-native:$tag" \
+            --qa-image "spt-chain-qa-native:$tag" \
+            --protocol-image "spt-chain-qa-protocol:$tag" \
+            --summary-out "$RUNNER_TEMP/chain-summary.json"

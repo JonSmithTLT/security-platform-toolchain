@@ -44,6 +44,22 @@ What the target shows about the image:
 
 `qa-native fuzz --engine afl --build-source` compiles without a sanitizer, so AFL++ campaigns miss memory bugs that do not fault on their own. When those matter, build the AFL++ target with a sanitizer first and pass it with `--target`: built with `AFL_USE_ASAN=1 afl-clang-fast` inside the image, the planted target let AFL++ find `UAF` and `SBO` in 30-second campaigns, at about a fifth of the speed. On the lab Docker host AFL++ ran about 3,000 executions a second and found between one and four of its four crashing bugs in 30 seconds, so the qualification requires at least one; libFuzzer found a bug in under a second every time.
 
+### Image chain
+
+`scripts/qualify_chain.py` (CI: `chain-qualification.yml`) runs the same target through native-rocky8, qa-native, qa-protocol and `scripts/file_jobs.py`. Each consumer reads the producer's job directory as it was produced. The script checks each hand-off:
+
+- **Native fixtures.** native-rocky8 packages the target with `package-fixture --from-workspace`: plain and patched `unit-sanitized` builds and a plain `unit-derived` build. Each unpacked binary must match `binary_sha256`.
+- **libFuzzer per key.** For each sanitizer-visible key, `fuzz --build-source` saves its binary. `triage-log` and `replay` then use that saved binary from the fuzz job directory, with the same SHA-256s. Triage of the replay log must name the same bug.
+- **Native replays.** The libFuzzer inputs replay against the native fixtures: all reproduce on the sanitized plain build and all are `fixed` on the patched build. On `unit-derived`, exactly the bugs listed above as "not detected" are `fixed`. The gcc fixture's triage must name each bug as the clang harness does.
+- **AFL++.** The crashes from an AFL++ `--build-source` campaign replay against its saved binary and against both sanitized fixtures.
+- **File jobs.** Every job directory passes `file_jobs.py validate --mode job` against the producer's manifest digest. `convert` turns the AFL++ crashes and the fixture's sanitizer logs into findings.
+
+Gaps the script records but does not assert:
+
+- `stack_hash` differs between a fuzz run and its replay.
+- For `DFR` and `ABR` the top frame is runtime code, so `dedup_hash` includes the binary's path, and the path differs between fuzzing and replay.
+- `abort()` in the gcc fixture prints nothing, so its replay log cannot be triaged or converted.
+
 `triage-log` and `fixtures --mode deduplicate|merge` use only the Python 3.11 standard library and can also run directly on a host without a container. In host mode, `--log` and `--input` accept explicit caller paths directly (container deployments rely on read-only `/workspace` mounts to bound access):
 
 ```bash
