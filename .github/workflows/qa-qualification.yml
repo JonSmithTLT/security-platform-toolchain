@@ -1,0 +1,75 @@
+name: QA qualification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/qa-qualification.yml
+      - .dockerignore
+      - commands/qa_native.py
+      - commands/qa_protocol.py
+      - commands/qa_tools.py
+      - common/emit-artifact-manifest.py
+      - docs/tasks/qa-rocky8.md
+      - examples/qa/**
+      - examples/pipelines/qa-native-rocky8.yaml
+      - examples/pipelines/qa-protocol-rocky8.yaml
+      - images/fuzzing/Dockerfile.rocky8
+      - images/protocol-fuzzing/Dockerfile.rocky8
+      - scripts/check_runtime_mounts.py
+      - scripts/qualify_qa.py
+      - tests/test_qa_tools.py
+
+permissions: {}
+
+concurrency:
+  group: qa-qualification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rocky-qa:
+    name: Rocky 8 QA build and offline tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Build and restore qa-native and qa-protocol on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          native_img="spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          proto_img="spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker build --pull --file images/fuzzing/Dockerfile.rocky8 --tag "$native_img" .
+          docker build --pull --file images/protocol-fuzzing/Dockerfile.rocky8 --tag "$proto_img" .
+          for pair in "$native_img:qa-native.tar" "$proto_img:qa-protocol.tar"; do
+            img="${pair%:*}"
+            tarname="${pair##*:}"
+            archive="$RUNNER_TEMP/$tarname"
+            expected=$(docker image inspect --format '{{.Id}}' "$img")
+            docker image save --output "$archive" "$img"
+            docker image rm --no-prune "$img"
+            docker image load --input "$archive"
+            [[ $(docker image inspect --format '{{.Id}}' "$img") == "$expected" ]]
+            rm -f "$archive"
+            echo "Restored $img ($expected)"
+          done
+      - name: Verify mount ownership on both QA images
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/check_runtime_mounts.py --engine docker --mode host --parent "$RUNNER_TEMP" "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          python scripts/check_runtime_mounts.py --engine docker --mode host --parent "$RUNNER_TEMP" "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - name: Exercise qa-native and qa-protocol offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/qualify_qa.py --engine docker \
+            --native-image "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --protocol-image "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
