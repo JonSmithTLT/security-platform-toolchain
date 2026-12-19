@@ -236,6 +236,443 @@ def test_read_tail_text_preserves_final_stats(tmp_path):
     assert matches == ["4242"]
 
 
+def test_run_managed_cancel_timeout_and_heartbeat(tmp_path):
+    import threading
+
+    out_log = tmp_path / "child.log"
+    cancel = threading.Event()
+    ticks = []
+
+    def _on_hb(elapsed: float) -> None:
+        ticks.append(elapsed)
+        cancel.set()
+
+    rc, timed_out, _sig, cancelled = qa_tools.run_managed(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        cwd=tmp_path,
+        env=qa_tools.clean_env(tmp_path),
+        timeout=20,
+        stdout_path=out_log,
+        cancel_event=cancel,
+        heartbeat_cb=_on_hb,
+        heartbeat_interval=0.5,
+    )
+    assert cancelled is True and timed_out is False and len(ticks) == 1
+    assert rc != 0
+
+    rc2, timed_out2, _sig2, cancelled2 = qa_tools.run_managed(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        cwd=tmp_path,
+        env=qa_tools.clean_env(tmp_path),
+        timeout=1,
+        stdout_path=tmp_path / "child2.log",
+    )
+    assert timed_out2 is True and cancelled2 is False and rc2 == 124
+
+
+def test_append_heartbeat_and_symlink_rejection(tmp_path):
+    hb = tmp_path / "hb.jsonl"
+    qa_tools.append_heartbeat(hb, {"state": "running", "exec_count": 10})
+    qa_tools.append_heartbeat(hb, {"state": "completed", "exec_count": 20})
+    rows = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()]
+    assert [r["state"] for r in rows] == ["running", "completed"]
+
+    sym = tmp_path / "hb_link.jsonl"
+    sym.symlink_to(hb)
+    with pytest.raises(qa_tools.QAToolError) as exc:
+        qa_tools.append_heartbeat(sym, {"state": "bad"})
+    assert exc.value.code == "SYMLINK_REJECTED"
+
+
+def test_resume_requires_state_dir_and_rejects_mismatch(tmp_path):
+    target = tmp_path / "fake_target"
+    target.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    target.chmod(0o755)
+    out = tmp_path / "out"
+    with (tmp_path / "f.log").open("w", encoding="utf-8") as ls:
+        with pytest.raises(qa_tools.QAToolError) as exc:
+            qa_tools.run_fuzz_native(
+                "libfuzzer",
+                target_path=target,
+                build_source=None,
+                corpus_dir=None,
+                allow_default_seed=True,
+                timeout_seconds=5,
+                max_runs=1,
+                raw_dir=out / "raw",
+                evidence_dir=out / "ev",
+                normalized_dir=out / "norm",
+                report_dir=out / "rep",
+                log_stream=ls,
+                resume=True,
+            )
+    assert exc.value.code == "RESUME_REQUIRES_STATE_DIR"
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    qa_tools.write_json_atomic(
+        state_dir / "campaign-state.json",
+        {"engine": "libfuzzer", "target_sha256": "0" * 64, "run_count": 1},
+    )
+    out2 = tmp_path / "out2"
+    with (tmp_path / "f2.log").open("w", encoding="utf-8") as ls:
+        with pytest.raises(qa_tools.QAToolError) as exc2:
+            qa_tools.run_fuzz_native(
+                "libfuzzer",
+                target_path=target,
+                build_source=None,
+                corpus_dir=None,
+                allow_default_seed=True,
+                timeout_seconds=5,
+                max_runs=1,
+                raw_dir=out2 / "raw",
+                evidence_dir=out2 / "ev",
+                normalized_dir=out2 / "norm",
+                report_dir=out2 / "rep",
+                log_stream=ls,
+                state_dir=state_dir,
+                resume=True,
+            )
+    assert exc2.value.code == "RESUME_MISMATCH"
+
+
+def test_doctor_advertises_lifecycle_capabilities(capsys):
+    assert qa_native.main(["doctor"]) == 0
+    nat = json.loads(capsys.readouterr().out)
+    assert nat["lifecycle"] == {"graceful_sigterm": True, "state_resume": True, "heartbeat_jsonl": True}
+    assert qa_protocol.main(["doctor"]) == 0
+    proto = json.loads(capsys.readouterr().out)
+    assert proto["lifecycle"] == {"graceful_sigterm": True, "state_resume": True, "heartbeat_jsonl": True}
+
+
+_FAKE_LIBFUZZER = """#!/usr/bin/env bash
+prefix=""
+for a in "$@"; do case "$a" in -artifact_prefix=*) prefix="${a#-artifact_prefix=}";; esac; done
+echo "marker-%(tag)s" > "$1/from-%(tag)s"
+%(extra)s
+sleep %(sleep)s
+echo "stat::number_of_executed_units: 7"
+exit 0
+"""
+
+
+def _fake_libfuzzer(tmp_path: Path, tag: str, *, extra: str = "", sleep: float = 0) -> Path:
+    target = tmp_path / f"target-{tag}"
+    target.write_text(_FAKE_LIBFUZZER % {"tag": tag, "extra": extra, "sleep": sleep}, encoding="utf-8")
+    target.chmod(0o755)
+    return target
+
+
+def _fuzz_libfuzzer(tmp_path: Path, name: str, target: Path, **kwargs):
+    out = tmp_path / name
+    with (tmp_path / f"{name}.log").open("w", encoding="utf-8") as log_stream:
+        return qa_tools.run_fuzz_native(
+            "libfuzzer",
+            target_path=target,
+            build_source=None,
+            corpus_dir=kwargs.pop("corpus_dir", None),
+            allow_default_seed=True,
+            timeout_seconds=5,
+            max_runs=1,
+            raw_dir=out / "raw",
+            evidence_dir=out / "ev",
+            normalized_dir=out / "norm",
+            report_dir=out / "rep",
+            log_stream=log_stream,
+            job_id=f"job-{name}",
+            **kwargs,
+        )
+
+
+def test_state_dir_reuse_requires_resume_and_matching_target(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    target_a = _fake_libfuzzer(tmp_path, "A")
+    _fuzz_libfuzzer(tmp_path, "a1", target_a, state_dir=state)
+
+    with pytest.raises(qa_tools.QAToolError) as exists:
+        _fuzz_libfuzzer(tmp_path, "a2", target_a, state_dir=state)
+    assert exists.value.code == "STATE_EXISTS"
+
+    with pytest.raises(qa_tools.QAToolError) as mismatch:
+        _fuzz_libfuzzer(tmp_path, "b1", _fake_libfuzzer(tmp_path, "B"), state_dir=state, resume=True)
+    assert mismatch.value.code == "RESUME_MISMATCH"
+
+    camp, status = _fuzz_libfuzzer(tmp_path, "a3", target_a, state_dir=state, resume=True)
+    assert status == "success" and camp["resumed"] is True
+    state_meta = json.loads((state / "campaign-state.json").read_text(encoding="utf-8"))
+    assert state_meta["run_count"] == 2 and state_meta["total_exec_count"] == 14
+    corpus = {p.name for p in (state / "libfuzzer-corpus").iterdir()}
+    assert "from-B" not in corpus
+
+
+def test_state_identity_is_recorded_before_the_engine_runs(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    probe = tmp_path / "state-seen-by-engine.json"
+    target = _fake_libfuzzer(tmp_path, "P", extra=f'cp "{state}/campaign-state.json" "{probe}"')
+    _fuzz_libfuzzer(tmp_path, "p1", target, state_dir=state)
+    seen = json.loads(probe.read_text(encoding="utf-8"))
+    assert seen["last_stop_reason"] == "running" and seen["run_count"] == 0
+    assert seen["target_sha256"] == qa_tools.hash_regular_file(target)
+
+
+def test_engine_state_without_state_file_is_refused(tmp_path):
+    state = tmp_path / "state"
+    (state / "libfuzzer-corpus").mkdir(parents=True)
+    (state / "libfuzzer-corpus" / "orphan").write_bytes(b"x")
+    with pytest.raises(qa_tools.QAToolError) as exc:
+        _fuzz_libfuzzer(tmp_path, "o1", _fake_libfuzzer(tmp_path, "O"), state_dir=state, resume=True)
+    assert exc.value.code == "STATE_UNVERIFIED"
+
+
+def test_libfuzzer_resume_adds_newly_supplied_seeds(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    (seeds / "first").write_bytes(b"1")
+    target = _fake_libfuzzer(tmp_path, "S")
+    _fuzz_libfuzzer(tmp_path, "s1", target, state_dir=state, corpus_dir=seeds)
+    (seeds / "second").write_bytes(b"2")
+    camp, _ = _fuzz_libfuzzer(tmp_path, "s2", target, state_dir=state, corpus_dir=seeds, resume=True)
+    corpus = {p.name for p in (state / "libfuzzer-corpus").iterdir()}
+    assert {"0000-first", "0001-second"} <= corpus
+    assert camp["seed_count_in"] == len(corpus)
+
+
+def test_libfuzzer_resume_adds_seeds_by_content_not_by_name(tmp_path):
+    import hashlib
+
+    state = tmp_path / "state"
+    state.mkdir()
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    (seeds / "b").write_bytes(b"one")
+    target = _fake_libfuzzer(tmp_path, "C")
+    _fuzz_libfuzzer(tmp_path, "c1", target, state_dir=state, corpus_dir=seeds)
+    # Edit "b" and insert "a" before it: the positional names shift (0000-a, 0001-b, 0002-c), and
+    # "c" brings back the old content of "b", which is already in the corpus as 0000-b.
+    (seeds / "b").write_bytes(b"two")
+    (seeds / "a").write_bytes(b"three")
+    (seeds / "c").write_bytes(b"one")
+    camp, _ = _fuzz_libfuzzer(tmp_path, "c2", target, state_dir=state, corpus_dir=seeds, resume=True)
+    # The fake fuzzer adds its own unit, from-C, to the corpus on each run.
+    corpus = {p.name: p.read_bytes() for p in (state / "libfuzzer-corpus").iterdir()}
+    assert sorted(v for k, v in corpus.items() if k != "from-C") == [b"one", b"three", b"two"]
+    assert camp["seed_count_in"] == len(corpus)
+
+    # Editing again under the same name: 0001-b is taken, so the new content gets a hash suffix.
+    (seeds / "b").write_bytes(b"four")
+    camp, _ = _fuzz_libfuzzer(tmp_path, "c3", target, state_dir=state, corpus_dir=seeds, resume=True)
+    corpus = {p.name: p.read_bytes() for p in (state / "libfuzzer-corpus").iterdir()}
+    assert sorted(v for k, v in corpus.items() if k != "from-C") == [b"four", b"one", b"three", b"two"]
+    assert corpus[f"0001-b-{hashlib.sha256(b'four').hexdigest()[:16]}"] == b"four"
+    assert camp["seed_count_in"] == len(corpus)
+
+
+def test_heartbeat_failure_does_not_abort_the_campaign(tmp_path):
+    import threading
+    import time
+
+    hb = tmp_path / "hb" / "hb.jsonl"
+    target = _fake_libfuzzer(tmp_path, "H", sleep=3)
+
+    def _swap_for_symlink() -> None:
+        time.sleep(1.2)
+        elsewhere = tmp_path / "elsewhere.jsonl"
+        elsewhere.write_text("", encoding="utf-8")
+        hb.unlink()
+        hb.symlink_to(elsewhere)
+
+    threading.Thread(target=_swap_for_symlink, daemon=True).start()
+    camp, status = _fuzz_libfuzzer(tmp_path, "h1", target, heartbeat_file=hb, heartbeat_interval=0.5)
+    assert status == "success" and camp["stop_reason"] == "completed"
+    assert camp["heartbeat_error"].startswith("SYMLINK_REJECTED")
+    assert (tmp_path / "elsewhere.jsonl").read_text(encoding="utf-8") == ""
+
+
+def test_cancellation_keeps_crash_found(tmp_path):
+    import threading
+
+    cancel = threading.Event()
+    threading.Timer(1.0, cancel.set).start()
+    target = _fake_libfuzzer(tmp_path, "C", extra='echo boom > "${prefix}crash-deadbeef"', sleep=10)
+    camp, status = _fuzz_libfuzzer(tmp_path, "c1", target, cancel_event=cancel)
+    assert camp["cancelled"] is True and camp["crash_count"] == 1
+    assert camp["stop_reason"] == "crash_found" and status == "success"
+
+
+def _protocol_error(tmp_path, monkeypatch, extra_args: list[str]) -> str:
+    monkeypatch.setenv("JOB_ID", f"unit-proto-{len(list(tmp_path.iterdir()))}")
+    art = tmp_path / f"art-{len(list(tmp_path.iterdir()))}"
+    art.mkdir()
+    rc = qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), *extra_args])
+    assert rc == 1
+    return json.loads((art / "job-report.json").read_text(encoding="utf-8")).get("error_code", "")
+
+
+def test_protocol_resume_refuses_custom_campaigns_and_unrequested_reuse(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    campaign = tmp_path / "custom_campaign.py"
+    campaign.write_text("raise SystemExit(0)\n", encoding="utf-8")
+    assert _protocol_error(
+        tmp_path, monkeypatch, ["--campaign", campaign.name, "--state-dir", str(state), "--resume"]
+    ) == "RESUME_UNSUPPORTED"
+
+    qa_tools.write_json_atomic(state / "protocol-state.json", {"protocol": "spt-line", "mode": "fault", "last_case_index": 2})
+    assert _protocol_error(tmp_path, monkeypatch, ["--builtin-benign", "--state-dir", str(state)]) == "STATE_EXISTS"
+    assert _protocol_error(
+        tmp_path, monkeypatch, ["--builtin-benign", "--mode", "clean", "--state-dir", str(state), "--resume"]
+    ) == "RESUME_MISMATCH"
+
+
+def test_run_managed_survives_a_failing_heartbeat_callback(tmp_path):
+    calls = []
+
+    def _broken(elapsed: float) -> None:
+        calls.append(elapsed)
+        raise RuntimeError("stats file unreadable")
+
+    rc, timed_out, _sig, cancelled = qa_tools.run_managed(
+        [sys.executable, "-c", "import time; time.sleep(1.5)"],
+        cwd=tmp_path,
+        env=qa_tools.clean_env(tmp_path),
+        timeout=20,
+        stdout_path=tmp_path / "child.log",
+        heartbeat_cb=_broken,
+        heartbeat_interval=0.5,
+    )
+    assert rc == 0 and not timed_out and not cancelled
+    assert len(calls) == 1
+
+
+def test_heartbeat_writer_records_first_error_and_stops(tmp_path):
+    hb = tmp_path / "hb.jsonl"
+    writer = qa_tools.HeartbeatWriter(hb, {"job_id": "j"})
+    writer.emit(state="running")
+    hb.unlink()
+    hb.symlink_to(tmp_path / "other.jsonl")
+    writer.emit(state="running")
+    assert writer.error.startswith("SYMLINK_REJECTED") and writer.active is False
+    writer.emit(state="completed")
+    assert not (tmp_path / "other.jsonl").exists()
+
+
+def _exe(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+# A fake afl-fuzz that does what AFL++ v5.03c does on an in-place resume: a non-empty
+# crashes/ is renamed to crashes.<time>, then the job saves one new crash and its stats.
+FAKE_AFL_RESUME = (
+    "#!/bin/bash\n"
+    'out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+    'd="$out/default"\n'
+    '[ -n "$(ls -A "$d/crashes" 2>/dev/null)" ] && mv "$d/crashes" "$d/crashes.2026-12-18-00:00:00"\n'
+    'mkdir -p "$d/crashes" "$d/hangs"\n'
+    'printf NEWCRASH > "$d/crashes/id:000000,sig:06,src:000000,op:havoc,rep:1"\n'
+    'printf "execs_done        : 2000\\nsaved_crashes     : 1\\n" > "$d/fuzzer_stats"\n'
+    "exit 0\n"
+)
+
+
+def _previous_afl_job(tmp_path: Path, monkeypatch, *, last_stop: str, fake_afl: str) -> tuple[Path, Path]:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", fake_afl)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n")
+    state = tmp_path / "state"
+    default = state / "afl-state" / "default"
+    (default / "queue").mkdir(parents=True)
+    (default / "queue" / "id:000000,orig:seed0").write_bytes(b"A\n")
+    (default / "crashes").mkdir()
+    (default / "crashes" / "id:000000,sig:11,src:000000,op:havoc,rep:1").write_bytes(b"OLDCRASH")
+    (default / "fuzzer_stats").write_text("execs_done        : 1234\nsaved_crashes     : 1\n", encoding="utf-8")
+    qa_tools.write_json_atomic(
+        state / "campaign-state.json",
+        {
+            "schema_version": qa_tools.SCHEMA_VERSION,
+            "engine": "afl",
+            "target": target.name,
+            "target_sha256": qa_tools.hash_regular_file(target),
+            "run_count": 1,
+            "total_exec_count": 1234,
+            "last_job_id": "job-prev",
+            "last_stop_reason": last_stop,
+        },
+    )
+    return state, target
+
+
+def _afl_job(tmp_path: Path, name: str, target: Path, state: Path, **kwargs):
+    out = tmp_path / name
+    with (tmp_path / f"{name}.log").open("w", encoding="utf-8") as log:
+        campaign, _status = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=5, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id=f"job-{name}",
+            state_dir=state, resume=True, **kwargs,
+        )
+    found = sorted(p.read_bytes() for p in (out / "ev" / "crashes").iterdir())
+    return campaign, found
+
+
+def test_afl_job_stopped_before_the_engine_runs_reports_no_earlier_findings(tmp_path, monkeypatch):
+    import threading
+
+    state, target = _previous_afl_job(
+        tmp_path, monkeypatch, last_stop="crash_found", fake_afl="#!/bin/sh\necho SHOULD-NOT-RUN >&2\nexit 99\n"
+    )
+    cancel = threading.Event()
+    cancel.set()
+    campaign, found = _afl_job(tmp_path, "j2", target, state, cancel_event=cancel)
+    assert (campaign["cancelled"], campaign["stop_reason"]) == (True, "cancelled")
+    assert (campaign["crash_count"], campaign["exec_count"], found) == (0, 0, [])
+
+
+def test_afl_resume_reports_only_this_jobs_findings(tmp_path, monkeypatch):
+    state, target = _previous_afl_job(tmp_path, monkeypatch, last_stop="crash_found", fake_afl=FAKE_AFL_RESUME)
+    campaign, found = _afl_job(tmp_path, "j2", target, state)
+    assert campaign["resumed"] is True and campaign["exec_count"] == 2000
+    assert (campaign["crash_count"], found) == (1, [b"NEWCRASH"])
+
+
+def test_afl_resume_reports_findings_a_killed_job_never_reported(tmp_path, monkeypatch):
+    state, target = _previous_afl_job(tmp_path, monkeypatch, last_stop="running", fake_afl=FAKE_AFL_RESUME)
+    campaign, found = _afl_job(tmp_path, "j2", target, state)
+    assert (campaign["crash_count"], found) == (2, [b"NEWCRASH", b"OLDCRASH"])
+    names = sorted(p.name for p in (tmp_path / "j2" / "raw" / "afl-out" / "default" / "crashes").iterdir())
+    assert any(name.endswith(",from-killed-job") for name in names)
+
+
+def test_failing_progress_callback_is_recorded_in_heartbeat_error(tmp_path, monkeypatch):
+    target = _exe(tmp_path / "lf_target", "#!/bin/bash\nsleep 2\necho 'stat::number_of_executed_units: 7'\nexit 0\n")
+    real = qa_tools.read_tail_text
+
+    def flaky(path, max_bytes=0):
+        if Path(path).name == "libfuzzer.log" and max_bytes == 32768:
+            raise OSError("simulated stats read failure")
+        return real(path, max_bytes=max_bytes)
+
+    monkeypatch.setattr(qa_tools, "read_tail_text", flaky)
+    hb = tmp_path / "hb.jsonl"
+    out = tmp_path / "h"
+    with (tmp_path / "h.log").open("w", encoding="utf-8") as log:
+        campaign, _status = qa_tools.run_fuzz_native(
+            "libfuzzer", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=5, max_runs=1, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log,
+            heartbeat_file=hb, heartbeat_interval=0.5, job_id="j",
+        )
+    assert campaign["heartbeat_error"].startswith("HEARTBEAT_ERROR: simulated stats read failure")
+    assert "heartbeat disabled after failure" in (tmp_path / "h.log").read_text(encoding="utf-8")
+
+
 def test_qa_native_cli_doctor_and_host_triage(tmp_path, monkeypatch, capsys):
     assert qa_native.main(["doctor"]) == 0
     doc = json.loads(capsys.readouterr().out)
