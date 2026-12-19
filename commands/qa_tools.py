@@ -696,6 +696,22 @@ def _build_fuzz_target(
     return binary
 
 
+def engine_ended_early(
+    engine: str, engine_seconds: float, planned_seconds: int, *, cancelled: bool, max_runs: int | None, findings: int
+) -> bool:
+    """Whether a fuzzing engine stopped by itself well before its time budget.
+
+    A cancellation and a run limit (max_runs) end a campaign early on purpose, and libFuzzer stops at
+    its first crash or timeout. AFL++ runs its whole budget, findings or not, so an AFL++ run that ends
+    early has died: its findings are still real, but the campaign covered less than it says.
+    """
+    if cancelled or max_runs is not None:
+        return False
+    if engine == "libfuzzer" and findings > 0:
+        return False
+    return engine_seconds < planned_seconds - max(5.0, planned_seconds * 0.1)
+
+
 def run_fuzz_native(
     engine: str,
     *,
@@ -777,7 +793,9 @@ def run_fuzz_native(
 
     heartbeat = HeartbeatWriter(heartbeat_file, {"job_id": job_id, "tool": "fuzzing", "engine": spec.name}, log_stream)
 
-    def emit_hb(state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0) -> None:
+    def emit_hb(
+        state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0, **extra: Any
+    ) -> None:
         heartbeat.emit(
             state=state_label,
             elapsed_seconds=elapsed,
@@ -785,6 +803,7 @@ def run_fuzz_native(
             crash_count=crashes,
             hang_count=hangs,
             resumed=resumed,
+            **extra,
         )
 
     def state_record(stop_label: str, run_count: int, total_execs: int) -> dict[str, Any]:
@@ -857,6 +876,7 @@ def run_fuzz_native(
         engine_log = raw_dir / f"{spec.name}.log"
         exec_count = 0
         stop_reason = "completed"
+        engine_seconds = 0.0
 
         if spec.name == "libfuzzer":
             out_dir = raw_dir / "libfuzzer-out"
@@ -912,6 +932,7 @@ def run_fuzz_native(
                 emit_hb("running", elapsed, execs=cur_execs, crashes=cur_crashes, hangs=cur_hangs)
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
+            engine_started = time.monotonic()
             rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
@@ -922,6 +943,7 @@ def run_fuzz_native(
                 heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
             )
+            engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
             log_text = read_tail_text(engine_log, max_bytes=MAX_STDOUT_BYTES)
             exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
@@ -1029,6 +1051,7 @@ def run_fuzz_native(
             stats_before = _file_identity(state_default / "fuzzer_stats") if state_dir is not None else None
             report_earlier = prev_state.get("last_stop_reason") == "running"
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
+            engine_started = time.monotonic()
             rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
@@ -1039,6 +1062,7 @@ def run_fuzz_native(
                 heartbeat_cb=heartbeat.guard(_afl_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
             )
+            engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
             # Copy summary stats and findings from persistent state into per-job /artifacts.
             if state_dir is not None and afl_run_out != afl_out:
@@ -1099,7 +1123,21 @@ def run_fuzz_native(
             raise UnsupportedEngineError("ENGINE_UNSUPPORTED", f"Unsupported engine: {spec.name}")
 
     duration = round(time.monotonic() - started, 3)
-    emit_hb(stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count)
+    ended_early = engine_ended_early(
+        spec.name, engine_seconds, timeout_seconds,
+        cancelled=cancelled, max_runs=max_runs, findings=crash_count + hang_count,
+    )
+    if ended_early:
+        print(
+            f"WARNING: {spec.name} ran {engine_seconds}s of its {timeout_seconds}s budget and stopped by itself "
+            f"(exit={rc}, signal={sig or 'none'}); the engine log above says why. Findings it saved are kept.",
+            file=log_stream,
+            flush=True,
+        )
+    emit_hb(
+        stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
+        engine_seconds=engine_seconds, ended_early=ended_early,
+    )
     if state_file is not None:
         prev_total = int(prev_state.get("total_exec_count", 0))
         if spec.name == "afl" and resumed:
@@ -1131,6 +1169,10 @@ def run_fuzz_native(
         "heartbeat_error": heartbeat.error,
         "stop_reason": stop_reason,
         "exit_code": rc,
+        "engine_signal": sig,
+        "planned_seconds": timeout_seconds,
+        "engine_seconds": engine_seconds,
+        "ended_early": ended_early,
         "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
         "corpus_out": seeds_ev.as_posix(),
         "replay_commands": replay_commands,
@@ -1143,7 +1185,8 @@ def run_fuzz_native(
             f"- Engine: {spec.name} ({spec.status})",
             f"- Target: {target_label}",
             f"- Stop reason: {stop_reason}",
-            f"- Duration: {duration}s",
+            f"- Duration: {duration}s (engine {engine_seconds}s of {timeout_seconds}s planned)",
+            *(["- **Ended early:** the engine stopped by itself well before its time budget; see logs/fuzzing.log"] if ended_early else []),
             f"- Executions: {exec_count}",
             f"- Crashes: {crash_count}",
             f"- Hangs: {hang_count}",

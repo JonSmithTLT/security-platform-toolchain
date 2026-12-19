@@ -684,6 +684,51 @@ def test_afl_resume_reports_findings_a_killed_job_never_reported(tmp_path, monke
     assert any(name.endswith(",from-killed-job") for name in names)
 
 
+def test_afl_run_that_dies_early_is_reported_even_with_findings(tmp_path, monkeypatch):
+    # AFL++ runs its whole -V budget; one that exits after a moment with a crash saved has died,
+    # and the campaign must say so instead of looking like a normal crash_found run.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n")
+    out = tmp_path / "j1"
+    hb = tmp_path / "hb.jsonl"
+    with (tmp_path / "j1.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=60, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-j1",
+            heartbeat_file=hb,
+        )
+    assert (campaign["stop_reason"], status, campaign["crash_count"]) == ("crash_found", "success", 1)
+    assert campaign["ended_early"] is True and campaign["planned_seconds"] == 60
+    assert campaign["engine_seconds"] < 55 and campaign["exit_code"] == 0
+    assert "stopped by itself" in (tmp_path / "j1.log").read_text(encoding="utf-8")
+    assert "Ended early" in (out / "rep" / "fuzz-summary.md").read_text(encoding="utf-8")
+    last = json.loads(hb.read_text(encoding="utf-8").splitlines()[-1])
+    assert last["ended_early"] is True and last["state"] == "crash_found"
+    Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(campaign)
+
+
+@pytest.mark.parametrize(
+    ("engine", "seconds", "kwargs", "early"),
+    [
+        ("afl", 3.0, {}, True),
+        ("afl", 58.0, {}, False),  # within the grace
+        ("afl", 3.0, {"cancelled": True}, False),
+        ("afl", 3.0, {"max_runs": 1000}, False),
+        ("libfuzzer", 3.0, {"findings": 1}, False),  # libFuzzer stops at its first finding
+        ("libfuzzer", 3.0, {}, True),
+        ("afl", 0.5, {}, False),  # a 5 s budget: the 5 s grace covers it
+    ],
+)
+def test_engine_ended_early(engine, seconds, kwargs, early):
+    planned = 5 if seconds == 0.5 else 60
+    args = {"cancelled": False, "max_runs": None, "findings": 0, **kwargs}
+    assert qa_tools.engine_ended_early(engine, seconds, planned, **args) is early
+
+
 def test_failing_progress_callback_is_recorded_in_heartbeat_error(tmp_path, monkeypatch):
     target = _exe(tmp_path / "lf_target", "#!/bin/bash\nsleep 2\necho 'stat::number_of_executed_units: 7'\nexit 0\n")
     real = qa_tools.read_tail_text

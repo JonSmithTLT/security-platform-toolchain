@@ -7,7 +7,9 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -1022,24 +1024,50 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     }
 
 
+def _make_writable_and_retry(func, path, _exc_info) -> None:
+    os.chmod(os.path.dirname(path) or ".", 0o700)
+    if os.path.isdir(path) and not os.path.islink(path):
+        os.chmod(path, 0o700)
+    func(path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Qualify Rocky Linux 8 qa-native and qa-protocol images offline.")
     parser.add_argument("--engine", choices=["docker", "podman"], default="docker")
     parser.add_argument("--native-image", default=None)
     parser.add_argument("--protocol-image", default=None)
     parser.add_argument("--summary-out", type=Path, default=None)
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=None,
+        help="An empty or new directory for the qualification's workspaces and job outputs, kept afterwards. "
+        "By default a temporary directory is used, removed after a pass and kept after a failure.",
+    )
     args = parser.parse_args()
     if not args.native_image and not args.protocol_image:
         parser.error("provide --native-image and/or --protocol-image")
 
+    if args.work_dir is not None:
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        if any(args.work_dir.iterdir()):
+            parser.error(f"--work-dir {args.work_dir} is not empty")
+        work = args.work_dir.resolve()
+    else:
+        work = Path(tempfile.mkdtemp(prefix="spt-qa-qualify-"))
+    os.chmod(work, 0o755)
     summary: dict = {"engine": args.engine}
-    with tempfile.TemporaryDirectory(prefix="spt-qa-qualify-") as tmp:
-        work = Path(tmp)
-        os.chmod(work, 0o755)
+    try:
         if args.native_image:
             qualify_native(args.engine, args.native_image, work, summary)
         if args.protocol_image:
             qualify_protocol(args.engine, args.protocol_image, work, summary)
+    except BaseException:
+        # Every job's artifacts and logs are under work: keep them, so a failure can be diagnosed.
+        print(f"QA qualification evidence kept in {work}", file=sys.stderr, flush=True)
+        raise
+    if args.work_dir is None:
+        shutil.rmtree(work, onerror=_make_writable_and_retry)
     if args.summary_out:
         args.summary_out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print("ALL QA QUALIFICATION CHECKS PASSED", flush=True)
