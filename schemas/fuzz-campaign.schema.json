@@ -11,6 +11,10 @@
     "engine_status": { "type": "string", "enum": ["first-class", "experimental"] },
     "target": { "type": "string", "minLength": 1 },
     "target_sha256": { "type": "string" },
+    "built_target": {
+      "type": ["string", "null"],
+      "description": "Saved copy of the binary built by --build-source (its SHA-256 is target_sha256); null for a supplied --target."
+    },
     "harness": { "type": "string" },
     "compiler": { "type": "string" },
     "instrumentation": { "type": "string" },

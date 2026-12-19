@@ -58,12 +58,12 @@ steps:
   - id: qa-replay
     depends_on: [qa-triage-log]
     image: spt-qa-native
-    # Mounts crash evidence from qa-fuzz-libfuzzer. Supply your prebuilt target
-    # binary at /target-bin/target before running this optional replay step.
+    # Replays the crash evidence from qa-fuzz-libfuzzer against the binary that
+    # --build-source built and kept under evidence/target.
     command:
       - replay
       - --target
-      - /target-bin/target
+      - /workspace/results/fuzzing/evidence/target/libfuzzer_target
       - --cases
       - /workspace/results/fuzzing/evidence/crashes
       - --timeout
@@ -73,9 +73,6 @@ steps:
     mounts:
       - source: ../../artifacts/pipelines/qa-native-rocky8/steps/01-fuzz
         target: /workspace
-        mode: ro
-      - source: ../../artifacts/pipelines/qa-native-rocky8/target-bin
-        target: /target-bin
         mode: ro
       - source: ../../artifacts/pipelines/qa-native-rocky8/steps/03-replay
         target: /artifacts

@@ -448,6 +448,47 @@ def test_state_identity_is_recorded_before_the_engine_runs(tmp_path):
     assert seen["target_sha256"] == qa_tools.hash_regular_file(target)
 
 
+def test_build_source_keeps_the_binary_that_ran(tmp_path, monkeypatch):
+    def fake_build(spec, source_path, work_dir, env, log_stream):
+        binary = work_dir / "build" / f"{spec.name}_target"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text(_FAKE_LIBFUZZER % {"tag": "S", "extra": "", "sleep": 0}, encoding="utf-8")
+        binary.chmod(0o755)
+        return binary
+
+    monkeypatch.setattr(qa_tools, "_build_fuzz_target", fake_build)
+    source = tmp_path / "harness.c"
+    source.write_text("int LLVMFuzzerTestOneInput(void) { return 0; }\n", encoding="utf-8")
+    out = tmp_path / "built"
+    with (tmp_path / "built.log").open("w", encoding="utf-8") as log_stream:
+        camp, status = qa_tools.run_fuzz_native(
+            "libfuzzer",
+            target_path=None,
+            build_source=source,
+            corpus_dir=None,
+            allow_default_seed=True,
+            timeout_seconds=5,
+            max_runs=1,
+            raw_dir=out / "raw",
+            evidence_dir=out / "ev",
+            normalized_dir=out / "norm",
+            report_dir=out / "rep",
+            log_stream=log_stream,
+        )
+    assert status == "success" and camp["target"] == "harness.c"
+    exported = out / "ev" / "target" / "libfuzzer_target"
+    assert camp["built_target"] == exported.as_posix()
+    assert exported.is_file() and not exported.is_symlink()
+    assert exported.stat().st_mode & 0o777 == 0o700
+    assert qa_tools.hash_regular_file(exported) == camp["target_sha256"]
+    Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(camp)
+
+    supplied, _ = _fuzz_libfuzzer(tmp_path, "supplied", _fake_libfuzzer(tmp_path, "T"))
+    assert supplied["built_target"] is None
+    assert not (tmp_path / "supplied" / "ev" / "target").exists()
+    Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(supplied)
+
+
 def test_engine_state_without_state_file_is_refused(tmp_path):
     state = tmp_path / "state"
     (state / "libfuzzer-corpus").mkdir(parents=True)

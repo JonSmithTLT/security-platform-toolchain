@@ -816,9 +816,18 @@ def run_fuzz_native(
             default_seed_used = True
             seed_count = 1
 
+        built_target: Path | None = None
         if build_source is not None:
             binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream)
             target_label = build_source.name
+            # Keep the binary that ran, so triage-log and replay can reproduce its
+            # findings against the same bytes recorded in target_sha256.
+            target_ev = evidence_dir / "target"
+            target_ev.mkdir(parents=True, exist_ok=True)
+            built_target = target_ev / binary.name
+            shutil.copyfile(binary, built_target)
+            os.chmod(built_target, 0o700)
+            replay_label = f"target/{built_target.name}"
         else:
             assert target_path is not None
             if target_path.is_symlink() or not target_path.is_file():
@@ -827,6 +836,7 @@ def run_fuzz_native(
                 raise QAToolError("TARGET_NOT_EXECUTABLE", f"Fuzz target is not executable: {target_path}")
             binary = target_path
             target_label = target_path.name
+            replay_label = target_label
 
         target_sha = hash_regular_file(binary)
         if prev_state:
@@ -921,7 +931,7 @@ def run_fuzz_native(
             if exec_matches:
                 exec_count = int(exec_matches[-1])
             crash_count, hang_count, replay_commands = _collect_crashes(
-                spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
+                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
             )
             # Findings saved before a cancellation keep their stop reason; the
             # separate "cancelled" flag still records the early stop.
@@ -1059,7 +1069,7 @@ def run_fuzz_native(
             stats = _parse_afl_stats(afl_out / "default/fuzzer_stats")
             exec_count = stats.get("execs_done", 0)
             crash_count, hang_count, replay_commands = _collect_crashes(
-                spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
+                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
             )
             queue_dir = afl_run_out / "default/queue"
             corpus_out_count = 0
@@ -1109,6 +1119,7 @@ def run_fuzz_native(
         "engine_status": spec.status,
         "target": target_label,
         "target_sha256": target_sha,
+        "built_target": built_target.as_posix() if built_target is not None else None,
         "compiler": spec.compiler,
         "instrumentation": spec.instrumentation,
         "sanitizers": list(spec.sanitizers),

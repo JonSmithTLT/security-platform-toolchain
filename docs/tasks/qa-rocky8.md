@@ -15,6 +15,8 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 - **`afl`** (`first-class`): Pinned AFL++ `v5.03c` (`dbaf11913c1b2702dee5b4d3dcfffd52f1defe50`, SHA-256 verified at build time).
 - **`honggfuzz`** (`deferred`): Kept in the registry so future engines can be added cleanly; requesting it returns exit code `2` with `error_code: "ENGINE_DEFERRED"`.
 
+`fuzz --build-source` keeps the binary it built and ran at `results/fuzzing/evidence/target/<engine>_target` (mode `0700`). `fuzz-campaign.json` names it in `built_target`, and `target_sha256` is its SHA-256. Pass it to `triage-log --binary` or `replay --target` to reproduce a finding against the same bytes. With `--target`, `built_target` is `null` and nothing is copied.
+
 ## Optional QA commands (`qa-native`)
 
 - **`triage-log`** (`27`): Deterministic parser for ASan, UBSan, TSan, MSan, Valgrind, and signal crash logs. Distinguishes `parsed`, `malformed` (empty / binary null bytes), and `unrecognized`. Emits an explicit `reproduction` object (`not_attempted`, `reproduced`, `not_reproduced`, `timeout`, or `execution_error`). Never swallows reproduction failures with `|| true`. Scheduling and model-assisted review remain in **Revelations**, outside SPT.
