@@ -322,16 +322,19 @@ def _run_job(args: argparse.Namespace) -> int:
             except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 report.update(status="error", exit_code=1, message=str(exc))
             print(report.get("message", ""), file=log_stream, flush=True)
+
+        # Keep the cancellation handlers installed until the report and manifest
+        # are written, so a late SIGTERM cannot interrupt the final flush.
+        report["duration_seconds"] = int(time.monotonic() - started)
+        tool_result["status"] = report["status"]
+        tool_result["stage"] = report["stage"]
+        qa_tools.write_json(results_dir / "tool-result.json", tool_result)
+        qa_tools.write_json(artifacts_dir / "job-report.json", report)
+        qa_tools.emit_manifest(artifacts_dir, args.job_id)
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 
-    report["duration_seconds"] = int(time.monotonic() - started)
-    tool_result["status"] = report["status"]
-    tool_result["stage"] = report["stage"]
-    qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-    qa_tools.write_json(artifacts_dir / "job-report.json", report)
-    qa_tools.emit_manifest(artifacts_dir, args.job_id)
     print(json.dumps(report))
     return int(report["exit_code"])
 

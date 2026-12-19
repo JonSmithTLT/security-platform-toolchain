@@ -277,6 +277,13 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 raise qa_tools.QAToolError("BAD_HEARTBEAT_INTERVAL", "--heartbeat-interval must be >= 0.5")
             if args.resume and args.state_dir is None:
                 raise qa_tools.QAToolError("RESUME_REQUIRES_STATE_DIR", "--resume requires --state-dir")
+            if args.resume and not args.builtin_benign:
+                # Only the built-in campaign accepts --index-start; a custom script would
+                # restart at case 1 while the record claimed a resumed index.
+                raise qa_tools.QAToolError(
+                    "RESUME_UNSUPPORTED",
+                    "--resume is supported only with --builtin-benign (custom campaigns cannot continue from a case index)",
+                )
             if args.state_dir is not None and (args.state_dir.is_symlink() or not args.state_dir.is_dir()):
                 raise qa_tools.QAToolError("STATE_DIR_INVALID", f"--state-dir must be an existing directory: {args.state_dir}")
             if args.heartbeat_file is not None and args.heartbeat_file.is_symlink():
@@ -296,31 +303,32 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 if not isinstance(loaded_state, dict):
                     raise qa_tools.QAToolError("STATE_CORRUPT", f"Expected JSON object in {state_file}")
                 prev_state = loaded_state
-                if args.resume:
-                    if prev_state.get("protocol") != args.protocol:
-                        raise qa_tools.QAToolError(
-                            "RESUME_MISMATCH",
-                            "Existing protocol-state.json does not match requested --protocol",
-                        )
-                    index_start = int(prev_state.get("last_case_index", 0)) + 1
-                    resumed = True
+                if not args.resume:
+                    raise qa_tools.QAToolError(
+                        "STATE_EXISTS",
+                        f"{state_file} already holds a campaign; pass --resume to continue it or use an empty --state-dir",
+                    )
+                if prev_state.get("protocol") != args.protocol or prev_state.get("mode", args.mode) != args.mode:
+                    raise qa_tools.QAToolError(
+                        "RESUME_MISMATCH",
+                        "Existing protocol-state.json does not match requested --protocol and --mode",
+                    )
+                index_start = int(prev_state.get("last_case_index", 0)) + 1
+                resumed = True
+
+            heartbeat = qa_tools.HeartbeatWriter(
+                args.heartbeat_file,
+                {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol},
+                log_stream,
+            )
 
             def _emit_hb(state_label: str, elapsed: float, cases: int = 0, failures: int = 0) -> None:
-                if args.heartbeat_file is None:
-                    return
-                qa_tools.append_heartbeat(
-                    args.heartbeat_file,
-                    {
-                        "timestamp": qa_tools.utc_now(),
-                        "job_id": args.job_id,
-                        "tool": "protocol-fuzzing",
-                        "protocol": args.protocol,
-                        "state": state_label,
-                        "elapsed_seconds": elapsed,
-                        "test_case_count": cases,
-                        "failure_count": failures,
-                        "resumed": resumed,
-                    },
+                heartbeat.emit(
+                    state=state_label,
+                    elapsed_seconds=elapsed,
+                    test_case_count=cases,
+                    failure_count=failures,
+                    resumed=resumed,
                 )
 
             port = args.port
@@ -413,7 +421,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 timeout=args.timeout,
                 stdout_path=boofuzz_log,
                 cancel_event=cancel_event,
-                heartbeat_cb=_proto_hb if args.heartbeat_file is not None else None,
+                heartbeat_cb=_proto_hb if heartbeat.active else None,
                 heartbeat_interval=args.heartbeat_interval,
             )
             qa_tools.echo_bounded(boofuzz_log, log_stream)
@@ -456,6 +464,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
                     {
                         "schema_version": qa_tools.SCHEMA_VERSION,
                         "protocol": args.protocol,
+                        "mode": args.mode,
                         "last_case_index": max(int(prev_state.get("last_case_index", 0)), last_case_index),
                         "run_count": int(prev_state.get("run_count", 0)) + 1,
                         "last_job_id": args.job_id,
@@ -479,6 +488,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 "resumed": resumed,
                 "cancelled": cancelled,
                 "stop_reason": stop_reason,
+                "heartbeat_error": heartbeat.error,
                 "pcap_status": pcap_status,
                 "pcap_path": pcap_path_str,
                 "db_file": db_files[0].name if db_files else "",
@@ -531,16 +541,19 @@ def _run_campaign(args: argparse.Namespace) -> int:
                     target_proc.kill()
                     target_proc.wait(timeout=3)
         print(report.get("message", ""), file=log_stream, flush=True)
+
+      # Keep the cancellation handlers installed until the report and manifest
+      # are written, so a late SIGTERM cannot interrupt the final flush.
+      report["duration_seconds"] = int(time.monotonic() - started)
+      tool_result["status"] = report["status"]
+      tool_result["stage"] = report["stage"]
+      qa_tools.write_json(results_dir / "tool-result.json", tool_result)
+      qa_tools.write_json(artifacts_dir / "job-report.json", report)
+      qa_tools.emit_manifest(artifacts_dir, args.job_id)
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 
-    report["duration_seconds"] = int(time.monotonic() - started)
-    tool_result["status"] = report["status"]
-    tool_result["stage"] = report["stage"]
-    qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-    qa_tools.write_json(artifacts_dir / "job-report.json", report)
-    qa_tools.emit_manifest(artifacts_dir, args.job_id)
     print(json.dumps(report))
     return int(report["exit_code"])
 

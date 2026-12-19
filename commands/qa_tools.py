@@ -362,6 +362,59 @@ def append_heartbeat(heartbeat_path: Path, payload: dict[str, Any]) -> None:
         os.close(fd)
 
 
+def sync_new_afl_findings(
+    src_default: Path, dst_default: Path, reported: dict[str, list[str]]
+) -> dict[str, list[str]]:
+    """Copy AFL++ crash and hang files not yet reported into a per-job output.
+
+    The persistent AFL++ state keeps every finding across resumed runs; copying all
+    of them would make each later job re-report old crashes. Returns the updated
+    record of reported names per category.
+    """
+    updated: dict[str, list[str]] = {}
+    for sub in ("crashes", "hangs"):
+        seen = set(reported.get(sub, []))
+        src_sub = src_default / sub
+        if src_sub.is_dir() and not src_sub.is_symlink():
+            for item in sorted(src_sub.glob("id:*")):
+                if not item.is_file() or item.is_symlink() or item.name in seen:
+                    continue
+                dst_sub = dst_default / sub
+                dst_sub.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(item, dst_sub / item.name)
+                seen.add(item.name)
+        updated[sub] = sorted(seen)
+    return updated
+
+
+class HeartbeatWriter:
+    """Best-effort JSONL heartbeat: a failed write is logged once and disables
+    further heartbeats instead of aborting the supervised campaign."""
+
+    def __init__(self, path: Path | None, base: dict[str, Any], log_stream: Any = None) -> None:
+        self.path = path
+        self.base = dict(base)
+        self.log_stream = log_stream
+        self.error = ""
+
+    @property
+    def active(self) -> bool:
+        return self.path is not None and not self.error
+
+    def emit(self, **fields: Any) -> None:
+        if not self.active:
+            return
+        assert self.path is not None
+        payload = {"timestamp": utc_now(), **self.base, **fields}
+        try:
+            append_heartbeat(self.path, payload)
+        except (QAToolError, OSError) as exc:
+            code = exc.code if isinstance(exc, QAToolError) else "HEARTBEAT_ERROR"
+            self.error = f"{code}: {exc}"
+            if self.log_stream is not None:
+                print(f"heartbeat disabled after write failure ({self.error})", file=self.log_stream, flush=True)
+
+
 def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_seconds: float = 5.0) -> None:
     if proc.poll() is not None:
         return
@@ -668,25 +721,50 @@ def run_fuzz_native(
         if not isinstance(loaded, dict):
             raise QAToolError("STATE_CORRUPT", f"Expected JSON object in {state_file}")
         prev_state = loaded
+        if not resume:
+            raise QAToolError(
+                "STATE_EXISTS",
+                f"{state_file} already holds a campaign; pass --resume to continue it or use an empty --state-dir",
+            )
+    elif state_dir is not None:
+        for engine_state in (state_dir / "libfuzzer-corpus", state_dir / "afl-state"):
+            if engine_state.is_symlink() or (engine_state.is_dir() and any(engine_state.iterdir())):
+                raise QAToolError(
+                    "STATE_UNVERIFIED",
+                    f"{engine_state} holds engine data without campaign-state.json, so its target cannot be "
+                    "verified; use an empty --state-dir",
+                )
+    prev_reported = prev_state.get("reported_findings")
+    reported: dict[str, list[str]] = {
+        sub: sorted({str(n) for n in prev_reported.get(sub, [])}) if isinstance(prev_reported, dict) else []
+        for sub in ("crashes", "hangs")
+    }
+
+    heartbeat = HeartbeatWriter(heartbeat_file, {"job_id": job_id, "tool": "fuzzing", "engine": spec.name}, log_stream)
 
     def emit_hb(state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0) -> None:
-        if heartbeat_file is None:
-            return
-        append_heartbeat(
-            heartbeat_file,
-            {
-                "timestamp": utc_now(),
-                "job_id": job_id,
-                "tool": "fuzzing",
-                "engine": spec.name,
-                "state": state_label,
-                "elapsed_seconds": elapsed,
-                "exec_count": execs,
-                "crash_count": crashes,
-                "hang_count": hangs,
-                "resumed": resumed,
-            },
+        heartbeat.emit(
+            state=state_label,
+            elapsed_seconds=elapsed,
+            exec_count=execs,
+            crash_count=crashes,
+            hang_count=hangs,
+            resumed=resumed,
         )
+
+    def state_record(stop_label: str, run_count: int, total_execs: int) -> dict[str, Any]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "engine": spec.name,
+            "target": target_label,
+            "target_sha256": target_sha,
+            "run_count": run_count,
+            "total_exec_count": total_execs,
+            "reported_findings": reported,
+            "last_job_id": job_id,
+            "last_stop_reason": stop_label,
+            "updated_at": utc_now(),
+        }
 
     with tempfile.TemporaryDirectory(prefix=f"spt-fuzz-{spec.name}-") as tmp:
         work_dir = Path(tmp)
@@ -724,12 +802,23 @@ def run_fuzz_native(
             target_label = target_path.name
 
         target_sha = hash_regular_file(binary)
-        if resume and prev_state:
+        if prev_state:
             if prev_state.get("engine") != spec.name or prev_state.get("target_sha256") != target_sha:
                 raise QAToolError(
                     "RESUME_MISMATCH",
                     "Existing campaign-state.json does not match requested engine or target SHA-256",
                 )
+        if state_file is not None:
+            # Record the campaign identity before the engine writes into the state
+            # directory, so a run killed mid-flight can still be verified on resume.
+            write_json_atomic(
+                state_file,
+                state_record(
+                    "running",
+                    int(prev_state.get("run_count", 0)),
+                    int(prev_state.get("total_exec_count", 0)),
+                ),
+            )
 
         engine_log = raw_dir / f"{spec.name}.log"
         exec_count = 0
@@ -747,7 +836,12 @@ def run_fuzz_native(
                 existing_seeds = collect_regular_files(live_corpus, reject_symlinks=True)
                 if resume and existing_seeds:
                     resumed = True
-                    seed_count = len(existing_seeds)
+                    # Add any newly supplied seeds to the persistent corpus.
+                    known = {p.name for p in existing_seeds}
+                    for src in collect_regular_files(work_corpus, reject_symlinks=True):
+                        if src.name not in known:
+                            shutil.copyfile(src, live_corpus / src.name)
+                    seed_count = len(collect_regular_files(live_corpus, reject_symlinks=True))
                 else:
                     if seed_count == 0:
                         if not allow_default_seed:
@@ -791,7 +885,7 @@ def run_fuzz_native(
                 timeout=timeout_seconds + 20,
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
-                heartbeat_cb=_lf_hb if heartbeat_file is not None else None,
+                heartbeat_cb=_lf_hb if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
             )
             echo_bounded(engine_log, log_stream)
@@ -802,14 +896,16 @@ def run_fuzz_native(
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
             )
-            if cancelled:
-                stop_reason = "cancelled"
-                job_status = "success"
-            elif crash_count > 0:
+            # Findings saved before a cancellation keep their stop reason; the
+            # separate "cancelled" flag still records the early stop.
+            if crash_count > 0:
                 stop_reason = "crash_found"
                 job_status = "success"
             elif hang_count > 0:
                 stop_reason = "hang_found"
+                job_status = "success"
+            elif cancelled:
+                stop_reason = "cancelled"
                 job_status = "success"
             elif timed_out or rc == 124:
                 stop_reason = "timeout"
@@ -898,7 +994,7 @@ def run_fuzz_native(
                 timeout=timeout_seconds + 30,
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
-                heartbeat_cb=_afl_hb if heartbeat_file is not None else None,
+                heartbeat_cb=_afl_hb if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
             )
             echo_bounded(engine_log, log_stream)
@@ -906,14 +1002,8 @@ def run_fuzz_native(
             if state_dir is not None and afl_run_out != afl_out:
                 src_default = afl_run_out / "default"
                 dst_default = afl_out / "default"
-                for sub in ("crashes", "hangs"):
-                    src_sub = src_default / sub
-                    if src_sub.is_dir():
-                        dst_sub = dst_default / sub
-                        dst_sub.mkdir(parents=True, exist_ok=True)
-                        for item in sorted(src_sub.glob("id:*")):
-                            if item.is_file() and not item.is_symlink() and "README" not in item.name:
-                                shutil.copyfile(item, dst_sub / item.name)
+                # Only findings this campaign has not reported before belong to this job.
+                reported = sync_new_afl_findings(src_default, dst_default, reported)
                 src_stats = src_default / "fuzzer_stats"
                 if src_stats.is_file() and not src_stats.is_symlink():
                     dst_default.mkdir(parents=True, exist_ok=True)
@@ -930,14 +1020,16 @@ def run_fuzz_native(
                     if item.is_file() and not item.is_symlink():
                         shutil.copyfile(item, seeds_ev / safe_filename(item.name))
                         corpus_out_count += 1
-            if cancelled:
-                stop_reason = "cancelled"
-                job_status = "success"
-            elif crash_count > 0:
+            # Findings saved before a cancellation keep their stop reason; the
+            # separate "cancelled" flag still records the early stop.
+            if crash_count > 0:
                 stop_reason = "crash_found"
                 job_status = "success"
             elif hang_count > 0:
                 stop_reason = "hang_found"
+                job_status = "success"
+            elif cancelled:
+                stop_reason = "cancelled"
                 job_status = "success"
             elif timed_out or rc == 124:
                 stop_reason = "timeout"
@@ -961,17 +1053,7 @@ def run_fuzz_native(
             total_exec_count = prev_total + exec_count
         write_json_atomic(
             state_file,
-            {
-                "schema_version": SCHEMA_VERSION,
-                "engine": spec.name,
-                "target": target_label,
-                "target_sha256": target_sha,
-                "run_count": int(prev_state.get("run_count", 0)) + 1,
-                "total_exec_count": total_exec_count,
-                "last_job_id": job_id,
-                "last_stop_reason": stop_reason,
-                "updated_at": utc_now(),
-            },
+            state_record(stop_reason, int(prev_state.get("run_count", 0)) + 1, total_exec_count),
         )
     campaign: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -991,6 +1073,7 @@ def run_fuzz_native(
         "default_seed_used": default_seed_used,
         "resumed": resumed,
         "cancelled": cancelled,
+        "heartbeat_error": heartbeat.error,
         "stop_reason": stop_reason,
         "exit_code": rc,
         "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",

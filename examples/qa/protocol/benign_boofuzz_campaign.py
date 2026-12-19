@@ -68,8 +68,19 @@ def main() -> int:
         keep_web_open=False,
     )
 
+    stop_requested = False
+
     def _handle_stop(_signum: int, _frame: object) -> None:
-        session.pause_flag = True
+        # Boofuzz 0.4.2 has no public stop control (its pause flag only sleeps until
+        # cleared). Lowering the session's end index makes _main_fuzz_loop break
+        # after the in-flight case, so fuzz() returns normally and the DB closes.
+        nonlocal stop_requested
+        stop_requested = True
+        if hasattr(session, "_index_end"):
+            current = int(getattr(session, "total_mutant_index", 0) or 0)
+            session._index_end = max(index_start, current)
+        else:
+            raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
@@ -89,7 +100,13 @@ def main() -> int:
         s_static("\r\n")
         session.connect(boofuzz.s_get("spt_line_fault"))
 
-    session.fuzz()
+    if not stop_requested:
+        try:
+            session.fuzz()
+        except KeyboardInterrupt:
+            # Fallback path for Boofuzz versions without _index_end: Boofuzz closes
+            # the DB log in its own finally block before re-raising.
+            stop_requested = True
 
     abs_index = int(getattr(session, "total_mutant_index", 0) or 0)
     test_case_count = max(0, abs_index - (index_start - 1))
@@ -121,6 +138,7 @@ def main() -> int:
         "test_case_count": test_case_count,
         "failure_count": len(failing_ids),
         "failing_case_ids": failing_ids,
+        "stopped_early": stop_requested,
     }
     (out_dir / "campaign-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary), flush=True)
