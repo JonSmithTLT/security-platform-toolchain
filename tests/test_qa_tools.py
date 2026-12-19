@@ -719,6 +719,7 @@ FAKE_AFL_UNTIL_TERM = (
     'out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
     'printf "%s\\n" "$@" > "$out/../afl-args"\n'
     'mkdir -p "$out/default/crashes" "$out/default/hangs" "$out/default/queue"\n'
+    'echo "[*] Entering queue cycle 1"\n'
     "bash -c 'trap \"echo TERM > $0/../target-got-term\" TERM; echo $$ > $0/../target-pid; "
     "while :; do sleep 0.1; done' \"$out\" &\n"
     'trap \'printf "execs_done        : 4242\\n" > "$out/default/fuzzer_stats"; exit 0\' TERM\n'
@@ -747,8 +748,77 @@ def test_afl_campaign_ends_at_its_budget_on_the_monotonic_clock(tmp_path, monkey
     assert campaign["ended_early"] is False and 2 <= campaign["engine_seconds"] < 10
     assert not (out / "raw" / "target-got-term").exists()  # only afl-fuzz was sent SIGTERM
     pid = int((out / "raw" / "target-pid").read_text(encoding="utf-8"))
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)  # and the rest of its group is gone
+    assert _gone_or_zombie(pid)  # and the rest of its group was killed
+
+
+def _gone_or_zombie(pid: int, wait_seconds: float = 3.0) -> bool:
+    """A killed process whose parent has not reaped it yet is a zombie: dead, but still listed."""
+    import os
+    import time
+
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            if stat[stat.rindex(")") + 2] == "Z":
+                return True
+        except (OSError, ValueError, IndexError):
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
+
+
+def _afl_budget_job(tmp_path: Path, monkeypatch, fake_afl: str, timeout_seconds: int = 2):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", fake_afl)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n")
+    out = tmp_path / "j1"
+    with (tmp_path / "j1.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=timeout_seconds, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-j1",
+        )
+    return campaign, status, (tmp_path / "j1.log").read_text(encoding="utf-8")
+
+
+def test_afl_stopped_while_calibrating_is_not_a_completed_campaign(tmp_path, monkeypatch):
+    # Without the fuzzing loop's first line, the budget ran out during seed calibration.
+    fake = FAKE_AFL_UNTIL_TERM.replace('echo "[*] Entering queue cycle 1"\n', "")
+    campaign, status, log = _afl_budget_job(tmp_path, monkeypatch, fake)
+    assert (campaign["stop_reason"], status) == ("timeout", "error")
+    assert "before it finished calibrating" in log
+
+
+def test_afl_killed_after_its_stop_grace_is_not_a_completed_campaign(tmp_path, monkeypatch):
+    monkeypatch.setattr(qa_tools, "AFL_STOP_GRACE_SECONDS", 1.0)
+    fake = (
+        "#!/bin/bash\n"
+        'out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+        'mkdir -p "$out/default"; printf "execs_done        : 9\\n" > "$out/default/fuzzer_stats"\n'
+        'echo "[*] Entering queue cycle 1"\n'
+        "trap '' TERM\n"
+        "while :; do sleep 0.1; done\n"
+    )
+    campaign, status, log = _afl_budget_job(tmp_path, monkeypatch, fake)
+    assert (campaign["stop_reason"], status, campaign["engine_signal"]) == ("timeout", "error", "SIGKILL")
+    assert "was killed" in log
+
+
+def test_afl_started_fuzzing_finds_a_marker_across_chunks(tmp_path):
+    log = tmp_path / "afl.log"
+    log.write_bytes(b"x" * 10 + b"Entering queue cycle 1\n")
+    assert qa_tools.afl_started_fuzzing(log, chunk_bytes=16) is True
+    log.write_bytes(b"[*] Attempting dry run with 'id:000000'...\n" * 50)
+    assert qa_tools.afl_started_fuzzing(log, chunk_bytes=16) is False
+    assert qa_tools.afl_started_fuzzing(tmp_path / "missing.log") is False
 
 
 def test_afl_that_exits_by_itself_without_a_run_limit_is_an_engine_error(tmp_path, monkeypatch):

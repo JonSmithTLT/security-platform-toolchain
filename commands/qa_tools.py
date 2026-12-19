@@ -424,12 +424,13 @@ class HeartbeatWriter:
 
 def _terminate_process_group(
     proc: subprocess.Popen[bytes], *, grace_seconds: float = 5.0, leader_first: bool = False
-) -> None:
+) -> bool:
     """SIGTERM the child's process group, then SIGKILL whatever is left after the grace.
 
     With leader_first, only the child itself gets SIGTERM, so an engine that supervises its own
     target processes (AFL++) stops them itself: a target that received the signal directly could be
     recorded as a crash. Whatever remains of the group is killed once the child has exited.
+    Returns True when the child itself outlived the grace and had to be killed.
     """
     if proc.poll() is not None:
         if leader_first and os.name == "posix":
@@ -437,19 +438,19 @@ def _terminate_process_group(
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 pass
-        return
+        return False
     try:
         if os.name == "posix" and not leader_first:
             os.killpg(proc.pid, signal.SIGTERM)
         else:
             proc.terminate()
     except ProcessLookupError:
-        return
+        return False
     except OSError:
         try:
             proc.terminate()
         except OSError:
-            return
+            return False
     try:
         proc.wait(timeout=grace_seconds)
         if leader_first and os.name == "posix":
@@ -469,6 +470,8 @@ def _terminate_process_group(
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
             pass
+        return True
+    return False
 
 
 def run_managed(
@@ -487,8 +490,11 @@ def run_managed(
     """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
 
     The timeout is measured on the monotonic clock, so a step of the wall clock (NTP, a VM or WSL
-    resync) does not shorten or lengthen it. See _terminate_process_group for signal_leader_only.
-    Returns (exit_code, timed_out, signal_name, cancelled).
+    resync) does not shorten or lengthen it. At the timeout the child gets stop_grace_seconds to exit
+    after SIGTERM; a cancellation always gets 5 seconds, so a supervisor's stop grace is enough to
+    write the job's reports. See _terminate_process_group for signal_leader_only.
+    Returns (exit_code, timed_out, signal_name, cancelled). A timed-out run returns exit code 124,
+    with signal "SIGKILL" if the child outlived its grace and had to be killed.
     """
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -496,6 +502,7 @@ def run_managed(
     next_hb = started + max(heartbeat_interval, 0.5)
     cancelled = False
     timed_out = False
+    killed = False
 
     if cancel_event is not None and cancel_event.is_set():
         return 0, False, "", True
@@ -516,13 +523,13 @@ def run_managed(
                 now = time.monotonic()
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
-                    _terminate_process_group(
-                        proc, grace_seconds=max(5.0, stop_grace_seconds), leader_first=signal_leader_only
-                    )
+                    _terminate_process_group(proc, grace_seconds=5.0, leader_first=signal_leader_only)
                     break
                 if now >= deadline:
                     timed_out = True
-                    _terminate_process_group(proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only)
+                    killed = _terminate_process_group(
+                        proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only
+                    )
                     break
                 if heartbeat_cb is not None and now >= next_hb:
                     try:
@@ -538,7 +545,7 @@ def run_managed(
                 _terminate_process_group(proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only)
 
     if timed_out:
-        return 124, True, "", False
+        return 124, True, "SIGKILL" if killed else "", False
     rc = proc.returncode if proc.returncode is not None else -1
     sig = signal_name_from_exit(rc)
     return rc, False, sig, cancelled
@@ -721,6 +728,25 @@ def _build_fuzz_target(
             f"Compiling {source_path.name} with {spec.compiler} failed (exit={rc}, timeout={timed_out})",
         )
     return binary
+
+
+# Lines AFL++ prints (with AFL_NO_UI) only once seed calibration is over and fuzzing has begun.
+AFL_FUZZING_MARKERS = (b"Entering queue cycle", b"Fuzzing test case #")
+
+
+def afl_started_fuzzing(engine_log: Path, chunk_bytes: int = 1 << 20) -> bool:
+    """Whether an AFL++ log shows the fuzzing loop began. The markers come early, so this rarely reads far."""
+    if not engine_log.is_file() or engine_log.is_symlink():
+        return False
+    overlap = max(len(m) for m in AFL_FUZZING_MARKERS)
+    tail = b""
+    with engine_log.open("rb") as fh:
+        while chunk := fh.read(chunk_bytes):
+            window = tail + chunk
+            if any(m in window for m in AFL_FUZZING_MARKERS):
+                return True
+            tail = window[-overlap:]
+    return False
 
 
 def engine_ended_early(
@@ -1094,6 +1120,21 @@ def run_fuzz_native(
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
+            fuzzing_started = afl_started_fuzzing(engine_log)
+            if timed_out and not fuzzing_started:
+                print(
+                    f"WARNING: AFL++ was stopped at the {timeout_seconds}s budget before it finished calibrating "
+                    "its seeds, so it never fuzzed; give it a longer --timeout or fewer or faster seeds.",
+                    file=log_stream,
+                    flush=True,
+                )
+            if sig == "SIGKILL":
+                print(
+                    f"WARNING: afl-fuzz did not exit within {AFL_STOP_GRACE_SECONDS:.0f}s of SIGTERM and was killed; "
+                    "its stats may be stale and a resume may have to calibrate again.",
+                    file=log_stream,
+                    flush=True,
+                )
             # Copy summary stats and findings from persistent state into per-job /artifacts.
             if state_dir is not None and afl_run_out != afl_out:
                 src_default = afl_run_out / "default"
@@ -1140,10 +1181,11 @@ def run_fuzz_native(
             elif cancelled:
                 stop_reason = "cancelled"
                 job_status = "success"
-            elif timed_out and exec_count > 0:
+            elif timed_out and exec_count > 0 and fuzzing_started and not sig:
                 stop_reason = "completed"  # qa-native ended it at its time budget
                 job_status = "success"
             elif timed_out:
+                # Stopped before AFL++ finished calibrating its seeds, or killed after the grace.
                 stop_reason = "timeout"
                 job_status = "error"
             elif rc == 0 and exec_count > 0 and max_runs is not None:

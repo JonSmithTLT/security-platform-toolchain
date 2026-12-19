@@ -146,6 +146,30 @@ def _base_cmd(engine: str, image: str, mounts: list[str], job_id: str | None = N
     return cmd
 
 
+def _job_evidence(out: Path) -> str:
+    """What a job's own outputs say about how it ended, for a failure message."""
+    parts = []
+    report_path = out / "job-report.json"
+    if report_path.is_file():
+        try:
+            report = json.loads(report_path.read_bytes())
+            parts.append(f"report: status={report.get('status')} message={report.get('message')!r}")
+        except ValueError:
+            parts.append("report: unreadable job-report.json")
+    campaign_path = out / "results/fuzzing/normalized/fuzz-campaign.json"
+    if campaign_path.is_file():
+        try:
+            parts.append(_campaign_facts(out, json.loads(campaign_path.read_bytes())))
+        except ValueError:
+            parts.append("unreadable fuzz-campaign.json")
+    else:
+        logs = sorted((out / "logs").glob("*.log")) if (out / "logs").is_dir() else []
+        for log in logs[:2]:
+            lines = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-8:]
+            parts.append(f"{log.name} tail:\n" + "\n".join(lines))
+    return ("; " + "; ".join(parts)) if parts else ""
+
+
 def _run_case(
     name: str,
     engine: str,
@@ -165,7 +189,8 @@ def _run_case(
     proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     require(
         proc.returncode == expect_exit,
-        f"{name} exited {proc.returncode}, expected {expect_exit}; stderr={proc.stderr.decode('utf-8', 'replace')[:400]}",
+        f"{name} exited {proc.returncode}, expected {expect_exit}; stderr={proc.stderr.decode('utf-8', 'replace')[:400]}"
+        + _job_evidence(out),
     )
     report = json.loads((out / "job-report.json").read_bytes())
     require(report["job_id"] == job_id, f"{name} job_id mismatch")
@@ -1027,11 +1052,18 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     }
 
 
-def _make_writable_and_retry(func, path, _exc_info) -> None:
-    os.chmod(os.path.dirname(path) or ".", 0o700)
+def _make_writable_and_retry(_func, path, _exc_info) -> None:
+    """rmtree error handler: make the entry and its parent writable, then remove it (any failing call)."""
+    try:
+        os.chmod(os.path.dirname(path) or ".", 0o700)
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, 0o700)
+    except OSError:
+        pass
     if os.path.isdir(path) and not os.path.islink(path):
-        os.chmod(path, 0o700)
-    func(path)
+        shutil.rmtree(path, onerror=_make_writable_and_retry)
+    elif os.path.lexists(path):
+        os.unlink(path)
 
 
 def main() -> int:
