@@ -473,24 +473,6 @@ def test_cancellation_keeps_crash_found(tmp_path):
     assert camp["stop_reason"] == "crash_found" and status == "success"
 
 
-def test_sync_new_afl_findings_reports_each_crash_once(tmp_path):
-    src = tmp_path / "state" / "default"
-    (src / "crashes").mkdir(parents=True)
-    (src / "crashes" / "id:000000,sig:11").write_bytes(b"old")
-    (src / "crashes" / "README.txt").write_bytes(b"notes")
-    first = qa_tools.sync_new_afl_findings(src, tmp_path / "job1" / "default", {"crashes": [], "hangs": []})
-    assert first == {"crashes": ["id:000000,sig:11"], "hangs": []}
-
-    (src / "crashes" / "id:000001,sig:06").write_bytes(b"new")
-    (src / "hangs").mkdir()
-    (src / "hangs" / "id:000000").write_bytes(b"slow")
-    second = qa_tools.sync_new_afl_findings(src, tmp_path / "job2" / "default", first)
-    job2 = tmp_path / "job2" / "default"
-    assert sorted(p.name for p in (job2 / "crashes").iterdir()) == ["id:000001,sig:06"]
-    assert sorted(p.name for p in (job2 / "hangs").iterdir()) == ["id:000000"]
-    assert second["crashes"] == ["id:000000,sig:11", "id:000001,sig:06"]
-
-
 def _protocol_error(tmp_path, monkeypatch, extra_args: list[str]) -> str:
     monkeypatch.setenv("JOB_ID", f"unit-proto-{len(list(tmp_path.iterdir()))}")
     art = tmp_path / f"art-{len(list(tmp_path.iterdir()))}"
@@ -514,6 +496,26 @@ def test_protocol_resume_refuses_custom_campaigns_and_unrequested_reuse(tmp_path
     assert _protocol_error(
         tmp_path, monkeypatch, ["--builtin-benign", "--mode", "clean", "--state-dir", str(state), "--resume"]
     ) == "RESUME_MISMATCH"
+
+
+def test_run_managed_survives_a_failing_heartbeat_callback(tmp_path):
+    calls = []
+
+    def _broken(elapsed: float) -> None:
+        calls.append(elapsed)
+        raise RuntimeError("stats file unreadable")
+
+    rc, timed_out, _sig, cancelled = qa_tools.run_managed(
+        [sys.executable, "-c", "import time; time.sleep(1.5)"],
+        cwd=tmp_path,
+        env=qa_tools.clean_env(tmp_path),
+        timeout=20,
+        stdout_path=tmp_path / "child.log",
+        heartbeat_cb=_broken,
+        heartbeat_interval=0.5,
+    )
+    assert rc == 0 and not timed_out and not cancelled
+    assert len(calls) == 1
 
 
 def test_heartbeat_writer_records_first_error_and_stops(tmp_path):

@@ -362,31 +362,6 @@ def append_heartbeat(heartbeat_path: Path, payload: dict[str, Any]) -> None:
         os.close(fd)
 
 
-def sync_new_afl_findings(
-    src_default: Path, dst_default: Path, reported: dict[str, list[str]]
-) -> dict[str, list[str]]:
-    """Copy AFL++ crash and hang files not yet reported into a per-job output.
-
-    The persistent AFL++ state keeps every finding across resumed runs; copying all
-    of them would make each later job re-report old crashes. Returns the updated
-    record of reported names per category.
-    """
-    updated: dict[str, list[str]] = {}
-    for sub in ("crashes", "hangs"):
-        seen = set(reported.get(sub, []))
-        src_sub = src_default / sub
-        if src_sub.is_dir() and not src_sub.is_symlink():
-            for item in sorted(src_sub.glob("id:*")):
-                if not item.is_file() or item.is_symlink() or item.name in seen:
-                    continue
-                dst_sub = dst_default / sub
-                dst_sub.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(item, dst_sub / item.name)
-                seen.add(item.name)
-        updated[sub] = sorted(seen)
-    return updated
-
-
 class HeartbeatWriter:
     """Best-effort JSONL heartbeat: a failed write is logged once and disables
     further heartbeats instead of aborting the supervised campaign."""
@@ -494,7 +469,12 @@ def run_managed(
                     _terminate_process_group(proc, grace_seconds=3.0)
                     break
                 if heartbeat_cb is not None and now >= next_hb:
-                    heartbeat_cb(round(now - started, 2))
+                    try:
+                        heartbeat_cb(round(now - started, 2))
+                    except Exception:  # noqa: BLE001 - progress reporting must never stop the child
+                        # Reading engine stats or writing the heartbeat failed; stop
+                        # reporting progress and let the supervised run continue.
+                        heartbeat_cb = None
                     next_hb = now + max(heartbeat_interval, 0.5)
                 time.sleep(0.2)
         finally:
@@ -734,11 +714,6 @@ def run_fuzz_native(
                     f"{engine_state} holds engine data without campaign-state.json, so its target cannot be "
                     "verified; use an empty --state-dir",
                 )
-    prev_reported = prev_state.get("reported_findings")
-    reported: dict[str, list[str]] = {
-        sub: sorted({str(n) for n in prev_reported.get(sub, [])}) if isinstance(prev_reported, dict) else []
-        for sub in ("crashes", "hangs")
-    }
 
     heartbeat = HeartbeatWriter(heartbeat_file, {"job_id": job_id, "tool": "fuzzing", "engine": spec.name}, log_stream)
 
@@ -760,7 +735,6 @@ def run_fuzz_native(
             "target_sha256": target_sha,
             "run_count": run_count,
             "total_exec_count": total_execs,
-            "reported_findings": reported,
             "last_job_id": job_id,
             "last_stop_reason": stop_label,
             "updated_at": utc_now(),
@@ -1002,8 +976,16 @@ def run_fuzz_native(
             if state_dir is not None and afl_run_out != afl_out:
                 src_default = afl_run_out / "default"
                 dst_default = afl_out / "default"
-                # Only findings this campaign has not reported before belong to this job.
-                reported = sync_new_afl_findings(src_default, dst_default, reported)
+                # On an in-place resume AFL++ moves earlier crashes/ and hangs/ aside to
+                # timestamped backups, so these directories hold only this job's findings.
+                for sub in ("crashes", "hangs"):
+                    src_sub = src_default / sub
+                    if src_sub.is_dir():
+                        dst_sub = dst_default / sub
+                        dst_sub.mkdir(parents=True, exist_ok=True)
+                        for item in sorted(src_sub.glob("id:*")):
+                            if item.is_file() and not item.is_symlink() and "README" not in item.name:
+                                shutil.copyfile(item, dst_sub / item.name)
                 src_stats = src_default / "fuzzer_stats"
                 if src_stats.is_file() and not src_stats.is_symlink():
                     dst_default.mkdir(parents=True, exist_ok=True)
