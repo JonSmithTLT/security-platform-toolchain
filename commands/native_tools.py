@@ -40,13 +40,18 @@ CPPCHECK_SEVERITY_MAP = {
 
 TEMPLATE_ENGINE_MAP = {
     "unit-derived": "unit",
+    "unit-sanitized": "unit",
     "libfuzzer-c": "libfuzzer",
     "afl-c": "afl",
     "honggfuzz-c": "honggfuzz",
     "boofuzz-protocol": "boofuzz",
 }
 
-SUPPORTED_ROCKY8_TEMPLATES = frozenset({"unit-derived"})
+SUPPORTED_ROCKY8_TEMPLATES = frozenset({"unit-derived", "unit-sanitized"})
+# Sanitizers a template's build.sh compiles in, recorded in the harness manifest.
+TEMPLATE_SANITIZERS = {"unit-sanitized": ("address", "undefined")}
+# LeakSanitizer needs ptrace, which --cap-drop=ALL removes.
+SANITIZER_SMOKE_ENV = {"ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1"}
 
 
 class CoverageMissingError(ValueError):
@@ -600,15 +605,19 @@ def package_fixture(
         )
         (build_dir / "file.txt").write_text(file_info.stdout or "", encoding="utf-8")
 
+        sanitizers = list(TEMPLATE_SANITIZERS.get(template, ()))
         status = "built"
         if smoke:
+            smoke_env = {"HOME": str(root), "TMPDIR": str(root), "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+            if sanitizers:
+                smoke_env.update(SANITIZER_SMOKE_ENV)
             smoke_log = raw_dir / "smoke.log"
             print(f"--- smoke fixture ({harness_name}) ---", file=log, flush=True)
             with smoke_log.open("wb") as smoke_handle:
                 smoke_proc = subprocess.run(
                     [str(binary)],
                     cwd=root,
-                    env={"HOME": str(root), "TMPDIR": str(root), "PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                    env=smoke_env,
                     stdout=smoke_handle,
                     stderr=subprocess.STDOUT,
                     stdin=subprocess.DEVNULL,
@@ -632,6 +641,7 @@ def package_fixture(
             "build_dir": "build",
             "binary": f"build/{harness_name}",
             "binary_sha256": binary_sha,
+            "sanitizers": sanitizers,
             "status": status,
             "artifacts": [
                 "harness-manifest.json",
@@ -666,6 +676,7 @@ def package_fixture(
         "template": template,
         "status": status,
         "binary_sha256": binary_sha,
+        "sanitizers": sanitizers,
         "package": "raw/harness-package.tar.gz",
         "manifest": "normalized/harness-manifest.json",
     }

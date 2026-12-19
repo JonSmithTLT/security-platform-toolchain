@@ -246,6 +246,7 @@ def test_package_fixture_deterministic_and_smoke(tmp_path):
     manifest = json.loads((norm_dir / "harness-manifest.json").read_text(encoding="utf-8"))
     _validate("harness-manifest", manifest)
     assert manifest["binary_sha256"] == result["binary_sha256"]
+    assert manifest["sanitizers"] == [] and result["sanitizers"] == []
 
     pkg = raw_dir / "harness-package.tar.gz"
     first_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
@@ -268,6 +269,51 @@ def test_package_fixture_deterministic_and_smoke(tmp_path):
             smoke=True, templates_dir=templates,
         )
     assert hashlib.sha256((raw_dir2 / "harness-package.tar.gz").read_bytes()).hexdigest() == first_sha
+
+
+def test_package_fixture_sanitized_template_records_sanitizers_and_skips_leak_check(tmp_path):
+    templates = tmp_path / "templates"
+    sanitized = templates / "unit-sanitized"
+    sanitized.mkdir(parents=True)
+    # The fake fixture fails its smoke unless LeakSanitizer is switched off, as under --cap-drop=ALL.
+    (sanitized / "build.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "cat > \"${HARNESS_BUILD_DIR}/${HARNESS_NAME}\" <<'SH'\n"
+        "#!/usr/bin/env bash\n"
+        "case \"${ASAN_OPTIONS:-}\" in *detect_leaks=0*) echo spt-unit-sanitized:ok;; *) exit 9;; esac\n"
+        "SH\n"
+        "chmod 0755 \"${HARNESS_BUILD_DIR}/${HARNESS_NAME}\"\n",
+        encoding="utf-8",
+    )
+    (sanitized / "harness.c").write_text("/* placeholder */\n", encoding="utf-8")
+    with (tmp_path / "fixture.log").open("w", encoding="utf-8") as log_handle:
+        result = native_tools.package_fixture(
+            "unit-sanitized", "san_fixture", tmp_path / "raw", tmp_path / "norm", log_handle,
+            smoke=True, templates_dir=templates,
+        )
+    assert result["status"] == "smoked" and result["engine"] == "unit"
+    assert result["sanitizers"] == ["address", "undefined"]
+    manifest = json.loads((tmp_path / "norm" / "harness-manifest.json").read_text(encoding="utf-8"))
+    _validate("harness-manifest", manifest)
+    assert manifest["sanitizers"] == ["address", "undefined"]
+    with tarfile.open(tmp_path / "raw" / "harness-package.tar.gz", "r:gz") as tar:
+        packed = json.loads(tar.extractfile("harness-manifest.json").read())
+    assert packed == manifest
+
+
+def test_unit_sanitized_template_ships_only_in_the_rocky8_image():
+    root = SCHEMAS.parent
+    template = root / "images/c-cpp-analysis/templates-rocky8/unit-sanitized"
+    build = (template / "build.sh").read_text(encoding="utf-8")
+    assert "-fsanitize=address,undefined" in build and "sanitize-recover" not in build
+    assert "-Werror" in build and (template / "harness.c").is_file()
+    assert not (root / "images/harness-builder/templates/unit-sanitized").exists()
+    rocky8 = (root / "images/c-cpp-analysis/Dockerfile.rocky8").read_text(encoding="utf-8")
+    assert "COPY images/c-cpp-analysis/templates-rocky8/ /opt/spt/harness-templates/" in rocky8
+    for legacy in (root / "images").glob("*/Dockerfile"):
+        assert "templates-rocky8" not in legacy.read_text(encoding="utf-8")
+    assert native_tools.TEMPLATE_SANITIZERS.keys() <= native_tools.SUPPORTED_ROCKY8_TEMPLATES
 
 
 @pytest.mark.parametrize("bad_name", ["file.txt", "smoke.log", "../evil"])

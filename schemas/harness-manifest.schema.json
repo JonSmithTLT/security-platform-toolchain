@@ -16,6 +16,7 @@
     "build_dir": { "type": "string" },
     "binary": { "type": "string" },
     "binary_sha256": { "type": "string" },
+    "sanitizers": { "type": "array", "items": { "type": "string" }, "description": "Sanitizers compiled into the binary; empty for a plain build." },
     "status": { "type": "string", "enum": ["generated", "built", "smoked", "failed"] },
     "commands": { "type": "array", "items": { "type": "string" } },
     "artifacts": { "type": "array", "items": { "type": "string" } }
