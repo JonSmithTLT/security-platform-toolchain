@@ -78,7 +78,8 @@ __attribute__((noinline)) static void spt_double_free(void) {
 }
 
 __attribute__((noinline)) static void spt_null_write(void) {
-    int *volatile ptr = NULL;
+    /* Both the pointer and the store are volatile: gcc -O1 deletes a plain store through it. */
+    volatile int *volatile ptr = NULL;
     *ptr = 1;
 }
 
