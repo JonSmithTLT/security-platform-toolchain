@@ -31,6 +31,8 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
 COPY common/emit-artifact-manifest.py /opt/spt/common/
 COPY commands/native_ci.py commands/native_tools.py /opt/spt/commands/
 COPY images/harness-builder/templates/ /opt/spt/harness-templates/
+# Rocky 8-only templates; the legacy harness-builder image does not copy this directory.
+COPY images/c-cpp-analysis/templates-rocky8/ /opt/spt/harness-templates/
 
 # Build contexts can carry private file modes. A mapped caller can have any UID.
 RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands /opt/spt/harness-templates \
