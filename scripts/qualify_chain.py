@@ -29,14 +29,17 @@ PLANTED_BUGS = qa.PLANTED_BUGS
 ASAN_KEYS = [key for key, bug in PLANTED_BUGS.items() if bug["libfuzzer"] is not None]
 PLAIN_CRASH_KEYS = {key for key, bug in PLANTED_BUGS.items() if bug["plain"] == "crash"}
 SANITIZERS = ["address", "undefined"]
-# A fuzz campaign keeps ASan's defaults, so libFuzzer's own signal handler names abort(). Replay and
-# triage's reproduction run with ASan's handle_abort=1, so in their logs ASan names it, as it does
-# for the gcc fixture (PLANTED_BUGS "gcc"). The other keys are named the same way by both.
-REPLAY_CLASS = {key: bug["gcc"] if key == b"ABR" else bug["libfuzzer"] for key, bug in PLANTED_BUGS.items()}
+# What triage names in replay output, from the clang harness or the gcc fixture alike. A fuzz campaign
+# keeps ASan's defaults, so there libFuzzer's own signal handler names abort(). Replay and triage's
+# reproduction run with ASan's handle_abort=1 (qa_tools.REPLAY_ASAN_OPTIONS), so in their logs ASan
+# names it. Every other key is named as in the campaign log.
+REPLAY_ABORT_CLASS = ("asan", "ABRT")
+REPLAY_CLASS = {key: REPLAY_ABORT_CLASS if key == b"ABR" else bug["libfuzzer"] for key, bug in PLANTED_BUGS.items()}
 # Bugs whose top frame is sanitizer or libFuzzer runtime code, not the planted function. Triage's
 # dedup_hash keys on that frame, binary path included, so it changes when the same binary runs
 # from another path (fuzz runs it from /tmp, replay from the saved copy). Recorded, not asserted,
-# until crash identity stops depending on runtime frames and paths.
+# until crash identity stops depending on runtime frames and paths. ABR's dedup_hash differs for a
+# second reason too: its sanitizer and crash type change between fuzz and replay (REPLAY_CLASS).
 RUNTIME_TOP_FRAME_KEYS = {b"DFR", b"ABR"}
 AFL_SECONDS = qa.PLANTED_AFL_SECONDS
 
@@ -223,7 +226,8 @@ def stage_libfuzzer(chain: Chain, image: str, work: Path, summary: dict) -> dict
         require(replay_named == REPLAY_CLASS[key], f"{key!r}: replay triage named {replay_named}, expected {REPLAY_CLASS[key]}")
         dedup_equal = t2["dedup_hash"] == t1["dedup_hash"]
         if key in RUNTIME_TOP_FRAME_KEYS:
-            # Keep the exception honest: drop the key from the set once its top frame is the planted code.
+            # Keep the exception honest: drop the key from the set once its top frame is the planted
+            # code (for ABR, only once its fuzz and replay classes also agree).
             require("campaign_bugs.h" not in t1["top_frame"] and any("campaign_bugs.h" in f for f in t1["frames"]),
                     f"{key!r}: expected a runtime top frame above the planted code: {t1['top_frame']}")
         else:
@@ -297,9 +301,7 @@ def stage_native_replay(chain: Chain, image: str, work: Path, per_key: dict[byte
                      ["--log", plain[key.decode()]["log"]])
         gcc = (tri["sanitizer"], tri["crash_type"])
         gcc_classes[key.decode()] = "/".join(gcc)
-        require(gcc == PLANTED_BUGS[key]["gcc"] == info["replay_class"],
-                f"{key!r}: gcc fixture triage named {gcc}, expected {PLANTED_BUGS[key]['gcc']}; "
-                f"clang harness replay {info['replay_class']}")
+        require(gcc == info["replay_class"], f"{key!r}: gcc fixture triage named {gcc}, clang harness replay {info['replay_class']}")
     summary["native_replay"] = {"gcc_classes": gcc_classes}
     return plain_out
 
