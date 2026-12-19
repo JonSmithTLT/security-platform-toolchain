@@ -985,11 +985,19 @@ def run_fuzz_native(
                 existing_seeds = collect_regular_files(live_corpus, reject_symlinks=True)
                 if resume and existing_seeds:
                     resumed = True
-                    # Add any newly supplied seeds to the persistent corpus.
-                    known = {p.name for p in existing_seeds}
+                    # Add newly supplied seeds to the persistent corpus, by content: seed file
+                    # names are positional, so an edited seed keeps its name and an inserted one
+                    # shifts the names after it.
+                    known = {hash_regular_file(p) for p in existing_seeds}
                     for src in collect_regular_files(work_corpus, reject_symlinks=True):
-                        if src.name not in known:
-                            shutil.copyfile(src, live_corpus / src.name)
+                        digest = hash_regular_file(src)
+                        if digest in known:
+                            continue
+                        dest = live_corpus / src.name
+                        if dest.exists() or dest.is_symlink():
+                            dest = live_corpus / f"{src.name}-{digest[:16]}"
+                        shutil.copyfile(src, dest)
+                        known.add(digest)
                     seed_count = len(collect_regular_files(live_corpus, reject_symlinks=True))
                 else:
                     if seed_count == 0:
