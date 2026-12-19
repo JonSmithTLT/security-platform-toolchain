@@ -147,8 +147,17 @@ def utc_now() -> str:
 # needs; without it a plain abort() leaves an empty log (GCC builds, AFL++ targets). Fuzzing keeps
 # ASan's defaults, so this does not change what a campaign counts as a crash.
 # afl-fuzz writes its stats and fastresume.bin after SIGTERM; give it time before SIGKILL.
-# libFuzzer only prints its final stats.
+# libFuzzer finishes the input in hand and prints its final stats.
 LIBFUZZER_STOP_GRACE_SECONDS = 5.0
+# Fatal reports after which libFuzzer writes a crash-*, oom-* or timeout-* file. Recoverable UBSan
+# "runtime error:" lines are not here: the campaign goes on after them and saves nothing.
+LIBFUZZER_FATAL_MARKERS = (
+    "ERROR: AddressSanitizer:",
+    "AddressSanitizer:DEADLYSIGNAL",
+    "ERROR: UndefinedBehaviorSanitizer:",
+    "WARNING: MemorySanitizer:",
+    "ERROR: libFuzzer:",
+)
 AFL_STOP_GRACE_SECONDS = 15.0
 
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
@@ -425,13 +434,18 @@ class HeartbeatWriter:
 
 
 def _terminate_process_group(
-    proc: subprocess.Popen[bytes], *, grace_seconds: float = 5.0, leader_first: bool = False
+    proc: subprocess.Popen[bytes],
+    *,
+    grace_seconds: float = 5.0,
+    leader_first: bool = False,
+    stop_signal: int = signal.SIGTERM,
 ) -> bool:
     """SIGTERM the child's process group, then SIGKILL whatever is left after the grace.
 
     With leader_first, only the child itself gets SIGTERM, so an engine that supervises its own
     target processes (AFL++) stops them itself: a target that received the signal directly could be
     recorded as a crash. Whatever remains of the group is killed once the child has exited.
+    stop_signal replaces SIGTERM as the polite signal (libFuzzer gets SIGUSR1; see run_fuzz_native).
     Returns True when the child itself outlived the grace and had to be killed.
     """
     if proc.poll() is not None:
@@ -443,7 +457,9 @@ def _terminate_process_group(
         return False
     try:
         if os.name == "posix" and not leader_first:
-            os.killpg(proc.pid, signal.SIGTERM)
+            os.killpg(proc.pid, stop_signal)
+        elif os.name == "posix":
+            os.kill(proc.pid, stop_signal)
         else:
             proc.terminate()
     except ProcessLookupError:
@@ -488,6 +504,7 @@ def run_managed(
     heartbeat_interval: float = 5.0,
     stop_grace_seconds: float = 3.0,
     signal_leader_only: bool = False,
+    stop_signal: int = signal.SIGTERM,
 ) -> tuple[int, bool, str, bool]:
     """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
 
@@ -525,12 +542,14 @@ def run_managed(
                 now = time.monotonic()
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
-                    _terminate_process_group(proc, grace_seconds=5.0, leader_first=signal_leader_only)
+                    _terminate_process_group(
+                        proc, grace_seconds=5.0, leader_first=signal_leader_only, stop_signal=stop_signal
+                    )
                     break
                 if now >= deadline:
                     timed_out = True
                     killed = _terminate_process_group(
-                        proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only
+                        proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only, stop_signal=stop_signal
                     )
                     break
                 if heartbeat_cb is not None and now >= next_hb:
@@ -544,7 +563,9 @@ def run_managed(
                 time.sleep(0.2)
         finally:
             if proc.poll() is None:
-                _terminate_process_group(proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only)
+                _terminate_process_group(
+                    proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only, stop_signal=stop_signal
+                )
 
     if timed_out:
         return 124, True, "SIGKILL" if killed else "", False
@@ -990,7 +1011,9 @@ def run_fuzz_native(
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
-            # At the budget libFuzzer gets SIGTERM: it prints its final stats and exits (code 72).
+            # At the budget (or on cancellation) libFuzzer gets SIGUSR1, to itself only: it finishes the
+            # input in hand, prints its final stats and exits 0. SIGTERM would make it exit at once, even
+            # while it is still reporting a crash, before it writes the crash-* file.
             rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
@@ -1001,6 +1024,8 @@ def run_fuzz_native(
                 heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
                 stop_grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
+                signal_leader_only=True,
+                stop_signal=signal.SIGUSR1 if hasattr(signal, "SIGUSR1") else signal.SIGTERM,
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
@@ -1011,6 +1036,16 @@ def run_fuzz_native(
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
             )
+            crash_unsaved = crash_count == 0 and hang_count == 0 and any(
+                marker in log_text for marker in LIBFUZZER_FATAL_MARKERS
+            )
+            if crash_unsaved:
+                print(
+                    "WARNING: the libFuzzer log reports a crash but no crash file was saved; "
+                    "the input is lost, see the engine log above.",
+                    file=log_stream,
+                    flush=True,
+                )
             # Findings saved before a cancellation keep their stop reason; the
             # separate "cancelled" flag still records the early stop.
             if crash_count > 0:
@@ -1019,6 +1054,9 @@ def run_fuzz_native(
             elif hang_count > 0:
                 stop_reason = "hang_found"
                 job_status = "success"
+            elif crash_unsaved:
+                stop_reason = "crash_unsaved"
+                job_status = "error"
             elif cancelled:
                 stop_reason = "cancelled"
                 job_status = "success"
