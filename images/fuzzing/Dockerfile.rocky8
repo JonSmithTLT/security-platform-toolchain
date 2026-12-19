@@ -20,6 +20,7 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         file \
         gcc \
         gcc-c++ \
+        gcc-plugin-devel \
         gdb \
         gzip \
         libasan \
