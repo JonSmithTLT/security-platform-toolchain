@@ -11,7 +11,7 @@ RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands /opt/spt/harness-templ
     && chmod 0644 /opt/spt/common/emit-artifact-manifest.py \
         /opt/spt/commands/native_ci.py \
         /opt/spt/commands/native_tools.py \
-    && /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt/harness-templates"); [os.chmod(p, 0o755 if (p.is_dir() or p.suffix == ".sh") else 0o644) for p in r.rglob("*")]'
+    && /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt/harness-templates"); [os.chmod(p, 0o755 if (p.is_dir() or p.suffix == ".sh") else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
 
 FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
 

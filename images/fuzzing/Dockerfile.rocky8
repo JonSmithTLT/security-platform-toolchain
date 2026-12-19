@@ -1,7 +1,7 @@
 # Opt-in Linux x86-64 QA native image (P7: libFuzzer, AFL++ v5.03c, triage-log, replay, fixtures).
 # honggfuzz is deferred on Rocky 8.10; ENGINE_REGISTRY in commands/qa_tools.py preserves room for expansion.
 # Build with the repository root as context.
-# A RUN with a pipe sets pipefail itself: Podman ignores SHELL when it writes OCI images (its default).
+# The main RUN sets pipefail itself: Podman ignores SHELL when it writes OCI images (its default).
 
 # Application files, with modes normalized once (minimal Rocky 8.10 omits findutils).
 FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS app

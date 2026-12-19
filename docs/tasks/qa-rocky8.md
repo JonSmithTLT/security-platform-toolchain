@@ -9,7 +9,7 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 
 ## Building
 
-Build both images with the repository root as context. `qa-native` compiles AFL++ against `llvm-devel` and removes it in the same layer, together with the packages it pulled in (`llvm-static`, `llvm-test`, `llvm-googletest`, `libzstd-devel` and `cmake-filesystem` on Rocky 8.10). Only the AFL++ build needs them. A `RUN` that uses a pipe sets `pipefail` itself, because Podman ignores `SHELL` when it writes OCI images.
+Build both images with the repository root as context. `qa-native` compiles AFL++ against `llvm-devel` and removes it in the same layer, together with the packages it pulled in (`llvm-static`, `llvm-test`, `llvm-googletest`, `libzstd-devel` and `cmake-filesystem` on Rocky 8.10). Only the AFL++ build needs them. The main `RUN` of each image sets `pipefail` itself, because Podman ignores `SHELL` when it writes OCI images.
 
 On a Rocky Linux 8 builder, rootless Podman commits layers through `fuse-overlayfs` and briefly holds about four copies of the largest layer. Measured peaks were 4.4 GB for `qa-native` and 0.7 GB for `qa-protocol`, with the base image already present. Keep at least 6 GB and 1.5 GB free for Podman's storage and `TMPDIR` together. If `~/.local/share/containers` sits on a small `/home`, pass `--root` and `--runroot`, and set `TMPDIR`, to a larger filesystem. A `storage.conf` named by `CONTAINERS_STORAGE_CONF` does not move rootless Podman's store through `graphroot` alone: set `rootless_storage_path` too, and check the result with `podman info --format '{{.Store.GraphRoot}}'`.
 
