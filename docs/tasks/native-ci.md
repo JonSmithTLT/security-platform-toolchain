@@ -130,6 +130,12 @@ The base digest is pinned. Rocky package repositories can change.
 Compare the installed versions in `results/native-ci/raw/native-rpms.txt`
 between builds and retain the exact tested image ID and archive.
 
+On a Rocky Linux 8 builder, rootless Podman commits layers through
+`fuse-overlayfs` and briefly holds about four copies of the largest layer.
+Keep about 4 GB free on the filesystem that holds Podman's storage and
+`TMPDIR`. If `~/.local/share/containers` sits on a small `/home`, pass
+`--root`, `--runroot` and `TMPDIR` on a larger filesystem.
+
 ```bash
 set -euo pipefail
 engine=podman  # or docker

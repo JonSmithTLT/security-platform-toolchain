@@ -7,6 +7,12 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 | `qa-native` | `images/fuzzing/Dockerfile.rocky8` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM source-only mode), `gdb`, `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
 | `qa-protocol` | `images/protocol-fuzzing/Dockerfile.rocky8` | `26 protocol-fuzzing` | Isolated `/opt/spt/venv` with `boofuzz==0.4.2` and `scapy==2.8.0`, `socat`, `sqlite`, `tcpdump`, stdlib `commands/qa_tools.py` |
 
+## Building
+
+Build both images with the repository root as context. `qa-native` compiles AFL++ against `llvm-devel` and removes it in the same layer, together with `llvm-static`, `llvm-test` and `llvm-googletest`, which only the AFL++ build needs. Each `RUN` sets `pipefail` itself, because Podman ignores `SHELL` when it writes OCI images.
+
+On a Rocky Linux 8 builder, rootless Podman commits layers through `fuse-overlayfs` and briefly holds about four copies of the largest layer. Keep about 4.5 GB free for `qa-native` and 1 GB for `qa-protocol` on the filesystem that holds Podman's storage and `TMPDIR`. If `~/.local/share/containers` sits on a small `/home`, pass `--root`, `--runroot` and `TMPDIR` on a larger filesystem.
+
 ## Engines and expansion
 
 `ENGINE_REGISTRY` in `commands/qa_tools.py` keeps engine dispatch extensible:
