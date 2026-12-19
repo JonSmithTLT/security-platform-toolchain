@@ -29,9 +29,6 @@ PLANTED_BUGS = qa.PLANTED_BUGS
 ASAN_KEYS = [key for key, bug in PLANTED_BUGS.items() if bug["libfuzzer"] is not None]
 PLAIN_CRASH_KEYS = {key for key, bug in PLANTED_BUGS.items() if bug["plain"] == "crash"}
 SANITIZERS = ["address", "undefined"]
-# Where the gcc sanitized fixture's triage names a bug differently from the clang libFuzzer
-# harness, as {key: (sanitizer, crash_type)}. Every other key must match exactly.
-CROSS_COMPILER_CLASS: dict[bytes, tuple[str, str]] = {}
 # abort() prints nothing outside libFuzzer, whose signal handler is what names it in the clang
 # harness. The gcc fixture's replay log is empty, so the check is the replay's signal instead.
 NO_REPORT_OUTSIDE_LIBFUZZER = {b"ABR": "SIGABRT"}
@@ -84,14 +81,14 @@ class Chain:
         proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=timeout)
         # The receipt a recipient would get from the producer, taken before anything else reads the job.
-        receipt = sha256(out / "manifest.json") if (out / "manifest.json").is_file() else None
         require(proc.returncode == expect_exit,
                 f"{name} exited {proc.returncode}, expected {expect_exit}; "
                 f"stderr={proc.stderr.decode('utf-8', 'replace')[-400:]}")
         report = read_json(out / "job-report.json")
-        require(report["job_id"] == job_id and report["status"] == expect_status,
-                f"{name}: job {report['job_id']} status {report['status']}, expected {expect_status}")
+        require(report["job_id"] == job_id and report["status"] == expect_status and report["exit_code"] == expect_exit,
+                f"{name}: job {report['job_id']} status {report['status']} exit {report['exit_code']}")
         qa.verify_artifacts(out, job_id)
+        receipt = sha256(out / "manifest.json")
         self.jobs.append({"name": name, "out": out, "job_id": job_id, "tool": tool,
                           "status": expect_status, "manifest_sha256": receipt})
         return out, report
@@ -139,6 +136,7 @@ def stage_native(chain: Chain, image: str, work: Path, summary: dict) -> dict[st
         with tarfile.open(out / "results/native-ci/raw/harness-package.tar.gz", "r:gz") as tar:
             tar.extractall(dest, filter="data")
         binary = dest / manifest["binary"]
+        require(binary.resolve().is_relative_to(dest.resolve()), f"{label}: binary path {manifest['binary']!r} leaves the package")
         require(binary.is_file() and os.access(binary, os.X_OK), f"{label}: packaged binary missing or not executable")
         require(sha256(binary) == manifest["binary_sha256"], f"{label}: packaged binary differs from binary_sha256")
         fixtures[label] = binary
@@ -222,7 +220,11 @@ def stage_libfuzzer(chain: Chain, image: str, work: Path, summary: dict) -> dict
         t2 = triage(chain, image, f"triage-replay-{label}", rp, ["--log", "results/replay-runner/raw/case-0001.stderr.log"])
         require((t2["sanitizer"], t2["crash_type"]) == named, f"{key!r}: replay triage named {(t2['sanitizer'], t2['crash_type'])}")
         dedup_equal = t2["dedup_hash"] == t1["dedup_hash"]
-        if key not in RUNTIME_TOP_FRAME_KEYS:
+        if key in RUNTIME_TOP_FRAME_KEYS:
+            # Keep the exception honest: drop the key from the set once its top frame is the planted code.
+            require("campaign_bugs.h" not in t1["top_frame"] and any("campaign_bugs.h" in f for f in t1["frames"]),
+                    f"{key!r}: expected a runtime top frame above the planted code: {t1['top_frame']}")
+        else:
             require("campaign_bugs.h" in t1["top_frame"], f"{key!r}: top frame is not the planted code: {t1['top_frame']}")
             require(dedup_equal, f"{key!r}: dedup_hash changed between fuzz and replay")
         per_key[key] = {
@@ -240,15 +242,21 @@ def stage_libfuzzer(chain: Chain, image: str, work: Path, summary: dict) -> dict
 
 
 def replay_set(chain: Chain, image: str, name: str, stage: Path, target_rel: str, cases_rel: str,
-               expect: dict[str, str]) -> tuple[Path, dict[str, dict]]:
-    """Replay a case directory against one binary; expect maps case name to still_repro or fixed."""
+               expect: dict[str, str], *, job: Path | None = None) -> tuple[Path, dict[str, dict]]:
+    """Replay a case directory against one binary; expect maps case name to still_repro or fixed.
+    With job, target_rel is inside that job directory, mounted read-only at /job."""
     reproduced = any(v == "still_repro" for v in expect.values())
+    mounts = ["-v", f"{stage}:/workspace:ro,Z"]
+    target_arg, target_file = target_rel, stage / target_rel
+    if job is not None:
+        mounts += ["-v", f"{job}:/job:ro,Z"]
+        target_arg, target_file = f"/job/{target_rel}", job / target_rel
     out, _ = chain.run(
-        name, image, ["-v", f"{stage}:/workspace:ro,Z"],
-        ["replay", "--target", target_rel, "--cases", cases_rel, "--timeout", "10"],
+        name, image, mounts,
+        ["replay", "--target", target_arg, "--cases", cases_rel, "--timeout", "10"],
         tool="replay-runner", expect_exit=1 if reproduced else 0, expect_status="failure" if reproduced else "success",
     )
-    target_sha = sha256(stage / target_rel)
+    target_sha = sha256(target_file)
     results = read_json(out / "results/replay-runner/normalized/replay-result.json")["results"]
     by_input = {}
     for idx, entry in enumerate(results, 1):
@@ -292,8 +300,7 @@ def stage_native_replay(chain: Chain, image: str, work: Path, per_key: dict[byte
                      ["--log", plain[key.decode()]["log"]])
         gcc = (tri["sanitizer"], tri["crash_type"])
         gcc_classes[key.decode()] = "/".join(gcc)
-        expected = CROSS_COMPILER_CLASS.get(key, info["class"])
-        require(gcc == expected, f"{key!r}: gcc fixture triage named {gcc}, expected {expected}")
+        require(gcc == info["class"], f"{key!r}: gcc fixture triage named {gcc}, clang harness {info['class']}")
     summary["native_replay"] = {"gcc_classes": gcc_classes}
     return plain_out
 
@@ -327,11 +334,11 @@ def stage_afl(chain: Chain, image: str, work: Path, fixtures: dict[str, Path], s
             (cases / name).write_bytes((fz / "results/fuzzing/evidence/crashes" / name).read_bytes())
     names = sorted(p.name for p in cases.iterdir())
     require(len(names) == camp["crash_count"], "AFL++ crash records differ from crash_count")
-    saved = stage / "afl" / "afl_target"
-    saved.parent.mkdir(mode=0o755)
-    saved.write_bytes((fz / "results/fuzzing/evidence/target/afl_target").read_bytes())
-    saved.chmod(0o755)
-    replay_set(chain, image, "replay-afl-saved", stage, "afl/afl_target", "cases-afl", dict.fromkeys(names, "still_repro"))
+    # The saved binary is replayed in place, from the fuzz job as handed on, with the cases alongside it.
+    original = fz / "results/fuzzing/evidence/target/afl_target"
+    require(os.access(original, os.X_OK), "AFL++ saved target is not executable")
+    replay_set(chain, image, "replay-afl-saved", stage, "results/fuzzing/evidence/target/afl_target",
+               "cases-afl", dict.fromkeys(names, "still_repro"), job=fz)
     for label, status in (("sanitized-plain", "still_repro"), ("sanitized-fixed", "fixed")):
         replay_set(chain, image, f"replay-afl-native-{label}", stage, fixtures[label].relative_to(stage).as_posix(),
                    "cases-afl", dict.fromkeys(names, status))
