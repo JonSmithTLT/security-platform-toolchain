@@ -132,9 +132,13 @@ between builds and retain the exact tested image ID and archive.
 
 On a Rocky Linux 8 builder, rootless Podman commits layers through
 `fuse-overlayfs` and briefly holds about four copies of the largest layer.
-Keep about 4 GB free on the filesystem that holds Podman's storage and
-`TMPDIR`. If `~/.local/share/containers` sits on a small `/home`, pass
-`--root`, `--runroot` and `TMPDIR` on a larger filesystem.
+The measured peak was 4.0 GB with the base image already present. Keep at
+least 5.5 GB free for Podman's storage and `TMPDIR` together. If
+`~/.local/share/containers` sits on a small `/home`, pass `--root` and
+`--runroot`, and set `TMPDIR`, to a larger filesystem. A `storage.conf` named by
+`CONTAINERS_STORAGE_CONF` does not move rootless Podman's store through
+`graphroot` alone: set `rootless_storage_path` too, and check the result with
+`podman info --format '{{.Store.GraphRoot}}'`.
 
 ```bash
 set -euo pipefail

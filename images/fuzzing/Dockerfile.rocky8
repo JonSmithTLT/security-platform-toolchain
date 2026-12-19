@@ -1,7 +1,7 @@
 # Opt-in Linux x86-64 QA native image (P7: libFuzzer, AFL++ v5.03c, triage-log, replay, fixtures).
 # honggfuzz is deferred on Rocky 8.10; ENGINE_REGISTRY in commands/qa_tools.py preserves room for expansion.
 # Build with the repository root as context.
-# Each RUN sets pipefail itself: Podman ignores SHELL when it writes OCI images (its default).
+# A RUN with a pipe sets pipefail itself: Podman ignores SHELL when it writes OCI images (its default).
 
 # Application files, with modes normalized once (minimal Rocky 8.10 omits findutils).
 FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS app
@@ -18,8 +18,9 @@ ARG AFLPP_COMMIT=dbaf11913c1b2702dee5b4d3dcfffd52f1defe50
 ARG AFLPP_SHA256=d5f4f72c830526654bebbc637f6164a93c22d7309ce8ba73979abadc42ce5974
 
 # The connected builder installs signed Rocky 8.10 RPMs and builds pinned AFL++ v5.03c (source-only LLVM mode).
-# llvm-devel is needed only to build AFL++: removing it in the same RUN also removes llvm-static, llvm-test and
-# llvm-googletest, which it pulled in, so they never reach a layer.
+# llvm-devel is needed only to build AFL++: removing it in the same RUN also removes the packages it pulled in
+# (llvm-static, llvm-test, llvm-googletest, libzstd-devel, cmake-filesystem), so they never reach a layer.
+# Every run-time tool is installed explicitly, so dnf does not remove it with them.
 RUN set -euo pipefail \
     && dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         binutils \
@@ -56,12 +57,14 @@ RUN set -euo pipefail \
     && rm -rf /tmp/aflpp /tmp/aflpp.tar.gz \
     && dnf -y --disablerepo='*' remove llvm-devel \
     && dnf clean all \
-    && mkdir -p /opt/spt/examples/qa/native \
+    && mkdir -p /opt/spt \
     && afl-fuzz --version > /opt/spt/afl-version.txt \
     && groupadd --gid 1001 spt \
     && useradd --uid 1001 --gid spt --no-create-home --home-dir /tmp/spt spt \
     && rpm -qa > /opt/spt/qa-native-rpms.txt \
-    && LC_ALL=C sort -o /opt/spt/qa-native-rpms.txt /opt/spt/qa-native-rpms.txt
+    && LC_ALL=C sort -o /opt/spt/qa-native-rpms.txt /opt/spt/qa-native-rpms.txt \
+    && chmod 0755 /opt/spt \
+    && chmod 0644 /opt/spt/afl-version.txt /opt/spt/qa-native-rpms.txt
 
 COPY --from=app /opt/spt/ /opt/spt/
 

@@ -37,7 +37,7 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
     && dnf clean all \
     && groupadd --gid 1001 spt \
     && useradd --uid 1001 --gid spt --no-create-home --home-dir /tmp/spt spt \
-    && mkdir -p /opt/spt/harness-templates \
+    && mkdir -p /opt/spt \
     && rpm -qa > /opt/spt/native-rpms.txt \
     && LC_ALL=C sort -o /opt/spt/native-rpms.txt /opt/spt/native-rpms.txt \
     && chmod 0755 /opt/spt \
