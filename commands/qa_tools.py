@@ -384,10 +384,29 @@ class HeartbeatWriter:
         try:
             append_heartbeat(self.path, payload)
         except (QAToolError, OSError) as exc:
-            code = exc.code if isinstance(exc, QAToolError) else "HEARTBEAT_ERROR"
-            self.error = f"{code}: {exc}"
-            if self.log_stream is not None:
-                print(f"heartbeat disabled after write failure ({self.error})", file=self.log_stream, flush=True)
+            self.disable(exc)
+
+    def disable(self, exc: BaseException) -> None:
+        """Record the first heartbeat failure, log it once and stop further heartbeats."""
+        if self.error:
+            return
+        code = exc.code if isinstance(exc, QAToolError) else "HEARTBEAT_ERROR"
+        self.error = f"{code}: {exc}"
+        if self.log_stream is not None:
+            print(f"heartbeat disabled after failure ({self.error})", file=self.log_stream, flush=True)
+
+    def guard(self, callback: Callable[[float], None]) -> Callable[[float], None]:
+        """Wrap a progress callback so that a failure reading engine stats is recorded, not lost."""
+
+        def _guarded(elapsed: float) -> None:
+            if not self.active:
+                return
+            try:
+                callback(elapsed)
+            except Exception as exc:  # noqa: BLE001 - progress reporting must never stop the campaign
+                self.disable(exc)
+
+        return _guarded
 
 
 def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_seconds: float = 5.0) -> None:
@@ -588,6 +607,37 @@ def _collect_crashes(
     write_json(out_json, {"schema_version": SCHEMA_VERSION, "crashes": crashes}, exclusive=False)
     crash_count = sum(1 for item in crashes if item["kind"] == "crash")
     return crash_count, hang_count, replay_commands
+
+
+def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _afl_finding_files(default_dir: Path, sub: str) -> list[Path]:
+    """Regular finding files in ``sub`` (crashes or hangs) and in AFL++'s renamed ``sub.<time>`` backups."""
+    found: list[Path] = []
+    for folder in [default_dir / sub, *sorted(default_dir.glob(f"{sub}.*"))]:
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        for item in sorted(folder.glob("id:*")):
+            if item.is_file() and not item.is_symlink() and "README" not in item.name:
+                found.append(item)
+    return found
+
+
+def _afl_current_findings(default_dir: Path) -> set[tuple[int, int]]:
+    """(device, inode) of the findings now in crashes/ and hangs/, which an earlier job saved."""
+    ids: set[tuple[int, int]] = set()
+    for sub in ("crashes", "hangs"):
+        for item in _afl_finding_files(default_dir, sub):
+            if item.parent.name == sub:
+                st = item.lstat()
+                ids.add((st.st_dev, st.st_ino))
+    return ids
 
 
 def _build_fuzz_target(
@@ -859,7 +909,7 @@ def run_fuzz_native(
                 timeout=timeout_seconds + 20,
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
-                heartbeat_cb=_lf_hb if heartbeat.active else None,
+                heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
             )
             echo_bounded(engine_log, log_stream)
@@ -960,6 +1010,14 @@ def run_fuzz_native(
                     hangs=cur_stats.get("saved_hangs", 0),
                 )
 
+            # Findings already in the state directory were saved by an earlier job. AFL++ moves
+            # them aside when it starts, but a job stopped before afl-fuzz runs leaves them in
+            # place, so they are told apart by file identity. They are reported again only when
+            # the earlier job was killed ("running" in the state file) before it could report them.
+            state_default = afl_run_out / "default"
+            earlier_findings = _afl_current_findings(state_default) if state_dir is not None else set()
+            stats_before = _file_identity(state_default / "fuzzer_stats") if state_dir is not None else None
+            report_earlier = prev_state.get("last_stop_reason") == "running"
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             rc, timed_out, sig, cancelled = run_managed(
                 cmd,
@@ -968,7 +1026,7 @@ def run_fuzz_native(
                 timeout=timeout_seconds + 30,
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
-                heartbeat_cb=_afl_hb if heartbeat.active else None,
+                heartbeat_cb=heartbeat.guard(_afl_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
             )
             echo_bounded(engine_log, log_stream)
@@ -976,18 +1034,23 @@ def run_fuzz_native(
             if state_dir is not None and afl_run_out != afl_out:
                 src_default = afl_run_out / "default"
                 dst_default = afl_out / "default"
-                # On an in-place resume AFL++ moves earlier crashes/ and hangs/ aside to
-                # timestamped backups, so these directories hold only this job's findings.
                 for sub in ("crashes", "hangs"):
-                    src_sub = src_default / sub
-                    if src_sub.is_dir():
-                        dst_sub = dst_default / sub
+                    dst_sub = dst_default / sub
+                    for item in _afl_finding_files(src_default, sub):
+                        st = item.lstat()
+                        if (st.st_dev, st.st_ino) in earlier_findings:
+                            if not report_earlier:
+                                continue
+                            dest_name = f"{item.name},from-killed-job"
+                        elif item.parent.name != sub:
+                            continue  # a backup of findings an earlier job already reported
+                        else:
+                            dest_name = item.name
                         dst_sub.mkdir(parents=True, exist_ok=True)
-                        for item in sorted(src_sub.glob("id:*")):
-                            if item.is_file() and not item.is_symlink() and "README" not in item.name:
-                                shutil.copyfile(item, dst_sub / item.name)
+                        shutil.copyfile(item, dst_sub / dest_name)
+                # Stats an earlier job left behind are not this job's: copy them only if AFL++ rewrote them.
                 src_stats = src_default / "fuzzer_stats"
-                if src_stats.is_file() and not src_stats.is_symlink():
+                if src_stats.is_file() and not src_stats.is_symlink() and _file_identity(src_stats) != stats_before:
                     dst_default.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(src_stats, dst_default / "fuzzer_stats")
             stats = _parse_afl_stats(afl_out / "default/fuzzer_stats")

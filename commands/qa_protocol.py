@@ -421,7 +421,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 timeout=args.timeout,
                 stdout_path=boofuzz_log,
                 cancel_event=cancel_event,
-                heartbeat_cb=_proto_hb if heartbeat.active else None,
+                heartbeat_cb=heartbeat.guard(_proto_hb) if heartbeat.active else None,
                 heartbeat_interval=args.heartbeat_interval,
             )
             qa_tools.echo_bounded(boofuzz_log, log_stream)

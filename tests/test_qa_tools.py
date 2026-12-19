@@ -530,6 +530,119 @@ def test_heartbeat_writer_records_first_error_and_stops(tmp_path):
     assert not (tmp_path / "other.jsonl").exists()
 
 
+def _exe(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+# A fake afl-fuzz that does what AFL++ v5.03c does on an in-place resume: a non-empty
+# crashes/ is renamed to crashes.<time>, then the job saves one new crash and its stats.
+FAKE_AFL_RESUME = (
+    "#!/bin/bash\n"
+    'out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+    'd="$out/default"\n'
+    '[ -n "$(ls -A "$d/crashes" 2>/dev/null)" ] && mv "$d/crashes" "$d/crashes.2026-12-18-00:00:00"\n'
+    'mkdir -p "$d/crashes" "$d/hangs"\n'
+    'printf NEWCRASH > "$d/crashes/id:000000,sig:06,src:000000,op:havoc,rep:1"\n'
+    'printf "execs_done        : 2000\\nsaved_crashes     : 1\\n" > "$d/fuzzer_stats"\n'
+    "exit 0\n"
+)
+
+
+def _previous_afl_job(tmp_path: Path, monkeypatch, *, last_stop: str, fake_afl: str) -> tuple[Path, Path]:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", fake_afl)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n")
+    state = tmp_path / "state"
+    default = state / "afl-state" / "default"
+    (default / "queue").mkdir(parents=True)
+    (default / "queue" / "id:000000,orig:seed0").write_bytes(b"A\n")
+    (default / "crashes").mkdir()
+    (default / "crashes" / "id:000000,sig:11,src:000000,op:havoc,rep:1").write_bytes(b"OLDCRASH")
+    (default / "fuzzer_stats").write_text("execs_done        : 1234\nsaved_crashes     : 1\n", encoding="utf-8")
+    qa_tools.write_json_atomic(
+        state / "campaign-state.json",
+        {
+            "schema_version": qa_tools.SCHEMA_VERSION,
+            "engine": "afl",
+            "target": target.name,
+            "target_sha256": qa_tools.hash_regular_file(target),
+            "run_count": 1,
+            "total_exec_count": 1234,
+            "last_job_id": "job-prev",
+            "last_stop_reason": last_stop,
+        },
+    )
+    return state, target
+
+
+def _afl_job(tmp_path: Path, name: str, target: Path, state: Path, **kwargs):
+    out = tmp_path / name
+    with (tmp_path / f"{name}.log").open("w", encoding="utf-8") as log:
+        campaign, _status = qa_tools.run_fuzz_native(
+            "afl", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=5, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id=f"job-{name}",
+            state_dir=state, resume=True, **kwargs,
+        )
+    found = sorted(p.read_bytes() for p in (out / "ev" / "crashes").iterdir())
+    return campaign, found
+
+
+def test_afl_job_stopped_before_the_engine_runs_reports_no_earlier_findings(tmp_path, monkeypatch):
+    import threading
+
+    state, target = _previous_afl_job(
+        tmp_path, monkeypatch, last_stop="crash_found", fake_afl="#!/bin/sh\necho SHOULD-NOT-RUN >&2\nexit 99\n"
+    )
+    cancel = threading.Event()
+    cancel.set()
+    campaign, found = _afl_job(tmp_path, "j2", target, state, cancel_event=cancel)
+    assert (campaign["cancelled"], campaign["stop_reason"]) == (True, "cancelled")
+    assert (campaign["crash_count"], campaign["exec_count"], found) == (0, 0, [])
+
+
+def test_afl_resume_reports_only_this_jobs_findings(tmp_path, monkeypatch):
+    state, target = _previous_afl_job(tmp_path, monkeypatch, last_stop="crash_found", fake_afl=FAKE_AFL_RESUME)
+    campaign, found = _afl_job(tmp_path, "j2", target, state)
+    assert campaign["resumed"] is True and campaign["exec_count"] == 2000
+    assert (campaign["crash_count"], found) == (1, [b"NEWCRASH"])
+
+
+def test_afl_resume_reports_findings_a_killed_job_never_reported(tmp_path, monkeypatch):
+    state, target = _previous_afl_job(tmp_path, monkeypatch, last_stop="running", fake_afl=FAKE_AFL_RESUME)
+    campaign, found = _afl_job(tmp_path, "j2", target, state)
+    assert (campaign["crash_count"], found) == (2, [b"NEWCRASH", b"OLDCRASH"])
+    names = sorted(p.name for p in (tmp_path / "j2" / "raw" / "afl-out" / "default" / "crashes").iterdir())
+    assert any(name.endswith(",from-killed-job") for name in names)
+
+
+def test_failing_progress_callback_is_recorded_in_heartbeat_error(tmp_path, monkeypatch):
+    target = _exe(tmp_path / "lf_target", "#!/bin/bash\nsleep 2\necho 'stat::number_of_executed_units: 7'\nexit 0\n")
+    real = qa_tools.read_tail_text
+
+    def flaky(path, max_bytes=0):
+        if Path(path).name == "libfuzzer.log" and max_bytes == 32768:
+            raise OSError("simulated stats read failure")
+        return real(path, max_bytes=max_bytes)
+
+    monkeypatch.setattr(qa_tools, "read_tail_text", flaky)
+    hb = tmp_path / "hb.jsonl"
+    out = tmp_path / "h"
+    with (tmp_path / "h.log").open("w", encoding="utf-8") as log:
+        campaign, _status = qa_tools.run_fuzz_native(
+            "libfuzzer", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=5, max_runs=1, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log,
+            heartbeat_file=hb, heartbeat_interval=0.5, job_id="j",
+        )
+    assert campaign["heartbeat_error"].startswith("HEARTBEAT_ERROR: simulated stats read failure")
+    assert "heartbeat disabled after failure" in (tmp_path / "h.log").read_text(encoding="utf-8")
+
+
 def test_qa_native_cli_doctor_and_host_triage(tmp_path, monkeypatch, capsys):
     assert qa_native.main(["doctor"]) == 0
     doc = json.loads(capsys.readouterr().out)
