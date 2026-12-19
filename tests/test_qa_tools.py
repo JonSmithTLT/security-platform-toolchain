@@ -90,6 +90,8 @@ def test_parse_asan_report_wins_over_libfuzzer_note_and_ubsan_line():
     parsed = qa_tools.parse_sanitizer_log(log)
     assert (parsed["sanitizer"], parsed["crash_type"]) == ("asan", "FPE")
     assert qa_tools.parse_sanitizer_log(b"AddressSanitizer:DEADLYSIGNAL\n")["crash_type"] == "deadly-signal"
+    # Partial ASan logs without an ERROR line are still ASan.
+    assert qa_tools.parse_sanitizer_log(b"SUMMARY: AddressSanitizer: heap-buffer-overflow a.c:3\n")["sanitizer"] == "asan"
 
 
 def test_triage_crash_log_schema_and_repro_states(tmp_path):

@@ -39,6 +39,7 @@ FRAME_RE = re.compile(r"^\s*#\d+\s+")
 LOC_RE = re.compile(r"(\S+:\d+:\d+|\S+:\d+)")
 ASAN_ERR_RE = re.compile(r"ERROR: AddressSanitizer:\s*(?:attempting\s+)?([^\s]+)")
 LIBFUZZER_ERR_RE = re.compile(r"ERROR: libFuzzer:\s*([^\n(]+)")
+LIBFUZZER_ASAN_NOTE = "Combine libFuzzer with AddressSanitizer"
 UBSAN_ERR_RE = re.compile(r"runtime error:\s*([^\n]+)")
 TSAN_ERR_RE = re.compile(r"WARNING: ThreadSanitizer:\s*([^\n]+)")
 MSAN_ERR_RE = re.compile(r"WARNING: MemorySanitizer:\s*([^\n]+)")
@@ -1186,12 +1187,15 @@ def parse_sanitizer_log(raw_bytes: bytes) -> dict[str, Any]:
     parse_status = "unrecognized"
     limitations: list[str] = []
 
-    # Match ASan's own report lines: libFuzzer's crash note also mentions "AddressSanitizer".
-    if "ERROR: AddressSanitizer:" in text or "AddressSanitizer:DEADLYSIGNAL" in text:
+    # libFuzzer's crash note ("Combine libFuzzer with AddressSanitizer ...") is not an ASan report.
+    if "AddressSanitizer" in text.replace(LIBFUZZER_ASAN_NOTE, ""):
         sanitizer = "asan"
         parse_status = "parsed"
         m = ASAN_ERR_RE.search(text)
-        crash_type = m.group(1) if m else "deadly-signal"
+        if m:
+            crash_type = m.group(1)
+        else:
+            crash_type = "deadly-signal" if "AddressSanitizer:DEADLYSIGNAL" in text else "asan-error"
         if crash_type == "free":
             # "attempting free on address which was not malloc()-ed"
             crash_type = "bad-free"
