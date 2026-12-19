@@ -36,8 +36,9 @@ PLANTED_BUGS: dict[bytes, dict] = {
 }
 PLANTED_SOURCES = ("campaign_bugs.h", "campaign_libfuzzer.c", "campaign_file.c")
 # AFL++ must find at least this many of the plain build's crashing bugs from the benign seeds.
-# On the Docker lab host (~3k execs/s) 60 s found 2-4 of the 4 in each campaign that ran its full
-# time, so the floor is 1; the summary and the log record which were found.
+# On the Docker lab host (~3k execs/s) every campaign that ran its full time found 1-3 of the 4 in
+# 30 s and 2-4 in 60 s. The floor is 1, and 60 s leaves room for slower CI runners; the summary and
+# the log record which were found.
 PLANTED_AFL_MIN_CRASH_KEYS = 1
 PLANTED_AFL_SECONDS = 60
 # AFL++ on the GCC build with the libFuzzer-style harness (persistent mode); see qualify_planted_gcc.
@@ -662,6 +663,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         expect_exit=0, timeout=PLANTED_AFL_SECONDS + 120,
     )
     afl = json.loads((afl_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(not afl["ended_early"], "AFL++ (plain build) ended before its time budget; " + _campaign_facts(afl_out, afl))
     afl_found = _finding_keys(afl_out)
     plain_crash_keys = {k for k, b in PLANTED_BUGS.items() if b["plain"] == "crash"}
     require(set(afl_found["crash"]) <= plain_crash_keys, f"AFL++ saved unexpected crashes: {afl_found['crash']}")
@@ -765,6 +767,7 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
         expect_exit=0, timeout=PLANTED_GCC_SECONDS + 120,
     )
     g_camp = json.loads((g_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(not g_camp["ended_early"], "AFL++ (GCC build) ended before its time budget; " + _campaign_facts(g_out, g_camp))
     g_found = _finding_keys(g_out)
     require(set(g_found["crash"]) <= gcc_crash_keys, f"AFL++ (GCC) saved unexpected crashes: {g_found['crash']}")
     g_keys = sorted(set(g_found["crash"]))

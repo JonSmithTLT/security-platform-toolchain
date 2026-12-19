@@ -146,6 +146,9 @@ def utc_now() -> str:
 # handle_abort=1 makes abort() and failed assert() print an ASan report with a stack, which triage-log
 # needs; without it a plain abort() leaves an empty log (GCC builds, AFL++ targets). Fuzzing keeps
 # ASan's defaults, so this does not change what a campaign counts as a crash.
+# afl-fuzz writes its stats and fastresume.bin after SIGTERM; give it time before SIGKILL.
+AFL_STOP_GRACE_SECONDS = 15.0
+
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
 
 
@@ -419,11 +422,24 @@ class HeartbeatWriter:
         return _guarded
 
 
-def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_seconds: float = 5.0) -> None:
+def _terminate_process_group(
+    proc: subprocess.Popen[bytes], *, grace_seconds: float = 5.0, leader_first: bool = False
+) -> None:
+    """SIGTERM the child's process group, then SIGKILL whatever is left after the grace.
+
+    With leader_first, only the child itself gets SIGTERM, so an engine that supervises its own
+    target processes (AFL++) stops them itself: a target that received the signal directly could be
+    recorded as a crash. Whatever remains of the group is killed once the child has exited.
+    """
     if proc.poll() is not None:
+        if leader_first and os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
         return
     try:
-        if os.name == "posix":
+        if os.name == "posix" and not leader_first:
             os.killpg(proc.pid, signal.SIGTERM)
         else:
             proc.terminate()
@@ -436,6 +452,11 @@ def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_seconds: fl
             return
     try:
         proc.wait(timeout=grace_seconds)
+        if leader_first and os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
     except subprocess.TimeoutExpired:
         try:
             if os.name == "posix":
@@ -460,9 +481,13 @@ def run_managed(
     cancel_event: threading.Event | None = None,
     heartbeat_cb: Callable[[float], None] | None = None,
     heartbeat_interval: float = 5.0,
+    stop_grace_seconds: float = 3.0,
+    signal_leader_only: bool = False,
 ) -> tuple[int, bool, str, bool]:
     """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
 
+    The timeout is measured on the monotonic clock, so a step of the wall clock (NTP, a VM or WSL
+    resync) does not shorten or lengthen it. See _terminate_process_group for signal_leader_only.
     Returns (exit_code, timed_out, signal_name, cancelled).
     """
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
@@ -491,11 +516,13 @@ def run_managed(
                 now = time.monotonic()
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
-                    _terminate_process_group(proc, grace_seconds=5.0)
+                    _terminate_process_group(
+                        proc, grace_seconds=max(5.0, stop_grace_seconds), leader_first=signal_leader_only
+                    )
                     break
                 if now >= deadline:
                     timed_out = True
-                    _terminate_process_group(proc, grace_seconds=3.0)
+                    _terminate_process_group(proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only)
                     break
                 if heartbeat_cb is not None and now >= next_hb:
                     try:
@@ -508,7 +535,7 @@ def run_managed(
                 time.sleep(0.2)
         finally:
             if proc.poll() is None:
-                _terminate_process_group(proc, grace_seconds=3.0)
+                _terminate_process_group(proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only)
 
     if timed_out:
         return 124, True, "", False
@@ -1012,8 +1039,6 @@ def run_fuzz_native(
                 input_arg,
                 "-o",
                 str(afl_run_out),
-                "-V",
-                str(timeout_seconds),
             ]
             if max_runs is not None:
                 cmd.extend(["-E", str(max_runs)])
@@ -1052,15 +1077,20 @@ def run_fuzz_native(
             report_earlier = prev_state.get("last_stop_reason") == "running"
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
+            # AFL++'s own -V limit reads the wall clock, so a clock step ends a campaign at once or
+            # stretches it. qa-native ends it at the budget on the monotonic clock instead: SIGTERM to
+            # afl-fuzz alone, which stops its target, writes its stats and exits.
             rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
                 env=run_env,
-                timeout=timeout_seconds + 30,
+                timeout=timeout_seconds,
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
                 heartbeat_cb=heartbeat.guard(_afl_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
+                stop_grace_seconds=AFL_STOP_GRACE_SECONDS,
+                signal_leader_only=True,
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
@@ -1110,10 +1140,13 @@ def run_fuzz_native(
             elif cancelled:
                 stop_reason = "cancelled"
                 job_status = "success"
-            elif timed_out or rc == 124:
+            elif timed_out and exec_count > 0:
+                stop_reason = "completed"  # qa-native ended it at its time budget
+                job_status = "success"
+            elif timed_out:
                 stop_reason = "timeout"
-                job_status = "success" if exec_count > 0 else "error"
-            elif rc == 0 and exec_count > 0:
+                job_status = "error"
+            elif rc == 0 and exec_count > 0 and max_runs is not None:
                 stop_reason = "completed"
                 job_status = "success"
             else:
