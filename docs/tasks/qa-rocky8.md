@@ -67,16 +67,15 @@ AFL++ `v5.03c` does not build its GCC plugin against GCC releases before 10 (it 
 `scripts/qualify_chain.py` (CI: `chain-qualification.yml`) runs the same target through native-rocky8, qa-native, qa-protocol and `scripts/file_jobs.py`. Fuzz, triage and replay jobs read the earlier job directory as it was produced. Native fixtures and crash inputs are unpacked or copied on the host first, and checked against their recorded SHA-256s. The script checks each hand-off:
 
 - **Native fixtures.** native-rocky8 packages the target with `package-fixture --from-workspace`: plain and patched `unit-sanitized` builds and a plain `unit-derived` build. Each unpacked binary must match `binary_sha256`.
-- **libFuzzer per key.** For each sanitizer-visible key, `fuzz --build-source` saves its binary. `triage-log` and `replay` then use that saved binary from the fuzz job directory, with the same SHA-256s. Triage of the replay log must name the same bug.
-- **Native replays.** The libFuzzer inputs replay against the native fixtures: all reproduce on the sanitized plain build and all are `fixed` on the patched build. On `unit-derived`, exactly the bugs listed above as "not detected" are `fixed`. The gcc fixture's triage must name each bug as the clang harness does.
-- **AFL++.** The crashes from an AFL++ `--build-source` campaign replay against its saved binary and against both sanitized fixtures.
-- **`abort()`.** In the gcc fixture `abort()` prints nothing. Its replay must end in SIGABRT, and `convert` must refuse the empty log.
-- **File jobs.** Every job directory passes `file_jobs.py validate --mode job` against the producer's manifest digest. `convert` turns the AFL++ crashes and the fixture's sanitizer logs into findings.
+- **libFuzzer per key.** For each sanitizer-visible key, `fuzz --build-source` saves its binary. `triage-log` and `replay` then use that saved binary from the fuzz job directory, with the same SHA-256s. Triage of the replay log must name the same bug, except that `ABR` becomes `asan` / `ABRT` because replay runs with `handle_abort=1`.
+- **Native replays.** The libFuzzer inputs replay against the native fixtures: all reproduce on the sanitized plain build and all are `fixed` on the patched build. On `unit-derived`, exactly the bugs listed above as "not detected" are `fixed`. The gcc fixture's triage must name each bug as triage of the clang harness's replay does, `abort()` included.
+- **AFL++.** The AFL++ `--build-source` campaign must run its whole budget (`ended_early` false). Its crashes replay against its saved binary and against both sanitized fixtures.
+- **File jobs.** Every job directory passes `file_jobs.py validate --mode job` against the producer's manifest digest. `convert` turns the AFL++ crashes and every one of the fixture's sanitizer logs into findings.
 
 Gaps the script records but does not assert:
 
 - `stack_hash` differs between a fuzz run and its replay.
-- For `DFR` and `ABR` the top frame is runtime code, so `dedup_hash` includes the binary's path, and the path differs between fuzzing and replay.
+- For `DFR` and `ABR` the top frame is runtime code, so `dedup_hash` includes the binary's path, and the path differs between fuzzing and replay. For `ABR` the crash type differs too (`deadly-signal` while fuzzing, `ABRT` in replay).
 
 `triage-log` and `fixtures --mode deduplicate|merge` use only the Python 3.11 standard library and can also run directly on a host without a container. In host mode, `--log` and `--input` accept explicit caller paths directly (container deployments rely on read-only `/workspace` mounts to bound access):
 

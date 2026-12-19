@@ -29,9 +29,10 @@ PLANTED_BUGS = qa.PLANTED_BUGS
 ASAN_KEYS = [key for key, bug in PLANTED_BUGS.items() if bug["libfuzzer"] is not None]
 PLAIN_CRASH_KEYS = {key for key, bug in PLANTED_BUGS.items() if bug["plain"] == "crash"}
 SANITIZERS = ["address", "undefined"]
-# abort() prints nothing outside libFuzzer, whose signal handler is what names it in the clang
-# harness. The gcc fixture's replay log is empty, so the check is the replay's signal instead.
-NO_REPORT_OUTSIDE_LIBFUZZER = {b"ABR": "SIGABRT"}
+# A fuzz campaign keeps ASan's defaults, so libFuzzer's own signal handler names abort(). Replay and
+# triage's reproduction run with ASan's handle_abort=1, so in their logs ASan names it, as it does
+# for the gcc fixture (PLANTED_BUGS "gcc"). The other keys are named the same way by both.
+REPLAY_CLASS = {key: bug["gcc"] if key == b"ABR" else bug["libfuzzer"] for key, bug in PLANTED_BUGS.items()}
 # Bugs whose top frame is sanitizer or libFuzzer runtime code, not the planted function. Triage's
 # dedup_hash keys on that frame, binary path included, so it changes when the same binary runs
 # from another path (fuzz runs it from /tmp, replay from the saved copy). Recorded, not asserted,
@@ -218,7 +219,8 @@ def stage_libfuzzer(chain: Chain, image: str, work: Path, summary: dict) -> dict
                 and entry["input_sha256"] == crash["sha256"],
                 f"{key!r}: replay against the saved binary: {entry['status']}")
         t2 = triage(chain, image, f"triage-replay-{label}", rp, ["--log", "results/replay-runner/raw/case-0001.stderr.log"])
-        require((t2["sanitizer"], t2["crash_type"]) == named, f"{key!r}: replay triage named {(t2['sanitizer'], t2['crash_type'])}")
+        replay_named = (t2["sanitizer"], t2["crash_type"])
+        require(replay_named == REPLAY_CLASS[key], f"{key!r}: replay triage named {replay_named}, expected {REPLAY_CLASS[key]}")
         dedup_equal = t2["dedup_hash"] == t1["dedup_hash"]
         if key in RUNTIME_TOP_FRAME_KEYS:
             # Keep the exception honest: drop the key from the set once its top frame is the planted code.
@@ -228,13 +230,14 @@ def stage_libfuzzer(chain: Chain, image: str, work: Path, summary: dict) -> dict
             require("campaign_bugs.h" in t1["top_frame"], f"{key!r}: top frame is not the planted code: {t1['top_frame']}")
             require(dedup_equal, f"{key!r}: dedup_hash changed between fuzz and replay")
         per_key[key] = {
-            "class": named, "input": fz / "results/fuzzing/evidence/crashes" / crash_name, "input_sha256": crash["sha256"],
+            "class": named, "replay_class": replay_named, "input": fz / "results/fuzzing/evidence/crashes" / crash_name, "input_sha256": crash["sha256"],
             "dedup_hash": t1["dedup_hash"], "dedup_hash_equal": dedup_equal,
             "stack_hash_equal": t2["stack_hash"] == t1["stack_hash"],
             "top_frame": t1["top_frame"],
         }
     summary["libfuzzer"] = {
-        key.decode(): {"class": "/".join(v["class"]), "dedup_hash_equal_fuzz_vs_replay": v["dedup_hash_equal"],
+        key.decode(): {"class": "/".join(v["class"]), "replay_class": "/".join(v["replay_class"]),
+                       "dedup_hash_equal_fuzz_vs_replay": v["dedup_hash_equal"],
                        "stack_hash_equal_fuzz_vs_replay": v["stack_hash_equal"]}
         for key, v in per_key.items()
     }
@@ -271,7 +274,8 @@ def replay_set(chain: Chain, image: str, name: str, stage: Path, target_rel: str
 
 def stage_native_replay(chain: Chain, image: str, work: Path, per_key: dict[bytes, dict],
                         fixtures: dict[str, Path], summary: dict) -> Path:
-    """S4. The libFuzzer-found inputs against the native fixtures; the gcc and clang builds agree."""
+    """S4. The libFuzzer-found inputs against the native fixtures; triage names the gcc build's bugs as
+    the clang harness's replay does."""
     stage = work / "stage"
     cases = stage / "cases-libfuzzer"
     cases.mkdir(mode=0o755)
@@ -289,18 +293,13 @@ def stage_native_replay(chain: Chain, image: str, work: Path, per_key: dict[byte
                {k.decode(): "fixed" if PLANTED_BUGS[k]["plain"] is None else "still_repro" for k in per_key})
     gcc_classes = {}
     for key, info in per_key.items():
-        if key in NO_REPORT_OUTSIDE_LIBFUZZER:
-            entry = plain[key.decode()]
-            log = (plain_out / entry["log"]).read_bytes()
-            require(entry["signal"] == NO_REPORT_OUTSIDE_LIBFUZZER[key] and b"ERROR:" not in log,
-                    f"{key!r}: gcc fixture replay signal {entry['signal']!r}, log {log[:200]!r}")
-            gcc_classes[key.decode()] = f"signal/{entry['signal']}"
-            continue
         tri = triage(chain, image, f"triage-native-{key.decode().lower()}", plain_out,
                      ["--log", plain[key.decode()]["log"]])
         gcc = (tri["sanitizer"], tri["crash_type"])
         gcc_classes[key.decode()] = "/".join(gcc)
-        require(gcc == info["class"], f"{key!r}: gcc fixture triage named {gcc}, clang harness {info['class']}")
+        require(gcc == PLANTED_BUGS[key]["gcc"] == info["replay_class"],
+                f"{key!r}: gcc fixture triage named {gcc}, expected {PLANTED_BUGS[key]['gcc']}; "
+                f"clang harness replay {info['replay_class']}")
     summary["native_replay"] = {"gcc_classes": gcc_classes}
     return plain_out
 
@@ -320,6 +319,7 @@ def stage_afl(chain: Chain, image: str, work: Path, fixtures: dict[str, Path], s
         tool="fuzzing", timeout=AFL_SECONDS + 240,
     )
     camp, crashes = check_campaign(fz, "afl")
+    require(not camp["ended_early"], "AFL++ ended before its time budget; " + qa._campaign_facts(fz, camp))
     found = qa._finding_keys(fz)
     crash_keys = sorted(set(found["crash"]))
     require(set(crash_keys) <= PLAIN_CRASH_KEYS and len(crash_keys) >= qa.PLANTED_AFL_MIN_CRASH_KEYS,
@@ -343,7 +343,8 @@ def stage_afl(chain: Chain, image: str, work: Path, fixtures: dict[str, Path], s
         replay_set(chain, image, f"replay-afl-native-{label}", stage, fixtures[label].relative_to(stage).as_posix(),
                    "cases-afl", dict.fromkeys(names, status))
     summary["afl"] = {"crash_keys": [k.decode() for k in crash_keys], "crash_files": len(names),
-                      "exec_count": camp["exec_count"]}
+                      "exec_count": camp["exec_count"], "engine_seconds": camp["engine_seconds"],
+                      "planned_seconds": camp["planned_seconds"]}
     return fz
 
 
@@ -379,18 +380,13 @@ def stage_file_jobs(chain: Chain, afl_out: Path, native_plain_replay: Path, per_
     require(response["exit_code"] == 0 and response["report"].get("finding_count") == afl_camp["crash_count"],
             f"convert AFL++ job: {json.dumps(response, default=str)[:600]}")
 
-    # The gcc fixture's sanitizer logs convert to findings; abort()'s empty log is refused as empty.
-    counts: dict[str, object] = {}
+    # Every sanitizer log of the gcc fixture's replay converts to a finding, abort()'s included.
+    counts: dict[str, int] = {}
     results = read_json(native_plain_replay / "results/replay-runner/normalized/replay-result.json")["results"]
     for idx, entry in enumerate(results, 1):
         log = native_plain_replay / f"results/replay-runner/raw/case-{idx:04d}.stderr.log"
         response = chain.file_job("convert", ["--input", str(log), "--format", "sanitizer"])
         detail = json.dumps(response, default=str)[:400]
-        if entry["input"].encode() in NO_REPORT_OUTSIDE_LIBFUZZER:
-            require(response["exit_code"] != 0 and "empty" in (response.get("error") or {}).get("message", ""),
-                    f"convert of the empty {entry['input']} log: {detail}")
-            counts[entry["input"]] = "refused-empty"
-            continue
         require(response["exit_code"] == 0 and response["report"].get("finding_count", 0) >= 1,
                 f"convert sanitizer log {entry['input']}: {detail}")
         counts[entry["input"]] = response["report"]["finding_count"]
