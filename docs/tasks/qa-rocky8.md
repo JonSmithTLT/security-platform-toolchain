@@ -4,7 +4,7 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 
 | Image | Recipe | Covers | Key contents |
 |---|---|---|---|
-| `qa-native` | `images/fuzzing/Dockerfile.rocky8` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM source-only mode), `gdb`, `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
+| `qa-native` | `images/fuzzing/Dockerfile.rocky8` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM mode and GCC 8.5 plugin), `gdb`, `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
 | `qa-protocol` | `images/protocol-fuzzing/Dockerfile.rocky8` | `26 protocol-fuzzing` | Isolated `/opt/spt/venv` with `boofuzz==0.4.2` and `scapy==2.8.0`, `socat`, `sqlite`, `tcpdump`, stdlib `commands/qa_tools.py` |
 
 ## Engines and expansion
@@ -12,7 +12,7 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 `ENGINE_REGISTRY` in `commands/qa_tools.py` keeps engine dispatch extensible:
 
 - **`libfuzzer`** (`first-class`): Rocky 8.10 `clang` + `compiler-rt` (`-fsanitize=fuzzer,address,undefined`).
-- **`afl`** (`first-class`): Pinned AFL++ `v5.03c` (`dbaf11913c1b2702dee5b4d3dcfffd52f1defe50`, SHA-256 verified at build time).
+- **`afl`** (`first-class`): Pinned AFL++ `v5.03c` (`dbaf11913c1b2702dee5b4d3dcfffd52f1defe50`, SHA-256 verified at build time). Targets are built with `afl-clang-fast` (LLVM mode) or, for code that only builds with GCC, `afl-gcc-fast` / `afl-g++-fast` (the GCC plugin, built against Rocky's GCC 8.5).
 - **`honggfuzz`** (`deferred`): Kept in the registry so future engines can be added cleanly; requesting it returns exit code `2` with `error_code: "ENGINE_DEFERRED"`.
 
 `fuzz --build-source` keeps the binary it built and ran at `results/fuzzing/evidence/target/<engine>_target` (mode `0700`). `fuzz-campaign.json` names it in `built_target`, and `target_sha256` is its SHA-256. Pass it to `triage-log --binary` or `replay --target` to reproduce a finding against the same bytes. With `--target`, `built_target` is `null` and nothing is copied.
@@ -23,7 +23,7 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 - **`replay`** (`28`): Replays every regular non-symlink file in `--cases` against `--target` (optional `--valgrind`). Emits a 1:1 entry per case in `replay-result.json`, distinguishing `fixed`, `still_repro`, and `environment_error` (including timeouts and zero-case directories).
 - **`fixtures`** (`29`): Supports `--mode deduplicate`, `--mode merge`, and `--mode minimise` (`afl-cmin`). Operates on copies, disambiguates filename collisions deterministically, and verifies input directory immutability via before/after SHA-256 manifests.
 
-`triage-log` names an ASan report by its own `ERROR: AddressSanitizer:` line (`attempting double-free` is `double-free`, `attempting free` is `bad-free`). A crash that only libFuzzer's handler reports, such as `abort()` or a failed `assert()` in a harness, is `sanitizer: "libfuzzer"`, `crash_type: "deadly-signal"`. That line also counts as a reproduced crash, because libFuzzer exits 77 without a signal.
+`triage-log` names an ASan report by its own `ERROR: AddressSanitizer:` line (`attempting double-free` is `double-free`, `attempting free` is `bad-free`). `replay` and `triage-log`'s reproduction run targets with `ASAN_OPTIONS=abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1`, so in an ASan build `abort()` and a failed `assert()` print an ASan `ABRT` report with a stack; without `handle_abort=1` they leave no report and `triage-log` calls the empty log `malformed`. Fuzzing keeps ASan's defaults, so the same `abort()` in an ASan libFuzzer harness is `libfuzzer` / `deadly-signal` in the campaign log and `asan` / `ABRT` in `replay` output: compare such crashes by input or top frame, not by `crash_type`. In a campaign's own log, a crash that only libFuzzer's handler reports, such as `abort()` or a failed `assert()` in a harness, is `sanitizer: "libfuzzer"`, `crash_type: "deadly-signal"`. That line also counts as a reproduced crash, because libFuzzer exits 77 without a signal.
 
 ### Planted-bug campaign target
 
@@ -31,18 +31,36 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 
 What the target shows about the image:
 
-| Key | Bug | libFuzzer (ASan + UBSan) | AFL++ (`afl-clang-fast`, no sanitizer) |
-| --- | --- | --- | --- |
-| `HOF` | heap read overflow | `asan` / `heap-buffer-overflow` | not detected |
-| `UAF` | read after free | `asan` / `heap-use-after-free` | not detected |
-| `SBO` | stack read overflow | `asan` / `stack-buffer-overflow` | not detected |
-| `DFR` | double free | `asan` / `double-free` | crash (glibc abort) |
-| `NUL` | write through NULL | `asan` / `SEGV` | crash |
-| `DIV` | integer divide by zero | `asan` / `FPE` | crash |
-| `ABR` | `abort()` | `libfuzzer` / `deadly-signal` | crash |
-| `LOP` | endless loop | not built | hang |
+| Key | Bug | libFuzzer (ASan + UBSan) | AFL++ (`afl-clang-fast`, no sanitizer) | AFL++ (`afl-gcc-fast`, GCC ASan) |
+| --- | --- | --- | --- | --- |
+| `HOF` | heap read overflow | `asan` / `heap-buffer-overflow` | not detected | `asan` / `heap-buffer-overflow` |
+| `UAF` | read after free | `asan` / `heap-use-after-free` | not detected | `asan` / `heap-use-after-free` |
+| `SBO` | stack read overflow | `asan` / `stack-buffer-overflow` | not detected | `asan` / `stack-buffer-overflow` |
+| `DFR` | double free | `asan` / `double-free` | crash (glibc abort) | `asan` / `double-free` |
+| `NUL` | write through NULL | `asan` / `SEGV` | crash | `asan` / `SEGV` (needs `-fno-delete-null-pointer-checks`) |
+| `DIV` | integer divide by zero | `asan` / `FPE` | crash | `asan` / `FPE` |
+| `ABR` | `abort()` | `libfuzzer` / `deadly-signal` | crash | `asan` / `ABRT` |
+| `LOP` | endless loop | not built | hang | not built |
 
-`qa-native fuzz --engine afl --build-source` compiles without a sanitizer, so AFL++ campaigns miss memory bugs that do not fault on their own. When those matter, build the AFL++ target with a sanitizer first and pass it with `--target`: built with `AFL_USE_ASAN=1 afl-clang-fast` inside the image, the planted target let AFL++ find `UAF` and `SBO` in 30-second campaigns, at about a fifth of the speed. On the lab Docker host AFL++ ran about 3,000 executions a second and found between one and four of its four crashing bugs in 30 seconds, so the qualification requires at least one; libFuzzer found a bug in under a second every time.
+`qa-native fuzz --engine afl --build-source` compiles without a sanitizer, so AFL++ campaigns miss memory bugs that do not fault on their own. When those matter, build the AFL++ target with a sanitizer first and pass it with `--target`: built with `AFL_USE_ASAN=1 afl-clang-fast` inside the image, the planted target let AFL++ find `UAF` and `SBO` in 30-second campaigns, at about a fifth of the speed. On the lab Docker host AFL++ ran about 3,000 executions a second; every campaign that ran its full time found between one and three of its four crashing bugs in 30 seconds and between two and four in 60 seconds. The qualification runs it for 60 seconds, for slower CI runners, and requires at least one; libFuzzer found a bug in under a second every time.
+
+#### Code that only builds with GCC
+
+libFuzzer needs clang. For code that only builds with GCC, use AFL++'s GCC plugin with GCC's AddressSanitizer, and keep the libFuzzer-style harness: `-fsanitize=fuzzer` makes `afl-gcc-fast` link AFL++'s own driver (`libAFLDriver.a`), which runs many inputs in one process.
+
+```bash
+# inside qa-native, or any image with the same GCC and AFL++ build
+export AFL_USE_ASAN=1
+afl-gcc-fast -g -O1 -fno-delete-null-pointer-checks -fsanitize=fuzzer harness.c -o bin/harness_gcc  # fuzz this
+afl-gcc-fast -g -O1 -fno-delete-null-pointer-checks replay_main.c -o bin/replay_gcc                 # replay and triage
+qa-native fuzz --engine afl --target bin/harness_gcc --corpus seeds --timeout 3600
+```
+
+On the lab Docker host the planted harness build ran 11,000 to 18,000 executions a second and found six or seven of its seven reachable bugs in each of three 30-second campaigns, including all three that only ASan sees (eight earlier campaigns, built without `-fno-delete-null-pointer-checks`, found five or six of six). A file-input build of the same code (one process per input) ran about 1,300 a second and found two or three. The qualification (`qualify_planted_gcc`) requires the campaign to find at least three bugs (`PLANTED_GCC_MIN_CRASH_KEYS`), one of them ASan-only, and replays every crash against the GCC ASan file build and its patched copy. It then replays each of the seven bugs from its own key and checks the name `triage-log` gives it from the output replay captured.
+
+GCC removes a store through a pointer it can prove is NULL as undefined behaviour, even at `-O1`, so without `-fno-delete-null-pointer-checks` the planted write through NULL never fires. Real code can lose a crash the same way; the flag keeps such stores.
+
+AFL++ `v5.03c` does not build its GCC plugin against GCC releases before 10 (it reads a coroutine field GCC 8 lacks). The Dockerfile replaces that one check with `false`, which is exact for GCC 8 (no coroutines), and builds the plugin with `gcc`/`g++`; the plugin's own instrumentation self-test runs during the image build.
 
 ### Image chain
 
@@ -87,7 +105,9 @@ Both images run as non-root `1001:1001` with `--network=none --read-only --cap-d
 
 Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"graceful_sigterm": true, "state_resume": true, "heartbeat_jsonl": true}`:
 
-- **Graceful `SIGTERM` flush:** Sending `SIGTERM` (e.g., `podman kill --signal TERM`) during `qa-native fuzz` or `qa-protocol run` stops the engine and still writes valid campaign JSON, `job-report.json` (`status: "success"`, `cancelled: true`) and SHA-256 `manifest.json`. `stop_reason` is `"cancelled"`, unless a crash or hang was saved before the stop, in which case it stays `"crash_found"` or `"hang_found"` with `cancelled: true`. libFuzzer and AFL++ handle `SIGTERM` themselves. The built-in Boofuzz campaign finishes the test case in flight and returns, so its summary records `stopped_early: true`. A child that is still running after 5 seconds is killed. Allow at least 15 seconds of stop grace (`podman stop -t 15`) so the manifest is written before the engine's own `SIGKILL`.
+- **Graceful `SIGTERM` flush:** Sending `SIGTERM` (e.g., `podman kill --signal TERM`) during `qa-native fuzz` or `qa-protocol run` stops the engine and still writes valid campaign JSON, `job-report.json` (`status: "success"`, `cancelled: true`) and SHA-256 `manifest.json`. `stop_reason` is `"cancelled"`, unless a crash or hang was saved before the stop, in which case it stays `"crash_found"` or `"hang_found"` with `cancelled: true`. `qa-native` passes the stop on to the engine: `SIGTERM` to `afl-fuzz`, `SIGUSR1` to libFuzzer (see **Time budget**). A libFuzzer log that shows a crash report with no saved crash file is `crash_unsaved` even when the job was cancelled. The built-in Boofuzz campaign finishes the test case in flight and returns, so its summary records `stopped_early: true`. A child that is still running after 5 seconds is killed. Allow at least 15 seconds of stop grace (`podman stop -t 15`) so the manifest is written before the engine's own `SIGKILL`.
+- **Time budget:** `qa-native` ends a campaign at `--timeout` on the monotonic clock. AFL++ gets no `-V`, because AFL++ measures `-V` on the wall clock: when the host clock stepped (here, a WSL clock resync), campaigns ended after 3 to 5 seconds or ran 7 seconds over. The budget covers the whole engine run, including AFL++'s seed calibration. At the budget `qa-native` sends SIGTERM to `afl-fuzz` alone, which stops its target, writes its stats and `fastresume.bin` and exits; `afl-fuzz` gets 15 seconds before it is killed, and whatever is left of its process group is killed once it exits. A run stopped before calibration finished (its log never reached `Entering queue cycle` or `Fuzzing test case #`) never fuzzed, and one that had to be killed may leave stale stats: both are `stop_reason: "timeout"` with job status `error` (the killed one has `engine_signal: "SIGKILL"`), not `completed`. `exit_code` 124 means `qa-native` stopped the engine at its budget. A cancellation (`SIGTERM` to the job) still gives the engine 5 seconds. libFuzzer measures `-max_total_time` on the wall clock too (in the lab a 5-second campaign ended by itself after 2.6 seconds), so `qa-native` sets it to twice the budget plus a minute, as a backstop only, and at the budget (or on cancellation) sends libFuzzer SIGUSR1, to the fuzzer process alone. libFuzzer then finishes the input in hand, prints its final stats and exits; it gets 5 seconds before it is killed. SIGTERM is not used because libFuzzer exits on it at once, even while it is still reporting a crash, before writing the `crash-*` file. A libFuzzer log that shows a crash report with no saved crash file is `stop_reason: "crash_unsaved"`, job status `error`.
+- **Early ends:** `fuzz-campaign.json` records `planned_seconds`, `engine_seconds`, `exit_code`, `engine_signal` and `ended_early`. `ended_early` is true when the engine stopped by itself well before its budget, with no cancellation, no run limit (`--max-runs`) and, for libFuzzer, no finding (libFuzzer stops at its first). Findings from such a run are kept, so `stop_reason` can still be `crash_found`: check `ended_early` to know whether the campaign covered its whole budget. The log and `fuzz-summary.md` say so too, and the final heartbeat carries `engine_seconds` and `ended_early`. An AFL++ run that exits by itself without a run limit and without saving a finding is `engine_error`.
 - **Persistent `--state-dir` / `--resume`:** Mount a writable directory at `--state-dir` to persist `campaign-state.json` (`protocol-state.json` for `qa-protocol`), plus AFL++ `afl-state/` (resumed with `AFL_AUTORESUME=1` and `-i -`) or libFuzzer `libfuzzer-corpus/`. `qa-native` records the engine and target SHA-256 before the engine starts; `qa-protocol` records the protocol, mode and next case index after each completed run, so a protocol run that fails or is killed is repeated from the last completed index. Every later run verifies the recorded identity and refuses a mismatch (`RESUME_MISMATCH`). A directory that already holds a campaign needs `--resume` (`STATE_EXISTS`), and engine data without a state file is refused (`STATE_UNVERIFIED`). Use an empty directory for a new campaign. On resume, AFL++ moves earlier `crashes/` and `hangs/` aside to timestamped backups in `afl-state/default/`. Each job reports only its own findings, even when it is stopped before AFL++ starts, with one exception: findings saved by a job that was killed before it could report them (its state still says `running`) are reported by the next job, with `,from-killed-job` added to their names. New `--corpus` seeds are added to a resumed libFuzzer corpus. A resumed AFL++ job reports `exec_count` for the whole campaign, because AFL++ restores its execution count, while `crash_count` covers only that job. `qa-protocol --resume` requires `--builtin-benign` (`RESUME_UNSUPPORTED`), because a custom campaign script cannot continue from a case index.
 - **Live JSONL heartbeat:** Pass `--heartbeat-file <path> --heartbeat-interval <seconds>` (minimum `0.5s`, default `5.0s`) to append compact JSON status lines (exec/case counts, crashes/failures, elapsed time, `state`) without scraping stdout. A symlink is refused at start. The heartbeat is best effort: a write failure during the run is logged, further heartbeats stop, the campaign continues, and the error is recorded in `heartbeat_error`.
 
