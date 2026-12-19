@@ -452,7 +452,8 @@ def test_build_source_keeps_the_binary_that_ran(tmp_path, monkeypatch):
     def fake_build(spec, source_path, work_dir, env, log_stream):
         binary = work_dir / "build" / f"{spec.name}_target"
         binary.parent.mkdir(parents=True, exist_ok=True)
-        binary.write_text(_FAKE_LIBFUZZER % {"tag": "S", "extra": "", "sleep": 0}, encoding="utf-8")
+        crash = 'echo boom > "${prefix}crash-abc"'
+        binary.write_text(_FAKE_LIBFUZZER % {"tag": "S", "extra": crash, "sleep": 0}, encoding="utf-8")
         binary.chmod(0o755)
         return binary
 
@@ -481,6 +482,11 @@ def test_build_source_keeps_the_binary_that_ran(tmp_path, monkeypatch):
     assert exported.is_file() and not exported.is_symlink()
     assert exported.stat().st_mode & 0o777 == 0o700
     assert qa_tools.hash_regular_file(exported) == camp["target_sha256"]
+    # The replay command resolves from the evidence directory: binary, then saved crash.
+    (command,) = camp["replay_commands"]
+    binary_rel, case_rel = command.split()
+    assert binary_rel == "target/libfuzzer_target" and case_rel.startswith("crashes/crash-")
+    assert (out / "ev" / binary_rel).is_file() and (out / "ev" / case_rel).is_file()
     Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(camp)
 
     supplied, _ = _fuzz_libfuzzer(tmp_path, "supplied", _fake_libfuzzer(tmp_path, "T"))
