@@ -1060,8 +1060,9 @@ def _make_writable_and_retry(_func, path, _exc_info) -> None:
             os.chmod(path, 0o700)
     except OSError:
         pass
+    # One retry: if it fails again, the real error (naming the path) is raised.
     if os.path.isdir(path) and not os.path.islink(path):
-        shutil.rmtree(path, onerror=_make_writable_and_retry)
+        shutil.rmtree(path)
     elif os.path.lexists(path):
         os.unlink(path)
 
