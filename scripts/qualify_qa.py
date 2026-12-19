@@ -16,6 +16,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_NATIVE = ROOT / "examples/qa/native"
 
+# The planted-bug campaign target (examples/qa/native/campaign_bugs.h). For each key:
+# what triage must name in the libFuzzer (ASan + UBSan) build, as (sanitizer, crash_type),
+# and what the plain AFL++ build does: "crash", "hang", or None (silent without a sanitizer).
+PLANTED_BUGS: dict[bytes, dict] = {
+    b"HOF": {"libfuzzer": ("asan", "heap-buffer-overflow"), "plain": None},
+    b"UAF": {"libfuzzer": ("asan", "heap-use-after-free"), "plain": None},
+    b"SBO": {"libfuzzer": ("asan", "stack-buffer-overflow"), "plain": None},
+    b"DFR": {"libfuzzer": ("asan", "double-free"), "plain": "crash"},
+    b"NUL": {"libfuzzer": ("asan", "SEGV"), "plain": "crash"},
+    b"DIV": {"libfuzzer": ("asan", "FPE"), "plain": "crash"},
+    b"ABR": {"libfuzzer": ("libfuzzer", "deadly-signal"), "plain": "crash"},
+    b"LOP": {"libfuzzer": None, "plain": "hang"},
+}
+PLANTED_SOURCES = ("campaign_bugs.h", "campaign_libfuzzer.c", "campaign_file.c")
+# AFL++ must find at least this many of the plain build's crashing bugs from benign seeds. On the
+# Docker lab host (~3k execs/s) 30 s found 1-4 of the 4 in 8 of 8 runs, so the floor is 1; the
+# summary records which were found.
+PLANTED_AFL_MIN_CRASH_KEYS = 1
+PLANTED_AFL_SECONDS = 30
+
 
 def require(condition: bool, reason: str) -> None:
     if not condition:
@@ -429,6 +449,16 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     )
     r2_camp = json.loads((r2_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     require(r2_camp["resumed"] is True, "expected second state-dir run to have resumed=True")
+    # The resumed run must start from the first run's corpus and continue its execution count
+    # (AFL++ restores execs_done from fuzzer_stats, so a resumed job's exec_count is cumulative).
+    require(
+        r2_camp["seed_count_in"] >= r1_camp["seed_count_out"] > 0,
+        f"resumed AFL++ run started from {r2_camp['seed_count_in']} entries, run 1 ended with {r1_camp['seed_count_out']}",
+    )
+    require(
+        r2_camp["exec_count"] > r1_camp["exec_count"] > 0,
+        f"resumed AFL++ exec_count {r2_camp['exec_count']} did not continue run 1's {r1_camp['exec_count']}",
+    )
     state_meta = json.loads((afl_state / "campaign-state.json").read_bytes())
     require(state_meta["run_count"] == 2, f"expected run_count=2, got {state_meta['run_count']}")
     hb_lines = [json.loads(line) for line in hb_path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -437,6 +467,9 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         "run_count": state_meta["run_count"],
         "run2_resumed": r2_camp["resumed"],
         "heartbeat_events": len(hb_lines),
+        "exec_count": [r1_camp["exec_count"], r2_camp["exec_count"]],
+        "seed_count_in": [r1_camp["seed_count_in"], r2_camp["seed_count_in"]],
+        "seed_count_out": [r1_camp["seed_count_out"], r2_camp["seed_count_out"]],
     }
 
     # 14b. Reusing a state directory without --resume is refused instead of mixing campaigns
@@ -489,6 +522,155 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         "stop_reason": sig_camp["stop_reason"],
         "exec_count": sig_camp["exec_count"],
     }
+
+    qualify_planted(engine, image, ws, bin_dir, out_root, summary)
+
+
+def _compile_in_image(engine: str, image: str, ws: Path, bin_dir: Path, compiler: str, args: list[str], output: str) -> None:
+    identity = ["--userns=keep-id:uid=1001,gid=1001"] if engine == "podman" else ["--user", f"{os.getuid()}:{os.getgid()}"]
+    cmd = [
+        engine, "run", "--rm", "--pull=never", "--network=none", "--read-only", *identity,
+        "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m",
+        "-v", f"{ws}:/workspace:ro,Z", "-v", f"{bin_dir}:/out:rw,Z",
+        "--entrypoint", compiler, image, *args, "-o", f"/out/{output}",
+    ]
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    require(
+        proc.returncode == 0 and (bin_dir / output).is_file(),
+        f"failed to build {output}: {proc.stderr.decode('utf-8', 'replace')[-400:]}",
+    )
+
+
+def _finding_keys(out: Path) -> dict[str, list[bytes]]:
+    """Group a fuzz job's saved findings by kind ("crash" or "hang") and planted key."""
+    found: dict[str, list[bytes]] = {"crash": [], "hang": []}
+    for item in sorted((out / "results/fuzzing/evidence/crashes").iterdir()):
+        kind = "hang" if item.name.startswith("hang-") else "crash"
+        found[kind].append(item.read_bytes()[:3])
+    return found
+
+
+def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
+    """Run real campaigns against planted bugs: find, triage, reproduce, replay, and replay against a fix."""
+    for name in PLANTED_SOURCES:
+        (ws / name).write_bytes((EXAMPLES_NATIVE / name).read_bytes())
+    planted = ws / "planted"
+    planted.mkdir(mode=0o755)
+    seeds = planted / "seeds"
+    seeds.mkdir(mode=0o755)
+    (seeds / "s1").write_bytes(b"AAAA\n")
+    (seeds / "s2").write_bytes(b"hello\n")
+    _compile_in_image(engine, image, ws, bin_dir, "afl-clang-fast", ["-O1", "/workspace/campaign_file.c"], "campaign_plain")
+    _compile_in_image(engine, image, ws, bin_dir, "afl-clang-fast", ["-O1", "-DSPT_FIXED", "/workspace/campaign_file.c"], "campaign_fixed")
+    _compile_in_image(
+        engine, image, ws, bin_dir, "clang",
+        ["-g", "-O1", "-fsanitize=fuzzer,address,undefined", "/workspace/campaign_libfuzzer.c"], "campaign_lf",
+    )
+    mounts = ["-v", f"{ws}:/workspace:ro,Z"]
+    report: dict = {"libfuzzer_per_bug": {}}
+
+    # P1. Each sanitizer-visible bug: libFuzzer saves exactly that input, triage names the
+    # bug class, and the saved input reproduces against the binary.
+    for key, bug in PLANTED_BUGS.items():
+        if bug["libfuzzer"] is None:
+            continue
+        label = key.decode().lower()
+        key_dir = planted / "keys" / label
+        key_dir.mkdir(mode=0o755, parents=True)
+        (key_dir / "trigger").write_bytes(key + b"\n")
+        lf_out, _rep, _ = _run_case(
+            f"planted-libfuzzer-{label}", engine, image, out_root, mounts,
+            ["fuzz", "--engine", "libfuzzer", "--target", "bin/campaign_lf", "--corpus", f"planted/keys/{label}", "--timeout", "20"],
+            expect_exit=0,
+        )
+        camp = json.loads((lf_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+        found = _finding_keys(lf_out)
+        require(
+            camp["stop_reason"] == "crash_found" and found == {"crash": [key], "hang": []},
+            f"libFuzzer on {key!r}: stop_reason={camp['stop_reason']} findings={found}",
+        )
+        tri_dir = planted / "triage" / label
+        tri_dir.mkdir(mode=0o755, parents=True)
+        (tri_dir / "crash.log").write_bytes((lf_out / "results/fuzzing/raw/libfuzzer.log").read_bytes())
+        crash_file = next((lf_out / "results/fuzzing/evidence/crashes").iterdir())
+        (tri_dir / "crash.input").write_bytes(crash_file.read_bytes())
+        tr_out, _rep, _ = _run_case(
+            f"planted-triage-{label}", engine, image, out_root, mounts,
+            [
+                "triage-log", "--log", f"planted/triage/{label}/crash.log", "--binary", "bin/campaign_lf",
+                "--input", f"planted/triage/{label}/crash.input", "--require-repro",
+            ],
+            expect_exit=0,
+        )
+        tri = json.loads((tr_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())
+        named = (tri["sanitizer"], tri["crash_type"])
+        require(named == bug["libfuzzer"], f"triage named {key!r} as {named}, expected {bug['libfuzzer']}")
+        require(tri["reproduction"]["status"] == "reproduced", f"{key!r} did not reproduce: {tri['reproduction']}")
+        report["libfuzzer_per_bug"][key.decode()] = "/".join(named)
+
+    # P2. libFuzzer finds a planted bug on its own from benign seeds (built with --build-source).
+    disc_out, _rep, _ = _run_case(
+        "planted-libfuzzer-discovery", engine, image, out_root, mounts,
+        ["fuzz", "--engine", "libfuzzer", "--build-source", "campaign_libfuzzer.c", "--corpus", "planted/seeds", "--timeout", "60"],
+        expect_exit=0, timeout=240,
+    )
+    disc = json.loads((disc_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    disc_found = _finding_keys(disc_out)
+    sanitizer_keys = {k for k, b in PLANTED_BUGS.items() if b["libfuzzer"] is not None}
+    require(
+        disc["stop_reason"] == "crash_found" and len(disc_found["crash"]) == 1 and disc_found["crash"][0] in sanitizer_keys,
+        f"libFuzzer discovery: stop_reason={disc['stop_reason']} findings={disc_found}",
+    )
+    report["libfuzzer_discovery"] = {"found": disc_found["crash"][0].decode(), "exec_count": disc["exec_count"]}
+
+    # P3. AFL++ finds the plain build's crashing bugs from benign seeds, and reports nothing else.
+    afl_out, _rep, _ = _run_case(
+        "planted-afl-discovery", engine, image, out_root, mounts,
+        ["fuzz", "--engine", "afl", "--target", "bin/campaign_plain", "--corpus", "planted/seeds", "--timeout", str(PLANTED_AFL_SECONDS)],
+        expect_exit=0, timeout=PLANTED_AFL_SECONDS + 120,
+    )
+    afl = json.loads((afl_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    afl_found = _finding_keys(afl_out)
+    plain_crash_keys = {k for k, b in PLANTED_BUGS.items() if b["plain"] == "crash"}
+    plain_hang_keys = {k for k, b in PLANTED_BUGS.items() if b["plain"] == "hang"}
+    require(set(afl_found["crash"]) <= plain_crash_keys, f"AFL++ saved unexpected crashes: {afl_found['crash']}")
+    require(set(afl_found["hang"]) <= plain_hang_keys, f"AFL++ saved unexpected hangs: {afl_found['hang']}")
+    crash_keys = sorted(set(afl_found["crash"]))
+    require(
+        len(crash_keys) >= PLANTED_AFL_MIN_CRASH_KEYS,
+        f"AFL++ found {len(crash_keys)} of {len(plain_crash_keys)} planted crashes in {PLANTED_AFL_SECONDS}s: {crash_keys}",
+    )
+    require(afl["crash_count"] == len(afl_found["crash"]), "AFL++ crash_count does not match its saved crashes")
+    report["afl_discovery"] = {
+        "crash_keys": [k.decode() for k in crash_keys],
+        "crash_files": len(afl_found["crash"]),
+        "hang_keys": sorted({k.decode() for k in afl_found["hang"]}),
+        "exec_count": afl["exec_count"],
+        "missed_without_sanitizer": sorted(k.decode() for k, b in PLANTED_BUGS.items() if b["plain"] is None),
+    }
+
+    # P4. Every AFL++ crash replays against the plain build, and none against the fixed build.
+    replay_dir = planted / "afl-crashes"
+    replay_dir.mkdir(mode=0o755)
+    for item in sorted((afl_out / "results/fuzzing/evidence/crashes").iterdir()):
+        if item.name.startswith("crash-"):
+            (replay_dir / item.name).write_bytes(item.read_bytes())
+    for label, binary, expect_exit, field in (
+        ("plain", "bin/campaign_plain", 1, "reproduced_count"),
+        ("fixed", "bin/campaign_fixed", 0, "fixed_count"),
+    ):
+        rp_out, _rep, _ = _run_case(
+            f"planted-replay-{label}", engine, image, out_root, mounts,
+            ["replay", "--target", binary, "--cases", "planted/afl-crashes", "--timeout", "5"],
+            expect_exit=expect_exit,
+        )
+        rp = json.loads((rp_out / "results/replay-runner/normalized/replay-result.json").read_bytes())
+        require(
+            rp["case_count"] == len(afl_found["crash"]) and rp[field] == rp["case_count"],
+            f"replay against {label} build: {rp['case_count']} cases, {field}={rp[field]}",
+        )
+    summary["planted_bugs"] = report
 
 
 def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None:

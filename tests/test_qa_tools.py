@@ -63,6 +63,35 @@ def test_parse_sanitizer_logs_all_variants():
     assert qa_tools.parse_sanitizer_log(b"ordinary log line\n")["parse_status"] == "unrecognized"
 
 
+# Lines as libFuzzer 22 / ASan print them for the planted-bug target (campaign_bugs.h).
+LIBFUZZER_NOTE = b"NOTE: libFuzzer has rudimentary signal handlers.\n      Combine libFuzzer with AddressSanitizer or similar for better crash reports.\n"
+
+
+def test_parse_names_double_free_and_bad_free():
+    double = b"==1==ERROR: AddressSanitizer: attempting double-free on 0x71c75cde0050 in thread T0:\n"
+    assert qa_tools.parse_sanitizer_log(double)["crash_type"] == "double-free"
+    bad = b"==1==ERROR: AddressSanitizer: attempting free on address which was not malloc()-ed: 0x7ffd\n"
+    assert qa_tools.parse_sanitizer_log(bad)["crash_type"] == "bad-free"
+
+
+def test_parse_libfuzzer_deadly_signal_is_not_reported_as_asan():
+    log = b"Running: keys/ABR\n==1== ERROR: libFuzzer: deadly signal\n    #0 0x4e8a31 in __sanitizer_print_stack_trace\n" + LIBFUZZER_NOTE + b"SUMMARY: libFuzzer: deadly signal\n"
+    parsed = qa_tools.parse_sanitizer_log(log)
+    assert (parsed["parse_status"], parsed["sanitizer"], parsed["crash_type"]) == ("parsed", "libfuzzer", "deadly-signal")
+    # abort() in a libFuzzer harness exits 77 with no signal, so the text is the only crash evidence.
+    assert qa_tools.has_crash_marker(log.decode())
+
+
+def test_parse_asan_report_wins_over_libfuzzer_note_and_ubsan_line():
+    log = (
+        b"campaign_bugs.h:87:20: runtime error: division by zero\n"
+        b"==1==ERROR: AddressSanitizer: FPE on unknown address 0x5213e5\n" + LIBFUZZER_NOTE
+    )
+    parsed = qa_tools.parse_sanitizer_log(log)
+    assert (parsed["sanitizer"], parsed["crash_type"]) == ("asan", "FPE")
+    assert qa_tools.parse_sanitizer_log(b"AddressSanitizer:DEADLYSIGNAL\n")["crash_type"] == "deadly-signal"
+
+
 def test_triage_crash_log_schema_and_repro_states(tmp_path):
     log_file = tmp_path / "asan.log"
     log_file.write_text(

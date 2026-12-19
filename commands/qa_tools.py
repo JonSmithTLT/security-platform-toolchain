@@ -37,7 +37,8 @@ MANIFEST_EMITTER = ROOT / "common/emit-artifact-manifest.py"
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 FRAME_RE = re.compile(r"^\s*#\d+\s+")
 LOC_RE = re.compile(r"(\S+:\d+:\d+|\S+:\d+)")
-ASAN_ERR_RE = re.compile(r"ERROR: AddressSanitizer:\s*([^\s]+)")
+ASAN_ERR_RE = re.compile(r"ERROR: AddressSanitizer:\s*(?:attempting\s+)?([^\s]+)")
+LIBFUZZER_ERR_RE = re.compile(r"ERROR: libFuzzer:\s*([^\n(]+)")
 UBSAN_ERR_RE = re.compile(r"runtime error:\s*([^\n]+)")
 TSAN_ERR_RE = re.compile(r"WARNING: ThreadSanitizer:\s*([^\n]+)")
 MSAN_ERR_RE = re.compile(r"WARNING: MemorySanitizer:\s*([^\n]+)")
@@ -56,6 +57,7 @@ CRASH_TEXT_MARKERS = (
     "Invalid read of size",
     "Invalid write of size",
     "AddressSanitizer:DEADLYSIGNAL",
+    "ERROR: libFuzzer: deadly signal",
     "Segmentation fault",
     "heap-buffer-overflow",
     "stack-buffer-overflow",
@@ -1184,11 +1186,15 @@ def parse_sanitizer_log(raw_bytes: bytes) -> dict[str, Any]:
     parse_status = "unrecognized"
     limitations: list[str] = []
 
-    if "AddressSanitizer" in text:
+    # Match ASan's own report lines: libFuzzer's crash note also mentions "AddressSanitizer".
+    if "ERROR: AddressSanitizer:" in text or "AddressSanitizer:DEADLYSIGNAL" in text:
         sanitizer = "asan"
         parse_status = "parsed"
         m = ASAN_ERR_RE.search(text)
-        crash_type = m.group(1) if m else "asan-error"
+        crash_type = m.group(1) if m else "deadly-signal"
+        if crash_type == "free":
+            # "attempting free on address which was not malloc()-ed"
+            crash_type = "bad-free"
     elif "UndefinedBehaviorSanitizer" in text or "runtime error:" in text:
         sanitizer = "ubsan"
         parse_status = "parsed"
@@ -1204,6 +1210,11 @@ def parse_sanitizer_log(raw_bytes: bytes) -> dict[str, Any]:
         parse_status = "parsed"
         m = MSAN_ERR_RE.search(text)
         crash_type = "uninitialized-use" if not m else m.group(1).strip()[:80]
+    elif (lf_m := LIBFUZZER_ERR_RE.search(text)) is not None:
+        # libFuzzer's own handler reported the crash (for example abort() without a sanitizer report).
+        sanitizer = "libfuzzer"
+        parse_status = "parsed"
+        crash_type = "-".join(lf_m.group(1).split()).lower()[:80] or "libfuzzer-error"
     elif "Memcheck" in text or "Invalid read" in text or "Invalid write" in text:
         sanitizer = "valgrind"
         parse_status = "parsed"
