@@ -415,6 +415,9 @@ def run_managed(
     cancelled = False
     timed_out = False
 
+    if cancel_event is not None and cancel_event.is_set():
+        return 0, False, "", True
+
     with stdout_path.open("wb") as out_fh:
         popen_kwargs: dict[str, Any] = {
             "cwd": cwd,
@@ -658,7 +661,13 @@ def run_fuzz_native(
     if state_file is not None and state_file.is_symlink():
         raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {state_file}")
     if state_file is not None and state_file.is_file():
-        prev_state = json.loads(state_file.read_text(encoding="utf-8"))
+        try:
+            loaded = json.loads(state_file.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            raise QAToolError("STATE_CORRUPT", f"Cannot parse {state_file}: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise QAToolError("STATE_CORRUPT", f"Expected JSON object in {state_file}")
+        prev_state = loaded
 
     def emit_hb(state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0) -> None:
         if heartbeat_file is None:
@@ -829,12 +838,12 @@ def run_fuzz_native(
                 if afl_run_out.is_symlink():
                     raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink afl state dir: {afl_run_out}")
                 afl_run_out.mkdir(parents=True, exist_ok=True)
-                extra_afl_env["AFL_AUTORESUME"] = "1"
                 existing_queue = afl_run_out / "default/queue"
                 if resume and existing_queue.is_dir() and any(
                     p.is_file() and not p.is_symlink() for p in existing_queue.glob("id:*")
                 ):
                     input_arg = "-"
+                    extra_afl_env["AFL_AUTORESUME"] = "1"
                     resumed = True
                     seed_count = len([p for p in existing_queue.glob("id:*") if p.is_file() and not p.is_symlink()])
                 elif seed_count == 0:
@@ -945,6 +954,11 @@ def run_fuzz_native(
     duration = round(time.monotonic() - started, 3)
     emit_hb(stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count)
     if state_file is not None:
+        prev_total = int(prev_state.get("total_exec_count", 0))
+        if spec.name == "afl" and resumed:
+            total_exec_count = max(prev_total, exec_count)
+        else:
+            total_exec_count = prev_total + exec_count
         write_json_atomic(
             state_file,
             {
@@ -953,7 +967,7 @@ def run_fuzz_native(
                 "target": target_label,
                 "target_sha256": target_sha,
                 "run_count": int(prev_state.get("run_count", 0)) + 1,
-                "total_exec_count": int(prev_state.get("total_exec_count", 0)) + exec_count,
+                "total_exec_count": total_exec_count,
                 "last_job_id": job_id,
                 "last_stop_reason": stop_reason,
                 "updated_at": utc_now(),

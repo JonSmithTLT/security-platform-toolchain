@@ -406,7 +406,13 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     sig_cmd.insert(2, f"--name={cname}")
     sig_cmd.extend(["fuzz", "--engine", "afl", "--target", "bin/afl_target", "--corpus", "seeds", "--timeout", "60"])
     proc = subprocess.Popen(sig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    time.sleep(3.5)
+    # Wait until the container actually starts writing its log before sending SIGTERM.
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and not (sig_out / "logs/fuzzing.log").is_file():
+        if proc.poll() is not None:
+            break
+        time.sleep(0.25)
+    time.sleep(1.5)
     subprocess.run([engine, "kill", "--signal", "TERM", cname], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _stdout, stderr = proc.communicate(timeout=20)
     require(proc.returncode == 0, f"fuzz-afl-sigterm exited {proc.returncode}; stderr={stderr.decode('utf-8', 'replace')[:400]}")
@@ -504,7 +510,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         out_root,
         pstate_mounts,
         [
-            "run", "--builtin-benign", "--mode", "clean", "--max-cases", "2",
+            "run", "--builtin-benign", "--mode", "fault", "--max-cases", "2",
             "--state-dir", "/state", "--resume",
             "--heartbeat-file", "/state/proto-hb.jsonl", "--heartbeat-interval", "1",
         ],
@@ -512,6 +518,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     )
     p1_camp = json.loads((p1_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(p1_camp["resumed"] is False and p1_camp["index_start"] == 1, "expected fresh protocol run1")
+    require(p1_camp["test_case_count"] == 2, f"expected 2 cases in run1, got {p1_camp['test_case_count']}")
     p2_out, _p2_rep, _ = _run_case(
         "protocol-resume-run2",
         engine,
@@ -519,14 +526,15 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         out_root,
         pstate_mounts,
         [
-            "run", "--builtin-benign", "--mode", "clean", "--max-cases", "2",
+            "run", "--builtin-benign", "--mode", "fault", "--max-cases", "2",
             "--state-dir", "/state", "--resume",
             "--heartbeat-file", "/state/proto-hb.jsonl", "--heartbeat-interval", "1",
         ],
         expect_exit=0,
     )
     p2_camp = json.loads((p2_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
-    require(p2_camp["resumed"] is True and p2_camp["index_start"] > 1, "expected resumed protocol run2")
+    require(p2_camp["resumed"] is True and p2_camp["index_start"] == 3, f"expected resumed index_start=3, got {p2_camp['index_start']}")
+    require(p2_camp["test_case_count"] == 2, f"expected 2 cases in run2, got {p2_camp['test_case_count']}")
     pstate_meta = json.loads((proto_state / "protocol-state.json").read_bytes())
     require(pstate_meta["run_count"] == 2, f"expected protocol run_count=2, got {pstate_meta['run_count']}")
     phb_lines = [json.loads(line) for line in proto_hb.read_text(encoding="utf-8").splitlines() if line.strip()]

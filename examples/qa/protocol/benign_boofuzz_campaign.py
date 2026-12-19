@@ -91,16 +91,16 @@ def main() -> int:
 
     session.fuzz()
 
-    test_case_count = int(getattr(session, "total_mutant_index", 0) or 0)
+    abs_index = int(getattr(session, "total_mutant_index", 0) or 0)
+    test_case_count = max(0, abs_index - (index_start - 1))
     failing_ids: list[str] = []
-    # Also inspect the Boofuzz DB directly for deterministic summary output.
+    # Prefer the actual per-run Boofuzz DB row count over the cumulative mutant index.
     conn = sqlite3.connect(str(db_path))
     try:
         cur = conn.cursor()
         tables = {row[0] for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "cases" in tables:
-            db_cases = int(cur.execute("SELECT COUNT(*) FROM cases").fetchone()[0])
-            test_case_count = max(test_case_count, db_cases)
+            test_case_count = int(cur.execute("SELECT COUNT(*) FROM cases").fetchone()[0])
         if "steps" in tables:
             rows = cur.execute(
                 "SELECT DISTINCT test_case_index FROM steps WHERE type = 'fail' ORDER BY test_case_index"

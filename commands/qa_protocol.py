@@ -289,7 +289,13 @@ def _run_campaign(args: argparse.Namespace) -> int:
             if state_file is not None and state_file.is_symlink():
                 raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {state_file}")
             if state_file is not None and state_file.is_file():
-                prev_state = json.loads(state_file.read_text(encoding="utf-8"))
+                try:
+                    loaded_state = json.loads(state_file.read_text(encoding="utf-8"))
+                except (ValueError, OSError) as exc:
+                    raise qa_tools.QAToolError("STATE_CORRUPT", f"Cannot parse {state_file}: {exc}") from exc
+                if not isinstance(loaded_state, dict):
+                    raise qa_tools.QAToolError("STATE_CORRUPT", f"Expected JSON object in {state_file}")
+                prev_state = loaded_state
                 if args.resume:
                     if prev_state.get("protocol") != args.protocol:
                         raise qa_tools.QAToolError(
