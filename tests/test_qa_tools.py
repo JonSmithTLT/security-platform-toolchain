@@ -127,6 +127,39 @@ def test_triage_crash_log_schema_and_repro_states(tmp_path):
     assert status2 == "failure"
 
 
+def test_replay_and_triage_reproduction_let_asan_report_abort(tmp_path):
+    # Without handle_abort=1, ASan ignores SIGABRT, so abort() and failed assert() in an ASan build
+    # leave an empty log that triage-log can only call malformed.
+    target = _exe(
+        tmp_path / "abort.sh",
+        "#!/bin/sh\necho \"options=$ASAN_OPTIONS\" >&2\nkill -ABRT $$\n",
+    )
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    (cases / "crash-1").write_bytes(b"ABR")
+    out = tmp_path / "out"
+    with (tmp_path / "r.log").open("w", encoding="utf-8") as ls:
+        res, _st = qa_tools.replay_cases(
+            target, cases, timeout_seconds=5, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=ls,
+        )
+    assert res["results"][0]["status"] == "still_repro"
+    assert "handle_abort=1" in res["results"][0]["stderr"]
+
+    log = tmp_path / "crash.log"
+    log.write_text("==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0\n", encoding="utf-8")
+    tri_out = tmp_path / "tri"
+    with (tmp_path / "t.log").open("w", encoding="utf-8") as ls:
+        triage, status = qa_tools.triage_crash_log(
+            log, binary_path=target, crash_input_path=cases / "crash-1", require_repro=True,
+            raw_dir=tri_out / "raw", normalized_dir=tri_out / "norm", report_dir=tri_out / "rep", log_stream=ls,
+        )
+    assert status == "success"
+    assert (triage["sanitizer"], triage["crash_type"]) == ("asan", "ABRT")
+    assert triage["reproduction"]["status"] == "reproduced"
+    assert "handle_abort=1" in (tri_out / "raw" / "repro.log").read_text(encoding="utf-8")
+
+
 def test_replay_cases_zero_and_mixed(tmp_path):
     target = tmp_path / "dummy.py"
     target.write_text(

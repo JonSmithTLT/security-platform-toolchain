@@ -21,7 +21,7 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 - **`replay`** (`28`): Replays every regular non-symlink file in `--cases` against `--target` (optional `--valgrind`). Emits a 1:1 entry per case in `replay-result.json`, distinguishing `fixed`, `still_repro`, and `environment_error` (including timeouts and zero-case directories).
 - **`fixtures`** (`29`): Supports `--mode deduplicate`, `--mode merge`, and `--mode minimise` (`afl-cmin`). Operates on copies, disambiguates filename collisions deterministically, and verifies input directory immutability via before/after SHA-256 manifests.
 
-`triage-log` names an ASan report by its own `ERROR: AddressSanitizer:` line (`attempting double-free` is `double-free`, `attempting free` is `bad-free`). A crash that only libFuzzer's handler reports, such as `abort()` or a failed `assert()` in a harness, is `sanitizer: "libfuzzer"`, `crash_type: "deadly-signal"`. That line also counts as a reproduced crash, because libFuzzer exits 77 without a signal.
+`triage-log` names an ASan report by its own `ERROR: AddressSanitizer:` line (`attempting double-free` is `double-free`, `attempting free` is `bad-free`). `replay` and `triage-log`'s reproduction run targets with `ASAN_OPTIONS=abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1`, so in an ASan build `abort()` and a failed `assert()` print an ASan `ABRT` report with a stack; without `handle_abort=1` they leave no report and `triage-log` calls the empty log `malformed`. Fuzzing keeps ASan's defaults. A crash that only libFuzzer's handler reports, such as `abort()` or a failed `assert()` in a harness, is `sanitizer: "libfuzzer"`, `crash_type: "deadly-signal"`. That line also counts as a reproduced crash, because libFuzzer exits 77 without a signal.
 
 ### Planted-bug campaign target
 
@@ -35,27 +35,30 @@ What the target shows about the image:
 | `UAF` | read after free | `asan` / `heap-use-after-free` | not detected | `asan` / `heap-use-after-free` |
 | `SBO` | stack read overflow | `asan` / `stack-buffer-overflow` | not detected | `asan` / `stack-buffer-overflow` |
 | `DFR` | double free | `asan` / `double-free` | crash (glibc abort) | `asan` / `double-free` |
-| `NUL` | write through NULL | `asan` / `SEGV` | crash | never fires (GCC deletes the store) |
+| `NUL` | write through NULL | `asan` / `SEGV` | crash | `asan` / `SEGV` (needs `-fno-delete-null-pointer-checks`) |
 | `DIV` | integer divide by zero | `asan` / `FPE` | crash | `asan` / `FPE` |
-| `ABR` | `abort()` | `libfuzzer` / `deadly-signal` | crash | crash, `unknown` (no report text) |
+| `ABR` | `abort()` | `libfuzzer` / `deadly-signal` | crash | `asan` / `ABRT` |
 | `LOP` | endless loop | not built | hang | not built |
 
-`qa-native fuzz --engine afl --build-source` compiles without a sanitizer, so AFL++ campaigns miss memory bugs that do not fault on their own. When those matter, build the AFL++ target with a sanitizer first and pass it with `--target`: built with `AFL_USE_ASAN=1 afl-clang-fast` inside the image, the planted target let AFL++ find `UAF` and `SBO` in 30-second campaigns, at about a fifth of the speed. On the lab Docker host AFL++ ran about 3,000 executions a second and found between one and four of its four crashing bugs in 30 seconds, so the qualification requires at least one; libFuzzer found a bug in under a second every time.
+`qa-native fuzz --engine afl --build-source` compiles without a sanitizer, so AFL++ campaigns miss memory bugs that do not fault on their own. When those matter, build the AFL++ target with a sanitizer first and pass it with `--target`: built with `AFL_USE_ASAN=1 afl-clang-fast` inside the image, the planted target let AFL++ find `UAF` and `SBO` in 30-second campaigns, at about a fifth of the speed. On the lab Docker host AFL++ ran about 3,000 executions a second; in 30 seconds it found between none and three of its four crashing bugs (11 runs, one found none), and in 60 seconds between two and four (4 runs), so the qualification runs it for 60 seconds and requires at least one; libFuzzer found a bug in under a second every time.
 
 #### Code that only builds with GCC
 
-libFuzzer needs clang. For code that only builds with GCC, use AFL++'s GCC plugin with GCC's AddressSanitizer, and keep the libFuzzer-style harness: `-fsanitize=fuzzer` makes `afl-gcc-fast` link AFL++'s own driver, which runs many inputs in one process (persistent mode).
+libFuzzer needs clang. For code that only builds with GCC, use AFL++'s GCC plugin with GCC's AddressSanitizer, and keep the libFuzzer-style harness: `-fsanitize=fuzzer` makes `afl-gcc-fast` link AFL++'s own driver (`libAFLDriver.a`), which runs many inputs in one process.
 
 ```bash
 # inside qa-native, or any image with the same GCC and AFL++ build
-AFL_USE_ASAN=1 afl-gcc-fast -g -O1 -fsanitize=fuzzer harness.c -o bin/harness_gcc   # fuzz this
-AFL_USE_ASAN=1 afl-gcc-fast -g -O1 replay_main.c -o bin/replay_gcc                  # replay and triage
+export AFL_USE_ASAN=1
+afl-gcc-fast -g -O1 -fno-delete-null-pointer-checks -fsanitize=fuzzer harness.c -o bin/harness_gcc  # fuzz this
+afl-gcc-fast -g -O1 -fno-delete-null-pointer-checks replay_main.c -o bin/replay_gcc                 # replay and triage
 qa-native fuzz --engine afl --target bin/harness_gcc --corpus seeds --timeout 3600
 ```
 
-On the planted target, the harness build ran about 19,000 executions a second and found __GCC_FOUND__ in 30 seconds; a file-input build of the same code ran about 1,300 a second and found two or three. The qualification requires __GCC_MIN__ (`PLANTED_GCC_MIN_CRASH_KEYS`), replays every crash against the GCC ASan file build and its patched copy, and triages each bug from the output replay captured. GCC 8.5 deletes the planted write through NULL as undefined behaviour, so that bug never fires in a GCC build: optimisation can remove real undefined behaviour the same way, so build fuzz targets at `-O1` or lower. A plain `abort()` leaves ASan nothing to report, so `triage-log` names it `unknown` but still reproduces it.
+On the lab Docker host the planted harness build ran about 17,000 executions a second and found five or six of its six reachable bugs in each of eight 30-second campaigns, including all three that only ASan sees. A file-input build of the same code (one process per input) ran about 1,300 a second and found two or three. The qualification (`qualify_planted_gcc`) requires at least three bugs (`PLANTED_GCC_MIN_CRASH_KEYS`), one of them ASan-only, replays every crash against the GCC ASan file build and its patched copy, and triages each bug from the output replay captured.
 
-AFL++ `v5.03c` does not build its GCC plugin against GCC releases before 10 (it reads a coroutine field GCC 8 lacks). The Dockerfile replaces that one check with `false`, which is exact for GCC 8 (no coroutines), and builds the plugin with `gcc`/`g++`; the plugin's own self-test runs during the image build.
+GCC removes a store through a pointer it can prove is NULL as undefined behaviour, even at `-O1`, so without `-fno-delete-null-pointer-checks` the planted write through NULL never fires. Real code can lose a crash the same way; the flag keeps such stores.
+
+AFL++ `v5.03c` does not build its GCC plugin against GCC releases before 10 (it reads a coroutine field GCC 8 lacks). The Dockerfile replaces that one check with `false`, which is exact for GCC 8 (no coroutines), and builds the plugin with `gcc`/`g++`; the plugin's own instrumentation self-test runs during the image build.
 
 `triage-log` and `fixtures --mode deduplicate|merge` use only the Python 3.11 standard library and can also run directly on a host without a container. In host mode, `--log` and `--input` accept explicit caller paths directly (container deployments rely on read-only `/workspace` mounts to bound access):
 

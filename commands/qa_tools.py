@@ -142,6 +142,13 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Replay and triage reproduction run a crashing input once, so ASan should report every deadly signal.
+# handle_abort=1 makes abort() and failed assert() print an ASan report with a stack, which triage-log
+# needs; without it a plain abort() leaves an empty log (GCC builds, AFL++ targets). Fuzzing keeps
+# ASan's defaults, so this does not change what a campaign counts as a crash.
+REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
+
+
 def clean_env(work_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     tmp_dir = work_dir / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -1315,7 +1322,7 @@ def _attempt_reproduction(
         env = clean_env(
             work_dir,
             {
-                "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0",
+                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
             },
         )
@@ -1548,7 +1555,7 @@ def replay_cases(
         env = clean_env(
             work_dir,
             {
-                "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0",
+                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
             },
         )

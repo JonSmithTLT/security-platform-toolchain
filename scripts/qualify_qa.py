@@ -19,17 +19,17 @@ EXAMPLES_NATIVE = ROOT / "examples/qa/native"
 # The planted-bug campaign target (examples/qa/native/campaign_bugs.h). For each key:
 # - "libfuzzer": what triage names in the clang libFuzzer (ASan + UBSan) build, as (sanitizer, crash_type);
 # - "plain": what the plain AFL++ build does: "crash", "hang", or None (silent without a sanitizer);
-# - "gcc": what triage names, from replay's output, in the GCC 8.5 + ASan build made with afl-gcc-fast,
-#   or None if that build never fires the bug (GCC deletes the planted NULL store; the hang is not checked).
-#   ABR is ("unknown", "unknown"): ASan does not report abort(), so the log is empty; reproduction still works.
+# - "gcc": what triage names, from replay's output, in the GCC 8.5 + ASan build made with afl-gcc-fast
+#   (GCC_FUZZ_FLAGS), or None if that build has no such bug (the hang is not built into the harness).
+#   ABR is ("asan", "ABRT") because replay runs targets with ASan's handle_abort=1.
 PLANTED_BUGS: dict[bytes, dict] = {
     b"HOF": {"libfuzzer": ("asan", "heap-buffer-overflow"), "plain": None, "gcc": ("asan", "heap-buffer-overflow")},
     b"UAF": {"libfuzzer": ("asan", "heap-use-after-free"), "plain": None, "gcc": ("asan", "heap-use-after-free")},
     b"SBO": {"libfuzzer": ("asan", "stack-buffer-overflow"), "plain": None, "gcc": ("asan", "stack-buffer-overflow")},
     b"DFR": {"libfuzzer": ("asan", "double-free"), "plain": "crash", "gcc": ("asan", "double-free")},
-    b"NUL": {"libfuzzer": ("asan", "SEGV"), "plain": "crash", "gcc": None},
+    b"NUL": {"libfuzzer": ("asan", "SEGV"), "plain": "crash", "gcc": ("asan", "SEGV")},
     b"DIV": {"libfuzzer": ("asan", "FPE"), "plain": "crash", "gcc": ("asan", "FPE")},
-    b"ABR": {"libfuzzer": ("libfuzzer", "deadly-signal"), "plain": "crash", "gcc": ("unknown", "unknown")},
+    b"ABR": {"libfuzzer": ("libfuzzer", "deadly-signal"), "plain": "crash", "gcc": ("asan", "ABRT")},
     b"LOP": {"libfuzzer": None, "plain": "hang", "gcc": None},
 }
 PLANTED_SOURCES = ("campaign_bugs.h", "campaign_libfuzzer.c", "campaign_file.c")
@@ -37,9 +37,14 @@ PLANTED_SOURCES = ("campaign_bugs.h", "campaign_libfuzzer.c", "campaign_file.c")
 # On the Docker lab host (~3k execs/s) 30 s found 1-3 of the 4 in each of 5 runs, so the floor
 # is 1; the summary and the log record which were found.
 PLANTED_AFL_MIN_CRASH_KEYS = 1
-PLANTED_AFL_SECONDS = 30
+PLANTED_AFL_SECONDS = 60
 # AFL++ on the GCC build with the libFuzzer-style harness (persistent mode); see qualify_planted_gcc.
-PLANTED_GCC_MIN_CRASH_KEYS = 1
+PLANTED_GCC_MIN_CRASH_KEYS = 3
+PLANTED_GCC_SECONDS = 30
+# GCC deletes a store through a pointer it can prove is NULL, even at -O1; keep it so the bug can fire.
+GCC_FUZZ_FLAGS = ["-g", "-O1", "-fno-delete-null-pointer-checks"]
+# Bugs only a sanitizer sees: the GCC campaign must find at least one, or ASan is not doing its job.
+SANITIZER_ONLY_KEYS = {b"HOF", b"UAF", b"SBO"}
 
 
 def require(condition: bool, reason: str) -> None:
@@ -730,20 +735,20 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
     mounts = ["-v", f"{ws}:/workspace:ro,Z"]
     asan = {"AFL_USE_ASAN": "1"}
     _compile_in_image(
-        engine, image, ws, bin_dir, "afl-gcc-fast", ["-g", "-O1", "-fsanitize=fuzzer", "/workspace/campaign_libfuzzer.c"],
+        engine, image, ws, bin_dir, "afl-gcc-fast", [*GCC_FUZZ_FLAGS, "-fsanitize=fuzzer", "/workspace/campaign_libfuzzer.c"],
         "gcc_driver", asan,
     )
-    _compile_in_image(engine, image, ws, bin_dir, "afl-gcc-fast", ["-g", "-O1", "/workspace/campaign_file.c"], "gcc_asan", asan)
+    _compile_in_image(engine, image, ws, bin_dir, "afl-gcc-fast", [*GCC_FUZZ_FLAGS, "/workspace/campaign_file.c"], "gcc_asan", asan)
     _compile_in_image(
-        engine, image, ws, bin_dir, "afl-gcc-fast", ["-g", "-O1", "-DSPT_FIXED", "/workspace/campaign_file.c"], "gcc_fixed", asan,
+        engine, image, ws, bin_dir, "afl-gcc-fast", [*GCC_FUZZ_FLAGS, "-DSPT_FIXED", "/workspace/campaign_file.c"], "gcc_fixed", asan,
     )
     gcc_crash_keys = {k for k, b in PLANTED_BUGS.items() if b["gcc"] is not None}
 
     # G1. AFL++ finds GCC-visible bugs from benign seeds and saves no crash outside them.
     g_out, _rep, _ = _run_case(
         "planted-gcc-afl-discovery", engine, image, out_root, mounts,
-        ["fuzz", "--engine", "afl", "--target", "bin/gcc_driver", "--corpus", "planted/seeds", "--timeout", str(PLANTED_AFL_SECONDS)],
-        expect_exit=0, timeout=PLANTED_AFL_SECONDS + 120,
+        ["fuzz", "--engine", "afl", "--target", "bin/gcc_driver", "--corpus", "planted/seeds", "--timeout", str(PLANTED_GCC_SECONDS)],
+        expect_exit=0, timeout=PLANTED_GCC_SECONDS + 120,
     )
     g_camp = json.loads((g_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     g_found = _finding_keys(g_out)
@@ -751,8 +756,9 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
     g_keys = sorted(set(g_found["crash"]))
     require(
         len(g_keys) >= PLANTED_GCC_MIN_CRASH_KEYS,
-        f"AFL++ (GCC) found {len(g_keys)} of {len(gcc_crash_keys)} planted crashes in {PLANTED_AFL_SECONDS}s: {g_keys}",
+        f"AFL++ (GCC) found {len(g_keys)} of {len(gcc_crash_keys)} planted crashes in {PLANTED_GCC_SECONDS}s: {g_keys}",
     )
+    require(set(g_keys) & SANITIZER_ONLY_KEYS, f"AFL++ (GCC) found no ASan-only bug ({sorted(SANITIZER_ONLY_KEYS)}): {g_keys}")
     require(g_camp["crash_count"] == len(g_found["crash"]), "AFL++ (GCC) crash_count does not match its saved crashes")
 
     # G2. Every crash replays against the GCC ASan build, and none against the patched build.
