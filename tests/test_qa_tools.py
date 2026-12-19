@@ -812,6 +812,30 @@ def test_afl_killed_after_its_stop_grace_is_not_a_completed_campaign(tmp_path, m
     assert "was killed" in log
 
 
+def test_libfuzzer_campaign_ends_at_its_budget_on_the_monotonic_clock(tmp_path):
+    # libFuzzer reads -max_total_time on the wall clock, so it is only a far backstop: qa-native
+    # sends SIGTERM at the budget, and libFuzzer prints its final stats and exits 72.
+    target = _exe(
+        tmp_path / "lf_until_term",
+        "#!/bin/bash\n"
+        'printf "%s\\n" "$@" > "$(dirname "$0")/lf-args"\n'
+        "trap 'echo \"==1== libFuzzer: run interrupted; exiting\"; "
+        "echo \"stat::number_of_executed_units: 31337\"; exit 72' TERM\n"
+        "while :; do sleep 0.1; done\n",
+    )
+    out = tmp_path / "lf"
+    with (tmp_path / "lf.log").open("w", encoding="utf-8") as log:
+        campaign, status = qa_tools.run_fuzz_native(
+            "libfuzzer", target_path=target, build_source=None, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=2, max_runs=None, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id="job-lf",
+        )
+    args = (tmp_path / "lf-args").read_text(encoding="utf-8").split()
+    assert "-max_total_time=64" in args  # the backstop, far past the 2 s budget
+    assert (campaign["stop_reason"], status, campaign["exec_count"]) == ("completed", "success", 31337)
+    assert campaign["ended_early"] is False and 2 <= campaign["engine_seconds"] < 8
+
+
 def test_afl_started_fuzzing_finds_a_marker_across_chunks(tmp_path):
     log = tmp_path / "afl.log"
     log.write_bytes(b"x" * 10 + b"Entering queue cycle 1\n")

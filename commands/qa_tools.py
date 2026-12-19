@@ -147,6 +147,8 @@ def utc_now() -> str:
 # needs; without it a plain abort() leaves an empty log (GCC builds, AFL++ targets). Fuzzing keeps
 # ASan's defaults, so this does not change what a campaign counts as a crash.
 # afl-fuzz writes its stats and fastresume.bin after SIGTERM; give it time before SIGKILL.
+# libFuzzer only prints its final stats.
+LIBFUZZER_STOP_GRACE_SECONDS = 5.0
 AFL_STOP_GRACE_SECONDS = 15.0
 
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
@@ -962,7 +964,9 @@ def run_fuzz_native(
                 str(binary),
                 str(live_corpus),
                 f"-artifact_prefix={out_dir}/",
-                f"-max_total_time={timeout_seconds}",
+                # libFuzzer measures -max_total_time on the wall clock, so it is only a far backstop;
+                # qa-native ends the run at the budget on the monotonic clock (see run_managed).
+                f"-max_total_time={timeout_seconds * 2 + 60}",
                 "-print_final_stats=1",
             ]
             if max_runs is not None:
@@ -986,15 +990,17 @@ def run_fuzz_native(
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
+            # At the budget libFuzzer gets SIGTERM: it prints its final stats and exits (code 72).
             rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
                 env=run_env,
-                timeout=timeout_seconds + 20,
+                timeout=timeout_seconds,
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
                 heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
+                stop_grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
             )
             engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
@@ -1016,9 +1022,12 @@ def run_fuzz_native(
             elif cancelled:
                 stop_reason = "cancelled"
                 job_status = "success"
-            elif timed_out or rc == 124:
+            elif timed_out and exec_count > 0 and not sig:
+                stop_reason = "completed"  # qa-native ended it at its time budget
+                job_status = "success"
+            elif timed_out:
                 stop_reason = "timeout"
-                job_status = "success" if exec_count > 0 else "error"
+                job_status = "error"
             elif rc == 0 and exec_count > 0:
                 stop_reason = "completed"
                 job_status = "success"
