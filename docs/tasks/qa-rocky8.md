@@ -4,7 +4,7 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 
 | Image | Recipe | Covers | Key contents |
 |---|---|---|---|
-| `qa-native` | `images/fuzzing/Dockerfile.rocky8` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM source-only mode), `gdb`, `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
+| `qa-native` | `images/fuzzing/Dockerfile.rocky8` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM mode and GCC 8.5 plugin), `gdb`, `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
 | `qa-protocol` | `images/protocol-fuzzing/Dockerfile.rocky8` | `26 protocol-fuzzing` | Isolated `/opt/spt/venv` with `boofuzz==0.4.2` and `scapy==2.8.0`, `socat`, `sqlite`, `tcpdump`, stdlib `commands/qa_tools.py` |
 
 ## Engines and expansion
@@ -12,7 +12,7 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 `ENGINE_REGISTRY` in `commands/qa_tools.py` keeps engine dispatch extensible:
 
 - **`libfuzzer`** (`first-class`): Rocky 8.10 `clang` + `compiler-rt` (`-fsanitize=fuzzer,address,undefined`).
-- **`afl`** (`first-class`): Pinned AFL++ `v5.03c` (`dbaf11913c1b2702dee5b4d3dcfffd52f1defe50`, SHA-256 verified at build time).
+- **`afl`** (`first-class`): Pinned AFL++ `v5.03c` (`dbaf11913c1b2702dee5b4d3dcfffd52f1defe50`, SHA-256 verified at build time). Targets are built with `afl-clang-fast` (LLVM mode) or, for code that only builds with GCC, `afl-gcc-fast` / `afl-g++-fast` (the GCC plugin, built against Rocky's GCC 8.5).
 - **`honggfuzz`** (`deferred`): Kept in the registry so future engines can be added cleanly; requesting it returns exit code `2` with `error_code: "ENGINE_DEFERRED"`.
 
 ## Optional QA commands (`qa-native`)
@@ -29,18 +29,33 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 
 What the target shows about the image:
 
-| Key | Bug | libFuzzer (ASan + UBSan) | AFL++ (`afl-clang-fast`, no sanitizer) |
-| --- | --- | --- | --- |
-| `HOF` | heap read overflow | `asan` / `heap-buffer-overflow` | not detected |
-| `UAF` | read after free | `asan` / `heap-use-after-free` | not detected |
-| `SBO` | stack read overflow | `asan` / `stack-buffer-overflow` | not detected |
-| `DFR` | double free | `asan` / `double-free` | crash (glibc abort) |
-| `NUL` | write through NULL | `asan` / `SEGV` | crash |
-| `DIV` | integer divide by zero | `asan` / `FPE` | crash |
-| `ABR` | `abort()` | `libfuzzer` / `deadly-signal` | crash |
-| `LOP` | endless loop | not built | hang |
+| Key | Bug | libFuzzer (ASan + UBSan) | AFL++ (`afl-clang-fast`, no sanitizer) | AFL++ (`afl-gcc-fast`, GCC ASan) |
+| --- | --- | --- | --- | --- |
+| `HOF` | heap read overflow | `asan` / `heap-buffer-overflow` | not detected | `asan` / `heap-buffer-overflow` |
+| `UAF` | read after free | `asan` / `heap-use-after-free` | not detected | `asan` / `heap-use-after-free` |
+| `SBO` | stack read overflow | `asan` / `stack-buffer-overflow` | not detected | `asan` / `stack-buffer-overflow` |
+| `DFR` | double free | `asan` / `double-free` | crash (glibc abort) | `asan` / `double-free` |
+| `NUL` | write through NULL | `asan` / `SEGV` | crash | never fires (GCC deletes the store) |
+| `DIV` | integer divide by zero | `asan` / `FPE` | crash | `asan` / `FPE` |
+| `ABR` | `abort()` | `libfuzzer` / `deadly-signal` | crash | crash, `unknown` (no report text) |
+| `LOP` | endless loop | not built | hang | not built |
 
 `qa-native fuzz --engine afl --build-source` compiles without a sanitizer, so AFL++ campaigns miss memory bugs that do not fault on their own. When those matter, build the AFL++ target with a sanitizer first and pass it with `--target`: built with `AFL_USE_ASAN=1 afl-clang-fast` inside the image, the planted target let AFL++ find `UAF` and `SBO` in 30-second campaigns, at about a fifth of the speed. On the lab Docker host AFL++ ran about 3,000 executions a second and found between one and four of its four crashing bugs in 30 seconds, so the qualification requires at least one; libFuzzer found a bug in under a second every time.
+
+#### Code that only builds with GCC
+
+libFuzzer needs clang. For code that only builds with GCC, use AFL++'s GCC plugin with GCC's AddressSanitizer, and keep the libFuzzer-style harness: `-fsanitize=fuzzer` makes `afl-gcc-fast` link AFL++'s own driver, which runs many inputs in one process (persistent mode).
+
+```bash
+# inside qa-native, or any image with the same GCC and AFL++ build
+AFL_USE_ASAN=1 afl-gcc-fast -g -O1 -fsanitize=fuzzer harness.c -o bin/harness_gcc   # fuzz this
+AFL_USE_ASAN=1 afl-gcc-fast -g -O1 replay_main.c -o bin/replay_gcc                  # replay and triage
+qa-native fuzz --engine afl --target bin/harness_gcc --corpus seeds --timeout 3600
+```
+
+On the planted target, the harness build ran about 19,000 executions a second and found __GCC_FOUND__ in 30 seconds; a file-input build of the same code ran about 1,300 a second and found two or three. The qualification requires __GCC_MIN__ (`PLANTED_GCC_MIN_CRASH_KEYS`), replays every crash against the GCC ASan file build and its patched copy, and triages each bug from the output replay captured. GCC 8.5 deletes the planted write through NULL as undefined behaviour, so that bug never fires in a GCC build: optimisation can remove real undefined behaviour the same way, so build fuzz targets at `-O1` or lower. A plain `abort()` leaves ASan nothing to report, so `triage-log` names it `unknown` but still reproduces it.
+
+AFL++ `v5.03c` does not build its GCC plugin against GCC releases before 10 (it reads a coroutine field GCC 8 lacks). The Dockerfile replaces that one check with `false`, which is exact for GCC 8 (no coroutines), and builds the plugin with `gcc`/`g++`; the plugin's own self-test runs during the image build.
 
 `triage-log` and `fixtures --mode deduplicate|merge` use only the Python 3.11 standard library and can also run directly on a host without a container. In host mode, `--log` and `--input` accept explicit caller paths directly (container deployments rely on read-only `/workspace` mounts to bound access):
 

@@ -103,7 +103,7 @@ ENGINE_REGISTRY: dict[str, EngineSpec] = {
         compiler="afl-clang-fast",
         instrumentation="afl++",
         sanitizers=(),
-        detail="Pinned AFL++ v5.03c source-only LLVM mode",
+        detail="Pinned AFL++ v5.03c: LLVM mode (afl-clang-fast) and GCC 8.5 plugin (afl-gcc-fast, afl-g++-fast)",
     ),
     "honggfuzz": EngineSpec(
         name="honggfuzz",

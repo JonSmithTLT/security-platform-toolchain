@@ -120,7 +120,9 @@ def _doctor_info() -> dict[str, Any]:
     }
     tools = {
         tool: shutil.which(tool) or ""
-        for tool in ("clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-cmin", "gdb", "valgrind", "strace")
+        for tool in (
+            "clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-gcc-fast", "afl-g++-fast", "afl-cmin", "gdb", "valgrind", "strace"
+        )
     }
     afl_ver = AFL_VERSION.read_text(encoding="utf-8", errors="replace").strip() if AFL_VERSION.is_file() else ""
     rpm_count = (
