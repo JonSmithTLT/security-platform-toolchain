@@ -9,10 +9,12 @@ import json
 import os
 import platform
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -157,6 +159,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--timeout", type=int, default=45, help="Campaign timeout in seconds")
     run.add_argument("--pcap", action="store_true", help="Attempt optional loopback pcap capture")
     run.add_argument("--require-pcap", action="store_true", help="Fail if pcap capture is unavailable")
+    run.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
+    run.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
+    run.add_argument("--heartbeat-file", type=Path, default=None, help="Optional JSONL progress heartbeat file")
+    run.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
     run.add_argument("--workspace", type=Path, default=None)
     run.add_argument("--artifacts-dir", type=Path, default=None)
 
@@ -181,6 +187,11 @@ def _doctor_info() -> dict[str, Any]:
         "rpm_count": len(RPM_LIST.read_text(encoding="utf-8", errors="replace").splitlines()) if RPM_LIST.is_file() else 0,
         "pip_count": len(PIP_LIST.read_text(encoding="utf-8", errors="replace").splitlines()) if PIP_LIST.is_file() else 0,
         "builtin_examples": BUILTIN_PROTOCOL_EXAMPLES.is_dir(),
+        "lifecycle": {
+            "graceful_sigterm": True,
+            "state_resume": True,
+            "heartbeat_jsonl": True,
+        },
     }
 
 
@@ -239,7 +250,17 @@ def _run_campaign(args: argparse.Namespace) -> int:
         "findings": [],
     }
     log_path = logs_dir / "protocol-fuzzing.log"
-    with log_path.open("x", encoding="utf-8") as log_stream:
+    cancel_event = threading.Event()
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    prev_sigint = signal.getsignal(signal.SIGINT)
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        cancel_event.set()
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    try:
+      with log_path.open("x", encoding="utf-8") as log_stream:
         target_proc: subprocess.Popen[bytes] | None = None
         pcap_proc: subprocess.Popen[bytes] | None = None
         try:
@@ -252,6 +273,49 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 raise qa_tools.QAToolError("BAD_MAX_CASES", "--max-cases must be between 1 and 500")
             if args.timeout < 1 or args.timeout > 600:
                 raise qa_tools.QAToolError("BAD_TIMEOUT", "--timeout must be between 1 and 600")
+            if args.heartbeat_interval < 0.5:
+                raise qa_tools.QAToolError("BAD_HEARTBEAT_INTERVAL", "--heartbeat-interval must be >= 0.5")
+            if args.resume and args.state_dir is None:
+                raise qa_tools.QAToolError("RESUME_REQUIRES_STATE_DIR", "--resume requires --state-dir")
+            if args.state_dir is not None and (args.state_dir.is_symlink() or not args.state_dir.is_dir()):
+                raise qa_tools.QAToolError("STATE_DIR_INVALID", f"--state-dir must be an existing directory: {args.state_dir}")
+            if args.heartbeat_file is not None and args.heartbeat_file.is_symlink():
+                raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {args.heartbeat_file}")
+
+            resumed = False
+            index_start = 1
+            prev_state: dict[str, Any] = {}
+            state_file = args.state_dir / "protocol-state.json" if args.state_dir is not None else None
+            if state_file is not None and state_file.is_symlink():
+                raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {state_file}")
+            if state_file is not None and state_file.is_file():
+                prev_state = json.loads(state_file.read_text(encoding="utf-8"))
+                if args.resume:
+                    if prev_state.get("protocol") != args.protocol:
+                        raise qa_tools.QAToolError(
+                            "RESUME_MISMATCH",
+                            "Existing protocol-state.json does not match requested --protocol",
+                        )
+                    index_start = int(prev_state.get("last_case_index", 0)) + 1
+                    resumed = True
+
+            def _emit_hb(state_label: str, elapsed: float, cases: int = 0, failures: int = 0) -> None:
+                if args.heartbeat_file is None:
+                    return
+                qa_tools.append_heartbeat(
+                    args.heartbeat_file,
+                    {
+                        "timestamp": qa_tools.utc_now(),
+                        "job_id": args.job_id,
+                        "tool": "protocol-fuzzing",
+                        "protocol": args.protocol,
+                        "state": state_label,
+                        "elapsed_seconds": elapsed,
+                        "test_case_count": cases,
+                        "failure_count": failures,
+                        "resumed": resumed,
+                    },
+                )
 
             port = args.port
             if port == 0:
@@ -321,17 +385,33 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 str(args.max_cases),
             ]
             if args.builtin_benign:
-                campaign_cmd.extend(["--mode", args.mode])
-            print(f"--- run boofuzz ({args.protocol} {args.host}:{port}) ---", file=log_stream, flush=True)
-            rc, timed_out, _ = qa_tools.run_bounded(
+                campaign_cmd.extend(["--mode", args.mode, "--index-start", str(index_start)])
+
+            _emit_hb("running", 0.0)
+
+            def _proto_hb(elapsed: float) -> None:
+                dbs = sorted(boofuzz_out.glob("*.db"))
+                c_count, f_count = 0, 0
+                if dbs and not dbs[0].is_symlink() and dbs[0].is_file():
+                    try:
+                        c_count, f_count, _ = _inspect_boofuzz_db(dbs[0])
+                    except sqlite3.Error:
+                        pass
+                _emit_hb("running", elapsed, cases=c_count, failures=f_count)
+
+            print(f"--- run boofuzz ({args.protocol} {args.host}:{port}, resumed={resumed}, index_start={index_start}) ---", file=log_stream, flush=True)
+            rc, timed_out, _sig, cancelled = qa_tools.run_managed(
                 campaign_cmd,
                 cwd=boofuzz_out,
                 env=qa_tools.clean_env(raw_dir),
                 timeout=args.timeout,
                 stdout_path=boofuzz_log,
+                cancel_event=cancel_event,
+                heartbeat_cb=_proto_hb if args.heartbeat_file is not None else None,
+                heartbeat_interval=args.heartbeat_interval,
             )
             qa_tools.echo_bounded(boofuzz_log, log_stream)
-            if timed_out or rc != 0:
+            if not cancelled and (timed_out or rc != 0):
                 raise qa_tools.QAToolError(
                     "BOOFUZZ_FAILED",
                     f"Boofuzz campaign failed (exit={rc}, timeout={timed_out})",
@@ -339,13 +419,17 @@ def _run_campaign(args: argparse.Namespace) -> int:
 
             db_files = sorted(boofuzz_out.glob("*.db"))
             if not db_files:
-                raise qa_tools.QAToolError(
-                    "BOOFUZZ_DB_MISSING",
-                    "Boofuzz campaign did not produce a SQLite results database",
-                )
-            if db_files[0].is_symlink() or not db_files[0].is_file():
-                raise qa_tools.QAToolError("SYMLINK_REJECTED", "Refusing symlink Boofuzz results database")
-            db_cases, db_failures, db_failing_ids = _inspect_boofuzz_db(db_files[0])
+                if cancelled:
+                    db_cases, db_failures, db_failing_ids = 0, 0, []
+                else:
+                    raise qa_tools.QAToolError(
+                        "BOOFUZZ_DB_MISSING",
+                        "Boofuzz campaign did not produce a SQLite results database",
+                    )
+            else:
+                if db_files[0].is_symlink() or not db_files[0].is_file():
+                    raise qa_tools.QAToolError("SYMLINK_REJECTED", "Refusing symlink Boofuzz results database")
+                db_cases, db_failures, db_failing_ids = _inspect_boofuzz_db(db_files[0])
             summary_path = boofuzz_out / "campaign-summary.json"
             if summary_path.is_symlink():
                 raise qa_tools.QAToolError("SYMLINK_REJECTED", "Refusing symlink campaign-summary.json")
@@ -353,10 +437,26 @@ def _run_campaign(args: argparse.Namespace) -> int:
             test_case_count = max(db_cases, int(summary_data.get("test_case_count", 0)))
             failing_ids = sorted(set(db_failing_ids) | set(summary_data.get("failing_case_ids", [])))
             failure_count = max(db_failures, int(summary_data.get("failure_count", 0)), len(failing_ids))
-            if test_case_count <= 0:
+            if not cancelled and test_case_count <= 0:
                 raise qa_tools.QAToolError("ZERO_TEST_CASES", "Boofuzz executed zero test cases")
 
+            stop_reason = "cancelled" if cancelled else "completed"
             duration = round(time.monotonic() - started, 3)
+            last_case_index = index_start + test_case_count - 1 if test_case_count > 0 else index_start - 1
+            _emit_hb(stop_reason, duration, cases=test_case_count, failures=failure_count)
+            if state_file is not None:
+                qa_tools.write_json_atomic(
+                    state_file,
+                    {
+                        "schema_version": qa_tools.SCHEMA_VERSION,
+                        "protocol": args.protocol,
+                        "last_case_index": max(int(prev_state.get("last_case_index", 0)), last_case_index),
+                        "run_count": int(prev_state.get("run_count", 0)) + 1,
+                        "last_job_id": args.job_id,
+                        "last_stop_reason": stop_reason,
+                        "updated_at": qa_tools.utc_now(),
+                    },
+                )
             campaign_record: dict[str, Any] = {
                 "schema_version": qa_tools.SCHEMA_VERSION,
                 "protocol": args.protocol,
@@ -369,9 +469,13 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 "test_case_count": test_case_count,
                 "failure_count": failure_count,
                 "failing_case_ids": failing_ids,
+                "index_start": index_start,
+                "resumed": resumed,
+                "cancelled": cancelled,
+                "stop_reason": stop_reason,
                 "pcap_status": pcap_status,
                 "pcap_path": pcap_path_str,
-                "db_file": db_files[0].name,
+                "db_file": db_files[0].name if db_files else "",
                 "replay_command": f"qa-protocol run --protocol {args.protocol} --host {args.host} --port {port}",
             }
             qa_tools.write_json(normalized_dir / "protocol-campaign.json", campaign_record)
@@ -382,6 +486,8 @@ def _run_campaign(args: argparse.Namespace) -> int:
                     f"- Protocol: {args.protocol}",
                     f"- Target: {args.host}:{port}",
                     f"- Boofuzz: {campaign_record['boofuzz_version']}",
+                    f"- Stop reason: {stop_reason}",
+                    f"- Resumed: {resumed} (index_start={index_start})",
                     f"- Test cases: {test_case_count}",
                     f"- Failures: {failure_count}",
                     f"- Pcap status: {pcap_status}",
@@ -391,11 +497,13 @@ def _run_campaign(args: argparse.Namespace) -> int:
             )
             (report_dir / "protocol-summary.md").write_text(summary_md, encoding="utf-8")
             report["campaign"] = campaign_record
+            report["cancelled"] = cancelled
+            report["stop_reason"] = stop_reason
             tool_result["summary"].update(total=failure_count, high=failure_count)
             report.update(
                 status="success",
                 exit_code=0,
-                message=f"protocol campaign completed ({test_case_count} cases, {failure_count} failures, pcap={pcap_status})",
+                message=f"protocol campaign {stop_reason} ({test_case_count} cases, {failure_count} failures, pcap={pcap_status})",
             )
         except qa_tools.QAToolError as exc:
             report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
@@ -417,6 +525,9 @@ def _run_campaign(args: argparse.Namespace) -> int:
                     target_proc.kill()
                     target_proc.wait(timeout=3)
         print(report.get("message", ""), file=log_stream, flush=True)
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        signal.signal(signal.SIGINT, prev_sigint)
 
     report["duration_seconds"] = int(time.monotonic() - started)
     tool_result["status"] = report["status"]

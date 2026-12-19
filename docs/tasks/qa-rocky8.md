@@ -44,6 +44,14 @@ Both images run as non-root `1001:1001` with `--network=none --read-only --cap-d
 - **Loopback guardrail:** Non-loopback `--host` values are refused (`LOCAL_TARGET_ONLY`) unless `--allow-non-loopback` is explicitly supplied.
 - **Optional packet capture:** Passing `--pcap` attempts `tcpdump -i lo` and records `pcap_status: "unavailable_unprivileged"` cleanly when running without `CAP_NET_RAW`. Pass `--require-pcap` to fail explicitly if capture is unavailable.
 
+## Campaign lifecycle (Revelations / site supervision)
+
+Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"graceful_sigterm": true, "state_resume": true, "heartbeat_jsonl": true}`:
+
+- **Graceful `SIGTERM` flush:** Sending `SIGTERM` (e.g., `podman kill --signal TERM`) during `qa-native fuzz` or `qa-protocol run` terminates the child process group cleanly and still writes valid campaign JSON, `job-report.json` (`status: "success"`, `cancelled: true`, `stop_reason: "cancelled"`), and SHA-256 `manifest.json`.
+- **Persistent `--state-dir` / `--resume`:** Mount a writable directory at `--state-dir` to persist `campaign-state.json` (plus AFL++ `afl-state/` with `AFL_AUTORESUME=1` and `-i -`, or libFuzzer `libfuzzer-corpus/`). Passing `--resume` validates matching engine/target SHA-256 (or protocol name) and resumes from the saved checkpoint.
+- **Live JSONL heartbeat:** Pass `--heartbeat-file <path> --heartbeat-interval <seconds>` (minimum `0.5s`, default `5.0s`) to append compact JSON status lines (exec/case counts, crashes/failures, elapsed time, `state`) without scraping stdout. Symlinks are refused.
+
 ## Legacy hold
 
 All five legacy Ubuntu Dockerfiles (`images/fuzzing/Dockerfile`, `images/protocol-fuzzing/Dockerfile`, `images/crash-triage/Dockerfile`, `images/replay-runner/Dockerfile`, `images/corpus-tools/Dockerfile`) and all 32 `Makefile` entries remain intact until explicit retirement approval.

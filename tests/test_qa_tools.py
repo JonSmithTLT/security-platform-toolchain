@@ -236,6 +236,115 @@ def test_read_tail_text_preserves_final_stats(tmp_path):
     assert matches == ["4242"]
 
 
+def test_run_managed_cancel_timeout_and_heartbeat(tmp_path):
+    import threading
+
+    out_log = tmp_path / "child.log"
+    cancel = threading.Event()
+    ticks = []
+
+    def _on_hb(elapsed: float) -> None:
+        ticks.append(elapsed)
+        cancel.set()
+
+    rc, timed_out, _sig, cancelled = qa_tools.run_managed(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        cwd=tmp_path,
+        env=qa_tools.clean_env(tmp_path),
+        timeout=20,
+        stdout_path=out_log,
+        cancel_event=cancel,
+        heartbeat_cb=_on_hb,
+        heartbeat_interval=0.5,
+    )
+    assert cancelled is True and timed_out is False and len(ticks) == 1
+    assert rc != 0
+
+    rc2, timed_out2, _sig2, cancelled2 = qa_tools.run_managed(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        cwd=tmp_path,
+        env=qa_tools.clean_env(tmp_path),
+        timeout=1,
+        stdout_path=tmp_path / "child2.log",
+    )
+    assert timed_out2 is True and cancelled2 is False and rc2 == 124
+
+
+def test_append_heartbeat_and_symlink_rejection(tmp_path):
+    hb = tmp_path / "hb.jsonl"
+    qa_tools.append_heartbeat(hb, {"state": "running", "exec_count": 10})
+    qa_tools.append_heartbeat(hb, {"state": "completed", "exec_count": 20})
+    rows = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()]
+    assert [r["state"] for r in rows] == ["running", "completed"]
+
+    sym = tmp_path / "hb_link.jsonl"
+    sym.symlink_to(hb)
+    with pytest.raises(qa_tools.QAToolError) as exc:
+        qa_tools.append_heartbeat(sym, {"state": "bad"})
+    assert exc.value.code == "SYMLINK_REJECTED"
+
+
+def test_resume_requires_state_dir_and_rejects_mismatch(tmp_path):
+    target = tmp_path / "fake_target"
+    target.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    target.chmod(0o755)
+    out = tmp_path / "out"
+    with (tmp_path / "f.log").open("w", encoding="utf-8") as ls:
+        with pytest.raises(qa_tools.QAToolError) as exc:
+            qa_tools.run_fuzz_native(
+                "libfuzzer",
+                target_path=target,
+                build_source=None,
+                corpus_dir=None,
+                allow_default_seed=True,
+                timeout_seconds=5,
+                max_runs=1,
+                raw_dir=out / "raw",
+                evidence_dir=out / "ev",
+                normalized_dir=out / "norm",
+                report_dir=out / "rep",
+                log_stream=ls,
+                resume=True,
+            )
+    assert exc.value.code == "RESUME_REQUIRES_STATE_DIR"
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    qa_tools.write_json_atomic(
+        state_dir / "campaign-state.json",
+        {"engine": "libfuzzer", "target_sha256": "0" * 64, "run_count": 1},
+    )
+    out2 = tmp_path / "out2"
+    with (tmp_path / "f2.log").open("w", encoding="utf-8") as ls:
+        with pytest.raises(qa_tools.QAToolError) as exc2:
+            qa_tools.run_fuzz_native(
+                "libfuzzer",
+                target_path=target,
+                build_source=None,
+                corpus_dir=None,
+                allow_default_seed=True,
+                timeout_seconds=5,
+                max_runs=1,
+                raw_dir=out2 / "raw",
+                evidence_dir=out2 / "ev",
+                normalized_dir=out2 / "norm",
+                report_dir=out2 / "rep",
+                log_stream=ls,
+                state_dir=state_dir,
+                resume=True,
+            )
+    assert exc2.value.code == "RESUME_MISMATCH"
+
+
+def test_doctor_advertises_lifecycle_capabilities(capsys):
+    assert qa_native.main(["doctor"]) == 0
+    nat = json.loads(capsys.readouterr().out)
+    assert nat["lifecycle"] == {"graceful_sigterm": True, "state_resume": True, "heartbeat_jsonl": True}
+    assert qa_protocol.main(["doctor"]) == 0
+    proto = json.loads(capsys.readouterr().out)
+    assert proto["lifecycle"] == {"graceful_sigterm": True, "state_resume": True, "heartbeat_jsonl": True}
+
+
 def test_qa_native_cli_doctor_and_host_triage(tmp_path, monkeypatch, capsys):
     assert qa_native.main(["doctor"]) == 0
     doc = json.loads(capsys.readouterr().out)

@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -347,6 +348,78 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         "output_file_count": cm_data["output_file_count"],
     }
 
+    # 14. AFL++ persistent --state-dir / --resume + live JSONL heartbeat
+    afl_state = work / "afl-state-dir"
+    afl_state.mkdir(mode=0o700)
+    hb_path = afl_state / "heartbeat.jsonl"
+    state_mounts = [*mounts, "-v", f"{afl_state}:/state:rw,Z"]
+    r1_out, _r1_rep, _ = _run_case(
+        "fuzz-afl-state-run1",
+        engine,
+        image,
+        out_root,
+        state_mounts,
+        [
+            "fuzz", "--engine", "afl", "--target", "bin/afl_target",
+            "--corpus", "seeds", "--timeout", "4",
+            "--state-dir", "/state", "--resume",
+            "--heartbeat-file", "/state/heartbeat.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    r1_camp = json.loads((r1_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(r1_camp["resumed"] is False, "expected first state-dir run to have resumed=False")
+    r2_out, _r2_rep, _ = _run_case(
+        "fuzz-afl-resume-run2",
+        engine,
+        image,
+        out_root,
+        state_mounts,
+        [
+            "fuzz", "--engine", "afl", "--target", "bin/afl_target",
+            "--corpus", "seeds", "--timeout", "4",
+            "--state-dir", "/state", "--resume",
+            "--heartbeat-file", "/state/heartbeat.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    r2_camp = json.loads((r2_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(r2_camp["resumed"] is True, "expected second state-dir run to have resumed=True")
+    state_meta = json.loads((afl_state / "campaign-state.json").read_bytes())
+    require(state_meta["run_count"] == 2, f"expected run_count=2, got {state_meta['run_count']}")
+    hb_lines = [json.loads(line) for line in hb_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    require(len(hb_lines) >= 2, f"expected >=2 heartbeat lines, got {len(hb_lines)}")
+    summary["fuzz_afl_resume"] = {
+        "run_count": state_meta["run_count"],
+        "run2_resumed": r2_camp["resumed"],
+        "heartbeat_events": len(hb_lines),
+    }
+
+    # 15. Graceful SIGTERM cancellation flushes valid partial artifacts and manifest
+    sig_job = f"qa-fuzz-sigterm-{uuid.uuid4().hex[:10]}"
+    sig_out = out_root / "fuzz-afl-sigterm"
+    sig_out.mkdir(mode=0o700)
+    cname = f"spt-sigterm-{uuid.uuid4().hex[:8]}"
+    print("Checking fuzz-afl-sigterm", flush=True)
+    sig_cmd = _base_cmd(engine, image, [*mounts, "-v", f"{sig_out}:/artifacts:rw,Z"], sig_job)
+    # Insert --name right after "run"
+    sig_cmd.insert(2, f"--name={cname}")
+    sig_cmd.extend(["fuzz", "--engine", "afl", "--target", "bin/afl_target", "--corpus", "seeds", "--timeout", "60"])
+    proc = subprocess.Popen(sig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(3.5)
+    subprocess.run([engine, "kill", "--signal", "TERM", cname], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _stdout, stderr = proc.communicate(timeout=20)
+    require(proc.returncode == 0, f"fuzz-afl-sigterm exited {proc.returncode}; stderr={stderr.decode('utf-8', 'replace')[:400]}")
+    sig_report = json.loads((sig_out / "job-report.json").read_bytes())
+    sig_camp = json.loads((sig_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(sig_report["cancelled"] is True and sig_camp["stop_reason"] == "cancelled", f"expected cancelled, got {sig_camp['stop_reason']}")
+    verify_artifacts(sig_out, sig_job)
+    summary["fuzz_afl_sigterm"] = {
+        "cancelled": sig_camp["cancelled"],
+        "stop_reason": sig_camp["stop_reason"],
+        "exec_count": sig_camp["exec_count"],
+    }
+
 
 def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None:
     print(f"=== Qualifying qa-protocol ({image}) ===", flush=True)
@@ -418,6 +491,52 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         expect_exit=1,
     )
     require(nl_rep.get("error_code") == "LOCAL_TARGET_ONLY", "expected LOCAL_TARGET_ONLY guardrail")
+
+    # 16. Boofuzz persistent --state-dir / --resume + heartbeat JSONL
+    proto_state = work / "proto-state-dir"
+    proto_state.mkdir(mode=0o700)
+    proto_hb = proto_state / "proto-hb.jsonl"
+    pstate_mounts = ["-v", f"{proto_state}:/state:rw,Z"]
+    p1_out, _p1_rep, _ = _run_case(
+        "protocol-resume-run1",
+        engine,
+        image,
+        out_root,
+        pstate_mounts,
+        [
+            "run", "--builtin-benign", "--mode", "clean", "--max-cases", "2",
+            "--state-dir", "/state", "--resume",
+            "--heartbeat-file", "/state/proto-hb.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    p1_camp = json.loads((p1_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(p1_camp["resumed"] is False and p1_camp["index_start"] == 1, "expected fresh protocol run1")
+    p2_out, _p2_rep, _ = _run_case(
+        "protocol-resume-run2",
+        engine,
+        image,
+        out_root,
+        pstate_mounts,
+        [
+            "run", "--builtin-benign", "--mode", "clean", "--max-cases", "2",
+            "--state-dir", "/state", "--resume",
+            "--heartbeat-file", "/state/proto-hb.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    p2_camp = json.loads((p2_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(p2_camp["resumed"] is True and p2_camp["index_start"] > 1, "expected resumed protocol run2")
+    pstate_meta = json.loads((proto_state / "protocol-state.json").read_bytes())
+    require(pstate_meta["run_count"] == 2, f"expected protocol run_count=2, got {pstate_meta['run_count']}")
+    phb_lines = [json.loads(line) for line in proto_hb.read_text(encoding="utf-8").splitlines() if line.strip()]
+    require(len(phb_lines) >= 2, f"expected >=2 protocol heartbeat lines, got {len(phb_lines)}")
+    summary["protocol_resume"] = {
+        "run_count": pstate_meta["run_count"],
+        "run2_index_start": p2_camp["index_start"],
+        "run2_resumed": p2_camp["resumed"],
+        "heartbeat_events": len(phb_lines),
+    }
 
 
 def main() -> int:

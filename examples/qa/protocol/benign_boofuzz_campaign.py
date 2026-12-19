@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
+import signal
 import sqlite3
 import sys
 from pathlib import Path
@@ -39,6 +40,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-cases", type=int, default=8)
+    parser.add_argument("--index-start", type=int, default=1)
     parser.add_argument("--mode", choices=["fault", "clean"], default="fault")
     args = parser.parse_args()
 
@@ -50,6 +52,8 @@ def main() -> int:
 
     logger = FuzzLoggerDb(db_filename=str(db_path))
     connection = TCPSocketConnection(args.host, args.port, send_timeout=2.0, recv_timeout=2.0)
+    index_start = max(1, int(args.index_start))
+    index_end = index_start + max(1, int(args.max_cases)) - 1
     session = Session(
         target=Target(connection=connection),
         fuzz_loggers=[logger],
@@ -57,12 +61,18 @@ def main() -> int:
         receive_data_after_fuzz=True,
         check_data_received_each_request=False,
         post_test_case_callbacks=[_check_reply],
-        index_start=1,
-        index_end=args.max_cases,
+        index_start=index_start,
+        index_end=index_end,
         sleep_time=0.0,
         restart_interval=0,
         keep_web_open=False,
     )
+
+    def _handle_stop(_signum: int, _frame: object) -> None:
+        session.pause_flag = True
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
 
     if args.mode == "clean":
         s_initialize("spt_line_clean")

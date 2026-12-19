@@ -16,7 +16,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +43,7 @@ TSAN_ERR_RE = re.compile(r"WARNING: ThreadSanitizer:\s*([^\n]+)")
 MSAN_ERR_RE = re.compile(r"WARNING: MemorySanitizer:\s*([^\n]+)")
 VALGRIND_LOC_RE = re.compile(r"^(?:==\d+==\s+)?(?:at|by)\s+0x[0-9a-fA-F]+:\s+(.+)$")
 LIBFUZZER_EXECS_RE = re.compile(r"stat::number_of_executed_units:\s*(\d+)")
+LIBFUZZER_PROGRESS_RE = re.compile(r"^#(\d+)\s", re.MULTILINE)
 SIGNAL_RE = re.compile(
     r"\b(SIGSEGV|SIGABRT|SIGILL|SIGFPE|SIGBUS|SIGTRAP|SIGTERM|SIGKILL)\b"
 )
@@ -319,6 +322,136 @@ def write_json(path: Path, data: Any, *, exclusive: bool = True) -> None:
         fh.write("\n")
 
 
+def write_json_atomic(path: Path, data: Any) -> None:
+    """Atomically replace a JSON state file using a sibling temp file."""
+    if path.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def append_heartbeat(heartbeat_path: Path, payload: dict[str, Any]) -> None:
+    """Append a single JSONL heartbeat record without following symlinks."""
+    if heartbeat_path.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {heartbeat_path}")
+    heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(payload, separators=(",", ":")) + "\n"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(str(heartbeat_path), flags, 0o600)
+    except OSError as exc:
+        raise QAToolError("HEARTBEAT_ERROR", f"Cannot write heartbeat {heartbeat_path}: {exc}") from exc
+    try:
+        os.write(fd, line.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_seconds: float = 5.0) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except ProcessLookupError:
+        return
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            return
+    try:
+        proc.wait(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def run_managed(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: int,
+    stdout_path: Path,
+    cancel_event: threading.Event | None = None,
+    heartbeat_cb: Callable[[float], None] | None = None,
+    heartbeat_interval: float = 5.0,
+) -> tuple[int, bool, str, bool]:
+    """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
+
+    Returns (exit_code, timed_out, signal_name, cancelled).
+    """
+    stdout_path.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    deadline = started + timeout
+    next_hb = started + max(heartbeat_interval, 0.5)
+    cancelled = False
+    timed_out = False
+
+    with stdout_path.open("wb") as out_fh:
+        popen_kwargs: dict[str, Any] = {
+            "cwd": cwd,
+            "env": env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": out_fh,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        try:
+            while proc.poll() is None:
+                now = time.monotonic()
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    _terminate_process_group(proc, grace_seconds=5.0)
+                    break
+                if now >= deadline:
+                    timed_out = True
+                    _terminate_process_group(proc, grace_seconds=3.0)
+                    break
+                if heartbeat_cb is not None and now >= next_hb:
+                    heartbeat_cb(round(now - started, 2))
+                    next_hb = now + max(heartbeat_interval, 0.5)
+                time.sleep(0.2)
+        finally:
+            if proc.poll() is None:
+                _terminate_process_group(proc, grace_seconds=3.0)
+
+    if timed_out:
+        return 124, True, "", False
+    rc = proc.returncode if proc.returncode is not None else -1
+    sig = signal_name_from_exit(rc)
+    return rc, False, sig, cancelled
+
+
 def emit_manifest(artifacts_dir: Path, job_id: str) -> None:
     proc = subprocess.run(
         [
@@ -481,6 +614,12 @@ def run_fuzz_native(
     normalized_dir: Path,
     report_dir: Path,
     log_stream: Any,
+    state_dir: Path | None = None,
+    resume: bool = False,
+    cancel_event: threading.Event | None = None,
+    heartbeat_file: Path | None = None,
+    heartbeat_interval: float = 5.0,
+    job_id: str = "",
 ) -> tuple[dict[str, Any], str]:
     """Run a bounded offline native fuzzing campaign and emit normalized artifacts."""
     spec = get_engine_spec(engine)
@@ -493,6 +632,15 @@ def run_fuzz_native(
         )
     if max_runs is not None and max_runs < 1:
         raise QAToolError("BAD_MAX_RUNS", "max_runs must be >= 1")
+    if heartbeat_interval < 0.5:
+        raise QAToolError("BAD_HEARTBEAT_INTERVAL", "heartbeat_interval must be >= 0.5")
+    if resume and state_dir is None:
+        raise QAToolError("RESUME_REQUIRES_STATE_DIR", "--resume requires --state-dir")
+    if state_dir is not None:
+        if state_dir.is_symlink() or not state_dir.is_dir():
+            raise QAToolError("STATE_DIR_INVALID", f"--state-dir must be an existing non-symlink directory: {state_dir}")
+    if heartbeat_file is not None and heartbeat_file.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {heartbeat_file}")
 
     raw_dir.mkdir(parents=True, exist_ok=True)
     normalized_dir.mkdir(parents=True, exist_ok=True)
@@ -503,6 +651,34 @@ def run_fuzz_native(
     seeds_ev.mkdir(parents=True, exist_ok=True)
 
     started = time.monotonic()
+    resumed = False
+    cancelled = False
+    prev_state: dict[str, Any] = {}
+    state_file = state_dir / "campaign-state.json" if state_dir is not None else None
+    if state_file is not None and state_file.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {state_file}")
+    if state_file is not None and state_file.is_file():
+        prev_state = json.loads(state_file.read_text(encoding="utf-8"))
+
+    def emit_hb(state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0) -> None:
+        if heartbeat_file is None:
+            return
+        append_heartbeat(
+            heartbeat_file,
+            {
+                "timestamp": utc_now(),
+                "job_id": job_id,
+                "tool": "fuzzing",
+                "engine": spec.name,
+                "state": state_label,
+                "elapsed_seconds": elapsed,
+                "exec_count": execs,
+                "crash_count": crashes,
+                "hang_count": hangs,
+                "resumed": resumed,
+            },
+        )
+
     with tempfile.TemporaryDirectory(prefix=f"spt-fuzz-{spec.name}-") as tmp:
         work_dir = Path(tmp)
         env = clean_env(work_dir)
@@ -516,7 +692,7 @@ def run_fuzz_native(
                 dest = work_corpus / f"{seed_count:04d}-{safe_filename(src.name)}"
                 shutil.copyfile(src, dest)
                 seed_count += 1
-        if seed_count == 0:
+        if seed_count == 0 and not (resume and state_dir is not None):
             if not allow_default_seed:
                 raise QAToolError(
                     "EMPTY_CORPUS",
@@ -539,6 +715,13 @@ def run_fuzz_native(
             target_label = target_path.name
 
         target_sha = hash_regular_file(binary)
+        if resume and prev_state:
+            if prev_state.get("engine") != spec.name or prev_state.get("target_sha256") != target_sha:
+                raise QAToolError(
+                    "RESUME_MISMATCH",
+                    "Existing campaign-state.json does not match requested engine or target SHA-256",
+                )
+
         engine_log = raw_dir / f"{spec.name}.log"
         exec_count = 0
         stop_reason = "completed"
@@ -546,9 +729,28 @@ def run_fuzz_native(
         if spec.name == "libfuzzer":
             out_dir = raw_dir / "libfuzzer-out"
             out_dir.mkdir(parents=True, exist_ok=True)
+            live_corpus = work_corpus
+            if state_dir is not None:
+                live_corpus = state_dir / "libfuzzer-corpus"
+                if live_corpus.is_symlink():
+                    raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink corpus dir: {live_corpus}")
+                live_corpus.mkdir(parents=True, exist_ok=True)
+                existing_seeds = collect_regular_files(live_corpus, reject_symlinks=True)
+                if resume and existing_seeds:
+                    resumed = True
+                    seed_count = len(existing_seeds)
+                else:
+                    if seed_count == 0:
+                        if not allow_default_seed:
+                            raise QAToolError("EMPTY_CORPUS", "Seed corpus is empty; pass seeds or --allow-default-seed")
+                        (work_corpus / "seed0").write_bytes(b"A\n")
+                        default_seed_used = True
+                        seed_count = 1
+                    for src in collect_regular_files(work_corpus, reject_symlinks=True):
+                        shutil.copyfile(src, live_corpus / src.name)
             cmd = [
                 str(binary),
-                str(work_corpus),
+                str(live_corpus),
                 f"-artifact_prefix={out_dir}/",
                 f"-max_total_time={timeout_seconds}",
                 "-print_final_stats=1",
@@ -562,23 +764,39 @@ def run_fuzz_native(
                     "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
                 },
             )
-            print(f"--- run libFuzzer ({target_label}) ---", file=log_stream, flush=True)
-            rc, timed_out, sig = run_bounded(
+            emit_hb("running", 0.0)
+
+            def _lf_hb(elapsed: float) -> None:
+                tail = read_tail_text(engine_log, max_bytes=32768)
+                matches = LIBFUZZER_EXECS_RE.findall(tail) or LIBFUZZER_PROGRESS_RE.findall(tail)
+                cur_execs = int(matches[-1]) if matches else 0
+                cur_crashes = len(list(out_dir.glob("crash-*"))) + len(list(out_dir.glob("oom-*")))
+                cur_hangs = len(list(out_dir.glob("timeout-*")))
+                emit_hb("running", elapsed, execs=cur_execs, crashes=cur_crashes, hangs=cur_hangs)
+
+            print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
+            rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
                 env=run_env,
                 timeout=timeout_seconds + 20,
                 stdout_path=engine_log,
+                cancel_event=cancel_event,
+                heartbeat_cb=_lf_hb if heartbeat_file is not None else None,
+                heartbeat_interval=heartbeat_interval,
             )
             echo_bounded(engine_log, log_stream)
             log_text = read_tail_text(engine_log, max_bytes=MAX_STDOUT_BYTES)
-            exec_matches = LIBFUZZER_EXECS_RE.findall(log_text)
+            exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
             if exec_matches:
                 exec_count = int(exec_matches[-1])
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
             )
-            if crash_count > 0:
+            if cancelled:
+                stop_reason = "cancelled"
+                job_status = "success"
+            elif crash_count > 0:
                 stop_reason = "crash_found"
                 job_status = "success"
             elif hang_count > 0:
@@ -594,7 +812,7 @@ def run_fuzz_native(
                 stop_reason = f"engine_error(exit={rc},sig={sig})" if sig else f"engine_error(exit={rc})"
                 job_status = "error"
             corpus_out_count = 0
-            for item in collect_regular_files(work_corpus):
+            for item in collect_regular_files(live_corpus):
                 shutil.copyfile(item, seeds_ev / item.name)
                 corpus_out_count += 1
         elif spec.name == "afl":
@@ -603,14 +821,36 @@ def run_fuzz_native(
                 raise QAToolError("AFL_MISSING", "afl-fuzz not found on PATH")
             afl_out = raw_dir / "afl-out"
             afl_out.mkdir(parents=True, exist_ok=True)
+            afl_run_out = afl_out
+            input_arg = str(work_corpus)
+            extra_afl_env: dict[str, str] = {}
+            if state_dir is not None:
+                afl_run_out = state_dir / "afl-state"
+                if afl_run_out.is_symlink():
+                    raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink afl state dir: {afl_run_out}")
+                afl_run_out.mkdir(parents=True, exist_ok=True)
+                extra_afl_env["AFL_AUTORESUME"] = "1"
+                existing_queue = afl_run_out / "default/queue"
+                if resume and existing_queue.is_dir() and any(
+                    p.is_file() and not p.is_symlink() for p in existing_queue.glob("id:*")
+                ):
+                    input_arg = "-"
+                    resumed = True
+                    seed_count = len([p for p in existing_queue.glob("id:*") if p.is_file() and not p.is_symlink()])
+                elif seed_count == 0:
+                    if not allow_default_seed:
+                        raise QAToolError("EMPTY_CORPUS", "Seed corpus is empty; pass seeds or --allow-default-seed")
+                    (work_corpus / "seed0").write_bytes(b"A\n")
+                    default_seed_used = True
+                    seed_count = 1
             afl_tmp = work_dir / "afl-tmp"
             afl_tmp.mkdir(parents=True, exist_ok=True)
             cmd = [
                 afl_fuzz,
                 "-i",
-                str(work_corpus),
+                input_arg,
                 "-o",
-                str(afl_out),
+                str(afl_run_out),
                 "-V",
                 str(timeout_seconds),
             ]
@@ -626,30 +866,65 @@ def run_fuzz_native(
                     "AFL_NO_UI": "1",
                     "AFL_TMPDIR": str(afl_tmp),
                     "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0",
+                    **extra_afl_env,
                 },
             )
-            print(f"--- run AFL++ ({target_label}) ---", file=log_stream, flush=True)
-            rc, timed_out, sig = run_bounded(
+            emit_hb("running", 0.0)
+
+            def _afl_hb(elapsed: float) -> None:
+                cur_stats = _parse_afl_stats(afl_run_out / "default/fuzzer_stats")
+                emit_hb(
+                    "running",
+                    elapsed,
+                    execs=cur_stats.get("execs_done", 0),
+                    crashes=cur_stats.get("saved_crashes", 0),
+                    hangs=cur_stats.get("saved_hangs", 0),
+                )
+
+            print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
+            rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
                 env=run_env,
                 timeout=timeout_seconds + 30,
                 stdout_path=engine_log,
+                cancel_event=cancel_event,
+                heartbeat_cb=_afl_hb if heartbeat_file is not None else None,
+                heartbeat_interval=heartbeat_interval,
             )
             echo_bounded(engine_log, log_stream)
+            # Copy summary stats and findings from persistent state into per-job /artifacts.
+            if state_dir is not None and afl_run_out != afl_out:
+                src_default = afl_run_out / "default"
+                dst_default = afl_out / "default"
+                for sub in ("crashes", "hangs"):
+                    src_sub = src_default / sub
+                    if src_sub.is_dir():
+                        dst_sub = dst_default / sub
+                        dst_sub.mkdir(parents=True, exist_ok=True)
+                        for item in sorted(src_sub.glob("id:*")):
+                            if item.is_file() and not item.is_symlink() and "README" not in item.name:
+                                shutil.copyfile(item, dst_sub / item.name)
+                src_stats = src_default / "fuzzer_stats"
+                if src_stats.is_file() and not src_stats.is_symlink():
+                    dst_default.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src_stats, dst_default / "fuzzer_stats")
             stats = _parse_afl_stats(afl_out / "default/fuzzer_stats")
             exec_count = stats.get("execs_done", 0)
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
             )
-            queue_dir = afl_out / "default/queue"
+            queue_dir = afl_run_out / "default/queue"
             corpus_out_count = 0
             if queue_dir.is_dir():
                 for item in sorted(queue_dir.glob("id:*")):
                     if item.is_file() and not item.is_symlink():
                         shutil.copyfile(item, seeds_ev / safe_filename(item.name))
                         corpus_out_count += 1
-            if crash_count > 0:
+            if cancelled:
+                stop_reason = "cancelled"
+                job_status = "success"
+            elif crash_count > 0:
                 stop_reason = "crash_found"
                 job_status = "success"
             elif hang_count > 0:
@@ -668,6 +943,22 @@ def run_fuzz_native(
             raise UnsupportedEngineError("ENGINE_UNSUPPORTED", f"Unsupported engine: {spec.name}")
 
     duration = round(time.monotonic() - started, 3)
+    emit_hb(stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count)
+    if state_file is not None:
+        write_json_atomic(
+            state_file,
+            {
+                "schema_version": SCHEMA_VERSION,
+                "engine": spec.name,
+                "target": target_label,
+                "target_sha256": target_sha,
+                "run_count": int(prev_state.get("run_count", 0)) + 1,
+                "total_exec_count": int(prev_state.get("total_exec_count", 0)) + exec_count,
+                "last_job_id": job_id,
+                "last_stop_reason": stop_reason,
+                "updated_at": utc_now(),
+            },
+        )
     campaign: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "engine": spec.name,
@@ -684,6 +975,8 @@ def run_fuzz_native(
         "seed_count_in": seed_count,
         "seed_count_out": corpus_out_count,
         "default_seed_used": default_seed_used,
+        "resumed": resumed,
+        "cancelled": cancelled,
         "stop_reason": stop_reason,
         "exit_code": rc,
         "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
