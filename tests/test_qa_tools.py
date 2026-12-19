@@ -472,6 +472,36 @@ def test_libfuzzer_resume_adds_newly_supplied_seeds(tmp_path):
     assert camp["seed_count_in"] == len(corpus)
 
 
+def test_libfuzzer_resume_adds_seeds_by_content_not_by_name(tmp_path):
+    import hashlib
+
+    state = tmp_path / "state"
+    state.mkdir()
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    (seeds / "b").write_bytes(b"one")
+    target = _fake_libfuzzer(tmp_path, "C")
+    _fuzz_libfuzzer(tmp_path, "c1", target, state_dir=state, corpus_dir=seeds)
+    # Edit "b" and insert "a" before it: the positional names shift (0000-a, 0001-b, 0002-c), and
+    # "c" brings back the old content of "b", which is already in the corpus as 0000-b.
+    (seeds / "b").write_bytes(b"two")
+    (seeds / "a").write_bytes(b"three")
+    (seeds / "c").write_bytes(b"one")
+    camp, _ = _fuzz_libfuzzer(tmp_path, "c2", target, state_dir=state, corpus_dir=seeds, resume=True)
+    # The fake fuzzer adds its own unit, from-C, to the corpus on each run.
+    corpus = {p.name: p.read_bytes() for p in (state / "libfuzzer-corpus").iterdir()}
+    assert sorted(v for k, v in corpus.items() if k != "from-C") == [b"one", b"three", b"two"]
+    assert camp["seed_count_in"] == len(corpus)
+
+    # Editing again under the same name: 0001-b is taken, so the new content gets a hash suffix.
+    (seeds / "b").write_bytes(b"four")
+    camp, _ = _fuzz_libfuzzer(tmp_path, "c3", target, state_dir=state, corpus_dir=seeds, resume=True)
+    corpus = {p.name: p.read_bytes() for p in (state / "libfuzzer-corpus").iterdir()}
+    assert sorted(v for k, v in corpus.items() if k != "from-C") == [b"four", b"one", b"three", b"two"]
+    assert corpus[f"0001-b-{hashlib.sha256(b'four').hexdigest()[:16]}"] == b"four"
+    assert camp["seed_count_in"] == len(corpus)
+
+
 def test_heartbeat_failure_does_not_abort_the_campaign(tmp_path):
     import threading
     import time
