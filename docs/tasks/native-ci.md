@@ -180,13 +180,15 @@ legacy recipes intact until retirement approval:
   `gid=0`, normalized `0755`/`0644` modes). Use `--smoke` to execute the built
   binary once before packaging. `--from-workspace` and `--smoke` compile and
   execute workspace code inside the container with writable `/artifacts`.
-- `unit-sanitized` builds the same single `harness.c` with GCC AddressSanitizer
-  and UndefinedBehaviorSanitizer, and `harness-manifest.json` lists them in
+- `unit-sanitized` builds a single `harness.c` (its own benign default, or the
+  workspace file with `--from-workspace`) with GCC AddressSanitizer and
+  UndefinedBehaviorSanitizer. `harness-manifest.json` lists them in
   `sanitizers` (empty for `unit-derived`). Use it when a regression fixture
   must report memory errors: replaying a saved crash input against a plain
   `unit-derived` build reports a read past a buffer or after `free` as fixed,
-  because the program exits cleanly. Run it with `ASAN_OPTIONS=detect_leaks=0`
-  under `--cap-drop=ALL`; `--smoke` sets this. The `qa-native` image has the
+  because the program exits cleanly. Run it with `ASAN_OPTIONS=detect_leaks=0`,
+  because LeakSanitizer cannot run in these containers; `--smoke` sets this
+  and also stops on any UBSan report. The `qa-native` image has the
   runtimes, so `qa-native replay --target` can use the extracted binary. The
   template lives in `images/c-cpp-analysis/templates-rocky8/` and is not part
   of the legacy `harness-builder` image.

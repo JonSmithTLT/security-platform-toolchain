@@ -50,8 +50,9 @@ TEMPLATE_ENGINE_MAP = {
 SUPPORTED_ROCKY8_TEMPLATES = frozenset({"unit-derived", "unit-sanitized"})
 # Sanitizers a template's build.sh compiles in, recorded in the harness manifest.
 TEMPLATE_SANITIZERS = {"unit-sanitized": ("address", "undefined")}
-# LeakSanitizer needs ptrace, which --cap-drop=ALL removes.
-SANITIZER_SMOKE_ENV = {"ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1"}
+# LeakSanitizer cannot run in these locked-down containers (it relies on ptrace),
+# and a smoke must fail on any UBSan report rather than continue past it.
+SANITIZER_SMOKE_ENV = {"ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
 
 
 class CoverageMissingError(ValueError):

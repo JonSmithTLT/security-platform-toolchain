@@ -226,6 +226,7 @@ def test_package_fixture_deterministic_and_smoke(tmp_path):
         "set -euo pipefail\n"
         "cat > \"${HARNESS_BUILD_DIR}/${HARNESS_NAME}\" <<'SH'\n"
         "#!/usr/bin/env bash\n"
+        "[ -z \"${ASAN_OPTIONS:-}${UBSAN_OPTIONS:-}\" ] || exit 9\n"
         "echo spt-unit-fixture:ok\n"
         "SH\n"
         "chmod 0755 \"${HARNESS_BUILD_DIR}/${HARNESS_NAME}\"\n",
@@ -281,7 +282,8 @@ def test_package_fixture_sanitized_template_records_sanitizers_and_skips_leak_ch
         "set -euo pipefail\n"
         "cat > \"${HARNESS_BUILD_DIR}/${HARNESS_NAME}\" <<'SH'\n"
         "#!/usr/bin/env bash\n"
-        "case \"${ASAN_OPTIONS:-}\" in *detect_leaks=0*) echo spt-unit-sanitized:ok;; *) exit 9;; esac\n"
+        "case \"${ASAN_OPTIONS:-}\" in *detect_leaks=0*) ;; *) exit 9;; esac\n"
+        "case \"${UBSAN_OPTIONS:-}\" in *halt_on_error=1*) echo spt-unit-sanitized:ok;; *) exit 8;; esac\n"
         "SH\n"
         "chmod 0755 \"${HARNESS_BUILD_DIR}/${HARNESS_NAME}\"\n",
         encoding="utf-8",

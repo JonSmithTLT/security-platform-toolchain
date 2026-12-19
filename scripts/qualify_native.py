@@ -241,13 +241,15 @@ def qualify(engine, image, source, output):
     require(run.returncode == 0 and report["status"] == "success", "sanitized package-fixture failed")
     verify_artifacts(san_out, san_job)
     manifest = json.loads((san_out / "results/native-ci/normalized/harness-manifest.json").read_bytes())
-    require(manifest["status"] == "smoked" and manifest["sanitizers"] == ["address", "undefined"],
+    require(manifest["status"] == "smoked" and manifest["engine"] == "unit"
+            and manifest["sanitizers"] == ["address", "undefined"],
             "unexpected sanitized harness manifest")
     with tempfile.TemporaryDirectory(prefix="native-san-recipient-") as recipient_tmp:
         recipient = Path(recipient_tmp).resolve()
         with tarfile.open(san_out / "results/native-ci/raw/harness-package.tar.gz", "r:gz") as tar:
             tar.extractall(recipient, filter="data")
         extracted_bin = recipient / "build/spt_san_fixture"
+        require(extracted_bin.is_file(), "missing extracted sanitized fixture binary")
         require(hashlib.sha256(extracted_bin.read_bytes()).hexdigest() == manifest["binary_sha256"],
                 "extracted sanitized fixture SHA-256 mismatch")
         for argument, expect_ok, marker in (
