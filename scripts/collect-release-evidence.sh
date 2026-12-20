@@ -172,8 +172,9 @@ esac
 
 # Scan the same clean export with the offline OSV database. OSV Scanner does
 # not recognise pip-compile files named *.lock, so they are passed as
-# requirements.txt lockfiles. examples/ holds test fixtures with old pins and
-# is skipped. Exit 10 means findings were recorded as evidence; anything else
+# requirements.txt lockfiles; keep other lockfile kinds out of requirements/
+# or exclude them here. examples/ holds test fixtures with old pins and is
+# skipped. Exit 10 means findings were recorded as evidence; anything else
 # but 0 failed.
 if [[ -d "${OSV_DB_DIR}" ]]; then
     osv_dir="${ROOT_DIR}/${OUT_DIR}/repo/osv-scanner"

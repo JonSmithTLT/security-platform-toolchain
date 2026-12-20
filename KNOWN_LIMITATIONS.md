@@ -66,9 +66,10 @@ as a polished production distribution.
 - The result normalizer reads both the flat and the OSV Scanner 2 report
   shapes. Run over this image's results, it writes its own
   `results/osv-scanner/tool-result.json` over the image's. It gives one
-  finding per OSV record, not per group of aliases, so its counts can be
-  higher, and it has no `severity_known`. Keep a copy of the image's file if
-  you need those.
+  finding per OSV record, not per group of aliases, so two records that alias
+  each other give two findings where the image gives one. Its ids are hashes,
+  its `location.file` is the absolute path in the container, and it has no
+  `severity_known`. Keep a copy of the image's file if you need those.
 
 ## Package Lists and Vulnerability Scans
 
