@@ -66,9 +66,18 @@ fi
 DURATION=$(( $(date +%s) - START_TIME ))
 
 if [[ -n "${REASON}" ]]; then
-    # Add Grype's own first error line, kept short. The full output is in the log.
-    DETAIL=$(grep -m 1 -E '^\[[0-9]+\][[:space:]]+ERROR[[:space:]]' "${LOG_FILE}" 2>/dev/null \
-        | sed -E 's/^\[[0-9]+\][[:space:]]+ERROR[[:space:]]+//' | tr -d '[:cntrl:]' | cut -c 1-300 || true)
+    # Add Grype's own first error, with its indented cause lines, kept short.
+    # Without an ERROR line, use the last line of output. The full output is in the log.
+    DETAIL=$(awk '
+        found && /^[[:space:]]/ { text = text " " $0; next }
+        found { exit }
+        /^\[[0-9]+\][[:space:]]+ERROR[[:space:]]/ {
+            sub(/^\[[0-9]+\][[:space:]]+ERROR[[:space:]]+/, ""); text = $0; found = 1; next
+        }
+        NF { last = $0 }
+        END { print (found ? text : last) }' "${LOG_FILE}" 2>/dev/null \
+        | tr -d '[:cntrl:]' | tr -s ' ' || true)
+    DETAIL=$(jq -rn --arg text "${DETAIL}" '$text[0:300]' 2>/dev/null || true)
     REASON+="${DETAIL:+: ${DETAIL}} (see logs/image-scanner.log)"
     log_error "Did not scan: ${REASON}"
     set +e
