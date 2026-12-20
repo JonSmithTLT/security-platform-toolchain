@@ -3,7 +3,8 @@
 
 native-rocky8 packages sanitized fixtures of examples/qa/native/campaign_bugs.h, qa-native fuzzes,
 triages and replays the same bugs, and scripts/file_jobs.py validates and converts each job
-directory as produced. Each image's own qualification checks it against its own contract; this
+directory as produced. qa-protocol runs its own built-in target, and its job directory goes through
+the same validation. Each image's own qualification checks it against its own contract; this
 checks that what one image hands on is what the next one needs.
 """
 
@@ -35,11 +36,11 @@ SANITIZERS = ["address", "undefined"]
 # names it. Every other key is named as in the campaign log.
 REPLAY_ABORT_CLASS = ("asan", "ABRT")
 REPLAY_CLASS = {key: REPLAY_ABORT_CLASS if key == b"ABR" else bug["libfuzzer"] for key, bug in PLANTED_BUGS.items()}
-# Bugs whose top frame is sanitizer or libFuzzer runtime code, not the planted function. Triage's
-# dedup_hash keys on that frame, binary path included, so it changes when the same binary runs
-# from another path (fuzz runs it from /tmp, replay from the saved copy). Recorded, not asserted,
-# until crash identity stops depending on runtime frames and paths. ABR's dedup_hash differs for a
-# second reason too: its sanitizer and crash type change between fuzz and replay (REPLAY_CLASS).
+# Bugs whose top frame is runtime code, not the planted function. Triage's dedup_hash keys on that
+# frame line as printed. DFR's names the binary, so it changes with the binary's path (fuzz runs it
+# from /tmp, replay from the saved copy). ABR's replay frame is in libc at a randomised address, so it
+# changes on every replay, and its sanitizer and crash type differ from the fuzz log's (REPLAY_CLASS).
+# Recorded, not asserted, until crash identity stops depending on runtime frames, paths and addresses.
 RUNTIME_TOP_FRAME_KEYS = {b"DFR", b"ABR"}
 AFL_SECONDS = qa.PLANTED_AFL_SECONDS
 
@@ -355,8 +356,10 @@ def stage_protocol(chain: Chain, image: str, summary: dict) -> None:
     out, _ = chain.run("protocol-clean", image, [], ["run", "--builtin-benign", "--mode", "clean", "--max-cases", "4"],
                        tool="protocol-fuzzing")
     camp = read_json(out / "results/protocol-fuzzing/normalized/protocol-campaign.json")
-    require(camp["test_case_count"] > 0, "boofuzz ran 0 test cases")
-    summary["protocol"] = {"test_case_count": camp["test_case_count"]}
+    # The job exits 0 even when cases fail, so a clean run has to be checked here.
+    require(camp["test_case_count"] > 0 and camp["failure_count"] == 0,
+            f"clean boofuzz run: {camp['test_case_count']} cases, {camp['failure_count']} failures")
+    summary["protocol"] = {"test_case_count": camp["test_case_count"], "failure_count": camp["failure_count"]}
 
 
 def stage_file_jobs(chain: Chain, afl_out: Path, native_plain_replay: Path, per_key: dict[bytes, dict],
@@ -419,7 +422,7 @@ def main() -> int:
                                      ("qa_protocol", args.protocol_image)) if ref},
     }
     with tempfile.TemporaryDirectory(prefix="spt-chain-") as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve()  # file_jobs.py refuses a path with a symlink in it
         os.chmod(work, 0o755)
         out_root = args.output.resolve() if args.output else work / "jobs"
         out_root.mkdir(mode=0o700)

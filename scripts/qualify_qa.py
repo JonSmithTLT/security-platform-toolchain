@@ -44,7 +44,8 @@ PLANTED_AFL_SECONDS = 60
 # AFL++ on the GCC build with the libFuzzer-style harness (persistent mode); see qualify_planted_gcc.
 PLANTED_GCC_MIN_CRASH_KEYS = 3
 PLANTED_GCC_SECONDS = 30
-# GCC deletes a store through a pointer it can prove is NULL, even at -O1; keep it so the bug can fire.
+# The flags docs/tasks/qa-rocky8.md recommends. GCC deletes a plain store through a pointer it can prove
+# is NULL, even at -O1. The planted store is volatile, so NUL fires without the last flag and does not test it.
 GCC_FUZZ_FLAGS = ["-g", "-O1", "-fno-delete-null-pointer-checks"]
 # Bugs only a sanitizer sees: the GCC campaign must find at least one, or ASan is not doing its job.
 SANITIZER_ONLY_KEYS = {b"HOF", b"UAF", b"SBO"}

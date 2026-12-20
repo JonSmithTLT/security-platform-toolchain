@@ -43,7 +43,7 @@ What the target shows about the image:
 | `UAF` | read after free | `asan` / `heap-use-after-free` | not detected | `asan` / `heap-use-after-free` |
 | `SBO` | stack read overflow | `asan` / `stack-buffer-overflow` | not detected | `asan` / `stack-buffer-overflow` |
 | `DFR` | double free | `asan` / `double-free` | crash (glibc abort) | `asan` / `double-free` |
-| `NUL` | write through NULL | `asan` / `SEGV` | crash | `asan` / `SEGV` (needs `-fno-delete-null-pointer-checks`) |
+| `NUL` | write through NULL | `asan` / `SEGV` | crash | `asan` / `SEGV` |
 | `DIV` | integer divide by zero | `asan` / `FPE` | crash | `asan` / `FPE` |
 | `ABR` | `abort()` | `libfuzzer` / `deadly-signal` | crash | `asan` / `ABRT` |
 | `LOP` | endless loop | not built | hang | not built |
@@ -62,26 +62,27 @@ afl-gcc-fast -g -O1 -fno-delete-null-pointer-checks replay_main.c -o bin/replay_
 qa-native fuzz --engine afl --target bin/harness_gcc --corpus seeds --timeout 3600
 ```
 
-On the lab Docker host the planted harness build ran 11,000 to 18,000 executions a second and found six or seven of its seven reachable bugs in each of three 30-second campaigns, including all three that only ASan sees (eight earlier campaigns, built without `-fno-delete-null-pointer-checks`, found five or six of six). A file-input build of the same code (one process per input) ran about 1,300 a second and found two or three. The qualification (`qualify_planted_gcc`) requires the campaign to find at least three bugs (`PLANTED_GCC_MIN_CRASH_KEYS`), one of them ASan-only, and replays every crash against the GCC ASan file build and its patched copy. It then replays each of the seven bugs from its own key and checks the name `triage-log` gives it from the output replay captured.
+On the lab Docker host the planted harness build ran 11,000 to 18,000 executions a second and found six or seven of its seven reachable bugs in each of three 30-second campaigns, including all three that only ASan sees (eight earlier campaigns found five or six of six: they were built without `-fno-delete-null-pointer-checks`, when the planted write through NULL still needed it). A file-input build of the same code (one process per input) ran about 1,300 a second and found two or three. The qualification (`qualify_planted_gcc`) requires the campaign to find at least three bugs (`PLANTED_GCC_MIN_CRASH_KEYS`), one of them ASan-only, and replays every crash against the GCC ASan file build and its patched copy. It then replays each of the seven bugs from its own key and checks the name `triage-log` gives it from the output replay captured.
 
-GCC removes a store through a pointer it can prove is NULL as undefined behaviour, even at `-O1`, so without `-fno-delete-null-pointer-checks` the planted write through NULL never fires. Real code can lose a crash the same way; the flag keeps such stores.
+GCC removes a plain store through a pointer it can prove is NULL as undefined behaviour, even at `-O1`, so real code can lose that crash. `-fno-delete-null-pointer-checks` keeps such stores. The planted write is `volatile`, so it fires with or without the flag and does not test it.
 
 AFL++ `v5.03c` does not build its GCC plugin against GCC releases before 10 (it reads a coroutine field GCC 8 lacks). The Dockerfile replaces that one check with `false`, which is exact for GCC 8 (no coroutines), and builds the plugin with `gcc`/`g++`; the plugin's own instrumentation self-test runs during the image build.
 
 ### Image chain
 
-`scripts/qualify_chain.py` (CI: `chain-qualification.yml`) runs the same target through native-rocky8, qa-native, qa-protocol and `scripts/file_jobs.py`. Fuzz, triage and replay jobs read the earlier job directory as it was produced. Native fixtures and crash inputs are unpacked or copied on the host first, and checked against their recorded SHA-256s. The script checks each hand-off:
+`scripts/qualify_chain.py` (CI: `chain-qualification.yml`) runs the same target through native-rocky8, qa-native and `scripts/file_jobs.py`. Fuzz, triage and replay jobs read the earlier job directory as it was produced. Native fixtures and crash inputs are unpacked or copied on the host first, and checked against their recorded SHA-256s. The script checks each hand-off:
 
 - **Native fixtures.** native-rocky8 packages the target with `package-fixture --from-workspace`: plain and patched `unit-sanitized` builds and a plain `unit-derived` build. Each unpacked binary must match `binary_sha256`.
 - **libFuzzer per key.** For each sanitizer-visible key, `fuzz --build-source` saves its binary. `triage-log` and `replay` then use that saved binary from the fuzz job directory, with the same SHA-256s. Triage of the replay log must name the same bug, except that `ABR` becomes `asan` / `ABRT` because replay runs with `handle_abort=1`.
 - **Native replays.** The libFuzzer inputs replay against the native fixtures: all reproduce on the sanitized plain build and all are `fixed` on the patched build. On `unit-derived`, exactly the bugs listed above as "not detected" are `fixed`. The gcc fixture's triage must name each bug as triage of the clang harness's replay does, `abort()` included.
 - **AFL++.** The AFL++ `--build-source` campaign must run its whole budget (`ended_early` false). Its crashes replay against its saved binary and against both sanitized fixtures.
-- **File jobs.** Every job directory passes `file_jobs.py validate --mode job` against the producer's manifest digest. `convert` turns the AFL++ crashes and every one of the fixture's sanitizer logs into findings.
+- **File jobs.** Every job directory passes `file_jobs.py validate --mode job` against the producer's manifest digest. `convert` turns the AFL++ crashes and every one of the fixture's sanitizer logs into findings. qa-protocol takes no part in the planted-bug hand-offs: it runs its own built-in clean campaign, which must report no failures, and its job directory is validated with the rest.
 
 Gaps the script records but does not assert:
 
 - `stack_hash` differs between a fuzz run and its replay.
-- For `DFR` and `ABR` the top frame is runtime code, so `dedup_hash` includes the binary's path, and the path differs between fuzzing and replay. For `ABR` the crash type differs too (`deadly-signal` while fuzzing, `ABRT` in replay).
+- For `DFR` the top frame is sanitizer code inside the binary, so `dedup_hash` includes the binary's path, which differs between fuzzing and replay.
+- For `ABR` the crash type differs (`deadly-signal` while fuzzing, `ABRT` in replay). In replay the top frame is also in libc at a randomised address, so `dedup_hash` changes on every replay, even of the same binary from the same path.
 
 `triage-log` and `fixtures --mode deduplicate|merge` use only the Python 3.11 standard library and can also run directly on a host without a container. In host mode, `--log` and `--input` accept explicit caller paths directly (container deployments rely on read-only `/workspace` mounts to bound access):
 
