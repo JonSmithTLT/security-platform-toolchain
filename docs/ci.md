@@ -119,7 +119,7 @@ Check the actual application and target user separately.
 The six qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
-times are UTC and spread out, so the seven jobs rarely overlap:
+times are UTC and spread out, so only one or two jobs normally run at once:
 
 | Workflow | Starts (UTC) |
 |---|---|
