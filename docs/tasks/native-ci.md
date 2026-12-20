@@ -254,8 +254,11 @@ that `address,undefined` can be combined. For Clang, set
 
 Use a connected Linux x86-64 builder and a clean source snapshot.
 The base digest is pinned. Rocky package repositories can change.
-Compare the installed versions in `results/native-ci/raw/native-rpms.txt`
-between builds and retain the exact tested image ID and archive.
+The build upgrades every package that the base brought, so the image has
+Rocky's fixes as of the build day, and CI fails when an update is still
+available. Rebuild to pick up later fixes, for example monthly. Compare the
+installed versions in `results/native-ci/raw/native-rpms.txt` between builds
+and retain the exact tested image ID and archive.
 
 The image takes 1.50 GB, or 617 MB when compressed with `gzip -1`. Before GCC 16
 and the error-finding tools it took 1.14 GB, or 465 MB. The additions are:
