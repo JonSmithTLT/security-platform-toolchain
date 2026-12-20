@@ -39,6 +39,14 @@
       "addLabels": [
         "python-wheelhouse"
       ]
+    },
+    {
+      "matchDepNames": [
+        "anchore/grype"
+      ],
+      "prBodyNotes": [
+        "Update `GRYPE_SHA256` in `images/image-scanner/Dockerfile` from the release's checksums file. The image build fails until it matches."
+      ]
     }
   ],
   "customManagers": [
