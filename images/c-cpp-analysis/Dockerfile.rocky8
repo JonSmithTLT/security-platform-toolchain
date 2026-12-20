@@ -22,7 +22,8 @@ LABEL org.opencontainers.image.description="Build, analyze, measure coverage, an
 # The connected builder selects signed Rocky RPMs (BaseOS, AppStream, PowerTools).
 # Keep the resolved inventory with the image so recipients can compare two builds offline.
 # gcc-toolset-16 installs beside the default GCC 8.5 and stays off PATH: a project opts in from its CMake
-# preset. llvm provides llvm-symbolizer, without which Clang's sanitizer reports name no source lines.
+# preset. Clang's sanitizers need llvm-symbolizer to name source lines. Only that tool is kept from llvm: with
+# the whole package, CMake switches existing Clang projects to llvm-ar and reports LTO support.
 # clang brings gcc-toolset-15 and keeps using its headers, whatever other toolsets are installed.
 RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         clang \
@@ -52,6 +53,8 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         shadow-utils \
         tar \
         valgrind \
+    && cp -L /usr/bin/llvm-symbolizer /usr/local/bin/llvm-symbolizer \
+    && rpm -e llvm \
     && dnf clean all \
     && groupadd --gid 1001 spt \
     && useradd --uid 1001 --gid spt --no-create-home --home-dir /tmp/spt spt \

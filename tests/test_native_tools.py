@@ -268,13 +268,11 @@ def test_gcov_follows_the_compiler_that_wrote_each_file(tmp_path, monkeypatch):
 @pytest.mark.parametrize("gcda,gcno,reason", [
     (b"adcg*11B", b"oncg*11B", "no matching gcov for a.gcda .*B11.*available gcov versions: 8.5.0, 16.2.1"),
     (GCC16_GCDA, b"oncgR58A", "different compiler versions"),
-    (GCC16_GCDA, b"oncg 26B", "mixes compiler versions and 1 object.* first other.gcno"),
 ])
 def test_unmatched_coverage_fails_before_gcov_runs(tmp_path, monkeypatch, gcda, gcno, reason):
     (tmp_path / "a.gcda").write_bytes(gcda)
     if gcno:
         (tmp_path / "a.gcno").write_bytes(gcno)
-    (tmp_path / "other.gcno").write_bytes(b"oncgR58A")
     monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
     monkeypatch.setattr(native_tools.subprocess, "run", lambda *a, **k: pytest.fail("gcov must not run"))
     with pytest.raises(native_tools.CoverageMissingError, match=reason):
@@ -297,7 +295,7 @@ def test_compiler_evidence_and_matching_headers(tmp_path, monkeypatch):
     assert native_tools.detect_compilers(tmp_path) == {}
     cmake = tmp_path / "CMakeFiles/3.26.5"
     cmake.mkdir(parents=True)
-    toolset = "/opt/rh/gcc-toolset-16/root"  # Not the usual usr/bin path.
+    toolset = "/usr/local"  # A wrapper: the version decides, not the path.
     install_dir = tmp_path / "rh/gcc-toolset-16/root/usr/lib/gcc/x86_64-redhat-linux/16"
     install_dir.mkdir(parents=True)
     monkeypatch.setattr(native_tools, "TOOLSETS_DIR", tmp_path / "rh")
@@ -339,6 +337,7 @@ def test_unmeasured_notes_do_not_fail_a_single_compiler_build(tmp_path, monkeypa
     probe = tmp_path / "CMakeFiles/3.26.5/CompilerIdC"
     probe.mkdir(parents=True)
     (probe / "CMakeCCompilerId.gcno").write_bytes(b"oncg 26B")
+    native_tools.require_one_compiler(tmp_path)
 
     def fake_run(cmd, cwd, **kwargs):
         (Path(cwd) / "x.gcov").write_text(f"-:0:Source:{tmp_path / 'x.c'}\n1:1:int x;\n", encoding="utf-8")
@@ -348,6 +347,11 @@ def test_unmeasured_notes_do_not_fail_a_single_compiler_build(tmp_path, monkeypa
     monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
     summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", io.StringIO())
     assert summary["gcov_versions"] == ["8.5.0"] and summary["gcda_count"] == 2
+    # Measured or not, a second compiler version in the same build can lose counts.
+    (tmp_path / "new.gcno").write_bytes(b"oncg 26B")
+    (tmp_path / "new.gcda").write_bytes(GCC16_GCDA)
+    with pytest.raises(native_tools.CoverageMissingError, match="mixes compiler versions .*a.gcno, new.gcno"):
+        native_tools.require_one_compiler(tmp_path)
 
 
 def test_package_fixture_deterministic_and_smoke(tmp_path):
@@ -409,7 +413,7 @@ def test_package_fixture_sanitized_template_records_sanitizers_and_skips_leak_ch
     templates = tmp_path / "templates"
     sanitized = templates / "unit-sanitized"
     sanitized.mkdir(parents=True)
-    # The fake fixture fails its smoke unless LeakSanitizer is switched off, as under --cap-drop=ALL.
+    # The fake fixture fails its smoke unless LeakSanitizer is switched off, as on a host that forbids ptrace.
     (sanitized / "build.sh").write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"

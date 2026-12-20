@@ -466,24 +466,21 @@ def _select_gcov(gcda: Path, tools: dict[str, tuple[str, str]]) -> tuple[str, st
     return tools[stamp[:2]]
 
 
-def _reject_lost_coverage(search_root: Path, gcda_files: list[Path]) -> None:
-    """Fail if code from several compiler versions is present and some of it has no counts."""
-    notes = {}
-    for gcno in sorted(search_root.rglob("*.gcno")):
+def require_one_compiler(build_dir: Path) -> None:
+    """Refuse coverage of a build whose instrumented code comes from several GCC versions."""
+    # A program linked from two versions' objects can drop the counts of one without a message. Other
+    # programs may still have written the same .gcda files, so a missing file cannot reveal every loss.
+    examples: dict[str, str] = {}
+    for gcno in sorted(build_dir.rglob("*.gcno")):
         # CMake's own compiler probes are never run.
         if not gcno.is_symlink() and not any(part.startswith("CompilerId") for part in gcno.parts):
             stamp = _coverage_stamp(gcno)
             if stamp is not None:
-                notes[gcno] = stamp[:2]
-    versions = {*notes.values(), *(stamp[:2] for stamp in map(_coverage_stamp, gcda_files) if stamp)}
-    if len(versions) < 2:
-        return
-    # A program linked from two compilers' objects can drop the counts of one and still exit 0.
-    lost = [gcno.name for gcno in notes if not gcno.with_suffix(".gcda").is_file()]
-    if lost:
+                examples.setdefault(stamp[:2], gcno.name)
+    if len(examples) > 1:
         raise CoverageMissingError(
-            f"the build mixes compiler versions and {len(lost)} object(s) have no coverage data, first {lost[0]}: "
-            "either their counts were lost or they never ran; build C and C++ with the same compiler version"
+            f"the build mixes compiler versions ({', '.join(examples.values())}), which can lose coverage counts; "
+            "build all instrumented C and C++ code with the same compiler version"
         )
 
 
@@ -505,7 +502,6 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
     tools = _gcov_tools()
     selected = [_select_gcov(gcda, tools) for gcda in gcda_files]
     gcov_versions = sorted({version for _, version in selected})
-    _reject_lost_coverage(search_root, gcda_files)
     print(f"gcov versions: {', '.join(gcov_versions)}", file=log, flush=True)
     with tempfile.TemporaryDirectory(prefix="spt-gcov-") as gcov_tmp:
         tmp_root = Path(gcov_tmp)

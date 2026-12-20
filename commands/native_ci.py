@@ -217,6 +217,7 @@ def execute_preset(args, raw, log, report, result):
 
         if args.with_coverage:
             report["stage"] = "coverage"
+            native_tools.require_one_compiler(build_dir or source)
             cov = native_tools.collect_gcov_coverage(build_dir or source, source, raw, log)
             report["coverage"] = result["coverage"] = cov
         if args.with_analysis:

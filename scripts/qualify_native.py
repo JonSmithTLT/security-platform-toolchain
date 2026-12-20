@@ -47,30 +47,50 @@ set(CMAKE_CXX_STANDARD 23)
 add_compile_definitions(_GLIBCXX_NO_ASSERTIONS)
 add_compile_options(--coverage -O0)
 add_link_options(--coverage)
-add_library(core STATIC core.c)
-add_executable(modern main.cpp)
-target_link_libraries(modern PRIVATE core)
-add_executable(pure pure.cpp)
+add_library(shared OBJECT shared.cpp)
+add_executable(modern main.c $<TARGET_OBJECTS:shared>)
+add_executable(pure pure.cpp $<TARGET_OBJECTS:shared>)
+set_target_properties(modern PROPERTIES LINKER_LANGUAGE CXX)
 enable_testing()
 add_test(NAME modern COMMAND modern)
 add_test(NAME pure COMMAND pure)
 """,
-    "core.c": "int core(int value) {\n    return value + 1;\n}\n",
-    "pure.cpp": "int main() {\n    return 0;\n}\n",
-    # GCC 15 has no <mdspan>. Each call of positive() runs only one of its return statements.
-    "main.cpp": """#include <mdspan>
-extern "C" int core(int);
+    "main.c": "int shared(int);\nint main(void) {\n    return shared(2) == 1 ? 0 : 1;\n}\n",
+    "pure.cpp": "extern \"C\" int shared(int);\nint main() {\n    return shared(1);\n}\n",
+    # GCC 15 has no <mdspan>. Each program runs one return statement of shared(), and
+    # each call of positive() runs one of its two.
+    "shared.cpp": """#include <mdspan>
 template <class T> int positive(T value) {
     if (value > 0)
         return 1;
     return 0;
 }
-int main() {
+extern "C" int shared(int value) {
     int cells[6] = {};
     std::mdspan grid(cells, 2, 3);
-    return grid.rank() == 2 && core(1) == 2 && positive(1) + positive('\\0') == 1 ? 0 : 1;
+    if (value > 1)
+        return positive(1) + positive('\\0');
+    return static_cast<int>(grid.rank()) - 2;
 }
 """,
+}
+# GCC 8.5 writes an empty coverage note beside a precompiled header.
+PRECOMPILED = {
+    "CMakePresets.json": json.dumps({
+        "version": 3, "configurePresets": [{"name": "default", **MODERN_TREE}],
+        "buildPresets": [{"name": "default", "configurePreset": "default"}],
+        "testPresets": [{"name": "default", "configurePreset": "default"}],
+    }),
+    "CMakeLists.txt": """cmake_minimum_required(VERSION 3.21)
+project(precompiled LANGUAGES C CXX)
+add_compile_options(--coverage -O0)
+add_link_options(--coverage)
+add_executable(main main.cpp)
+target_precompile_headers(main PRIVATE <string>)
+enable_testing()
+add_test(NAME main COMMAND main)
+""",
+    "main.cpp": "int main() {\n    return static_cast<int>(std::string().size());\n}\n",
 }
 
 
@@ -139,15 +159,21 @@ valgrind) flags=() run=(valgrind --error-exitcode=9 ./planted) ;;
 fuzzer) flags=(-DFUZZ -fsanitize=fuzzer,address) clean=(-runs=1) planted=(-seed=1 -runs=5000000) ;;
 esac
 "$compiler" -g -O0 -pthread "${flags[@]}" planted.c -o planted || { echo "BUILD FAILED"; exit 3; }
+# Only a sanitizer that could not set up its memory layout may try again.
+retry() {
+    ((try < attempts)) && { [[ $output =~ 'unexpected memory mapping'|'unable to disable ASLR' ]] ||
+        [[ $code = 139 && -z $output ]]; }
+}
 for ((try = 1; ; try++)); do
-    output=$("${run[@]}" ${clean[@]+"${clean[@]}"} 2>&1) && break
-    ((try < attempts)) || { echo "$output"; echo "CLEAN RUN FAILED"; exit 4; }
+    output=$("${run[@]}" ${clean[@]+"${clean[@]}"} 2>&1); code=$?
+    ((code)) || break
+    retry || { echo "$output"; echo "CLEAN RUN FAILED"; exit 4; }
 done
 echo "clean run passed on attempt $try"
 for ((try = 1; ; try++)); do
     output=$("${run[@]}" "${planted[@]}" 2>&1); code=$?
     if ((code)) && grep -Eq -- "$report" <<< "$output" && grep -q 'planted\.c:[0-9]' <<< "$output"; then break; fi
-    ((try < attempts)) || { echo "$output"; echo "BUG NOT REPORTED (exit $code)"; exit 5; }
+    retry || { echo "$output"; echo "BUG NOT REPORTED (exit $code)"; exit 5; }
 done
 echo "$output"
 echo "bug reported on attempt $try"
@@ -337,6 +363,8 @@ def qualify(engine, image, source, output):
          "success", "build and tests passed"),
         ("coverage-mixed-compilers", MODERN, ["mixed", "--expect-tests", "2", "--with-coverage"],
          "error", "mixes compiler versions"),
+        ("coverage-precompiled-header", PRECOMPILED, ["default", "--expect-tests", "1", "--with-coverage"],
+         "success", "build and tests passed"),
         # Only the headers matter: magic, then the version stamp that Clang 22 writes.
         ("coverage-foreign-compiler", {"sum.gcno": "oncg*11B", "sum.gcda": "adcg*11B"}, ["collect-coverage"],
          "error", "no matching gcov"),
@@ -363,8 +391,9 @@ def qualify(engine, image, source, output):
             verify_compilers(report, "16", objects=3)
             require(report["analysis"]["completeness"] == "complete", "clang-tidy needs the GCC 16 headers")
             covered = json.loads((out / "results/native-ci/raw/coverage.json").read_bytes())["files"]
-            require({f["path"]: f["missed_lines"] for f in covered} == {"core.c": [], "main.cpp": [], "pure.cpp": []},
-                    "each template line runs in one of its instantiations")
+            require({f["path"]: f["missed_lines"] for f in covered}
+                    == {"main.c": [], "pure.cpp": [], "shared.cpp": []},
+                    "each line runs in one program or template instantiation")
         elif name == "coverage-mixed-compilers":
             require({key.split(".")[0] for key in report["object_compilers"]} == {"GNU 8", "GNU 16"},
                     "mixed compiler evidence")
@@ -507,7 +536,7 @@ def qualify(engine, image, source, output):
 
     verify_planted_bugs(command, image, output)
 
-    print("All thirty-eight Native qualification cases passed.")
+    print("All thirty-nine Native qualification cases passed.")
 
 
 def main():

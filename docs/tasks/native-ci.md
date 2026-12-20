@@ -39,7 +39,7 @@ python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --p
 python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
 ```
 
-Expect thirty-eight cases to pass with a read-only source directory (mode 0555).
+Expect thirty-nine cases to pass with a read-only source directory (mode 0555).
 The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -135,11 +135,13 @@ linker, so neither `scl enable` nor a `PATH` change is needed. Both the job
 report and `tool-result.json` record:
 
 - `compilers`: the path, identity and version that CMake configured for the top-level project;
-- `object_compilers`: how many built objects name each compiler version. This
-  also covers external sub-builds and a compiler changed after `project()`.
+- `object_compilers`: how many object files below the build directory name each
+  compiler version. This also covers sub-builds placed there and a compiler
+  changed after `project()`.
 
-Check both in CI. A GCC 16 build should list only `GNU 16.x` objects. Objects
-built with `-fno-ident` name no compiler and are not counted.
+Check both in CI. A GCC 16 build should list only `GNU 16.x` objects. Assembler
+files, Clang `-flto` objects and code built with `-fno-ident` name no compiler
+and are not counted. Objects left by CMake's own link-time optimization probe are.
 
 - **Set the language standard.** GCC 16 defaults to C23 and C++20, GCC 8.5 to
   C17 and C++14, and clang-tidy to C17 and C++17. Without
@@ -150,15 +152,17 @@ built with `-fno-ident` name no compiler and are not counted.
 - **Set both compilers.** With only `CMAKE_CXX_COMPILER` set, CMake searches
   GCC 8.5's library directory first and newer C++ code can fail to link. A
   program linked from two GCC versions can also lose the coverage counts of
-  one without any message, so `--with-coverage` stops with an error when a
-  build mixes versions and an object has no counts. Such an object may simply
-  never have run.
+  one without any message, so `--with-coverage` rejects a build whose
+  instrumented code comes from more than one version. `collect-coverage` cannot
+  tell which files belong together and does not check this.
 - **Faster links:** with GCC 16, set `CMAKE_EXE_LINKER_FLAGS` and
   `CMAKE_SHARED_LINKER_FLAGS` to `-fuse-ld=lld`. On a synthetic C++ program with 388 MB
   of debug objects, `lld` took 0.16 s and GNU ld 1.57 s. `lld` cannot link
   GCC's `-flto` objects and reports undefined symbols such as `main`. GNU ld
   stays the default, but a project that probes for `-fuse-ld=lld` now finds
-  it, also with GCC 8.5.
+  it, also with GCC 8.5. In Clang projects `CMAKE_LINKER` now names `ld.lld`,
+  although Clang still links with GNU ld by default. Probes for the sanitizers
+  below and for `valgrind` succeed as well.
 - The image also contains GCC 15, which the `clang` package requires. It can
   disappear with a `clang` update, so do not select it.
 
@@ -191,21 +195,25 @@ that `address,undefined` can be combined. For Clang, set
 | `-fsanitize=leak` | leaks only | yes | yes | yes | works |
 | `-fsanitize=thread` | data races | yes | yes | yes | depends on the host, see below |
 | `-fsanitize=memory` | uninitialized reads | no | no | yes | depends on the host, see below |
-| `-fsanitize=fuzzer` | crashes on generated input | no | no | yes | works |
+| `-fsanitize=fuzzer`, also with `address` | crashes on generated input | no | no | yes | works |
 | `valgrind --error-exitcode=9 ./program` | uninitialized reads, bad access, leaks with `--leak-check=full` | yes | yes | yes | works |
 
 - Add `-fno-sanitize-recover=all` so that undefined behavior fails the test.
-  Build with `-g`, or the reports name no source lines.
+  Build with `-g`, so that every report names its source lines.
 - **ThreadSanitizer and MemorySanitizer** need a predictable memory layout. With
   strong address randomization on the host they stop before `main`, at random,
   with `unexpected memory mapping`, `unable to disable ASLR` or a segmentation
-  fault. On a host with `vm.mmap_rnd_bits=32`, 150 runs each succeeded this often:
-  ThreadSanitizer 7 to 13% with GCC 8.5, 34 to 42% with GCC 16 and 37 to 46%
-  with Clang, and MemorySanitizer 81 to 83%. Docker's default flags do not
-  avoid this. The usual remedy is for the host administrator to set
-  `vm.mmap_rnd_bits=28`, which was not tested here. The qualification script
-  retries these two checks and prints the attempts they needed. Do not
-  treat such a stop as a finding, or a retried pass as a reliable CI job.
+  fault. On a host with `vm.mmap_rnd_bits=32`, about one run in ten started with
+  GCC 8.5's ThreadSanitizer, a third to a half with GCC 16's and Clang's, and
+  four in five with MemorySanitizer. The GCC 16 and Clang runtimes try to turn
+  randomization off for themselves, but Docker's default seccomp profile blocks
+  that `personality` call. With seccomp off, all 150 of 150 runs of those two
+  compilers started, but GCC 8.5 did no better. The host administrator can set
+  `vm.mmap_rnd_bits=28`, the usual remedy, which was not tested here. Allowing
+  that one call in a custom seccomp profile should be enough for GCC 16 and Clang.
+  Do not turn seccomp off for untrusted code. The qualification script retries
+  only these stops and prints the attempts it needed. Do not treat such a stop
+  as a finding, or rely on retries in CI.
 - **Leak detection** uses `ptrace`. It worked with the flags in this guide on Docker
   26.1 and Linux 6.18. A host can forbid `ptrace`. Then set
   `ASAN_OPTIONS=detect_leaks=0` to keep the other address checks.
@@ -249,27 +257,29 @@ The base digest is pinned. Rocky package repositories can change.
 Compare the installed versions in `results/native-ci/raw/native-rpms.txt`
 between builds and retain the exact tested image ID and archive.
 
-The image takes 1.59 GB, or 656 MB when compressed with `gzip -1`. Before GCC 16
+The image takes 1.50 GB, or 617 MB when compressed with `gzip -1`. Before GCC 16
 and the error-finding tools it took 1.14 GB, or 465 MB. The additions are:
 
 | Addition | Installed size |
 |---|---|
-| GCC 16 with binutils, ASan and UBSan | 274 MB |
+| GCC 16 with binutils, ASan and UBSan | 293 MB |
 | `lld` | 7 MB |
-| `llvm`, for `llvm-symbolizer`: Clang's reports name no source lines without it | 97 MB |
+| `llvm-symbolizer`, which names source lines in Clang's reports | 0.1 MB |
 | `compiler-rt`, the Clang runtimes | 41 MB |
 | `valgrind` | 28 MB |
 | Thread and leak runtimes for GCC 8.5 and GCC 16 | 7 MB |
 
-The toolset's `gdb` would add another 66 MB and is left out: no
-workflow here uses a debugger.
+The sizes are those that the packages declare. Only `llvm-symbolizer` is kept from the
+`llvm` package. The rest would add 97 MB, and CMake would switch Clang projects
+to `llvm-ar` and report link-time optimization as available. The toolset's
+`gdb` would add another 66 MB and is left out: no workflow here uses a debugger.
 
 On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers
 through `fuse-overlayfs` and briefly held about four copies of the largest layer.
 The measured peak was 4.0 GB with the base image already present, before GCC 16
-and these tools were
-added. It has not been measured again: by the same ratio expect about
-5.9 GB, and keep at least 8 GB free for Podman's storage and `TMPDIR` together. If
+and these tools were added. It has not been measured again: by the same ratio
+expect about 5.5 GB, and keep at least 7.5 GB free for Podman's storage and
+`TMPDIR` together. If
 `~/.local/share/containers` sits on a small `/home`, pass `--root` and
 `--runroot`, and set `TMPDIR`, to a larger filesystem. On that builder, a
 `storage.conf` named by `CONTAINERS_STORAGE_CONF` did not move rootless
@@ -318,7 +328,7 @@ legacy recipes intact until retirement approval:
   `stage="coverage"` instead of passing as `0%`.
 - Each `.gcda` file is read with the `gcov` of the GCC major version that wrote
   it, also in `collect-coverage`. `gcov_versions` records the versions used.
-  There, files from any other compiler, including Clang, fail with `no matching gcov`.
+  Files from any other compiler, including Clang, fail with `no matching gcov`.
   Earlier images ran GCC 8.5's `gcov` on them, which only warned and could
   return incomplete data.
 - With a toolset compiler, `--with-analysis` makes clang-tidy read that
