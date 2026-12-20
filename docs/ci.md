@@ -47,6 +47,8 @@ removes its temporary tag and loads the archive into the same Docker engine.
 It checks the image ID before running the [native CI example](tasks/native-ci.md)
 without network access inside Rocky 8. It then checks [build mode](tasks/native-build.md)
 with two other user IDs, and builds the example project image, which needs the network.
+Last, it [rebuilds both without network access](tasks/offline-image-maintenance.md#what-is-tested)
+from a local repository that holds the image's packages.
 This tests the archive round trip on one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
 

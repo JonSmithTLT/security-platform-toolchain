@@ -121,6 +121,9 @@ docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
 Python 3.11 in the image has no `pip` module, but `python3.11 -m venv` installs
 `pip` into the environment it creates. The example installs its tools there, with their
 checksums, and links the runner into `/usr/local/bin`. The image build needs the Rocky repositories and PyPI or your mirrors.
+Without internet, give it the site's repository files and a directory of wheels instead, as in
+[Maintain the images without internet](offline-image-maintenance.md). The template needs BuildKit (Docker 23 or later)
+or `podman build`.
 
 After each new project image, start with a [new build tree](#run-it).
 Keep the template's lines that rewrite `native-rpms.txt`. The preset runner, which also works in a project image,
@@ -180,7 +183,8 @@ IDs that the image does not know, and builds and uses the example project image:
 python3.11 scripts/qualify_native_build.py --engine docker "$image"  # or podman
 ```
 
-Without network access add `--skip-project-image`. Measured by hand only: `timeout`, `-it`, the old root-owned tree, a kept
+Without network access add `--skip-project-image`. CI also runs it with `--offline-rebuild`, which rebuilds the image and
+the example project image from a local repository, see [what is tested](offline-image-maintenance.md#what-is-tested). Measured by hand only: `timeout`, `-it`, the old root-owned tree, a kept
 build tree with a new image, and the static library notes that the example does not use. The script was run with Docker 26.1 and with rootless
 Podman 4.9 inside a container. Not tested: rootless Podman directly on a host, rootless Docker, a
 Docker daemon with UID remapping, SELinux in enforcing mode (where a project may need a `:z`

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Verify the build mode of a supplied local Native image, and the example project image built on top of it."""
+"""Verify the build mode of a supplied local Native image, and the example project image built on top of it.
+With --offline-rebuild, rebuild both from a local repository instead, without network access."""
 
 import argparse
 import json
@@ -7,12 +8,14 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 import uuid
 from pathlib import Path
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples"
 HARDENED = ("--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--network=none")
 # A CI node's user and a developer. The image's /etc/passwd knows neither number.
@@ -381,11 +384,166 @@ def use_project_image(runner, image):
             f"the package list is out of date: {set(listed) ^ set(installed)}")
 
 
+PREPARE_REPOSITORY = r"""
+set -euo pipefail
+dnf -y -q install dnf-plugins-core createrepo_c
+cd "$1"
+shift
+dnf -q --enablerepo=powertools download "$@"
+createrepo_c -q .
+# clang and llvm come from a module. Without its metadata dnf refuses them, as it would from a mirror that lacks it.
+modifyrepo_c --mdtype=modules /var/cache/dnf/appstream-*/repodata/*-modules.yaml.* repodata
+"""
+
+
+def offline_build(runner, *arguments, network=False):
+    """Build an image. Without network access dnf, pip and every other RUN step can reach only the build's inputs."""
+    return subprocess.run(
+        [runner.engine, "build", "--no-cache", *([] if network else ["--network=none"]), *arguments],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+        timeout=1200,
+    )
+
+
+def image_text(runner, image, path):
+    shown = runner.container(None, ["--entrypoint", "cat"], path, image=image)
+    require_success(shown, f"reading {path}")
+    return shown.stdout
+
+
+def require_no_leak(runner, image, secret, allowed):
+    """Search every file of every layer, the history and the configuration for words from the site's files.
+    `secret` must appear nowhere. Each of `allowed` maps a word to the only file that may contain it."""
+    saved = runner.work / "saved.tar"
+    subprocess.run([runner.engine, "save", "--output", str(saved), image], check=True, timeout=600)
+    words = [secret.encode(), *(word.encode() for word in allowed)]
+    found = []
+    try:
+        with tarfile.open(saved) as outer:
+            for member in outer:
+                if not member.isfile():
+                    continue
+                data = outer.extractfile(member)
+                try:
+                    with tarfile.open(fileobj=data, mode="r|*") as layer:
+                        for item in layer:
+                            if item.isfile():
+                                content = layer.extractfile(item).read()
+                                found += [(word, item.name) for word in words if word in content or word in
+                                          item.name.encode()]
+                except tarfile.ReadError:
+                    data.seek(0)
+                    content = data.read()
+                    found += [(word, member.name) for word in words if word in content]
+    finally:
+        saved.unlink(missing_ok=True)
+    wrong = [(word.decode(), name) for word, name in found
+             if word == secret.encode() or allowed[word.decode()] != name.lstrip("./")]
+    require(found and not wrong, f"{image} holds words from the site's files: {wrong}")
+    listing = runner.container(None, ["--entrypoint", "ls"], "-A", "/run", image=image)
+    require(listing.returncode == 0 and not {"site-repos", "site-dnf", "wheels"} & set(listing.stdout.split()),
+            f"{image} keeps mount points in /run: {listing.stdout}")
+
+
+def check_offline_rebuild(runner):
+    """Rebuild the image and the example project image from a small local repository, without network access."""
+    print("Preparing a local repository with the image's packages", flush=True)
+    listed = image_text(runner, runner.image, "/opt/spt/native-rpms.txt").splitlines()
+    base = image_text(runner, runner.image, "/opt/spt/native-base.txt").strip()
+    # rpm lists the imported signing key as a package, which no repository holds. llvm is installed and removed.
+    wanted = [name for name in listed if not name.startswith("gpg-pubkey-")]
+    wanted += ["llvm-" + name.removeprefix("llvm-libs-") for name in listed if name.startswith("llvm-libs-")]
+    token = uuid.uuid4().hex[:12]
+    secret, folder = f"secret{token}", f"packages{token}"
+    site = runner.work / "site-repos"
+    packages = site / folder
+    packages.mkdir(parents=True)
+    root = ["--user", "0:0"]
+    # The example project image's packages, with whatever they need beyond the image.
+    added = runner.container(packages, [*root, "--entrypoint", "dnf"], "-y", "-q", "--enablerepo=powertools",
+                             "install", "--downloadonly", f"--downloaddir={packages}", "findutils", "git-core")
+    require_success(added, "downloading the project image's packages")
+    subprocess.run([runner.engine, "pull", "--quiet", base], check=True, stdout=subprocess.DEVNULL, timeout=600)
+    made = runner.container(packages, [*root, "--entrypoint", "bash"], "-c", PREPARE_REPOSITORY, "prepare",
+                            str(packages), *wanted, image=base, timeout=1200)
+    require_success(made, "preparing the local repository")
+    runner.give_back()
+    # gpgcheck=0 must be overridden. The user name, password, CA file and the unused repository must never be read
+    # into an image. Only the local path may appear, in native-repos.txt.
+    (site / "offline.repo").write_text(
+        f"[offline]\nname=Local packages\nbaseurl=file:///run/site-repos/{folder}\ngpgcheck=0\n"
+        "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rockyofficial\n"
+        f"username=user-{secret}\npassword={secret}\n\n"
+        f"[unused]\nname=Unused\nbaseurl=https://user:{secret}@mirror.invalid/rocky/?token={secret}\n"
+        "sslcacert=/run/site-repos/site-ca.pem\nenabled=0\n")
+    (site / "site-ca.pem").write_text(f"{secret}\n")
+
+    offline = f"localhost/spt-native-offline:{token}"
+    project = f"{offline}-project"
+    context = runner.project("offline-context", runner.me, EXAMPLES / "native-project-image")
+    recipe = ("--file", str(ROOT / "images/c-cpp-analysis/Dockerfile.rocky8"), "--build-arg", f"ROCKY_IMAGE={base}")
+    try:
+        print("Rebuilding the image without network access", flush=True)
+        built = offline_build(runner, *recipe, "--build-context", f"site-repos={site}", "--tag", offline, str(ROOT))
+        require(built.returncode == 0, f"offline image\n{built.stdout[-3000:]}")
+        require("Importing GPG key 0x6D745A60" in built.stdout, "dnf did not check the Rocky signatures")
+        rebuilt = image_text(runner, offline, "/opt/spt/native-rpms.txt").splitlines()
+        require(rebuilt == listed, f"the packages differ: {set(rebuilt) ^ set(listed)}")
+        repos = image_text(runner, offline, "/opt/spt/native-repos.txt")
+        require(repos == f"offline file:///run/site-repos/{folder}\n", f"native-repos.txt: {repos}")
+        require(image_text(runner, offline, "/opt/spt/native-base.txt") == f"{base}\n", "native-base.txt")
+        require_no_leak(runner, offline, secret, {folder: "opt/spt/native-repos.txt"})
+
+        print("Building the example project image without network access", flush=True)
+        made = runner.build(context, runner.me, "bash", "vendor/sample/make.sh", flags=HARDENED, image=offline)
+        require_success(made, "the prebuilt library")
+        wheels = runner.project("offline-wheels", runner.me)
+        shutil.copyfile(context / "tools.txt", wheels / "tools.txt")
+        fetch = ("python3.11 -m venv /tmp/pip && /tmp/pip/bin/pip download --quiet --only-binary=:all: "
+                 "--require-hashes -r tools.txt -d . && rm tools.txt")
+        fetched = runner.build(wheels, runner.me, "bash", "-c", fetch, image=offline)
+        require_success(fetched, "downloading the wheels")
+        options = ("--build-arg", f"NATIVE_IMAGE={offline}", "--build-arg", f"VENDOR_SHA256={made.stdout.split()[0]}",
+                   "--build-context", f"site-repos={site}", "--build-context", f"wheels={wheels}")
+        built = offline_build(runner, *options, "--tag", project, str(context))
+        require(built.returncode == 0, f"offline project image\n{built.stdout[-3000:]}")
+        listed = image_text(runner, project, "/opt/spt/native-rpms.txt").splitlines()
+        installed = runner.container(None, ["--entrypoint", "rpm"], "-qa", image=project).stdout.splitlines()
+        require(listed == sorted(installed) and any(name.startswith("git-core-") for name in listed),
+                "the project image's package list is out of date")
+        require_success(runner.container(None, ["--entrypoint", "invoke"], "--version", image=project), "invoke")
+        require_no_leak(runner, project, secret, {folder: "opt/spt/native-repos.txt"})
+
+        # With network access, a package that the local repository lacks must still fail: the public mirrors are off.
+        print("Checking that a package missing from the local repository stops each build", flush=True)
+        recipe_file = context / "Dockerfile"
+        own = recipe_file.read_text().replace(" git-core \\\n", " git-core glibc-static \\\n")
+        require("glibc-static" in own, "the package list has changed")
+        recipe_file.write_text(own)
+        failed = offline_build(runner, *options, str(context), network=True)
+        require(failed.returncode != 0 and "Unable to find a match: glibc-static" in failed.stdout,
+                f"the project image did not stop at a missing package\n{failed.stdout[-3000:]}")
+        missing = runner.project("site-without-valgrind", runner.me)
+        shutil.copytree(packages, missing / folder, copy_function=os.link)
+        (missing / "offline.repo").write_text((site / "offline.repo").read_text().replace(
+            "gpgcheck=0\n", "gpgcheck=0\nexcludepkgs=valgrind\n", 1))
+        failed = offline_build(runner, *recipe, "--build-context", f"site-repos={missing}", str(ROOT), network=True)
+        require(failed.returncode != 0 and "Unable to find a match: valgrind" in failed.stdout,
+                f"the image did not stop at a missing package\n{failed.stdout[-3000:]}")
+    finally:
+        for name in (offline, project):
+            subprocess.run([runner.engine, "image", "rm", *(["--no-prune"] if runner.engine == "docker" else []),
+                            name], capture_output=True, timeout=120)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("podman", "docker"), required=True)
     parser.add_argument("--skip-project-image", action="store_true",
                         help="leave out the example project image, which needs Rocky packages and PyPI")
+    parser.add_argument("--offline-rebuild", action="store_true",
+                        help="instead, rebuild the image and the example project image from a local repository without "
+                             "network access. Preparing that repository needs the Rocky repositories and PyPI")
     parser.add_argument("image", help="local image name")
     args = parser.parse_args()
     require(os.getuid() != 0, "use the receiving user")
@@ -395,6 +553,10 @@ def main():
         work = Path(temp).resolve()
         runner = Runner(args.engine, args.image, work)
         try:
+            if args.offline_rebuild:
+                check_offline_rebuild(runner)
+                print("Offline rebuild passed.")
+                return
             check_users(runner)
             check_command(runner)
             check_stop(runner)

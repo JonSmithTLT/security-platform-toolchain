@@ -3,7 +3,13 @@
 # Build it with this directory as context, see docs/tasks/native-build.md. Replace the sample parts with your own.
 #   NATIVE_IMAGE   the native-rocky8 image. Pin its digest when it comes from a registry.
 #   VENDOR_SHA256  the reviewed SHA-256 of vendor/lib/libvendorsum.a. Write it here instead of passing it.
+# Without internet, see docs/tasks/offline-image-maintenance.md: add --build-context site-repos=DIR for the site's dnf
+# repository files and --build-context wheels=DIR for a directory of wheels. Both stay out of the image.
 ARG NATIVE_IMAGE
+
+# Empty unless the build is given those contexts. Then dnf reads only the site's files, and pip only the wheels.
+FROM scratch AS site-repos
+FROM scratch AS wheels
 
 # Build and check the parts in a stage of their own, so that sources and caches stay out of the final image.
 FROM ${NATIVE_IMAGE} AS parts
@@ -26,18 +32,28 @@ RUN echo "${VENDOR_SHA256}  lib/libvendorsum.a" | sha256sum --check --strict - \
     && install -D -m 0644 include/vendorsum.h /opt/project/vendor/include/vendorsum.h
 
 # Python tools. The image has no pip module, but python3.11 -m venv installs pip into the environment.
-# For an offline builder, add --no-index --find-links with a directory of wheels.
 COPY tools.txt /src/tools.txt
-RUN python3.11 -m venv /opt/project/tools \
-    && /opt/project/tools/bin/pip install --no-cache-dir --disable-pip-version-check \
+RUN --mount=type=bind,from=wheels,target=/run/wheels \
+    if [ -n "$(ls -A /run/wheels)" ]; then set -- --no-index --find-links /run/wheels; fi \
+    && python3.11 -m venv /opt/project/tools \
+    && /opt/project/tools/bin/pip install --no-cache-dir --disable-pip-version-check "$@" \
         --require-hashes --only-binary=:all: -r /src/tools.txt
 
 FROM ${NATIVE_IMAGE}
 USER 0:0
 # Packages that the build scripts call. The base image has neither git nor find, for example. Many -devel and -static
 # packages are in PowerTools, which Rocky leaves disabled. The preset runner copies native-rpms.txt into its evidence,
-# so the list must include what is added here.
-RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
+# so the list must include what is added here. With site repository files, dnf reads only those and checks every
+# signature. Pin an exact version as name-version, for example cmake-3.26.5.
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
+    --mount=type=tmpfs,target=/run/site-dnf \
+    set -- --enablerepo=powertools \
+    && if [ -n "$(ls -A /run/site-repos)" ]; then \
+        ls /run/site-repos/*.repo > /dev/null \
+        && set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \
+            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
+    fi \
+    && dnf -y "$@" --setopt=install_weak_deps=False install \
         findutils \
         git-core \
     && dnf clean all \

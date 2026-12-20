@@ -267,7 +267,9 @@ installed versions in `results/native-ci/raw/native-rpms.txt` between builds
 and retain the exact tested image ID and archive. To list the image's
 packages or check it for available fixes offline, see
 [the package list](package-list.md) and
-[the monthly vulnerability check](vulnerability-check.md).
+[the monthly vulnerability check](vulnerability-check.md). To rebuild from a
+local mirror and registry without internet, see
+[Maintain the images without internet](offline-image-maintenance.md).
 
 The image takes 1.64 GB, or 679 MB when compressed with `gzip -1`. The package
 upgrade accounts for 146 MB of that, or 62 MB compressed: the upgraded files are
@@ -313,7 +315,8 @@ delivery=$(mktemp -d)
 mkdir -p "$delivery"/{scripts,examples,docs/tasks}
 cp scripts/{qualify_native,qualify_native_build,check_runtime_mounts}.py "$delivery/scripts/"
 cp -R examples/native-ci examples/native-project-image "$delivery/examples/"
-cp docs/tasks/{native-ci,native-build,linux-container-access,package-list,vulnerability-check}.md "$delivery/docs/tasks/"
+cp docs/tasks/{native-ci,native-build,linux-container-access,package-list,vulnerability-check,offline-image-maintenance}.md \
+    "$delivery/docs/tasks/"
 cd "$delivery"
 printf '%s\n' "$image" > image.txt
 "$engine" image inspect --format '{{.Id}}' "$image" > image-id.txt
