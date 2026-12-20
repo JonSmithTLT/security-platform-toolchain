@@ -3,7 +3,7 @@
 # This is both a toolchain image and a transport artifact for offline npm cache
 # contents, package manifests, lockfile, checksums, and manifest metadata.
 
-FROM docker.io/library/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+FROM docker.io/library/node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370
 
 LABEL org.opencontainers.image.description="SPT Node 22 frontend toolchain with Phase 9 npm dependency cache"
 
