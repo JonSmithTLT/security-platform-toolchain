@@ -211,7 +211,8 @@ def test_build_files_must_belong_to_the_caller(mounted, euid, uid_map, fix):
 
 
 def test_build_needs_a_command_and_a_writable_mounted_project(mounted, monkeypatch):
-    assert "no command given" in runner.build_problem([], mounted, 1500, ROOTFUL)
+    for nothing in ([], [""]):
+        assert "no command given" in runner.build_problem(nothing, mounted, 1500, ROOTFUL)
     assert "-v " in runner.build_problem(["make"], runner.ROOT, 1500, ROOTFUL)
     real = os.access
     for closed, fix in ((mounted, "without :ro"), ("/tmp", "--tmpfs /tmp")):
@@ -228,7 +229,7 @@ def test_build_environment(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     home = tmp_path / "new/home"
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(runner.pwd, "getpwuid", lambda uid: {}[uid])
+    monkeypatch.setattr("pwd.getpwuid", lambda uid: {}[uid])
     uid = os.geteuid()
     env = runner.build_environment(uid)
     assert home.is_dir() and (env["HOME"], env["USER"], env["LOGNAME"]) == (str(home), f"uid{uid}", f"uid{uid}")
@@ -245,7 +246,14 @@ def test_build_environment(tmp_path, monkeypatch):
     # /tmp/spt on a shared /tmp can belong to somebody else.
     home.chmod(0o777)
     assert runner.usable_home(str(home), uid)
-    assert not runner.usable_home(str(home), uid + 1)
+    if uid:  # A directory of root is accepted, so this needs a home of somebody else.
+        assert not runner.usable_home(str(home), uid + 1)
+
+
+def test_loads_without_the_account_module():
+    """Windows has no pwd module. A developer there can still run the tests that need no Linux."""
+    code = "import sys; sys.modules['pwd'] = None; from commands import native_ci"
+    subprocess.run([sys.executable, "-c", code], cwd=runner.ROOT, check=True, timeout=30)
 
 
 def test_only_two_dashes_select_build_mode(monkeypatch, capsys):
@@ -276,8 +284,9 @@ def run_build_mode(project, *command, **kwargs):
 def test_build_replaces_the_process(tmp_path):
     assert run_build_mode(tmp_path, "sh", "-c", "exit 37").returncode == 37
     assert run_build_mode(tmp_path, "sh", "-c", "kill -TERM $$").returncode == -signal.SIGTERM
-    # Python ignores SIGPIPE, sets LC_CTYPE for itself and the preset runner narrows the umask. None of it may leak.
-    assert run_build_mode(tmp_path, "sh", "-c", "kill -PIPE $$").returncode == -signal.SIGPIPE
+    # Python ignores two signals, sets LC_CTYPE for itself and the preset runner narrows the umask. None of it may leak.
+    for number in (signal.SIGPIPE, signal.SIGXFSZ):
+        assert run_build_mode(tmp_path, "sh", "-c", f"kill -{int(number)} $$").returncode == -number
     shown = run_build_mode(tmp_path, "sh", "-c", 'echo "locale=${LC_CTYPE-none}"; touch made', umask=0o022)
     assert shown.stdout == "locale=none\n"
     assert (tmp_path / "made").stat().st_mode & 0o777 == 0o644

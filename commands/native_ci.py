@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import platform
-import pwd
 import shutil
 import signal
 import subprocess
@@ -395,7 +394,7 @@ def mount_id(path):
 
 def build_problem(command, directory, euid, uid_map):
     """Say why the project's command must not start, and how to fix it. Return None when it may."""
-    if not command:
+    if not command or not command[0]:  # An unset variable in quotes gives an empty name.
         return "no command given. Put it after --, for example: build -- ./build.sh"
     if euid == 0 and not zero_is_caller(uid_map):
         return ("running as root. Here uid 0 is not your own ID (/proc/self/uid_map), so the build would leave files "
@@ -427,6 +426,8 @@ def usable_home(home, euid):
 
 def build_environment(euid):
     """Return the caller's environment with a writable HOME and a user name."""
+    import pwd  # Not at the top: Windows has no such module, and the unit tests load this file there.
+
     env = dict(os.environ)
     # Python sets LC_CTYPE for itself when no locale is set. Compilers would then print other quotation marks.
     if not any(entry.startswith(b"LC_CTYPE=") for entry in Path("/proc/self/environ").read_bytes().split(b"\0")):

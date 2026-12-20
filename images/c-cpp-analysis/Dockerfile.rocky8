@@ -68,6 +68,9 @@ COPY --from=app /opt/spt/ /opt/spt/
 
 WORKDIR /opt/spt
 ENV HOME=/tmp/spt
+# Docker's --init reads this. Stop signals then also reach the program that a build script is waiting for. Without
+# it, bash runs its trap only after that program ends, and goes on with the script after Ctrl-C.
+ENV TINI_KILL_PROCESS_GROUP=1
 USER 1001:1001
 ENTRYPOINT ["/usr/bin/python3.11", "-I", "-B", "/opt/spt/commands/native_ci.py"]
 CMD ["--help"]
