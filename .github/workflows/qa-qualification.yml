@@ -71,5 +71,23 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/qualify_qa.py --engine docker \
+            --work-dir "$RUNNER_TEMP/qa-qualify" \
             --native-image "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --protocol-image "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      # Every job's report, logs and findings: what a failed run needs to be diagnosed. AFL++ names
+      # its files with ':', which upload-artifact refuses, so the work directory is uploaded as a tarball.
+      - name: Pack the qualification evidence of a failed run
+        if: failure()
+        shell: bash
+        run: |
+          if [[ -d "$RUNNER_TEMP/qa-qualify" ]]; then
+            tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/qa-qualify-evidence.tar.gz" qa-qualify || true
+          fi
+      - name: Keep the qualification evidence of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-qualification-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-qualify-evidence.tar.gz
+          if-no-files-found: ignore
+          retention-days: 7
