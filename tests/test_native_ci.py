@@ -271,6 +271,14 @@ def test_only_two_dashes_select_build_mode(monkeypatch, capsys):
     assert "build -- ./build.sh" in capsys.readouterr().err and len(commands) == 2
 
 
+@pytest.mark.parametrize("argv", [["invoke"], ["cmake", "--build", "out"], ["./build.sh", "release"], []])
+def test_a_command_without_build_shows_build_mode(monkeypatch, capsys, argv):
+    monkeypatch.delenv("JOB_ID", raising=False)
+    with pytest.raises(SystemExit, match="2"):
+        runner.main(argv)
+    assert "build -- COMMAND" in capsys.readouterr().err
+
+
 def run_build_mode(project, *command, **kwargs):
     """Run the real entry point, with the checks that need a container switched off."""
     code = ("import sys; from commands import native_ci as runner; runner.build_problem = lambda *a: None; "

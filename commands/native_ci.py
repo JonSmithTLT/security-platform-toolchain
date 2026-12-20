@@ -76,6 +76,9 @@ def parse_args(argv):
         parser.add_argument("--revision", help="source revision declared by the caller")
         parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
         parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
+        # Every usage error also shows build mode: a command without "build --" in front looks like a preset.
+        parser.usage = (parser.format_usage().removeprefix("usage: ").rstrip()
+                        + "\n       native_ci.py build -- COMMAND ...  (run a command in your mounted project)")
         if tokens[:1] == ["build"] and len(tokens) > 1 and not tokens[1].startswith("-"):
             parser.error("to run a command, put -- after build, for example: build -- ./build.sh")
         args = parser.parse_args(tokens)
@@ -88,7 +91,8 @@ def parse_args(argv):
 
     args.job_id = os.environ.get("JOB_ID", "").strip()
     if not args.job_id:
-        parser.error("set JOB_ID to a unique job identifier")
+        hint = f", or put build -- in front to run {tokens[0]!r} as a command" if args.mode == "preset" else ""
+        parser.error(f"set JOB_ID to a unique job identifier{hint}")
     return args
 
 
