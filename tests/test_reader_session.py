@@ -311,10 +311,14 @@ def test_reject_repetition_across_pages_and_noncanonical_paths():
 class Rooted(Station):
     """One program at the repository root. The 7.1.0 folder listing doubles its leading slash."""
 
+    def __init__(self, single=TOP):
+        super().__init__()
+        self.single = single
+
     def server_repository_file(self, repo, path):
         if path != TOP:
             return super().server_repository_file(repo, path)
-        return {"name": basename(TOP), "path": TOP, "type": "Program", "version": 4}
+        return {"name": basename(TOP), "path": self.single, "type": "Program", "version": 4}
 
     def server_repository_files(self, repo, path):
         result = super().server_repository_files(repo, path)
@@ -332,9 +336,11 @@ class Rooted(Station):
         return result
 
 
-def test_root_child_listed_with_a_doubled_slash_opens_by_its_canonical_path():
+# Opening checks the single-file reply through the same adapter, in case it is doubled too.
+@pytest.mark.parametrize("single", [TOP, "/" + TOP])
+def test_root_child_listed_with_a_doubled_slash_opens_by_its_canonical_path(single):
     async def exercise():
-        station = Rooted()
+        station = Rooted(single)
         async with Reader(station, server="example") as reader:
             root = await reader.dispatch("browse", {"repository": "Weather", "path": "/"})
             assert root["status"] == "ok" and root["records"] == [
@@ -399,6 +405,7 @@ def test_multiple_address_spaces_close_the_program_without_exposing_it():
             # The program was opened upstream before the check. Only the session exit releases it.
             assert station.opened == [FIRST] and station.closed == []
             assert (await reader.dispatch("programs", {}))["error"]["code"] == "SESSION_ENDED"
+        # Station already asserts save is False. This shows the close came from the session exit.
         assert station.closed == [(FIRST, False)] and not station.opened
 
     asyncio.run(exercise())
