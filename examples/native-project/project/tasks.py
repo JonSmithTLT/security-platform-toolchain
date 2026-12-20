@@ -36,18 +36,23 @@ def build(c, build_type="debug"):
 
 @task
 def test(c, build_type="debug"):
-    """Run the tests of every module, even after a failure."""
+    """Run the tests of every module, even after a failure. Each module gets one log with every Unity test."""
     out = folder(build_type)
-    failed = [module for module in MODULES
-              if not c.run(f"ctest --test-dir {out}/{module} --no-tests=error --output-on-failure "
-                           f"--output-junit {out}/test-results/{module}.xml", warn=True)]
+    results = out / "test-results"
+    results.mkdir(exist_ok=True)
+    failed = []
+    for module in MODULES:
+        run = c.run(f"ctest --test-dir {out}/{module} --no-tests=error --verbose", warn=True)
+        (results / f"{module}.log").write_text(run.stdout)
+        if run.failed:
+            failed.append(module)
     if failed:
         raise Exit(f"tests failed in: {', '.join(failed)}")
 
 
 @task
 def memcheck(c, build_type="debug"):
-    """Run every test program under Valgrind, with one result file each."""
+    """Run every test program under Valgrind, with one log each."""
     out = folder(build_type)
     programs = sorted(out.glob("*/tests/test_*"))
     if not programs:
@@ -57,9 +62,9 @@ def memcheck(c, build_type="debug"):
     failed = []
     with c.cd(results):
         for program in programs:
-            if not c.run("valgrind --leak-check=full --error-exitcode=9 --xml=yes "
-                         f"--xml-file={program.name}.xml {program}", warn=True, echo=True):
-                failed.append(f"{results}/{program.name}.xml")
+            if not c.run("valgrind --leak-check=full --error-exitcode=9 "
+                         f"--log-file={program.name}.log {program}", warn=True, echo=True):
+                failed.append(f"{results}/{program.name}.log")
     if failed:
         raise Exit("memcheck failed, see:\n" + "\n".join(failed))
 

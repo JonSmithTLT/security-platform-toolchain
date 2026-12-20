@@ -29,8 +29,8 @@ Everything lands in `project/build/<type>/`:
 | `<module>/` | CMake's files, the generated test runners and `tests/` with the test programs |
 | `lib64/` | the static libraries and the shared library of all modules |
 | `mocks/` | the generated mocks |
-| `test-results/` | one JUnit XML file per module |
-| `memcheck/` | one Valgrind XML file per test program |
+| `test-results/` | one text log per module: the CTest output with every Unity test |
+| `memcheck/` | one Valgrind text log per test program |
 | `test-debug/` | files that the tests write |
 
 The container runs as root, so on the host the build folder belongs to root.
