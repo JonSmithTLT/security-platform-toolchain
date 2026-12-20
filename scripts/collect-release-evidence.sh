@@ -143,9 +143,10 @@ secrets_source="$(mktemp -d)"
 trap 'rm -rf -- "${secrets_source}"' EXIT
 secrets_dir="${ROOT_DIR}/${OUT_DIR}/repo/secrets"
 mkdir -p "${secrets_dir}"
-secrets_command="docker run spt-secrets on a clean export of HEAD"
 printf '==> %s\n' "secret scan repository"
 secrets_status=0
+secrets_head="$(git -C "${ROOT_DIR}" rev-parse --verify -q HEAD || true)"
+secrets_command="docker run spt-secrets on a clean export of HEAD ${secrets_head:-(no commit)}"
 git -C "${ROOT_DIR}" archive --format=tar HEAD | tar -xf - -C "${secrets_source}" || secrets_status=$?
 if (( secrets_status == 0 )); then
     docker run --rm --network none --user "$(id -u):$(id -g)" \

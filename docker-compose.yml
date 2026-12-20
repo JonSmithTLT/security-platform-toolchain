@@ -336,6 +336,7 @@ services:
   secrets:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-secrets:${TAG:-latest}
+    network_mode: none
     build:
       context: .
       dockerfile: images/secrets/Dockerfile
