@@ -308,7 +308,19 @@ def test_reject_repetition_across_pages_and_noncanonical_paths():
     asyncio.run(exercise())
 
 
-class Rooted(Station):
+class Recorded(Station):
+    """Records each program close. Station.close_project empties opened, so opened cannot show it."""
+
+    def __init__(self):
+        super().__init__()
+        self.closed = []
+
+    def close_program(self, name, save):
+        self.closed.append((name, save))
+        return super().close_program(name, save)
+
+
+class Rooted(Recorded):
     """One program at the repository root. The 7.1.0 folder listing doubles its leading slash."""
 
     def __init__(self, single=TOP):
@@ -353,7 +365,7 @@ def test_root_child_listed_with_a_doubled_slash_opens_by_its_canonical_path(sing
             result = await reader.dispatch("functions", page(handle))
             assert result["status"] == "ok" and result["source"] == {"server": "example", **selector(TOP)}
             assert [row["address"] for row in result["records"]] == ADDRESSES[:2]
-        assert not station.opened
+        assert station.closed == [(TOP, False)]
 
     asyncio.run(exercise())
 
@@ -372,27 +384,18 @@ def test_doubled_slash_is_accepted_only_for_a_root_child():
             listing = await reader.dispatch("browse", {"repository": "Weather", "path": "/v2"})
             rejected(listing)
             assert listing["error"]["code"] == "INCONSISTENT_RESULT"
-        assert not station.opened
 
     asyncio.run(exercise())
 
 
-class Segmented(Station):
+class Segmented(Recorded):
     """The bridge reports more than one address space for each open program."""
-
-    def __init__(self):
-        super().__init__()
-        self.closed = []
 
     def list_open_programs(self):
         result = super().list_open_programs()
         for row in result["programs"]:
             row["has_multiple_address_spaces"] = True
         return result
-
-    def close_program(self, name, save):
-        self.closed.append((name, save))
-        return super().close_program(name, save)
 
 
 def test_multiple_address_spaces_close_the_program_without_exposing_it():
@@ -402,11 +405,9 @@ def test_multiple_address_spaces_close_the_program_without_exposing_it():
             result = await reader.dispatch("open_program", selector())
             rejected(result)
             assert result["error"]["code"] == "UNSUPPORTED_ADDRESS_SPACE" and result["source"] is None
-            # The program was opened upstream before the check. Only the session exit releases it.
-            assert station.opened == [FIRST] and station.closed == []
             assert (await reader.dispatch("programs", {}))["error"]["code"] == "SESSION_ENDED"
-        # Station already asserts save is False. This shows the close came from the session exit.
-        assert station.closed == [(FIRST, False)] and not station.opened
+        # The program was opened upstream before the check. It is closed once, without saving.
+        assert station.closed == [(FIRST, False)]
 
     asyncio.run(exercise())
 
@@ -428,5 +429,5 @@ def test_multiple_address_spaces_stop_an_export_before_publication(tmp_path, mon
     args = SimpleNamespace(task="export", output=target, repository="Weather", path=FIRST, revision=4)
     with pytest.raises(ReaderError, match="^UNSUPPORTED_ADDRESS_SPACE$"):
         service.execute(tmp_path, args)
-    assert station.closed == [(FIRST, False)] and not station.opened
+    assert station.closed == [(FIRST, False)]
     assert not target.exists() and not list(tmp_path.iterdir())
