@@ -45,8 +45,9 @@ the required SPT CI gate when it runs.
 The Linux runner builds the opt-in image with network access, saves it,
 removes its temporary tag and loads the archive into the same Docker engine.
 It checks the image ID before running the [native CI example](tasks/native-ci.md)
-without network access inside Rocky 8. This tests the archive round trip on
-one host. Qualify the receiving engine, actual project presets and mounts
+without network access inside Rocky 8. It then checks [build mode](tasks/native-build.md)
+with two other user IDs, and builds the example project image, which needs the network.
+This tests the archive round trip on one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
 
 ## Image qualification

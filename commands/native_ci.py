@@ -1,10 +1,11 @@
-"""Run trusted CMake presets, source analysis, coverage, or fixture packaging in Rocky 8."""
+"""Run trusted CMake presets, source analysis, coverage, fixture packaging or a project's own build in Rocky 8."""
 
 import argparse
 import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,9 @@ import native_tools  # noqa: E402
 WORKSPACE = Path("/workspace")
 RPM_LIST = ROOT / "native-rpms.txt"
 SUBCOMMANDS = frozenset({"analyze-source", "collect-coverage", "package-fixture"})
+# Build mode ends with this code when it stops before the command (EX_CONFIG in sysexits.h). Build tools,
+# shells and container engines use other codes.
+BUILD_STOPPED = 78
 
 
 def parse_args(argv):
@@ -61,7 +65,8 @@ def parse_args(argv):
     else:
         parser = argparse.ArgumentParser(
             description="Build and test a clean, read-only /workspace with Ninja on Rocky 8.",
-            epilog="Set JOB_ID and mount a fresh writable /artifacts. Example: debug --expect-tests 2",
+            epilog="Set JOB_ID and mount a fresh writable /artifacts. Example: debug --expect-tests 2. "
+                   "To run your own build script in a mounted project instead: build -- ./build.sh",
             allow_abbrev=False,
         )
         parser.add_argument("preset", help="configure preset (also the default build and test preset)")
@@ -71,6 +76,11 @@ def parse_args(argv):
         parser.add_argument("--revision", help="source revision declared by the caller")
         parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
         parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
+        # Every usage error also shows build mode: a command without "build --" in front looks like a preset.
+        parser.usage = (parser.format_usage().removeprefix("usage: ").rstrip()
+                        + "\n       native_ci.py build -- COMMAND ...  (run a command in your mounted project)")
+        if tokens[:1] == ["build"] and len(tokens) > 1 and not tokens[1].startswith("-"):
+            parser.error("to run a command, put -- after build, for example: build -- ./build.sh")
         args = parser.parse_args(tokens)
         args.mode = "preset"
         if args.expect_tests is not None and args.expect_tests < 1:
@@ -81,7 +91,8 @@ def parse_args(argv):
 
     args.job_id = os.environ.get("JOB_ID", "").strip()
     if not args.job_id:
-        parser.error("set JOB_ID to a unique job identifier")
+        hint = f", or put build -- in front to run {tokens[0]!r} as a command" if args.mode == "preset" else ""
+        parser.error(f"set JOB_ID to a unique job identifier{hint}")
     return args
 
 
@@ -362,8 +373,110 @@ def run(args, output):
     return report["exit_code"]
 
 
+def zero_is_caller(uid_map):
+    """Tell whether uid 0 in this container is the calling user, as in rootless Podman.
+
+    A rootless engine maps the caller's own ID, and only that one, to uid 0: "0 1000 1". Elsewhere uid 0
+    is the real root ("0 0 4294967295") or an ID the caller does not own ("0 100000 65536", "0 1 1000").
+    """
+    for line in uid_map.splitlines():
+        inside, outside, count = map(int, line.split())
+        if inside == 0:
+            return outside != 0 and count == 1
+    return False
+
+
+def mount_id(path):
+    """Return the kernel's number for the mount that holds a directory, or None where /proc does not show it."""
+    descriptor = os.open(path, os.O_PATH | os.O_DIRECTORY)
+    try:
+        details = Path(f"/proc/self/fdinfo/{descriptor}").read_text()
+    finally:
+        os.close(descriptor)
+    return next((line for line in details.splitlines() if line.startswith("mnt_id:")), None)
+
+
+def build_problem(command, directory, euid, uid_map):
+    """Say why the project's command must not start, and how to fix it. Return None when it may."""
+    if not command or not command[0]:  # An unset variable in quotes gives an empty name.
+        return "no command given. Put it after --, for example: build -- ./build.sh"
+    if euid == 0 and not zero_is_caller(uid_map):
+        return ("running as root. Here uid 0 is not your own ID (/proc/self/uid_map), so the build would leave files "
+                'that you do not own. Add --user "$(id -u):$(id -g)", and with Podman also --userns=keep-id')
+    if euid != 0 and zero_is_caller(uid_map):
+        return (f"your own ID is uid 0 in this rootless container, not {euid}, so the build would leave files that "
+                'you do not own. With Podman add --userns=keep-id --user "$(id -u):$(id -g)", otherwise --user 0:0')
+    if mount_id(directory) in {mount_id(ROOT)} - {None}:
+        return (f"{directory} belongs to the image, so results would be lost. "
+                'Mount the project and work in it: -v "$PWD:$PWD" -w "$PWD"')
+    if not os.access(directory, os.W_OK | os.X_OK):
+        return (f"uid {euid} cannot write to {directory}. Mount the project without :ro "
+                'and run as the user who owns it: --user "$(id -u):$(id -g)"')
+    if not os.access("/tmp", os.W_OK | os.X_OK):
+        return "/tmp is not writable. Add --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m"
+    return None
+
+
+def usable_home(home, euid):
+    """Accept a writable directory. /tmp can be shared with the host, so another user's does not count."""
+    if not os.path.isabs(home):
+        return False
+    try:
+        os.makedirs(home, mode=0o700, exist_ok=True)
+        return os.stat(home).st_uid in (0, euid) and os.access(home, os.W_OK | os.X_OK)
+    except OSError:
+        return False
+
+
+def build_environment(euid):
+    """Return the caller's environment with a writable HOME and a user name."""
+    import pwd  # Not at the top: Windows has no such module, and the unit tests load this file there.
+
+    env = dict(os.environ)
+    # Python sets LC_CTYPE for itself when no locale is set. Compilers would then print other quotation marks.
+    if not any(entry.startswith(b"LC_CTYPE=") for entry in Path("/proc/self/environ").read_bytes().split(b"\0")):
+        env.pop("LC_CTYPE", None)
+    if not usable_home(env.get("HOME", ""), euid):
+        env["HOME"] = tempfile.mkdtemp(prefix="home-", dir="/tmp")
+        print(f"native-ci build: HOME is not a writable directory of uid {euid}, using {env['HOME']}", file=sys.stderr)
+    try:
+        name = pwd.getpwuid(euid).pw_name
+    except KeyError:
+        name = f"uid{euid}"
+    name = env.get("USER") or env.get("LOGNAME") or name
+    env.update(USER=name, LOGNAME=env.get("LOGNAME") or name)
+    return env
+
+
+def run_build(command):
+    """Replace this process with the project's command, so that signals and the exit code are its own."""
+    euid = os.geteuid()
+    try:
+        problem = build_problem(command, Path.cwd(), euid, Path("/proc/self/uid_map").read_text())
+    except OSError as error:
+        problem = f"cannot use the working directory ({error}). Mount the project: -v \"$PWD:$PWD\" -w \"$PWD\""
+    if problem:
+        print(f"native-ci build: {problem}", file=sys.stderr)
+        return BUILD_STOPPED
+    env = build_environment(euid)
+    # Python ignores these two signals and the command would inherit that: "yes | head" would report an error.
+    for number in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(number, signal.SIG_DFL)
+    try:
+        os.execvpe(command[0], command, env)
+    except OSError as error:
+        # The same codes as a shell. A script whose #! line names a missing program also counts as not found.
+        print(f"native-ci build: cannot run {command[0]!r}: {error.strerror}. Check the name, "
+              "the execute permission and the #! line", file=sys.stderr)
+        return 127 if isinstance(error, FileNotFoundError) else 126
+
+
 def main(argv=None):
-    args = parse_args(argv)
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    # Only "build --" selects build mode, because a project can have a preset called "build".
+    if tokens[:2] == ["build", "--"]:
+        return run_build(tokens[2:])
+    args = parse_args(tokens)
     os.umask(0o077)
     try:
         return run(args, Path(os.environ.get("ARTIFACTS_DIR", "/artifacts")).resolve())

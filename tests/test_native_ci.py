@@ -1,6 +1,9 @@
 """Fast Native task contracts. scripts/qualify_native.py checks the actual image."""
 
 import json
+import os
+import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -175,3 +178,130 @@ def test_reject_invalid_options_before_running(monkeypatch):
     for argv in (["debug", "--expect-tests", "0"], ["--", "--list-presets"], [""]):
         with pytest.raises(SystemExit, match="2"):
             runner.parse_args(argv)
+
+
+ROOTFUL, REMAPPED = "0 0 4294967295", "0 100000 65536"
+ROOTLESS = "0 1500 1\n1 100000 65536"
+KEEP_ID = "0 1 1500\n1500 0 1\n1501 1501 64036"  # Seen from Podman's own namespace, where 0 is the caller.
+
+
+@pytest.mark.parametrize("uid_map,expected", [
+    (ROOTFUL, False), (REMAPPED, False), (ROOTLESS, True), ("         0       1000          1\n", True),
+    (KEEP_ID, False), ("", False),
+])
+def test_uid_zero_is_the_caller_only_in_a_rootless_container(uid_map, expected):
+    assert runner.zero_is_caller(uid_map) is expected
+
+
+@pytest.fixture
+def mounted(tmp_path, monkeypatch):
+    """A project on its own mount, as in a container."""
+    monkeypatch.setattr(runner, "mount_id", lambda path: f"mnt_id: {path}")
+    return tmp_path
+
+
+@pytest.mark.parametrize("euid,uid_map,fix", [
+    (54321, ROOTFUL, None), (1500, KEEP_ID, None), (0, ROOTLESS, None), (1000, REMAPPED, None),
+    (0, ROOTFUL, "running as root"), (0, REMAPPED, "running as root"), (0, KEEP_ID, "running as root"),
+    (1500, ROOTLESS, "--userns=keep-id"), (1001, ROOTLESS, "--user 0:0"),
+])
+def test_build_files_must_belong_to_the_caller(mounted, euid, uid_map, fix):
+    problem = runner.build_problem(["make"], mounted, euid, uid_map)
+    assert problem is None if fix is None else fix in problem and "\n" not in problem
+
+
+def test_build_needs_a_command_and_a_writable_mounted_project(mounted, monkeypatch):
+    for nothing in ([], [""]):
+        assert "no command given" in runner.build_problem(nothing, mounted, 1500, ROOTFUL)
+    assert "-v " in runner.build_problem(["make"], runner.ROOT, 1500, ROOTFUL)
+    real = os.access
+    for closed, fix in ((mounted, "without :ro"), ("/tmp", "--tmpfs /tmp")):
+        monkeypatch.setattr(runner.os, "access", lambda path, mode: path != closed and real(path, mode))
+        assert fix in runner.build_problem(["make"], mounted, 1500, ROOTFUL)
+    # Where /proc does not name the mount, the check cannot refuse anything.
+    monkeypatch.setattr(runner.os, "access", real)
+    monkeypatch.setattr(runner, "mount_id", lambda path: None)
+    assert runner.build_problem(["make"], mounted, 1500, ROOTFUL) is None
+
+
+def test_build_environment(tmp_path, monkeypatch):
+    for name in ("USER", "LOGNAME"):
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "new/home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr("pwd.getpwuid", lambda uid: {}[uid])
+    uid = os.geteuid()
+    env = runner.build_environment(uid)
+    assert home.is_dir() and (env["HOME"], env["USER"], env["LOGNAME"]) == (str(home), f"uid{uid}", f"uid{uid}")
+    monkeypatch.setenv("USER", "dev")
+    for unusable in ("", "relative", str(tmp_path / "file/home")):
+        (tmp_path / "file").touch()
+        monkeypatch.setenv("HOME", unusable)
+        env = runner.build_environment(uid)
+        try:
+            assert env["HOME"].startswith("/tmp/home-") and Path(env["HOME"]).is_dir()
+            assert env["USER"] == env["LOGNAME"] == "dev"
+        finally:
+            shutil.rmtree(env["HOME"])
+    # /tmp/spt on a shared /tmp can belong to somebody else.
+    home.chmod(0o777)
+    assert runner.usable_home(str(home), uid)
+    if uid:  # A directory of root is accepted, so this needs a home of somebody else.
+        assert not runner.usable_home(str(home), uid + 1)
+
+
+def test_loads_without_the_account_module():
+    """Windows has no pwd module. A developer there can still run the tests that need no Linux."""
+    code = "import sys; sys.modules['pwd'] = None; from commands import native_ci"
+    subprocess.run([sys.executable, "-c", code], cwd=runner.ROOT, check=True, timeout=30)
+
+
+def test_only_two_dashes_select_build_mode(monkeypatch, capsys):
+    commands = []
+    monkeypatch.setattr(runner, "run_build", lambda command: commands.append(command) or 37)
+    monkeypatch.setenv("JOB_ID", "native")
+    assert runner.main(["build", "--", "make", "--", "all"]) == 37
+    assert runner.main(["build", "--"]) == 37
+    assert commands == [["make", "--", "all"], []]
+    for argv in (["build"], ["build", "--expect-tests", "2"]):
+        args = runner.parse_args(argv)
+        assert (args.mode, args.preset) == ("preset", "build")
+    with pytest.raises(SystemExit, match="2"):
+        runner.main(["build", "make"])
+    assert "build -- ./build.sh" in capsys.readouterr().err and len(commands) == 2
+
+
+@pytest.mark.parametrize("argv", [["invoke"], ["cmake", "--build", "out"], ["./build.sh", "release"], []])
+def test_a_command_without_build_shows_build_mode(monkeypatch, capsys, argv):
+    monkeypatch.delenv("JOB_ID", raising=False)
+    with pytest.raises(SystemExit, match="2"):
+        runner.main(argv)
+    assert "build -- COMMAND" in capsys.readouterr().err
+
+
+def run_build_mode(project, *command, **kwargs):
+    """Run the real entry point, with the checks that need a container switched off."""
+    code = ("import sys; from commands import native_ci as runner; runner.build_problem = lambda *a: None; "
+            "sys.exit(runner.main(sys.argv[1:]))")
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("LC_") and k != "LANG"},
+           "PYTHONPATH": str(runner.ROOT), "HOME": str(project / "home")}
+    return subprocess.run([sys.executable, "-c", code, "build", "--", *command],
+                          cwd=project, env=env, capture_output=True, text=True, timeout=30, **kwargs)
+
+
+def test_build_replaces_the_process(tmp_path):
+    assert run_build_mode(tmp_path, "sh", "-c", "exit 37").returncode == 37
+    assert run_build_mode(tmp_path, "sh", "-c", "kill -TERM $$").returncode == -signal.SIGTERM
+    # Python ignores two signals, sets LC_CTYPE for itself and the preset runner narrows the umask. None of it may leak.
+    for number in (signal.SIGPIPE, signal.SIGXFSZ):
+        assert run_build_mode(tmp_path, "sh", "-c", f"kill -{int(number)} $$").returncode == -number
+    shown = run_build_mode(tmp_path, "sh", "-c", 'echo "locale=${LC_CTYPE-none}"; touch made', umask=0o022)
+    assert shown.stdout == "locale=none\n"
+    assert (tmp_path / "made").stat().st_mode & 0o777 == 0o644
+
+
+def test_build_reports_a_command_that_cannot_start(tmp_path):
+    (tmp_path / "plain").touch()
+    for command, code in (("no-such-command", 127), ("./plain", 126)):
+        run = run_build_mode(tmp_path, command)
+        assert run.returncode == code and "cannot run" in run.stderr and len(run.stderr.splitlines()) == 1
