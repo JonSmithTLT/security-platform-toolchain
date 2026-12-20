@@ -25,7 +25,7 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 |----------|---------|-------------|
 | `TARGET_REPO` | `/workspace` | Folder to scan |
 | `SECRETS_TOOLS` | `gitleaks` | Comma-separated list of tools. `trufflehog` is accepted but not qualified. |
-| `SECRETS_CONFIG` | `/usr/local/share/spt/secrets/gitleaks.toml` | Gitleaks policy. The image's file uses the built-in rules and their built-in exclusions, and adds none. See [Policy](#policy). |
+| `SECRETS_CONFIG` | `/usr/local/share/spt/secrets/gitleaks.toml` | Gitleaks policy. The image's file uses the built-in rules and their built-in exclusions, plus one narrow exception. See [Policy](#policy). |
 | `SECRETS_MAX_ARCHIVE_DEPTH` | `4` | How deep gitleaks reads into nested archives (0 to 99) |
 | `ARTIFACTS_DIR` | `/artifacts` | Output directory |
 
@@ -108,6 +108,11 @@ do its built-in exclusions: for example `node_modules`, lock files such as
 `package-lock.json`, and some `vendor` folders are not scanned. Files inside
 `.git` and commit messages are not scanned either; history is scanned as the
 changes each commit made.
+
+The policy adds one exception. The Linux kernel header `include/linux/nl80211.h`
+holds constant names that the `generic-api-key` rule reports as keys, so a clean
+build image would otherwise fail. Only that rule is skipped, and only in that
+file; every other rule still scans it.
 
 To use your own policy, mount it and point `SECRETS_CONFIG` at it:
 
