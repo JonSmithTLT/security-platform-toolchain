@@ -294,12 +294,8 @@ def check_project_image(runner):
     # A trial build of the library must not disturb the image build.
     trial = runner.build(context, runner.me, "bash", "-c", "cd library && cmake --preset gcc8", flags=HARDENED)
     require_success(trial, "a trial build of the library")
-    # A team adds its own packages. These two come from PowerTools.
-    recipe = context / "Dockerfile"
-    own = recipe.read_text().replace(" git-core \\\n", " git-core glibc-static libstdc++-static \\\n")
-    require("glibc-static" in own, "the package list has changed")
-    recipe.write_text(own)
     tag = f"localhost/spt-native-project:{uuid.uuid4().hex[:12]}"
+    extended = f"{tag}-extended"
 
     def image_build(checksum, *more):
         return subprocess.run(
@@ -316,9 +312,20 @@ def check_project_image(runner):
         built = image_build(digest, "--tag", tag)
         require(built.returncode == 0, f"project image\n{built.stdout[-3000:]}")
         use_project_image(runner, tag)
+        # A team adds its own packages. These two come from PowerTools and make fully static programs possible.
+        recipe = context / "Dockerfile"
+        own = recipe.read_text().replace(" git-core \\\n", " git-core glibc-static libstdc++-static \\\n")
+        require("glibc-static" in own, "the package list has changed")
+        recipe.write_text(own)
+        built = image_build(digest, "--tag", extended)
+        require(built.returncode == 0, f"project image with more packages\n{built.stdout[-3000:]}")
+        static = "echo 'int main() { return 0; }' > static.cpp && g++ -static static.cpp -o static && ./static"
+        run = runner.build(runner.project("static", DEVELOPER), DEVELOPER, "bash", "-c", static, image=extended)
+        require_success(run, "a fully static program")
     finally:
-        subprocess.run([runner.engine, "image", "rm", "--no-prune", tag] if runner.engine == "docker"
-                       else [runner.engine, "image", "rm", tag], capture_output=True, timeout=120)
+        for name in (tag, extended):
+            subprocess.run([runner.engine, "image", "rm", "--no-prune", name] if runner.engine == "docker"
+                           else [runner.engine, "image", "rm", name], capture_output=True, timeout=120)
 
 
 def use_project_image(runner, image):
@@ -359,8 +366,6 @@ def use_project_image(runner, image):
     found = build("valgrind", "--error-exitcode=9", "build/gcc16/demo", "overread")
     require(found.returncode == 9 and "measure::total" in found.stderr, f"Valgrind: {found.stderr}")
     require_success(build("git", "--version"), "added package")
-    static = "echo 'int main() { return 0; }' > static.cpp && g++ -static static.cpp -o static && ./static"
-    require_success(build("bash", "-c", static), "a fully static program with the packages for it")
     require_success(build("invoke", "test", flags=()), "project image without the hardened flags")
     require_owner(project, runner.owner(user))
 
