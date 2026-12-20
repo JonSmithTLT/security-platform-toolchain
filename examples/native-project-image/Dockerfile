@@ -34,11 +34,15 @@ RUN python3.11 -m venv /opt/project/tools \
 
 FROM ${NATIVE_IMAGE}
 USER 0:0
-# Packages that the build scripts call. The base image has neither git nor find, for example.
-RUN dnf -y --setopt=install_weak_deps=False install \
+# Packages that the build scripts call. The base image has neither git nor find, for example. Many -devel and -static
+# packages are in PowerTools, which Rocky leaves disabled. The preset runner copies native-rpms.txt into its evidence,
+# so the list must include what is added here.
+RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         findutils \
         git-core \
     && dnf clean all \
+    && rpm -qa > /opt/spt/native-rpms.txt \
+    && LC_ALL=C sort -o /opt/spt/native-rpms.txt /opt/spt/native-rpms.txt \
     && ln -s /opt/project/tools/bin/invoke /usr/local/bin/invoke
 COPY --from=parts /opt/project/ /opt/project/
 # Never leave root as the default user. The entrypoint, with its build mode, comes from native-rocky8.

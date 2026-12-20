@@ -161,11 +161,18 @@ def check_command(runner):
 
 
 def check_stop(runner):
-    """An aborted job must end promptly, and the command itself must get the signal."""
-    for name, script, code in (
-        ("stop", "touch started; sleep 300; touch finished", 143),
-        ("stop-handled", "trap 'touch handled; exit 42' TERM; touch started; sleep 300 & wait", 42),
-    ):
+    """An aborted job must end promptly, also while a script waits for a program, and a trap must run."""
+    docker = runner.engine == "docker"
+    stop = ("stop", "--time", "20")
+    # Podman's --init signals only the script. There bash handles the trap in time only during "wait".
+    child = "sleep 300" if docker else "sleep 300 & wait"
+    cases = [
+        ("stop", stop, "touch started; sleep 300; touch finished", 143),
+        ("stop-handled", stop, f"trap 'touch handled; exit 42' TERM; touch started; {child}", 42),
+    ]
+    if docker:  # The signal that the docker client passes on for Ctrl-C.
+        cases.append(("interrupt", ("kill", "--signal", "INT"), "touch started; sleep 300; touch finished", 130))
+    for name, request, script, code in cases:
         print(f"Checking {name}", flush=True)
         project = runner.project(name, runner.me)
         container = f"native-{name}-{uuid.uuid4().hex[:12]}"
@@ -181,8 +188,11 @@ def check_stop(runner):
                 require(time.monotonic() < deadline, "the command did not start")
                 time.sleep(0.1)
             begin = time.monotonic()
-            subprocess.run([runner.engine, "stop", "--time", "20", container],
-                           check=True, capture_output=True, timeout=60)
+            subprocess.run([runner.engine, *request, container], check=True, capture_output=True, timeout=60)
+            try:
+                subprocess.run([runner.engine, "wait", container], capture_output=True, timeout=20)
+            except subprocess.TimeoutExpired:
+                pass  # Reported below.
             seconds = time.monotonic() - begin
             state = subprocess.run([runner.engine, "inspect", "--format", "{{.State.ExitCode}}", container],
                                    check=True, capture_output=True, text=True, timeout=30).stdout.strip()
@@ -218,6 +228,7 @@ def check_refusals(runner):
         ("read-only project", [*runner.identity(me), "-v", f"{project}:{project}:ro,Z", "-w", str(project)], touch,
          "without :ro"),
         ("no command", [*runner.identity(me), *mount], [], "no command given"),
+        ("empty command", [*runner.identity(me), *mount], [""], "no command given"),
         ("image directory", runner.identity(me), ["true"], '-w "$PWD"'),
         ("image /tmp", [*runner.identity(me), "-w", "/tmp"], ["true"], '-w "$PWD"'),
     ]
@@ -275,6 +286,19 @@ def check_project_image(runner):
     made = runner.build(context, runner.me, "bash", "vendor/sample/make.sh", flags=HARDENED)
     require_success(made, "the prebuilt library")
     digest = made.stdout.split()[0]
+    # Another user, directory and time must give the same file. BuildKit takes a file with the path, size and time of an
+    # earlier one for the same file, so parallel runs with different files would receive each other's.
+    again = runner.build(runner.project("context-again", DEVELOPER, EXAMPLES / "native-project-image"), DEVELOPER,
+                         "bash", "vendor/sample/make.sh", flags=HARDENED)
+    require(again.stdout == made.stdout, f"the prebuilt library differs between runs: {again.stdout}{again.stderr}")
+    # A trial build of the library must not disturb the image build.
+    trial = runner.build(context, runner.me, "bash", "-c", "cd library && cmake --preset gcc8", flags=HARDENED)
+    require_success(trial, "a trial build of the library")
+    # A team adds its own packages. These two come from PowerTools.
+    recipe = context / "Dockerfile"
+    own = recipe.read_text().replace(" git-core \\\n", " git-core glibc-static libstdc++-static \\\n")
+    require("glibc-static" in own, "the package list has changed")
+    recipe.write_text(own)
     tag = f"localhost/spt-native-project:{uuid.uuid4().hex[:12]}"
 
     def image_build(checksum, *more):
@@ -287,7 +311,8 @@ def check_project_image(runner):
 
     try:
         refused = image_build("0" * 64, "--target", "parts")
-        require(refused.returncode != 0 and "libvendorsum.a: FAILED" in refused.stdout, "a wrong checksum was accepted")
+        require(refused.returncode != 0 and "libvendorsum.a: FAILED" in refused.stdout,
+                f"the image build did not stop at a wrong checksum\n{refused.stdout[-3000:]}")
         built = image_build(digest, "--tag", tag)
         require(built.returncode == 0, f"project image\n{built.stdout[-3000:]}")
         use_project_image(runner, tag)
@@ -334,8 +359,21 @@ def use_project_image(runner, image):
     found = build("valgrind", "--error-exitcode=9", "build/gcc16/demo", "overread")
     require(found.returncode == 9 and "measure::total" in found.stderr, f"Valgrind: {found.stderr}")
     require_success(build("git", "--version"), "added package")
+    static = "echo 'int main() { return 0; }' > static.cpp && g++ -static static.cpp -o static && ./static"
+    require_success(build("bash", "-c", static), "a fully static program with the packages for it")
     require_success(build("invoke", "test", flags=()), "project image without the hardened flags")
     require_owner(project, runner.owner(user))
+
+    # The preset runner still works here, and its evidence lists the added packages.
+    example = runner.project("project image preset", runner.me, EXAMPLES / "native-ci")
+    output = runner.project("project image output", runner.me)
+    run = runner.container(None, [*runner.identity(runner.me), *HARDENED, "-v", f"{example}:/workspace:ro,Z",
+                                  "-v", f"{output}:/artifacts:Z", "-e", "JOB_ID=project-image"], "debug", image=image)
+    require_success(run, "preset runner in the project image")
+    listed = (output / "results/native-ci/raw/native-rpms.txt").read_text().splitlines()
+    installed = build("rpm", "-qa").stdout.splitlines()
+    require(listed == sorted(installed) and any(name.startswith("git-core-") for name in listed),
+            f"the package list is out of date: {set(listed) ^ set(installed)}")
 
 
 def main():

@@ -1,2 +1,4 @@
 # The project is mounted when it is built. It is not part of the image.
 project/
+# A trial build of the library leaves a CMake cache that does not fit the path in the image.
+library/build/

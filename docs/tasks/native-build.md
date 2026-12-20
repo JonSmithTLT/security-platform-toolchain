@@ -20,7 +20,9 @@ docker run --rm --init --user "$(id -u):$(id -g)" \
 - Mounting the project at its real path keeps the paths in debug information,
   compiler messages and `compile_commands.json` valid outside the container.
 - **Keep `--init`.** Without it the command is process 1, which ignores a stop
-  signal that it does not handle.
+  signal that it does not handle. See [stopping a build](#stop-a-build).
+- **Delete the build tree when the image changes**, or use a new one. Ninja and Make compare only file times, so a
+  tree that was linked after the new image's library was compiled stays linked to the old library, and its tests pass.
 - In CI, give the container a `--name` and run `docker stop` on it in the cleanup step of an aborted
   job. Killing the `docker` client alone can leave the container running.
 - `--read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m --cap-drop=ALL
@@ -32,9 +34,23 @@ docker run --rm --init --user "$(id -u):$(id -g)" \
 `build` selects this mode only when the next argument is `--`. A CMake preset
 called `build` still works with the preset runner.
 
+### Stop a build
+
+With Docker, `docker stop` and Ctrl-C end the script together with the program that it is
+waiting for, and the script's `trap` runs at once. The image sets `TINI_KILL_PROCESS_GROUP=1`
+for this, which Docker's `--init` reads. Two cases behave differently:
+
+- **A program in a process group of its own**, such as one started by `timeout`, does not get
+  the signal. After Ctrl-C it runs on, and so does the script. After `docker stop` a `trap` has to
+  wait for it, and the engine may kill the container first. Use `timeout --foreground`.
+- **Podman's `--init` signals only the script.** `podman stop` still ends a script without a
+  `trap` at once. Otherwise every program behaves like `timeout` above. Add `-it` for Ctrl-C.
+
+With both engines, `program & wait $!` in the script lets its `trap` run at once on a stop.
+
 ## What the command gets
 
-The command replaces the entrypoint process. Signals reach it directly, and its exit code, output,
+The command replaces the entrypoint process. Its exit code, output,
 arguments, umask and environment are its own, with these additions:
 
 - **`HOME`** is created if needed. The image sets `/tmp/spt`. A `HOME` that this user
@@ -47,7 +63,7 @@ Before it starts the command, the entrypoint checks the launch. It stops with
 
 | Check | Why |
 |---|---|
-| No command after `--` | There is nothing to run. |
+| No command after `--`, or an empty one | There is nothing to run. |
 | Running as root | Files would belong to root. The check reads `/proc/self/uid_map`. Uid 0 is accepted only where an engine maps it to exactly one other ID, the caller's, as rootless Podman does (`0 1000 1`). `0 0 4294967295` is the real root. A range such as `0 100000 65536` or `0 1 1000` gives files an ID that the caller does not own. |
 | Not uid 0 where uid 0 is the caller | The same problem the other way round, on rootless Podman without `--userns=keep-id`. |
 | The working directory belongs to the image | The results would vanish with the container. |
@@ -106,6 +122,10 @@ Python 3.11 in the image has no `pip` module, but `python3.11 -m venv` installs
 `pip` into the environment it creates. The example installs its tools there, with their
 checksums, and links the runner into `/usr/local/bin`. The image build needs the Rocky repositories and PyPI or your mirrors.
 
+After each new project image, start with a [new build tree](#run-it).
+Keep the template's lines that rewrite `native-rpms.txt`. The preset runner, which also works in a project image,
+copies this package list into its evidence.
+
 What moves out of a build that runs as root today:
 
 | Step in the old build | New place |
@@ -114,6 +134,13 @@ What moves out of a build that runs as root today:
 | `chown` or `chmod` of the results, `su` or `sudo` to another user | remove, the files already belong to the caller |
 | caches and settings in `/root` | `HOME`, from a mounted directory if they must survive |
 | other output outside the project | a directory in the project, or another mount |
+
+A build tree that the old build left behind still belongs to root. The checks above pass, and the build then fails with
+`Permission denied`. With Docker, take the project over once:
+
+```bash
+docker run --rm --user 0:0 -v "$PWD:$PWD" -w "$PWD" --entrypoint chown "$image" -R "$(id -u):$(id -g)" .
+```
 
 ## Static libraries
 
@@ -124,10 +151,13 @@ one through `CMAKE_PREFIX_PATH`, as the [example project](../../examples/native-
    compiler that the project uses, and once more for each sanitizer.
 2. **Copy in a prebuilt `.a`** and check its SHA-256. A wrong checksum stops the image build.
 
-Measured on this image with small C and C++ libraries:
+Measured on this image with small C and C++14 libraries:
 
-- A library built by GCC 8.5 links into a GCC 16 program and runs. Do not link
+- A library built by GCC 8.5 links into a GCC 16 program and runs, also with `std::string` in its interface. Do not link
   a GCC 16 library into a GCC 8.5 program: GCC does not support that direction, even if a small test runs.
+- **Compile a C++17 library with the project's compiler.** C++17 was still experimental in GCC 8. A GCC 8.5 library
+  with `std::filesystem::path` in its interface links into a GCC 16 program without a message, and the program
+  then crashes. Other C++17 types were not measured.
 - **Build without `-flto`.** GCC 16 cannot read the link-time code of GCC 8.5 (`bytecode stream` error, or
   undefined references), also with `-ffat-lto-objects`.
 - **Build with `-fPIC`** if the library can become part of a shared library.
@@ -138,18 +168,20 @@ Measured on this image with small C and C++ libraries:
 - `readelf -p .comment lib.a` names the compiler that built each object.
 
 A fully static program (`-static`) is something else. It does not link here,
-because `glibc-static` and `libstdc++-static` are not installed.
+because `glibc-static` and `libstdc++-static` are not installed. A project image can add
+them from the PowerTools repository, which the example's `dnf` line enables.
 
 ## What is tested
 
-The [qualification script](../../scripts/qualify_native_build.py) runs all of this on the image, with two user
-IDs that the image does not know:
+The [qualification script](../../scripts/qualify_native_build.py) runs build mode on the image, with two user
+IDs that the image does not know, and builds and uses the example project image:
 
 ```bash
 python3.11 scripts/qualify_native_build.py --engine docker "$image"  # or podman
 ```
 
-Without network access add `--skip-project-image`. It was run with Docker 26.1 and with rootless
+Without network access add `--skip-project-image`. Measured by hand only: `timeout`, `-it`, the old root-owned tree, a kept
+build tree with a new image, and the static library notes that the example does not use. The script was run with Docker 26.1 and with rootless
 Podman 4.9 inside a container. Not tested: rootless Podman directly on a host, rootless Docker, a
 Docker daemon with UID remapping, SELinux in enforcing mode (where a project may need a `:z`
 label, or `--security-opt label=disable` to leave its labels alone), network filesystems, CI plugins that replace
