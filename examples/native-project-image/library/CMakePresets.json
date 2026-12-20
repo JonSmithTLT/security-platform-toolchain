@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "installDir": "/opt/project/${presetName}",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo"}
+    },
+    {"name": "gcc8", "inherits": "base"},
+    {
+      "name": "gcc16",
+      "inherits": "base",
+      "cacheVariables": {"CMAKE_CXX_COMPILER": "/opt/rh/gcc-toolset-16/root/usr/bin/g++"}
+    },
+    {
+      "name": "gcc16-asan",
+      "inherits": "gcc16",
+      "cacheVariables": {"CMAKE_CXX_FLAGS": "-fsanitize=address -fno-omit-frame-pointer"}
+    }
+  ],
+  "buildPresets": [
+    {"name": "gcc8", "configurePreset": "gcc8"},
+    {"name": "gcc16", "configurePreset": "gcc16"},
+    {"name": "gcc16-asan", "configurePreset": "gcc16-asan"}
+  ]
+}

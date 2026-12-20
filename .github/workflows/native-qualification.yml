@@ -9,8 +9,10 @@ on:
       - commands/native_ci.py
       - commands/native_tools.py
       - common/emit-artifact-manifest.py
+      - docs/tasks/native-build.md
       - docs/tasks/native-ci.md
       - examples/native-ci/**
+      - examples/native-project-image/**
       - images/c-cpp-analysis/Dockerfile.rocky8
       - images/c-cpp-analysis/templates-rocky8/**
       - images/harness-builder/templates/**
@@ -19,6 +21,7 @@ on:
       - schemas/job-report.schema.json
       - schemas/tool-result.schema.json
       - scripts/qualify_native.py
+      - scripts/qualify_native_build.py
       - scripts/check_runtime_mounts.py
       - tests/test_native_ci.py
       - tests/test_native_tools.py
@@ -33,7 +36,7 @@ jobs:
   rocky-native:
     name: Rocky 8 build and offline tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -60,3 +63,5 @@ jobs:
         run: python scripts/check_runtime_mounts.py --engine docker --mode host --parent "$RUNNER_TEMP" "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Exercise the presets and failure controls without network access
         run: python scripts/qualify_native.py --engine docker "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - name: Run a project's own build as other users, and build the example project image
+        run: python scripts/qualify_native_build.py --engine docker "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

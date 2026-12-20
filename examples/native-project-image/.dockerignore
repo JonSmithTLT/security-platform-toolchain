@@ -1,0 +1,2 @@
+# The project is mounted when it is built. It is not part of the image.
+project/

@@ -1,0 +1,2 @@
+# One line per tool with its SHA-256, dependencies included. "pip hash FILE" prints it.
+invoke==3.0.3 --hash=sha256:f11327165e5cbb89b2ad1d88d3292b5113332c43b8553b494da435d6ec6f5053

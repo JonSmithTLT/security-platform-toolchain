@@ -6,6 +6,9 @@ presets. Run from Bash on Linux x86-64 as the receiving user. The
 Ubuntu source checks. This separate [recipe](../../images/c-cpp-analysis/Dockerfile.rocky8)
 leaves the default bundle and Make targets unchanged.
 
+To run a project's own build script in the mounted project instead, use
+[build mode](native-build.md). It also covers project images and static libraries.
+
 ## Start with a delivery
 
 Use a local rootless Podman engine or a standard local Docker daemon
@@ -37,9 +40,11 @@ fi
 work=$(mktemp -d)
 python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --parent "$work" "$image"
 python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
+python3.11 scripts/qualify_native_build.py --engine "$engine" --skip-project-image "$image"
 ```
 
-Expect thirty-nine cases to pass with a read-only source directory (mode 0555).
+The last command checks [build mode](native-build.md). From `qualify_native.py`,
+expect thirty-nine cases to pass with a read-only source directory (mode 0555).
 The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -295,14 +300,14 @@ image="localhost/spt-native-ci:rocky8-$(date -u +%Y%m%dT%H%M%SZ)"
 "$engine" build --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "$image" .
 delivery=$(mktemp -d)
 mkdir -p "$delivery"/{scripts,examples,docs/tasks}
-cp scripts/{qualify_native,check_runtime_mounts}.py "$delivery/scripts/"
-cp -R examples/native-ci "$delivery/examples/"
-cp docs/tasks/{native-ci,linux-container-access}.md "$delivery/docs/tasks/"
+cp scripts/{qualify_native,qualify_native_build,check_runtime_mounts}.py "$delivery/scripts/"
+cp -R examples/native-ci examples/native-project-image "$delivery/examples/"
+cp docs/tasks/{native-ci,native-build,linux-container-access}.md "$delivery/docs/tasks/"
 cd "$delivery"
 printf '%s\n' "$image" > image.txt
 "$engine" image inspect --format '{{.Id}}' "$image" > image-id.txt
 "$engine" save -o native.tar "$image"
-sha256sum native.tar image*.txt examples/native-ci/* scripts/*.py docs/tasks/*.md > SHA256SUMS
+find native.tar image*.txt examples scripts docs -type f -exec sha256sum {} + > SHA256SUMS
 sha256sum SHA256SUMS
 pwd
 ```

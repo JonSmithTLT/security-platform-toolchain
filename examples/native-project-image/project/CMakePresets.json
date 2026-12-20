@@ -1,0 +1,54 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}
+    },
+    {
+      "name": "gcc8",
+      "inherits": "base",
+      "cacheVariables": {"CMAKE_PREFIX_PATH": "/opt/project/gcc8;/opt/project/vendor"}
+    },
+    {
+      "name": "gcc16",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "/opt/rh/gcc-toolset-16/root/usr/bin/g++",
+        "CMAKE_PREFIX_PATH": "/opt/project/gcc16;/opt/project/vendor"
+      }
+    },
+    {
+      "name": "gcc16-asan",
+      "inherits": "gcc16",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-fsanitize=address -fno-omit-frame-pointer",
+        "CMAKE_PREFIX_PATH": "/opt/project/gcc16-asan;/opt/project/vendor"
+      }
+    },
+    {
+      "name": "gcc16-gcc8-library",
+      "inherits": "gcc16",
+      "cacheVariables": {"CMAKE_PREFIX_PATH": "/opt/project/gcc8;/opt/project/vendor"}
+    }
+  ],
+  "buildPresets": [
+    {"name": "gcc8", "configurePreset": "gcc8"},
+    {"name": "gcc16", "configurePreset": "gcc16"},
+    {"name": "gcc16-asan", "configurePreset": "gcc16-asan"},
+    {"name": "gcc16-gcc8-library", "configurePreset": "gcc16-gcc8-library"}
+  ],
+  "testPresets": [
+    {"name": "gcc8", "configurePreset": "gcc8", "output": {"outputOnFailure": true}},
+    {"name": "gcc16", "configurePreset": "gcc16", "output": {"outputOnFailure": true}},
+    {"name": "gcc16-asan", "configurePreset": "gcc16-asan", "output": {"outputOnFailure": true}},
+    {
+      "name": "gcc16-gcc8-library",
+      "configurePreset": "gcc16-gcc8-library",
+      "output": {"outputOnFailure": true}
+    }
+  ]
+}

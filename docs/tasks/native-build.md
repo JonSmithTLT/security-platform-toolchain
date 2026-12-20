@@ -1,0 +1,156 @@
+# Run a project's own build in the Rocky 8 image
+
+Use build mode when the project's own script should stay in charge of the build.
+It runs one command in the [Rocky 8 image](native-ci.md), in the mounted project
+itself, as the calling user. Nothing is copied or deleted, the build tree stays
+where the script puts it, and no SPT report or `JOB_ID` is involved. The
+[preset runner](native-ci.md#run-one-job) with its clean copy and reports is unchanged.
+
+## Run it
+
+On a standard Linux Docker daemon, from the project's directory:
+
+```bash
+docker run --rm --init --user "$(id -u):$(id -g)" \
+    -v "$PWD:$PWD" -w "$PWD" "$image" build -- ./build.sh release
+```
+
+- The same line serves a CI user and a developer. The image does not need to know
+  the numeric IDs. Pass both, because Docker uses group 0 when the group is missing.
+- Mounting the project at its real path keeps the paths in debug information,
+  compiler messages and `compile_commands.json` valid outside the container.
+- **Keep `--init`.** Without it the command is process 1, which ignores a stop
+  signal that it does not handle.
+- In CI, give the container a `--name` and run `docker stop` on it in the cleanup step of an aborted
+  job. Killing the `docker` client alone can leave the container running.
+- `--read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m --cap-drop=ALL
+  --security-opt=no-new-privileges --network=none` can be added. `--network=none`
+  needs all inputs to be in the project or the image.
+- On rootless Podman use `--userns=keep-id --user "$(id -u):$(id -g)"`. `--user 0:0`
+  alone works too, because uid 0 is then the calling user.
+
+`build` selects this mode only when the next argument is `--`. A CMake preset
+called `build` still works with the preset runner.
+
+## What the command gets
+
+The command replaces the entrypoint process. Signals reach it directly, and its exit code, output,
+arguments, umask and environment are its own, with these additions:
+
+- **`HOME`** is created if needed. The image sets `/tmp/spt`. A `HOME` that this user
+  cannot write to, such as a host path passed with `-e`, is replaced by a new directory
+  below `/tmp`, with a note on standard error. Mount a directory and set `HOME` to keep a cache.
+- **`USER` and `LOGNAME`** are set if missing: to the account name if the image has one, otherwise to `uid<number>`.
+
+Before it starts the command, the entrypoint checks the launch. It stops with
+**exit code 78** and one line that names the fix when:
+
+| Check | Why |
+|---|---|
+| No command after `--` | There is nothing to run. |
+| Running as root | Files would belong to root. The check reads `/proc/self/uid_map`. Uid 0 is accepted only where an engine maps it to exactly one other ID, the caller's, as rootless Podman does (`0 1000 1`). `0 0 4294967295` is the real root. A range such as `0 100000 65536` or `0 1 1000` gives files an ID that the caller does not own. |
+| Not uid 0 where uid 0 is the caller | The same problem the other way round, on rootless Podman without `--userns=keep-id`. |
+| The working directory belongs to the image | The results would vanish with the container. |
+| The working directory or `/tmp` is not writable | The build would fail halfway. |
+
+The checks cannot tell which user *should* own the files: a writable project
+that belongs to somebody else is accepted.
+
+Exit code 127 means that the command, or the program in its
+`#!` line, was not found, and 126 that it cannot be executed. Any other code comes from the command or the engine.
+
+### Tools that need an account name
+
+An ID without an entry in `/etc/passwd` is enough for compilers, CMake, CTest, Make and `git` reading a repository.
+Measured with such an ID:
+
+| Tool | Without an entry |
+|---|---|
+| Python `getpass.getuser()`, `os.path.expanduser("~")` | work, through `LOGNAME` and `HOME` |
+| `git status`, `git describe`, `git commit` with a name and email set | work |
+| `git commit`, `git tag -a` without a name and email | fail. Set `user.name` and `user.email`. An account entry does not help. |
+| `whoami`, Python `pwd.getpwuid()` and `Path.owner()` | fail |
+| `ssh`, `ssh-keygen` | fail with `No user exists for uid` |
+
+For the last two rows, mount a list of accounts read-only. Podman with `keep-id` adds the entry itself.
+
+```bash
+accounts=$(mktemp)
+docker run --rm --entrypoint cat "$image" /etc/passwd > "$accounts"
+echo "dev:x:$(id -u):$(id -g)::/tmp/spt:/bin/bash" >> "$accounts"
+chmod 0644 "$accounts"
+# Add to the run: -v "$accounts:/etc/passwd:ro"
+```
+
+`ssh` looks for `.ssh` in the directory of this entry, not in `HOME`. Never make `/etc/passwd` writable: `su` in
+the image is setuid root and would accept a new root account.
+
+## Make a project image
+
+A build that installs packages needs root, so install them once, in an image of
+your own. The [example](../../examples/native-project-image/Dockerfile) adds Rocky packages, a Python task runner
+and static libraries, and ends with `USER 1001:1001`. It inherits build mode.
+The base image has no `git`, `find`, `which`, `patch`, `perl`, `unzip` or `ccache`, for example.
+
+```bash
+cd examples/native-project-image
+run=(docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD")
+"${run[@]}" "$image" build -- bash vendor/sample/make.sh  # Stands in for a supplier. Prints the SHA-256.
+docker build --build-arg NATIVE_IMAGE="$image" --build-arg VENDOR_SHA256=<sha256> -t project-build:1 .
+cd project
+docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
+    project-build:1 build -- invoke test --preset gcc16
+```
+
+Python 3.11 in the image has no `pip` module, but `python3.11 -m venv` installs
+`pip` into the environment it creates. The example installs its tools there, with their
+checksums, and links the runner into `/usr/local/bin`. The image build needs the Rocky repositories and PyPI or your mirrors.
+
+What moves out of a build that runs as root today:
+
+| Step in the old build | New place |
+|---|---|
+| `dnf install`, `pip install`, `make install` of dependencies into `/usr` or `/opt` | the project image |
+| `chown` or `chmod` of the results, `su` or `sudo` to another user | remove, the files already belong to the caller |
+| caches and settings in `/root` | `HOME`, from a mounted directory if they must survive |
+| other output outside the project | a directory in the project, or another mount |
+
+## Static libraries
+
+Keep each build of a library in its own prefix, and let each CMake preset select
+one through `CMAKE_PREFIX_PATH`, as the [example project](../../examples/native-project-image/project/CMakePresets.json) does.
+
+1. **Compile from source in the project image (preferred)**, once with each
+   compiler that the project uses, and once more for each sanitizer.
+2. **Copy in a prebuilt `.a`** and check its SHA-256. A wrong checksum stops the image build.
+
+Measured on this image with small C and C++ libraries:
+
+- A library built by GCC 8.5 links into a GCC 16 program and runs. Do not link
+  a GCC 16 library into a GCC 8.5 program: GCC does not support that direction, even if a small test runs.
+- **Build without `-flto`.** GCC 16 cannot read the link-time code of GCC 8.5 (`bytecode stream` error, or
+  undefined references), also with `-ffat-lto-objects`.
+- **Build with `-fPIC`** if the library can become part of a shared library.
+- A library built with `_GLIBCXX_USE_CXX11_ABI=0` does not link with code that uses the default.
+- **AddressSanitizer reports only what it instrumented.** A heap over-read inside a plain library went
+  unreported in an AddressSanitizer program. With the library also built with
+  `-fsanitize=address` it was reported. Valgrind found it in the plain library.
+- `readelf -p .comment lib.a` names the compiler that built each object.
+
+A fully static program (`-static`) is something else. It does not link here,
+because `glibc-static` and `libstdc++-static` are not installed.
+
+## What is tested
+
+The [qualification script](../../scripts/qualify_native_build.py) runs all of this on the image, with two user
+IDs that the image does not know:
+
+```bash
+python3.11 scripts/qualify_native_build.py --engine docker "$image"  # or podman
+```
+
+Without network access add `--skip-project-image`. It was run with Docker 26.1 and with rootless
+Podman 4.9 inside a container. Not tested: rootless Podman directly on a host, rootless Docker, a
+Docker daemon with UID remapping, SELinux in enforcing mode (where a project may need a `:z`
+label, or `--security-opt label=disable` to leave its labels alone), network filesystems, CI plugins that replace
+the entrypoint (they bypass the checks above), and real project libraries.
