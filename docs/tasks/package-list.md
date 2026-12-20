@@ -48,8 +48,8 @@ The table gives name, version and type. On the build image it took about 10 s
 and listed 234 RPM rows, one for each line of `native-rpms.txt`. Versions show
 the epoch where a package has one, and no architecture. It also listed 7
 `python` rows, such as `setuptools 39.2.0`, which belong to RPMs already in the
-list. Check the TYPE column: the same name can belong to a Python or Ruby
-package with another version.
+list. Check the TYPE column: the same name can belong to a Python package with
+another version.
 
 The sbom image's wrapper writes the same table. Its job report then counts no
 components:

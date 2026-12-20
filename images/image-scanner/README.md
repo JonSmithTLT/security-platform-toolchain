@@ -11,9 +11,10 @@ Run `grype` directly, as that guide does, when you need a pass or fail answer.
 ## What to know before relying on it
 
 - **Database age.** By default Grype refuses a database built more than 120
-  hours ago, and that includes the baked one. Five days after the build, a run
-  fails with `the vulnerability database was built ... (max allowed age is ...)`.
-  Pass `-e GRYPE_DB_VALIDATE_AGE=false` and read the date with
+  hours ago, and that includes the baked one. Five days after the build, the
+  wrapper stops with `the vulnerability database was built ... (max allowed age
+  is ...)`, exits 1 and writes no `job-report.json`. A missing database stops
+  it the same way. Pass `-e GRYPE_DB_VALIDATE_AGE=false` and read the date with
   `grype db status` instead.
 - **Your own database.** Import a database archive into a directory that you
   own and mount it read-only with `-e GRYPE_DB_CACHE_DIR`. The baked directory
