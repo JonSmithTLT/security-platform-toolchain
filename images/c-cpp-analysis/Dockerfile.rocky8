@@ -1,5 +1,20 @@
 # Opt-in Linux x86-64 developer image (Native P6: presets, source analysis, coverage, fixture packaging).
 # Build with the repository root as context.
+
+# Application files. Build contexts can carry private file modes. A mapped caller can have any UID.
+# Copying and normalizing them in their own stage leaves one small layer, and one commit, in the image.
+FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS app
+COPY common/emit-artifact-manifest.py /opt/spt/common/
+COPY commands/native_ci.py commands/native_tools.py /opt/spt/commands/
+COPY images/harness-builder/templates/ /opt/spt/harness-templates/
+# Rocky 8-only templates; the legacy harness-builder image does not copy this directory.
+COPY images/c-cpp-analysis/templates-rocky8/ /opt/spt/harness-templates/
+RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands /opt/spt/harness-templates \
+    && chmod 0644 /opt/spt/common/emit-artifact-manifest.py \
+        /opt/spt/commands/native_ci.py \
+        /opt/spt/commands/native_tools.py \
+    && /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt/harness-templates"); [os.chmod(p, 0o755 if (p.is_dir() or p.suffix == ".sh") else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
+
 FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
 
 LABEL org.opencontainers.image.description="Build, analyze, measure coverage, and package fixtures on Rocky Linux 8"
@@ -24,23 +39,13 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
     && dnf clean all \
     && groupadd --gid 1001 spt \
     && useradd --uid 1001 --gid spt --no-create-home --home-dir /tmp/spt spt \
-    && mkdir -p /opt/spt/harness-templates \
+    && mkdir -p /opt/spt \
     && rpm -qa > /opt/spt/native-rpms.txt \
-    && LC_ALL=C sort -o /opt/spt/native-rpms.txt /opt/spt/native-rpms.txt
+    && LC_ALL=C sort -o /opt/spt/native-rpms.txt /opt/spt/native-rpms.txt \
+    && chmod 0755 /opt/spt \
+    && chmod 0644 /opt/spt/native-rpms.txt
 
-COPY common/emit-artifact-manifest.py /opt/spt/common/
-COPY commands/native_ci.py commands/native_tools.py /opt/spt/commands/
-COPY images/harness-builder/templates/ /opt/spt/harness-templates/
-# Rocky 8-only templates; the legacy harness-builder image does not copy this directory.
-COPY images/c-cpp-analysis/templates-rocky8/ /opt/spt/harness-templates/
-
-# Build contexts can carry private file modes. A mapped caller can have any UID.
-RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands /opt/spt/harness-templates \
-    && chmod 0644 /opt/spt/common/emit-artifact-manifest.py \
-        /opt/spt/commands/native_ci.py \
-        /opt/spt/commands/native_tools.py \
-        /opt/spt/native-rpms.txt \
-    && /usr/bin/python3.11 -c 'import os, pathlib; r = pathlib.Path("/opt/spt/harness-templates"); [os.chmod(p, 0o755 if (p.is_dir() or p.suffix == ".sh") else 0o644) for p in r.rglob("*")]'
+COPY --from=app /opt/spt/ /opt/spt/
 
 WORKDIR /opt/spt
 ENV HOME=/tmp/spt
