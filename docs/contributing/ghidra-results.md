@@ -104,5 +104,7 @@ The [upstream decoder](../../commands/ghidra_reader/wire.py) accepts
 one logical object up to 8 MiB. It rejects conflicting representations,
 recursive string encodings, duplicate JSON keys, per-row errors, wrong
 types, short pages, unexpected detail keys and mismatched entry points.
+It is strict because an older bridge could report an error inside a
+string result while `isError` stayed false.
 The [decoder cases](../../tests/test_ghidra_wire.py) and
 [result examples](../../tests/test_ghidra_responses.py) run offline.

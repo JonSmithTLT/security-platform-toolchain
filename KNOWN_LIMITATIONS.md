@@ -40,8 +40,16 @@ as a polished production distribution.
 - `ghidra-exporter` supports mode-based wrappers for headless and MCP-scripted
   workflows, but slow/full binary analysis is not part of the default functional
   smoke.
-- `ghidra-mcp` smoke validates runtime and installed MCP metadata. It does not
-  validate a full analyst session against a production Ghidra server.
+- Superseded for saved-program reads: `ghidra-mcp` smoke validates runtime and
+  installed MCP metadata. It does not validate a full analyst session against a
+  production Ghidra server.
+  - The opt-in [Ghidra reader](docs/tasks/ghidra-reader.md) replaces it for
+    reading saved programs.
+  - The [reader qualification job](docs/ci.md#reader-qualification) loads the
+    image into an empty store and imports a local example. It opens no MCP
+    session and connects to no Ghidra Server.
+  - Offline tests use a simulated upstream, not a real Ghidra Server. Server
+    compatibility needs [separate acceptance](docs/contributing/ghidra-reader.md#acceptance-before-switching).
 - Ghidra version changes require rebuilding/tagging the affected Ghidra images.
 
 ## OSV Offline Matching
