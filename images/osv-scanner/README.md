@@ -1,61 +1,158 @@
 # osv-scanner
 
-Runs OSV Scanner. For offline runs, mount the OSV local DB cache at `/osv-db`
-or set `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`.
+Checks a folder's dependency lockfiles for known vulnerabilities with
+**OSV Scanner**. It works offline only, against an OSV database that you mount
+at `/osv-db`.
 
-## Not working: the wrapper never scans
+## Run
 
-With the pinned OSV Scanner 2.3.0, `run-osv-scanner` checks nothing. It passes
-`--output-file`, which 2.3.0 does not have (it has `--output`). Every run that
-reaches the scanner prints:
-
-```text
-Incorrect Usage: flag provided but not defined: -output-file
+```bash
+mkdir -p artifacts/osv-scanner
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD/src:/workspace:ro" \
+    -v /opt/spt-data/sources/osv:/osv-db:ro \
+    -v "$PWD/artifacts/osv-scanner:/artifacts" \
+    registry.internal/security-platform/spt-osv-scanner:latest
+echo "exit code: $?"
 ```
 
-The container still exits 0. The job report says `"status": "failure"` with
-`"vulnerability_count": 0`, and the raw result is `{"results":[]}`, whatever
-the target and the database. Without `/osv-db` the wrapper stops earlier, with
-`OSV offline mode requires ...`, and gives the same report. Do not read a 0
-count as clean.
+Create the artifacts folder first, so that it belongs to you and not to root.
 
-What this means for release evidence: `make release-evidence` records each step
-by the container's exit code only. When the OSV data directory exists, it runs
-this image on the repository:
+## Environment Variables
 
-- If the output directory is writable by the image's user, the container exits
-  0 and the `osv scan repository` event is recorded as `success`, although
-  nothing was scanned.
-- On a Docker host where Docker creates that directory for root, the wrapper
-  cannot write to it, exits 1, and the event is recorded as `failed` for that
-  reason instead.
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `TARGET_REPO` | `/workspace` | Folder to scan |
+| `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` | `/osv-db` | OSV database folder. See [Database](#database). |
+| `OSV_OFFLINE` | `1` | Kept for old callers. Any value other than `1` or `true` gives 20. |
+| `ARTIFACTS_DIR` | `/artifacts` | Output directory |
 
-Neither result shows that a scan ran. Treat the event as missing until the image
-is fixed. For the build image, use the
-[Grype check](../../docs/tasks/vulnerability-check.md) instead.
+## Exit codes
 
-## Intended use
+| Code | Job report `status` | Meaning |
+|------|---------------------|---------|
+| `0` | `success` | Scanned; no known vulnerabilities |
+| `10` | `failure` | Scanned; vulnerabilities found |
+| `20` | `error` | Did not scan, or the scan is incomplete. `reason` says why. |
 
-The wrapper maps:
+Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
+"did not scan".
+
+The image gives 20 when:
+
+- the folder is missing, empty, not readable, or nothing is mounted;
+- no database is mounted, or it has no `<ecosystem>/all.zip` in either layout;
+- the database has no usable data for an ecosystem that the folder uses, for
+  example an npm lockfile with a PyPI-only database. The other ecosystems are
+  still checked, but the result is incomplete;
+- OSV Scanner finds no package sources (its own exit code 128). This includes a
+  C or C++ folder without a `conan.lock`;
+- OSV Scanner cannot read a file, fails, or writes no readable report;
+- OSV Scanner's exit code disagrees with its report;
+- `OSV_OFFLINE` asks for online mode;
+- the job report cannot be written, or `/tmp` is not writable (with
+  `--read-only`, mount a tmpfs at `/tmp`).
+
+## Database
+
+OSV Scanner 2.8 reads `<cache>/osv-scalibr/<ecosystem>/all.zip`. The SPT data
+bundle fetcher writes the older `osv-scanner/<ecosystem>/all.zip` layout. The
+image reads either layout from `/osv-db`:
 
 ```text
-OSV_OFFLINE=1
-OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/osv-db
+/osv-db/osv-scalibr/<ecosystem>/all.zip   # read directly
+/osv-db/osv-scanner/<ecosystem>/all.zip   # read through a link in /tmp
 ```
 
-to this OSV Scanner command, which 2.3.0 rejects as described above:
+When both exist, `osv-scalibr/` is used. Mount the database read-only. The
+job report records the layout, the ecosystems and, when the fetcher's
+`metadata.json` is present, `db_fetched_at`.
 
-```text
-OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/osv-db \
-osv-scanner scan source \
-  --recursive \
-  --offline-vulnerabilities \
-  --format json \
-  --output-file /artifacts/results/osv-scanner/raw/osv-scanner.json \
-  /workspace
+OSV Scanner does not check the age of the data. Old data gives no warning.
+Check `db_fetched_at`.
+
+Your own advisories can go in the same `all.zip` files as OSV JSON records.
+A zip of your own replaces the public one for that ecosystem, so merge the
+records into one zip. The ecosystem name must be one OSV Scanner reports, for
+example `ConanCenter` for a `conan.lock`.
+
+## Outputs
+
+```
+$ARTIFACTS_DIR/
+├── job-report.json            # status, exit_code, reason, counts, database
+├── logs/osv-scanner.log       # OSV Scanner's log and the findings
+└── results/osv-scanner/
+    ├── tool-result.json       # one finding per package and vulnerability
+    └── raw/
+        └── osv-scanner.json   # OSV Scanner JSON report
 ```
 
-The DB cache is meant to be prepared on a connected machine with OSV Scanner's
-`--download-offline-databases` workflow. That workflow has not been checked
-with this image. Some richer dependency resolution paths may be unavailable in
-offline mode.
+`tool-result.json` is written only when the scan completed (0 or 10). On 20,
+`raw/osv-scanner.json` may hold a partial report. Do not read it as a result.
+
+The job report records:
+
+- `exit_code` and, when the status is `error`, `reason`;
+- `osv_scanner_exit_code` and `osv_scanner_version`;
+- `package_count`: packages read from the lockfiles;
+- `affected_package_count` and `vulnerability_count`. A vulnerability and its
+  aliases count once per package;
+- `offline_db_cache`, `db_layout`, `db_ecosystem_count`, `db_ecosystems` and
+  `db_fetched_at`.
+
+In `tool-result.json`, the severity comes from the highest CVSS score of the
+vulnerability: 9.0 and up is critical, 7.0 high, 4.0 medium, below 4.0 low. A
+vulnerability without a CVSS score is `medium`, with `severity_known: false`.
+
+## What the scan trusts
+
+- The image passes its own empty OSV Scanner configuration, so an
+  `osv-scanner.toml` in the folder cannot hide vulnerabilities.
+- OSV Scanner skips files that `.gitignore` files in the folder ignore.
+- Only files that OSV Scanner recognises are read, mostly lockfiles. Other
+  names are not scanned, even if they hold pinned versions. Offline, manifests
+  are not resolved to their transitive dependencies.
+- For C and C++, only `conan.lock` is read. `conanfile.txt` is ignored.
+
+## Changes since 0.1.2
+
+This is a breaking change for anyone who reads the result of this image. The
+0.1.2 image never scanned: OSV Scanner 2.3.0 rejected the `--output-file`
+option that its wrapper passed.
+
+| | 0.1.2 | Now |
+|---|---|---|
+| OSV Scanner | 2.3.0, not verified | 2.8.0, checked against its sha256 |
+| Scan | Never ran | Runs offline with `--offline` |
+| Exit code | Always 0 | 0 clean, 10 findings, 20 did not scan |
+| Did not scan | `failure`, 0 vulnerabilities | `error`, a `reason`, exit 20 |
+| Database layout | `osv-scanner/` only, which 2.8.0 cannot read | `osv-scalibr/` or `osv-scanner/` |
+| `vulnerability_count` | Each alias counted | Each vulnerability once per package |
+| `tool-result.json` | No findings; every count "high" | One finding per vulnerability, severity from CVSS |
+| `raw/osv-scanner.json` | `{"results":[]}` when nothing ran | Only what OSV Scanner wrote |
+| `offline` in the job report | `1` | `true` |
+| Source `osv-scanner.toml` | Would have been honoured | Ignored |
+
+**Old invocation:**
+
+```bash
+docker run --rm -v "$PWD/src:/workspace:ro" -v /opt/spt-data/sources/osv:/osv-db:ro \
+    -v "$PWD/artifacts:/artifacts" spt-osv-scanner
+jq -r .status artifacts/job-report.json
+```
+
+**New invocation:** see [Run](#run). Read the exit code instead of ignoring it.
+
+**Migration:**
+
+- Remove `|| true` and other code that ignores the exit code. Handle 10 and 20
+  separately.
+- Pass `--user` and `--network none`.
+- Remove `OSV_OFFLINE=0` if you set it. The image never scans online.
+- Mount a database that covers every ecosystem in the folder. A missing one
+  now gives 20.
+- Data compatibility: `raw/osv-scanner.json` is OSV Scanner's own JSON report.
+  It lists affected packages only.
+
+**Rollback:** none that scans. The 0.1.2 image does not scan.

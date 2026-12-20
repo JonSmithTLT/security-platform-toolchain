@@ -169,17 +169,37 @@ case "${secrets_status}" in
         ;;
 esac
 
+# Scan the same clean export with the offline OSV database. Exit 10 means
+# findings were recorded as evidence; anything else but 0 failed.
 if [[ -d "${OSV_DB_DIR}" ]]; then
-    run_evidence "osv scan repository" \
-        docker run --rm --network none \
+    osv_dir="${ROOT_DIR}/${OUT_DIR}/repo/osv-scanner"
+    osv_db="$(cd "${OSV_DB_DIR}" && pwd)"
+    mkdir -p "${osv_dir}"
+    printf '==> %s\n' "osv scan repository"
+    osv_status=0
+    osv_command="docker run spt-osv-scanner on a clean export of HEAD ${secrets_head:-(no commit)} with ${OSV_DB_DIR}"
+    if [[ -z "$(find "${secrets_source}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+        osv_status=1
+    else
+        docker run --rm --network none --user "$(id -u):$(id -g)" \
             -e TARGET_REPO=/workspace \
             -e ARTIFACTS_DIR=/artifacts \
-            -e OSV_OFFLINE=1 \
             -e OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/osv-db \
-            -v "${ROOT_DIR}:/workspace:ro" \
-            -v "${ROOT_DIR}/${OSV_DB_DIR}:/osv-db:ro" \
-            -v "${ROOT_DIR}/${OUT_DIR}/repo/osv-scanner:/artifacts" \
-            "${REGISTRY}/spt-osv-scanner:${TAG}"
+            -v "${secrets_source}:/workspace:ro" \
+            -v "${osv_db}:/osv-db:ro" \
+            -v "${osv_dir}:/artifacts" \
+            "${REGISTRY}/spt-osv-scanner:${TAG}" || osv_status=$?
+    fi
+    case "${osv_status}" in
+        0)  record_event "osv scan repository" "success" "${osv_command}" ;;
+        10) record_event "osv scan repository" "success" "${osv_command}" \
+                "exit_code=10: findings recorded in repo/osv-scanner/job-report.json" ;;
+        *)  record_event "osv scan repository" "failed" "${osv_command}" "exit_code=${osv_status}"
+            if [[ "${STRICT_RELEASE_EVIDENCE}" == "1" ]]; then
+                exit "${osv_status}"
+            fi
+            ;;
+    esac
 else
     record_event "osv scan repository" "skipped" "" "missing OSV_DB_DIR=${OSV_DB_DIR}"
 fi

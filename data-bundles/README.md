@@ -104,8 +104,8 @@ docker run --rm --network none \
   "$REGISTRY/spt-osv-scanner:$TAG"
 ```
 
-The osv-scanner image's wrapper does not scan with its pinned version yet:
-see [Not working](../images/osv-scanner/README.md#not-working-the-wrapper-never-scans).
+The osv-scanner image exits 0 clean, 10 with findings and 20 when it did not
+scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/README.md).
 
 ## Recommended Sources
 
@@ -183,7 +183,7 @@ The API opens SQLite read-only and serves `/healthz`, `/metadata`,
 ## OSV Offline Cache
 
 The OSV fetcher downloads OSV ecosystem zip databases directly into the cache
-layout expected by OSV Scanner:
+layout of OSV Scanner 2.3 and earlier. The osv-scanner image also reads it:
 
 ```text
 data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip

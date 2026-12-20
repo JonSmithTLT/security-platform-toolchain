@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 
 SMOKE = (
-    "semgrep", "normalizers", "sbom", "secrets", "image-scanner", "c-cpp-analysis",
+    "semgrep", "normalizers", "sbom", "secrets", "osv-scanner", "image-scanner", "c-cpp-analysis",
     "harness-builder-afl", "harness-builder-libfuzzer", "fuzz-afl", "fuzz-libfuzzer",
     "protocol-fuzzing", "crash-triage", "replay-runner", "coverage-tools", "yara",
     "re-lightweight", "intel-ingest", "rag-indexer", "diff-impact", "dependency-review",
@@ -105,7 +105,7 @@ def _expectations(args, mode, smoke):
     if args.smoke:
         if any(value is not None for value in fields):
             raise ValueError("Use --smoke alone to set all fixture expectations.")
-        status = "failure" if args.smoke in ("secrets", "replay-runner") else "success"
+        status = "failure" if args.smoke in smoke.EXPECTED_FAILURES else "success"
         return dict(job_id=f"functional-{args.smoke}", tool=smoke.TOOL_ALIASES.get(args.smoke, args.smoke),
                     status=status)
     if not (args.expect_job_id or "").strip() or not (args.expect_tool or "").strip():

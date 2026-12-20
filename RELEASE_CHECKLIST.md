@@ -70,6 +70,11 @@ scans, tool inventories, image sizes, checksums, and an artifact manifest.
 The secret scan reads a clean export of `HEAD` with `.github/ci/gitleaks.toml`.
 Findings are recorded as evidence; review `repo/secrets/job-report.json` and
 the redacted report before sign-off. A scan that did not complete fails.
+The OSV scan reads the same export, with the OSV database in `OSV_DB_DIR`
+(default `data-bundles/sources/osv`). It is skipped when that folder is
+missing. Findings are recorded as evidence; review
+`repo/osv-scanner/job-report.json`. A scan that did not complete fails, for
+example when the database lacks an ecosystem the repository uses.
 `make container-structure-test` validates built image labels, entrypoints,
 non-root users, and expected environment shape before evidence collection.
 `make platform-handoff-bundle` packages normalized findings, release evidence,

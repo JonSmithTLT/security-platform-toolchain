@@ -46,17 +46,24 @@ as a polished production distribution.
 
 ## OSV Offline Matching
 
-- The osv-scanner image does not scan. Its wrapper passes `--output-file`,
-  which the pinned OSV Scanner 2.3.0 rejects. The container exits 0 with
-  `"status": "failure"` and 0 vulnerabilities for every target. See the
-  [image README](images/osv-scanner/README.md).
-- `make release-evidence` records the `osv scan repository` event by the exit
-  code alone, as `success` or, when the output directory is not writable,
-  `failed`. Neither shows a scan. Do not count it as release evidence.
-- True offline vulnerability matching requires the OSV offline database mounted
-  at runtime.
-- Some richer dependency-resolution behavior may be unavailable in OSV offline
-  mode depending on ecosystem and scanner support.
+- The osv-scanner image scans offline only, against the OSV database mounted
+  at `/osv-db`. It exits 0 clean, 10 with findings and 20 when it did not scan.
+  See the [image README](images/osv-scanner/README.md).
+- An ecosystem missing from the database gives 20, even when the other
+  ecosystems were checked.
+- OSV Scanner reads lockfiles and some manifests by name. Files with other
+  names are not scanned. For example, pip-compile output named `*.lock` is
+  not recognised.
+- For C and C++, only `conan.lock` is read. A folder with only C or C++
+  sources gives 20 (no package sources). Public OSV data had no `ConanCenter`
+  ecosystem when checked in December 2026.
+- Offline, manifests are not resolved to their transitive dependencies.
+- OSV Scanner does not check the age of the database. The job report shows the
+  fetch date when the fetcher's `metadata.json` is present.
+- The result normalizer reads an older OSV report shape. On this image's
+  `raw/osv-scanner.json` it finds 0 findings, and it writes them over
+  `results/osv-scanner/tool-result.json`. Do not run it over this image's
+  results; read the image's own `tool-result.json`.
 
 ## Package Lists and Vulnerability Scans
 

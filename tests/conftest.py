@@ -25,6 +25,7 @@ def installed(tmp_path):
     for image in (
         "eval-runner", "schema-validator", "crash-triage", "result-normalizers",
         "intel-ingest", "rag-indexer", "diff-impact", "dependency-review", "re-lightweight", "secrets",
+        "osv-scanner",
     ):
         directory = ROOT / "images" / image
         for program in directory.glob("*.py"):
