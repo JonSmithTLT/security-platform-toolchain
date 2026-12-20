@@ -7,6 +7,7 @@ artifacts-smoke/
 .tmp-smoke/
 offline-bundles/out/
 data-bundles/out/
+data-bundles/sources/frontend-npm/.fetch.*
 __pycache__/
 .pytest_cache/
 

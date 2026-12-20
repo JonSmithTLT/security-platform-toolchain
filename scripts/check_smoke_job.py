@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Check one functional-smoke fixture without changing the producer's evidence."""
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+
+SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
+TOOL_ALIASES = {
+    "normalizers": "result-normalizers",
+    "harness-builder-afl": "harness-builder",
+    "harness-builder-libfuzzer": "harness-builder",
+    "fuzz-afl": "fuzzing",
+    "fuzz-libfuzzer": "fuzzing",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def expect(report, **fields):
+    for key, value in fields.items():
+        actual = report.get(key)
+        require(type(actual) is type(value) and actual == value, f"expected {key}={value}")
+
+
+def check_report(path, job_id, tool, status):
+    report = read(path)
+    expect(report, job_id=job_id, tool=tool, status=status)
+    if "exit_code" in report:
+        expect(report, exit_code=0)
+    return report
+
+
+def check_fixture(name, root, report):
+    # These two existing negative controls deliberately produce failed jobs.
+    # An arbitrary failure, empty result or nonzero wrapper exit is never enough.
+    if name == "secrets":
+        hits = read(root / "results/secrets/raw/gitleaks.json")
+        require(isinstance(hits, list) and any(
+            Path(hit["File"]).name == "secrets.txt" for hit in hits
+        ), "missing the expected synthetic file match")
+        expect(report, finding_count=len(hits))
+    elif name == "diff-impact":
+        impact = read(root / "results/diff-impact/raw/impact.json")
+        names = impact["changed_files"]
+        require(isinstance(names, list) and "app.py" in names and "requirements.txt" in names,
+                "missing fixture inputs from inventory")
+        expect(impact, mode="inventory", changed_file_count=len(names))
+        expect(report, mode="inventory", changed_file_count=len(names))
+    elif name == "replay-runner":
+        expect(report, crashes_total=1, crashes_reproduced=1)
+        replay = read(root / "results/replay-runner/normalized/replay-result.json")
+        expect(replay, status="still_repro")
+        row, = replay["results"]
+        expect(row, input="/crashes/crash-1", status="still_repro", timeout=False, exit_code=134)
+    elif name == "eval-runner":
+        expect(report, pass_count=1, fail_count=0)
+        evaluation = read(root / "results/eval-runner/raw/eval-results.json")
+        expect(evaluation, case_count=1, pass_count=1, fail_count=0)
+        row, = evaluation["results"]
+        expect(row, name="advisory mentions CWE", file=str(root.parent / "intel/advisory.md"), passed=True)
+
+
+def check_manifest(root, job_id):
+    manifest = read(root / "manifest.json")
+    expect(manifest, job_id=job_id)
+    entries = {row["path"]: row for row in manifest["artifacts"]}
+    require(len(entries) == len(manifest["artifacts"]), "duplicate artifact path")
+    # Compare the files we actually inspect, including raw fixture evidence.
+    # Never use paths from the manifest to select files outside this job.
+    files = {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file()}
+    require("job-report.json" in entries and set(entries) == files.keys() - {"manifest.json"},
+            "manifest inventory mismatch")
+    for name, entry in entries.items():
+        path = files[name]
+        require(not path.is_symlink(), "unexpected artifact link")
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        try:
+            expect(entry, size_bytes=path.stat().st_size, sha256=digest.hexdigest())
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+
+
+def required_validations(root, name, *schema_dirs):
+    """Coverage is independent of the validator's decision to include a file."""
+    required = {
+        "job-report.json": "job-report.schema.json",
+        "manifest.json": "artifact-manifest.schema.json",
+    }
+    # A missing file must not silently reduce the minimum coverage.
+    if name not in {"c-cpp-analysis", "secrets"}:
+        tool = TOOL_ALIASES.get(name, name)
+        required[f"results/{tool}/tool-result.json"] = "tool-result.schema.json"
+    if name == "normalizers":
+        required["results/semgrep/tool-result.json"] = "tool-result.schema.json"
+    for path in root.glob("results/*/tool-result.json"):
+        required[path.relative_to(root).as_posix()] = "tool-result.schema.json"
+    for path in root.glob("results/*/normalized/*.json"):
+        schema = path.stem + ".schema.json"
+        if any((directory / schema).is_file() for directory in schema_dirs):
+            required[path.relative_to(root).as_posix()] = schema
+    return required
+
+
+def check_validation(root, output, job_id, name):
+    validator = check_report(output / "job-report.json", job_id, "schema-validator", "success")
+    summary = read(output / "results/schema-validator/raw/validation-summary.json")
+    # The validator works in the read-only producer mount, so paths are relative.
+    required = required_validations(root, name, SCHEMAS)
+
+    expect(summary, target=".", validated_count=len(required), error_count=0)
+    expect(validator, validated_count=len(required), error_count=0)
+    checks = summary["validations"]
+    require(isinstance(checks, list) and len(checks) == len(required), "incomplete validation")
+    for row in checks:
+        path = row["path"]
+        require(path in required, "unexpected or duplicate validation")
+        expect(row, schema=required.pop(path), valid=True, errors=[])
+
+
+def check(name, root, output, image):
+    root, output = root.resolve(), output.resolve()
+    require(root.is_dir(), "missing producer directory")
+    require(root != output and root not in output.parents, "validator output overlaps producer")
+    output.mkdir(parents=True)  # Refuse reuse, even after a previous failed attempt.
+    job_id = f"functional-{name}"
+    validator_id = f"{job_id}-validator"
+    subprocess.run([
+        "docker", "run", "--rm", "--network", "none", "--pull=never",
+        "-v", f"{root}:/incoming:ro", "-v", f"{output}:/artifacts:rw",
+        "-w", "/incoming", "-e", "VALIDATE_TARGET=.", "-e", "ARTIFACTS_DIR=/artifacts",
+        "-e", f"JOB_ID={validator_id}", image,
+    ], check=True)
+    check_validation(root, output, validator_id, name)
+    check_manifest(root, job_id)
+    status = "failure" if name in ("secrets", "replay-runner") else "success"
+    report = check_report(root / "job-report.json", job_id, TOOL_ALIASES.get(name, name), status)
+    check_fixture(name, root, report)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name")
+    parser.add_argument("producer", type=Path)
+    parser.add_argument("validation", type=Path)
+    parser.add_argument("validator_image")
+    args = parser.parse_args()
+    try:
+        check(args.name, args.producer, args.validation, args.validator_image)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as exc:
+        print(f"Smoke check failed for {args.name}: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

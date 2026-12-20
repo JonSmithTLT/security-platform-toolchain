@@ -28,10 +28,18 @@ pack, but Phase 9 should choose one primary install path before CI is finalized.
 
 ```bash
 make frontend-npm-fetch DATA_DIR=data-bundles/sources
+make frontend-npm-verify DATA_DIR=data-bundles/sources
 make frontend-node-toolchain DATA_DIR=data-bundles/sources
 make frontend-npm-smoke
-make frontend-npm-verify DATA_DIR=data-bundles/sources
 ```
+
+These four targets default to Docker. For native rootless Podman on Linux,
+run `export FRONTEND_ENGINE=podman` before the commands above. Use the
+default `REGISTRY_CACHE=0` with Podman. The fetcher also recognizes a Docker
+compatibility command that reports `Podman Engine` in `docker version`.
+It uses `--userns=keep-id` for Podman and runs the fetch with the caller's
+UID and GID. SELinux relabeling is limited to disposable copies of the
+input files, generated cache files and smoke output.
 
 Generated data lands under:
 
@@ -44,15 +52,40 @@ data-bundles/sources/frontend-npm/node22/
   SHA256SUMS
 ```
 
-Current candidate:
+### Updating the cache
 
-| Field | Value |
-|---|---|
-| Node | `v22.22.2` |
-| Package manager | npm |
-| Resolved packages | 735 |
-| Cache/artifact size | about 547 MB |
-| Lockfile SHA256 | `37071afb5bce8fb6d3fb44aae8544e5dd587b023cf9a800a3acb05be29be875b` |
+`make frontend-npm-fetch` uses `npm ci` with lifecycle scripts disabled. It
+requires both files in `requirements/frontend/` and mounts copies read-only.
+The fetch and build use the same multi-platform Node 22 digest from
+`images/frontend-node-toolchain/Dockerfile`. Refetch and rebuild when it changes.
+It stages a fresh cache and replaces the generated `node22/` directory only
+after the fetch succeeds. Keep personal files outside that directory.
+
+A first build can fetch a missing directory. A stale or incomplete cache
+requires an explicit refresh. After a lockfile change, rerun the four
+commands above in order. Refresh older caches once to regenerate checksums
+without npm logs. The fetcher uses GNU coreutils, findutils and `flock`
+from util-linux. A second fetch against the same cache stops immediately.
+
+On failure, inspect `artifacts/frontend-npm-fetch/frontend-npm-fetch.log`
+locally. The last 40 lines also appear on stderr outside GitHub Actions.
+The next fetch can remove marked, abandoned staging directories after 24
+hours. It leaves unmarked directories and any `.fetch.*/previous` backup
+alone. If a fetch was interrupted and `node22/` is missing, inspect the
+reported backup before deciding whether to restore it. A cleanup warning
+after publication means the new cache is in place. Check the reported
+directory for files owned by a previous build user.
+
+For an intentional update on a connected Node 22 host, work in
+`requirements/frontend/`. For example, to refresh PostCSS within the current
+manifest constraints, run `npm update postcss --package-lock-only --ignore-scripts --no-audit --no-fund`.
+Review the entire diff, including transitive and major version changes.
+A wildcard permits a major update. Return to the repository root and run the
+build and offline checks before submitting the lockfile.
+
+Read the actual Node version, lockfile SHA-256 and package count from
+`frontend-npm-manifest.json`. The count includes optional packages for
+other platforms. Measure the generated directory with `du -sh` on the build host.
 
 Compatibility decision:
 
@@ -62,12 +95,30 @@ Compatibility decision:
 
 ## Offline Use
 
+To compile and inspect a real example, follow the [offline React build](tasks/frontend-build.md).
+It checks a fresh install, two builds and optional Chromium interactions
+using separate transfers for the Node carrier and browser.
+
+Run the example in a disposable container with networking disabled. It installs
+the package set shipped in the image and leaves the host project untouched.
+
 ```bash
 docker run --rm --network none \
-  -v "$PWD/frontend:/workspace" \
   "$REGISTRY/spt-frontend-node-toolchain:$TAG" \
-  sh -lc 'cp /opt/spt-frontend/package/package-lock.json . && npm ci --offline --ignore-scripts'
+  sh -ec '
+    cd /opt/spt-frontend
+    sha256sum --check --quiet SHA256SUMS
+    cp package/package.json package/package-lock.json /workspace/
+    cd /workspace
+    npm ci --offline --ignore-scripts
+    node -p "require(\"react\").version"
+  '
 ```
+
+For your own project, keep its manifest and lockfile together. Run
+`npm ci --offline --ignore-scripts` in a disposable copy of that project.
+If its lock needs a tarball outside this cache, the offline install will fail.
+Resolve the difference on the connected side before transfer.
 
 ## Air-Gap Notes
 
@@ -76,6 +127,8 @@ docker run --rm --network none \
 - Commit and enforce the lockfile in the real frontend app.
 - Playwright package dependencies are included, but browser binaries require a
   separate offline cache/import strategy.
+  Use the [offline release selector](tasks/frontend-browser-smoke.md)
+  to verify a staged package and browser pair and detect a stale UI result.
 - Raw artifact HTML should never be rendered directly; markdown/code/JSON
   viewers must sanitize or escape untrusted content.
 

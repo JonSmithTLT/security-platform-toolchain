@@ -1,0 +1,45 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}
+    },
+    {
+      "name": "sanitized",
+      "inherits": "debug",
+      "cacheVariables": {"NATIVE_SANITIZERS": "ON"}
+    },
+    {
+      "name": "failing",
+      "inherits": "debug",
+      "cacheVariables": {"EXPECTED_SUM": "9"}
+    },
+    {
+      "name": "empty",
+      "inherits": "debug",
+      "cacheVariables": {"NATIVE_TESTS": "OFF"}
+    },
+    {
+      "name": "coverage",
+      "inherits": "debug",
+      "cacheVariables": {"NATIVE_COVERAGE": "ON"}
+    }
+  ],
+  "buildPresets": [
+    {"name": "debug", "configurePreset": "debug"},
+    {"name": "sanitized", "configurePreset": "sanitized"},
+    {"name": "failing", "configurePreset": "failing"},
+    {"name": "empty", "configurePreset": "empty"},
+    {"name": "coverage", "configurePreset": "coverage"}
+  ],
+  "testPresets": [
+    {"name": "debug", "configurePreset": "debug"},
+    {"name": "sanitized", "configurePreset": "sanitized"},
+    {"name": "failing", "configurePreset": "failing"},
+    {"name": "empty", "configurePreset": "empty"},
+    {"name": "coverage", "configurePreset": "coverage"}
+  ]
+}

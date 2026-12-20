@@ -1,0 +1,22 @@
+{
+  "format": "spt.ghidra-reader/1",
+  "ghidra": {
+    "version": "12.2",
+    "date": "20261016",
+    "sha256": "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67"
+  },
+  "temurin": {
+    "version": "25.0.5.1+2",
+    "sha256": "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+  },
+  "mcp": {
+    "version": "7.1.0",
+    "extension_sha256": "015176c1842dec635ca44907f5aafd1be8a3b7f307cf401a13ad64336a4c18b4",
+    "jar_sha256": "1dc1e0aa7b8f0baafe620168fccc4b868ae61c0cd17b6e531b39e60789c8367a"
+  },
+  "python": {
+    "version": "3.11",
+    "image": "docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b",
+    "lock_sha256": "55243346ebdbb73d8c92152abf928b7e3d895326734dca92496c7f71f1c6de51"
+  }
+}

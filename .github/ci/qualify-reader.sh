@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Disposable Linux x86-64 Docker host. The hosted receiver has an independent daemon.
+set -euo pipefail
+umask 077
+phase=${1:-local}
+case "$phase" in
+    local)
+        work=$(mktemp -d)
+        trap 'rm -rf -- "$work"' EXIT
+        ;;
+    send|receive) work="${RUNNER_TEMP:?}/spt-reader" ;;
+    *) exit 2 ;;
+esac
+
+if [[ $phase != receive ]]; then
+    if [[ $phase == send ]]; then mkdir -m 0700 "$work"; fi
+    echo "Checking the selected profile and acquiring its pinned inputs"
+    python3.11 -m commands.ghidra_reader.profile plan > "$work/plan.json"
+    base=$(jq -er .image "$work/plan.json")
+    docker pull "$base" >/dev/null
+    base_tag="localhost/spt-base-rocky8:qualify"
+    docker build --pull=false -f images/base/Dockerfile.rocky8 -t "$base_tag" . >/dev/null
+    python3.11 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
+    python3.11 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
+    echo "Building with networking disabled for build steps"
+    python3.11 -m commands.ghidra_reader.build --engine docker --base-image "$base_tag" "$work/assets" > "$work/reader.json"
+    tag=$(jq -er .tag "$work/reader.json")
+    docker image inspect --format '{{.Id}}' "$tag" > "$work/actual-id"
+    python3.11 -B -E -s scripts/reader_component.py pack --engine docker --version 3 --with-recovery \
+        --build-receipt "$work/reader.json" --delivery "$work/delivery" | tee "$work/packed.json"
+    jq -e '(.components | keys) == ["ghidra-reader"]
+        and (.components["ghidra-reader"].files["image.tar"].parts | length > 1)' \
+        "$work/delivery/catalog.json"
+    if [[ $phase == send ]]; then exit 0; fi
+else
+    [[ $(docker context show) == spt-reader-receiver ]]
+    images=$(docker image ls --all --quiet)
+    [[ -z $images ]]
+fi
+
+# Simulate independently received digests. Use only transferred code from here.
+cd "$work"
+launcher_sha=$(jq -er .result.launcher_sha256 packed.json)
+catalog_sha=$(jq -er .result.sha256 packed.json)
+install -m 0600 delivery/spt spt
+printf '%s  spt\n' "$launcher_sha" | sha256sum --check -
+spt=(python3.11 -I "$work/spt")
+request=(init "$work/delivery" --root "$work/state" --select ghidra-reader --sha256 "$catalog_sha" --json)
+"${spt[@]}" "${request[@]}" > plan-init.json
+plan=$(jq -er 'select(.result.changes == {"ghidra-reader":[null,3]}) | .result.plan_sha256' plan-init.json)
+"${spt[@]}" "${request[@]}" --apply "$plan" > installed.json
+mv delivery detached
+"${spt[@]}" status --root "$work/state" --json > selection.json
+jq -es '.[0] == .[1]' installed.json selection.json
+reader_dir=$(jq -er '.result.active["ghidra-reader"].path' selection.json)
+python3.11 -B -E -s "$reader_dir/scripts/reader_component.py" load --engine docker \
+    --launcher "$work/spt" --root "$work/state" | tee loaded.json
+jq -es '.[0].result.config_id == .[1].result.config_id
+    and .[0].result.build_sha256 == .[1].result.build_sha256
+    and .[0].result.profile_sha256 == .[1].result.profile_sha256' packed.json loaded.json
+if [[ $phase == receive ]]; then jq -e .result.loaded loaded.json; fi
+image=$(jq -er .result.image_id loaded.json)
+
+echo "Testing host ownership and reuse across two containers"
+python3.11 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" --engine docker --mode host \
+    --parent "$work" "$image"
+
+runner=(docker run --rm --pull=never --read-only --network=none
+    --cap-drop=ALL --security-opt=no-new-privileges --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m')
+operator="$(id -u):$(id -g)"
+"${runner[@]}" --user "$operator" "$image" doctor > "$work/doctor.json"
+"${runner[@]}" --user "$operator" "$image" version > "$work/version.json"
+jq -es '.[0] == {"status":"ok","result":.[1],"error":null}
+    and .[1].diagnostics.default == false and .[1].diagnostics.report == "spt.capture-diagnostic/1"
+    and .[1].recovery.default == false and .[1].contracts.functions.continue_with == "next_offset"' \
+    "$work/version.json" "$reader_dir/commands/ghidra_reader/compatibility.json"
+jq -e '.result.active["ghidra-reader"].guide | endswith("/docs/tasks/ghidra-recovery.md")' selection.json
+
+echo "Checking a private diagnostic from the installed image without server settings"
+mkdir -m 700 "$work/check"
+rc=0
+"${runner[@]}" --user "$operator" -v "$work/check:/artifacts:rw,Z" "$image" export \
+    --repository Weather --path /Indoor --revision 1 --output /artifacts/reading \
+    --checkpoint /artifacts/pages --diagnostics /artifacts/attempt.json \
+    > "$work/failure.json" 2> "$work/progress.jsonl" || rc=$?
+[[ $rc == 1 && ! -e "$work/check/reading" && $(stat -c %a "$work/check/attempt.json") == 600 ]]
+jq -es '. == [{"status":"error","result":null,"error":{"code":"CONFIG_INVALID"}}]' "$work/failure.json"
+jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].result.build_sha256
+    and .[0].publication == "not_attempted" and .[0].events[0].kind == "configuration_invalid"' \
+    "$work/check/attempt.json" "$work/doctor.json"
+
+mkdir "$work/input"
+cc -g -O0 -o "$work/input/temperature" "$reader_dir/temperature.c"
+mount=(-v "$work/input:/sample:ro,Z")
+
+# The runner's UID may equal the image default. A working runtime under
+# a different numeric UID must still fail to read the private input.
+other=12345
+if [[ $(id -u) == "$other" ]]; then other=12346; fi
+"${runner[@]}" --user "$other:$other" "$image" doctor > "$work/other.json"
+"${runner[@]}" --user "$other:$other" "${mount[@]}" --entrypoint /bin/sh "$image" \
+    -c 'test -d /sample && test ! -r /sample/temperature'
+"${runner[@]}" --user "$operator" "${mount[@]}" "$image" describe /sample/temperature > "$work/result.json"
+
+echo "Checking local batch analyze, allowlisted run-script and server-write guardrails"
+mkdir -m 700 "$work/analyze" "$work/scripted" "$work/escape" "$work/scripts" "$work/project"
+cat > "$work/scripts/BenignProbe.java" <<'JAVA'
+//@category SPT
+import ghidra.app.script.GhidraScript;
+public class BenignProbe extends GhidraScript {
+    @Override
+    protected void run() throws Exception {
+        println("spt-benign-probe:" + currentProgram.getName());
+    }
+}
+JAVA
+probe_sha=$(sha256sum "$work/scripts/BenignProbe.java" | awk '{print $1}')
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/analyze:/artifacts:rw,Z" \
+    "$image" analyze /sample/temperature --output /artifacts > "$work/analyze.json"
+jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"' \
+    "$work/analyze.json"
+for artifact in raw/analyzeHeadless.log normalized/ghidra-export.json reports/ghidra-export-summary.md \
+    tool-result.json job-report.json artifact-manifest.json; do
+    test -s "$work/analyze/$artifact"
+done
+
+if ! "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/scripted:/artifacts:rw,Z" \
+    "$image" run-script /sample/temperature --output /artifacts \
+    --script-dir /scripts --post-script BenignProbe.java > "$work/scripted.json"; then
+    cat "$work/scripted.json" >&2 || true
+    tail -n 80 "$work/scripted/raw/analyzeHeadless.log" >&2 || true
+    exit 1
+fi
+jq -e --arg sha "$probe_sha" \
+    '.status == "ok" and .result.export_mode == "run-script" and .result.post_script == "BenignProbe.java" and .result.script_sha256 == $sha' \
+    "$work/scripted.json"
+grep -q 'spt-benign-probe:temperature' "$work/scripted/raw/analyzeHeadless.log"
+
+rc=0
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/escape:/artifacts:rw,Z" \
+    "$image" run-script /sample/temperature --output /artifacts \
+    --script-dir /scripts --post-script ../escape.java > "$work/escape.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.status == "error" and .error.code == "batch_failed"' "$work/escape.json"
+
+rc=0
+"${runner[@]}" --user "$operator" -v "$work/project:/project:rw,Z" \
+    "$image" headless --project-dir /project --bind 0.0.0.0 \
+    > /dev/null 2> "$work/headless-bind.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "LOCAL_ENDPOINT_ONLY"' "$work/headless-bind.json"
+
+rc=0
+"${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \
+    -v "$work/project:/project:rw,Z" "$image" headless --project-dir /project \
+    > /dev/null 2> "$work/headless-guard.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "SERVER_WRITE_FORBIDDEN"' "$work/headless-guard.json"
+
+rc=0
+"${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \
+    "$image" bridge > /dev/null 2> "$work/bridge-guard.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "SERVER_WRITE_FORBIDDEN"' "$work/bridge-guard.json"
+
+rc=0
+"${runner[@]}" --user "$operator" \
+    "$image" bridge --url http://10.0.0.1:8089 > /dev/null 2> "$work/bridge-loopback.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "LOCAL_ENDPOINT_ONLY"' "$work/bridge-loopback.json"
+
+python3.11 -I - "$work" "$other" <<'PY'
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+
+
+def read(name):
+    return json.loads((work / (name + ".json")).read_bytes())
+
+
+def require(condition, label):
+    if not condition:
+        raise SystemExit(f"Reader check failed for {label}")
+
+
+reader = read("reader")
+doctor = read("doctor")
+result = read("result")
+actual_id = (work / "actual-id").read_text().strip().removeprefix("sha256:")
+require(reader["image_id"].removeprefix("sha256:") == actual_id, "image ID")
+require(doctor["status"] == "ok" and result["status"] == "ok", "doctor and sample status")
+identity = doctor["result"]
+require(identity == read("loaded")["result"]["doctor"], "transferred doctor")
+for stage in ("plan", "fetch", "checked", "reader"):
+    require(read(stage)["profile_sha256"] == identity["profile_sha256"], f"{stage} profile")
+require(reader["tag"].endswith(":" + identity["build_sha256"][:24]), "build fingerprint")
+require((identity["uid"], identity["gid"]) == (os.getuid(), os.getgid()), "operator identity")
+alternate = read("other")
+require(alternate["status"] == "ok", "alternate numeric user")
+require((alternate["result"]["uid"], alternate["result"]["gid"]) == (int(sys.argv[2]),) * 2, "alternate IDs")
+sample = result["result"]
+require(sample["name"] == "temperature" and sample["processor"] == "x86", "sample name and processor")
+require(sample["analysis"] == "disabled", "import mode")
+require(sample["sha256"] == hashlib.sha256((work / "input/temperature").read_bytes()).hexdigest(), "sample digest")
+print("Verified the sender ID, transferred image configuration, release profile, build fingerprint, runtime identity and local import")
+PY

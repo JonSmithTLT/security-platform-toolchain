@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Release inspector</title>
+<style>
+  body { font: 1rem/1.5 system-ui; color: #183349; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; }
+  form { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+  label, output { display: block; }
+  select, button, output { font: inherit; padding: .5rem 1rem; }
+  button { background: #164f55; color: white; border: 0; }
+  output { background: #edf5f4; margin-top: 1rem; }
+</style>
+<h1>Release inspector</h1>
+<form>
+  <label for="release">Release</label>
+  <select id="release" required>
+    <option value="">Choose a release</option>
+    <option value="compass-18" data-build="41">Compass 1.8</option>
+    <option value="gauge-18" data-build="73">Gauge 1.8</option>
+  </select>
+  <button type="submit">Show details</button>
+</form>
+<output id="details" data-completed="0">No release selected</output>
+<script>
+  const form = document.querySelector("form");
+  const details = document.querySelector("#details");
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const option = document.querySelector("#release").selectedOptions[0];
+    details.setAttribute("aria-busy", "true");
+    requestAnimationFrame(() => {
+      // The negative control finishes the second request but leaves the first result.
+      if (!form.hasAttribute("data-stale") || details.dataset.completed === "0") {
+        details.dataset.releaseId = option.value;
+        details.textContent = option.label + " / build " + option.dataset.build;
+      }
+      details.dataset.completed = String(Number(details.dataset.completed) + 1);
+      details.setAttribute("aria-busy", "false");
+    });
+  });
+</script>
+</html>

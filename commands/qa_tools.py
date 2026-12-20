@@ -1,0 +1,2073 @@
+"""Stdlib-only QA helpers for Rocky Linux 8 native fuzzing, triage, replay, and fixtures.
+
+Consolidates legacy IDs 25 (fuzzing), 27 (crash-triage), 28 (replay-runner), and
+29 (corpus-tools) into reusable Python 3.11 stdlib routines with strict symlink,
+path, environment, timeout, and output-size guardrails.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+MAX_LOG_BYTES = 16 * 1024 * 1024
+MAX_ECHO_BYTES = 256 * 1024
+MAX_STDOUT_BYTES = 64 * 1024
+DEFAULT_TIMEOUT_SECONDS = 30
+AFL_MAX_TIMEOUT_SECONDS = 3600
+SCHEMA_VERSION = "1.0.0"
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST_EMITTER = ROOT / "common/emit-artifact-manifest.py"
+
+SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+FRAME_RE = re.compile(r"^\s*#\d+\s+")
+LOC_RE = re.compile(r"(\S+:\d+:\d+|\S+:\d+)")
+ASAN_ERR_RE = re.compile(r"ERROR: AddressSanitizer:\s*(?:attempting\s+)?([^\s]+)")
+LIBFUZZER_ERR_RE = re.compile(r"ERROR: libFuzzer:\s*([^\n(]+)")
+LIBFUZZER_ASAN_NOTE = "Combine libFuzzer with AddressSanitizer"
+UBSAN_ERR_RE = re.compile(r"runtime error:\s*([^\n]+)")
+TSAN_ERR_RE = re.compile(r"WARNING: ThreadSanitizer:\s*([^\n]+)")
+MSAN_ERR_RE = re.compile(r"WARNING: MemorySanitizer:\s*([^\n]+)")
+VALGRIND_LOC_RE = re.compile(r"^(?:==\d+==\s+)?(?:at|by)\s+0x[0-9a-fA-F]+:\s+(.+)$")
+LIBFUZZER_EXECS_RE = re.compile(r"stat::number_of_executed_units:\s*(\d+)")
+LIBFUZZER_PROGRESS_RE = re.compile(r"^#(\d+)\s", re.MULTILINE)
+SIGNAL_RE = re.compile(
+    r"\b(SIGSEGV|SIGABRT|SIGILL|SIGFPE|SIGBUS|SIGTRAP|SIGTERM|SIGKILL)\b"
+)
+CRASH_TEXT_MARKERS = (
+    "ERROR: AddressSanitizer:",
+    "ERROR: UndefinedBehaviorSanitizer:",
+    "WARNING: ThreadSanitizer:",
+    "WARNING: MemorySanitizer:",
+    "runtime error:",
+    "Invalid read of size",
+    "Invalid write of size",
+    "AddressSanitizer:DEADLYSIGNAL",
+    "ERROR: libFuzzer: deadly signal",
+    "Segmentation fault",
+    "heap-buffer-overflow",
+    "stack-buffer-overflow",
+    "use-after-free",
+)
+
+
+class QAToolError(ValueError):
+    """Structured error raised by QA helpers."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class UnsupportedEngineError(QAToolError):
+    """Raised when a requested fuzzing engine is deferred or unknown."""
+
+
+@dataclass(frozen=True)
+class EngineSpec:
+    name: str
+    status: str  # "first-class" | "experimental" | "deferred"
+    compiler: str
+    instrumentation: str
+    sanitizers: tuple[str, ...]
+    detail: str
+
+
+ENGINE_REGISTRY: dict[str, EngineSpec] = {
+    "libfuzzer": EngineSpec(
+        name="libfuzzer",
+        status="first-class",
+        compiler="clang",
+        instrumentation="clang -fsanitize=fuzzer",
+        sanitizers=("address", "undefined"),
+        detail="Rocky 8.10 clang + compiler-rt libFuzzer runtime",
+    ),
+    "afl": EngineSpec(
+        name="afl",
+        status="first-class",
+        compiler="afl-clang-fast",
+        instrumentation="afl++",
+        sanitizers=(),
+        detail="Pinned AFL++ v5.03c: LLVM mode (afl-clang-fast) and GCC 8.5 plugin (afl-gcc-fast, afl-g++-fast)",
+    ),
+    "honggfuzz": EngineSpec(
+        name="honggfuzz",
+        status="deferred",
+        compiler="hfuzz-clang",
+        instrumentation="honggfuzz",
+        sanitizers=(),
+        detail="Deferred on Rocky 8.10 pending a concrete consumer request",
+    ),
+}
+
+
+def get_engine_spec(engine: str) -> EngineSpec:
+    key = (engine or "").strip().lower()
+    spec = ENGINE_REGISTRY.get(key)
+    if spec is None:
+        supported = ", ".join(
+            name for name, item in ENGINE_REGISTRY.items() if item.status != "deferred"
+        )
+        raise UnsupportedEngineError(
+            "ENGINE_UNKNOWN",
+            f"Unsupported fuzz engine {engine!r}; supported engines: {supported}",
+        )
+    if spec.status == "deferred":
+        supported = ", ".join(
+            name for name, item in ENGINE_REGISTRY.items() if item.status != "deferred"
+        )
+        raise UnsupportedEngineError(
+            "ENGINE_DEFERRED",
+            f"Fuzz engine {spec.name!r} is deferred on Rocky 8.10; supported engines: {supported}",
+        )
+    return spec
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# Replay and triage reproduction run a crashing input once, so ASan should report every deadly signal.
+# handle_abort=1 makes abort() and failed assert() print an ASan report with a stack, which triage-log
+# needs; without it a plain abort() leaves an empty log (GCC builds, AFL++ targets). Fuzzing keeps
+# ASan's defaults, so this does not change what a campaign counts as a crash.
+# afl-fuzz writes its stats and fastresume.bin after SIGTERM; give it time before SIGKILL.
+# libFuzzer finishes the input in hand and prints its final stats.
+LIBFUZZER_STOP_GRACE_SECONDS = 5.0
+# Fatal reports after which libFuzzer writes a crash-*, oom-* or timeout-* file. Recoverable UBSan
+# "runtime error:" lines are not here: the campaign goes on after them and saves nothing.
+LIBFUZZER_FATAL_MARKERS = (
+    "ERROR: AddressSanitizer:",
+    "AddressSanitizer:DEADLYSIGNAL",
+    "ERROR: UndefinedBehaviorSanitizer:",
+    "WARNING: MemorySanitizer:",
+    "ERROR: libFuzzer:",
+)
+AFL_STOP_GRACE_SECONDS = 15.0
+
+REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
+
+
+def clean_env(work_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    tmp_dir = work_dir / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": str(work_dir),
+        "TMPDIR": str(tmp_dir),
+        "LC_ALL": "C",
+        "LANG": "C",
+    }
+    if extra:
+        env.update(extra)
+    return env
+
+
+def hash_regular_file(path: Path) -> str:
+    """Compute SHA-256 of a regular non-symlink file in chunks."""
+    if path.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink: {path}")
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise QAToolError("FILE_OPEN_FAILED", f"Cannot open regular file {path}: {exc}") from exc
+    digest = hashlib.sha256()
+    try:
+        st = os.fstat(fd)
+        if not os.path.stat.S_ISREG(st.st_mode):
+            raise QAToolError("NOT_REGULAR_FILE", f"Expected regular file: {path}")
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+    finally:
+        os.close(fd)
+    return digest.hexdigest()
+
+
+def safe_filename(name: str, fallback: str = "item") -> str:
+    cleaned = SAFE_NAME_RE.sub("_", name).strip("._")
+    return cleaned[:96] or fallback
+
+
+def resolve_within(base: Path, candidate: str | Path, *, label: str) -> Path:
+    base_resolved = base.resolve()
+    raw = Path(candidate)
+    resolved = raw.resolve() if raw.is_absolute() else (base_resolved / raw).resolve()
+    try:
+        resolved.relative_to(base_resolved)
+    except ValueError as exc:
+        raise QAToolError("PATH_OUTSIDE_ROOT", f"{label} must stay inside {base_resolved}") from exc
+    return resolved
+
+
+def collect_regular_files(root: Path, *, reject_symlinks: bool = True) -> list[Path]:
+    """Return sorted regular files under root without following symlinks."""
+    if not root.is_dir():
+        raise QAToolError("DIR_MISSING", f"Expected directory: {root}")
+    if root.is_symlink() and reject_symlinks:
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink directory: {root}")
+    found: list[Path] = []
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        cur = Path(current)
+        dirnames.sort()
+        filenames.sort()
+        for dname in dirnames:
+            dpath = cur / dname
+            if dpath.is_symlink() and reject_symlinks:
+                raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink directory: {dpath}")
+        for fname in filenames:
+            fpath = cur / fname
+            if fpath.is_symlink():
+                if reject_symlinks:
+                    raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink file: {fpath}")
+                continue
+            if fpath.is_file():
+                found.append(fpath)
+    found.sort(key=lambda p: p.relative_to(root).as_posix())
+    return found
+
+
+def signal_name_from_exit(exit_code: int) -> str:
+    if exit_code < 0:
+        sig_num = -exit_code
+    elif exit_code > 128:
+        sig_num = exit_code - 128
+    else:
+        return ""
+    try:
+        return signal.Signals(sig_num).name
+    except ValueError:
+        return f"SIG{sig_num}"
+
+
+def read_tail_text(path: Path, max_bytes: int = MAX_STDOUT_BYTES) -> str:
+    if not path.is_file():
+        return ""
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        if size > max_bytes:
+            fh.seek(size - max_bytes)
+        data = fh.read(max_bytes)
+    return data.decode("utf-8", errors="replace")
+
+
+def read_bounded_text(path: Path, max_bytes: int = MAX_STDOUT_BYTES) -> str:
+    if not path.is_file():
+        return ""
+    with path.open("rb") as fh:
+        data = fh.read(max_bytes + 1)
+    truncated = len(data) > max_bytes
+    text = data[:max_bytes].decode("utf-8", errors="replace")
+    if truncated:
+        text += "\n... [truncated] ...\n"
+    return text
+
+
+def echo_bounded(source: Path, dest_stream: Any, max_bytes: int = MAX_ECHO_BYTES) -> None:
+    if not source.is_file():
+        return
+    with source.open("rb") as fh:
+        data = fh.read(max_bytes + 1)
+    text = data[:max_bytes].decode("utf-8", errors="replace")
+    dest_stream.write(text)
+    if len(data) > max_bytes:
+        dest_stream.write("\n... [log echo truncated] ...\n")
+    dest_stream.flush()
+
+
+def run_bounded(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: int,
+    stdout_path: Path,
+    stderr_path: Path | None = None,
+) -> tuple[int, bool, str]:
+    """Run a command without a shell, streaming output to disk with a timeout."""
+    stdout_path.parent.mkdir(parents=True, exist_ok=True)
+    if stderr_path is not None:
+        stderr_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if stderr_path is None:
+            with stdout_path.open("wb") as out_fh:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=out_fh,
+                    stderr=subprocess.STDOUT,
+                    timeout=timeout,
+                    check=False,
+                )
+        else:
+            with stdout_path.open("wb") as out_fh, stderr_path.open("wb") as err_fh:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=out_fh,
+                    stderr=err_fh,
+                    timeout=timeout,
+                    check=False,
+                )
+    except subprocess.TimeoutExpired:
+        return 124, True, ""
+    rc = proc.returncode
+    sig = signal_name_from_exit(rc)
+    return rc, False, sig
+
+
+def write_json(path: Path, data: Any, *, exclusive: bool = True) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = "x" if exclusive else "w"
+    with path.open(mode, encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+
+
+def write_json_atomic(path: Path, data: Any) -> None:
+    """Atomically replace a JSON state file using a sibling temp file."""
+    if path.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def append_heartbeat(heartbeat_path: Path, payload: dict[str, Any]) -> None:
+    """Append a single JSONL heartbeat record without following symlinks."""
+    if heartbeat_path.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {heartbeat_path}")
+    heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(payload, separators=(",", ":")) + "\n"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(str(heartbeat_path), flags, 0o600)
+    except OSError as exc:
+        raise QAToolError("HEARTBEAT_ERROR", f"Cannot write heartbeat {heartbeat_path}: {exc}") from exc
+    try:
+        os.write(fd, line.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+class HeartbeatWriter:
+    """Best-effort JSONL heartbeat: a failed write is logged once and disables
+    further heartbeats instead of aborting the supervised campaign."""
+
+    def __init__(self, path: Path | None, base: dict[str, Any], log_stream: Any = None) -> None:
+        self.path = path
+        self.base = dict(base)
+        self.log_stream = log_stream
+        self.error = ""
+
+    @property
+    def active(self) -> bool:
+        return self.path is not None and not self.error
+
+    def emit(self, **fields: Any) -> None:
+        if not self.active:
+            return
+        assert self.path is not None
+        payload = {"timestamp": utc_now(), **self.base, **fields}
+        try:
+            append_heartbeat(self.path, payload)
+        except (QAToolError, OSError) as exc:
+            self.disable(exc)
+
+    def disable(self, exc: BaseException) -> None:
+        """Record the first heartbeat failure, log it once and stop further heartbeats."""
+        if self.error:
+            return
+        code = exc.code if isinstance(exc, QAToolError) else "HEARTBEAT_ERROR"
+        self.error = f"{code}: {exc}"
+        if self.log_stream is not None:
+            print(f"heartbeat disabled after failure ({self.error})", file=self.log_stream, flush=True)
+
+    def guard(self, callback: Callable[[float], None]) -> Callable[[float], None]:
+        """Wrap a progress callback so that a failure reading engine stats is recorded, not lost."""
+
+        def _guarded(elapsed: float) -> None:
+            if not self.active:
+                return
+            try:
+                callback(elapsed)
+            except Exception as exc:  # noqa: BLE001 - progress reporting must never stop the campaign
+                self.disable(exc)
+
+        return _guarded
+
+
+def _terminate_process_group(
+    proc: subprocess.Popen[bytes],
+    *,
+    grace_seconds: float = 5.0,
+    leader_first: bool = False,
+    stop_signal: int = signal.SIGTERM,
+) -> bool:
+    """SIGTERM the child's process group, then SIGKILL whatever is left after the grace.
+
+    With leader_first, only the child itself gets SIGTERM, so an engine that supervises its own
+    target processes (AFL++) stops them itself: a target that received the signal directly could be
+    recorded as a crash. Whatever remains of the group is killed once the child has exited.
+    stop_signal replaces SIGTERM as the polite signal (libFuzzer gets SIGUSR1; see run_fuzz_native).
+    Returns True when the child itself outlived the grace and had to be killed.
+    """
+    if proc.poll() is not None:
+        if leader_first and os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return False
+    try:
+        if os.name == "posix" and not leader_first:
+            os.killpg(proc.pid, stop_signal)
+        elif os.name == "posix":
+            os.kill(proc.pid, stop_signal)
+        else:
+            proc.terminate()
+    except ProcessLookupError:
+        return False
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            return False
+    try:
+        proc.wait(timeout=grace_seconds)
+        if leader_first and os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            pass
+        return True
+    return False
+
+
+def run_managed(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: int,
+    stdout_path: Path,
+    cancel_event: threading.Event | None = None,
+    heartbeat_cb: Callable[[float], None] | None = None,
+    heartbeat_interval: float = 5.0,
+    stop_grace_seconds: float = 3.0,
+    signal_leader_only: bool = False,
+    stop_signal: int = signal.SIGTERM,
+) -> tuple[int, bool, str, bool]:
+    """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
+
+    The timeout is measured on the monotonic clock, so a step of the wall clock (NTP, a VM or WSL
+    resync) does not shorten or lengthen it. At the timeout the child gets stop_grace_seconds to exit
+    after SIGTERM; a cancellation always gets 5 seconds, so a supervisor's stop grace is enough to
+    write the job's reports. See _terminate_process_group for signal_leader_only.
+    Returns (exit_code, timed_out, signal_name, cancelled). A timed-out run returns exit code 124,
+    with signal "SIGKILL" if the child outlived its grace and had to be killed.
+    """
+    stdout_path.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    deadline = started + timeout
+    next_hb = started + max(heartbeat_interval, 0.5)
+    cancelled = False
+    timed_out = False
+    killed = False
+
+    if cancel_event is not None and cancel_event.is_set():
+        return 0, False, "", True
+
+    with stdout_path.open("wb") as out_fh:
+        popen_kwargs: dict[str, Any] = {
+            "cwd": cwd,
+            "env": env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": out_fh,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        try:
+            while proc.poll() is None:
+                now = time.monotonic()
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    _terminate_process_group(
+                        proc, grace_seconds=5.0, leader_first=signal_leader_only, stop_signal=stop_signal
+                    )
+                    break
+                if now >= deadline:
+                    timed_out = True
+                    killed = _terminate_process_group(
+                        proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only, stop_signal=stop_signal
+                    )
+                    break
+                if heartbeat_cb is not None and now >= next_hb:
+                    try:
+                        heartbeat_cb(round(now - started, 2))
+                    except Exception:  # noqa: BLE001 - progress reporting must never stop the child
+                        # Reading engine stats or writing the heartbeat failed; stop
+                        # reporting progress and let the supervised run continue.
+                        heartbeat_cb = None
+                    next_hb = now + max(heartbeat_interval, 0.5)
+                time.sleep(0.2)
+        finally:
+            if proc.poll() is None:
+                _terminate_process_group(
+                    proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only, stop_signal=stop_signal
+                )
+
+    if timed_out:
+        return 124, True, "SIGKILL" if killed else "", False
+    rc = proc.returncode if proc.returncode is not None else -1
+    sig = signal_name_from_exit(rc)
+    return rc, False, sig, cancelled
+
+
+def emit_manifest(artifacts_dir: Path, job_id: str) -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(MANIFEST_EMITTER),
+            "--artifacts-dir",
+            str(artifacts_dir),
+            "--job-id",
+            job_id,
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.stdout:
+        sys.stderr.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+
+
+def has_crash_marker(text: str) -> bool:
+    return any(marker in text for marker in CRASH_TEXT_MARKERS)
+
+
+# ---------------------------------------------------------------------------
+# ID 25: Native Fuzzing (libFuzzer + AFL++, extensible for future engines)
+# ---------------------------------------------------------------------------
+
+
+def _parse_afl_stats(stats_path: Path) -> dict[str, int]:
+    stats: dict[str, int] = {}
+    if not stats_path.is_file():
+        return stats
+    for line in stats_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip()
+        value = value.strip()
+        if value.isascii() and value.isdigit():
+            stats[key] = int(value)
+    return stats
+
+
+def _collect_crashes(
+    engine: str,
+    target_label: str,
+    raw_dir: Path,
+    evidence_dir: Path,
+    out_json: Path,
+) -> tuple[int, int, list[str]]:
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    crashes: list[dict[str, Any]] = []
+    replay_commands: list[str] = []
+    hang_count = 0
+
+    def add_item(src: Path, kind: str) -> None:
+        nonlocal hang_count
+        if not src.is_file() or src.is_symlink():
+            return
+        digest = hash_regular_file(src)
+        idx = len(crashes) + 1
+        safe_name = f"{kind}-{idx}-{safe_filename(src.name)}"
+        dest = evidence_dir / safe_name
+        shutil.copyfile(src, dest)
+        replay_cmd = f"{target_label} {dest.name}"
+        replay_commands.append(replay_cmd)
+        crashes.append(
+            {
+                "id": f"{engine}-{kind}-{idx}",
+                "path": dest.as_posix(),
+                "sha256": digest,
+                "engine": engine,
+                "kind": kind,
+                "replay_command": replay_cmd,
+            }
+        )
+        if kind == "hang":
+            hang_count += 1
+
+    if engine == "afl":
+        for item in sorted(raw_dir.glob("afl-out/default/crashes/id:*")):
+            if "README" not in item.name:
+                add_item(item, "crash")
+        for item in sorted(raw_dir.glob("afl-out/default/hangs/id:*")):
+            if "README" not in item.name:
+                add_item(item, "hang")
+    elif engine == "libfuzzer":
+        for item in sorted(raw_dir.glob("libfuzzer-out/crash-*")):
+            add_item(item, "crash")
+        for item in sorted(raw_dir.glob("libfuzzer-out/timeout-*")):
+            add_item(item, "hang")
+        for item in sorted(raw_dir.glob("libfuzzer-out/oom-*")):
+            add_item(item, "crash")
+
+    write_json(out_json, {"schema_version": SCHEMA_VERSION, "crashes": crashes}, exclusive=False)
+    crash_count = sum(1 for item in crashes if item["kind"] == "crash")
+    return crash_count, hang_count, replay_commands
+
+
+def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _afl_finding_files(default_dir: Path, sub: str) -> list[Path]:
+    """Regular finding files in ``sub`` (crashes or hangs) and in AFL++'s renamed ``sub.<time>`` backups."""
+    found: list[Path] = []
+    for folder in [default_dir / sub, *sorted(default_dir.glob(f"{sub}.*"))]:
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        for item in sorted(folder.glob("id:*")):
+            if item.is_file() and not item.is_symlink() and "README" not in item.name:
+                found.append(item)
+    return found
+
+
+def _afl_current_findings(default_dir: Path) -> set[tuple[int, int]]:
+    """(device, inode) of the findings now in crashes/ and hangs/, which an earlier job saved."""
+    ids: set[tuple[int, int]] = set()
+    for sub in ("crashes", "hangs"):
+        for item in _afl_finding_files(default_dir, sub):
+            if item.parent.name == sub:
+                st = item.lstat()
+                ids.add((st.st_dev, st.st_ino))
+    return ids
+
+
+def _build_fuzz_target(
+    spec: EngineSpec,
+    source_path: Path,
+    work_dir: Path,
+    env: dict[str, str],
+    log_stream: Any,
+) -> Path:
+    if source_path.is_symlink() or not source_path.is_file():
+        raise QAToolError("SOURCE_MISSING", f"Fuzz source file not found or symlink: {source_path}")
+    build_dir = work_dir / "build"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    binary = build_dir / f"{spec.name}_target"
+    build_log = build_dir / "compile.log"
+    if spec.name == "libfuzzer":
+        cmd = [
+            "clang",
+            "-g",
+            "-O1",
+            "-fsanitize=fuzzer,address,undefined",
+            str(source_path),
+            "-o",
+            str(binary),
+        ]
+    elif spec.name == "afl":
+        compiler = shutil.which("afl-clang-fast") or "afl-clang-fast"
+        cmd = [compiler, "-g", "-O1", str(source_path), "-o", str(binary)]
+    else:
+        raise UnsupportedEngineError("ENGINE_UNSUPPORTED", f"Cannot build for engine: {spec.name}")
+
+    print(f"--- compile ({spec.name}) ---", file=log_stream, flush=True)
+    rc, timed_out, _ = run_bounded(
+        cmd,
+        cwd=build_dir,
+        env=env,
+        timeout=120,
+        stdout_path=build_log,
+    )
+    echo_bounded(build_log, log_stream)
+    if timed_out or rc != 0 or not binary.is_file():
+        raise QAToolError(
+            "COMPILE_FAILED",
+            f"Compiling {source_path.name} with {spec.compiler} failed (exit={rc}, timeout={timed_out})",
+        )
+    return binary
+
+
+# Lines AFL++ prints (with AFL_NO_UI) only once seed calibration is over and fuzzing has begun.
+AFL_FUZZING_MARKERS = (b"Entering queue cycle", b"Fuzzing test case #")
+
+
+def afl_started_fuzzing(engine_log: Path, chunk_bytes: int = 1 << 20) -> bool:
+    """Whether an AFL++ log shows the fuzzing loop began. The markers come early, so this rarely reads far."""
+    if not engine_log.is_file() or engine_log.is_symlink():
+        return False
+    overlap = max(len(m) for m in AFL_FUZZING_MARKERS)
+    tail = b""
+    with engine_log.open("rb") as fh:
+        while chunk := fh.read(chunk_bytes):
+            window = tail + chunk
+            if any(m in window for m in AFL_FUZZING_MARKERS):
+                return True
+            tail = window[-overlap:]
+    return False
+
+
+def engine_ended_early(
+    engine: str, engine_seconds: float, planned_seconds: int, *, cancelled: bool, max_runs: int | None, findings: int
+) -> bool:
+    """Whether a fuzzing engine stopped by itself well before its time budget.
+
+    A cancellation and a run limit (max_runs) end a campaign early on purpose, and libFuzzer stops at
+    its first crash or timeout. AFL++ runs its whole budget, findings or not, so an AFL++ run that ends
+    early has died: its findings are still real, but the campaign covered less than it says.
+    """
+    if cancelled or max_runs is not None:
+        return False
+    if engine == "libfuzzer" and findings > 0:
+        return False
+    return engine_seconds < planned_seconds - max(5.0, planned_seconds * 0.1)
+
+
+def run_fuzz_native(
+    engine: str,
+    *,
+    target_path: Path | None,
+    build_source: Path | None,
+    corpus_dir: Path | None,
+    allow_default_seed: bool,
+    timeout_seconds: int,
+    max_runs: int | None,
+    raw_dir: Path,
+    evidence_dir: Path,
+    normalized_dir: Path,
+    report_dir: Path,
+    log_stream: Any,
+    state_dir: Path | None = None,
+    resume: bool = False,
+    cancel_event: threading.Event | None = None,
+    heartbeat_file: Path | None = None,
+    heartbeat_interval: float = 5.0,
+    job_id: str = "",
+) -> tuple[dict[str, Any], str]:
+    """Run a bounded offline native fuzzing campaign and emit normalized artifacts."""
+    spec = get_engine_spec(engine)
+    if (target_path is None) == (build_source is None):
+        raise QAToolError("BAD_ARGS", "Specify exactly one of --target or --build-source")
+    if timeout_seconds < 1 or timeout_seconds > AFL_MAX_TIMEOUT_SECONDS:
+        raise QAToolError(
+            "BAD_TIMEOUT",
+            f"timeout_seconds must be between 1 and {AFL_MAX_TIMEOUT_SECONDS}",
+        )
+    if max_runs is not None and max_runs < 1:
+        raise QAToolError("BAD_MAX_RUNS", "max_runs must be >= 1")
+    if heartbeat_interval < 0.5:
+        raise QAToolError("BAD_HEARTBEAT_INTERVAL", "heartbeat_interval must be >= 0.5")
+    if resume and state_dir is None:
+        raise QAToolError("RESUME_REQUIRES_STATE_DIR", "--resume requires --state-dir")
+    if state_dir is not None:
+        if state_dir.is_symlink() or not state_dir.is_dir():
+            raise QAToolError("STATE_DIR_INVALID", f"--state-dir must be an existing non-symlink directory: {state_dir}")
+    if heartbeat_file is not None and heartbeat_file.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {heartbeat_file}")
+
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    normalized_dir.mkdir(parents=True, exist_ok=True)
+    report_dir.mkdir(parents=True, exist_ok=True)
+    crashes_ev = evidence_dir / "crashes"
+    seeds_ev = evidence_dir / "seeds"
+    crashes_ev.mkdir(parents=True, exist_ok=True)
+    seeds_ev.mkdir(parents=True, exist_ok=True)
+
+    started = time.monotonic()
+    resumed = False
+    cancelled = False
+    prev_state: dict[str, Any] = {}
+    state_file = state_dir / "campaign-state.json" if state_dir is not None else None
+    if state_file is not None and state_file.is_symlink():
+        raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {state_file}")
+    if state_file is not None and state_file.is_file():
+        try:
+            loaded = json.loads(state_file.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            raise QAToolError("STATE_CORRUPT", f"Cannot parse {state_file}: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise QAToolError("STATE_CORRUPT", f"Expected JSON object in {state_file}")
+        prev_state = loaded
+        if not resume:
+            raise QAToolError(
+                "STATE_EXISTS",
+                f"{state_file} already holds a campaign; pass --resume to continue it or use an empty --state-dir",
+            )
+    elif state_dir is not None:
+        for engine_state in (state_dir / "libfuzzer-corpus", state_dir / "afl-state"):
+            if engine_state.is_symlink() or (engine_state.is_dir() and any(engine_state.iterdir())):
+                raise QAToolError(
+                    "STATE_UNVERIFIED",
+                    f"{engine_state} holds engine data without campaign-state.json, so its target cannot be "
+                    "verified; use an empty --state-dir",
+                )
+
+    heartbeat = HeartbeatWriter(heartbeat_file, {"job_id": job_id, "tool": "fuzzing", "engine": spec.name}, log_stream)
+
+    def emit_hb(
+        state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0, **extra: Any
+    ) -> None:
+        heartbeat.emit(
+            state=state_label,
+            elapsed_seconds=elapsed,
+            exec_count=execs,
+            crash_count=crashes,
+            hang_count=hangs,
+            resumed=resumed,
+            **extra,
+        )
+
+    def state_record(stop_label: str, run_count: int, total_execs: int) -> dict[str, Any]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "engine": spec.name,
+            "target": target_label,
+            "target_sha256": target_sha,
+            "run_count": run_count,
+            "total_exec_count": total_execs,
+            "last_job_id": job_id,
+            "last_stop_reason": stop_label,
+            "updated_at": utc_now(),
+        }
+
+    with tempfile.TemporaryDirectory(prefix=f"spt-fuzz-{spec.name}-") as tmp:
+        work_dir = Path(tmp)
+        env = clean_env(work_dir)
+        work_corpus = work_dir / "corpus"
+        work_corpus.mkdir(parents=True, exist_ok=True)
+
+        default_seed_used = False
+        seed_count = 0
+        if corpus_dir is not None:
+            for src in collect_regular_files(corpus_dir, reject_symlinks=True):
+                dest = work_corpus / f"{seed_count:04d}-{safe_filename(src.name)}"
+                shutil.copyfile(src, dest)
+                seed_count += 1
+        if seed_count == 0 and not (resume and state_dir is not None):
+            if not allow_default_seed:
+                raise QAToolError(
+                    "EMPTY_CORPUS",
+                    "Seed corpus is empty; pass seeds or --allow-default-seed",
+                )
+            (work_corpus / "seed0").write_bytes(b"A\n")
+            default_seed_used = True
+            seed_count = 1
+
+        if build_source is not None:
+            binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream)
+            target_label = build_source.name
+        else:
+            assert target_path is not None
+            if target_path.is_symlink() or not target_path.is_file():
+                raise QAToolError("TARGET_MISSING", f"Fuzz target not found or symlink: {target_path}")
+            if not os.access(target_path, os.X_OK):
+                raise QAToolError("TARGET_NOT_EXECUTABLE", f"Fuzz target is not executable: {target_path}")
+            binary = target_path
+            target_label = target_path.name
+
+        target_sha = hash_regular_file(binary)
+        if prev_state:
+            if prev_state.get("engine") != spec.name or prev_state.get("target_sha256") != target_sha:
+                raise QAToolError(
+                    "RESUME_MISMATCH",
+                    "Existing campaign-state.json does not match requested engine or target SHA-256",
+                )
+        if state_file is not None:
+            # Record the campaign identity before the engine writes into the state
+            # directory, so a run killed mid-flight can still be verified on resume.
+            write_json_atomic(
+                state_file,
+                state_record(
+                    "running",
+                    int(prev_state.get("run_count", 0)),
+                    int(prev_state.get("total_exec_count", 0)),
+                ),
+            )
+
+        engine_log = raw_dir / f"{spec.name}.log"
+        exec_count = 0
+        stop_reason = "completed"
+        engine_seconds = 0.0
+
+        if spec.name == "libfuzzer":
+            out_dir = raw_dir / "libfuzzer-out"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            live_corpus = work_corpus
+            if state_dir is not None:
+                live_corpus = state_dir / "libfuzzer-corpus"
+                if live_corpus.is_symlink():
+                    raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink corpus dir: {live_corpus}")
+                live_corpus.mkdir(parents=True, exist_ok=True)
+                existing_seeds = collect_regular_files(live_corpus, reject_symlinks=True)
+                if resume and existing_seeds:
+                    resumed = True
+                    # Add newly supplied seeds to the persistent corpus, by content: seed file
+                    # names are positional, so an edited seed keeps its name and an inserted one
+                    # shifts the names after it.
+                    known = {hash_regular_file(p) for p in existing_seeds}
+                    for src in collect_regular_files(work_corpus, reject_symlinks=True):
+                        digest = hash_regular_file(src)
+                        if digest in known:
+                            continue
+                        dest = live_corpus / src.name
+                        if dest.exists() or dest.is_symlink():
+                            dest = live_corpus / f"{src.name}-{digest[:16]}"
+                        shutil.copyfile(src, dest)
+                        known.add(digest)
+                    seed_count = len(collect_regular_files(live_corpus, reject_symlinks=True))
+                else:
+                    if seed_count == 0:
+                        if not allow_default_seed:
+                            raise QAToolError("EMPTY_CORPUS", "Seed corpus is empty; pass seeds or --allow-default-seed")
+                        (work_corpus / "seed0").write_bytes(b"A\n")
+                        default_seed_used = True
+                        seed_count = 1
+                    for src in collect_regular_files(work_corpus, reject_symlinks=True):
+                        shutil.copyfile(src, live_corpus / src.name)
+            cmd = [
+                str(binary),
+                str(live_corpus),
+                f"-artifact_prefix={out_dir}/",
+                # libFuzzer measures -max_total_time on the wall clock, so it is only a far backstop;
+                # qa-native ends the run at the budget on the monotonic clock (see run_managed).
+                f"-max_total_time={timeout_seconds * 2 + 60}",
+                "-print_final_stats=1",
+            ]
+            if max_runs is not None:
+                cmd.append(f"-runs={max_runs}")
+            run_env = clean_env(
+                work_dir,
+                {
+                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0",
+                    "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+                },
+            )
+            emit_hb("running", 0.0)
+
+            def _lf_hb(elapsed: float) -> None:
+                tail = read_tail_text(engine_log, max_bytes=32768)
+                matches = LIBFUZZER_EXECS_RE.findall(tail) or LIBFUZZER_PROGRESS_RE.findall(tail)
+                cur_execs = int(matches[-1]) if matches else 0
+                cur_crashes = len(list(out_dir.glob("crash-*"))) + len(list(out_dir.glob("oom-*")))
+                cur_hangs = len(list(out_dir.glob("timeout-*")))
+                emit_hb("running", elapsed, execs=cur_execs, crashes=cur_crashes, hangs=cur_hangs)
+
+            print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
+            engine_started = time.monotonic()
+            # At the budget (or on cancellation) libFuzzer gets SIGUSR1, to itself only: it finishes the
+            # input in hand, prints its final stats and exits 0. SIGTERM would make it exit at once, even
+            # while it is still reporting a crash, before it writes the crash-* file.
+            rc, timed_out, sig, cancelled = run_managed(
+                cmd,
+                cwd=work_dir,
+                env=run_env,
+                timeout=timeout_seconds,
+                stdout_path=engine_log,
+                cancel_event=cancel_event,
+                heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
+                heartbeat_interval=heartbeat_interval,
+                stop_grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
+                signal_leader_only=True,
+                stop_signal=signal.SIGUSR1 if hasattr(signal, "SIGUSR1") else signal.SIGTERM,
+            )
+            engine_seconds = round(time.monotonic() - engine_started, 3)
+            echo_bounded(engine_log, log_stream)
+            log_text = read_tail_text(engine_log, max_bytes=MAX_STDOUT_BYTES)
+            exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
+            if exec_matches:
+                exec_count = int(exec_matches[-1])
+            crash_count, hang_count, replay_commands = _collect_crashes(
+                spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
+            )
+            crash_unsaved = crash_count == 0 and hang_count == 0 and any(
+                marker in log_text for marker in LIBFUZZER_FATAL_MARKERS
+            )
+            if crash_unsaved:
+                print(
+                    "WARNING: the libFuzzer log reports a crash but no crash file was saved; "
+                    "the input is lost, see the engine log above.",
+                    file=log_stream,
+                    flush=True,
+                )
+            # Findings saved before a cancellation keep their stop reason; the
+            # separate "cancelled" flag still records the early stop.
+            if crash_count > 0:
+                stop_reason = "crash_found"
+                job_status = "success"
+            elif hang_count > 0:
+                stop_reason = "hang_found"
+                job_status = "success"
+            elif crash_unsaved:
+                stop_reason = "crash_unsaved"
+                job_status = "error"
+            elif cancelled:
+                stop_reason = "cancelled"
+                job_status = "success"
+            elif timed_out and exec_count > 0 and not sig:
+                stop_reason = "completed"  # qa-native ended it at its time budget
+                job_status = "success"
+            elif timed_out:
+                stop_reason = "timeout"
+                job_status = "error"
+            elif rc == 0 and exec_count > 0:
+                stop_reason = "completed"
+                job_status = "success"
+            else:
+                stop_reason = f"engine_error(exit={rc},sig={sig})" if sig else f"engine_error(exit={rc})"
+                job_status = "error"
+            corpus_out_count = 0
+            for item in collect_regular_files(live_corpus):
+                shutil.copyfile(item, seeds_ev / item.name)
+                corpus_out_count += 1
+        elif spec.name == "afl":
+            afl_fuzz = shutil.which("afl-fuzz")
+            if not afl_fuzz:
+                raise QAToolError("AFL_MISSING", "afl-fuzz not found on PATH")
+            afl_out = raw_dir / "afl-out"
+            afl_out.mkdir(parents=True, exist_ok=True)
+            afl_run_out = afl_out
+            input_arg = str(work_corpus)
+            extra_afl_env: dict[str, str] = {}
+            if state_dir is not None:
+                afl_run_out = state_dir / "afl-state"
+                if afl_run_out.is_symlink():
+                    raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink afl state dir: {afl_run_out}")
+                afl_run_out.mkdir(parents=True, exist_ok=True)
+                existing_queue = afl_run_out / "default/queue"
+                if resume and existing_queue.is_dir() and any(
+                    p.is_file() and not p.is_symlink() for p in existing_queue.glob("id:*")
+                ):
+                    input_arg = "-"
+                    extra_afl_env["AFL_AUTORESUME"] = "1"
+                    resumed = True
+                    seed_count = len([p for p in existing_queue.glob("id:*") if p.is_file() and not p.is_symlink()])
+                elif seed_count == 0:
+                    if not allow_default_seed:
+                        raise QAToolError("EMPTY_CORPUS", "Seed corpus is empty; pass seeds or --allow-default-seed")
+                    (work_corpus / "seed0").write_bytes(b"A\n")
+                    default_seed_used = True
+                    seed_count = 1
+            afl_tmp = work_dir / "afl-tmp"
+            afl_tmp.mkdir(parents=True, exist_ok=True)
+            cmd = [
+                afl_fuzz,
+                "-i",
+                input_arg,
+                "-o",
+                str(afl_run_out),
+            ]
+            if max_runs is not None:
+                cmd.extend(["-E", str(max_runs)])
+            cmd.extend(["--", str(binary), "@@"])
+            run_env = clean_env(
+                work_dir,
+                {
+                    "AFL_SKIP_CPUFREQ": "1",
+                    "AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES": "1",
+                    "AFL_NO_AFFINITY": "1",
+                    "AFL_NO_UI": "1",
+                    "AFL_TMPDIR": str(afl_tmp),
+                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0",
+                    **extra_afl_env,
+                },
+            )
+            emit_hb("running", 0.0)
+
+            def _afl_hb(elapsed: float) -> None:
+                cur_stats = _parse_afl_stats(afl_run_out / "default/fuzzer_stats")
+                emit_hb(
+                    "running",
+                    elapsed,
+                    execs=cur_stats.get("execs_done", 0),
+                    crashes=cur_stats.get("saved_crashes", 0),
+                    hangs=cur_stats.get("saved_hangs", 0),
+                )
+
+            # Findings already in the state directory were saved by an earlier job. AFL++ moves
+            # them aside when it starts, but a job stopped before afl-fuzz runs leaves them in
+            # place, so they are told apart by file identity. They are reported again only when
+            # the earlier job was killed ("running" in the state file) before it could report them.
+            state_default = afl_run_out / "default"
+            earlier_findings = _afl_current_findings(state_default) if state_dir is not None else set()
+            stats_before = _file_identity(state_default / "fuzzer_stats") if state_dir is not None else None
+            report_earlier = prev_state.get("last_stop_reason") == "running"
+            print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
+            engine_started = time.monotonic()
+            # AFL++'s own -V limit reads the wall clock, so a clock step ends a campaign at once or
+            # stretches it. qa-native ends it at the budget on the monotonic clock instead: SIGTERM to
+            # afl-fuzz alone, which stops its target, writes its stats and exits.
+            rc, timed_out, sig, cancelled = run_managed(
+                cmd,
+                cwd=work_dir,
+                env=run_env,
+                timeout=timeout_seconds,
+                stdout_path=engine_log,
+                cancel_event=cancel_event,
+                heartbeat_cb=heartbeat.guard(_afl_hb) if heartbeat.active else None,
+                heartbeat_interval=heartbeat_interval,
+                stop_grace_seconds=AFL_STOP_GRACE_SECONDS,
+                signal_leader_only=True,
+            )
+            engine_seconds = round(time.monotonic() - engine_started, 3)
+            echo_bounded(engine_log, log_stream)
+            fuzzing_started = afl_started_fuzzing(engine_log)
+            if timed_out and not fuzzing_started:
+                print(
+                    f"WARNING: AFL++ was stopped at the {timeout_seconds}s budget before it finished calibrating "
+                    "its seeds, so it never fuzzed; give it a longer --timeout or fewer or faster seeds.",
+                    file=log_stream,
+                    flush=True,
+                )
+            if sig == "SIGKILL":
+                print(
+                    f"WARNING: afl-fuzz did not exit within {AFL_STOP_GRACE_SECONDS:.0f}s of SIGTERM and was killed; "
+                    "its stats may be stale and a resume may have to calibrate again.",
+                    file=log_stream,
+                    flush=True,
+                )
+            # Copy summary stats and findings from persistent state into per-job /artifacts.
+            if state_dir is not None and afl_run_out != afl_out:
+                src_default = afl_run_out / "default"
+                dst_default = afl_out / "default"
+                for sub in ("crashes", "hangs"):
+                    dst_sub = dst_default / sub
+                    for item in _afl_finding_files(src_default, sub):
+                        st = item.lstat()
+                        if (st.st_dev, st.st_ino) in earlier_findings:
+                            if not report_earlier:
+                                continue
+                            dest_name = f"{item.name},from-killed-job"
+                        elif item.parent.name != sub:
+                            continue  # a backup of findings an earlier job already reported
+                        else:
+                            dest_name = item.name
+                        dst_sub.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(item, dst_sub / dest_name)
+                # Stats an earlier job left behind are not this job's: copy them only if AFL++ rewrote them.
+                src_stats = src_default / "fuzzer_stats"
+                if src_stats.is_file() and not src_stats.is_symlink() and _file_identity(src_stats) != stats_before:
+                    dst_default.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src_stats, dst_default / "fuzzer_stats")
+            stats = _parse_afl_stats(afl_out / "default/fuzzer_stats")
+            exec_count = stats.get("execs_done", 0)
+            crash_count, hang_count, replay_commands = _collect_crashes(
+                spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
+            )
+            queue_dir = afl_run_out / "default/queue"
+            corpus_out_count = 0
+            if queue_dir.is_dir():
+                for item in sorted(queue_dir.glob("id:*")):
+                    if item.is_file() and not item.is_symlink():
+                        shutil.copyfile(item, seeds_ev / safe_filename(item.name))
+                        corpus_out_count += 1
+            # Findings saved before a cancellation keep their stop reason; the
+            # separate "cancelled" flag still records the early stop.
+            if crash_count > 0:
+                stop_reason = "crash_found"
+                job_status = "success"
+            elif hang_count > 0:
+                stop_reason = "hang_found"
+                job_status = "success"
+            elif cancelled:
+                stop_reason = "cancelled"
+                job_status = "success"
+            elif timed_out and exec_count > 0 and fuzzing_started and not sig:
+                stop_reason = "completed"  # qa-native ended it at its time budget
+                job_status = "success"
+            elif timed_out:
+                # Stopped before AFL++ finished calibrating its seeds, or killed after the grace.
+                stop_reason = "timeout"
+                job_status = "error"
+            elif rc == 0 and exec_count > 0 and max_runs is not None:
+                stop_reason = "completed"
+                job_status = "success"
+            else:
+                stop_reason = f"engine_error(exit={rc},sig={sig})" if sig else f"engine_error(exit={rc})"
+                job_status = "error"
+        else:
+            raise UnsupportedEngineError("ENGINE_UNSUPPORTED", f"Unsupported engine: {spec.name}")
+
+    duration = round(time.monotonic() - started, 3)
+    ended_early = engine_ended_early(
+        spec.name, engine_seconds, timeout_seconds,
+        cancelled=cancelled, max_runs=max_runs, findings=crash_count + hang_count,
+    )
+    if ended_early:
+        print(
+            f"WARNING: {spec.name} ran {engine_seconds}s of its {timeout_seconds}s budget and stopped by itself "
+            f"(exit={rc}, signal={sig or 'none'}); the engine log above says why. Findings it saved are kept.",
+            file=log_stream,
+            flush=True,
+        )
+    emit_hb(
+        stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
+        engine_seconds=engine_seconds, ended_early=ended_early,
+    )
+    if state_file is not None:
+        prev_total = int(prev_state.get("total_exec_count", 0))
+        if spec.name == "afl" and resumed:
+            total_exec_count = max(prev_total, exec_count)
+        else:
+            total_exec_count = prev_total + exec_count
+        write_json_atomic(
+            state_file,
+            state_record(stop_reason, int(prev_state.get("run_count", 0)) + 1, total_exec_count),
+        )
+    campaign: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "engine": spec.name,
+        "engine_status": spec.status,
+        "target": target_label,
+        "target_sha256": target_sha,
+        "compiler": spec.compiler,
+        "instrumentation": spec.instrumentation,
+        "sanitizers": list(spec.sanitizers),
+        "duration_seconds": duration,
+        "exec_count": exec_count,
+        "crash_count": crash_count,
+        "hang_count": hang_count,
+        "seed_count_in": seed_count,
+        "seed_count_out": corpus_out_count,
+        "default_seed_used": default_seed_used,
+        "resumed": resumed,
+        "cancelled": cancelled,
+        "heartbeat_error": heartbeat.error,
+        "stop_reason": stop_reason,
+        "exit_code": rc,
+        "engine_signal": sig,
+        "planned_seconds": timeout_seconds,
+        "engine_seconds": engine_seconds,
+        "ended_early": ended_early,
+        "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
+        "corpus_out": seeds_ev.as_posix(),
+        "replay_commands": replay_commands,
+    }
+    write_json(normalized_dir / "fuzz-campaign.json", campaign)
+    summary_md = "\n".join(
+        [
+            "# Fuzz Summary",
+            "",
+            f"- Engine: {spec.name} ({spec.status})",
+            f"- Target: {target_label}",
+            f"- Stop reason: {stop_reason}",
+            f"- Duration: {duration}s (engine {engine_seconds}s of {timeout_seconds}s planned)",
+            *(["- **Ended early:** the engine stopped by itself well before its time budget; see logs/fuzzing.log"] if ended_early else []),
+            f"- Executions: {exec_count}",
+            f"- Crashes: {crash_count}",
+            f"- Hangs: {hang_count}",
+            f"- Seeds in/out: {seed_count}/{corpus_out_count}",
+            "",
+        ]
+    )
+    (report_dir / "fuzz-summary.md").write_text(summary_md, encoding="utf-8")
+    return campaign, job_status
+
+
+# ---------------------------------------------------------------------------
+# ID 27: Deterministic Crash Log Triage
+# ---------------------------------------------------------------------------
+
+
+def parse_sanitizer_log(raw_bytes: bytes) -> dict[str, Any]:
+    """Deterministically parse sanitizer or Valgrind crash log bytes."""
+    if not raw_bytes or not raw_bytes.strip():
+        return {
+            "parse_status": "malformed",
+            "sanitizer": "unknown",
+            "crash_type": "empty-log",
+            "signal": "",
+            "frames": [],
+            "top_frame": "",
+            "source_location": "",
+            "limitations": ["Crash log is empty"],
+        }
+    if b"\x00" in raw_bytes:
+        return {
+            "parse_status": "malformed",
+            "sanitizer": "unknown",
+            "crash_type": "binary-or-corrupt-log",
+            "signal": "",
+            "frames": [],
+            "top_frame": "",
+            "source_location": "",
+            "limitations": ["Crash log contains null bytes and cannot be parsed as text"],
+        }
+    text = raw_bytes.decode("utf-8", errors="replace")
+    frames = [line.strip() for line in text.splitlines() if FRAME_RE.match(line)]
+    sig_match = SIGNAL_RE.search(text)
+    sig = sig_match.group(1) if sig_match else ""
+
+    sanitizer = "unknown"
+    crash_type = "unknown"
+    parse_status = "unrecognized"
+    limitations: list[str] = []
+
+    # libFuzzer's crash note ("Combine libFuzzer with AddressSanitizer ...") is not an ASan report.
+    if "AddressSanitizer" in text.replace(LIBFUZZER_ASAN_NOTE, ""):
+        sanitizer = "asan"
+        parse_status = "parsed"
+        m = ASAN_ERR_RE.search(text)
+        if m:
+            crash_type = m.group(1)
+        else:
+            crash_type = "deadly-signal" if "AddressSanitizer:DEADLYSIGNAL" in text else "asan-error"
+        if crash_type == "free":
+            # "attempting free on address which was not malloc()-ed"
+            crash_type = "bad-free"
+    elif "UndefinedBehaviorSanitizer" in text or "runtime error:" in text:
+        sanitizer = "ubsan"
+        parse_status = "parsed"
+        m = UBSAN_ERR_RE.search(text)
+        crash_type = "undefined-behavior" if not m else m.group(1).strip()[:80]
+    elif "ThreadSanitizer" in text:
+        sanitizer = "tsan"
+        parse_status = "parsed"
+        m = TSAN_ERR_RE.search(text)
+        crash_type = "data-race" if not m else m.group(1).strip()[:80]
+    elif "MemorySanitizer" in text:
+        sanitizer = "msan"
+        parse_status = "parsed"
+        m = MSAN_ERR_RE.search(text)
+        crash_type = "uninitialized-use" if not m else m.group(1).strip()[:80]
+    elif (lf_m := LIBFUZZER_ERR_RE.search(text)) is not None:
+        # libFuzzer's own handler reported the crash (for example abort() without a sanitizer report).
+        sanitizer = "libfuzzer"
+        parse_status = "parsed"
+        crash_type = "-".join(lf_m.group(1).split()).lower()[:80] or "libfuzzer-error"
+    elif "Memcheck" in text or "Invalid read" in text or "Invalid write" in text:
+        sanitizer = "valgrind"
+        parse_status = "parsed"
+        if "Invalid read" in text:
+            crash_type = "invalid-read"
+        elif "Invalid write" in text:
+            crash_type = "invalid-write"
+        else:
+            crash_type = "memcheck-error"
+        if not frames:
+            frames = [
+                m.group(1).strip()
+                for line in text.splitlines()
+                if (m := VALGRIND_LOC_RE.match(line))
+            ]
+    elif sig:
+        sanitizer = "signal"
+        parse_status = "parsed"
+        crash_type = f"signal-{sig.lower()}"
+    else:
+        limitations.append("No known sanitizer or signal signature matched")
+
+    top_frame = frames[0] if frames else ""
+    source_location = ""
+    if top_frame:
+        loc_m = LOC_RE.search(top_frame)
+        if loc_m:
+            source_location = loc_m.group(1)
+    else:
+        limitations.append("No symbolized stack frames found")
+
+    return {
+        "parse_status": parse_status,
+        "sanitizer": sanitizer,
+        "crash_type": crash_type,
+        "signal": sig,
+        "frames": frames,
+        "top_frame": top_frame,
+        "source_location": source_location,
+        "limitations": limitations,
+    }
+
+
+def _compute_crash_hashes(parsed: dict[str, Any]) -> dict[str, str]:
+    frames = parsed.get("frames", [])
+    top_frame = parsed.get("top_frame", "")
+    basis = "\n".join(frames[:5]) or top_frame or parsed.get("crash_type", "unknown")
+    stack_hash = hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
+    dedup_basis = f"{parsed.get('sanitizer')}:{parsed.get('crash_type')}:{frames[0] if frames else ''}"
+    dedup_hash = hashlib.sha256(dedup_basis.encode("utf-8")).hexdigest()[:16]
+    return {
+        "stack_hash": stack_hash,
+        "dedup_hash": dedup_hash,
+        "similarity_key": dedup_basis,
+    }
+
+
+def _attempt_reproduction(
+    binary: Path,
+    crash_input: Path,
+    repro_log: Path,
+    *,
+    timeout: int,
+) -> dict[str, Any]:
+    if binary.is_symlink() or not binary.is_file():
+        return {
+            "attempted": True,
+            "status": "execution_error",
+            "exit_code": None,
+            "signal": "",
+            "timed_out": False,
+            "detail": f"binary not found or symlink: {binary}",
+        }
+    if crash_input.is_symlink() or not crash_input.is_file():
+        return {
+            "attempted": True,
+            "status": "execution_error",
+            "exit_code": None,
+            "signal": "",
+            "timed_out": False,
+            "detail": f"crash input not found or symlink: {crash_input}",
+        }
+    if not os.access(binary, os.X_OK):
+        return {
+            "attempted": True,
+            "status": "execution_error",
+            "exit_code": None,
+            "signal": "",
+            "timed_out": False,
+            "detail": f"binary is not executable: {binary}",
+        }
+    with tempfile.TemporaryDirectory(prefix="spt-repro-") as tmp:
+        work_dir = Path(tmp)
+        env = clean_env(
+            work_dir,
+            {
+                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
+                "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+            },
+        )
+        try:
+            rc, timed_out, sig = run_bounded(
+                [str(binary), str(crash_input)],
+                cwd=work_dir,
+                env=env,
+                timeout=timeout,
+                stdout_path=repro_log,
+            )
+        except OSError as exc:
+            return {
+                "attempted": True,
+                "status": "execution_error",
+                "exit_code": None,
+                "signal": "",
+                "timed_out": False,
+                "detail": str(exc),
+            }
+    if timed_out:
+        return {
+            "attempted": True,
+            "status": "timeout",
+            "exit_code": rc,
+            "signal": "",
+            "timed_out": True,
+            "detail": f"reproduction timed out after {timeout}s",
+        }
+    output = read_bounded_text(repro_log)
+    crashed = bool(sig) or rc < 0 or rc > 128 or has_crash_marker(output)
+    return {
+        "attempted": True,
+        "status": "reproduced" if crashed else "not_reproduced",
+        "exit_code": rc,
+        "signal": sig,
+        "timed_out": False,
+        "detail": "crash reproduced" if crashed else "process did not reproduce crash signature",
+    }
+
+
+def triage_crash_log(
+    log_path: Path,
+    *,
+    binary_path: Path | None = None,
+    crash_input_path: Path | None = None,
+    repro_timeout: int = DEFAULT_TIMEOUT_SECONDS,
+    require_repro: bool = False,
+    raw_dir: Path,
+    normalized_dir: Path,
+    report_dir: Path,
+    log_stream: Any,
+) -> tuple[dict[str, Any], str]:
+    """Deterministically classify a saved crash log with explicit reproduction state."""
+    if log_path.is_symlink() or not log_path.is_file():
+        raise QAToolError("LOG_MISSING", f"Crash log not found or symlink: {log_path}")
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    normalized_dir.mkdir(parents=True, exist_ok=True)
+    report_dir.mkdir(parents=True, exist_ok=True)
+
+    with log_path.open("rb") as fh:
+        raw_bytes = fh.read(MAX_LOG_BYTES + 1)
+    truncated = len(raw_bytes) > MAX_LOG_BYTES
+    raw_bytes = raw_bytes[:MAX_LOG_BYTES]
+    (raw_dir / "crash.log").write_bytes(raw_bytes)
+
+    parsed = parse_sanitizer_log(raw_bytes)
+    if truncated:
+        parsed["limitations"].append(f"Crash log truncated at {MAX_LOG_BYTES} bytes")
+    hashes = _compute_crash_hashes(parsed)
+
+    binary_sha = ""
+    if binary_path is not None and binary_path.is_file() and not binary_path.is_symlink():
+        binary_sha = hash_regular_file(binary_path)
+    input_sha = ""
+    if crash_input_path is not None and crash_input_path.is_file() and not crash_input_path.is_symlink():
+        input_sha = hash_regular_file(crash_input_path)
+        shutil.copyfile(crash_input_path, raw_dir / "crash.input")
+
+    if binary_path is not None and crash_input_path is not None:
+        repro = _attempt_reproduction(
+            binary_path,
+            crash_input_path,
+            raw_dir / "repro.log",
+            timeout=repro_timeout,
+        )
+        repro_cmd = f"{binary_path.name} {crash_input_path.name}"
+    else:
+        repro = {
+            "attempted": False,
+            "status": "not_attempted",
+            "exit_code": None,
+            "signal": "",
+            "timed_out": False,
+            "detail": "binary and/or input not provided",
+        }
+        repro_cmd = ""
+
+    if parsed["parse_status"] == "parsed" and parsed["top_frame"]:
+        confidence = "high" if parsed["source_location"] else "medium"
+    elif parsed["parse_status"] == "parsed":
+        confidence = "medium"
+    else:
+        confidence = "low"
+
+    triage: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "parse_status": parsed["parse_status"],
+        "crash_type": parsed["crash_type"],
+        "signal": parsed["signal"],
+        "sanitizer": parsed["sanitizer"],
+        "binary": binary_path.name if binary_path is not None else "",
+        "binary_sha256": binary_sha,
+        "input": crash_input_path.name if crash_input_path is not None else "",
+        "input_sha256": input_sha,
+        "reproduction_command": repro_cmd,
+        "reproduction": repro,
+        "top_frame": parsed["top_frame"],
+        "frames": parsed["frames"],
+        "source_location": parsed["source_location"],
+        "stack_hash": hashes["stack_hash"],
+        "dedup_hash": hashes["dedup_hash"],
+        "similarity_key": hashes["similarity_key"],
+        "confidence": confidence,
+        "limitations": parsed["limitations"],
+    }
+    write_json(normalized_dir / "crash-triage.json", triage)
+    write_json(
+        normalized_dir / "stacktrace.json",
+        {"schema_version": SCHEMA_VERSION, "frames": triage["frames"]},
+    )
+    write_json(
+        normalized_dir / "crash-signature.json",
+        {
+            "schema_version": SCHEMA_VERSION,
+            "stack_hash": triage["stack_hash"],
+            "dedup_hash": triage["dedup_hash"],
+            "similarity_key": triage["similarity_key"],
+        },
+    )
+    report_md = "\n".join(
+        [
+            "# Crash Triage",
+            "",
+            f"- Parse status: {triage['parse_status']}",
+            f"- Sanitizer: {triage['sanitizer']}",
+            f"- Crash type: {triage['crash_type']}",
+            f"- Signal: {triage['signal'] or 'none'}",
+            f"- Top frame: {triage['top_frame'] or 'none'}",
+            f"- Stack hash: {triage['stack_hash']}",
+            f"- Dedup hash: {triage['dedup_hash']}",
+            f"- Reproduction: {repro['status']} ({repro['detail']})",
+            f"- Confidence: {triage['confidence']}",
+            "",
+        ]
+    )
+    (report_dir / "triage.md").write_text(report_md, encoding="utf-8")
+    print(
+        f"triaged log: status={triage['parse_status']} sanitizer={triage['sanitizer']} "
+        f"type={triage['crash_type']} repro={repro['status']}",
+        file=log_stream,
+        flush=True,
+    )
+
+    if require_repro and repro["status"] != "reproduced":
+        return triage, "failure"
+    if parsed["parse_status"] == "malformed":
+        return triage, "failure"
+    return triage, "success"
+
+
+# ---------------------------------------------------------------------------
+# ID 28: Per-Case Regression Replay Runner
+# ---------------------------------------------------------------------------
+
+
+def replay_cases(
+    target_path: Path,
+    cases_dir: Path,
+    *,
+    timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+    use_valgrind: bool = False,
+    raw_dir: Path,
+    evidence_dir: Path,
+    normalized_dir: Path,
+    report_dir: Path,
+    log_stream: Any,
+) -> tuple[dict[str, Any], str]:
+    """Replay each regular file in cases_dir against target_path with 1:1 records."""
+    if target_path.is_symlink() or not target_path.is_file():
+        raise QAToolError("TARGET_MISSING", f"Replay target not found or symlink: {target_path}")
+    if not os.access(target_path, os.X_OK):
+        raise QAToolError("TARGET_NOT_EXECUTABLE", f"Replay target is not executable: {target_path}")
+    if timeout_seconds < 1 or timeout_seconds > 600:
+        raise QAToolError("BAD_TIMEOUT", "timeout_seconds must be between 1 and 600")
+
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    normalized_dir.mkdir(parents=True, exist_ok=True)
+    report_dir.mkdir(parents=True, exist_ok=True)
+
+    cases = collect_regular_files(cases_dir, reject_symlinks=True)
+    if not cases:
+        empty_result: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "status": "environment_error",
+            "reason": "no_cases_found",
+            "case_count": 0,
+            "fixed_count": 0,
+            "reproduced_count": 0,
+            "timeout_count": 0,
+            "environment_error_count": 0,
+            "results": [],
+        }
+        write_json(normalized_dir / "replay-result.json", empty_result)
+        write_json(raw_dir / "replay-results.json", [])
+        (report_dir / "replay-summary.md").write_text(
+            "# Replay Summary\n\n- Status: environment_error (no_cases_found)\n- Total inputs: 0\n",
+            encoding="utf-8",
+        )
+        print("replay: zero cases found", file=log_stream, flush=True)
+        return empty_result, "error"
+
+    binary_sha = hash_regular_file(target_path)
+    results: list[dict[str, Any]] = []
+    raw_results: list[dict[str, Any]] = []
+
+    with tempfile.TemporaryDirectory(prefix="spt-replay-") as tmp:
+        work_dir = Path(tmp)
+        env = clean_env(
+            work_dir,
+            {
+                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
+                "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+            },
+        )
+        for idx, case in enumerate(cases, 1):
+            rel_name = case.relative_to(cases_dir).as_posix()
+            input_sha = hash_regular_file(case)
+            if use_valgrind:
+                cmd = ["valgrind", "--error-exitcode=99", "--track-origins=yes", str(target_path), str(case)]
+                cmd_display = f"valgrind --error-exitcode=99 --track-origins=yes {target_path.name} {rel_name}"
+            else:
+                cmd = [str(target_path), str(case)]
+                cmd_display = f"{target_path.name} {rel_name}"
+
+            out_log = raw_dir / f"case-{idx:04d}.stdout.log"
+            err_log = raw_dir / f"case-{idx:04d}.stderr.log"
+            try:
+                rc, timed_out, sig = run_bounded(
+                    cmd,
+                    cwd=work_dir,
+                    env=env,
+                    timeout=timeout_seconds,
+                    stdout_path=out_log,
+                    stderr_path=err_log,
+                )
+            except OSError as exc:
+                entry = {
+                    "input": rel_name,
+                    "input_sha256": input_sha,
+                    "binary_sha256": binary_sha,
+                    "command": cmd_display,
+                    "exit_code": -1,
+                    "signal": "",
+                    "timeout": False,
+                    "stdout": "",
+                    "stderr": str(exc),
+                    "matched_prior_crash": False,
+                    "signature_changed": False,
+                    "status": "environment_error",
+                    "outcome_reason": "execution_error",
+                }
+                results.append(entry)
+                raw_results.append({"case": rel_name, "status": entry["status"], "reason": "execution_error"})
+                continue
+
+            stdout_text = read_bounded_text(out_log)
+            stderr_text = read_bounded_text(err_log)
+            combined = stdout_text + "\n" + stderr_text
+
+            if timed_out:
+                case_status = "environment_error"
+                reason = "timeout"
+            elif use_valgrind and rc == 99:
+                case_status = "still_repro"
+                reason = "valgrind_error"
+            elif sig or rc < 0 or rc > 128 or has_crash_marker(combined):
+                case_status = "still_repro"
+                reason = f"signal:{sig}" if sig else "crash_marker"
+            else:
+                case_status = "fixed"
+                reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
+
+            if case_status == "still_repro":
+                shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
+
+            print(
+                f"replay [{idx}/{len(cases)}] {rel_name}: status={case_status} exit={rc} "
+                f"timeout={timed_out} reason={reason}",
+                file=log_stream,
+                flush=True,
+            )
+            entry = {
+                "input": rel_name,
+                "input_sha256": input_sha,
+                "binary_sha256": binary_sha,
+                "command": cmd_display,
+                "exit_code": rc,
+                "signal": sig,
+                "timeout": timed_out,
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+                "matched_prior_crash": case_status == "still_repro",
+                "signature_changed": False,
+                "status": case_status,
+                "outcome_reason": reason,
+            }
+            results.append(entry)
+            raw_results.append(
+                {
+                    "case": rel_name,
+                    "exit_code": rc,
+                    "signal": sig,
+                    "timeout": timed_out,
+                    "status": case_status,
+                    "reason": reason,
+                }
+            )
+
+    statuses = {item["status"] for item in results}
+    if statuses == {"fixed"}:
+        aggregate = "fixed"
+        job_status = "success"
+    elif statuses == {"still_repro"}:
+        aggregate = "still_repro"
+        job_status = "failure"
+    elif statuses == {"environment_error"}:
+        aggregate = "environment_error"
+        job_status = "error"
+    else:
+        aggregate = "mixed"
+        job_status = "failure"
+
+    reproduced_count = sum(1 for item in results if item["status"] == "still_repro")
+    timeout_count = sum(1 for item in results if item["timeout"])
+    fixed_count = sum(1 for item in results if item["status"] == "fixed")
+    env_error_count = sum(1 for item in results if item["status"] == "environment_error")
+
+    replay_result: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "status": aggregate,
+        "case_count": len(results),
+        "fixed_count": fixed_count,
+        "reproduced_count": reproduced_count,
+        "timeout_count": timeout_count,
+        "environment_error_count": env_error_count,
+        "results": results,
+    }
+    write_json(normalized_dir / "replay-result.json", replay_result)
+    write_json(raw_dir / "replay-results.json", raw_results)
+    summary_md = "\n".join(
+        [
+            "# Replay Summary",
+            "",
+            f"- Status: {aggregate}",
+            f"- Total inputs: {len(results)}",
+            f"- Fixed: {fixed_count}",
+            f"- Reproduced: {reproduced_count}",
+            f"- Timeouts: {timeout_count}",
+            f"- Environment errors: {env_error_count}",
+            "",
+        ]
+    )
+    (report_dir / "replay-summary.md").write_text(summary_md, encoding="utf-8")
+    return replay_result, job_status
+
+
+# ---------------------------------------------------------------------------
+# ID 29: Immutable Fixture / Corpus Management
+# ---------------------------------------------------------------------------
+
+
+def _snapshot_tree(root: Path) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for path in collect_regular_files(root, reject_symlinks=True):
+        entries.append(
+            {
+                "relpath": path.relative_to(root).as_posix(),
+                "size_bytes": path.stat().st_size,
+                "sha256": hash_regular_file(path),
+            }
+        )
+    return entries
+
+
+def manage_fixtures(
+    mode: str,
+    input_dirs: list[Path],
+    output_dir: Path,
+    *,
+    target_path: Path | None = None,
+    timeout_seconds: int = 120,
+    raw_dir: Path,
+    normalized_dir: Path,
+    report_dir: Path,
+    log_stream: Any,
+) -> tuple[dict[str, Any], str]:
+    """Manage fixture collections on copies while keeping inputs strictly immutable."""
+    if mode not in {"deduplicate", "merge", "minimise"}:
+        raise QAToolError("BAD_MODE", f"Unsupported fixture mode {mode!r}; use deduplicate|merge|minimise")
+    if not input_dirs:
+        raise QAToolError("NO_INPUT_DIRS", "Provide at least one input fixture directory")
+
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    normalized_dir.mkdir(parents=True, exist_ok=True)
+    report_dir.mkdir(parents=True, exist_ok=True)
+    if output_dir.exists():
+        raise QAToolError("OUTPUT_EXISTS", f"Output fixture directory already exists: {output_dir}")
+    output_dir.mkdir(parents=True)
+
+    before_manifest: list[dict[str, Any]] = []
+    all_sources: list[tuple[Path, dict[str, Any]]] = []
+    for idx, inp in enumerate(input_dirs):
+        snap = _snapshot_tree(inp)
+        for item in snap:
+            entry = {"source_index": idx, "source_dir": inp.name, **item}
+            before_manifest.append(entry)
+            all_sources.append((inp / item["relpath"], entry))
+
+    if not all_sources:
+        raise QAToolError("EMPTY_FIXTURES", "Input fixture directories contain zero regular files")
+
+    input_file_count = len(all_sources)
+    bytes_before = sum(item["size_bytes"] for _, item in all_sources)
+
+    used_names: set[str] = set()
+    duplicate_count = 0
+
+    def alloc_name(src_name: str, sha: str) -> str:
+        base = safe_filename(src_name, fallback="seed")
+        candidate = base
+        if candidate in used_names:
+            candidate = f"{sha[:12]}-{base}"
+        counter = 2
+        while candidate in used_names:
+            candidate = f"{sha[:12]}-{counter}-{base}"
+            counter += 1
+        used_names.add(candidate)
+        return candidate
+
+    if mode == "deduplicate":
+        seen_hashes: set[str] = set()
+        for src_path, entry in all_sources:
+            sha = entry["sha256"]
+            if sha in seen_hashes:
+                duplicate_count += 1
+                continue
+            seen_hashes.add(sha)
+            dest = output_dir / alloc_name(src_path.name, sha)
+            shutil.copyfile(src_path, dest)
+    elif mode == "merge":
+        for src_path, entry in all_sources:
+            dest = output_dir / alloc_name(src_path.name, entry["sha256"])
+            shutil.copyfile(src_path, dest)
+    elif mode == "minimise":
+        if target_path is None or target_path.is_symlink() or not target_path.is_file():
+            raise QAToolError("TARGET_MISSING", "--target is required for minimise mode")
+        if not os.access(target_path, os.X_OK):
+            raise QAToolError("TARGET_NOT_EXECUTABLE", f"Minimise target is not executable: {target_path}")
+        afl_cmin = shutil.which("afl-cmin")
+        if not afl_cmin:
+            raise QAToolError("AFL_CMIN_MISSING", "afl-cmin not found on PATH")
+        with tempfile.TemporaryDirectory(prefix="spt-cmin-") as tmp:
+            work_dir = Path(tmp)
+            staged_in = work_dir / "in"
+            staged_in.mkdir(parents=True)
+            for idx, (src_path, entry) in enumerate(all_sources):
+                shutil.copyfile(src_path, staged_in / f"{idx:04d}-{safe_filename(src_path.name)}")
+            cmin_log = raw_dir / "afl-cmin.log"
+            env = clean_env(
+                work_dir,
+                {
+                    "AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES": "1",
+                    "AFL_SKIP_CPUFREQ": "1",
+                    "AFL_TMPDIR": str(work_dir / "tmp"),
+                },
+            )
+            shutil.rmtree(output_dir)
+            rc, timed_out, _ = run_bounded(
+                [afl_cmin, "-i", str(staged_in), "-o", str(output_dir), "--", str(target_path), "@@"],
+                cwd=work_dir,
+                env=env,
+                timeout=timeout_seconds,
+                stdout_path=cmin_log,
+            )
+            echo_bounded(cmin_log, log_stream)
+            if timed_out or rc != 0:
+                raise QAToolError(
+                    "AFL_CMIN_FAILED",
+                    f"afl-cmin failed (exit={rc}, timeout={timed_out})",
+                )
+            output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Verify strict input immutability
+    after_manifest: list[dict[str, Any]] = []
+    for idx, inp in enumerate(input_dirs):
+        for item in _snapshot_tree(inp):
+            after_manifest.append({"source_index": idx, "source_dir": inp.name, **item})
+    if after_manifest != before_manifest:
+        raise QAToolError("INPUT_MUTATED", "Input fixture directory changed during operation")
+
+    out_snapshot = _snapshot_tree(output_dir)
+    if not out_snapshot:
+        raise QAToolError("EMPTY_OUTPUT", f"Fixture mode {mode!r} produced zero output files")
+
+    output_file_count = len(out_snapshot)
+    bytes_after = sum(item["size_bytes"] for item in out_snapshot)
+    unique_hashes = len({item["sha256"] for item in out_snapshot})
+    if mode != "deduplicate":
+        duplicate_count = input_file_count - len({item["sha256"] for item in before_manifest})
+
+    write_json(raw_dir / "input-corpus-manifest.json", {"files": before_manifest})
+    write_json(raw_dir / "output-corpus-manifest.json", {"files": out_snapshot})
+
+    summary: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "mode": mode,
+        "input_file_count": input_file_count,
+        "output_file_count": output_file_count,
+        "bytes_before": bytes_before,
+        "bytes_after": bytes_after,
+        "unique_hashes": unique_hashes,
+        "duplicate_count": duplicate_count,
+        "minimized_count": output_file_count,
+        "inputs_immutable": True,
+        "promoted_seeds": [item["relpath"] for item in out_snapshot],
+        "rejected_seeds": [],
+    }
+    write_json(normalized_dir / "corpus-summary.json", summary)
+    write_json(
+        normalized_dir / "corpus-delta.json",
+        {
+            "schema_version": SCHEMA_VERSION,
+            "mode": mode,
+            "input_file_count": input_file_count,
+            "output_file_count": output_file_count,
+            "bytes_before": bytes_before,
+            "bytes_after": bytes_after,
+            "unique_hashes": unique_hashes,
+        },
+    )
+    summary_md = "\n".join(
+        [
+            "# Corpus Summary",
+            "",
+            f"- Mode: {mode}",
+            f"- Input files: {input_file_count}",
+            f"- Output files: {output_file_count}",
+            f"- Bytes before: {bytes_before}",
+            f"- Bytes after: {bytes_after}",
+            f"- Unique hashes: {unique_hashes}",
+            f"- Duplicate count: {duplicate_count}",
+            "- Inputs immutable: true",
+            "",
+        ]
+    )
+    (report_dir / "corpus-summary.md").write_text(summary_md, encoding="utf-8")
+    print(
+        f"fixtures ({mode}): in={input_file_count} out={output_file_count} "
+        f"unique={unique_hashes} dupes={duplicate_count}",
+        file=log_stream,
+        flush=True,
+    )
+    return summary, "success"

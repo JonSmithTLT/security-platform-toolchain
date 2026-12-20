@@ -83,16 +83,14 @@ assert_contract() {
         printf 'missing expected results directory: %s/results\n' "${dir}" >&2
         exit 1
     fi
-    docker run --rm --network none \
-        -e JOB_ID="functional-${name}-validator" \
-        -e ARTIFACTS_DIR=/artifacts \
-        -e VALIDATE_TARGET=/artifacts \
-        -v "${dir}:/artifacts" \
-        "$(image schema-validator)"
-    docker run --rm --network none \
-        -v "${dir}/results/schema-validator/raw/validation-summary.json:/check.json:ro" \
-        "$(image base)" \
-        python3 -c "import json; data=json.load(open('/check.json')); assert data['error_count'] == 0, data"
+    if [[ -n "${SPT_FILE_VALIDATOR_PYTHON:-}" ]]; then
+        JOB_ID="functional-${name}-validator" "${SPT_FILE_VALIDATOR_PYTHON}" -I -B \
+            "${ROOT_DIR}/scripts/file_jobs.py" validate --smoke "${name}" --input "${dir}" \
+            --artifacts "${OUT_DIR}/validation/${name}"
+    else
+        python3 "${ROOT_DIR}/scripts/check_smoke_job.py" "${name}" "${dir}" \
+            "${OUT_DIR}/validation/${name}" "$(image schema-validator)"
+    fi
 }
 
 write_coverage_inventory() {
@@ -315,27 +313,19 @@ assert_file "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json"
 assert_json_number_gt "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json" "len(data.get('results', []))" 0
 
 log "Result normalizer converts Semgrep JSON"
+mkdir -p "${OUT_DIR}/normalizers"
 docker run --rm --network none \
     -e JOB_ID=functional-normalizers \
     -e ARTIFACTS_DIR=/artifacts \
-    -v "${OUT_DIR}/semgrep:/artifacts" \
+    -e NORMALIZER_INPUT=/incoming/results/semgrep/raw/semgrep.json \
+    -e NORMALIZER_OUTPUT=/artifacts/results/semgrep/tool-result.json \
+    -v "${OUT_DIR}/semgrep:/incoming:ro" \
+    -v "${OUT_DIR}/normalizers:/artifacts" \
     "$(image result-normalizers)"
-finalize_artifacts normalizers "${OUT_DIR}/semgrep"
-assert_file "${OUT_DIR}/semgrep/results/semgrep/tool-result.json"
-assert_json_number_gt "${OUT_DIR}/semgrep/results/semgrep/tool-result.json" "len(data.get('findings', []))" 0
-
-log "Schema validator validates normalized artifacts"
-docker run --rm --network none \
-    -e JOB_ID=functional-validator \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e VALIDATE_TARGET=/artifacts \
-    -v "${OUT_DIR}/semgrep:/artifacts" \
-    "$(image schema-validator)"
-assert_file "${OUT_DIR}/semgrep/results/schema-validator/raw/validation-summary.json"
-docker run --rm --network none \
-    -v "${OUT_DIR}/semgrep/results/schema-validator/raw/validation-summary.json:/check.json:ro" \
-    "$(image base)" \
-    python3 -c "import json; data=json.load(open('/check.json')); assert data['error_count'] == 0, data"
+finalize_artifacts normalizers "${OUT_DIR}/normalizers"
+assert_contract normalizers "${OUT_DIR}/normalizers"
+assert_file "${OUT_DIR}/normalizers/results/semgrep/tool-result.json"
+assert_json_number_gt "${OUT_DIR}/normalizers/results/semgrep/tool-result.json" "len(data.get('findings', []))" 0
 
 log "SBOM image generates a CycloneDX SBOM"
 mkdir -p "${OUT_DIR}/sbom"
@@ -358,7 +348,7 @@ docker run --rm --network none \
     -e SECRETS_TOOLS=gitleaks \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/secrets:/artifacts" \
-    "$(image secrets)" || true
+    "$(image secrets)"
 finalize_artifacts secrets "${OUT_DIR}/secrets"
 assert_contract secrets "${OUT_DIR}/secrets"
 assert_file "${OUT_DIR}/secrets/results/secrets/raw/gitleaks.json"
@@ -374,7 +364,7 @@ docker run --rm --network none \
     -e GRYPE_CHECK_FOR_APP_UPDATE=false \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/image-scanner:/artifacts" \
-    "$(image image-scanner)" || true
+    "$(image image-scanner)"
 finalize_artifacts image-scanner "${OUT_DIR}/image-scanner"
 assert_contract image-scanner "${OUT_DIR}/image-scanner"
 assert_file "${OUT_DIR}/image-scanner/results/image-scanner/raw/grype.json"
@@ -385,11 +375,11 @@ fi
 log "C/C++ analysis executes cppcheck offline"
 mkdir -p "${OUT_DIR}/c-cpp-analysis"
 docker run --rm --network none \
-    -e JOB_ID=functional-c-cpp \
+    -e JOB_ID=functional-c-cpp-analysis \
     -e ARTIFACTS_DIR=/artifacts \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/c-cpp-analysis:/artifacts" \
-    "$(image c-cpp-analysis)" || true
+    "$(image c-cpp-analysis)"
 finalize_artifacts c-cpp-analysis "${OUT_DIR}/c-cpp-analysis"
 assert_contract c-cpp-analysis "${OUT_DIR}/c-cpp-analysis"
 assert_file "${OUT_DIR}/c-cpp-analysis/results/c-cpp-analysis/raw/cppcheck.xml"
@@ -428,6 +418,7 @@ log "Fuzzing runs AFL campaign offline"
 mkdir -p "${OUT_DIR}/fuzz-afl/corpus" "${OUT_DIR}/fuzz-afl/artifacts"
 printf 'A' > "${OUT_DIR}/fuzz-afl/corpus/seed"
 docker run --rm --network none \
+    -e JOB_ID=functional-fuzz-afl \
     -v "${FIXTURE_DIR}:/src:ro" \
     -v "${OUT_DIR}/fuzz-afl/corpus:/corpus" \
     -v "${OUT_DIR}/fuzz-afl/artifacts:/artifacts" \
@@ -442,6 +433,7 @@ log "Fuzzing runs libFuzzer campaign offline"
 mkdir -p "${OUT_DIR}/fuzz-libfuzzer/corpus" "${OUT_DIR}/fuzz-libfuzzer/artifacts"
 printf 'A' > "${OUT_DIR}/fuzz-libfuzzer/corpus/seed"
 docker run --rm --network none \
+    -e JOB_ID=functional-fuzz-libfuzzer \
     -v "${FIXTURE_DIR}:/src:ro" \
     -v "${OUT_DIR}/fuzz-libfuzzer/corpus:/corpus" \
     -v "${OUT_DIR}/fuzz-libfuzzer/artifacts:/artifacts" \
@@ -492,7 +484,7 @@ docker run --rm --network none \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/replay-runner/crashes:/crashes:ro" \
     -v "${OUT_DIR}/replay-runner/artifacts:/artifacts" \
-    "$(image replay-runner)" || true
+    "$(image replay-runner)"
 finalize_artifacts replay-runner "${OUT_DIR}/replay-runner/artifacts"
 assert_contract replay-runner "${OUT_DIR}/replay-runner/artifacts"
 assert_file "${OUT_DIR}/replay-runner/artifacts/results/replay-runner/normalized/replay-result.json"
@@ -563,7 +555,7 @@ finalize_artifacts rag-indexer "${OUT_DIR}/rag-indexer"
 assert_contract rag-indexer "${OUT_DIR}/rag-indexer"
 assert_file "${OUT_DIR}/rag-indexer/results/rag-indexer/raw/rag-index.sqlite"
 
-log "Diff impact inventories changed files"
+log "Diff impact inventories a source-only fixture"
 mkdir -p "${OUT_DIR}/diff-impact"
 docker run --rm --network none \
     -e JOB_ID=functional-diff-impact \

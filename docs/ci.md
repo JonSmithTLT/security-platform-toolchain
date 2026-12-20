@@ -6,10 +6,112 @@
 |---|---|
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
 | Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. |
-| Repository contracts | The image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
+| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
 | SPT CI gate | Any of the three jobs failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
 
 This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
+
+## Reader qualification
+
+The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
+runs on manual dispatch and pull requests matching its reader, profile,
+transfer, guide and test paths. Review **Linux Docker reader** alongside
+the required SPT CI gate when it runs.
+
+The [script](../.github/ci/qualify-reader.sh) checks pinned inputs, builds
+with networking disabled for build steps and packs a [reader component](tasks/reader-component.md).
+A second Docker daemon starts with an empty image store. The receiver
+verifies the launcher and catalog, installs from parts, sets the media
+aside and checks the loaded image configuration, build fingerprint,
+versions and runtime identity. It tests private mounts under two different
+users and imports a locally compiled example with networking disabled.
+The job publishes no images or artifacts.
+
+On a disposable Linux x86-64 Docker host with CPython 3.11, pip, jq,
+a C compiler and internet access, run `bash .github/ci/qualify-reader.sh`
+as a non-root user. This one-daemon variant rechecks the existing image
+and leaves local images on the builder. Use the hosted workflow to prove
+a fresh load. Server compatibility and site-specific UID mappings require
+[separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
+
+## Native qualification
+
+The separate [Native qualification workflow](../.github/workflows/native-qualification.yml)
+runs by request or when a pull request changes the Rocky 8 recipe, build
+context exclusions, example, command, report contracts, task guide or
+qualification checks. Review **Rocky 8 build and offline tests** alongside
+the required SPT CI gate when it runs.
+
+The Linux runner builds the opt-in image with network access, saves it,
+removes its temporary tag and loads the archive into the same Docker engine.
+It checks the image ID before running the [native CI example](tasks/native-ci.md)
+without network access inside Rocky 8. This tests the archive round trip on
+one host. Qualify the receiving engine, actual project presets and mounts
+separately. No image or archive is published.
+
+## Image qualification
+
+The [image workflow](../.github/workflows/image-qualification.yml) runs on
+manual dispatch and relevant pull requests. Check **Offline document search and Git comparisons**
+alongside the required SPT CI gate. A disposable Docker runner builds the
+base and Python runtime, then the document pair and diff image against each
+parent used by Compose and Make. It saves and reloads the three images on that runner,
+verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
+with networking disabled. A separate receiving process must find the right
+sentence and version in the saved database, including after a failed retry.
+The [Git check](tasks/diff-impact.md) verifies exact paths between two commits,
+local changes and an inventory. Clean results must have a numeric zero and
+invalid comparisons must fail.
+
+To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
+the repository root on a disposable Linux x86-64 Docker host with Bash,
+CPython 3.11, Git, pip and internet access for the build. The script stages just
+the core wheel lock, leaves local build images and prints the temporary
+directory containing reports. It publishes nothing. This covers the two
+parent choices and a same-engine round trip. Qualify the actual transfer
+and receiving user separately.
+
+Also check **Offline Python parent and six jobs** on applicable pull requests.
+The [staged build](../.github/ci/qualify-python.sh) prepares both inputs
+on a connected host, exercises a wheel transfer through `spt init`, rejects
+an incorrect image ID, then uses local images and disables networking for
+build steps and job containers. Verification reads the full image IDs from
+the immediate build receipt and checks real results and invalid cases.
+The workflow keeps the existing carrier comparison. The new job covers
+the core profile. The optional research and RAG libraries need separate
+[offline installation checks](tasks/wheel-components.md). The symbolic
+image remains unqualified. The GitNexus-only dispatch skips this job.
+
+Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
+x86-64 Docker host as a non-root user with the default BuildKit builder,
+Buildx, Bash, Make, Git, jq, CPython 3.11, venv, pip and sender internet
+access. It leaves local images and a private temporary evidence directory.
+For an actual disconnected builder, transfer the two input images and
+follow the [offline procedure](tasks/offline-python-runtime.md).
+
+## Frontend qualification
+
+The [frontend workflow](../.github/workflows/frontend-qualification.yml)
+runs on manual dispatch and relevant pull requests. Check **Offline frontend
+build and Chromium** alongside the required SPT CI gate. The workflow
+prepares two [component deliveries](tasks/frontend-components.md).
+The receiver uses an empty Docker daemon. It installs the build component,
+checks the image configuration, rejects the wrong user and builds the
+[example](tasks/frontend-build.md) offline. It discards the original build
+media before requesting the browser. It rejects an incorrect catalog digest
+and a damaged part, then adds the browser and checks the saved UI.
+Rolling back makes the add-on inactive. The check separately removes the
+test image, rejects a substitute without Chromium, reselects the add-on and
+reloads the original image. The build receipt, browser ID, executable digest
+and results must match. Timings and engine size estimates can vary.
+It publishes no images or archives.
+
+To repeat, select **Actions → Frontend qualification → Run workflow**.
+The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
+steps and a fresh `spt-frontend-receiver` Docker context. For your own
+Linux Docker or rootless Podman host, follow the [component guide](tasks/frontend-components.md)
+or the [standalone archive guide](tasks/frontend-build.md).
+Check the actual application and target user separately.
 
 ## Reproduce locally
 
@@ -20,7 +122,7 @@ bash .github/ci/check.sh secrets
 bash .github/ci/check.sh analyze
 ```
 
-For the contract checks use CPython 3.11 with venv support. Put the disposable environment outside the repository.
+For the contract checks use Linux, CPython 3.11 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository.
 
 ```bash
 venv=$(mktemp -d)
@@ -36,6 +138,11 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 
 ## Maintaining the checks
 
+- [Evidence export tests](../tests/test_evidence_export.py) cover the [draft snapshot contract](contributing/evidence-export.md). Recompute the inventory when testing a semantic error so a stale checksum cannot mask it.
+- [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
+- The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
+- Review [Ghidra version inputs](contributing/version-inputs.md) together. The static check compares the reviewed version record with the Make, Compose and Dockerfile defaults, including the archive URL template and Java major.
+- The [Python runtime contract](../tests/test_python_runtime.py) checks the declared interpreter images, wheelhouse inputs, download ABI, architecture and manifest for CPython 3.11 on Linux x86_64. It reads the current Dockerfile, Makefile and script syntax without running them. Keep these declarations and the check together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.

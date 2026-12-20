@@ -17,6 +17,7 @@ mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
 
 START_TIME=$(date +%s)
 STATUS=success
+EXIT_CODE=0
 
 python3 /usr/local/lib/spt/intel-ingest.py \
     --input "${INTEL_INPUT}" \
@@ -25,19 +26,18 @@ python3 /usr/local/lib/spt/intel-ingest.py \
     --chunks-out "${RAW_DIR}/chunks.jsonl" \
     --manifest-out "${RAW_DIR}/ingest-manifest.json" \
     2>&1 | tee "${ARTIFACTS_DIR}/logs/intel-ingest.log" \
-    || { STATUS=failure; log_warn "intel ingestion failed"; }
+    || { EXIT_CODE=$?; STATUS=failure; log_warn "intel ingestion failed"; }
 
-CHUNK_COUNT=$(wc -l < "${RAW_DIR}/chunks.jsonl" 2>/dev/null || echo 0)
+# A prior receipt may still be present after a rejected retry.
+COUNT=0
+if ((EXIT_CODE == 0)); then
+    COUNT=$(jq -er '.chunk_count' "${RAW_DIR}/ingest-manifest.json")
+fi
 
-cat > "${RESULTS_DIR}/tool-result.json" <<JSON
-{
-  "schema_version": "1.0.0",
-  "tool": "intel-ingest",
-  "target": "${INTEL_INPUT}",
-  "summary": {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
-  "findings": []
-}
-JSON
+jq -n --arg target "${INTEL_INPUT}" --arg status "${STATUS}" '{
+  schema_version: "1.0.0", tool: "intel-ingest", target: $target, status: $status,
+  summary: {total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0}, findings: []
+}' > "${RESULTS_DIR}/tool-result.json"
 
 END_TIME=$(date +%s)
 DURATION=$(( END_TIME - START_TIME ))
@@ -47,6 +47,9 @@ emit-job-report \
     --status "${STATUS}" \
     --results-file "${RESULTS_DIR}/tool-result.json" \
     --extra "duration_seconds=${DURATION}" \
-    --extra "chunk_count=${CHUNK_COUNT}" \
-    --extra "dataset=${INTEL_DATASET}" \
-    --extra "dataset_version=${INTEL_VERSION}"
+    --extra "exit_code=${EXIT_CODE}" \
+    --extra "chunk_count=${COUNT}" \
+    --extra-string "dataset=${INTEL_DATASET}" \
+    --extra-string "dataset_version=${INTEL_VERSION}"
+
+exit "${EXIT_CODE}"

@@ -7,6 +7,9 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import stat
+import sys
+import tempfile
 from pathlib import Path
 
 
@@ -21,10 +24,31 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def checked_mode(path: Path) -> int:
+    mode = path.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        raise ValueError(f"symbolic link in input: {path}")
+    return mode
+
+
 def iter_files(root: Path) -> list[Path]:
-    if root.is_file():
-        return [root]
-    return sorted(path for path in root.rglob("*") if path.is_file() and path.suffix.lower() in SUPPORTED_SUFFIXES)
+    # Check ancestors first so an explicit path cannot select through a link.
+    for parent in reversed(root.parents):
+        checked_mode(parent)
+    pending = [root]
+    files = []
+    while pending:
+        path = pending.pop()
+        mode = checked_mode(path)
+        if stat.S_ISDIR(mode):
+            # iterdir propagates traversal errors that a recursive glob can hide.
+            pending.extend(path.iterdir())
+        elif stat.S_ISREG(mode):
+            if path == root or path.suffix.lower() in SUPPORTED_SUFFIXES:
+                files.append(path)
+        else:
+            raise ValueError(f"expected a regular file or directory: {path}")
+    return sorted(files)
 
 
 def chunks(text: str, size: int = 2400) -> list[str]:
@@ -49,38 +73,59 @@ def main() -> int:
     chunks_out.parent.mkdir(parents=True, exist_ok=True)
     manifest_out.parent.mkdir(parents=True, exist_ok=True)
 
-    records = []
+    if not args.dataset.strip() or not args.version.strip():
+        raise ValueError("set a dataset and version")
     files = iter_files(source)
+    if not files:
+        raise ValueError("no input files found, check the input mount and supported suffixes")
     imported_at = utc_now()
-    with chunks_out.open("w", encoding="utf-8") as out:
-        for path in files:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for ordinal, chunk in enumerate(chunks(text), start=1):
-                record = {
-                    "id": sha256_text(f"{args.dataset}|{args.version}|{path}|{ordinal}|{chunk}")[:24],
-                    "dataset": args.dataset,
-                    "dataset_version": args.version,
-                    "imported_at": imported_at,
-                    "source_path": str(path),
-                    "chunk_index": ordinal,
-                    "text": chunk,
-                    "sha256": sha256_text(chunk),
-                }
-                out.write(json.dumps(record, sort_keys=True) + "\n")
-                records.append(record)
-
-    manifest = {
-        "schema_version": "1.0.0",
-        "dataset": args.dataset,
-        "dataset_version": args.version,
-        "imported_at": imported_at,
-        "input": str(source),
-        "file_count": len(files),
-        "chunk_count": len(records),
-    }
-    manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    count = 0
+    digest = hashlib.sha256()
+    # Never publish a valid prefix if a later document is unreadable.
+    with tempfile.TemporaryDirectory(dir=chunks_out.parent) as directory:
+        staged = Path(directory) / "chunks.jsonl"
+        with staged.open("wb") as out:
+            for path in files:
+                text = path.read_text(encoding="utf-8")
+                for ordinal, chunk in enumerate(chunks(text), start=1):
+                    if not chunk.strip():
+                        continue
+                    record = {
+                        "id": sha256_text(f"{args.dataset}|{args.version}|{path}|{ordinal}|{chunk}")[:24],
+                        "dataset": args.dataset,
+                        "dataset_version": args.version,
+                        "imported_at": imported_at,
+                        "source_path": str(path),
+                        "chunk_index": ordinal,
+                        "text": chunk,
+                        "sha256": sha256_text(chunk),
+                    }
+                    row = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+                    out.write(row)
+                    digest.update(row)
+                    count += 1
+        if count == 0:
+            raise ValueError("no non-empty chunks in the selected input")
+        manifest = {
+            "schema_version": "1.0.0",
+            "dataset": args.dataset,
+            "dataset_version": args.version,
+            "imported_at": imported_at,
+            "input": str(source),
+            "file_count": len(files),
+            "chunk_count": count,
+            "chunks_sha256": digest.hexdigest(),
+        }
+        receipt = Path(directory) / "manifest.json"
+        receipt.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        staged.replace(chunks_out)
+        receipt.replace(manifest_out)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError) as exc:
+        print(f"intel-ingest: {exc}", file=sys.stderr)
+        raise SystemExit(1)

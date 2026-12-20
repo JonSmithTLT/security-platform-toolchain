@@ -92,7 +92,8 @@ analyze)
     shellcheck --norc --severity=error -- "${scripts[@]}"
     shellcheck --norc --severity=warning -- .github/ci/*.sh
 
-    dockerfiles=(images/*/Dockerfile)
+    # Include opt-in recipes alongside the standard Dockerfiles.
+    dockerfiles=(images/*/Dockerfile*)
     [[ -f ${dockerfiles[0]} ]]
     echo "Checking ${#dockerfiles[@]} Dockerfiles"
     hadolint --failure-threshold error --no-color "${dockerfiles[@]}" > "$work/hadolint.log" || {

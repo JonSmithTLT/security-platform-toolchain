@@ -1,0 +1,190 @@
+# Find a literal at one Git commit
+
+Choose `source-search` to answer “Which file contains this name, and
+what did that line say in this revision?” You need Linux x86-64, Bash,
+CPython 3.11, Git in `/usr/bin` or `/bin`, GNU coreutils and a writable
+`/tmp`. The installed reader needs no network, container, wheel or graph.
+It reports text matches. A match by itself cannot establish a call or
+prove that code ran.
+
+## Start each visit here
+
+For a first installation follow `START-HERE.md` in the delivery. Verify
+the launcher and catalog digests through an independent trusted channel.
+Keep the verified launcher outside the transfer and installation. Choose
+`source-search` and review the proposed change before typing `apply`.
+With an existing installation, use `update` instead of `init`.
+
+In a fresh Bash shell use the absolute paths of the retained launcher and
+existing installation root (default `$HOME/.spt`). You can disconnect the
+transfer drive. The helper checks all selected files before each search.
+For frequent searches alongside large images, choose a separate private
+root for this small task at installation. Keep the selection stable while
+reading and keep user projects and outputs outside the installation.
+
+```bash
+set -euo pipefail
+umask 077
+IFS= read -rp 'Verified launcher path > ' launcher
+IFS= read -rp 'Installation root > ' root
+[[ $launcher == /* && $root == /* ]]
+source_dir() {
+    python3.11 -I "$launcher" status --root "$root" --json | python3.11 -I -S -c '
+import json, sys
+reply = json.load(sys.stdin)
+if reply["status"] != "ok":
+    raise SystemExit(reply["error"]["message"])
+task = reply["result"]["active"].get("source-search")
+if not task or task["version"] != 1:
+    raise SystemExit("Select source-search or open the guide for its active version.")
+print(task["path"])
+'
+}
+find_text() (
+    reader=$(source_dir) || exit 1
+    cd -- "$reader" || exit 1
+    python3.11 -B -E -s -S -m commands.source_search "$@"
+)
+source_dir
+```
+
+The printed path belongs to the active reader. If verification fails,
+stop and check `python3.11 -I "$launcher" tasks --root "$root"`. Never
+pick a retained directory by guessing its version. Older launchers can
+show the current guide with `status`.
+
+## Check two commits
+
+On the first visit run the block above and this one in the same shell.
+It uses only a tiny bundled sample. The local clone holds two commits
+and does not check out the files.
+
+```bash
+trial=$(mktemp -d "$HOME/spt-meter.XXXXXXXX")
+sample="$trial/meter"
+reader=$(source_dir)
+sample_git() {
+    env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_ALLOW_PROTOCOL=file git -c core.hooksPath=/dev/null "$@"
+}
+sample_git clone -q --no-checkout --branch main -- "$reader/meter.bundle" "$sample"
+a=$(sample_git -C "$sample" rev-parse HEAD^)
+b=$(sample_git -C "$sample" rev-parse HEAD)
+meter=(--repo "$sample" --repository spt-meter)
+find_text "${meter[@]}" --commit "$a" --query meter_report
+meter+=(--path src/meter.c)
+find_text "${meter[@]}" --commit "$a" --query 'return scale_reading(x);'
+find_text "${meter[@]}" --commit "$b" --query 'return scale_reading(x);'
+find_text "${meter[@]}" --commit "$b" --query 'return offset_reading(x);'
+```
+
+Expect four JSON answers. Check the records in order.
+
+| Search | Known answer |
+|---|---|
+| Name in A | `src/decoy.c` line 2 and `src/meter.c` line 10. Select the latter file. |
+| First call text in A | One hit on line 11. |
+| Same literal in B | `status=empty`, `result.coverage.complete=true` and no hits. |
+| Replacement text in B | One hit on line 11 with a new commit and blob. |
+
+Reopen both Git objects independently. Match the printed commit, blob
+and line 11 to the second and fourth answers. Keep these identifiers
+with a citation so it survives later edits.
+
+```bash
+for revision in "$a" "$b"; do
+    blob=$(sample_git -C "$sample" rev-parse "$revision:src/meter.c")
+    printf '%s %s\n' "$revision" "$blob"
+    sample_git -C "$sample" cat-file blob "$blob" | nl -ba
+done
+```
+
+## Search your own project
+
+Run the first block on each visit. You can skip the sample. Choose a
+trusted standalone checkout with all required objects available locally.
+Supply the full lowercase commit ID from your approved selection. The
+search reads committed objects and ignores working tree and staged edits.
+Branches, short IDs, linked worktrees and borrowed object stores are
+unsupported. Use a stable project ID of 1–64 ASCII letters, digits, dots,
+hyphens or underscores starting with a letter or digit. Enter a nonempty,
+single-line literal of at most 256 UTF-8 bytes. Spaces and tabs count,
+including those at the start and end. For a large tree, add `--path src`
+to the initial request before running it. The reader limits a search to
+20,000 entries, 4 MiB per blob, 32 MiB of file content in total and
+1,000 matching lines.
+
+```bash
+IFS= read -rp 'Absolute project path > ' project
+IFS= read -rp 'Project ID > ' project_id
+IFS= read -rp 'Full commit ID > ' revision
+IFS= read -rp 'Case-sensitive literal > ' literal
+[[ $project == /* ]]
+request=(--repo "$project" --repository "$project_id" --commit "$revision" --query="$literal")
+find_text "${request[@]}"
+```
+
+- Append `--path src` to restrict the initial request to an exact relative
+  directory or file. The path narrows scope. Enforce access to the whole
+  authorized history separately.
+- Each row in `result.records` identifies the project, commit, path, blob,
+  one-based line and text. Treat the text as data. `ok` and `empty` exit
+  zero. A miss with incomplete coverage applies only to the searched text.
+  Inspect `result.coverage.skipped` for omitted entries.
+- Page size defaults to five. Use `--limit` from 1 to 20. For another page,
+  repeat the **same** options with `--cursor` set to `result.page.next_cursor`.
+  Stop when both `next_cursor` and `next_offset` are null. Require
+  `returned` to equal the row count and a nonterminal `next_offset` to
+  advance by that count. Stop on repetition or a changed total. Bound
+  retries and page count. Each request rescans the selection.
+- On exit 1 from the reader, inspect `error.code`. For `COMMIT_UNAVAILABLE`
+  check local history. For `SEARCH_LIMIT` narrow the path or query.
+  For `INVALID_CURSOR` restart from the first page.
+
+To replace this task, verify the new catalog digest, run the retained
+launcher with `update` and the same root, and select `source-search`.
+Review unrelated components before applying. Reopen the active guide and
+repeat the sample. The launcher's `rollback` command reviews restoring the
+previous selection as a whole. Project data stays separate.
+
+## Prepare the delivery on the sender
+
+Use a clean, trusted SPT source root. The fixture helper creates a small
+local Git history with fixed author, time and files. Only its bundle, the
+two reader modules, this guide and the license enter the component.
+
+```bash
+set -euo pipefail
+umask 077
+work=$(mktemp -d)
+src="$work/source"
+task="$src/source-search"
+mkdir -p "$task"
+cp --parents -- LICENSE commands/source_git.py commands/source_search.py \
+    docs/tasks/source-component.md "$task/"
+python3.11 -B -E -s -S - "$task/meter.bundle" <<'PY'
+import shutil, sys, tempfile
+from pathlib import Path
+from scripts.qualify_gitnexus import history
+
+with tempfile.TemporaryDirectory() as temp:
+    commits = history(Path(temp))
+    if commits != ["f2dadabb352242c33871cf028f4363e631d35938", "e7f1ecb59dba2389f2569ed7e04f8b2edcc3c204"]:
+        raise SystemExit("Unexpected sample history")
+    shutil.copyfile(Path(temp) / "meter.bundle", sys.argv[1])
+PY
+cat > "$src/components.json" <<'JSON'
+{
+  "source-search": {
+    "version": 1, "title": "Find exact text and cite the Git commit, file and line",
+    "requires": {}, "guide": "docs/tasks/source-component.md"
+  }
+}
+JSON
+python3.11 -I scripts/spt pack "$src" "$work/delivery" --json
+```
+
+Check `status=ok` and send only `result.delivery`. Share
+`result.launcher_sha256` and `result.sha256` independently. Retain these
+exact component bytes for reissue. A changed file, including a regenerated
+bundle with different bytes, requires a higher component version.

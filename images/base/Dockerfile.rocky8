@@ -1,0 +1,28 @@
+# Opt-in Linux x86-64 Rocky Linux 8.10 base image for modernized SPT images.
+# Build with the repository root as context:
+#   docker build -f images/base/Dockerfile.rocky8 -t localhost/spt-base-rocky8:8.10 .
+FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
+
+LABEL org.opencontainers.image.source="https://github.com/JonSmithTLT/security-platform-toolchain" \
+      org.opencontainers.image.description="SPT Rocky Linux 8.10 base image" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# Keep the resolved RPM inventory with the image so recipients can compare builds offline.
+RUN dnf -y --setopt=install_weak_deps=False install \
+        ca-certificates \
+        libstdc++ \
+        python3.11 \
+        python3.11-pip \
+        shadow-utils \
+        zlib \
+    && dnf clean all \
+    && groupadd --gid 1001 spt \
+    && useradd --uid 1001 --gid 1001 --no-create-home --home-dir /tmp/spt spt \
+    && mkdir -p /opt/spt \
+    && rpm -qa > /opt/spt/rocky8-base-rpms.txt \
+    && LC_ALL=C sort -o /opt/spt/rocky8-base-rpms.txt /opt/spt/rocky8-base-rpms.txt \
+    && chmod 0755 /opt/spt \
+    && chmod 0644 /opt/spt/rocky8-base-rpms.txt

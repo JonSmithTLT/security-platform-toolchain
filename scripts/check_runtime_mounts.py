@@ -1,0 +1,132 @@
+"""Check a trusted local Linux image with disposable private bind mounts."""
+
+import argparse
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+class Failed(Exception):
+    """A fixed diagnostic with no mounted content or paths."""
+
+
+SHELL = r"""
+set -eu
+umask 077
+uid=$(id -u)
+gid=$(id -g)
+printf '%s %s\n' "$uid" "$gid"
+[ "$uid" != 0 ] || exit 20
+[ "$(cat /probe-in/sample)" = "private input" ] || exit 21
+if [ "$1" = first ]; then
+    printf created > /probe-out/sample || exit 22
+else
+    [ "$(cat /probe-out/sample)" = edited ] || exit 23
+    printf reopened > /probe-out/sample || exit 24
+fi
+"""
+DIAGNOSTICS = {
+    20: "CONTAINER_ROOT", 21: "INPUT_UNREADABLE", 22: "OUTPUT_UNWRITABLE",
+    23: "REOPEN_FAILED", 24: "UPDATE_FAILED",
+}
+
+
+def identity(engine, mode):
+    if mode == "image":
+        return [], None
+    if mode == "mapped":
+        if engine != "podman":
+            raise Failed("MAPPING_REQUIRES_PODMAN")
+        return ["--userns=keep-id:uid=1001,gid=1001"], (1001, 1001)
+    uid, gid = os.getuid(), os.getgid()
+    flags = ["--userns=keep-id"] if engine == "podman" else []
+    return [*flags, f"--user={uid}:{gid}"], (uid, gid)
+
+
+def check_file(path, expected):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise Failed("UNEXPECTED_OUTPUT")
+    if (info.st_uid, info.st_gid) != (os.getuid(), os.getgid()):
+        raise Failed("HOST_OWNER_MISMATCH")
+    if stat.S_IMODE(info.st_mode) != 0o600:
+        raise Failed("FILE_MODE_MISMATCH")
+    if info.st_size != len(expected) or path.read_bytes() != expected:
+        raise Failed("CONTENT_MISMATCH")
+
+
+def check(engine, image, mode, parent, details):
+    if os.getuid() == 0:
+        raise Failed("USE_RECEIVING_USER")
+    if not image or image.startswith("-") or any(ch.isspace() for ch in image):
+        raise Failed("INVALID_IMAGE")
+    flags, expected = identity(engine, mode)
+    parent = parent.resolve(strict=True)
+    if ":" in str(parent) or not parent.is_dir():
+        raise Failed("INVALID_PARENT")
+    with tempfile.TemporaryDirectory(prefix="spt-access-", dir=parent) as temporary:
+        root = Path(temporary)
+        source, output = root / "input", root / "output"
+        source.mkdir(mode=0o700)
+        output.mkdir(mode=0o700)
+        sample = source / "sample"
+        sample.write_bytes(b"private input")
+        sample.chmod(0o600)
+        result = output / "sample"
+        command = [
+            engine, "run", "--rm", "--pull=never", "--network=none", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges", *flags,
+            "-v", f"{source}:/probe-in:ro,Z", "-v", f"{output}:/probe-out:rw,Z",
+            "--entrypoint", "/bin/sh", image, "-c", SHELL, "probe",
+        ]
+        observed = None
+        for step, content in [("first", b"created"), ("second", b"reopened")]:
+            proc = subprocess.run([*command, step], capture_output=True, timeout=60)
+            match = re.fullmatch(rb"([0-9]{1,10}) ([0-9]{1,10})\n", proc.stdout)
+            if not match:
+                raise Failed("CHECK_RUNTIME_IMAGE_AND_SHELL")
+            pair = (int(match[1]), int(match[2]))
+            details.update(container_uid=pair[0], container_gid=pair[1])
+            if proc.returncode:
+                raise Failed(DIAGNOSTICS.get(proc.returncode, "CONTAINER_FAILED"))
+            if (expected is not None and expected != pair) or (observed is not None and pair != observed):
+                raise Failed("CONTAINER_ID_MISMATCH")
+            observed = pair
+            check_file(result, content)
+            if step == "first":
+                result.write_bytes(b"edited")
+        result.unlink()
+        if sample.read_bytes() != b"private input":
+            raise Failed("INPUT_CHANGED")
+    return {**details, "owner_matches": True, "reopened": True, "deleted": True, "file_mode": "0600"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine", choices=("docker", "podman"), required=True)
+    parser.add_argument("--mode", choices=("image", "mapped", "host"), required=True)
+    parser.add_argument("--parent", type=Path, required=True, help="existing directory on the receiving filesystem")
+    parser.add_argument("image", help="trusted local image with /bin/sh, id and cat")
+    args = parser.parse_args()
+    details = dict(engine=args.engine, mode=args.mode, host_uid=os.getuid(), host_gid=os.getgid())
+    try:
+        result = check(args.engine, args.image, args.mode, args.parent, details)
+    except Failed as exc:
+        code = str(exc)
+    except subprocess.TimeoutExpired:
+        code = "CONTAINER_TIMEOUT"
+    except (OSError, RuntimeError):
+        code = "CHECK_ENGINE_AND_HOST_PATH"
+    else:
+        print(json.dumps({"status": "ok", "result": result, "error": None}))
+        return 0
+    print(json.dumps({"status": "error", "result": None, "error": {"code": code, **details}}))
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
