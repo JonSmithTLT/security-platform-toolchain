@@ -12,6 +12,11 @@ source /usr/local/lib/spt/logging.sh
 : "${OSV_OFFLINE:=1}"
 : "${OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY:=/osv-db}"
 : "${ARTIFACTS_DIR:=/artifacts}"
+# Optional, comma-separated: extra lockfiles as [parser:]path, read from the
+# target folder (for example requirements.txt:requirements/app.lock), and
+# folders to skip, passed to osv-scanner's --x-exclude.
+: "${OSV_LOCKFILES:=}"
+: "${OSV_EXCLUDE:=}"
 
 readonly EXIT_CLEAN=0 EXIT_FINDINGS=10 EXIT_NOT_SCANNED=20
 # osv-scanner's own codes: 0 clean, 1 vulnerabilities, 128 no package sources.
@@ -39,6 +44,11 @@ DB_LAYOUT=""
 DB_ECOSYSTEMS=""
 DB_ECOSYSTEM_COUNT=""
 DB_FETCHED_AT=""
+TARGET=""
+LOCK_ARGS=()
+LOCK_COUNT=""
+EXCLUDE_ARGS=()
+EXCLUDES=""
 OSV_RC=""
 OSV_VERSION=""
 PACKAGES=""
@@ -69,7 +79,7 @@ join_reasons() {
 
 # Keep values from the environment, the database or the scanner short and printable.
 clean_text() {
-    local text="${1//[^A-Za-z0-9_.,:;()+@\/ -]/?}"
+    local text="${1//[^A-Za-z0-9_.,:;()+@*\/ -]/?}"
     printf '%s' "${text:0:${2:-80}}"
 }
 
@@ -89,6 +99,8 @@ write_job_report() {
     [[ -n "${DB_ECOSYSTEM_COUNT}" ]] && args+=(--extra "db_ecosystem_count=${DB_ECOSYSTEM_COUNT}")
     [[ -n "${DB_ECOSYSTEMS}" ]] && args+=(--extra-string "db_ecosystems=${DB_ECOSYSTEMS}")
     [[ -n "${DB_FETCHED_AT}" ]] && args+=(--extra-string "db_fetched_at=${DB_FETCHED_AT}")
+    [[ -n "${LOCK_COUNT}" ]] && args+=(--extra "extra_lockfile_count=${LOCK_COUNT}")
+    [[ -n "${EXCLUDES}" ]] && args+=(--extra-string "excluded=${EXCLUDES}")
     [[ -n "${PACKAGES}" ]] && args+=(--extra "package_count=${PACKAGES}")
     [[ -n "${AFFECTED}" ]] && args+=(--extra "affected_package_count=${AFFECTED}")
     [[ -n "${VULNS}" ]] && args+=(--extra "vulnerability_count=${VULNS}")
@@ -175,6 +187,57 @@ elif [[ -z "$(find "${TARGET_REPO}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/
     else
         not_scanned "target folder is empty: ${TARGET_REPO}"
     fi
+else
+    TARGET=$(cd "${TARGET_REPO}" && pwd -P)
+fi
+
+# ── Extra lockfiles and exclusions ─────────────────────────────────────────
+trim() {
+    local text="$1"
+    text="${text#"${text%%[![:space:]]*}"}"
+    printf '%s' "${text%"${text##*[![:space:]]}"}"
+}
+
+if [[ -n "${TARGET}" && -n "${OSV_LOCKFILES//[[:space:],]/}" ]]; then
+    IFS=',' read -r -a ENTRIES <<< "${OSV_LOCKFILES}"
+    LOCK_COUNT=0
+    for ENTRY in "${ENTRIES[@]}"; do
+        ENTRY=$(trim "${ENTRY}")
+        [[ -n "${ENTRY}" ]] || continue
+        PARSER=""
+        LOCK="${ENTRY}"
+        if [[ "${ENTRY}" == *:* ]]; then
+            PARSER="${ENTRY%%:*}"
+            LOCK="${ENTRY#*:}"
+        fi
+        SHOWN=$(clean_text "${ENTRY}" 200)
+        [[ "${LOCK}" == /* ]] || LOCK="${TARGET}/${LOCK}"
+        if [[ "${ENTRY}" == *:* && -z "${PARSER}" ]]; then
+            not_scanned "OSV_LOCKFILES entry has no parser before ':': ${SHOWN}"
+        elif ! REAL=$(realpath -e -- "${LOCK}" 2>/dev/null); then
+            not_scanned "OSV_LOCKFILES entry not found: ${SHOWN}"
+        elif [[ "${REAL}" != "${TARGET}/"* ]]; then
+            not_scanned "OSV_LOCKFILES entry is outside ${TARGET_REPO}: ${SHOWN}"
+        elif [[ ! -f "${REAL}" ]]; then
+            not_scanned "OSV_LOCKFILES entry is not a file: ${SHOWN}"
+        elif [[ ! -r "${REAL}" ]]; then
+            not_scanned "OSV_LOCKFILES entry is not readable: ${SHOWN}"
+        else
+            LOCK_ARGS+=(--lockfile "${PARSER:+${PARSER}:}${REAL}")
+            LOCK_COUNT=$(( LOCK_COUNT + 1 ))
+        fi
+    done
+fi
+
+if [[ -n "${OSV_EXCLUDE//[[:space:],]/}" ]]; then
+    IFS=',' read -r -a PATTERNS <<< "${OSV_EXCLUDE}"
+    for PATTERN in "${PATTERNS[@]}"; do
+        PATTERN=$(trim "${PATTERN}")
+        [[ -n "${PATTERN}" ]] || continue
+        EXCLUDE_ARGS+=(--x-exclude "${PATTERN}")
+        EXCLUDES+="${EXCLUDES:+,}${PATTERN}"
+    done
+    EXCLUDES=$(clean_text "${EXCLUDES}" 400)
 fi
 
 # ── Database ───────────────────────────────────────────────────────────────
@@ -226,7 +289,6 @@ if (( ${#REASONS[@]} == 0 )); then
         not_scanned "osv-scanner is not installed"
         finish
     fi
-    TARGET=$(cd "${TARGET_REPO}" && pwd -P)
     OSV_VERSION=$(osv-scanner --version 2>/dev/null | sed -n 's/^osv-scanner version: //p' | head -n 1 || true)
     OSV_VERSION=$(clean_text "${OSV_VERSION}" 40)
     # The image's own empty policy, so osv-scanner.toml files in the target
@@ -240,6 +302,8 @@ if (( ${#REASONS[@]} == 0 )); then
         --config "${WORK}/osv-scanner.toml" \
         --format json \
         --output-file "${RAW_OUT}" \
+        "${LOCK_ARGS[@]}" \
+        "${EXCLUDE_ARGS[@]}" \
         "${TARGET}" 2>&1 | tee -a "${LOG_FILE}" "${WORK}/osv.log" >&2
     OSV_RC=${PIPESTATUS[0]}
     set -e
@@ -287,8 +351,8 @@ if (( ${#REASONS[@]} == 0 )); then
 fi
 
 # ── Tool result ────────────────────────────────────────────────────────────
-# One finding per package and vulnerability; the aliases of a vulnerability
-# make one finding. A vulnerability without a CVSS score is "medium", with
+# One finding per lockfile, package and vulnerability; the aliases of a
+# vulnerability make one finding. A vulnerability without a CVSS score is "medium", with
 # severity_known false.
 if (( ${#REASONS[@]} == 0 )); then
     if ! jq --arg target "${TARGET}" --arg version "${OSV_VERSION}" '
@@ -310,7 +374,7 @@ if (( ${#REASONS[@]} == 0 )); then
           | (($vulns | map(select(.id == $id)) | first) // {}) as $vuln
           | ([($group.aliases // [])[] | strings | select(startswith("CVE-"))] | first) as $cve
           | {
-              id: "osv-scanner:\($pkg.ecosystem // "")/\($pkg.name // "")@\($pkg.version // ""):\($id)",
+              id: "osv-scanner:\($file):\($pkg.ecosystem // "")/\($pkg.name // "")@\($pkg.version // ""):\($id)",
               title: "\($pkg.name // "") \($pkg.version // ""): \($vuln.summary // $id)",
               severity: (if $level == "unknown" then "medium" else $level end),
               severity_known: ($level != "unknown"),

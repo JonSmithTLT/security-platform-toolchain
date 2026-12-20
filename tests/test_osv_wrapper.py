@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import runpy
 import shutil
 import sys
 from pathlib import Path
@@ -104,10 +105,12 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
                  db_ecosystem_count=1, db_ecosystems="PyPI", osv_scanner_version="2.8.0",
                  offline_db_cache=str(scan.db))
     assert "reason" not in job and "db_fetched_at" not in job
+    assert "extra_lockfile_count" not in job and "excluded" not in job
     (call,) = calls
     args, cache, zips, config_size, _ = call.split("|")
     assert args.startswith("scan source --recursive --offline --config ")
     assert "--format json --output-file " in args and "--offline-vulnerabilities" not in args
+    assert "--lockfile" not in args and "--x-exclude" not in args
     assert args.endswith(" " + str(scan.target.resolve()))
     # The database is read in place; the target's osv-scanner.toml is replaced by an empty one.
     assert cache == str(scan.db) and zips == "PyPI/all.zip " and config_size == "0"
@@ -124,13 +127,75 @@ def test_findings_exit_10_with_one_finding_per_vulnerability(scan):
     assert job["results"] == result
     assert result["summary"] == {"total": 2, "critical": 1, "high": 0, "medium": 1, "low": 0, "info": 0}
     first, second = result["findings"]
-    smoke.expect(first, id="osv-scanner:PyPI/requests@2.19.0:SPT-TEST-0001", rule_id="SPT-TEST-0001",
+    smoke.expect(first, id="osv-scanner:requirements.txt:PyPI/requests@2.19.0:SPT-TEST-0001", rule_id="SPT-TEST-0001",
                  severity="critical", severity_known=True, cve="CVE-2099-0001",
                  title="requests 2.19.0: First test advisory", location={"file": "requirements.txt"})
     smoke.expect(second, rule_id="SPT-TEST-0002", severity="medium", severity_known=False)
     assert "cve" not in second
     log = (scan.out / "logs/osv-scanner.log").read_text(encoding="utf-8")
     assert "requests 2.19.0 SPT-TEST-0001 critical (requirements.txt)" in log
+
+
+def test_extra_lockfiles_and_exclusions_are_passed_to_the_scanner(scan):
+    (scan.target / "requirements").mkdir()
+    (scan.target / "requirements/app.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    (scan.target / "sub").mkdir()
+    (scan.target / "sub/other.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    proc, job, calls = scan(OSV_LOCKFILES=" requirements.txt:requirements/app.lock, ,sub/other.lock,",
+                            OSV_EXCLUDE="examples, g:**/fixtures")
+    assert proc.returncode == 0, proc.stderr
+    smoke.expect(job, status="success", extra_lockfile_count=2, excluded="examples,g:**/fixtures")
+    (call,) = calls
+    target = str(scan.target.resolve())
+    assert call.split("|")[0].endswith(
+        f" --lockfile requirements.txt:{target}/requirements/app.lock --lockfile {target}/sub/other.lock"
+        f" --x-exclude examples --x-exclude g:**/fixtures {target}")
+
+
+@pytest.mark.parametrize("entry,reason", [
+    ("missing.lock", "entry not found: missing.lock"),
+    ("requirements.txt:../outside.lock", "entry is outside"),
+    ("sub", "entry is not a file: sub"),
+    (":requirements.txt", "has no parser before ':'"),
+])
+def test_bad_extra_lockfiles_stop_before_scanning(scan, entry, reason):
+    (scan.target / "sub").mkdir()
+    (scan.target.parent / "outside.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    proc, job, calls = scan(OSV_LOCKFILES=f"requirements.txt,{entry}")
+    assert proc.returncode == 20 and calls == []
+    smoke.expect(job, status="error")
+    assert reason in job["reason"]
+
+
+TWO_FILES = json.dumps({"results": [{
+    "source": {"path": f"@TARGET@/{name}/requirements.txt", "type": "lockfile"},
+    "packages": [{
+        "package": {"name": "requests", "version": "2.19.0", "ecosystem": "PyPI"},
+        "groups": [{"ids": ["SPT-TEST-0001"], "aliases": ["SPT-TEST-0001"], "max_severity": "7.5"}],
+        "vulnerabilities": [{"id": "SPT-TEST-0001", "summary": "First test advisory"}],
+    }],
+} for name in ("a", "b")]})
+
+
+def test_the_same_package_in_two_lockfiles_gives_two_findings(scan):
+    proc, job, _ = scan(FAKE_RC="1", FAKE_REPORT=TWO_FILES)
+    assert proc.returncode == 10
+    smoke.expect(job, affected_package_count=2, vulnerability_count=2)
+    ids = [finding["id"] for finding in tool_result(scan)["findings"]]
+    assert ids == ["osv-scanner:a/requirements.txt:PyPI/requests@2.19.0:SPT-TEST-0001",
+                   "osv-scanner:b/requirements.txt:PyPI/requests@2.19.0:SPT-TEST-0001"]
+
+
+def test_the_result_normalizer_keeps_the_image_findings(scan):
+    proc, _, _ = scan(FAKE_RC="1", FAKE_REPORT=VULN)
+    assert proc.returncode == 10
+    normalizers = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+    tool, normalized = normalizers["normalize_osv"](scan.out / "results/osv-scanner/raw/osv-scanner.json")
+    image = tool_result(scan)
+    assert tool == "osv-scanner" and normalized["summary"] == image["summary"]
+    assert [f["rule_id"] for f in normalized["findings"]] == [f["rule_id"] for f in image["findings"]]
+    assert [f["severity"] for f in normalized["findings"]] == [f["severity"] for f in image["findings"]]
+    assert {f["location"]["file"] for f in normalized["findings"]} == {str(scan.target.resolve() / "requirements.txt")}
 
 
 def test_the_data_bundle_layout_is_read_through_a_link(scan):
@@ -248,6 +313,15 @@ def test_unreadable_target_is_not_a_clean_result(scan):
         scan.target.chmod(0o700)
     assert proc.returncode == 20 and calls == []
     assert "target folder is not readable" in job["reason"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs a file the test user cannot read")
+def test_unreadable_extra_lockfile_is_not_a_clean_result(scan):
+    (scan.target / "app.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    (scan.target / "app.lock").chmod(0)
+    proc, job, calls = scan(OSV_LOCKFILES="requirements.txt:app.lock")
+    assert proc.returncode == 20 and calls == []
+    assert "entry is not readable: requirements.txt:app.lock" in job["reason"]
 
 
 def test_image_pins_a_checked_release():

@@ -53,7 +53,9 @@ as a polished production distribution.
   ecosystems were checked.
 - OSV Scanner reads lockfiles and some manifests by name. Files with other
   names are not scanned. For example, pip-compile output named `*.lock` is
-  not recognised.
+  not recognised: name such files in `OSV_LOCKFILES`.
+- Manifest entries without an exact version, such as `requests>=2.0`, are
+  counted as read but cannot be matched.
 - For C and C++, only `conan.lock` is read. A folder with only C or C++
   sources gives 20 (no package sources). Public OSV data had no `ConanCenter`
   ecosystem when checked in December 2026.
@@ -61,11 +63,12 @@ as a polished production distribution.
   their transitive dependencies. Scan lockfiles.
 - The image does not check the age of the database. The job report shows the
   fetch date when the fetcher's `metadata.json` is present.
-- The result normalizer reads a flat OSV report shape. OSV Scanner 2 nests
-  vulnerabilities under `packages`, so the normalizer finds none in this
-  image's `raw/osv-scanner.json`, and it writes that result over
-  `results/osv-scanner/tool-result.json`. Do not run it over this image's
-  results; read the image's own `tool-result.json`.
+- The result normalizer reads both the flat and the OSV Scanner 2 report
+  shapes. Run over this image's results, it writes its own
+  `results/osv-scanner/tool-result.json` over the image's. It gives one
+  finding per OSV record, not per group of aliases, so its counts can be
+  higher, and it has no `severity_known`. Keep a copy of the image's file if
+  you need those.
 
 ## Package Lists and Vulnerability Scans
 

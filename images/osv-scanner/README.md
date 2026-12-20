@@ -24,8 +24,27 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 |----------|---------|-------------|
 | `TARGET_REPO` | `/workspace` | Folder to scan |
 | `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` | `/osv-db` | OSV database folder. See [Database](#database). |
-| `OSV_OFFLINE` | `1` | Kept for old callers. Any value other than `1` or `true` gives 20. |
+| `OSV_OFFLINE` | `1` | Kept for old callers. Values other than `1`, `true` or `yes` (any case) give 20. |
+| `OSV_LOCKFILES` | (none) | Optional, comma-separated. Extra files to read as `[parser:]path`, for files OSV Scanner does not recognise by name. See [Extra lockfiles](#extra-lockfiles). |
+| `OSV_EXCLUDE` | (none) | Optional, comma-separated. Folders to skip, passed to OSV Scanner's `--x-exclude`. |
 | `ARTIFACTS_DIR` | `/artifacts` | Output directory |
+
+### Extra lockfiles
+
+OSV Scanner finds lockfiles by name. To read a file with another name, give
+the parser and the path in `OSV_LOCKFILES`. A relative path is read from
+`TARGET_REPO`. For example, pip-compile output named `*.lock`:
+
+```bash
+-e OSV_LOCKFILES=requirements.txt:requirements/app.lock,requirements.txt:requirements/dev.lock
+```
+
+Each file must be inside `TARGET_REPO`. A missing, unreadable or outside file
+gives 20. Paths cannot contain commas.
+
+`OSV_EXCLUDE` takes folder names relative to `TARGET_REPO` (`examples` skips
+the top-level `examples/` only), `g:` globs (`g:**/fixtures` skips every
+`fixtures/`) or `r:` regular expressions.
 
 ## Exit codes
 
@@ -47,6 +66,8 @@ The image gives 20 when:
   still checked, but the result is incomplete;
 - OSV Scanner finds no package sources (its own exit code 128). This includes a
   C or C++ folder without a `conan.lock`;
+- an `OSV_LOCKFILES` entry is missing, unreadable, not a file or outside the
+  folder;
 - OSV Scanner cannot read a file, fails, or writes no readable report;
 - OSV Scanner's exit code disagrees with its report;
 - `OSV_OFFLINE` asks for online mode;
@@ -82,7 +103,7 @@ $ARTIFACTS_DIR/
 ├── job-report.json            # status, exit_code, reason, counts, database
 ├── logs/osv-scanner.log       # OSV Scanner's log and the findings
 └── results/osv-scanner/
-    ├── tool-result.json       # one finding per package and vulnerability
+    ├── tool-result.json       # one finding per lockfile, package and vulnerability
     └── raw/
         └── osv-scanner.json   # OSV Scanner JSON report
 ```
@@ -95,6 +116,8 @@ The job report records:
 - `exit_code` and, when the status is `error`, `reason`;
 - `osv_scanner_exit_code` and `osv_scanner_version`;
 - `package_count`: packages read from the lockfiles;
+- `extra_lockfile_count` and `excluded`, when `OSV_LOCKFILES` or `OSV_EXCLUDE`
+  is set;
 - `affected_package_count` and `vulnerability_count`. A vulnerability and its
   aliases count once per package;
 - `offline_db_cache`, `db_layout`, `db_ecosystem_count`, `db_ecosystems` and
@@ -103,6 +126,9 @@ The job report records:
 In `tool-result.json`, the severity comes from the highest CVSS score of the
 vulnerability: 9.0 and up is critical, 7.0 high, 4.0 medium, below 4.0 low. A
 vulnerability without a CVSS score is `medium`, with `severity_known: false`.
+A finding's `id` is `osv-scanner:<file>:<ecosystem>/<name>@<version>:<vulnerability>`,
+with the file relative to `TARGET_REPO`, so the same package in two lockfiles
+gives two findings.
 
 ## What the scan trusts
 
@@ -111,7 +137,10 @@ vulnerability without a CVSS score is `medium`, with `severity_known: false`.
 - By default, OSV Scanner skips files that a `.gitignore` in the folder
   ignores. The image keeps that default.
 - Only files that OSV Scanner recognises are read, mostly lockfiles. Other
-  names are not scanned, even if they hold pinned versions.
+  names are not scanned, even if they hold pinned versions. Name them in
+  `OSV_LOCKFILES`.
+- Entries without an exact version, such as `requests>=2.0`, are counted in
+  `package_count` but cannot be matched. Pin them or scan a lockfile.
 - With `--offline`, OSV Scanner does not use deps.dev, so it cannot resolve
   manifests to their transitive dependencies. Scan lockfiles.
 - For C and C++, only `conan.lock` is read. `conanfile.txt` is ignored.
@@ -130,7 +159,7 @@ option that its wrapper passed.
 | Did not scan | `failure`, 0 vulnerabilities | `error`, a `reason`, exit 20 |
 | Database layout | `osv-scanner/` only, which 2.8.0 cannot read | `osv-scalibr/` or `osv-scanner/` |
 | `vulnerability_count` | Each alias counted | Each vulnerability once per package |
-| `tool-result.json` | No findings; every count "high" | One finding per vulnerability, severity from CVSS |
+| `tool-result.json` | No findings; every count "high" | One finding per lockfile, package and vulnerability, severity from CVSS |
 | `raw/osv-scanner.json` | `{"results":[]}` when nothing ran | Only what OSV Scanner wrote |
 | `offline` in the job report | `1` | `true` |
 | Source `osv-scanner.toml` | Would have been honoured | Ignored |

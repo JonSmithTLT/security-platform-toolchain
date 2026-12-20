@@ -79,9 +79,9 @@ def test_batch_converts_golden_reports_and_retains_every_input(tmp_path):
     out = tmp_path / "converted"
     summary = convert(source, out)
     assert contents(source) == before
-    assert summary["normalized_count"] == summary["finding_count"] == 9
+    assert summary["normalized_count"] == summary["finding_count"] == 10
     assert summary["errors"] == []
-    assert len({row["output"] for row in summary["normalized"]}) == 9
+    assert len({row["output"] for row in summary["normalized"]}) == 10
     assert {row["input"] for row in summary["normalized"]} == {
         row["raw_source"] for row in read(out / RESULT / "tool-result.json")["findings"]
     }

@@ -97,7 +97,8 @@ indicators, and scanner fixtures. See `SECURITY_NOTES.md`.
 Mount the data read-only into tools:
 
 ```bash
-docker run --rm --network none \
+mkdir -p artifacts
+docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v /opt/spt-data/sources/osv:/osv-db:ro \
   -v "$PWD/project:/workspace:ro" \
   -v "$PWD/artifacts:/artifacts" \
@@ -144,7 +145,7 @@ sources can be overridden through environment variables.
 | `CODEQL_IMAGE` | CodeQL image used for pack downloads. Default: `$REGISTRY/spt-codeql:$TAG` |
 | `CODEQL_USE_DOCKER` | Use Docker for CodeQL pack downloads when available. Default: `auto`; set `0` to force local `codeql` |
 | `OSV_FETCH_MODE` | OSV DB fetch mode. Default: `direct`; set `scanner` to use local `osv-scanner` |
-| `OSV_ECOSYSTEMS` | Optional space-separated OSV ecosystems to fetch. Default: all ecosystems from OSV |
+| `OSV_ECOSYSTEMS` | Optional comma-separated OSV ecosystems to fetch, for example `PyPI,npm`. Names can contain spaces, such as `Rocky Linux`. Default: all ecosystems from OSV |
 | `LADYBUG_EXTENSION_VERSION` | Backward-compatible single LadybugDB extension version. Default: `v0.15.0` |
 | `LADYBUG_EXTENSION_VERSIONS` | Space-separated LadybugDB extension versions. Default: `v0.15.0` |
 | `LADYBUG_EXTENSION_PLATFORM` | LadybugDB extension platform. Default: `linux_amd64` |

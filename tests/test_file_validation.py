@@ -254,8 +254,8 @@ def test_secrets_smoke_needs_the_findings_exit_code(tmp_path, installed, code, v
 
 
 def osv_producer(root, code):
-    finding = dict(id="osv-scanner:PyPI/requests@2.31.0:SPT-SMOKE-0001", title="requests 2.31.0", severity="high",
-                   rule_id="SPT-SMOKE-0001", location={"file": "requirements.txt"})
+    finding = dict(id="osv-scanner:requirements.txt:PyPI/requests@2.31.0:SPT-SMOKE-0001", title="requests 2.31.0",
+                   severity="high", rule_id="SPT-SMOKE-0001", location={"file": "requirements.txt"})
     result = dict(schema_version="1.0.0", tool="osv-scanner", findings=[finding])
     producer(root, "functional-osv-scanner", "osv-scanner", primary=False, status="failure", exit_code=code,
              osv_scanner_exit_code=1, package_count=1, affected_package_count=1, vulnerability_count=1,

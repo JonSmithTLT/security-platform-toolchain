@@ -148,6 +148,7 @@ secrets_status=0
 secrets_head="$(git -C "${ROOT_DIR}" rev-parse --verify -q HEAD || true)"
 secrets_command="docker run spt-secrets on a clean export of HEAD ${secrets_head:-(no commit)}"
 git -C "${ROOT_DIR}" archive --format=tar HEAD | tar -xf - -C "${secrets_source}" || secrets_status=$?
+export_status=${secrets_status}
 if (( secrets_status == 0 )); then
     docker run --rm --network none --user "$(id -u):$(id -g)" \
         -e TARGET_REPO=/workspace \
@@ -169,8 +170,11 @@ case "${secrets_status}" in
         ;;
 esac
 
-# Scan the same clean export with the offline OSV database. Exit 10 means
-# findings were recorded as evidence; anything else but 0 failed.
+# Scan the same clean export with the offline OSV database. OSV Scanner does
+# not recognise pip-compile files named *.lock, so they are passed as
+# requirements.txt lockfiles. examples/ holds test fixtures with old pins and
+# is skipped. Exit 10 means findings were recorded as evidence; anything else
+# but 0 failed.
 if [[ -d "${OSV_DB_DIR}" ]]; then
     osv_dir="${ROOT_DIR}/${OUT_DIR}/repo/osv-scanner"
     osv_db="$(cd "${OSV_DB_DIR}" && pwd)"
@@ -178,13 +182,18 @@ if [[ -d "${OSV_DB_DIR}" ]]; then
     printf '==> %s\n' "osv scan repository"
     osv_status=0
     osv_command="docker run spt-osv-scanner on a clean export of HEAD ${secrets_head:-(no commit)} with ${OSV_DB_DIR}"
-    if [[ -z "$(find "${secrets_source}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    if (( export_status != 0 )); then
+        osv_status=1
+    elif ! osv_lockfiles="$(cd "${secrets_source}" && find requirements -type f -name '*.lock' \
+            | LC_ALL=C sort | sed 's#^#requirements.txt:#' | paste -sd, -)"; then
         osv_status=1
     else
         docker run --rm --network none --user "$(id -u):$(id -g)" \
             -e TARGET_REPO=/workspace \
             -e ARTIFACTS_DIR=/artifacts \
             -e OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/osv-db \
+            -e OSV_LOCKFILES="${osv_lockfiles}" \
+            -e OSV_EXCLUDE=examples \
             -v "${secrets_source}:/workspace:ro" \
             -v "${osv_db}:/osv-db:ro" \
             -v "${osv_dir}:/artifacts" \
