@@ -113,6 +113,7 @@ PLANTED = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifdef FUZZ
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -135,6 +136,7 @@ int main(int argc, char **argv) {
     if (!strcmp(bug, "race")) {
         pthread_t thread;
         if (pthread_create(&thread, NULL, count, NULL)) return 2;
+        usleep(10000);  // Otherwise a run in several hundred misses the race.
         count(NULL);
         pthread_join(thread, NULL);
     }

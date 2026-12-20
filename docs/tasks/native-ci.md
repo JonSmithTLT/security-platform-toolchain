@@ -205,7 +205,7 @@ that `address,undefined` can be combined. For Clang, set
   with `unexpected memory mapping`, `unable to disable ASLR` or a segmentation
   fault. On a host with `vm.mmap_rnd_bits=32`, about one run in ten started with
   GCC 8.5's ThreadSanitizer, a third to a half with GCC 16's and Clang's, and
-  four in five with MemorySanitizer. The GCC 16 and Clang runtimes try to turn
+  three in four with MemorySanitizer. The GCC 16 and Clang runtimes try to turn
   randomization off for themselves, but Docker's default seccomp profile blocks
   that `personality` call. With seccomp off, all 150 of 150 runs of those two
   compilers started, but GCC 8.5 did no better. The host administrator can set
@@ -271,7 +271,9 @@ and the error-finding tools it took 1.14 GB, or 465 MB. The additions are:
 
 The sizes are those that the packages declare. Only `llvm-symbolizer` is kept from the
 `llvm` package. The rest would add 97 MB, and CMake would switch Clang projects
-to `llvm-ar` and report link-time optimization as available. The toolset's
+to `llvm-ar` and report link-time optimization as available. The tool is copied
+to `/usr/local/bin`, so `native-rpms.txt` does not list it. Its version is that
+of `llvm-libs`. The toolset's
 `gdb` would add another 66 MB and is left out: no workflow here uses a debugger.
 
 On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers
