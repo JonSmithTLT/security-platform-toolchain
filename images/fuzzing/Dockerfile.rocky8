@@ -1,6 +1,15 @@
 # Opt-in Linux x86-64 QA native image (P7: libFuzzer, AFL++ v5.03c, triage-log, replay, fixtures).
 # honggfuzz is deferred on Rocky 8.10; ENGINE_REGISTRY in commands/qa_tools.py preserves room for expansion.
 # Build with the repository root as context.
+# The main RUN sets pipefail itself: Podman ignores SHELL when it writes OCI images (its default).
+
+# Application files, with modes normalized once (minimal Rocky 8.10 omits findutils).
+FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS app
+COPY common/emit-artifact-manifest.py /opt/spt/common/
+COPY commands/qa_native.py commands/qa_tools.py /opt/spt/commands/
+COPY examples/qa/native/ /opt/spt/examples/qa/native/
+RUN /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
+
 FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
 
 LABEL org.opencontainers.image.description="SPT Rocky Linux 8.10 QA native image (libFuzzer, AFL++, triage, replay, fixtures)"
@@ -8,12 +17,14 @@ LABEL org.opencontainers.image.description="SPT Rocky Linux 8.10 QA native image
 ARG AFLPP_COMMIT=dbaf11913c1b2702dee5b4d3dcfffd52f1defe50
 ARG AFLPP_SHA256=d5f4f72c830526654bebbc637f6164a93c22d7309ce8ba73979abadc42ce5974
 
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
 # The connected builder installs signed Rocky 8.10 RPMs and builds pinned AFL++ v5.03c (source-only LLVM mode).
+# llvm-devel is needed only to build AFL++: removing it in the same RUN also removes the packages it pulled in
+# (llvm-static, llvm-test, llvm-googletest, libzstd-devel, cmake-filesystem), so they never reach a layer.
+# Every run-time tool is installed explicitly, so dnf does not remove it with them.
 # The GCC plugin (afl-gcc-fast) is built with GCC 8.5. AFL++ 5.03c's coroutine check reads a field that
 # only exists from GCC 10, and GCC 8 has no coroutines, so the check is replaced with false.
-RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
+RUN set -euo pipefail \
+    && dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         binutils \
         clang \
         compiler-rt \
@@ -49,20 +60,19 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
     && CC=clang CXX=clang++ LLVM_CONFIG=llvm-config NO_NYX=1 make -C /tmp/aflpp -j"$(nproc)" source-only \
     && make -C /tmp/aflpp -f GNUmakefile.gcc_plugin CC=gcc CXX=g++ \
     && make -C /tmp/aflpp PREFIX=/usr/local install \
-    && mkdir -p /opt/spt/examples/qa/native \
-    && afl-fuzz --version > /opt/spt/afl-version.txt \
     && rm -rf /tmp/aflpp /tmp/aflpp.tar.gz \
+    && dnf -y --disablerepo='*' remove llvm-devel \
+    && dnf clean all \
+    && mkdir -p /opt/spt \
+    && afl-fuzz --version > /opt/spt/afl-version.txt \
     && groupadd --gid 1001 spt \
     && useradd --uid 1001 --gid spt --no-create-home --home-dir /tmp/spt spt \
     && rpm -qa > /opt/spt/qa-native-rpms.txt \
-    && LC_ALL=C sort -o /opt/spt/qa-native-rpms.txt /opt/spt/qa-native-rpms.txt
+    && LC_ALL=C sort -o /opt/spt/qa-native-rpms.txt /opt/spt/qa-native-rpms.txt \
+    && chmod 0755 /opt/spt \
+    && chmod 0644 /opt/spt/afl-version.txt /opt/spt/qa-native-rpms.txt
 
-COPY common/emit-artifact-manifest.py /opt/spt/common/
-COPY commands/qa_native.py commands/qa_tools.py /opt/spt/commands/
-COPY examples/qa/native/ /opt/spt/examples/qa/native/
-
-# Minimal Rocky 8.10 omits findutils; normalize permissions with Python 3.11.
-RUN /usr/bin/python3.11 -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
+COPY --from=app /opt/spt/ /opt/spt/
 
 WORKDIR /opt/spt
 ENV HOME=/tmp/spt \
