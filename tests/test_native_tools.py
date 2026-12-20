@@ -17,6 +17,11 @@ from commands import native_ci, native_tools
 SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
 
 
+GCC8_GCDA = b"adcgR58A"
+GCC16_GCDA = b"adcg 26B"
+GCOV_TOOLS = {"A8": ("/usr/bin/gcov", "8.5.0"), "B6": ("/toolset-16/gcov", "16.2.1")}
+
+
 def _validate(schema_name: str, data: dict) -> None:
     schema = json.loads((SCHEMAS / f"{schema_name}.schema.json").read_text(encoding="utf-8"))
     Draft7Validator(schema).validate(data)
@@ -39,6 +44,20 @@ def test_parse_gcov_text_hits_misses_and_nonexec():
     assert lines == {1: 1, 2: 1, 3: 0, 5: 1, 6: 0}
 
 
+def test_parse_gcov_text_keeps_template_totals():
+    sample = "\n".join([
+        "        -:    0:Source:/tmp/src/t.h",
+        "        1*:    4:    return value;",
+        "------------------",
+        "f<int>(int):",
+        "        1:    4:    return value;",
+        "------------------",
+        "f<char>(char):",
+        "    #####:    4:    return value;",
+    ])
+    assert native_tools.parse_gcov_text(sample)[1] == {4: 1}
+
+
 def test_collect_gcov_coverage_missing_gcda_errors(tmp_path):
     log = io.StringIO()
     with pytest.raises(native_tools.CoverageMissingError, match="no .gcda"):
@@ -51,11 +70,11 @@ def test_collect_gcov_coverage_aggregates_and_writes_lcov(tmp_path, monkeypatch)
     (source_root / "sum.c").write_text("int sum(int a,int b){return a+b;}\n", encoding="utf-8")
     build_root = source_root / "build"
     build_root.mkdir()
-    (build_root / "sum.gcda").write_bytes(b"fake")
+    (build_root / "sum.gcda").write_bytes(GCC8_GCDA)
     raw_dir = tmp_path / "raw"
 
     def fake_run(cmd, cwd, **kwargs):
-        assert cmd[0] == "gcov"
+        assert cmd[0] == "/usr/bin/gcov"
         gcov_out = Path(cwd) / "sum.c.gcov"
         gcov_out.write_text(
             f"        -:    0:Source:{source_root / 'sum.c'}\n"
@@ -66,9 +85,11 @@ def test_collect_gcov_coverage_aggregates_and_writes_lcov(tmp_path, monkeypatch)
         )
         return subprocess.CompletedProcess(cmd, 0)
 
+    monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
     monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
     summary = native_tools.collect_gcov_coverage(build_root, source_root, raw_dir, io.StringIO())
     assert summary == {
+        "gcov_versions": ["8.5.0"],
         "gcda_count": 1,
         "lines_hit": 2,
         "lines_missed": 1,
@@ -143,6 +164,7 @@ def test_run_source_analysis_runs_clang_tidy_and_skips_build_dir(tmp_path, monke
     (src_root / "build/generated.c").write_text("int g(void){return 0;}\n", encoding="utf-8")
     (src_root / "build/compile_commands.json").write_text("[]", encoding="utf-8")
     seen_tidy = []
+    headers = Path("/opt/rh/gcc-toolset-16/root/usr/lib/gcc/x86_64-redhat-linux/16")
 
     def fake_run(cmd, **kwargs):
         if cmd[0] == "cppcheck":
@@ -166,6 +188,13 @@ def test_run_source_analysis_runs_clang_tidy_and_skips_build_dir(tmp_path, monke
         src_root, src_root / "build", tmp_path / "raw", io.StringIO(),
         exclude_dirs=(src_root / "build",),
     )
+    assert not any("gcc-install-dir" in arg for arg in seen_tidy)
+    seen_tidy.clear()
+    summary, _ = native_tools.run_source_analysis(
+        src_root, src_root / "build", tmp_path / "raw16", io.StringIO(),
+        exclude_dirs=(src_root / "build",), gcc_install_dir=headers,
+    )
+    assert f"--extra-arg=--gcc-install-dir={headers}" in seen_tidy
     assert summary["completeness"] == "complete"
     assert summary["clang_tidy"] == "ran"
     assert summary["clang_tidy_diagnostics"] == 2
@@ -193,8 +222,9 @@ def test_collect_gcov_coverage_isolates_shared_headers_and_fails_on_error(tmp_pa
     (source_root / "common.h").write_text("static inline int f(int x){return x?1:0;}\n", encoding="utf-8")
     build_root = source_root / "build"
     build_root.mkdir()
-    (build_root / "a.gcda").write_bytes(b"a")
-    (build_root / "b.gcda").write_bytes(b"b")
+    (build_root / "a.gcda").write_bytes(GCC8_GCDA)
+    (build_root / "b.gcda").write_bytes(GCC8_GCDA)
+    monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
     cwds = []
 
     def fake_run(cmd, cwd, **kwargs):
@@ -215,6 +245,113 @@ def test_collect_gcov_coverage_isolates_shared_headers_and_fails_on_error(tmp_pa
     monkeypatch.setattr(native_tools.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1))
     with pytest.raises(native_tools.CoverageMissingError, match="gcov failed"):
         native_tools.collect_gcov_coverage(build_root, source_root, tmp_path / "raw2", io.StringIO())
+
+
+def test_gcov_follows_the_compiler_that_wrote_each_file(tmp_path, monkeypatch):
+    (tmp_path / "old.gcda").write_bytes(GCC8_GCDA)
+    (tmp_path / "new.gcda").write_bytes(GCC16_GCDA)
+    (tmp_path / "new.gcno").write_bytes(b"oncg 26B")
+    used = {}
+
+    def fake_run(cmd, cwd, **kwargs):
+        used[Path(cmd[-1]).name] = cmd[0]
+        (Path(cwd) / "x.gcov").write_text(f"-:0:Source:{tmp_path / 'x.c'}\n1:1:int x;\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
+    monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
+    summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", io.StringIO())
+    assert used == {"old.gcda": "/usr/bin/gcov", "new.gcda": "/toolset-16/gcov"}
+    assert summary["gcov_versions"] == ["16.2.1", "8.5.0"]
+
+
+@pytest.mark.parametrize("gcda,gcno,reason", [
+    (b"adcg*11B", b"oncg*11B", "no matching gcov for a.gcda .*B11.*available gcov versions: 8.5.0, 16.2.1"),
+    (GCC16_GCDA, b"oncgR58A", "different compiler versions"),
+])
+def test_unmatched_coverage_fails_before_gcov_runs(tmp_path, monkeypatch, gcda, gcno, reason):
+    (tmp_path / "a.gcda").write_bytes(gcda)
+    if gcno:
+        (tmp_path / "a.gcno").write_bytes(gcno)
+    monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
+    monkeypatch.setattr(native_tools.subprocess, "run", lambda *a, **k: pytest.fail("gcov must not run"))
+    with pytest.raises(native_tools.CoverageMissingError, match=reason):
+        native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", io.StringIO())
+
+
+def test_gcov_tools_are_indexed_by_their_reported_version(tmp_path, monkeypatch):
+    system = tmp_path / "gcov"
+    toolset = tmp_path / "rh/gcc-toolset-16/root/usr/bin/gcov"
+    toolset.parent.mkdir(parents=True)
+    for path, version in ((system, "8.5.0 20210514 (Red Hat 8.5.0-31)"), (toolset, "16.2.1 20260807 (Red Hat 16.2.1-1)")):
+        path.write_text(f"#!/bin/sh\necho 'gcov (GCC) {version}'\n", encoding="utf-8")
+        path.chmod(0o755)
+    monkeypatch.setattr(native_tools, "SYSTEM_GCOV", system)
+    monkeypatch.setattr(native_tools, "TOOLSETS_DIR", tmp_path / "rh")
+    assert native_tools._gcov_tools() == {"A8": (str(system), "8.5.0"), "B6": (str(toolset), "16.2.1")}
+
+
+def test_compiler_evidence_and_matching_headers(tmp_path, monkeypatch):
+    assert native_tools.detect_compilers(tmp_path) == {}
+    cmake = tmp_path / "CMakeFiles/3.26.5"
+    cmake.mkdir(parents=True)
+    toolset = "/usr/local"  # A wrapper: the version decides, not the path.
+    install_dir = tmp_path / "rh/gcc-toolset-16/root/usr/lib/gcc/x86_64-redhat-linux/16"
+    install_dir.mkdir(parents=True)
+    monkeypatch.setattr(native_tools, "TOOLSETS_DIR", tmp_path / "rh")
+    for language, path, version in (("C", "/usr/bin/cc", "8.5.0"), ("CXX", f"{toolset}/bin/g++", "16.2.1")):
+        (cmake / f"CMake{language}Compiler.cmake").write_text(
+            f'set(CMAKE_{language}_COMPILER "{path}")\nset(CMAKE_{language}_COMPILER_ARG1 "")\n'
+            f'set(CMAKE_{language}_COMPILER_ID "GNU")\nset(CMAKE_{language}_COMPILER_VERSION "{version}")\n',
+            encoding="utf-8",
+        )
+    found = native_tools.detect_compilers(tmp_path)
+    assert found == {
+        "C": {"path": "/usr/bin/cc", "id": "GNU", "version": "8.5.0"},
+        "CXX": {"path": f"{toolset}/bin/g++", "id": "GNU", "version": "16.2.1"},
+    }
+    assert native_tools.toolset_install_dir(found) == install_dir
+    # The default compiler keeps clang-tidy's own header choice.
+    assert native_tools.toolset_install_dir({"C": found["C"]}) is None
+    assert native_tools.toolset_install_dir({"CXX": {"id": "Clang", "version": "16.0.6"}}) is None
+    assert native_tools.toolset_install_dir({}) is None
+
+
+def test_object_compilers_come_from_the_objects(tmp_path, monkeypatch):
+    assert native_tools.count_object_compilers(tmp_path) == {}
+    for name in ("a.o", "b.o", "c.o"):
+        (tmp_path / name).touch()
+    dump = "\n".join([
+        "File: a.o", "String dump of section '.comment':", "  [     1]  GCC: (GNU) 16.2.1 20260807 (Red Hat 16.2.1-1)",
+        "File: b.o", "  [     1]  GCC: (GNU) 16.2.1 20260807 (Red Hat 16.2.1-1)",
+        "File: c.o", "  [     0]  clang version 22.1.8 (RESF 22.1.8-2)",
+    ])
+    monkeypatch.setattr(native_tools.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, dump))
+    assert native_tools.count_object_compilers(tmp_path) == {"Clang 22.1.8": 1, "GNU 16.2.1": 2}
+
+
+def test_unmeasured_notes_do_not_fail_a_single_compiler_build(tmp_path, monkeypatch):
+    for name, data in (("a.gcda", GCC8_GCDA), ("a.gcno", b"oncgR58A"), ("never-run.gcno", b"oncgR58A"),
+                       ("cmake_pch.hxx.gcno", b""), ("garbage.gcno", b"x"), ("empty.gcda", b"")):
+        (tmp_path / name).write_bytes(data)
+    probe = tmp_path / "CMakeFiles/3.26.5/CompilerIdC"
+    probe.mkdir(parents=True)
+    (probe / "CMakeCCompilerId.gcno").write_bytes(b"oncg 26B")
+    native_tools.require_one_compiler(tmp_path)
+
+    def fake_run(cmd, cwd, **kwargs):
+        (Path(cwd) / "x.gcov").write_text(f"-:0:Source:{tmp_path / 'x.c'}\n1:1:int x;\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
+    monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
+    summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", io.StringIO())
+    assert summary["gcov_versions"] == ["8.5.0"] and summary["gcda_count"] == 2
+    # Measured or not, a second compiler version in the same build can lose counts.
+    (tmp_path / "new.gcno").write_bytes(b"oncg 26B")
+    (tmp_path / "new.gcda").write_bytes(GCC16_GCDA)
+    with pytest.raises(native_tools.CoverageMissingError, match="mixes compiler versions .*a.gcno, new.gcno"):
+        native_tools.require_one_compiler(tmp_path)
 
 
 def test_package_fixture_deterministic_and_smoke(tmp_path):
@@ -276,7 +413,7 @@ def test_package_fixture_sanitized_template_records_sanitizers_and_skips_leak_ch
     templates = tmp_path / "templates"
     sanitized = templates / "unit-sanitized"
     sanitized.mkdir(parents=True)
-    # The fake fixture fails its smoke unless LeakSanitizer is switched off, as under --cap-drop=ALL.
+    # The fake fixture fails its smoke unless LeakSanitizer is switched off, as on a host that forbids ptrace.
     (sanitized / "build.sh").write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"

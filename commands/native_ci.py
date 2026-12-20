@@ -172,6 +172,7 @@ def execute_preset(args, raw, log, report, result):
         source = Path(scratch) / "src"
         stage_project(source)
         build_dir = None
+        compilers = {}
         steps = [
             ("configure", ["cmake", "--preset", meta["configure_preset"]]),
             ("build", ["cmake", "--build", "--preset", meta["build_preset"], "--parallel", "2"]),
@@ -185,6 +186,10 @@ def execute_preset(args, raw, log, report, result):
                 command, cwd=source, stdout=log, stderr=subprocess.STDOUT,
                 env={**os.environ, "HOME": scratch}, stdin=subprocess.DEVNULL,
             )
+            if stage == "build" and build_dir is not None:
+                # What CMake configured can differ from what ran, for example in an external sub-build.
+                report["object_compilers"] = result["object_compilers"] = (
+                    native_tools.count_object_compilers(build_dir))
             code = child.returncode
             report["exit_code"] = 128 - code if code < 0 else code
             if stage == "test":
@@ -204,9 +209,15 @@ def execute_preset(args, raw, log, report, result):
                 build_dir = find_ninja_build_dir(source)
                 if build_dir is None:
                     raise ValueError("expected a Ninja build directory below the source copy")
+                compilers = native_tools.detect_compilers(build_dir)
+                report["compilers"] = result["compilers"] = compilers
+                for language, found in compilers.items():
+                    print(f"{language} compiler: {found['id']} {found['version']} ({found['path']})",
+                          file=log, flush=True)
 
         if args.with_coverage:
             report["stage"] = "coverage"
+            native_tools.require_one_compiler(build_dir or source)
             cov = native_tools.collect_gcov_coverage(build_dir or source, source, raw, log)
             report["coverage"] = result["coverage"] = cov
         if args.with_analysis:
@@ -218,6 +229,7 @@ def execute_preset(args, raw, log, report, result):
                 log,
                 require_compile_commands=True,
                 exclude_dirs=(build_dir,) if build_dir is not None else (),
+                gcc_install_dir=native_tools.toolset_install_dir(compilers),
             )
             report["analysis"] = result["analysis"] = summary
             report["completeness"] = result["completeness"] = summary["completeness"]

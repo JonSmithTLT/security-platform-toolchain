@@ -26,6 +26,37 @@
       "name": "coverage",
       "inherits": "debug",
       "cacheVariables": {"NATIVE_COVERAGE": "ON"}
+    },
+    {
+      "name": "gcc-toolset-16",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "/opt/rh/gcc-toolset-16/root/usr/bin/gcc",
+        "CMAKE_CXX_COMPILER": "/opt/rh/gcc-toolset-16/root/usr/bin/g++",
+        "EXPECTED_GCC_MAJOR": "16"
+      }
+    },
+    {
+      "name": "debug-gcc16",
+      "inherits": ["gcc-toolset-16", "debug"]
+    },
+    {
+      "name": "sanitized-gcc16",
+      "inherits": ["gcc-toolset-16", "sanitized"]
+    },
+    {
+      "name": "coverage-gcc16",
+      "inherits": ["gcc-toolset-16", "coverage"]
+    },
+    {
+      "name": "lld-gcc16",
+      "inherits": "debug-gcc16",
+      "cacheVariables": {"CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld"}
+    },
+    {
+      "name": "wrong-compiler",
+      "inherits": "debug",
+      "cacheVariables": {"EXPECTED_GCC_MAJOR": "16"}
     }
   ],
   "buildPresets": [
@@ -33,13 +64,23 @@
     {"name": "sanitized", "configurePreset": "sanitized"},
     {"name": "failing", "configurePreset": "failing"},
     {"name": "empty", "configurePreset": "empty"},
-    {"name": "coverage", "configurePreset": "coverage"}
+    {"name": "coverage", "configurePreset": "coverage"},
+    {"name": "debug-gcc16", "configurePreset": "debug-gcc16"},
+    {"name": "sanitized-gcc16", "configurePreset": "sanitized-gcc16"},
+    {"name": "coverage-gcc16", "configurePreset": "coverage-gcc16"},
+    {"name": "lld-gcc16", "configurePreset": "lld-gcc16"},
+    {"name": "wrong-compiler", "configurePreset": "wrong-compiler"}
   ],
   "testPresets": [
     {"name": "debug", "configurePreset": "debug"},
     {"name": "sanitized", "configurePreset": "sanitized"},
     {"name": "failing", "configurePreset": "failing"},
     {"name": "empty", "configurePreset": "empty"},
-    {"name": "coverage", "configurePreset": "coverage"}
+    {"name": "coverage", "configurePreset": "coverage"},
+    {"name": "debug-gcc16", "configurePreset": "debug-gcc16"},
+    {"name": "sanitized-gcc16", "configurePreset": "sanitized-gcc16"},
+    {"name": "coverage-gcc16", "configurePreset": "coverage-gcc16"},
+    {"name": "lld-gcc16", "configurePreset": "lld-gcc16"},
+    {"name": "wrong-compiler", "configurePreset": "wrong-compiler"}
   ]
 }

@@ -11,7 +11,9 @@ leaves the default bundle and Make targets unchanged.
 Use a local rootless Podman engine or a standard local Docker daemon
 without UID remapping. The transfer checks use Python 3.11 on the host.
 The image includes its own Python, GCC, G++, CMake, Ninja, AddressSanitizer
-and UndefinedBehaviorSanitizer. No host compiler is required.
+and UndefinedBehaviorSanitizer. No host compiler is required. GCC 8.5 is the
+default. GCC 16 is installed beside it for projects that
+[select it](#choose-the-compiler).
 
 Work in the directory supplied by the [sender](#build-and-transfer).
 Check the digest of `SHA256SUMS` through a trusted channel first.
@@ -37,12 +39,21 @@ python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --p
 python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
 ```
 
-Expect thirteen cases to pass with a read-only source directory (mode 0555).
-Two cases compile both C and C++ and execute
+Expect thirty-nine cases to pass with a read-only source directory (mode 0555).
+The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
 The other cases require a failed assertion, no registered tests, an
 unknown preset and a wrong expected test count to return nonzero.
+The `-gcc16` cases repeat the ordinary, sanitizer and coverage builds with
+GCC 16 and link once with `lld`. In them the built program reports the
+compiler of its C and C++ code, and the sanitizer case must report a
+deliberate overflow from each sanitizer. `wrong-compiler` expects GCC 16 but
+builds with GCC 8.5, and must fail that check. `modern-gcc16` needs a header
+that only GCC 16 has, and `coverage-mixed-compilers` must be rejected.
+Seventeen of the cases build a small program with one planted bug for each
+supported pair in [Find memory and threading errors](#find-memory-and-threading-errors).
+Each must run cleanly without the bug and name its source line with it.
 Inspect the per-case evidence in `$work/checks`. See the
 [example](../../examples/native-ci/) and [qualification script](../../scripts/qualify_native.py).
 
@@ -100,6 +111,122 @@ positive count must execute. Skips are reported separately.
 `--revision` records the caller's source revision as `declared_revision`.
 Verify it against the staged sources before relying on it.
 
+## Choose the compiler
+
+Move a project to presets first and change the compiler second, so that each
+step can be checked alone. A preset that names no compiler uses GCC 8.5.0 with
+binutils 2.30. To use GCC 16 with binutils 2.46, set both compilers by
+absolute path, as in the [example presets](../../examples/native-ci/CMakePresets.json):
+
+```json
+{
+  "name": "gcc-toolset-16",
+  "hidden": true,
+  "cacheVariables": {
+    "CMAKE_C_COMPILER": "/opt/rh/gcc-toolset-16/root/usr/bin/gcc",
+    "CMAKE_CXX_COMPILER": "/opt/rh/gcc-toolset-16/root/usr/bin/g++"
+  }
+}
+```
+
+Let the real presets inherit it, for example
+`"inherits": ["gcc-toolset-16", "debug"]`. GCC 16 finds its own assembler and
+linker, so neither `scl enable` nor a `PATH` change is needed. Both the job
+report and `tool-result.json` record:
+
+- `compilers`: the path, identity and version that CMake configured for the top-level project;
+- `object_compilers`: how many object files below the build directory name each
+  compiler version. This also covers sub-builds placed there and a compiler
+  changed after `project()`.
+
+Check both in CI. A GCC 16 build should list only `GNU 16.x` objects. Assembler
+files, Clang `-flto` objects and code built with `-fno-ident` name no compiler
+and are not counted. Objects left by CMake's own link-time optimization probe are.
+
+- **Set the language standard.** GCC 16 defaults to C23 and C++20, GCC 8.5 to
+  C17 and C++14, and clang-tidy to C17 and C++17. Without
+  `CMAKE_C_STANDARD` and `CMAKE_CXX_STANDARD` (or `target_compile_features`),
+  changing the compiler also changes the language, and clang-tidy can reject
+  code that GCC 16 accepts. CMake 3.26 has no C++26 setting for GCC and falls
+  back to C++23, so pass `-std=c++26` as a compile option if you need it.
+- **Set both compilers.** With only `CMAKE_CXX_COMPILER` set, CMake searches
+  GCC 8.5's library directory first and newer C++ code can fail to link. A
+  program linked from two GCC versions can also lose the coverage counts of
+  one without any message, so `--with-coverage` rejects a build whose
+  instrumented code comes from more than one version. `collect-coverage` cannot
+  tell which files belong together and does not check this.
+- **Faster links:** with GCC 16, set `CMAKE_EXE_LINKER_FLAGS` and
+  `CMAKE_SHARED_LINKER_FLAGS` to `-fuse-ld=lld`. On a synthetic C++ program with 388 MB
+  of debug objects, `lld` took 0.16 s and GNU ld 1.57 s. `lld` cannot link
+  GCC's `-flto` objects and reports undefined symbols such as `main`. GNU ld
+  stays the default, but a project that probes for `-fuse-ld=lld` now finds
+  it, also with GCC 8.5. In Clang projects `CMAKE_LINKER` now names `ld.lld`,
+  although Clang still links with GNU ld by default. Probes for the sanitizers
+  below and for `valgrind` succeed as well.
+- The image also contains GCC 15, which the `clang` package requires. It can
+  disappear with a `clang` update, so do not select it.
+
+### Run GCC 16 programs on Rocky Linux 8
+
+Measured with GCC 16.2.1 in the stock `rockylinux:8.10` container
+(`sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732`),
+with no toolset installed and no network:
+
+| Program | Result in the stock container |
+|---|---|
+| Ordinary C++23 build (`std::format`, `std::print`, `std::expected`, `std::jthread`, `std::filesystem`) | Runs. It needs no library symbol newer than the system `libstdc++` provides, because the toolset links newer parts of the library into the program. |
+| `-fsanitize=address,undefined` | Does not start: `libasan.so.8` is missing. `libubsan.so.1` is not installed either. It runs and reports both kinds of error after `dnf install libasan8 libubsan`. The toolset is not needed. |
+| The same with `-static-libasan -static-libubsan` | Runs and reports both kinds of error. |
+
+A project that uses other shared libraries, such as `libatomic`, needs their
+packages on the target. Test the real program there.
+
+## Find memory and threading errors
+
+Add the flag to the compile and link options of a preset, as the `sanitized`
+example does, and run it as usual. Use a separate preset for each row, except
+that `address,undefined` can be combined. For Clang, set
+`CMAKE_C_COMPILER` to `clang` and `CMAKE_CXX_COMPILER` to `clang++`.
+
+| Check | Finds | GCC 8.5 | GCC 16 | Clang 22 | With the flags in this guide |
+|---|---|---|---|---|---|
+| `-fsanitize=address` | bad memory access, leaks | yes | yes | yes | works |
+| `-fsanitize=undefined` | undefined behavior | yes | yes | yes | works |
+| `-fsanitize=leak` | leaks only | yes | yes | yes | works |
+| `-fsanitize=thread` | data races | yes | yes | yes | depends on the host, see below |
+| `-fsanitize=memory` | uninitialized reads | no | no | yes | depends on the host, see below |
+| `-fsanitize=fuzzer`, also with `address` | crashes on generated input | no | no | yes | works |
+| `valgrind --error-exitcode=9 ./program` | uninitialized reads, bad access, leaks with `--leak-check=full` | yes | yes | yes | works |
+
+- Add `-fno-sanitize-recover=all` so that undefined behavior fails the test.
+  Build with `-g`, so that every report names its source lines.
+- **ThreadSanitizer and MemorySanitizer** need a predictable memory layout. With
+  strong address randomization on the host they stop before `main`, at random,
+  with `unexpected memory mapping`, `unable to disable ASLR` or a segmentation
+  fault. On a host with `vm.mmap_rnd_bits=32`, about one run in ten started with
+  GCC 8.5's ThreadSanitizer, a third to a half with GCC 16's and Clang's, and
+  three in four with MemorySanitizer. The GCC 16 and Clang runtimes try to turn
+  randomization off for themselves, but Docker's default seccomp profile blocks
+  that `personality` call. With seccomp off, all 150 of 150 runs of those two
+  compilers started, but GCC 8.5 did no better. The host administrator can set
+  `vm.mmap_rnd_bits=28`, the usual remedy, which was not tested here. Allowing
+  that one call in a custom seccomp profile should be enough for GCC 16 and Clang.
+  Do not turn seccomp off for untrusted code. The qualification script retries
+  only these stops and prints the attempts it needed. Do not treat such a stop
+  as a finding, or rely on retries in CI.
+- **Leak detection** uses `ptrace`. It worked with the flags in this guide on Docker
+  26.1 and Linux 6.18. A host can forbid `ptrace`. Then set
+  `ASAN_OPTIONS=detect_leaks=0` to keep the other address checks.
+- **MemorySanitizer** reports false errors when the program uses a library that
+  was not built with it, which includes the system C++ library. Keep it to C
+  code or instrument every dependency. Valgrind has no such limit.
+- **Valgrind** 3.22 read the debug information of GCC 8.5, GCC 16 and Clang 22
+  with their default flags, with `-gdwarf-4` and `-gdwarf-5`, and after linking
+  with `lld`. No extra flag is needed. Do not combine it with a sanitizer. The
+  runner has no Valgrind step: register a CTest test that runs it.
+- The GCC runtimes are separate packages on a target machine. Coverage-guided
+  campaigns with AFL++ belong to the [QA image](qa-rocky8.md).
+
 ## Read the evidence and recover
 
 - Require exit 0, a matching [job report](../../schemas/job-report.schema.json)
@@ -130,10 +257,31 @@ The base digest is pinned. Rocky package repositories can change.
 Compare the installed versions in `results/native-ci/raw/native-rpms.txt`
 between builds and retain the exact tested image ID and archive.
 
+The image takes 1.50 GB, or 617 MB when compressed with `gzip -1`. Before GCC 16
+and the error-finding tools it took 1.14 GB, or 465 MB. The additions are:
+
+| Addition | Installed size |
+|---|---|
+| GCC 16 with binutils, ASan and UBSan | 293 MB |
+| `lld` | 7 MB |
+| `llvm-symbolizer`, which names source lines in Clang's reports | 0.1 MB |
+| `compiler-rt`, the Clang runtimes | 41 MB |
+| `valgrind` | 28 MB |
+| Thread and leak runtimes for GCC 8.5 and GCC 16 | 7 MB |
+
+The sizes are those that the packages declare. Only `llvm-symbolizer` is kept from the
+`llvm` package. The rest would add 97 MB, and CMake would switch Clang projects
+to `llvm-ar` and report link-time optimization as available. The tool is copied
+to `/usr/local/bin`, so `native-rpms.txt` does not list it. Its version is that
+of `llvm-libs`. The toolset's
+`gdb` would add another 66 MB and is left out: no workflow here uses a debugger.
+
 On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers
 through `fuse-overlayfs` and briefly held about four copies of the largest layer.
-The measured peak was 4.0 GB with the base image already present. Keep at
-least 5.5 GB free for Podman's storage and `TMPDIR` together. If
+The measured peak was 4.0 GB with the base image already present, before GCC 16
+and these tools were added. It has not been measured again: by the same ratio
+expect about 5.5 GB, and keep at least 7.5 GB free for Podman's storage and
+`TMPDIR` together. If
 `~/.local/share/containers` sits on a small `/home`, pass `--root` and
 `--runroot`, and set `TMPDIR`, to a larger filesystem. On that builder, a
 `storage.conf` named by `CONTAINERS_STORAGE_CONF` did not move rootless
@@ -180,6 +328,14 @@ legacy recipes intact until retirement approval:
 - Coverage runs **before** the temporary preset build tree is discarded. Missing
   `.gcda` files or failed `gcov` runs fail with `status="error"` and
   `stage="coverage"` instead of passing as `0%`.
+- Each `.gcda` file is read with the `gcov` of the GCC major version that wrote
+  it, also in `collect-coverage`. `gcov_versions` records the versions used.
+  Files from any other compiler, including Clang, fail with `no matching gcov`.
+  Earlier images ran GCC 8.5's `gcov` on them, which only warned and could
+  return incomplete data.
+- With a toolset compiler, `--with-analysis` makes clang-tidy read that
+  toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
+  configured default, the GCC 15 headers.
 - Standalone `analyze-source` treats a missing `compile_commands.json` as
   `completeness="incomplete"` (`status="error"`). Pass
   `--allow-missing-compile-commands` explicitly for `cppcheck`-only partial
@@ -197,7 +353,7 @@ legacy recipes intact until retirement approval:
   must report memory errors: replaying a saved crash input against a plain
   `unit-derived` build reports a read past a buffer or after `free` as fixed,
   because the program exits cleanly. Run it with `ASAN_OPTIONS=detect_leaks=0`,
-  because LeakSanitizer cannot run in these containers; `--smoke` sets this
+  because a host can forbid the `ptrace` call that leak detection needs; `--smoke` sets this
   and also stops on any UBSan report. The `qa-native` image has the
   runtimes, so `qa-native replay --target` can use the extracted binary. The
   template lives in `images/c-cpp-analysis/templates-rocky8/` and is not part
