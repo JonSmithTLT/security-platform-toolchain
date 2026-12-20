@@ -7,7 +7,9 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -17,24 +19,35 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_NATIVE = ROOT / "examples/qa/native"
 
 # The planted-bug campaign target (examples/qa/native/campaign_bugs.h). For each key:
-# what triage must name in the libFuzzer (ASan + UBSan) build, as (sanitizer, crash_type),
-# and what the plain AFL++ build does: "crash", "hang", or None (silent without a sanitizer).
+# - "libfuzzer": what triage names in the clang libFuzzer (ASan + UBSan) build, as (sanitizer, crash_type);
+# - "plain": what the plain AFL++ build does: "crash", "hang", or None (silent without a sanitizer);
+# - "gcc": what triage names, from replay's output, in the GCC 8.5 + ASan build made with afl-gcc-fast
+#   (GCC_FUZZ_FLAGS), or None if that build has no such bug (the hang is not built into the harness).
+#   ABR is ("asan", "ABRT") because replay runs targets with ASan's handle_abort=1.
 PLANTED_BUGS: dict[bytes, dict] = {
-    b"HOF": {"libfuzzer": ("asan", "heap-buffer-overflow"), "plain": None},
-    b"UAF": {"libfuzzer": ("asan", "heap-use-after-free"), "plain": None},
-    b"SBO": {"libfuzzer": ("asan", "stack-buffer-overflow"), "plain": None},
-    b"DFR": {"libfuzzer": ("asan", "double-free"), "plain": "crash"},
-    b"NUL": {"libfuzzer": ("asan", "SEGV"), "plain": "crash"},
-    b"DIV": {"libfuzzer": ("asan", "FPE"), "plain": "crash"},
-    b"ABR": {"libfuzzer": ("libfuzzer", "deadly-signal"), "plain": "crash"},
-    b"LOP": {"libfuzzer": None, "plain": "hang"},
+    b"HOF": {"libfuzzer": ("asan", "heap-buffer-overflow"), "plain": None, "gcc": ("asan", "heap-buffer-overflow")},
+    b"UAF": {"libfuzzer": ("asan", "heap-use-after-free"), "plain": None, "gcc": ("asan", "heap-use-after-free")},
+    b"SBO": {"libfuzzer": ("asan", "stack-buffer-overflow"), "plain": None, "gcc": ("asan", "stack-buffer-overflow")},
+    b"DFR": {"libfuzzer": ("asan", "double-free"), "plain": "crash", "gcc": ("asan", "double-free")},
+    b"NUL": {"libfuzzer": ("asan", "SEGV"), "plain": "crash", "gcc": ("asan", "SEGV")},
+    b"DIV": {"libfuzzer": ("asan", "FPE"), "plain": "crash", "gcc": ("asan", "FPE")},
+    b"ABR": {"libfuzzer": ("libfuzzer", "deadly-signal"), "plain": "crash", "gcc": ("asan", "ABRT")},
+    b"LOP": {"libfuzzer": None, "plain": "hang", "gcc": None},
 }
 PLANTED_SOURCES = ("campaign_bugs.h", "campaign_libfuzzer.c", "campaign_file.c")
 # AFL++ must find at least this many of the plain build's crashing bugs from the benign seeds.
-# On the Docker lab host (~3k execs/s) 30 s found 1-3 of the 4 in each of 5 runs, so the floor
-# is 1; the summary and the log record which were found.
+# On the Docker lab host (~3k execs/s) every campaign that ran its full time found 1-3 of the 4 in
+# 30 s and 2-4 in 60 s. The floor is 1, and 60 s leaves room for slower CI runners; the summary and
+# the log record which were found.
 PLANTED_AFL_MIN_CRASH_KEYS = 1
-PLANTED_AFL_SECONDS = 30
+PLANTED_AFL_SECONDS = 60
+# AFL++ on the GCC build with the libFuzzer-style harness (persistent mode); see qualify_planted_gcc.
+PLANTED_GCC_MIN_CRASH_KEYS = 3
+PLANTED_GCC_SECONDS = 30
+# GCC deletes a store through a pointer it can prove is NULL, even at -O1; keep it so the bug can fire.
+GCC_FUZZ_FLAGS = ["-g", "-O1", "-fno-delete-null-pointer-checks"]
+# Bugs only a sanitizer sees: the GCC campaign must find at least one, or ASan is not doing its job.
+SANITIZER_ONLY_KEYS = {b"HOF", b"UAF", b"SBO"}
 
 
 def require(condition: bool, reason: str) -> None:
@@ -133,6 +146,30 @@ def _base_cmd(engine: str, image: str, mounts: list[str], job_id: str | None = N
     return cmd
 
 
+def _job_evidence(out: Path) -> str:
+    """What a job's own outputs say about how it ended, for a failure message."""
+    parts = []
+    report_path = out / "job-report.json"
+    if report_path.is_file():
+        try:
+            report = json.loads(report_path.read_bytes())
+            parts.append(f"report: status={report.get('status')} message={report.get('message')!r}")
+        except ValueError:
+            parts.append("report: unreadable job-report.json")
+    campaign_path = out / "results/fuzzing/normalized/fuzz-campaign.json"
+    if campaign_path.is_file():
+        try:
+            parts.append(_campaign_facts(out, json.loads(campaign_path.read_bytes())))
+        except ValueError:
+            parts.append("unreadable fuzz-campaign.json")
+    else:
+        logs = sorted((out / "logs").glob("*.log")) if (out / "logs").is_dir() else []
+        for log in logs[:2]:
+            lines = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-8:]
+            parts.append(f"{log.name} tail:\n" + "\n".join(lines))
+    return ("; " + "; ".join(parts)) if parts else ""
+
+
 def _run_case(
     name: str,
     engine: str,
@@ -152,7 +189,8 @@ def _run_case(
     proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     require(
         proc.returncode == expect_exit,
-        f"{name} exited {proc.returncode}, expected {expect_exit}; stderr={proc.stderr.decode('utf-8', 'replace')[:400]}",
+        f"{name} exited {proc.returncode}, expected {expect_exit}; stderr={proc.stderr.decode('utf-8', 'replace')[:400]}"
+        + _job_evidence(out),
     )
     report = json.loads((out / "job-report.json").read_bytes())
     require(report["job_id"] == job_id, f"{name} job_id mismatch")
@@ -176,6 +214,10 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     require(doc_data["engines"]["libfuzzer"]["status"] == "first-class", "libfuzzer missing")
     require(doc_data["engines"]["afl"]["status"] == "first-class", "afl missing")
     require(doc_data["engines"]["honggfuzz"]["status"] == "deferred", "honggfuzz should be deferred")
+    require(
+        all(doc_data["tools"].get(tool) for tool in ("afl-gcc-fast", "afl-g++-fast")),
+        f"AFL++ GCC plugin compilers missing: {doc_data['tools']}",
+    )
     summary["native_doctor"] = {
         "os": doc_data["os"],
         "python": doc_data["python"],
@@ -524,21 +566,36 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     }
 
     qualify_planted(engine, image, ws, bin_dir, out_root, summary)
+    qualify_planted_gcc(engine, image, ws, bin_dir, out_root, summary)
 
 
-def _compile_in_image(engine: str, image: str, ws: Path, bin_dir: Path, compiler: str, args: list[str], output: str) -> None:
+def _compile_in_image(
+    engine: str, image: str, ws: Path, bin_dir: Path, compiler: str, args: list[str], output: str,
+    env: dict[str, str] | None = None,
+) -> None:
     identity = ["--userns=keep-id:uid=1001,gid=1001"] if engine == "podman" else ["--user", f"{os.getuid()}:{os.getgid()}"]
+    env_args = [arg for key, value in (env or {}).items() for arg in ("-e", f"{key}={value}")]
     cmd = [
         engine, "run", "--rm", "--pull=never", "--network=none", "--read-only", *identity,
         "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m",
         "-v", f"{ws}:/workspace:ro,Z", "-v", f"{bin_dir}:/out:rw,Z",
-        "--entrypoint", compiler, image, *args, "-o", f"/out/{output}",
+        *env_args, "--entrypoint", compiler, image, *args, "-o", f"/out/{output}",
     ]
     proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
     require(
         proc.returncode == 0 and (bin_dir / output).is_file(),
         f"failed to build {output}: {proc.stderr.decode('utf-8', 'replace')[-400:]}",
+    )
+
+
+def _campaign_facts(out: Path, campaign: dict) -> str:
+    """Say how a fuzz campaign ended, for a failure message: a campaign that found nothing often stopped early."""
+    log = out / "logs" / "fuzzing.log"
+    tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-12:] if log.is_file() else []
+    return (
+        f"stop_reason={campaign.get('stop_reason')} duration={campaign.get('duration_seconds')}s "
+        f"execs={campaign.get('exec_count')}; log tail:\n" + "\n".join(tail)
     )
 
 
@@ -631,6 +688,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         expect_exit=0, timeout=PLANTED_AFL_SECONDS + 120,
     )
     afl = json.loads((afl_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(not afl["ended_early"], "AFL++ (plain build) ended before its time budget; " + _campaign_facts(afl_out, afl))
     afl_found = _finding_keys(afl_out)
     plain_crash_keys = {k for k, b in PLANTED_BUGS.items() if b["plain"] == "crash"}
     require(set(afl_found["crash"]) <= plain_crash_keys, f"AFL++ saved unexpected crashes: {afl_found['crash']}")
@@ -638,7 +696,8 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
     crash_keys = sorted(set(afl_found["crash"]))
     require(
         len(crash_keys) >= PLANTED_AFL_MIN_CRASH_KEYS,
-        f"AFL++ found {len(crash_keys)} of {len(plain_crash_keys)} planted crashes in {PLANTED_AFL_SECONDS}s: {crash_keys}",
+        f"AFL++ found {len(crash_keys)} of {len(plain_crash_keys)} planted crashes in {PLANTED_AFL_SECONDS}s: {crash_keys}; "
+        + _campaign_facts(afl_out, afl),
     )
     require(afl["crash_count"] == len(afl_found["crash"]), "AFL++ crash_count does not match its saved crashes")
     report["afl_discovery"] = {
@@ -740,6 +799,119 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         }
     summary["planted_bugs"] = report
     print(f"planted-bug results: {json.dumps(report, sort_keys=True)}", flush=True)
+
+
+
+def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
+    """AFL++'s GCC plugin with GCC's ASan, for code that only builds with GCC.
+
+    Fuzz the libFuzzer-style harness built with afl-gcc-fast -fsanitize=fuzzer (AFL++'s driver, persistent
+    mode) and replay every crash against the GCC ASan file build and its patched copy. Then replay each
+    GCC-visible bug from its own key and triage it from the output replay captured, so every expected
+    name is checked on every run. Runs after qualify_planted, which writes the sources.
+    """
+    mounts = ["-v", f"{ws}:/workspace:ro,Z"]
+    asan = {"AFL_USE_ASAN": "1"}
+    _compile_in_image(
+        engine, image, ws, bin_dir, "afl-gcc-fast", [*GCC_FUZZ_FLAGS, "-fsanitize=fuzzer", "/workspace/campaign_libfuzzer.c"],
+        "gcc_driver", asan,
+    )
+    _compile_in_image(engine, image, ws, bin_dir, "afl-gcc-fast", [*GCC_FUZZ_FLAGS, "/workspace/campaign_file.c"], "gcc_asan", asan)
+    _compile_in_image(
+        engine, image, ws, bin_dir, "afl-gcc-fast", [*GCC_FUZZ_FLAGS, "-DSPT_FIXED", "/workspace/campaign_file.c"], "gcc_fixed", asan,
+    )
+    gcc_crash_keys = {k for k, b in PLANTED_BUGS.items() if b["gcc"] is not None}
+
+    # G1. AFL++ finds GCC-visible bugs from benign seeds and saves no crash outside them.
+    g_out, _rep, _ = _run_case(
+        "planted-gcc-afl-discovery", engine, image, out_root, mounts,
+        ["fuzz", "--engine", "afl", "--target", "bin/gcc_driver", "--corpus", "planted/seeds", "--timeout", str(PLANTED_GCC_SECONDS)],
+        expect_exit=0, timeout=PLANTED_GCC_SECONDS + 120,
+    )
+    g_camp = json.loads((g_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(not g_camp["ended_early"], "AFL++ (GCC build) ended before its time budget; " + _campaign_facts(g_out, g_camp))
+    g_found = _finding_keys(g_out)
+    require(set(g_found["crash"]) <= gcc_crash_keys, f"AFL++ (GCC) saved unexpected crashes: {g_found['crash']}")
+    g_keys = sorted(set(g_found["crash"]))
+    require(
+        len(g_keys) >= PLANTED_GCC_MIN_CRASH_KEYS,
+        f"AFL++ (GCC) found {len(g_keys)} of {len(gcc_crash_keys)} planted crashes in {PLANTED_GCC_SECONDS}s: {g_keys}; "
+        + _campaign_facts(g_out, g_camp),
+    )
+    require(set(g_keys) & SANITIZER_ONLY_KEYS, f"AFL++ (GCC) found no ASan-only bug ({sorted(SANITIZER_ONLY_KEYS)}): {g_keys}")
+    require(g_camp["crash_count"] == len(g_found["crash"]), "AFL++ (GCC) crash_count does not match its saved crashes")
+
+    # G2. Every crash replays against the GCC ASan build, and none against the patched build.
+    cases_dir = ws / "planted" / "gcc-crashes"
+    cases_dir.mkdir(mode=0o755)
+    for item in sorted((g_out / "results/fuzzing/evidence/crashes").iterdir()):
+        if item.name.startswith("crash-"):
+            (cases_dir / item.name).write_bytes(item.read_bytes())
+    replays = {}
+    for label, binary, expect_exit, field in (
+        ("asan", "bin/gcc_asan", 1, "reproduced_count"),
+        ("fixed", "bin/gcc_fixed", 0, "fixed_count"),
+    ):
+        rp_out, _rep, _ = _run_case(
+            f"planted-gcc-replay-{label}", engine, image, out_root, mounts,
+            ["replay", "--target", binary, "--cases", "planted/gcc-crashes", "--timeout", "5"],
+            expect_exit=expect_exit,
+        )
+        rp = json.loads((rp_out / "results/replay-runner/normalized/replay-result.json").read_bytes())
+        require(
+            rp["case_count"] == len(g_found["crash"]) and rp[field] == rp["case_count"],
+            f"replay against the GCC {label} build: {rp['case_count']} cases, {field}={rp[field]}",
+        )
+        replays[label] = rp
+
+    # G3. Every GCC-visible bug, from its own key rather than whatever the campaign found:
+    # replay reproduces it, and triage names it from the output replay captured.
+    keys_dir = ws / "planted" / "gcc-keys"
+    keys_dir.mkdir(mode=0o755)
+    for key in sorted(gcc_crash_keys):
+        (keys_dir / key.decode().lower()).write_bytes(key + b"\n")
+    k_out, _rep, _ = _run_case(
+        "planted-gcc-replay-keys", engine, image, out_root, mounts,
+        ["replay", "--target", "bin/gcc_asan", "--cases", "planted/gcc-keys", "--timeout", "5"],
+        expect_exit=1,
+    )
+    k_rp = json.loads((k_out / "results/replay-runner/normalized/replay-result.json").read_bytes())
+    require(
+        k_rp["case_count"] == len(gcc_crash_keys) and k_rp["reproduced_count"] == k_rp["case_count"],
+        f"replay of each GCC key: {k_rp['case_count']} cases, reproduced={k_rp['reproduced_count']}",
+    )
+    named: dict[str, str] = {}
+    for entry in k_rp["results"]:
+        label = Path(entry["input"]).name
+        key = label.upper().encode()
+        tri_dir = ws / "planted" / "gcc-triage" / label
+        tri_dir.mkdir(mode=0o755, parents=True)
+        (tri_dir / "crash.log").write_text(entry["stderr"], encoding="utf-8")
+        (tri_dir / "crash.input").write_bytes(key + b"\n")
+        tr_out, _rep, _ = _run_case(
+            f"planted-gcc-triage-{label}", engine, image, out_root, mounts,
+            [
+                "triage-log", "--log", f"planted/gcc-triage/{label}/crash.log", "--binary", "bin/gcc_asan",
+                "--input", f"planted/gcc-triage/{label}/crash.input", "--require-repro",
+            ],
+            expect_exit=0,
+        )
+        tri = json.loads((tr_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())
+        got = (tri["sanitizer"], tri["crash_type"])
+        require(got == PLANTED_BUGS[key]["gcc"], f"triage named GCC {key!r} as {got}, expected {PLANTED_BUGS[key]['gcc']}")
+        require(tri["reproduction"]["status"] == "reproduced", f"GCC {key!r} did not reproduce: {tri['reproduction']}")
+        named[key.decode()] = "/".join(got)
+    require(sorted(named) == sorted(k.decode() for k in gcc_crash_keys), f"GCC triage covered {sorted(named)}")
+
+    report = {
+        "crash_keys": [k.decode() for k in g_keys],
+        "crash_files": len(g_found["crash"]),
+        "hang_keys": sorted({k.decode("latin-1") for k in g_found["hang"]}),
+        "exec_count": g_camp["exec_count"],
+        "triage": named,
+    }
+    summary["planted_bugs_gcc"] = report
+    print(f"planted-bug GCC results: {json.dumps(report, sort_keys=True)}", flush=True)
 
 
 def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None:
@@ -917,24 +1089,58 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     }
 
 
+def _make_writable_and_retry(_func, path, _exc_info) -> None:
+    """rmtree error handler: make the entry and its parent writable, then remove it (any failing call)."""
+    try:
+        os.chmod(os.path.dirname(path) or ".", 0o700)
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, 0o700)
+    except OSError:
+        pass
+    # One retry: if it fails again, the real error (naming the path) is raised.
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Qualify Rocky Linux 8 qa-native and qa-protocol images offline.")
     parser.add_argument("--engine", choices=["docker", "podman"], default="docker")
     parser.add_argument("--native-image", default=None)
     parser.add_argument("--protocol-image", default=None)
     parser.add_argument("--summary-out", type=Path, default=None)
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=None,
+        help="An empty or new directory for the qualification's workspaces and job outputs, kept afterwards. "
+        "By default a temporary directory is used, removed after a pass and kept after a failure.",
+    )
     args = parser.parse_args()
     if not args.native_image and not args.protocol_image:
         parser.error("provide --native-image and/or --protocol-image")
 
+    if args.work_dir is not None:
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        if any(args.work_dir.iterdir()):
+            parser.error(f"--work-dir {args.work_dir} is not empty")
+        work = args.work_dir.resolve()
+    else:
+        work = Path(tempfile.mkdtemp(prefix="spt-qa-qualify-"))
+    os.chmod(work, 0o755)
     summary: dict = {"engine": args.engine}
-    with tempfile.TemporaryDirectory(prefix="spt-qa-qualify-") as tmp:
-        work = Path(tmp)
-        os.chmod(work, 0o755)
+    try:
         if args.native_image:
             qualify_native(args.engine, args.native_image, work, summary)
         if args.protocol_image:
             qualify_protocol(args.engine, args.protocol_image, work, summary)
+    except BaseException:
+        # Every job's artifacts and logs are under work: keep them, so a failure can be diagnosed.
+        print(f"QA qualification evidence kept in {work}", file=sys.stderr, flush=True)
+        raise
+    if args.work_dir is None:
+        shutil.rmtree(work, onerror=_make_writable_and_retry)
     if args.summary_out:
         args.summary_out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print("ALL QA QUALIFICATION CHECKS PASSED", flush=True)

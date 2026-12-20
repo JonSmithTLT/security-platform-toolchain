@@ -12,6 +12,7 @@ on:
       - docs/tasks/native-ci.md
       - examples/native-ci/**
       - images/c-cpp-analysis/Dockerfile.rocky8
+      - images/c-cpp-analysis/templates-rocky8/**
       - images/harness-builder/templates/**
       - schemas/artifact-manifest.schema.json
       - schemas/harness-manifest.schema.json

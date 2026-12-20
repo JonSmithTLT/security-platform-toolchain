@@ -103,7 +103,7 @@ ENGINE_REGISTRY: dict[str, EngineSpec] = {
         compiler="afl-clang-fast",
         instrumentation="afl++",
         sanitizers=(),
-        detail="Pinned AFL++ v5.03c source-only LLVM mode",
+        detail="Pinned AFL++ v5.03c: LLVM mode (afl-clang-fast) and GCC 8.5 plugin (afl-gcc-fast, afl-g++-fast)",
     ),
     "honggfuzz": EngineSpec(
         name="honggfuzz",
@@ -140,6 +140,27 @@ def get_engine_spec(engine: str) -> EngineSpec:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# Replay and triage reproduction run a crashing input once, so ASan should report every deadly signal.
+# handle_abort=1 makes abort() and failed assert() print an ASan report with a stack, which triage-log
+# needs; without it a plain abort() leaves an empty log (GCC builds, AFL++ targets). Fuzzing keeps
+# ASan's defaults, so this does not change what a campaign counts as a crash.
+# afl-fuzz writes its stats and fastresume.bin after SIGTERM; give it time before SIGKILL.
+# libFuzzer finishes the input in hand and prints its final stats.
+LIBFUZZER_STOP_GRACE_SECONDS = 5.0
+# Fatal reports after which libFuzzer writes a crash-*, oom-* or timeout-* file. Recoverable UBSan
+# "runtime error:" lines are not here: the campaign goes on after them and saves nothing.
+LIBFUZZER_FATAL_MARKERS = (
+    "ERROR: AddressSanitizer:",
+    "AddressSanitizer:DEADLYSIGNAL",
+    "ERROR: UndefinedBehaviorSanitizer:",
+    "WARNING: MemorySanitizer:",
+    "ERROR: libFuzzer:",
+)
+AFL_STOP_GRACE_SECONDS = 15.0
+
+REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
 
 
 def clean_env(work_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -412,23 +433,49 @@ class HeartbeatWriter:
         return _guarded
 
 
-def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_seconds: float = 5.0) -> None:
+def _terminate_process_group(
+    proc: subprocess.Popen[bytes],
+    *,
+    grace_seconds: float = 5.0,
+    leader_first: bool = False,
+    stop_signal: int = signal.SIGTERM,
+) -> bool:
+    """SIGTERM the child's process group, then SIGKILL whatever is left after the grace.
+
+    With leader_first, only the child itself gets SIGTERM, so an engine that supervises its own
+    target processes (AFL++) stops them itself: a target that received the signal directly could be
+    recorded as a crash. Whatever remains of the group is killed once the child has exited.
+    stop_signal replaces SIGTERM as the polite signal (libFuzzer gets SIGUSR1; see run_fuzz_native).
+    Returns True when the child itself outlived the grace and had to be killed.
+    """
     if proc.poll() is not None:
-        return
+        if leader_first and os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return False
     try:
-        if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGTERM)
+        if os.name == "posix" and not leader_first:
+            os.killpg(proc.pid, stop_signal)
+        elif os.name == "posix":
+            os.kill(proc.pid, stop_signal)
         else:
             proc.terminate()
     except ProcessLookupError:
-        return
+        return False
     except OSError:
         try:
             proc.terminate()
         except OSError:
-            return
+            return False
     try:
         proc.wait(timeout=grace_seconds)
+        if leader_first and os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
     except subprocess.TimeoutExpired:
         try:
             if os.name == "posix":
@@ -441,6 +488,8 @@ def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_seconds: fl
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
             pass
+        return True
+    return False
 
 
 def run_managed(
@@ -453,10 +502,18 @@ def run_managed(
     cancel_event: threading.Event | None = None,
     heartbeat_cb: Callable[[float], None] | None = None,
     heartbeat_interval: float = 5.0,
+    stop_grace_seconds: float = 3.0,
+    signal_leader_only: bool = False,
+    stop_signal: int = signal.SIGTERM,
 ) -> tuple[int, bool, str, bool]:
     """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
 
-    Returns (exit_code, timed_out, signal_name, cancelled).
+    The timeout is measured on the monotonic clock, so a step of the wall clock (NTP, a VM or WSL
+    resync) does not shorten or lengthen it. At the timeout the child gets stop_grace_seconds to exit
+    after SIGTERM; a cancellation always gets 5 seconds, so a supervisor's stop grace is enough to
+    write the job's reports. See _terminate_process_group for signal_leader_only.
+    Returns (exit_code, timed_out, signal_name, cancelled). A timed-out run returns exit code 124,
+    with signal "SIGKILL" if the child outlived its grace and had to be killed.
     """
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -464,6 +521,7 @@ def run_managed(
     next_hb = started + max(heartbeat_interval, 0.5)
     cancelled = False
     timed_out = False
+    killed = False
 
     if cancel_event is not None and cancel_event.is_set():
         return 0, False, "", True
@@ -484,11 +542,15 @@ def run_managed(
                 now = time.monotonic()
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
-                    _terminate_process_group(proc, grace_seconds=5.0)
+                    _terminate_process_group(
+                        proc, grace_seconds=5.0, leader_first=signal_leader_only, stop_signal=stop_signal
+                    )
                     break
                 if now >= deadline:
                     timed_out = True
-                    _terminate_process_group(proc, grace_seconds=3.0)
+                    killed = _terminate_process_group(
+                        proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only, stop_signal=stop_signal
+                    )
                     break
                 if heartbeat_cb is not None and now >= next_hb:
                     try:
@@ -501,10 +563,12 @@ def run_managed(
                 time.sleep(0.2)
         finally:
             if proc.poll() is None:
-                _terminate_process_group(proc, grace_seconds=3.0)
+                _terminate_process_group(
+                    proc, grace_seconds=stop_grace_seconds, leader_first=signal_leader_only, stop_signal=stop_signal
+                )
 
     if timed_out:
-        return 124, True, "", False
+        return 124, True, "SIGKILL" if killed else "", False
     rc = proc.returncode if proc.returncode is not None else -1
     sig = signal_name_from_exit(rc)
     return rc, False, sig, cancelled
@@ -693,6 +757,41 @@ def _build_fuzz_target(
     return binary
 
 
+# Lines AFL++ prints (with AFL_NO_UI) only once seed calibration is over and fuzzing has begun.
+AFL_FUZZING_MARKERS = (b"Entering queue cycle", b"Fuzzing test case #")
+
+
+def afl_started_fuzzing(engine_log: Path, chunk_bytes: int = 1 << 20) -> bool:
+    """Whether an AFL++ log shows the fuzzing loop began. The markers come early, so this rarely reads far."""
+    if not engine_log.is_file() or engine_log.is_symlink():
+        return False
+    overlap = max(len(m) for m in AFL_FUZZING_MARKERS)
+    tail = b""
+    with engine_log.open("rb") as fh:
+        while chunk := fh.read(chunk_bytes):
+            window = tail + chunk
+            if any(m in window for m in AFL_FUZZING_MARKERS):
+                return True
+            tail = window[-overlap:]
+    return False
+
+
+def engine_ended_early(
+    engine: str, engine_seconds: float, planned_seconds: int, *, cancelled: bool, max_runs: int | None, findings: int
+) -> bool:
+    """Whether a fuzzing engine stopped by itself well before its time budget.
+
+    A cancellation and a run limit (max_runs) end a campaign early on purpose, and libFuzzer stops at
+    its first crash or timeout. AFL++ runs its whole budget, findings or not, so an AFL++ run that ends
+    early has died: its findings are still real, but the campaign covered less than it says.
+    """
+    if cancelled or max_runs is not None:
+        return False
+    if engine == "libfuzzer" and findings > 0:
+        return False
+    return engine_seconds < planned_seconds - max(5.0, planned_seconds * 0.1)
+
+
 def run_fuzz_native(
     engine: str,
     *,
@@ -774,7 +873,9 @@ def run_fuzz_native(
 
     heartbeat = HeartbeatWriter(heartbeat_file, {"job_id": job_id, "tool": "fuzzing", "engine": spec.name}, log_stream)
 
-    def emit_hb(state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0) -> None:
+    def emit_hb(
+        state_label: str, elapsed: float, execs: int = 0, crashes: int = 0, hangs: int = 0, **extra: Any
+    ) -> None:
         heartbeat.emit(
             state=state_label,
             elapsed_seconds=elapsed,
@@ -782,6 +883,7 @@ def run_fuzz_native(
             crash_count=crashes,
             hang_count=hangs,
             resumed=resumed,
+            **extra,
         )
 
     def state_record(stop_label: str, run_count: int, total_execs: int) -> dict[str, Any]:
@@ -872,6 +974,7 @@ def run_fuzz_native(
         engine_log = raw_dir / f"{spec.name}.log"
         exec_count = 0
         stop_reason = "completed"
+        engine_seconds = 0.0
 
         if spec.name == "libfuzzer":
             out_dir = raw_dir / "libfuzzer-out"
@@ -885,11 +988,19 @@ def run_fuzz_native(
                 existing_seeds = collect_regular_files(live_corpus, reject_symlinks=True)
                 if resume and existing_seeds:
                     resumed = True
-                    # Add any newly supplied seeds to the persistent corpus.
-                    known = {p.name for p in existing_seeds}
+                    # Add newly supplied seeds to the persistent corpus, by content: seed file
+                    # names are positional, so an edited seed keeps its name and an inserted one
+                    # shifts the names after it.
+                    known = {hash_regular_file(p) for p in existing_seeds}
                     for src in collect_regular_files(work_corpus, reject_symlinks=True):
-                        if src.name not in known:
-                            shutil.copyfile(src, live_corpus / src.name)
+                        digest = hash_regular_file(src)
+                        if digest in known:
+                            continue
+                        dest = live_corpus / src.name
+                        if dest.exists() or dest.is_symlink():
+                            dest = live_corpus / f"{src.name}-{digest[:16]}"
+                        shutil.copyfile(src, dest)
+                        known.add(digest)
                     seed_count = len(collect_regular_files(live_corpus, reject_symlinks=True))
                 else:
                     if seed_count == 0:
@@ -904,7 +1015,9 @@ def run_fuzz_native(
                 str(binary),
                 str(live_corpus),
                 f"-artifact_prefix={out_dir}/",
-                f"-max_total_time={timeout_seconds}",
+                # libFuzzer measures -max_total_time on the wall clock, so it is only a far backstop;
+                # qa-native ends the run at the budget on the monotonic clock (see run_managed).
+                f"-max_total_time={timeout_seconds * 2 + 60}",
                 "-print_final_stats=1",
             ]
             if max_runs is not None:
@@ -927,16 +1040,24 @@ def run_fuzz_native(
                 emit_hb("running", elapsed, execs=cur_execs, crashes=cur_crashes, hangs=cur_hangs)
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
+            engine_started = time.monotonic()
+            # At the budget (or on cancellation) libFuzzer gets SIGUSR1, to itself only: it finishes the
+            # input in hand, prints its final stats and exits 0. SIGTERM would make it exit at once, even
+            # while it is still reporting a crash, before it writes the crash-* file.
             rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
                 env=run_env,
-                timeout=timeout_seconds + 20,
+                timeout=timeout_seconds,
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
                 heartbeat_cb=heartbeat.guard(_lf_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
+                stop_grace_seconds=LIBFUZZER_STOP_GRACE_SECONDS,
+                signal_leader_only=True,
+                stop_signal=signal.SIGUSR1 if hasattr(signal, "SIGUSR1") else signal.SIGTERM,
             )
+            engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
             log_text = read_tail_text(engine_log, max_bytes=MAX_STDOUT_BYTES)
             exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
@@ -945,6 +1066,16 @@ def run_fuzz_native(
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", case_prefix
             )
+            crash_unsaved = crash_count == 0 and hang_count == 0 and any(
+                marker in log_text for marker in LIBFUZZER_FATAL_MARKERS
+            )
+            if crash_unsaved:
+                print(
+                    "WARNING: the libFuzzer log reports a crash but no crash file was saved; "
+                    "the input is lost, see the engine log above.",
+                    file=log_stream,
+                    flush=True,
+                )
             # Findings saved before a cancellation keep their stop reason; the
             # separate "cancelled" flag still records the early stop.
             if crash_count > 0:
@@ -953,12 +1084,18 @@ def run_fuzz_native(
             elif hang_count > 0:
                 stop_reason = "hang_found"
                 job_status = "success"
+            elif crash_unsaved:
+                stop_reason = "crash_unsaved"
+                job_status = "error"
             elif cancelled:
                 stop_reason = "cancelled"
                 job_status = "success"
-            elif timed_out or rc == 124:
+            elif timed_out and exec_count > 0 and not sig:
+                stop_reason = "completed"  # qa-native ended it at its time budget
+                job_status = "success"
+            elif timed_out:
                 stop_reason = "timeout"
-                job_status = "success" if exec_count > 0 else "error"
+                job_status = "error"
             elif rc == 0 and exec_count > 0:
                 stop_reason = "completed"
                 job_status = "success"
@@ -1005,8 +1142,6 @@ def run_fuzz_native(
                 input_arg,
                 "-o",
                 str(afl_run_out),
-                "-V",
-                str(timeout_seconds),
             ]
             if max_runs is not None:
                 cmd.extend(["-E", str(max_runs)])
@@ -1044,17 +1179,39 @@ def run_fuzz_native(
             stats_before = _file_identity(state_default / "fuzzer_stats") if state_dir is not None else None
             report_earlier = prev_state.get("last_stop_reason") == "running"
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
+            engine_started = time.monotonic()
+            # AFL++'s own -V limit reads the wall clock, so a clock step ends a campaign at once or
+            # stretches it. qa-native ends it at the budget on the monotonic clock instead: SIGTERM to
+            # afl-fuzz alone, which stops its target, writes its stats and exits.
             rc, timed_out, sig, cancelled = run_managed(
                 cmd,
                 cwd=work_dir,
                 env=run_env,
-                timeout=timeout_seconds + 30,
+                timeout=timeout_seconds,
                 stdout_path=engine_log,
                 cancel_event=cancel_event,
                 heartbeat_cb=heartbeat.guard(_afl_hb) if heartbeat.active else None,
                 heartbeat_interval=heartbeat_interval,
+                stop_grace_seconds=AFL_STOP_GRACE_SECONDS,
+                signal_leader_only=True,
             )
+            engine_seconds = round(time.monotonic() - engine_started, 3)
             echo_bounded(engine_log, log_stream)
+            fuzzing_started = afl_started_fuzzing(engine_log)
+            if timed_out and not fuzzing_started:
+                print(
+                    f"WARNING: AFL++ was stopped at the {timeout_seconds}s budget before it finished calibrating "
+                    "its seeds, so it never fuzzed; give it a longer --timeout or fewer or faster seeds.",
+                    file=log_stream,
+                    flush=True,
+                )
+            if sig == "SIGKILL":
+                print(
+                    f"WARNING: afl-fuzz did not exit within {AFL_STOP_GRACE_SECONDS:.0f}s of SIGTERM and was killed; "
+                    "its stats may be stale and a resume may have to calibrate again.",
+                    file=log_stream,
+                    flush=True,
+                )
             # Copy summary stats and findings from persistent state into per-job /artifacts.
             if state_dir is not None and afl_run_out != afl_out:
                 src_default = afl_run_out / "default"
@@ -1101,10 +1258,14 @@ def run_fuzz_native(
             elif cancelled:
                 stop_reason = "cancelled"
                 job_status = "success"
-            elif timed_out or rc == 124:
+            elif timed_out and exec_count > 0 and fuzzing_started and not sig:
+                stop_reason = "completed"  # qa-native ended it at its time budget
+                job_status = "success"
+            elif timed_out:
+                # Stopped before AFL++ finished calibrating its seeds, or killed after the grace.
                 stop_reason = "timeout"
-                job_status = "success" if exec_count > 0 else "error"
-            elif rc == 0 and exec_count > 0:
+                job_status = "error"
+            elif rc == 0 and exec_count > 0 and max_runs is not None:
                 stop_reason = "completed"
                 job_status = "success"
             else:
@@ -1114,7 +1275,21 @@ def run_fuzz_native(
             raise UnsupportedEngineError("ENGINE_UNSUPPORTED", f"Unsupported engine: {spec.name}")
 
     duration = round(time.monotonic() - started, 3)
-    emit_hb(stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count)
+    ended_early = engine_ended_early(
+        spec.name, engine_seconds, timeout_seconds,
+        cancelled=cancelled, max_runs=max_runs, findings=crash_count + hang_count,
+    )
+    if ended_early:
+        print(
+            f"WARNING: {spec.name} ran {engine_seconds}s of its {timeout_seconds}s budget and stopped by itself "
+            f"(exit={rc}, signal={sig or 'none'}); the engine log above says why. Findings it saved are kept.",
+            file=log_stream,
+            flush=True,
+        )
+    emit_hb(
+        stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
+        engine_seconds=engine_seconds, ended_early=ended_early,
+    )
     if state_file is not None:
         prev_total = int(prev_state.get("total_exec_count", 0))
         if spec.name == "afl" and resumed:
@@ -1147,6 +1322,10 @@ def run_fuzz_native(
         "heartbeat_error": heartbeat.error,
         "stop_reason": stop_reason,
         "exit_code": rc,
+        "engine_signal": sig,
+        "planned_seconds": timeout_seconds,
+        "engine_seconds": engine_seconds,
+        "ended_early": ended_early,
         "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
         "corpus_out": seeds_ev.as_posix(),
         "replay_commands": replay_commands,
@@ -1159,7 +1338,8 @@ def run_fuzz_native(
             f"- Engine: {spec.name} ({spec.status})",
             f"- Target: {target_label}",
             f"- Stop reason: {stop_reason}",
-            f"- Duration: {duration}s",
+            f"- Duration: {duration}s (engine {engine_seconds}s of {timeout_seconds}s planned)",
+            *(["- **Ended early:** the engine stopped by itself well before its time budget; see logs/fuzzing.log"] if ended_early else []),
             f"- Executions: {exec_count}",
             f"- Crashes: {crash_count}",
             f"- Hangs: {hang_count}",
@@ -1338,7 +1518,7 @@ def _attempt_reproduction(
         env = clean_env(
             work_dir,
             {
-                "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0",
+                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
             },
         )
@@ -1571,7 +1751,7 @@ def replay_cases(
         env = clean_env(
             work_dir,
             {
-                "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0",
+                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
             },
         )
