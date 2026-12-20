@@ -1,0 +1,62 @@
+name: Sample project qualification
+
+on:
+  schedule:
+    - cron: '53 4 * * 0' # Sundays 04:53 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/sample-project-qualification.yml
+      - .dockerignore
+      - commands/native_ci.py
+      - examples/sample-multimodule-project/**
+      - images/c-cpp-analysis/Dockerfile.rocky8
+
+permissions: {}
+
+concurrency:
+  group: sample-project-qualification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Sample project, old root image against build mode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      # Needs the network: the Rocky repositories, PyPI and the pinned zlib and CMock downloads.
+      - name: Build the Rocky 8 image and the sample's old and new images
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker build --pull --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "spt-sample-native:$tag" .
+          cd examples/sample-multimodule-project
+          docker build --pull --file docker/old/Dockerfile --tag "spt-sample-old:$tag" docker
+          docker build --target parts --build-arg NATIVE_IMAGE="spt-sample-native:$tag" \
+            --file docker/new/Dockerfile --tag "spt-sample-parts:$tag" docker
+          docker build --build-arg NATIVE_IMAGE="spt-sample-native:$tag" \
+            --file docker/new/Dockerfile --tag "spt-sample-new:$tag" docker
+      - name: Build the sample both ways without network access and compare the build folders
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          python examples/sample-multimodule-project/compare.py \
+            "spt-sample-old:$tag" "spt-sample-new:$tag" "spt-sample-parts:$tag"
+      - name: Remove the images
+        if: always()
+        shell: bash
+        run: |
+          tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          for name in new parts old native; do
+            docker image rm "spt-sample-$name:$tag" || true
+          done

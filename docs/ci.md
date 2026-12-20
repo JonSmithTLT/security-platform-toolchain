@@ -50,6 +50,16 @@ with two other user IDs, and builds the example project image, which needs the n
 This tests the archive round trip on one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
 
+## Sample project qualification
+
+The [sample project workflow](../.github/workflows/sample-project-qualification.yml)
+runs every Sunday at 04:53 UTC, by request, and when a pull request changes the
+[sample multi-module project](../examples/sample-multimodule-project/README.md), the Rocky 8 recipe,
+build context exclusions or build mode. It builds the Rocky 8 image, an old image that builds as root
+and a project image in build mode, which needs the network. It then builds the sample in both without network access,
+as two user IDs that the image does not know, and compares the build folders. Four broken builds must fail.
+The sample is modelled, not a real project. No image is published.
+
 ## Image qualification
 
 The [image workflow](../.github/workflows/image-qualification.yml) runs on

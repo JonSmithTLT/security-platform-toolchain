@@ -186,3 +186,7 @@ Podman 4.9 inside a container. Not tested: rootless Podman directly on a host, r
 Docker daemon with UID remapping, SELinux in enforcing mode (where a project may need a `:z`
 label, or `--security-opt label=disable` to leave its labels alone), network filesystems, CI plugins that replace
 the entrypoint (they bypass the checks above), and real project libraries.
+
+The [sample multi-module project](../../examples/sample-multimodule-project/README.md) has the shape of a team's
+build: modules with their own CMake files, static libraries in a shared library, a static zlib, CMock mocks and
+Valgrind. Its script builds it in a root image and in a project image in build mode, and compares the build folders.

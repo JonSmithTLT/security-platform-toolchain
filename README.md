@@ -107,6 +107,7 @@ security-platform-toolchain/
 │   ├── jenkins/Jenkinsfile     # declarative pipeline
 │   ├── cron/run-toolchain.sh   # nightly cron driver
 │   ├── mcp/toolchain.mcp.json  # MCP tool-call manifest
+│   ├── sample-multimodule-project/  # C/C++ modules built as root and in build mode, compared
 │   └── docker-compose/         # standalone compose example
 │
 └── offline-bundles/
