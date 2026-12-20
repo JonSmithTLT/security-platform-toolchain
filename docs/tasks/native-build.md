@@ -183,8 +183,10 @@ IDs that the image does not know, and builds and uses the example project image:
 python3.11 scripts/qualify_native_build.py --engine docker "$image"  # or podman
 ```
 
-Without network access add `--skip-project-image`. CI also runs it with `--offline-rebuild`, which rebuilds the image and
-the example project image from a local repository, see [what is tested](offline-image-maintenance.md#what-is-tested). Measured by hand only: `timeout`, `-it`, the old root-owned tree, a kept
+CI also runs it with `--offline-rebuild`, which rebuilds the image and the example project image from a local
+repository, see [what is tested](offline-image-maintenance.md#what-is-tested).
+
+Without network access add `--skip-project-image`. Measured by hand only: `timeout`, `-it`, the old root-owned tree, a kept
 build tree with a new image, and the static library notes that the example does not use. The script was run with Docker 26.1 and with rootless
 Podman 4.9 inside a container. Not tested: rootless Podman directly on a host, rootless Docker, a
 Docker daemon with UID remapping, SELinux in enforcing mode (where a project may need a `:z`
