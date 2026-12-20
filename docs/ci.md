@@ -14,9 +14,10 @@ This workflow checks source and small fixtures. A green gate makes no claim abou
 ## Reader qualification
 
 The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
-runs on manual dispatch, [nightly](#nightly-qualification) and on pull requests matching its reader, profile,
-transfer, guide and test paths. Review **Linux Docker reader** alongside
-the required SPT CI gate when it runs.
+runs on manual dispatch, [nightly](#nightly-qualification) and on pull
+requests matching its reader, profile, transfer, guide and test paths.
+Review **Linux Docker reader** alongside the required SPT CI gate
+when it runs.
 
 The [script](../.github/ci/qualify-reader.sh) checks pinned inputs, builds
 with networking disabled for build steps and packs a [reader component](tasks/reader-component.md).
@@ -37,10 +38,10 @@ a fresh load. Server compatibility and site-specific UID mappings require
 ## Native qualification
 
 The separate [Native qualification workflow](../.github/workflows/native-qualification.yml)
-runs by request, [nightly](#nightly-qualification) or when a pull request changes the Rocky 8 recipe, build
-context exclusions, example, command, report contracts, task guide or
-qualification checks. Review **Rocky 8 build and offline tests** alongside
-the required SPT CI gate when it runs.
+runs by request, [nightly](#nightly-qualification) or when a pull request
+changes the Rocky 8 recipe, build context exclusions, example, command,
+report contracts, task guide or qualification checks. Review **Rocky 8
+build and offline tests** alongside the required SPT CI gate when it runs.
 
 The Linux runner builds the opt-in image with network access, saves it,
 removes its temporary tag and loads the archive into the same Docker engine.
@@ -53,8 +54,9 @@ separately. No image or archive is published.
 ## Image qualification
 
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
-manual dispatch, [nightly](#nightly-qualification) and on relevant pull requests. Check **Offline document search and Git comparisons**
-alongside the required SPT CI gate. A disposable Docker runner builds the
+manual dispatch, [nightly](#nightly-qualification) and on relevant pull
+requests. Check **Offline document search and Git comparisons** alongside
+the required SPT CI gate. A disposable Docker runner builds the
 base and Python runtime, then the document pair and diff image against each
 parent used by Compose and Make. It saves and reloads the three images on that runner,
 verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
@@ -93,8 +95,9 @@ follow the [offline procedure](tasks/offline-python-runtime.md).
 ## Frontend qualification
 
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
-runs on manual dispatch, [nightly](#nightly-qualification) and on relevant pull requests. Check **Offline frontend
-build and Chromium** alongside the required SPT CI gate. The workflow
+runs on manual dispatch, [nightly](#nightly-qualification) and on relevant
+pull requests. Check **Offline frontend build and Chromium** alongside the
+required SPT CI gate. The workflow
 prepares two [component deliveries](tasks/frontend-components.md).
 The receiver uses an empty Docker daemon. It installs the build component,
 checks the image configuration, rejects the wrong user and builds the
@@ -123,12 +126,12 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 
 | Workflow | Starts (UTC) |
 |---|---|
-| Native qualification | 02:17 |
-| QA qualification | 02:31 |
-| Chain qualification | 02:44 |
-| Reader qualification | 03:12 |
-| Image qualification | 03:26 |
-| Frontend qualification | 03:39 |
+| [Native qualification](../.github/workflows/native-qualification.yml) | 02:17 |
+| [QA qualification](../.github/workflows/qa-qualification.yml) | 02:31 |
+| [Chain qualification](../.github/workflows/chain-qualification.yml) | 02:44 |
+| [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
+| [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
+| [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
 
 The nightly image run covers **Offline Python parent and six jobs** and
 **Offline document search and Git comparisons**. The GitNexus check stays
@@ -141,7 +144,12 @@ GitHub limits scheduled runs:
 - In a public repository, GitHub disables scheduled workflows after 60 days
   without repository activity. Re-enable each one with **Actions → (workflow)
   → Enable workflow**, or `gh workflow enable <file>`.
-- A scheduled run can start late when GitHub Actions is busy.
+- A scheduled run can start late when GitHub Actions is busy, and GitHub
+  may skip it under heavy load. A missing night is not a failure: run the
+  workflow by hand if needed.
+- GitHub notifies only the person who last changed a workflow's `cron`
+  line about its scheduled runs. Editing that line moves the notices to
+  the editor. Everyone else should check **Actions**.
 
 To see nightly results and timings:
 
@@ -185,4 +193,5 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.
+- The nightly contract requires one daily `cron` in each qualification workflow, with its own minute other than 0, and a matching row in the [nightly table](#nightly-qualification). Change both together.
 - When adding variants or changing the image declaration format, update the inventory contract and check both missing and extra names. The current check reads the single `IMAGES :=` line without evaluating the Makefile.
