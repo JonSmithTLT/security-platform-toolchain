@@ -403,7 +403,7 @@ def main():
     images = parser.parse_args()
     if os.getuid() == 0:
         parser.error("run it as an ordinary user")
-    with tempfile.TemporaryDirectory(prefix="native-compare-") as folder:
+    with tempfile.TemporaryDirectory(prefix="sample-compare-") as folder:
         work = Path(folder).resolve()
         if re.search(r"\s", str(work)):
             parser.error("set TMPDIR to a path without spaces")

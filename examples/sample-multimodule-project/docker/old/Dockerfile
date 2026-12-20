@@ -1,5 +1,5 @@
 # Models today's practice: everything in one project image, running as root.
-# Build with examples/native-project/docker as context.
+# Build with examples/sample-multimodule-project/docker as context.
 FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS tools
 COPY requirements.txt /opt/thirdparty/
 # CMock 2.7.0 needs Ruby 3.0 or later. Rocky 8 installs 2.5 unless another stream is enabled.

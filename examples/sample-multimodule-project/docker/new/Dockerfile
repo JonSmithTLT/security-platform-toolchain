@@ -1,6 +1,7 @@
-# The same project on top of native-rocky8, see docs/tasks/native-build.md. It adds only what this project needs, at
-# the same paths as docker/old, and builds run as the calling user.
-# Build with examples/native-project/docker as context.
+# The same project on top of native-rocky8, made like examples/native-project-image and run in build mode, see
+# docs/tasks/native-build.md. It adds only what this project needs, at the same paths as docker/old. Builds run as
+# the calling user. The preset runner copies native-rpms.txt into its evidence, so it lists the added packages too.
+# Build with examples/sample-multimodule-project/docker as context.
 #   NATIVE_IMAGE   a native-rocky8 image with build mode
 ARG NATIVE_IMAGE
 FROM ${NATIVE_IMAGE} AS parts
@@ -20,6 +21,8 @@ RUN dnf -y module enable ruby:3.3 \
         ruby \
         rubygem-psych \
     && dnf clean all \
+    && rpm -qa > /opt/spt/native-rpms.txt \
+    && LC_ALL=C sort -o /opt/spt/native-rpms.txt /opt/spt/native-rpms.txt \
     && ln -s /opt/project/tools/bin/invoke /usr/local/bin/invoke
 COPY --from=parts /opt/thirdparty /opt/thirdparty
 COPY --from=parts /opt/project /opt/project

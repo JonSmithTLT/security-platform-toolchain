@@ -1,8 +1,11 @@
-# Sample native project, built the old and the new way
+# Sample multi-module project, built the old and the new way
 
-A small C and C++ project with two build images. `docker/old` is the way that many teams build today: one image with
-everything in it, run as root. `docker/new` adds only what the project needs to the Rocky 8 native image, and builds
-run as the calling user. [`compare.py`](compare.py) builds the same files both ways and compares the two build folders.
+A small C and C++ project with the shape of a team's build today, and two build images for it. `docker/old` is the
+way that many teams build now: one image with everything in it, run as root. `docker/new` is a project image on top of
+the [Rocky 8 build image](../../docs/tasks/native-ci.md), made like the
+[project image example](../native-project-image/). It runs the project's own build in
+[build mode](../../docs/tasks/native-build.md) as the calling user. [`compare.py`](compare.py) builds the same files
+both ways and compares the two build folders.
 
 **The project is modelled from a description of real projects, not taken from one.** A passing comparison shows that
 the new image can take over this kind of build. It proves nothing about a real project, which needs its own run.
@@ -30,16 +33,16 @@ Everything lands in `project/build/<type>/`:
 
 ## Build the images
 
-`native` is a native-rocky8 image with build mode (`build -- COMMAND`). An image from before build mode does not work.
-In a checkout whose `commands/native_ci.py` has build mode, run
-`docker build -t native-rocky8 -f images/c-cpp-analysis/Dockerfile.rocky8 .` at the top of the repository.
+At the top of the repository, build the Rocky 8 image, then the three images of the sample. `--no-cache` takes the
+current Rocky packages into both the old and the new image:
 
 ```bash
-cd examples/native-project
 native=native-rocky8
-docker build -t native-project-old -f docker/old/Dockerfile docker
-docker build -t native-project-parts --target parts --build-arg NATIVE_IMAGE="$native" -f docker/new/Dockerfile docker
-docker build -t native-project-new --build-arg NATIVE_IMAGE="$native" -f docker/new/Dockerfile docker
+docker build --pull --no-cache -t "$native" -f images/c-cpp-analysis/Dockerfile.rocky8 .
+cd examples/sample-multimodule-project
+docker build --pull --no-cache -t sample-project-old -f docker/old/Dockerfile docker
+docker build -t sample-project-parts --target parts --build-arg NATIVE_IMAGE="$native" -f docker/new/Dockerfile docker
+docker build -t sample-project-new --build-arg NATIVE_IMAGE="$native" -f docker/new/Dockerfile docker
 ```
 
 ## Build the project
@@ -47,10 +50,10 @@ docker build -t native-project-new --build-arg NATIVE_IMAGE="$native" -f docker/
 ```bash
 cd project
 # The old way. The build folder belongs to root afterwards.
-docker run --rm --network=none -v "$PWD:$PWD" -w "$PWD" native-project-old invoke
+docker run --rm --network=none -v "$PWD:$PWD" -w "$PWD" sample-project-old invoke
 # The new way. Everything belongs to you.
 docker run --rm --init --network=none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
-    native-project-new build -- invoke
+    sample-project-new build -- invoke
 ```
 
 Run only one of them in the same folder: the new build cannot replace root's files. `invoke` cleans, builds, tests and
@@ -63,16 +66,17 @@ to the new way to compile with GCC 16. Use a project path without spaces.
 On Linux with Python 3.11 and Docker, as an ordinary user:
 
 ```bash
-python3.11 compare.py native-project-old native-project-new native-project-parts
+python3.11 compare.py sample-project-old sample-project-new sample-project-parts
 ```
 
-It works in a temporary folder, prints one line per check and exits with 1 if any check failed. It checks:
+It works in a temporary folder, prints one line per check and exits with 1 if any check failed. Set `TMPDIR` to a
+folder without spaces if needed. It checks:
 
 - the same paths, types and links in both build folders, with no exceptions;
 - every test in the sources ran and passed, and memcheck is clean for every test program;
 - zlib is inside the shared library, hidden, and has the pinned version;
-- root owns the old results and the calling user cannot delete them. The new results belong to the caller, who
-  deletes them without `chmod`. Two user IDs that the image does not know are tried;
+- root owns the old results and the calling user cannot delete them. The new results belong to the user that ran the
+  build, who deletes them without `chmod`. Two user IDs that the image does not know are tried;
 - debug information names the project's files at their real path on the host;
 - nothing changed outside `build/`;
 - GCC 16 builds and passes too, with the zlib that GCC 8.5 compiled;
@@ -82,10 +86,20 @@ It works in a temporary folder, prints one line per check and exits with 1 if an
 Old and new use the same Rocky packages for GCC 8.5, CMake, Ninja, Valgrind and Ruby, so programs, the shared
 library, mocks and CMake caches are identical byte for byte. What differs:
 
-- owner of the files: root, or the caller;
+- owner of the files: root, or the user that ran the build;
 - the static libraries, because `ar` stores the owner and the time of each object. The objects are identical;
 - logs with times, process numbers or random folder names: Ninja's and CTest's records, CMake's configure log, the
   test and memcheck logs;
 - `libz.a` in the images, again only by the times in the archive.
 
-A newer Rocky package in one of the images would show up here. Build both images on the same day to avoid that.
+A newer Rocky package in one of the images would show up here. Build all images on the same day to avoid that.
+
+The [sample project qualification](../../.github/workflows/sample-project-qualification.yml) runs these steps every
+week, and on pull requests that change the sample, the Rocky 8 recipe or build mode.
+
+## What it does not cover
+
+- A real project: its size, its own scripts, its other third-party libraries and its CI.
+- Fuzzing. The [QA images](../../docs/tasks/qa-rocky8.md) build their own targets. Fuzzing code from a static
+  library inside a shared library is not covered yet.
+- Other engines and hosts. The comparison has been run with Docker only.
