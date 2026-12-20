@@ -57,11 +57,13 @@ as a polished production distribution.
 - For C and C++, only `conan.lock` is read. A folder with only C or C++
   sources gives 20 (no package sources). Public OSV data had no `ConanCenter`
   ecosystem when checked in December 2026.
-- Offline, manifests are not resolved to their transitive dependencies.
-- OSV Scanner does not check the age of the database. The job report shows the
+- Offline, OSV Scanner does not use deps.dev, so manifests are not resolved to
+  their transitive dependencies. Scan lockfiles.
+- The image does not check the age of the database. The job report shows the
   fetch date when the fetcher's `metadata.json` is present.
-- The result normalizer reads an older OSV report shape. On this image's
-  `raw/osv-scanner.json` it finds 0 findings, and it writes them over
+- The result normalizer reads a flat OSV report shape. OSV Scanner 2 nests
+  vulnerabilities under `packages`, so the normalizer finds none in this
+  image's `raw/osv-scanner.json`, and it writes that result over
   `results/osv-scanner/tool-result.json`. Do not run it over this image's
   results; read the image's own `tool-result.json`.
 

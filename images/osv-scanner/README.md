@@ -68,8 +68,7 @@ When both exist, `osv-scalibr/` is used. Mount the database read-only. The
 job report records the layout, the ecosystems and, when the fetcher's
 `metadata.json` is present, `db_fetched_at`.
 
-OSV Scanner does not check the age of the data. Old data gives no warning.
-Check `db_fetched_at`.
+The image does not check the age of the data. Check `db_fetched_at`.
 
 Your own advisories can go in the same `all.zip` files as OSV JSON records.
 A zip of your own replaces the public one for that ecosystem, so merge the
@@ -109,10 +108,12 @@ vulnerability without a CVSS score is `medium`, with `severity_known: false`.
 
 - The image passes its own empty OSV Scanner configuration, so an
   `osv-scanner.toml` in the folder cannot hide vulnerabilities.
-- OSV Scanner skips files that `.gitignore` files in the folder ignore.
+- By default, OSV Scanner skips files that a `.gitignore` in the folder
+  ignores. The image keeps that default.
 - Only files that OSV Scanner recognises are read, mostly lockfiles. Other
-  names are not scanned, even if they hold pinned versions. Offline, manifests
-  are not resolved to their transitive dependencies.
+  names are not scanned, even if they hold pinned versions.
+- With `--offline`, OSV Scanner does not use deps.dev, so it cannot resolve
+  manifests to their transitive dependencies. Scan lockfiles.
 - For C and C++, only `conan.lock` is read. `conanfile.txt` is ignored.
 
 ## Changes since 0.1.2

@@ -225,6 +225,13 @@ def test_target_problems_stop_before_scanning(scan, change, reason):
     assert re.search(reason, job["reason"]) and "vulnerability_count" not in job
 
 
+def test_relative_paths_are_read_from_the_working_folder(scan, tmp_path):
+    proc, job, calls = scan(TARGET_REPO="target", OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="osv-db")
+    assert proc.returncode == 0 and job["offline_db_cache"] == str(tmp_path / "osv-db")
+    (call,) = calls
+    assert call.split("|")[0].endswith(" " + str(scan.target.resolve()))
+
+
 @pytest.mark.parametrize("value", ["0", "false", "online"])
 def test_online_mode_is_refused(scan, value):
     proc, job, calls = scan(OSV_OFFLINE=value)

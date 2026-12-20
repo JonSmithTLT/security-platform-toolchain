@@ -17,6 +17,11 @@ readonly EXIT_CLEAN=0 EXIT_FINDINGS=10 EXIT_NOT_SCANNED=20
 # osv-scanner's own codes: 0 clean, 1 vulnerabilities, 128 no package sources.
 readonly OSV_CLEAN=0 OSV_FOUND=1 OSV_NO_SOURCES=128
 
+# The wrapper works from /, so make relative paths absolute first.
+[[ "${TARGET_REPO}" == /* ]] || TARGET_REPO="${PWD}/${TARGET_REPO}"
+[[ "${ARTIFACTS_DIR}" == /* ]] || ARTIFACTS_DIR="${PWD}/${ARTIFACTS_DIR}"
+[[ "${OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY}" == /* ]] \
+    || OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${PWD}/${OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY}"
 DB_DIR="${OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY}"
 RESULTS_DIR="${ARTIFACTS_DIR}/results/osv-scanner"
 RAW_DIR="${RESULTS_DIR}/raw"
