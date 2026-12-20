@@ -37,7 +37,7 @@ python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --p
 python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
 ```
 
-Expect twelve cases to pass with a read-only source directory (mode 0555).
+Expect thirteen cases to pass with a read-only source directory (mode 0555).
 Two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -184,8 +184,21 @@ legacy recipes intact until retirement approval:
   `completeness="incomplete"` (`status="error"`). Pass
   `--allow-missing-compile-commands` explicitly for `cppcheck`-only partial
   runs (`completeness="partial"`).
-- `package-fixture` allowlists Rocky 8-supported templates (`unit-derived`) and
+- `package-fixture` allowlists Rocky 8-supported templates (`unit-derived`,
+  `unit-sanitized`) and
   writes deterministic gzip tarballs (`mtime=0`, empty gzip filename, `uid=0`,
   `gid=0`, normalized `0755`/`0644` modes). Use `--smoke` to execute the built
   binary once before packaging. `--from-workspace` and `--smoke` compile and
   execute workspace code inside the container with writable `/artifacts`.
+- `unit-sanitized` builds a single `harness.c` (its own benign default, or the
+  workspace file with `--from-workspace`) with GCC AddressSanitizer and
+  UndefinedBehaviorSanitizer. `harness-manifest.json` lists them in
+  `sanitizers` (empty for `unit-derived`). Use it when a regression fixture
+  must report memory errors: replaying a saved crash input against a plain
+  `unit-derived` build reports a read past a buffer or after `free` as fixed,
+  because the program exits cleanly. Run it with `ASAN_OPTIONS=detect_leaks=0`,
+  because LeakSanitizer cannot run in these containers; `--smoke` sets this
+  and also stops on any UBSan report. The `qa-native` image has the
+  runtimes, so `qa-native replay --target` can use the extracted binary. The
+  template lives in `images/c-cpp-analysis/templates-rocky8/` and is not part
+  of the legacy `harness-builder` image.

@@ -11,8 +11,10 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -59,6 +61,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
     fuzz.add_argument("--timeout", type=int, default=15, help="Campaign duration cap in seconds")
     fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
+    fuzz.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
+    fuzz.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
+    fuzz.add_argument("--heartbeat-file", type=Path, default=None, help="Optional JSONL progress heartbeat file")
+    fuzz.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
     fuzz.add_argument("--workspace", type=Path, default=None)
     fuzz.add_argument("--artifacts-dir", type=Path, default=None)
 
@@ -114,7 +120,9 @@ def _doctor_info() -> dict[str, Any]:
     }
     tools = {
         tool: shutil.which(tool) or ""
-        for tool in ("clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-cmin", "gdb", "valgrind", "strace")
+        for tool in (
+            "clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-gcc-fast", "afl-g++-fast", "afl-cmin", "gdb", "valgrind", "strace"
+        )
     }
     afl_ver = AFL_VERSION.read_text(encoding="utf-8", errors="replace").strip() if AFL_VERSION.is_file() else ""
     rpm_count = (
@@ -130,6 +138,11 @@ def _doctor_info() -> dict[str, Any]:
         "afl_version": afl_ver,
         "rpm_count": rpm_count,
         "builtin_examples": BUILTIN_NATIVE_EXAMPLES.is_dir(),
+        "lifecycle": {
+            "graceful_sigterm": True,
+            "state_resume": True,
+            "heartbeat_jsonl": True,
+        },
     }
 
 
@@ -184,122 +197,146 @@ def _run_job(args: argparse.Namespace) -> int:
         "findings": [],
     }
     log_path = logs_dir / f"{tool_name}.log"
-    with log_path.open("x", encoding="utf-8") as log_stream:
-        try:
-            if args.command == "fuzz":
-                target = _resolve_input_path(args.target, workspace)
-                build_src = _resolve_input_path(args.build_source, workspace)
-                corpus = _resolve_input_path(args.corpus, workspace)
-                campaign, status = qa_tools.run_fuzz_native(
-                    args.engine,
-                    target_path=target,
-                    build_source=build_src,
-                    corpus_dir=corpus,
-                    allow_default_seed=args.allow_default_seed,
-                    timeout_seconds=args.timeout,
-                    max_runs=args.max_runs,
-                    raw_dir=raw_dir,
-                    evidence_dir=evidence_dir,
-                    normalized_dir=normalized_dir,
-                    report_dir=report_dir,
-                    log_stream=log_stream,
-                )
-                report["metadata"]["engine"] = campaign["engine"]
-                report["campaign"] = campaign
-                crashes = int(campaign["crash_count"])
-                tool_result["target"] = campaign["target"]
-                tool_result["summary"].update(total=crashes, high=crashes)
-                report["status"] = status
-                report["exit_code"] = 0 if status == "success" else 1
-                report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
-            elif args.command == "triage-log":
-                log_in = _resolve_input_path(args.log, workspace)
-                assert log_in is not None
-                binary = _resolve_input_path(args.binary, workspace)
-                crash_in = _resolve_input_path(args.crash_input, workspace)
-                triage, status = qa_tools.triage_crash_log(
-                    log_in,
-                    binary_path=binary,
-                    crash_input_path=crash_in,
-                    repro_timeout=args.repro_timeout,
-                    require_repro=args.require_repro,
-                    raw_dir=raw_dir,
-                    normalized_dir=normalized_dir,
-                    report_dir=report_dir,
-                    log_stream=log_stream,
-                )
-                report["triage"] = triage
-                tool_result["target"] = log_in.name
-                report["status"] = status
-                report["exit_code"] = 0 if status == "success" else 1
-                report["message"] = f"triage {triage['parse_status']} ({triage['reproduction']['status']})"
-            elif args.command == "replay":
-                target = _resolve_input_path(args.target, workspace)
-                cases = _resolve_input_path(args.cases, workspace)
-                assert target is not None and cases is not None
-                replay_res, status = qa_tools.replay_cases(
-                    target,
-                    cases,
-                    timeout_seconds=args.timeout,
-                    use_valgrind=args.valgrind,
-                    raw_dir=raw_dir,
-                    evidence_dir=evidence_dir,
-                    normalized_dir=normalized_dir,
-                    report_dir=report_dir,
-                    log_stream=log_stream,
-                )
-                report["replay"] = {
-                    k: replay_res.get(k)
-                    for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count", "environment_error_count")
-                }
-                reproduced = int(replay_res.get("reproduced_count", 0))
-                tool_result["target"] = target.name
-                tool_result["summary"].update(total=reproduced, high=reproduced)
-                report["status"] = status
-                if status == "success":
-                    report["exit_code"] = 0
-                elif status == "failure":
-                    report["exit_code"] = 1
-                else:
-                    report["exit_code"] = 2
-                report["message"] = f"replay {replay_res['status']}"
-            elif args.command == "fixtures":
-                inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
-                input_dirs = [p for p in inputs if p is not None]
-                target = _resolve_input_path(args.target, workspace)
-                summary, status = qa_tools.manage_fixtures(
-                    args.mode,
-                    input_dirs,
-                    results_dir / "corpus-out",
-                    target_path=target,
-                    timeout_seconds=args.timeout,
-                    raw_dir=raw_dir,
-                    normalized_dir=normalized_dir,
-                    report_dir=report_dir,
-                    log_stream=log_stream,
-                )
-                report["fixtures"] = {
-                    k: summary[k]
-                    for k in ("mode", "input_file_count", "output_file_count", "unique_hashes", "duplicate_count", "inputs_immutable")
-                }
-                tool_result["target"] = args.mode
-                report["status"] = status
-                report["exit_code"] = 0 if status == "success" else 1
-                report["message"] = f"fixtures {args.mode} completed"
-        except qa_tools.UnsupportedEngineError as exc:
-            report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
-        except qa_tools.QAToolError as exc:
-            report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
-        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-            report.update(status="error", exit_code=1, message=str(exc))
-        print(report.get("message", ""), file=log_stream, flush=True)
+    cancel_event = threading.Event()
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    prev_sigint = signal.getsignal(signal.SIGINT)
 
-    report["duration_seconds"] = int(time.monotonic() - started)
-    tool_result["status"] = report["status"]
-    tool_result["stage"] = report["stage"]
-    qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-    qa_tools.write_json(artifacts_dir / "job-report.json", report)
-    qa_tools.emit_manifest(artifacts_dir, args.job_id)
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        cancel_event.set()
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    try:
+        with log_path.open("x", encoding="utf-8") as log_stream:
+            try:
+                if args.command == "fuzz":
+                    target = _resolve_input_path(args.target, workspace)
+                    build_src = _resolve_input_path(args.build_source, workspace)
+                    corpus = _resolve_input_path(args.corpus, workspace)
+                    campaign, status = qa_tools.run_fuzz_native(
+                        args.engine,
+                        target_path=target,
+                        build_source=build_src,
+                        corpus_dir=corpus,
+                        allow_default_seed=args.allow_default_seed,
+                        timeout_seconds=args.timeout,
+                        max_runs=args.max_runs,
+                        raw_dir=raw_dir,
+                        evidence_dir=evidence_dir,
+                        normalized_dir=normalized_dir,
+                        report_dir=report_dir,
+                        log_stream=log_stream,
+                        state_dir=args.state_dir,
+                        resume=args.resume,
+                        cancel_event=cancel_event,
+                        heartbeat_file=args.heartbeat_file,
+                        heartbeat_interval=args.heartbeat_interval,
+                        job_id=args.job_id,
+                    )
+                    report["metadata"]["engine"] = campaign["engine"]
+                    report["campaign"] = campaign
+                    report["cancelled"] = bool(campaign.get("cancelled", False))
+                    report["stop_reason"] = campaign["stop_reason"]
+                    crashes = int(campaign["crash_count"])
+                    tool_result["target"] = campaign["target"]
+                    tool_result["summary"].update(total=crashes, high=crashes)
+                    report["status"] = status
+                    report["exit_code"] = 0 if status == "success" else 1
+                    report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
+                elif args.command == "triage-log":
+                    log_in = _resolve_input_path(args.log, workspace)
+                    assert log_in is not None
+                    binary = _resolve_input_path(args.binary, workspace)
+                    crash_in = _resolve_input_path(args.crash_input, workspace)
+                    triage, status = qa_tools.triage_crash_log(
+                        log_in,
+                        binary_path=binary,
+                        crash_input_path=crash_in,
+                        repro_timeout=args.repro_timeout,
+                        require_repro=args.require_repro,
+                        raw_dir=raw_dir,
+                        normalized_dir=normalized_dir,
+                        report_dir=report_dir,
+                        log_stream=log_stream,
+                    )
+                    report["triage"] = triage
+                    tool_result["target"] = log_in.name
+                    report["status"] = status
+                    report["exit_code"] = 0 if status == "success" else 1
+                    report["message"] = f"triage {triage['parse_status']} ({triage['reproduction']['status']})"
+                elif args.command == "replay":
+                    target = _resolve_input_path(args.target, workspace)
+                    cases = _resolve_input_path(args.cases, workspace)
+                    assert target is not None and cases is not None
+                    replay_res, status = qa_tools.replay_cases(
+                        target,
+                        cases,
+                        timeout_seconds=args.timeout,
+                        use_valgrind=args.valgrind,
+                        raw_dir=raw_dir,
+                        evidence_dir=evidence_dir,
+                        normalized_dir=normalized_dir,
+                        report_dir=report_dir,
+                        log_stream=log_stream,
+                    )
+                    report["replay"] = {
+                        k: replay_res.get(k)
+                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count", "environment_error_count")
+                    }
+                    reproduced = int(replay_res.get("reproduced_count", 0))
+                    tool_result["target"] = target.name
+                    tool_result["summary"].update(total=reproduced, high=reproduced)
+                    report["status"] = status
+                    if status == "success":
+                        report["exit_code"] = 0
+                    elif status == "failure":
+                        report["exit_code"] = 1
+                    else:
+                        report["exit_code"] = 2
+                    report["message"] = f"replay {replay_res['status']}"
+                elif args.command == "fixtures":
+                    inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
+                    input_dirs = [p for p in inputs if p is not None]
+                    target = _resolve_input_path(args.target, workspace)
+                    summary, status = qa_tools.manage_fixtures(
+                        args.mode,
+                        input_dirs,
+                        results_dir / "corpus-out",
+                        target_path=target,
+                        timeout_seconds=args.timeout,
+                        raw_dir=raw_dir,
+                        normalized_dir=normalized_dir,
+                        report_dir=report_dir,
+                        log_stream=log_stream,
+                    )
+                    report["fixtures"] = {
+                        k: summary[k]
+                        for k in ("mode", "input_file_count", "output_file_count", "unique_hashes", "duplicate_count", "inputs_immutable")
+                    }
+                    tool_result["target"] = args.mode
+                    report["status"] = status
+                    report["exit_code"] = 0 if status == "success" else 1
+                    report["message"] = f"fixtures {args.mode} completed"
+            except qa_tools.UnsupportedEngineError as exc:
+                report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
+            except qa_tools.QAToolError as exc:
+                report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                report.update(status="error", exit_code=1, message=str(exc))
+            print(report.get("message", ""), file=log_stream, flush=True)
+
+        # Keep the cancellation handlers installed until the report and manifest
+        # are written, so a late SIGTERM cannot interrupt the final flush.
+        report["duration_seconds"] = int(time.monotonic() - started)
+        tool_result["status"] = report["status"]
+        tool_result["stage"] = report["stage"]
+        qa_tools.write_json(results_dir / "tool-result.json", tool_result)
+        qa_tools.write_json(artifacts_dir / "job-report.json", report)
+        qa_tools.emit_manifest(artifacts_dir, args.job_id)
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        signal.signal(signal.SIGINT, prev_sigint)
+
     print(json.dumps(report))
     return int(report["exit_code"])
 

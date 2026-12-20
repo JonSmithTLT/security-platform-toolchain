@@ -21,6 +21,8 @@ ARG AFLPP_SHA256=d5f4f72c830526654bebbc637f6164a93c22d7309ce8ba73979abadc42ce597
 # llvm-devel is needed only to build AFL++: removing it in the same RUN also removes the packages it pulled in
 # (llvm-static, llvm-test, llvm-googletest, libzstd-devel, cmake-filesystem), so they never reach a layer.
 # Every run-time tool is installed explicitly, so dnf does not remove it with them.
+# The GCC plugin (afl-gcc-fast) is built with GCC 8.5. AFL++ 5.03c's coroutine check reads a field that
+# only exists from GCC 10, and GCC 8 has no coroutines, so the check is replaced with false.
 RUN set -euo pipefail \
     && dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         binutils \
@@ -31,6 +33,7 @@ RUN set -euo pipefail \
         file \
         gcc \
         gcc-c++ \
+        gcc-plugin-devel \
         gdb \
         gzip \
         libasan \
@@ -52,7 +55,10 @@ RUN set -euo pipefail \
     && printf '%s  %s\n' "${AFLPP_SHA256}" /tmp/aflpp.tar.gz | sha256sum --check - \
     && mkdir -p /tmp/aflpp \
     && tar -xzf /tmp/aflpp.tar.gz -C /tmp/aflpp --strip-components=1 \
+    && sed -i 's/fn->coroutine_component/false/' /tmp/aflpp/instrumentation/afl-gcc-pass.so.cc \
+    && grep -q 'if (false)' /tmp/aflpp/instrumentation/afl-gcc-pass.so.cc \
     && CC=clang CXX=clang++ LLVM_CONFIG=llvm-config NO_NYX=1 make -C /tmp/aflpp -j"$(nproc)" source-only \
+    && make -C /tmp/aflpp -f GNUmakefile.gcc_plugin CC=gcc CXX=g++ \
     && make -C /tmp/aflpp PREFIX=/usr/local install \
     && rm -rf /tmp/aflpp /tmp/aflpp.tar.gz \
     && dnf -y --disablerepo='*' remove llvm-devel \
