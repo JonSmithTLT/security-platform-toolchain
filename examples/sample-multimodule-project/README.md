@@ -72,31 +72,35 @@ python3.11 compare.py sample-project-old sample-project-new sample-project-parts
 It works in a temporary folder, prints one line per check and exits with 1 if any check failed. Set `TMPDIR` to a
 folder without spaces if needed. It checks:
 
-- the same paths, types and links in both build folders, with no exceptions;
+- the same paths, types, links and permissions in both build folders, with no exceptions;
+- the same file contents in both build folders, apart from the logs listed below. Static libraries are compared
+  object by object;
 - every test in the sources ran and passed, and memcheck is clean for every test program;
 - zlib is inside the shared library, hidden, and has the pinned version;
+- the calling user can read every result;
 - root owns the old results and the calling user cannot delete them. The new results belong to the user that ran the
   build, who deletes them without `chmod`. Two user IDs that the image does not know are tried;
 - debug information names the project's files at their real path on the host;
 - nothing changed outside `build/`;
 - GCC 16 builds and passes too, with the zlib that GCC 8.5 compiled;
-- four builds fail for the intended reason: a failing test, a memory error that only memcheck finds, a zlib without
-  `-fPIC` and a missing zlib.
+- five builds fail for the intended reason: a failing test, a memory error that only memcheck finds, a zlib without
+  `-fPIC`, a missing zlib, and other compiler flags (`CFLAGS` and `CXXFLAGS`) that only the content check sees.
 
 Both images upgrade the packages of the pinned Rocky base. So old and new use the same Rocky packages for GCC 8.5,
 binutils, glibc, CMake, Ninja, Valgrind and Ruby, and programs, the shared library, mocks and CMake caches are
-identical byte for byte. What differs:
+identical byte for byte. What may differ:
 
 - owner of the files: root, or the user that ran the build;
-- the static libraries, because `ar` stores the owner and the time of each object. The objects are identical;
-- logs with times, process numbers or random folder names: Ninja's and CTest's records, CMake's configure log, the
-  test and memcheck logs;
+- the static libraries, because `ar` stores the owner and the time of each object;
+- logs with times, process numbers or random folder names: `.ninja_log`, `.ninja_deps`, `CMakeConfigureLog.yaml`,
+  CTest's `CTestCostData.txt` and `LastTest.log`, and the test and memcheck logs, when times differ;
 - `libz.a` in the images, again only by the times in the archive.
 
-A newer Rocky package in one of the images would show up here. Build all images on the same day to avoid that.
+`compare.py` fails if any other file differs. A newer Rocky package in one of the images can fail it too: build
+all images on the same day.
 
 The [sample project qualification](../../.github/workflows/sample-project-qualification.yml) runs these steps every
-week, and on pull requests that change the sample, the Rocky 8 recipe or build mode.
+week, and on pull requests that change the sample, the Rocky 8 recipe and the files it copies, or build mode.
 
 ## What it does not cover
 

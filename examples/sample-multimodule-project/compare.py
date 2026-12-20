@@ -25,6 +25,11 @@ ZLIB_VERSION = "1.4"
 GCC16 = "/opt/rh/gcc-toolset-16/root/usr/bin"
 OFFLINE = ("--network=none", "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m")
 HARDENED = ("--cap-drop=ALL", "--security-opt=no-new-privileges")
+# Files with times, process numbers or random names. Every other file must be the same in old and new.
+VARYING = {".ninja_log", ".ninja_deps", "CMakeConfigureLog.yaml", "CTestCostData.txt", "LastTest.log"}
+VARYING_LOGS = {"test-results", "memcheck"}  # The .log files directly in build/<type>/<folder>/.
+LIBRARY = "libtelemetry.so.1.2.0"  # libtelemetry.so and libtelemetry.so.1 link to it.
+FLAGS = ("-e", "CFLAGS=-fno-omit-frame-pointer", "-e", "CXXFLAGS=-fno-omit-frame-pointer")
 
 
 def caller():
@@ -98,16 +103,42 @@ class Copy:
         return done.stdout
 
     def entries(self):
-        """Every path below build/ with its type, link target and owner."""
+        """Every path below build/ with its type, link target, owner and permissions."""
         root, found = self.host / "build", {}
-        for path in root.rglob("*"):
-            info = path.lstat()
-            link = os.readlink(path) if path.is_symlink() else ""
-            found[str(path.relative_to(root))] = stat.S_IFMT(info.st_mode), link, (info.st_uid, info.st_gid)
+
+        def stop(error):  # rglob would skip a folder that the calling user cannot read.
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        for folder, folders, files in os.walk(root, onerror=stop):
+            for name in folders + files:
+                path = Path(folder, name)
+                info = path.lstat()
+                link = os.readlink(path) if stat.S_ISLNK(info.st_mode) else ""
+                found[str(path.relative_to(root))] = (stat.S_IFMT(info.st_mode), link, (info.st_uid, info.st_gid),
+                                                      stat.S_IMODE(info.st_mode))
         return found
 
+    def content(self, path):
+        """A file below build/. An archive as its members, without the owner, time and mode that ar stores."""
+        data = (self.host / "build" / path).read_bytes()
+        if not path.endswith(".a"):
+            return data
+        if not data.startswith(b"!<arch>\n"):
+            raise ValueError(f"{path} is not an ar archive")
+        members, at = [], 8
+        while at < len(data):
+            header = data[at:at + 60]
+            if len(header) != 60 or header[58:] != b"`\n":
+                raise ValueError(f"{path}: no member header at byte {at}")
+            size = int(header[48:58])
+            members.append((header[:16], data[at + 60:at + 60 + size]))
+            at += 60 + size + size % 2
+        return members
+
     def objects(self, kind):
-        return sorted(str(path.relative_to(self.host)) for path in (self.host / "build" / kind).rglob("*.o"))
+        return sorted(f"build/{path}" for path, found in self.entries().items()
+                      if path.startswith(f"{kind}/") and path.endswith(".o") and stat.S_ISREG(found[0]))
 
 
 # Each check returns its problems. An empty list means that it passed.
@@ -117,19 +148,54 @@ def finished(copy, build):
     return [f"exit code {code}", *copy.log.splitlines()[-15:]] if code else []
 
 
+def readable(copy):
+    """The checks read the results on the host, as the calling user. Name what it cannot read, once."""
+    if not (copy.host / "build").is_dir():
+        return ["no build folder"]
+    problems = []
+
+    def note(error):
+        problems.append(error.filename)
+
+    for folder, _, files in os.walk(copy.host / "build", onerror=note):
+        problems += [path for path in (os.path.join(folder, name) for name in files)
+                     if not os.path.islink(path) and not os.access(path, os.R_OK)]
+    return [f"cannot read {path} as the calling user" for path in problems[:5]] + (
+        [f"and {len(problems) - 5} more"] if len(problems) > 5 else [])
+
+
 def same_names(old, new):
     old, new = old.entries(), new.entries()
     if not all(f"{kind}/lib64/libtelemetry.so" in old for kind in TYPES):
         return ["the old build folder is incomplete"]
+    both = sorted(old.keys() & new.keys())
+    modes = [f"another mode: {path}, {old[path][3]:o} and {new[path][3]:o}" for path in both
+             if old[path][3] != new[path][3]]
     return ([f"only in old: {path}" for path in sorted(old.keys() - new.keys())]
             + [f"only in new: {path}" for path in sorted(new.keys() - old.keys())]
-            + [f"another type or link target: {path}" for path in sorted(old.keys() & new.keys())
-               if old[path][:2] != new[path][:2]])
+            + [f"another type or link target: {path}" for path in both if old[path][:2] != new[path][:2]]
+            + modes[:10] + ([f"and {len(modes) - 10} more modes"] if len(modes) > 10 else []))
+
+
+def varies(path):
+    parts = Path(path).parts
+    return parts[-1] in VARYING or (len(parts) == 3 and parts[1] in VARYING_LOGS and parts[2].endswith(".log"))
+
+
+def same_contents(old, new):
+    """Every file must be the same, apart from those in VARYING. Archives are compared member by member."""
+    entries = old.entries(), new.entries()
+    paths = sorted(path for path in entries[0].keys() & entries[1].keys()
+                   if not varies(path)
+                   and all(stat.S_ISREG(found[path][0]) for found in entries))
+    if not all(f"{kind}/lib64/{LIBRARY}" in paths for kind in TYPES):
+        return ["no shared library to compare"]
+    return [f"another content: {path}" for path in paths if old.content(path) != new.content(path)]
 
 
 def owned_by(copy, user):
     entries = copy.entries()
-    wrong = [f"{path} belongs to {owner[0]}:{owner[1]}" for path, (_, _, owner) in entries.items() if owner != user]
+    wrong = [f"{path} belongs to {owner[0]}:{owner[1]}" for path, (_, _, owner, _) in entries.items() if owner != user]
     return wrong if entries else ["no build folder"]
 
 
@@ -294,6 +360,24 @@ def control_not_pic(copy, image, parts):
     return [f"exit code {code}", copy.log[-300:]]
 
 
+def control_flags(copy, image):
+    """Other compiler flags from the environment: everything passes, only the contents differ."""
+    return copy.build(copy.run_new, image, caller(), flags=FLAGS)
+
+
+def flags_found(old, copy, build):
+    code = build.result()
+    if code:
+        return [f"exit code {code}", copy.log[-300:]]
+    problems = tests_passed(copy) + memcheck_passed(copy) + same_names(old, copy)
+    found = same_contents(old, copy)
+    for kind in TYPES:
+        if f"another content: {kind}/lib64/{LIBRARY}" not in found or not any(
+                problem.startswith(f"another content: {kind}/") and problem.endswith(".o") for problem in found):
+            problems.append(f"{kind}: the content check did not name the library and its objects: {found[:5]}")
+    return problems
+
+
 def control_missing(copy, image):
     empty = copy.host.with_name("empty")
     empty.mkdir()
@@ -310,6 +394,8 @@ class Report:
     def check(self, title, function, *arguments):
         try:
             problems = function(*arguments)
+        except PermissionError as error:
+            problems = [f"cannot read {error.filename} as the calling user"]
         except Exception as error:  # A check that cannot run has not passed.
             problems = [f"{type(error).__name__}: {error}"]
         self.passed += not problems
@@ -320,17 +406,21 @@ class Report:
 
 
 def print_contents(old, new):
-    """For information: the files whose contents differ, grouped by name."""
+    """For information: the files whose bytes differ, grouped by name."""
     names, same = {}, 0
-    for path in old.entries().keys() & new.entries().keys():
-        files = [copy.host / "build" / path for copy in (old, new)]
-        if not all(file.is_file() and not file.is_symlink() for file in files):
-            continue
-        if files[0].read_bytes() == files[1].read_bytes():
-            same += 1
-        else:
-            parent, name = files[0].parts[-2:]
-            names.setdefault(f"{parent}/*" if parent in ("memcheck", "test-results") else name, []).append(path)
+    try:
+        for path in old.entries().keys() & new.entries().keys():
+            files = [copy.host / "build" / path for copy in (old, new)]
+            if not all(file.is_file() and not file.is_symlink() for file in files):
+                continue
+            if files[0].read_bytes() == files[1].read_bytes():
+                same += 1
+            else:
+                parent, name = files[0].parts[-2:]
+                names.setdefault(f"{parent}/*" if parent in ("memcheck", "test-results") else name, []).append(path)
+    except PermissionError as error:
+        print(f"\nContents, old against new: cannot read {error.filename} as the calling user")
+        return
     print(f"\nContents, old against new: {same} files are identical, {sum(map(len, names.values()))} differ:")
     for name, paths in sorted(names.items()):
         print(f"  {len(paths):3}  {name}")
@@ -349,7 +439,10 @@ def compare(images, work):
     for user in (CI_USER, DEVELOPER):
         check(f"uid {user[0]} is unknown to the new image", unknown_user, images.new, user)
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    # The paths inside the results must agree here too: only the compiler flags may make a difference.
+    flagged = Copy(work, "flags", new.path)
+
+    with ThreadPoolExecutor(max_workers=9) as pool:
         select = ["-e", f"CC={GCC16}/gcc", "-e", f"CXX={GCC16}/g++"]
         builds = [
             ("old image", old, images.old, pool.submit(old.build, old.run_old, images.old)),
@@ -365,14 +458,17 @@ def compare(images, work):
                         ("a memory error that only memcheck finds", control_memory),
                         ("a libz.a without -fPIC", control_not_pic, images.parts),
                         ("a missing libz.a", control_missing))]
+        flags = pool.submit(control_flags, flagged, images.new)
 
         for title, copy, image, build in builds:
             check(f"{title}: debug and release build", finished, copy, build)
+            check(f"{title}: the calling user can read every result", readable, copy)
             check(f"{title}: every test in the sources ran and passed", tests_passed, copy)
             check(f"{title}: memcheck is clean for every test program", memcheck_passed, copy)
             check(f"{title}: nothing changed outside build/", sources_unchanged, copy)
             check(f"{title}: static zlib {ZLIB_VERSION} is in the library and hidden", static_zlib, copy, image)
-        check("old and new: same paths, types and links", same_names, old, new)
+        check("old and new: same paths, types, links and modes", same_names, old, new)
+        check("old and new: same contents apart from logs", same_contents, old, new)
         check("old and new: same zlib, built by GCC 8.5", same_zlib, (images.old, images.new))
         check("old: GCC 8 built every object", built_by, old, images.old, "8")
         check("new: GCC 8 built every object", built_by, new, images.new, "8")
@@ -380,6 +476,8 @@ def compare(images, work):
         check("new: debug paths are the project's files on the host", debug_paths, new, images.new)
         for title, control in controls:
             check(f"must fail, and does: {title}", control.result)
+        check("must fail, and does: other compiler flags, which only the content check sees", flags_found, old,
+              flagged, flags)
     print_contents(old, new)
     print()
     check("old: root owns the results, the calling user cannot delete them", root_owned, old)

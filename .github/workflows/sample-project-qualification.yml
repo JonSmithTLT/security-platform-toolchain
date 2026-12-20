@@ -9,8 +9,12 @@ on:
       - .github/workflows/sample-project-qualification.yml
       - .dockerignore
       - commands/native_ci.py
+      - commands/native_tools.py
+      - common/emit-artifact-manifest.py
       - examples/sample-multimodule-project/**
       - images/c-cpp-analysis/Dockerfile.rocky8
+      - images/c-cpp-analysis/templates-rocky8/**
+      - images/harness-builder/templates/**
 
 permissions: {}
 
