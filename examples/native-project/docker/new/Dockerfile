@@ -5,7 +5,6 @@
 ARG NATIVE_IMAGE
 FROM ${NATIVE_IMAGE} AS parts
 USER 0:0
-RUN dnf -y --setopt=install_weak_deps=False install make && dnf clean all
 COPY thirdparty.sh /tmp/
 RUN bash /tmp/thirdparty.sh
 COPY requirements.txt /tmp/
