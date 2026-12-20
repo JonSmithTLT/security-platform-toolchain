@@ -481,6 +481,151 @@ def test_state_identity_is_recorded_before_the_engine_runs(tmp_path):
     assert seen["target_sha256"] == qa_tools.hash_regular_file(target)
 
 
+def test_build_source_keeps_the_binary_that_ran(tmp_path, monkeypatch):
+    def fake_build(spec, source_path, work_dir, env, log_stream):
+        binary = work_dir / "build" / f"{spec.name}_target"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        crash = 'echo boom > "${prefix}crash-abc"'
+        binary.write_text(_FAKE_LIBFUZZER % {"tag": "S", "extra": crash, "sleep": 0}, encoding="utf-8")
+        binary.chmod(0o755)
+        return binary
+
+    monkeypatch.setattr(qa_tools, "_build_fuzz_target", fake_build)
+    source = tmp_path / "harness.c"
+    source.write_text("int LLVMFuzzerTestOneInput(void) { return 0; }\n", encoding="utf-8")
+    out = tmp_path / "built"
+    with (tmp_path / "built.log").open("w", encoding="utf-8") as log_stream:
+        camp, status = qa_tools.run_fuzz_native(
+            "libfuzzer",
+            target_path=None,
+            build_source=source,
+            corpus_dir=None,
+            allow_default_seed=True,
+            timeout_seconds=5,
+            max_runs=1,
+            raw_dir=out / "raw",
+            evidence_dir=out / "ev",
+            normalized_dir=out / "norm",
+            report_dir=out / "rep",
+            log_stream=log_stream,
+        )
+    assert status == "success" and camp["target"] == "harness.c"
+    exported = out / "ev" / "target" / "libfuzzer_target"
+    assert camp["built_target"] == exported.as_posix()
+    assert exported.is_file() and not exported.is_symlink()
+    assert exported.stat().st_mode & 0o777 == 0o700
+    assert qa_tools.hash_regular_file(exported) == camp["target_sha256"]
+    # The replay command resolves from the evidence directory: binary, then saved crash.
+    (command,) = camp["replay_commands"]
+    binary_rel, case_rel = command.split()
+    assert binary_rel == "target/libfuzzer_target" and case_rel.startswith("crashes/crash-")
+    assert (out / "ev" / binary_rel).is_file() and (out / "ev" / case_rel).is_file()
+    Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(camp)
+
+    supplied, _ = _fuzz_libfuzzer(tmp_path, "supplied", _fake_libfuzzer(tmp_path, "T"))
+    assert supplied["built_target"] is None
+    assert not (tmp_path / "supplied" / "ev" / "target").exists()
+    Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(supplied)
+
+
+def test_collect_crashes_names_saved_target_and_crash_for_both_engines(tmp_path):
+    layouts = {
+        "afl": ("afl-out/default/crashes/id:000000,sig:06", "afl-out/default/hangs/id:000001"),
+        "libfuzzer": ("libfuzzer-out/crash-abc", "libfuzzer-out/timeout-def"),
+    }
+    for engine, (crash_rel, hang_rel) in layouts.items():
+        raw = tmp_path / engine / "raw"
+        for rel in (crash_rel, hang_rel):
+            (raw / rel).parent.mkdir(parents=True, exist_ok=True)
+            (raw / rel).write_bytes(rel.encode())
+        evidence = tmp_path / engine / "ev" / "crashes"
+        crashes, hangs, commands = qa_tools._collect_crashes(
+            engine, f"target/{engine}_target", raw, evidence, tmp_path / engine / "crashes.json", "crashes/"
+        )
+        assert (crashes, hangs) == (1, 1)
+        for command in commands:
+            binary_rel, case_rel = command.split(" ", 1)
+            assert binary_rel == f"target/{engine}_target"
+            assert (evidence.parent / case_rel).is_file()
+
+
+def test_afl_build_source_keeps_the_binary_and_names_it_in_replay_commands(tmp_path, monkeypatch):
+    def fake_build(spec, source_path, work_dir, env, log_stream):
+        binary = work_dir / "build" / f"{spec.name}_target"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        return _exe(binary, "#!/bin/sh\nexit 0\n")
+
+    monkeypatch.setattr(qa_tools, "_build_fuzz_target", fake_build)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    source = tmp_path / "harness.c"
+    source.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    out = tmp_path / "built"
+    with (tmp_path / "built.log").open("w", encoding="utf-8") as log_stream:
+        camp, _ = qa_tools.run_fuzz_native(
+            "afl", target_path=None, build_source=source, corpus_dir=None, allow_default_seed=True,
+            timeout_seconds=5, max_runs=1, raw_dir=out / "raw", evidence_dir=out / "ev",
+            normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log_stream,
+        )
+    exported = out / "ev" / "target" / "afl_target"
+    assert camp["built_target"] == exported.as_posix()
+    assert qa_tools.hash_regular_file(exported) == camp["target_sha256"]
+    (command,) = camp["replay_commands"]
+    binary_rel, case_rel = command.split()
+    assert binary_rel == "target/afl_target" and case_rel.startswith("crashes/crash-")
+    assert (out / "ev" / case_rel).read_bytes() == b"NEWCRASH"
+
+
+# Like clang -g, the binary it writes records the compile directory unless told otherwise.
+_FAKE_COMPILER = """#!/usr/bin/env bash
+comp_dir="$PWD"; out=""; src=""; prev=""
+for a in "$@"; do
+  case "$a" in -fdebug-compilation-dir=*) comp_dir="${a#*=}" ;; *.c) src="$a" ;; esac
+  [ "$prev" = "-o" ] && out="$a"; prev="$a"
+done
+{ cat "${0%/*}/template"; echo "# comp_dir=$comp_dir src=$(cksum < "$src")"; } > "$out"
+chmod +x "$out"
+"""
+
+
+@pytest.mark.parametrize("engine", ["libfuzzer", "afl"])
+def test_build_source_campaign_resumes_until_its_source_changes(tmp_path, monkeypatch, engine):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ("clang", "afl-clang-fast"):
+        _exe(bindir / name, _FAKE_COMPILER)
+    save_queue = 'mkdir -p "$d/queue"; printf q > "$d/queue/id:000000,orig:seed"\nexit 0\n'
+    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", save_queue))
+    (bindir / "template").write_text(_FAKE_LIBFUZZER % {"tag": "S", "extra": "", "sleep": 0}, encoding="utf-8")
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    source = tmp_path / "harness.c"
+    source.write_text("int v = 1;\n", encoding="utf-8")
+    state = tmp_path / "state"
+    state.mkdir()
+
+    def job(name: str, resume: bool):
+        out = tmp_path / name
+        with (tmp_path / f"{name}.log").open("w", encoding="utf-8") as log_stream:
+            camp, _ = qa_tools.run_fuzz_native(
+                engine, target_path=None, build_source=source, corpus_dir=None, allow_default_seed=True,
+                timeout_seconds=5, max_runs=1, raw_dir=out / "raw", evidence_dir=out / "ev",
+                normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log_stream,
+                state_dir=state, resume=resume,
+            )
+        return camp
+
+    first, second = job("j1", False), job("j2", True)
+    assert first["resumed"] is False and second["resumed"] is True
+    assert first["target_sha256"] == second["target_sha256"]
+
+    source.write_text("int v = 2;\n", encoding="utf-8")
+    with pytest.raises(qa_tools.QAToolError) as changed:
+        job("j3", True)
+    assert changed.value.code == "RESUME_MISMATCH"
+
+
 def test_engine_state_without_state_file_is_refused(tmp_path):
     state = tmp_path / "state"
     (state / "libfuzzer-corpus").mkdir(parents=True)

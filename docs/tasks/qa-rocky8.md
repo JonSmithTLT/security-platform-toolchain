@@ -7,6 +7,12 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 | `qa-native` | `images/fuzzing/Dockerfile.rocky8` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM mode and GCC 8.5 plugin), `gdb`, `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
 | `qa-protocol` | `images/protocol-fuzzing/Dockerfile.rocky8` | `26 protocol-fuzzing` | Isolated `/opt/spt/venv` with `boofuzz==0.4.2` and `scapy==2.8.0`, `socat`, `sqlite`, `tcpdump`, stdlib `commands/qa_tools.py` |
 
+## Building
+
+Build both images with the repository root as context. `qa-native` compiles AFL++ against `llvm-devel` and removes it in the same layer, together with the packages it pulled in (`llvm-static`, `llvm-test`, `llvm-googletest`, `libzstd-devel` and `cmake-filesystem` on Rocky 8.10). Only the AFL++ build needs them. The main `RUN` of each image sets `pipefail` itself, because Podman ignores `SHELL` when it writes OCI images.
+
+On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers through `fuse-overlayfs` and briefly held about four copies of the largest layer. Measured peaks were 4.4 GB for `qa-native` and 0.7 GB for `qa-protocol`, with the base image already present. Keep at least 6 GB and 1.5 GB free for Podman's storage and `TMPDIR` together. If `~/.local/share/containers` sits on a small `/home`, pass `--root` and `--runroot`, and set `TMPDIR`, to a larger filesystem. On that builder, a `storage.conf` named by `CONTAINERS_STORAGE_CONF` did not move rootless Podman's store through `graphroot` alone: set `rootless_storage_path` too, and check the result with `podman info --format '{{.Store.GraphRoot}}'`.
+
 ## Engines and expansion
 
 `ENGINE_REGISTRY` in `commands/qa_tools.py` keeps engine dispatch extensible:
@@ -14,6 +20,8 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 - **`libfuzzer`** (`first-class`): Rocky 8.10 `clang` + `compiler-rt` (`-fsanitize=fuzzer,address,undefined`).
 - **`afl`** (`first-class`): Pinned AFL++ `v5.03c` (`dbaf11913c1b2702dee5b4d3dcfffd52f1defe50`, SHA-256 verified at build time). Targets are built with `afl-clang-fast` (LLVM mode) or, for code that only builds with GCC, `afl-gcc-fast` / `afl-g++-fast` (the GCC plugin, built against Rocky's GCC 8.5).
 - **`honggfuzz`** (`deferred`): Kept in the registry so future engines can be added cleanly; requesting it returns exit code `2` with `error_code: "ENGINE_DEFERRED"`.
+
+`fuzz --build-source` keeps the binary it built and ran at `results/fuzzing/evidence/target/<engine>_target` (mode `0700`). `fuzz-campaign.json` names it in `built_target`, and `target_sha256` is its SHA-256. `built_target` is the path inside the job that built it. To reproduce a finding against the same bytes in a later job, mount the fuzz job's output (for example read-only at `/workspace`) and pass `/workspace/results/fuzzing/evidence/target/<engine>_target` to `triage-log --binary` or `replay --target`. Both run it in place, so on a `noexec` mount copy it to an executable directory first. The paths in `replay_commands` are relative to `results/fuzzing/evidence`. With `--target`, `built_target` is `null`, nothing is copied, and `replay_commands` holds bare file names. `--build-source` works with `--resume`: the same image and the same source, mounted at the same path, give the same binary, unless the code uses `__DATE__`, `__TIME__` or `__TIMESTAMP__`. When the binary differs, for example after a change to the source, its path or the image's compiler, the resume is refused (`RESUME_MISMATCH`); to continue the old campaign, pass the binary kept by the first job with `--target`.
 
 ## Optional QA commands (`qa-native`)
 
