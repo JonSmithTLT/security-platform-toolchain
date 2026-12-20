@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -19,6 +20,50 @@ EXAMPLES_NATIVE = ROOT / "examples/qa/native"
 def require(condition: bool, reason: str) -> None:
     if not condition:
         raise SystemExit(f"QA qualification failed: {reason}")
+
+
+SLOW_TARGET = '''#!/usr/bin/env python3
+"""Benign loopback target that answers each line after a short delay."""
+import argparse
+import signal
+import socketserver
+import sys
+import time
+
+RUNNING = True
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        if self.rfile.readline(4096):
+            time.sleep(0.5)
+            self.wfile.write(b"PONG\\r\\n")
+            self.wfile.flush()
+
+
+def _stop(_signum, _frame):
+    global RUNNING
+    RUNNING = False
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    args = parser.parse_args()
+    signal.signal(signal.SIGTERM, _stop)
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    with socketserver.ThreadingTCPServer((args.host, args.port), Handler) as server:
+        server.daemon_threads = True
+        server.timeout = 0.2
+        while RUNNING:
+            server.handle_request()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
 
 
 def verify_artifacts(out: Path, job_id: str) -> None:
@@ -347,6 +392,104 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         "output_file_count": cm_data["output_file_count"],
     }
 
+    # 14. AFL++ persistent --state-dir / --resume + live JSONL heartbeat
+    afl_state = work / "afl-state-dir"
+    afl_state.mkdir(mode=0o700)
+    hb_path = afl_state / "heartbeat.jsonl"
+    state_mounts = [*mounts, "-v", f"{afl_state}:/state:rw,Z"]
+    r1_out, _r1_rep, _ = _run_case(
+        "fuzz-afl-state-run1",
+        engine,
+        image,
+        out_root,
+        state_mounts,
+        [
+            "fuzz", "--engine", "afl", "--target", "bin/afl_target",
+            "--corpus", "seeds", "--timeout", "4",
+            "--state-dir", "/state", "--resume",
+            "--heartbeat-file", "/state/heartbeat.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    r1_camp = json.loads((r1_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(r1_camp["resumed"] is False, "expected first state-dir run to have resumed=False")
+    r2_out, _r2_rep, _ = _run_case(
+        "fuzz-afl-resume-run2",
+        engine,
+        image,
+        out_root,
+        state_mounts,
+        [
+            "fuzz", "--engine", "afl", "--target", "bin/afl_target",
+            "--corpus", "seeds", "--timeout", "4",
+            "--state-dir", "/state", "--resume",
+            "--heartbeat-file", "/state/heartbeat.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    r2_camp = json.loads((r2_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    require(r2_camp["resumed"] is True, "expected second state-dir run to have resumed=True")
+    state_meta = json.loads((afl_state / "campaign-state.json").read_bytes())
+    require(state_meta["run_count"] == 2, f"expected run_count=2, got {state_meta['run_count']}")
+    hb_lines = [json.loads(line) for line in hb_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    require(len(hb_lines) >= 2, f"expected >=2 heartbeat lines, got {len(hb_lines)}")
+    summary["fuzz_afl_resume"] = {
+        "run_count": state_meta["run_count"],
+        "run2_resumed": r2_camp["resumed"],
+        "heartbeat_events": len(hb_lines),
+    }
+
+    # 14b. Reusing a state directory without --resume is refused instead of mixing campaigns
+    _reuse_out, reuse_rep, _ = _run_case(
+        "fuzz-afl-state-reuse-refused",
+        engine,
+        image,
+        out_root,
+        state_mounts,
+        ["fuzz", "--engine", "afl", "--target", "bin/afl_target", "--corpus", "seeds", "--timeout", "4",
+         "--state-dir", "/state"],
+        expect_exit=1,
+    )
+    require(reuse_rep.get("error_code") == "STATE_EXISTS", f"expected STATE_EXISTS, got {reuse_rep.get('error_code')}")
+    after_meta = json.loads((afl_state / "campaign-state.json").read_bytes())
+    require(after_meta["run_count"] == 2, "refused reuse must leave campaign-state.json unchanged")
+
+    # 15. Graceful SIGTERM cancellation flushes valid partial artifacts and manifest
+    sig_job = f"qa-fuzz-sigterm-{uuid.uuid4().hex[:10]}"
+    sig_out = out_root / "fuzz-afl-sigterm"
+    sig_out.mkdir(mode=0o700)
+    cname = f"spt-sigterm-{uuid.uuid4().hex[:8]}"
+    print("Checking fuzz-afl-sigterm", flush=True)
+    sig_cmd = _base_cmd(engine, image, [*mounts, "-v", f"{sig_out}:/artifacts:rw,Z"], sig_job)
+    # Insert --name right after "run"
+    sig_cmd.insert(2, f"--name={cname}")
+    sig_cmd.extend(["fuzz", "--engine", "afl", "--target", "bin/afl_target", "--corpus", "seeds", "--timeout", "60"])
+    proc = subprocess.Popen(sig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Wait until the container actually starts writing its log before sending SIGTERM.
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline and not (sig_out / "logs/fuzzing.log").is_file():
+        if proc.poll() is not None:
+            break
+        time.sleep(0.25)
+    time.sleep(1.5)
+    subprocess.run([engine, "kill", "--signal", "TERM", cname], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _stdout, stderr = proc.communicate(timeout=20)
+    require(proc.returncode == 0, f"fuzz-afl-sigterm exited {proc.returncode}; stderr={stderr.decode('utf-8', 'replace')[:400]}")
+    sig_report = json.loads((sig_out / "job-report.json").read_bytes())
+    sig_camp = json.loads((sig_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+    # A finding saved before the stop keeps its own stop reason; "cancelled" still records the early stop.
+    require(
+        sig_report["cancelled"] is True and sig_camp["cancelled"] is True
+        and sig_camp["stop_reason"] in {"cancelled", "crash_found", "hang_found"},
+        f"expected a cancelled campaign, got cancelled={sig_camp['cancelled']} stop_reason={sig_camp['stop_reason']}",
+    )
+    verify_artifacts(sig_out, sig_job)
+    summary["fuzz_afl_sigterm"] = {
+        "cancelled": sig_camp["cancelled"],
+        "stop_reason": sig_camp["stop_reason"],
+        "exec_count": sig_camp["exec_count"],
+    }
+
 
 def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None:
     print(f"=== Qualifying qa-protocol ({image}) ===", flush=True)
@@ -418,6 +561,109 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         expect_exit=1,
     )
     require(nl_rep.get("error_code") == "LOCAL_TARGET_ONLY", "expected LOCAL_TARGET_ONLY guardrail")
+
+    # 16. Boofuzz persistent --state-dir / --resume + heartbeat JSONL
+    proto_state = work / "proto-state-dir"
+    proto_state.mkdir(mode=0o700)
+    proto_hb = proto_state / "proto-hb.jsonl"
+    pstate_mounts = ["-v", f"{proto_state}:/state:rw,Z"]
+    p1_out, _p1_rep, _ = _run_case(
+        "protocol-resume-run1",
+        engine,
+        image,
+        out_root,
+        pstate_mounts,
+        [
+            "run", "--builtin-benign", "--mode", "fault", "--max-cases", "2",
+            "--state-dir", "/state", "--resume",
+            "--heartbeat-file", "/state/proto-hb.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    p1_camp = json.loads((p1_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(p1_camp["resumed"] is False and p1_camp["index_start"] == 1, "expected fresh protocol run1")
+    require(p1_camp["test_case_count"] == 2, f"expected 2 cases in run1, got {p1_camp['test_case_count']}")
+    p2_out, _p2_rep, _ = _run_case(
+        "protocol-resume-run2",
+        engine,
+        image,
+        out_root,
+        pstate_mounts,
+        [
+            "run", "--builtin-benign", "--mode", "fault", "--max-cases", "2",
+            "--state-dir", "/state", "--resume",
+            "--heartbeat-file", "/state/proto-hb.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    p2_camp = json.loads((p2_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(p2_camp["resumed"] is True and p2_camp["index_start"] == 3, f"expected resumed index_start=3, got {p2_camp['index_start']}")
+    require(p2_camp["test_case_count"] == 2, f"expected 2 cases in run2, got {p2_camp['test_case_count']}")
+    pstate_meta = json.loads((proto_state / "protocol-state.json").read_bytes())
+    require(pstate_meta["run_count"] == 2, f"expected protocol run_count=2, got {pstate_meta['run_count']}")
+    phb_lines = [json.loads(line) for line in proto_hb.read_text(encoding="utf-8").splitlines() if line.strip()]
+    require(len(phb_lines) >= 2, f"expected >=2 protocol heartbeat lines, got {len(phb_lines)}")
+    summary["protocol_resume"] = {
+        "run_count": pstate_meta["run_count"],
+        "run2_index_start": p2_camp["index_start"],
+        "run2_resumed": p2_camp["resumed"],
+        "heartbeat_events": len(phb_lines),
+    }
+
+    # 17. SIGTERM stops Boofuzz at a case boundary and the campaign still flushes.
+    # A slow benign target keeps the campaign running until the signal arrives.
+    slow_ws = work / "proto-slow-ws"
+    slow_ws.mkdir(mode=0o700)
+    (slow_ws / "slow_target.py").write_bytes(SLOW_TARGET.encode("utf-8"))
+    slow_hb_dir = work / "proto-sigterm-hb"
+    slow_hb_dir.mkdir(mode=0o700)
+    psig_job = f"qa-protocol-sigterm-{uuid.uuid4().hex[:10]}"
+    psig_out = out_root / "protocol-boofuzz-sigterm"
+    psig_out.mkdir(mode=0o700)
+    pcname = f"spt-psigterm-{uuid.uuid4().hex[:8]}"
+    print("Checking protocol-boofuzz-sigterm", flush=True)
+    psig_cmd = _base_cmd(
+        engine,
+        image,
+        [
+            "-v", f"{slow_ws}:/workspace:ro,Z",
+            "-v", f"{slow_hb_dir}:/hb:rw,Z",
+            "-v", f"{psig_out}:/artifacts:rw,Z",
+        ],
+        psig_job,
+    )
+    psig_cmd.insert(2, f"--name={pcname}")
+    psig_cmd.extend([
+        "run", "--builtin-benign", "--target-script", "slow_target.py", "--mode", "fault",
+        "--max-cases", "500", "--timeout", "300",
+        "--heartbeat-file", "/hb/hb.jsonl", "--heartbeat-interval", "0.5",
+    ])
+    pproc = subprocess.Popen(psig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    slow_hb = slow_hb_dir / "hb.jsonl"
+    deadline = time.monotonic() + 60.0
+    started_cases = 0
+    while time.monotonic() < deadline and pproc.poll() is None and started_cases < 1:
+        if slow_hb.is_file():
+            for line in slow_hb.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    started_cases = max(started_cases, int(json.loads(line).get("test_case_count", 0)))
+        time.sleep(0.25)
+    require(started_cases >= 1, "protocol SIGTERM case never observed a running test case")
+    subprocess.run([engine, "kill", "--signal", "TERM", pcname], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _pout, perr = pproc.communicate(timeout=30)
+    require(pproc.returncode == 0, f"protocol-boofuzz-sigterm exited {pproc.returncode}; stderr={perr.decode('utf-8', 'replace')[:400]}")
+    psig_report = json.loads((psig_out / "job-report.json").read_bytes())
+    psig_camp = json.loads((psig_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(psig_report["cancelled"] is True and psig_camp["stop_reason"] == "cancelled", f"expected cancelled, got {psig_camp['stop_reason']}")
+    require(0 < psig_camp["test_case_count"] < 500, f"expected a partial campaign, got {psig_camp['test_case_count']} cases")
+    summaries = list(psig_out.rglob("campaign-summary.json"))
+    require(len(summaries) == 1, "Boofuzz did not write campaign-summary.json, so it was killed rather than stopped")
+    require(json.loads(summaries[0].read_bytes()).get("stopped_early") is True, "Boofuzz summary does not record the early stop")
+    verify_artifacts(psig_out, psig_job)
+    summary["protocol_sigterm"] = {
+        "test_case_count": psig_camp["test_case_count"],
+        "stop_reason": psig_camp["stop_reason"],
+    }
 
 
 def main() -> int:
