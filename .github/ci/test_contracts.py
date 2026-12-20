@@ -98,10 +98,14 @@ def test_nightly_qualification_schedules_match_docs():
     starts = {}
     for path in workflows:
         text = path.read_text(encoding="utf-8")
-        assert re.search(r"^on:\n(?:(?:[ \t].*)?\n)*?  schedule:\n", text, re.MULTILINE), path.name
-        crons = re.findall(r"^[ \t]*-[ \t]*cron:[ \t]*'([^']*)'[ \t]*(?:#[ \t]*(\S+))?$",
-                           text, re.MULTILINE)
+        # The cron line must sit directly under on.schedule, and be the only one in the file.
+        block = re.search(r"^on:\n(?:(?:[ \t].*)?\n)*?  schedule:\n((?:    - cron: .*\n)+)",
+                          text, re.MULTILINE)
+        assert block, path.name
+        crons = re.findall(r"^    - cron: '([^']*)'[ \t]*(?:#[ \t]*(\S+))?$",
+                           block.group(1), re.MULTILINE)
         assert len(crons) == 1, path.name
+        assert len(re.findall(r"^[ \t]*-?[ \t]*cron:", text, re.MULTILINE)) == 1, path.name
         cron, comment = crons[0]
         match = re.fullmatch(r"([0-9]{1,2}) ([0-9]{1,2}) \* \* \*", cron)
         assert match, path.name
@@ -110,9 +114,11 @@ def test_nightly_qualification_schedules_match_docs():
         assert 0 < minute < 60 and hour < 24, path.name
         start = f"{hour:02}:{minute:02}"
         assert comment in ("", start), path.name
-        starts[path.name] = (minute, start)
-    minutes = [minute for minute, _ in starts.values()]
-    assert len(minutes) == len(set(minutes)), "two qualification crons share a minute"
+        starts[path.name] = (hour * 60 + minute, start)
+    # At least 10 minutes apart, across midnight too, so the nightly runs do not start together.
+    times = sorted(time for time, _ in starts.values())
+    gaps = [b - a for a, b in zip(times, times[1:] + [times[0] + 24 * 60])]
+    assert min(gaps) >= 10, "qualification crons start too close together"
     docs = (ROOT / "docs/ci.md").read_text(encoding="utf-8")
     section = re.search(r"^## Nightly qualification\n(.*?)^## ", docs, re.MULTILINE | re.DOTALL)
     assert section

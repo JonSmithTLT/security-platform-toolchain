@@ -56,10 +56,10 @@ separately. No image or archive is published.
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on relevant pull
 requests. Check **Offline document search and Git comparisons** alongside
-the required SPT CI gate. A disposable Docker runner builds the
-base and Python runtime, then the document pair and diff image against each
-parent used by Compose and Make. It saves and reloads the three images on that runner,
-verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
+the required SPT CI gate. A disposable Docker runner builds the base and
+Python runtime, then the document pair and diff image against each parent
+used by Compose and Make. It saves and reloads the three images on that
+runner, verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
 with networking disabled. A separate receiving process must find the right
 sentence and version in the saved database, including after a failed retry.
 The [Git check](tasks/diff-impact.md) verifies exact paths between two commits,
@@ -97,8 +97,7 @@ follow the [offline procedure](tasks/offline-python-runtime.md).
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on relevant
 pull requests. Check **Offline frontend build and Chromium** alongside the
-required SPT CI gate. The workflow
-prepares two [component deliveries](tasks/frontend-components.md).
+required SPT CI gate. The workflow prepares two [component deliveries](tasks/frontend-components.md).
 The receiver uses an empty Docker daemon. It installs the build component,
 checks the image configuration, rejects the wrong user and builds the
 [example](tasks/frontend-build.md) offline. It discards the original build
@@ -193,5 +192,5 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.
-- The nightly contract requires one daily `cron` in each qualification workflow, with its own minute other than 0, and a matching row in the [nightly table](#nightly-qualification). Change both together.
+- The nightly contract requires one daily `cron` in each qualification workflow, with its own start time, at least 10 minutes from the others, with a minute other than 0, and a matching row in the [nightly table](#nightly-qualification). Change both together.
 - When adding variants or changing the image declaration format, update the inventory contract and check both missing and extra names. The current check reads the single `IMAGES :=` line without evaluating the Makefile.
