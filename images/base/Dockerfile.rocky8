@@ -1,7 +1,7 @@
 # Opt-in Linux x86-64 Rocky Linux 8.10 base image for modernized SPT images.
 # Build with the repository root as context:
 #   docker build -f images/base/Dockerfile.rocky8 -t localhost/spt-base-rocky8:8.10 .
-FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b
+FROM docker.io/library/rockylinux:10.3@sha256:48fbd5632d0593a347f3a36b30ae857b3a4a66862a013be9d2ce47d1eb94d61c
 
 LABEL org.opencontainers.image.source="https://github.com/JonSmithTLT/security-platform-toolchain" \
       org.opencontainers.image.description="SPT Rocky Linux 8.10 base image" \
