@@ -29,8 +29,8 @@ with the candidate. It does not certify an old transferred archive.
 
 Two MCP 5.5.0 problems drove the move. In headless mode, its
 `open_program` and `list_project_files` tools needed a desktop, so the
-reader could not use them. It could also put an error inside a string
-result without setting `isError`. The reader uses 7.1.0 and a [strict decoder](../contributing/ghidra-results.md#decide-whether-the-data-can-be-used).
+old image could not open a saved server program. It could also put an
+error inside a string result without setting `isError`. The reader uses 7.1.0 and a [strict decoder](../contributing/ghidra-results.md#decide-whether-the-data-can-be-used).
 
 ## Start with a transferred image
 

@@ -131,8 +131,8 @@ Upstream `close_program` saves changes by default, and upstream
 `import_file` runs automatic analysis by default. The saved-program
 reader never calls `import_file` and does not rely on upstream defaults.
 It sends `save=false` on every close and `auto_analyze=false` on every
-open. It also requires the opened program to report read-only and not
-analyzed.
+open. It also requires the opened program to report read-only, with no
+automatic analysis run during the open.
 
 ## Follow a function listing without repeating a page
 
