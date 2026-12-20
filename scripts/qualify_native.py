@@ -22,13 +22,67 @@ def require(condition, reason):
         raise SystemExit(f"Native qualification failed: {reason}")
 
 
-def verify_compilers(report, major):
+GCC16 = "/opt/rh/gcc-toolset-16/root/usr/bin/gcc"
+GXX16 = "/opt/rh/gcc-toolset-16/root/usr/bin/g++"
+MODERN_TREE = {"generator": "Ninja", "binaryDir": "${sourceDir}/build"}
+MODERN_PRESETS = [{"name": name, "configurePreset": name} for name in ("modern", "mixed")]
+MODERN = {
+    "CMakePresets.json": json.dumps({
+        "version": 3,
+        "configurePresets": [
+            {"name": "modern", **MODERN_TREE, "cacheVariables": {
+                "CMAKE_C_COMPILER": GCC16, "CMAKE_CXX_COMPILER": GXX16}},
+            {"name": "mixed", **MODERN_TREE, "cacheVariables": {
+                "CMAKE_C_COMPILER": "/usr/bin/gcc",
+                "CMAKE_CXX_COMPILER": GXX16}},
+        ],
+        "buildPresets": MODERN_PRESETS, "testPresets": MODERN_PRESETS,
+    }),
+    "CMakeLists.txt": """cmake_minimum_required(VERSION 3.21)
+project(modern LANGUAGES C CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_CXX_STANDARD 23)
+# The mixed preset finds GCC 8.5's libstdc++ first, which lacks the function behind these assertions.
+add_compile_definitions(_GLIBCXX_NO_ASSERTIONS)
+add_compile_options(--coverage -O0)
+add_link_options(--coverage)
+add_library(core STATIC core.c)
+add_executable(modern main.cpp)
+target_link_libraries(modern PRIVATE core)
+add_executable(pure pure.cpp)
+enable_testing()
+add_test(NAME modern COMMAND modern)
+add_test(NAME pure COMMAND pure)
+""",
+    "core.c": "int core(int value) {\n    return value + 1;\n}\n",
+    "pure.cpp": "int main() {\n    return 0;\n}\n",
+    # GCC 15 has no <mdspan>. Each call of positive() runs only one of its return statements.
+    "main.cpp": """#include <mdspan>
+extern "C" int core(int);
+template <class T> int positive(T value) {
+    if (value > 0)
+        return 1;
+    return 0;
+}
+int main() {
+    int cells[6] = {};
+    std::mdspan grid(cells, 2, 3);
+    return grid.rank() == 2 && core(1) == 2 && positive(1) + positive('\\0') == 1 ? 0 : 1;
+}
+""",
+}
+
+
+def verify_compilers(report, major, objects=2):
     compilers = report["compilers"]
     require(compilers.keys() == {"C", "CXX"}, "missing compiler evidence")
     for found in compilers.values():
         require(found["id"] == "GNU" and found["version"].split(".")[0] == major
                 and found["path"].startswith("/opt/rh/gcc-toolset-16/") == (major == "16"),
                 f"expected GCC {major}, recorded {found}")
+    built = report["object_compilers"]
+    require(list(built.values()) == [objects] and next(iter(built)).startswith(f"GNU {major}."),
+            f"expected {objects} objects from GCC {major}, found {built}")
 
 
 def verify_artifacts(out, job):
@@ -67,7 +121,7 @@ def qualify(engine, image, source, output):
         ("debug", 3, "error", "test"),
         ("debug-gcc16", 3, "success", "test"),
         ("sanitized-gcc16", 5, "success", "test"),
-        ("lld-gcc16", 3, "success", "test"),
+        ("lld-gcc16", 4, "success", "test"),
         ("wrong-compiler", 3, "failure", "test"),
     ]:
         job = f"native-{preset}-{uuid.uuid4().hex[:12]}"
@@ -108,6 +162,8 @@ def qualify(engine, image, source, output):
             names.add("compiler")
         if preset == "sanitized-gcc16":
             names |= {"address-report", "undefined-report"}
+        if preset == "lld-gcc16":
+            names.add("linker")
         require(counts["executed"] == len(names)
                 and counts["failed"] == int(preset in {"failing", "wrong-compiler"}),
                 "unexpected test results")
@@ -163,26 +219,43 @@ def qualify(engine, image, source, output):
         require((cov_raw / "cppcheck.xml").is_file() and (cov_raw / "clang-tidy.txt").is_file(),
                 "missing analysis outputs")
 
-    # ── negative: coverage from a compiler without a matching gcov must error ──
-    foreign_job = f"native-foreign-{uuid.uuid4().hex[:12]}"
-    foreign_out = output / "coverage-foreign-compiler"
-    foreign_out.mkdir(mode=0o700)
-    print(f"Checking {foreign_out.name}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="native-foreign-") as foreign_tmp:
-        foreign = Path(foreign_tmp).resolve()
-        # Only the file headers matter: magic, then the version stamp that Clang 22 writes.
-        (foreign / "sum.gcno").write_bytes(b"oncg*11B")
-        (foreign / "sum.gcda").write_bytes(b"adcg*11B")
-        run = subprocess.run(
-            [*[f"{foreign}:/workspace:ro,Z" if item == f"{source}:/workspace:ro,Z" else item for item in command],
-             "-v", f"{foreign_out}:/artifacts:rw,Z", "-e", f"JOB_ID={foreign_job}", image, "collect-coverage"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60,
-        )
-    report = json.loads((foreign_out / "job-report.json").read_bytes())
-    require(run.returncode != 0 and (report["status"], report["stage"]) == ("error", "coverage")
-            and "no matching gcov" in report["message"],
-            "expected coverage from an unknown compiler to fail")
-    verify_artifacts(foreign_out, foreign_job)
+    # ── GCC 16 code that the other toolchains in the image cannot parse, and two coverage negatives ──
+    for name, files, arguments, status, reason in (
+        ("modern-gcc16", MODERN, ["modern", "--expect-tests", "2", "--with-coverage", "--with-analysis"],
+         "success", "build and tests passed"),
+        ("coverage-mixed-compilers", MODERN, ["mixed", "--expect-tests", "2", "--with-coverage"],
+         "error", "mixes compiler versions"),
+        # Only the headers matter: magic, then the version stamp that Clang 22 writes.
+        ("coverage-foreign-compiler", {"sum.gcno": "oncg*11B", "sum.gcda": "adcg*11B"}, ["collect-coverage"],
+         "error", "no matching gcov"),
+    ):
+        job = f"native-{name}-{uuid.uuid4().hex[:12]}"
+        out = output / name
+        out.mkdir(mode=0o700)
+        print(f"Checking {name}", flush=True)
+        with tempfile.TemporaryDirectory(prefix="native-generated-") as generated_tmp:
+            generated = Path(generated_tmp).resolve()
+            for path, text in files.items():
+                (generated / path).write_text(text, encoding="utf-8")
+            mount = f"{source}:/workspace:ro,Z"
+            run = subprocess.run(
+                [*[f"{generated}:/workspace:ro,Z" if item == mount else item for item in command],
+                 "-v", f"{out}:/artifacts:rw,Z", "-e", f"JOB_ID={job}", image, *arguments],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=180,
+            )
+        report = json.loads((out / "job-report.json").read_bytes())
+        require((run.returncode == 0) == (status == "success") and report["status"] == status
+                and reason in report["message"], f"{name}: {report['message']}")
+        verify_artifacts(out, job)
+        if name == "modern-gcc16":
+            verify_compilers(report, "16", objects=3)
+            require(report["analysis"]["completeness"] == "complete", "clang-tidy needs the GCC 16 headers")
+            covered = json.loads((out / "results/native-ci/raw/coverage.json").read_bytes())["files"]
+            require({f["path"]: f["missed_lines"] for f in covered} == {"core.c": [], "main.cpp": [], "pure.cpp": []},
+                    "each template line runs in one of its instantiations")
+        elif name == "coverage-mixed-compilers":
+            require({key.split(".")[0] for key in report["object_compilers"]} == {"GNU 8", "GNU 16"},
+                    "mixed compiler evidence")
 
     # ── P6 negative: missing .gcda must error, never pass as 0% ──
     nocov_job = f"native-nocov-{uuid.uuid4().hex[:12]}"
@@ -320,7 +393,7 @@ def qualify(engine, image, source, output):
             require((probe.returncode == 0) == expect_ok and marker in probe.stdout,
                     f"sanitized fixture {argument or 'default'} run: exit {probe.returncode}, {probe.stdout[-300:]}")
 
-    print("All nineteen Native qualification cases passed.")
+    print("All twenty-one Native qualification cases passed.")
 
 
 def main():

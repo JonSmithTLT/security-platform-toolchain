@@ -29,8 +29,8 @@ MAX_LOG_ECHO_BYTES = 256 * 1024
 TOOL_TIMEOUT_SECONDS = 300
 GCOV_TIMEOUT_SECONDS = 60
 SYSTEM_GCOV = Path("/usr/bin/gcov")
+SYSTEM_GCOV_STAMP = "A8"
 TOOLSETS_DIR = Path("/opt/rh")
-TOOLSET_COMPILER_RE = re.compile(r"/opt/rh/gcc-toolset-(\d+)/root/usr/bin/[^/]+")
 # First word of GCC coverage files, as stored on little-endian x86-64.
 GCOV_MAGIC = {".gcno": b"oncg", ".gcda": b"adcg"}
 
@@ -95,11 +95,28 @@ def detect_compilers(build_dir: Path) -> dict[str, dict[str, str]]:
 def toolset_install_dir(compilers: dict[str, dict[str, str]]) -> Path | None:
     """Return the GCC directory whose C++ headers match a gcc-toolset build."""
     compiler = compilers.get("CXX") or compilers.get("C") or {}
-    match = TOOLSET_COMPILER_RE.fullmatch(compiler.get("path", ""))
-    if match is None:
-        return None
-    major = match[1]
-    return TOOLSETS_DIR / f"gcc-toolset-{major}/root/usr/lib/gcc/x86_64-redhat-linux/{major}"
+    # Go by version, not path: the project may name a wrapper, a launcher or a symbolic link.
+    major = compiler.get("version", "").split(".")[0]
+    install_dir = TOOLSETS_DIR / f"gcc-toolset-{major}/root/usr/lib/gcc/x86_64-redhat-linux/{major}"
+    return install_dir if compiler.get("id") == "GNU" and install_dir.is_dir() else None
+
+
+def count_object_compilers(build_dir: Path) -> dict[str, int]:
+    """Count built objects by the compiler that each one names in its .comment section."""
+    objects = sorted(str(p) for p in build_dir.rglob("*.o") if p.is_file() and not p.is_symlink())
+    counts: dict[str, int] = {}
+    with tempfile.TemporaryDirectory(prefix="spt-objects-") as scratch:
+        for start in range(0, len(objects), 500):
+            proc = subprocess.run(
+                ["readelf", "-p", ".comment", *objects[start:start + 500]], env=_clean_env(Path(scratch)),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, errors="replace", timeout=TOOL_TIMEOUT_SECONDS, check=False,
+            )
+            for name, version in re.findall(r"^ +\[ *[0-9a-f]+\] +(GCC: \(.*?\)|clang version) ([\d.]+)",
+                                            proc.stdout, re.M):
+                key = f"{'Clang' if name.startswith('clang') else 'GNU'} {version}"
+                counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _is_excluded(path: Path, source_root: Path, exclude_dirs: tuple[Path, ...]) -> bool:
@@ -359,12 +376,13 @@ def parse_gcov_text(text: str) -> tuple[str | None, dict[int, int]]:
             continue
         if count_raw in ("-", ""):
             continue
+        # A template line appears once in total and again per instantiation. Keep the highest count.
         if count_raw.startswith("#") or count_raw.startswith("="):
-            lines[lineno] = 0
+            lines.setdefault(lineno, 0)
             continue
         cleaned = count_raw.rstrip("*")
         if cleaned.isascii() and cleaned.isdigit():
-            lines[lineno] = int(cleaned)
+            lines[lineno] = max(lines.get(lineno, 0), int(cleaned))
     return source_path, lines
 
 
@@ -419,27 +437,54 @@ def _gcov_tools() -> dict[str, tuple[str, str]]:
     return tools
 
 
-def _coverage_stamp(path: Path) -> str:
+def _coverage_stamp(path: Path) -> str | None:
     """Read the version stamp of a .gcno or .gcda file, for example "A85R" (GCC 8.5) or "B62 " (16.2)."""
+    if not path.is_file():
+        return None
     with path.open("rb") as handle:
         header = handle.read(8)
+    # GCC 8.5 leaves an empty note beside a precompiled header.
     if len(header) != 8 or header[:4] != GCOV_MAGIC[path.suffix]:
-        raise CoverageMissingError(f"{path.name} is not a complete GCC coverage file")
+        return None
     return header[:3:-1].decode("ascii", "replace")
 
 
-def _select_gcov(gcda: Path, gcno: Path, tools: dict[str, tuple[str, str]]) -> tuple[str, str]:
+def _select_gcov(gcda: Path, tools: dict[str, tuple[str, str]]) -> tuple[str, str]:
     # gcov only warns about another version's files. It can then exit 0 without
     # any lines or crash, so choose by the stamp that the compiler wrote.
-    stamp = _coverage_stamp(gcda)
-    if gcno.is_file() and _coverage_stamp(gcno) != stamp:
-        raise CoverageMissingError(f"{gcda.name} and {gcno.name} come from different compiler versions")
+    note, data = _coverage_stamp(gcda.with_suffix(".gcno")), _coverage_stamp(gcda)
+    if note and data and note != data:
+        raise CoverageMissingError(f"{gcda.name} and its .gcno come from different compiler versions")
+    stamp = data or note
+    if stamp is None:
+        return tools.get(SYSTEM_GCOV_STAMP, (str(SYSTEM_GCOV), "unknown"))  # Let gcov report the damage.
     if stamp[:2] not in tools:
         available = ", ".join(version for _, version in tools.values()) or "none"
         raise CoverageMissingError(
             f"no matching gcov for {gcda.name} (version stamp {stamp!r}); available gcov versions: {available}"
         )
     return tools[stamp[:2]]
+
+
+def _reject_lost_coverage(search_root: Path, gcda_files: list[Path]) -> None:
+    """Fail if code from several compiler versions is present and some of it has no counts."""
+    notes = {}
+    for gcno in sorted(search_root.rglob("*.gcno")):
+        # CMake's own compiler probes are never run.
+        if not gcno.is_symlink() and not any(part.startswith("CompilerId") for part in gcno.parts):
+            stamp = _coverage_stamp(gcno)
+            if stamp is not None:
+                notes[gcno] = stamp[:2]
+    versions = {*notes.values(), *(stamp[:2] for stamp in map(_coverage_stamp, gcda_files) if stamp)}
+    if len(versions) < 2:
+        return
+    # A program linked from two compilers' objects can drop the counts of one and still exit 0.
+    lost = [gcno.name for gcno in notes if not gcno.with_suffix(".gcda").is_file()]
+    if lost:
+        raise CoverageMissingError(
+            f"the build mixes compiler versions and {len(lost)} object(s) have no coverage data, first {lost[0]}: "
+            "either their counts were lost or they never ran; build C and C++ with the same compiler version"
+        )
 
 
 def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, log) -> dict:
@@ -458,16 +503,9 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
         if gcda.with_suffix(".gcno").is_symlink():
             raise CoverageMissingError(f"refusing symlinked coverage note for {gcda.name}")
     tools = _gcov_tools()
-    selected = [_select_gcov(gcda, gcda.with_suffix(".gcno"), tools) for gcda in gcda_files]
+    selected = [_select_gcov(gcda, tools) for gcda in gcda_files]
     gcov_versions = sorted({version for _, version in selected})
-    # A program linked from two compilers' objects keeps only the counts of one, and still exits 0.
-    measured = {_coverage_stamp(gcda)[:2] for gcda in gcda_files}
-    for gcno in sorted(search_root.rglob("*.gcno")):
-        if gcno.is_file() and not gcno.is_symlink() and _coverage_stamp(gcno)[:2] not in measured:
-            raise CoverageMissingError(
-                f"no coverage was recorded for any code from the compiler that built {gcno.name} "
-                f"(version stamp {_coverage_stamp(gcno)!r}); build C and C++ with the same compiler version"
-            )
+    _reject_lost_coverage(search_root, gcda_files)
     print(f"gcov versions: {', '.join(gcov_versions)}", file=log, flush=True)
     with tempfile.TemporaryDirectory(prefix="spt-gcov-") as gcov_tmp:
         tmp_root = Path(gcov_tmp)

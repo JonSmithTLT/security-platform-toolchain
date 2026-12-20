@@ -186,6 +186,10 @@ def execute_preset(args, raw, log, report, result):
                 command, cwd=source, stdout=log, stderr=subprocess.STDOUT,
                 env={**os.environ, "HOME": scratch}, stdin=subprocess.DEVNULL,
             )
+            if stage == "build" and build_dir is not None:
+                # What CMake configured can differ from what ran, for example in an external sub-build.
+                report["object_compilers"] = result["object_compilers"] = (
+                    native_tools.count_object_compilers(build_dir))
             code = child.returncode
             report["exit_code"] = 128 - code if code < 0 else code
             if stage == "test":

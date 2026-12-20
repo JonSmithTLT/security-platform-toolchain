@@ -39,7 +39,7 @@ python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --p
 python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
 ```
 
-Expect nineteen cases to pass with a read-only source directory (mode 0555).
+Expect twenty-one cases to pass with a read-only source directory (mode 0555).
 The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -49,7 +49,8 @@ The `-gcc16` cases repeat the ordinary, sanitizer and coverage builds with
 GCC 16 and link once with `lld`. In them the built program reports the
 compiler of its C and C++ code, and the sanitizer case must report a
 deliberate overflow from each sanitizer. `wrong-compiler` expects GCC 16 but
-builds with GCC 8.5, and must fail that check.
+builds with GCC 8.5, and must fail that check. `modern-gcc16` needs a header
+that only GCC 16 has, and `coverage-mixed-compilers` must be rejected.
 Inspect the per-case evidence in `$work/checks`. See the
 [example](../../examples/native-ci/) and [qualification script](../../scripts/qualify_native.py).
 
@@ -127,9 +128,15 @@ absolute path, as in the [example presets](../../examples/native-ci/CMakePresets
 
 Let the real presets inherit it, for example
 `"inherits": ["gcc-toolset-16", "debug"]`. GCC 16 finds its own assembler and
-linker, so neither `scl enable` nor a `PATH` change is needed. The job report
-and `tool-result.json` record the path, identity and version of each compiler
-that CMake configured under `compilers`. Check them in CI.
+linker, so neither `scl enable` nor a `PATH` change is needed. Both the job
+report and `tool-result.json` record:
+
+- `compilers`: the path, identity and version that CMake configured for the top-level project;
+- `object_compilers`: how many built objects name each compiler version. This
+  also covers external sub-builds and a compiler changed after `project()`.
+
+Check both in CI. A GCC 16 build should list only `GNU 16.x` objects. Objects
+built with `-fno-ident` name no compiler and are not counted.
 
 - **Set the language standard.** GCC 16 defaults to C23 and C++20, GCC 8.5 to
   C17 and C++14, and clang-tidy to C17 and C++17. Without
@@ -137,13 +144,18 @@ that CMake configured under `compilers`. Check them in CI.
   changing the compiler also changes the language, and clang-tidy can reject
   code that GCC 16 accepts. CMake 3.26 has no C++26 setting for GCC and falls
   back to C++23, so pass `-std=c++26` as a compile option if you need it.
-- **Use one compiler version for C and C++.** Coverage of a program linked
-  from two GCC versions keeps the counts of only one, so `--with-coverage`
-  stops with an error.
+- **Set both compilers.** With only `CMAKE_CXX_COMPILER` set, CMake searches
+  GCC 8.5's library directory first and newer C++ code can fail to link. A
+  program linked from two GCC versions can also lose the coverage counts of
+  one without any message, so `--with-coverage` stops with an error when a
+  build mixes versions and an object has no counts. Such an object may simply
+  never have run.
 - **Faster links:** with GCC 16, set `CMAKE_EXE_LINKER_FLAGS` and
   `CMAKE_SHARED_LINKER_FLAGS` to `-fuse-ld=lld`. On a synthetic C++ program with 388 MB
   of debug objects, `lld` took 0.16 s and GNU ld 1.57 s. `lld` cannot link
-  GCC's `-flto` objects.
+  GCC's `-flto` objects and reports undefined symbols such as `main`. GNU ld
+  stays the default, but a project that probes for `-fuse-ld=lld` now finds
+  it, also with GCC 8.5.
 - The image also contains GCC 15, which the `clang` package requires. It can
   disappear with a `clang` update, so do not select it.
 
@@ -251,7 +263,7 @@ legacy recipes intact until retirement approval:
   `stage="coverage"` instead of passing as `0%`.
 - Each `.gcda` file is read with the `gcov` of the GCC major version that wrote
   it, also in `collect-coverage`. `gcov_versions` records the versions used.
-  Files from any other compiler, including Clang, fail with `no matching gcov`.
+  There, files from any other compiler, including Clang, fail with `no matching gcov`.
   Earlier images ran GCC 8.5's `gcov` on them, which only warned and could
   return incomplete data.
 - With a toolset compiler, `--with-analysis` makes clang-tidy read that

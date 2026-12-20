@@ -26,6 +26,10 @@ if(NATIVE_TESTS)
     if(EXPECTED_GCC_MAJOR)
         # Ask the built program, so a wrong compiler for either language fails.
         add_test(NAME compiler COMMAND example compiler "${EXPECTED_GCC_MAJOR}")
+        if(CMAKE_EXE_LINKER_FLAGS MATCHES "-fuse-ld=lld")
+            add_test(NAME linker COMMAND readelf -p .comment $<TARGET_FILE:example>)
+            set_tests_properties(linker PROPERTIES PASS_REGULAR_EXPRESSION "Linker: LLD")
+        endif()
         if(NATIVE_SANITIZERS)
             # Both reports must appear: loading a runtime does not prove that it detects errors.
             add_test(NAME address-report COMMAND example overflow)
