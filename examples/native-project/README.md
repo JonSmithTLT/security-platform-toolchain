@@ -30,7 +30,8 @@ Everything lands in `project/build/<type>/`:
 
 ## Build the images
 
-`native` is a native-rocky8 image with build mode (`build -- COMMAND`). To build it, run
+`native` is a native-rocky8 image with build mode (`build -- COMMAND`). An image from before build mode does not work.
+In a checkout whose `commands/native_ci.py` has build mode, run
 `docker build -t native-rocky8 -f images/c-cpp-analysis/Dockerfile.rocky8 .` at the top of the repository.
 
 ```bash

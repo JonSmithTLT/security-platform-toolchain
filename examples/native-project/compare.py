@@ -315,10 +315,8 @@ class Report:
         self.passed += not problems
         self.failed += bool(problems)
         print("{:7}{}".format("FAILED" if problems else "ok", title), flush=True)
-        for problem in problems[:20]:
+        for problem in problems:
             print(f"         {problem}")
-        if len(problems) > 20:
-            print(f"         and {len(problems) - 20} more")
 
 
 def print_contents(old, new):
