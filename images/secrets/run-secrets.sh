@@ -36,6 +36,7 @@ DIR_COUNT=""
 GIT_COUNT=""
 FINDINGS=""
 IGNORE_FILE=""
+UNREADABLE=""
 IGNORE_ENTRIES=0
 GITLEAKS_VERSION=""
 CONFIG_SHA256=""
@@ -81,6 +82,7 @@ write_job_report() {
     [[ -n "${FINDINGS}" ]] && args+=(--extra "finding_count=${FINDINGS}")
     [[ -n "${DIR_COUNT}" ]] && args+=(--extra "gitleaks_dir_findings=${DIR_COUNT}")
     [[ -n "${GIT_COUNT}" ]] && args+=(--extra "gitleaks_git_findings=${GIT_COUNT}")
+    [[ -n "${UNREADABLE}" ]] && args+=(--extra "unreadable_files=${UNREADABLE}")
     [[ -n "${GITLEAKS_VERSION}" ]] && args+=(--extra-string "gitleaks_version=${GITLEAKS_VERSION}")
     [[ -n "${CONFIG_SHA256}" ]] && args+=(--extra-string "gitleaks_config_sha256=${CONFIG_SHA256}")
     if [[ -n "${IGNORE_FILE}" ]]; then
@@ -260,6 +262,11 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
         if run_gitleaks dir "${WORK}/dir.json"; then
             DIR_STATE=ran
             DIR_COUNT=${MODE_COUNT}
+            # gitleaks skips files it cannot read and still exits 0.
+            UNREADABLE=$(grep -c 'skipping file: permission denied' "${WORK}/dir.log" || true)
+            if (( UNREADABLE > 0 )); then
+                say warn "gitleaks could not read ${UNREADABLE} files and did not scan them (see the log)"
+            fi
         else
             STATE[gitleaks]=error
         fi

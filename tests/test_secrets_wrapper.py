@@ -210,3 +210,9 @@ def test_image_pins_match_the_repository_check():
     assert re.search(r"^\s+SECRETS_TOOLS=gitleaks$", dockerfile, re.M)
     wrapper = (ROOT / "images/secrets/run-secrets.sh").read_text(encoding="utf-8")
     assert ': "${SECRETS_TOOLS:=gitleaks}"' in wrapper
+
+
+def test_unreadable_files_are_counted(scan):
+    proc, job, _ = scan(FAKE_STDERR="9:23PM WRN skipping file: permission denied path=private.txt")
+    assert proc.returncode == 0
+    smoke.expect(job, status="success", unreadable_files=1)

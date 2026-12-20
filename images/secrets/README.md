@@ -71,6 +71,8 @@ The job report records:
   `skipped`, `error` or `not-qualified`;
 - `gitleaks_dir_state` and `gitleaks_git_state`, each `ran`, `skipped` or `error`;
 - `finding_count`, `gitleaks_dir_findings` and `gitleaks_git_findings`;
+- `unreadable_files`: files gitleaks could not read and skipped. Run with
+  `--user` as the owner of the files, or check them another way;
 - `gitleaks_version`, `gitleaks_config` and `gitleaks_config_sha256`;
 - `source_gitleaksignore` and its entry count, when the folder has one.
 
@@ -127,6 +129,7 @@ jq -r .status artifacts/job-report.json
   apply, and suppressions from the scanned code are ignored.
 - Data compatibility: `raw/gitleaks.json` keeps its format, with `Secret` and
   `Match` redacted. Finding IDs from the result normalizer change, because they
-  include the redacted value.
+  include the redacted value. A folder finding and the history finding for the
+  same file, line and rule now share one ID.
 
 **Rollback:** run the 0.1.2 image. Its results are not comparable with these.
