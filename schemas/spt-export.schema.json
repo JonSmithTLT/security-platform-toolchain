@@ -1,0 +1,95 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/JonSmithTLT/security-platform-toolchain/schemas/spt-export.schema.json",
+  "title": "SPT evidence snapshot",
+  "description": "Validate spt-export.json at the root and each JSON Lines object against #/definitions/record. Verify the inventory, counts and citations separately.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "job_id", "producer", "profile", "source", "coverage", "parts"],
+  "properties": {
+    "contract": {"const": "spt.export/1-draft"},
+    "job_id": {"$ref": "#/definitions/label"},
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": {"$ref": "#/definitions/name"},
+        "version": {"type": "string", "pattern": "\\S", "maxLength": 100}
+      }
+    },
+    "profile": {"$ref": "#/definitions/name"},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "revision", "declared_release"],
+      "properties": {
+        "id": {"$ref": "#/definitions/identity"},
+        "revision": {"$ref": "#/definitions/label"},
+        "declared_release": {"anyOf": [{"$ref": "#/definitions/label"}, {"type": "null"}]}
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "expected", "omissions"],
+      "properties": {
+        "state": {"enum": ["complete", "partial"]},
+        "expected": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"$ref": "#/definitions/name"},
+          "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+        },
+        "omissions": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/label"}}
+      },
+      "if": {"properties": {"state": {"const": "complete"}}},
+      "then": {"properties": {"omissions": {"maxItems": 0}}},
+      "else": {"properties": {"omissions": {"minItems": 1}}}
+    },
+    "parts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^records/[0-9]{6}\\.jsonl(?![\\s\\S])"}
+    }
+  },
+  "definitions": {
+    "name": {
+      "type": "string",
+      "maxLength": 100,
+      "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?![\\s\\S])"
+    },
+    "label": {"type": "string", "pattern": "\\S", "maxLength": 256},
+    "identity": {"type": "string", "pattern": "\\S", "maxLength": 512},
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_id", "record_type", "text", "basis", "evidence"],
+      "properties": {
+        "record_id": {"$ref": "#/definitions/identity"},
+        "record_type": {"$ref": "#/definitions/name"},
+        "text": {"type": "string", "pattern": "\\S", "maxLength": 1048576},
+        "data": {"type": "object"},
+        "basis": {"enum": ["verbatim", "derived"]},
+        "method": {"type": "string", "pattern": "\\S", "maxLength": 160},
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "offset", "length"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 180,
+              "pattern": "^evidence/[a-z0-9][a-z0-9_-]*(?:\\.[a-z0-9_-]+)*(?![\\s\\S])"
+            },
+            "offset": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            "length": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+          }
+        }
+      },
+      "if": {"properties": {"basis": {"const": "derived"}}},
+      "then": {"required": ["method"]},
+      "else": {"not": {"required": ["method"]}}
+    }
+  }
+}

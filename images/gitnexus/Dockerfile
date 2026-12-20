@@ -45,15 +45,17 @@ COPY --from=gitnexus-builder /usr/local/bin/gitnexus /usr/local/bin/gitnexus
 COPY --from=gitnexus-builder /usr/local/lib/node_modules/gitnexus /usr/local/lib/node_modules/gitnexus
 
 COPY images/gitnexus/scripts/patch-gitnexus-offline-ladybug.sh /tmp/patch-gitnexus-offline-ladybug.sh
+COPY images/gitnexus/scripts/patch_pool.py /tmp/patch_pool.py
 RUN chmod +x /tmp/patch-gitnexus-offline-ladybug.sh \
     && /tmp/patch-gitnexus-offline-ladybug.sh \
-    && rm /tmp/patch-gitnexus-offline-ladybug.sh \
+    && python3 /tmp/patch_pool.py /usr/local/lib/node_modules/gitnexus/dist/core/lbug/pool-adapter.js \
+    && rm /tmp/patch-gitnexus-offline-ladybug.sh /tmp/patch_pool.py \
     && rm -f /usr/local/lib/node_modules/gitnexus/dist/core/lbug/lbug-adapter.js.orig
 
 COPY images/gitnexus/gitnexus.sh /usr/local/bin/run-gitnexus
 RUN ln -sf ../lib/node_modules/gitnexus/dist/cli/index.js /usr/local/bin/gitnexus \
     && sed -i 's/\r$//' /usr/local/bin/run-gitnexus \
-    && chmod +x /usr/local/bin/run-gitnexus
+    && chmod 0755 /usr/local/bin/run-gitnexus
 
 USER spt
 

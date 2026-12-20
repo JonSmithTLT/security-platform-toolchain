@@ -7,6 +7,15 @@ This is a **dependency artifact image**, not a runtime base image. It carries
 pre-built wheels, pinned lock files, SHA256SUMS, and a manifest. Tool images
 copy only the wheel groups they need.
 
+For a smaller, separately verified transfer from existing inputs, use the
+[reporting, security research or RAG profile](../../docs/contributing/wheel-profiles.md).
+These optional folders leave the full carrier and its Make targets unchanged.
+
+The [staged Python build](../../docs/tasks/offline-python-runtime.md)
+can instead receive the complete core lock as an SPT component. For
+the two standalone domains, see [Python pack setup](../../docs/tasks/wheel-components.md).
+Keep this carrier route for clients that require the full extraction tree.
+
 ## Groups
 
 | Group | Purpose | Optional |

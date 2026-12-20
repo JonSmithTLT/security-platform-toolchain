@@ -1,0 +1,247 @@
+# Read one saved program without a desktop
+
+Use the [opt-in reader image](ghidra-reader.md) with a reachable, authorized
+Ghidra Server. First find the file by browsing, then verify a name or
+annotation saved in that program. Use the shell for individual reads or the
+stdio MCP server to keep two programs open while you work.
+Use [export](ghidra-export.md) to capture the complete listing in one
+session with a verified manifest, without a loop of CLI page requests.
+
+The pilot targets Linux x86-64, Ghidra 12.2 on both sides, a read-only
+username and password, and an explicit trust certificate. It reads
+the **current saved revision** of one exact path. If revision 4 has been
+replaced by revision 5, asking for 4 fails. A different product version
+stored under a different folder has its own path and Ghidra revision.
+The reader neither upgrades the project nor starts automatic analysis.
+
+## Configure a source
+
+1. Ask the server administrator for the advertised host, base port,
+   trusted PEM certificate or CA, a read-only account and a known saved
+   annotation to check. Confirm the container can reach the server's
+   advertised addresses and required ports. A typical test setup needs
+   the base port and the next two. A container's own loopback is local
+   to the container.
+2. Create a dedicated directory outside the checkout for three regular
+   files. Give only the reader's host user access. Put the verified
+   certificate in `ca.crt` and the single-line password in `password`.
+   Use a secret manager or editor. Keep the password out of arguments,
+   prompts and image layers. A final newline is allowed.
+3. Save the following shape as `server.json`. Replace the example values.
+   Choose a stable, non-secret `id` for each source and never reuse it for
+   another server. Use an IPv4 address or DNS name without a scheme.
+
+```json
+{"id":"weather-lab","host":"ghidra.example.invalid","port":13100,"username":"viewer"}
+```
+
+Use the Bash session from the transfer guide with `image` set to its
+verified ID or tag. Set `READER_SETTINGS` to the absolute path of the
+dedicated directory. The `:Z` option relabels it for private use.
+Run readers sequentially or use a separate dedicated settings directory
+for each simultaneous container. Limit network access to the authorized
+service. No Internet service is required at runtime.
+
+For a component install, keep the `reader` array from its guide for
+Docker or rootless Podman. For a standalone Podman archive, set up
+that array and list the repositories as follows.
+
+```bash
+settings="${READER_SETTINGS:?Set READER_SETTINGS to the absolute configuration directory}"
+[[ "$settings" == /* && -d "$settings" ]] || exit 1
+reader=(podman run --rm --pull=never --read-only
+  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL
+  --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m
+  -v "$settings:/run/spt:ro,Z")
+"${reader[@]}" "$image" repositories
+```
+
+Expect `status` equal to `ok` with repository names under `records`,
+or `empty` for an empty listing. The image starts a private Java backend,
+discovers and checks the pinned MCP bridge and authenticates once per
+invocation. The bridge receives a local session token. The remote
+credential goes to the backend through its child environment.
+
+## Find and check the exact file
+
+Replace the example repository, folders and revision with the values
+reported by your server. Quote paths that include spaces.
+
+```bash
+"${reader[@]}" "$image" browse --repository Weather
+"${reader[@]}" "$image" browse --repository Weather --path /products
+"${reader[@]}" "$image" browse --repository Weather --path /products/v1
+"${reader[@]}" "$image" read --repository Weather \
+  --path /products/v1/temperature --revision 4 --offset 0 --limit 10
+```
+
+Choose an entry with `kind` equal to `program`. Check `source.server`,
+`repository`, `program_path` and `revision` on the returned function
+page. Compare a known saved `plate_comment`, name and address. If the
+annotation is later in the listing, repeat the read using `page.next_offset`.
+Stop at JSON null. Confirm `page.total` rows in strictly increasing numeric
+address order before using a whole listing. Reopen in a fresh session
+and compare again. A CLI read starts and closes a fresh client each time.
+
+## Keep a session open for an agent
+
+Configure your MCP client to launch the following command over stdio.
+Use `-i`, no TTY and an absolute host path. Allow enough startup time
+for Java, tool discovery and sign-in. Do not run this by hand expecting
+a prompt. Only MCP protocol messages go to standard output.
+
+```bash
+"${reader[@]}" -i "$image" mcp
+```
+
+For a client that takes a command and an argument list, use the engine
+in `${reader[0]}` (`docker` or `podman`) as the command. Expand shell
+variables and pass each argument from `run` through `mcp` individually,
+including the same user mapping and settings mount. This default launch
+exposes six operations through MCP `tools/call`. Each advertises an input
+and output schema.
+Use [`mcp --with-data`](ghidra-data.md) to add two read-only tools for
+saved data definitions and named C structure layouts.
+
+| Tool | Example arguments | Result and next step |
+|---|---|---|
+| `repositories` | `{}` | Choose a visible repository by exact name. |
+| `browse` | `{"repository":"Weather","path":"/products/v1"}` | Folders, programs and other files. Start at `/`. Use the full path and revision from the program row. |
+| `open_program` | `{"repository":"Weather","program_path":"/products/v1/temperature","revision":4}` | Returns one opaque `program_id` after checking the working copy, read-only state, name, metadata and saved revision. |
+| `programs` | `{}` | Inspect open handles and counts. Keep a separate handle for each program. |
+| `functions` | `{"program_id":"HANDLE","offset":0,"limit":10}` | Substitute the returned handle. Use limits 1–20. Follow `page.next_offset` while holding the source and totals fixed. |
+| `close_program` | `{"program_id":"HANDLE"}` | Discard without saving. A closed handle cannot be reused. |
+
+For a linked pair, open both programs in **one repository** with distinct
+filenames. Read the first, then the second, then the first again by handle.
+The reader serializes upstream calls and sends a full path every time.
+It never infers which program a caller meant. A program handle expires
+on close or disconnect. Start another reader for another repository or
+for files with the same basename. End the session by closing stdin.
+
+## Follow a function listing without repeating a page
+
+Use [the export command](ghidra-export.md) for a whole saved listing.
+For interactive reads, start SPT `functions` at offset zero. Keep one
+position per open program. The limit is **1–20**. A request for 5,000
+rows returns `INVALID_ARGUMENT` and no page.
+
+| Request for 41 listed functions | Rows received | `page.offset` | `page.next_offset` |
+|---|---:|---:|---:|
+| First, limit 20 | 20 | 0 | 20 |
+| Second, limit 20 | 20 | 20 | 40 |
+| Last, limit 20 | 1 | 40 | `null` |
+
+`page.offset` echoes the current request. Sending that value again
+replays the same page on an unchanged program. Use `page.next_offset`
+to advance. An exact multiple can end on a full page with a null continuation.
+
+1. Check the [result status](../contributing/ghidra-results.md), selected
+   source and revision. Require the requested offset and limit, a stable
+   listing total and the expected number of records.
+2. Stage a page once. A retry for the same source and offset must agree
+   with the first result. Never append a replay. Check strictly increasing
+   numeric addresses across the entire listing.
+3. If a continuation exists, require it to equal the requested offset plus
+   the number of returned records and to move forward. Stop on a mismatch.
+   At JSON null, require exactly `page.total` unique records. Keep the prior
+   complete result if any check fails.
+
+### Use an existing Python MCP session
+
+For an application that already controls an initialized SPT MCP session, the
+[listing client](../../commands/listing_client.py) can take over the walk.
+Use Python 3.11 with the reader dependencies, the matching source tree on
+the Python path and a dedicated session. The caller owns that session and
+must close its transport even on failure.
+
+```python
+from commands.listing_client import complete_listing
+
+
+async def verify_saved_label(session):
+    async with complete_listing(
+        session, server="example", repository="Weather",
+        program_path="/v1/temperature", revision=4,
+    ) as rows:
+        return [row["address"] for row in rows if row["name"] == "read_temperature"]
+```
+
+Use the server ID from the mounted configuration. The example names match
+the [sample response](../contributing/ghidra-results.md). Substitute a real
+selection and a known name. Process the iterator inside the context. The
+client spools the listing to a temporary file, validates every page and
+confirms the handle closed before exposing the first row. An empty listing
+can be valid. For persistent search use the complete export and its receipt.
+
+With 41 rows, expect requests at 0, 20 and 40. A lost response to the
+second call can produce 0, 20, 20, 40 with exactly 41 rows exposed. The
+client retries only unanswered `functions` calls that raise `TimeoutError`,
+at most twice across the whole walk. A tool error, conflicting content,
+missing `next_offset`, repeated address or unexpected total aborts the walk.
+Opening and closing are never retried. Discard the session on failure.
+
+Catch `commands.listing_client.ListingError` for a failed walk. Its
+`verified_rows` counts only fully checked and staged pages in rows. A bad
+second page leaves 20 verified rows. A conflicting close after 41 rows
+reports 41 and still exposes no results. Use the number for diagnostics
+only. MCP tool failures surface as `TOOL_ERROR`. Other SDK failures,
+including SDK-specific timeout exceptions, stop with `SESSION_FAILED`.
+Only a Python `TimeoutError` on a page is eligible for another call.
+
+The default limits are 60 seconds per call and 1,800 seconds for the walk,
+plus at most one bounded cleanup attempt. Adjust `call_seconds` and
+`walk_seconds` to positive integer seconds for the selected job. Enforce
+an outer deadline for transport shutdown. A new invocation starts at zero.
+Bound retries across invocations in the scheduler. Keep the last successful
+result available while handling a failed attempt.
+
+### For clients migrating from Bethington 7.1.0
+
+The underlying `find_functions` returns the requested `offset`, `limit`,
+`count` and `total`. SPT adds the continuation. For example, the first
+5,000 inventory rows from an upstream request at zero still say
+`offset=0`. After validating the count against the actual rows and
+checking that more remain, the next request starts at 5,000. An
+unchanged offset in a response can be a correct echo. Compare the
+**next outbound request** with the previous request when diagnosing a loop.
+
+For a hypothetical 14,027-row upstream listing, the second page happens to
+have both `offset=5000` and `count=5000`. The last has `offset=10000`
+and `count=4027`. Checking the echo against the limit cannot detect the
+end. An exact multiple can finish with a full page too.
+
+Upstream `get_functions` is a separate detail lookup. Its limit is 20
+addresses. A larger request can return `truncated=true` with both
+`requested` and `count` equal to 20. [SPT checks the original address
+list](../../commands/ghidra_reader/wire.py) and rejects truncated results.
+MCP tool discovery uses a separate cursor. Never use that cursor to
+page through a program.
+
+## Interpret failures and coverage
+
+Check the [structured result contract](../contributing/ghidra-results.md)
+before storing anything. One object is available in `structuredContent`
+and as equivalent JSON text. `partial` and `error` set MCP `isError`
+and withhold all rows. CLI reads exit 1 on those results. Invalid CLI
+syntax is handled by the argument parser. A failed MCP startup returns a
+short diagnostic on stderr and exits before exposing tools.
+
+| Code | Action |
+|---|---|
+| `CONFIG_INVALID` | Check the three filenames, settings keys, file permissions and format. |
+| `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
+| `CONNECTION_FAILED`, `TIMEOUT` | Check network access, trust and account status. The upstream response may not identify the exact cause. |
+| `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
+| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is two programs per reader. |
+| `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
+| `UNSUPPORTED_ADDRESS_SPACE`, `INCONSISTENT_RESULT` | The requested listing could not be verified. Preserve the previous complete result. |
+| `UPSTREAM_FAILED`, `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
+
+After any uncertain upstream state the reader stops accepting new reads.
+A `functions` page covers the address-sorted function listing only. `page.total` can
+differ from `page.function_count`. `page.import_count` is measured
+separately. Comparing counts cannot establish which imports are functions.
+This interface does not describe all globals, structures, call edges,
+overlays, external locations or dynamic binding. No desktop, local copy
+of the original binary, embedding service or database is needed.

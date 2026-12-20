@@ -1,0 +1,364 @@
+"""Run trusted CMake presets, source analysis, coverage, or fixture packaging in Rocky 8."""
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+import native_tools  # noqa: E402
+
+WORKSPACE = Path("/workspace")
+RPM_LIST = ROOT / "native-rpms.txt"
+SUBCOMMANDS = frozenset({"analyze-source", "collect-coverage", "package-fixture"})
+
+
+def parse_args(argv):
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    if tokens and tokens[0] in SUBCOMMANDS:
+        sub = tokens[0]
+        parser = argparse.ArgumentParser(
+            prog=f"native_ci.py {sub}",
+            description=f"Run Rocky 8 Native {sub} workflow.",
+            allow_abbrev=False,
+        )
+        if sub == "analyze-source":
+            parser.add_argument(
+                "--allow-missing-compile-commands",
+                action="store_true",
+                help="run cppcheck only and succeed as partial when compile_commands.json is absent",
+            )
+            parser.add_argument(
+                "--checks",
+                default=native_tools.DEFAULT_CLANG_TIDY_CHECKS,
+                help="clang-tidy checks expression",
+            )
+        elif sub == "collect-coverage":
+            parser.add_argument(
+                "--coverage-root",
+                type=Path,
+                default=None,
+                help="optional subdirectory inside /workspace containing .gcda files",
+            )
+        elif sub == "package-fixture":
+            parser.add_argument("--template", required=True, help="harness template name (e.g. unit-derived)")
+            parser.add_argument("--name", default="spt_harness", help="output fixture binary name")
+            parser.add_argument("--from-workspace", action="store_true", help="replace harness.c from /workspace/harness.c")
+            parser.add_argument("--smoke", action="store_true", help="execute built fixture once and require exit 0")
+        args = parser.parse_args(tokens[1:])
+        args.mode = sub
+    else:
+        parser = argparse.ArgumentParser(
+            description="Build and test a clean, read-only /workspace with Ninja on Rocky 8.",
+            epilog="Set JOB_ID and mount a fresh writable /artifacts. Example: debug --expect-tests 2",
+            allow_abbrev=False,
+        )
+        parser.add_argument("preset", help="configure preset (also the default build and test preset)")
+        parser.add_argument("--build-preset", help="build preset for the same tree")
+        parser.add_argument("--test-preset", help="CTest preset for the same tree")
+        parser.add_argument("--expect-tests", type=int, help="required number executed, excluding skips")
+        parser.add_argument("--revision", help="source revision declared by the caller")
+        parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
+        parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
+        args = parser.parse_args(tokens)
+        args.mode = "preset"
+        if args.expect_tests is not None and args.expect_tests < 1:
+            parser.error("--expect-tests must be positive")
+        for name in (args.preset, args.build_preset, args.test_preset):
+            if name is not None and (not name.strip() or name.startswith("-")):
+                parser.error("expected a preset name")
+
+    args.job_id = os.environ.get("JOB_ID", "").strip()
+    if not args.job_id:
+        parser.error("set JOB_ID to a unique job identifier")
+    return args
+
+
+def clean_tree(_directory, names):
+    # A stale build tree can let an unrelated build or test preset pass.
+    if {"CMakeCache.txt", "CTestTestfile.cmake", "build.ninja"}.intersection(names):
+        raise ValueError("stage clean sources without a previous CMake or Ninja build")
+    return {".git"}
+
+
+def stage_project(source):
+    shutil.copytree(WORKSPACE, source, symlinks=True, ignore=clean_tree)
+    # copytree preserves modes, even on a 0555 source tree. Only make the
+    # disposable copy's directories writable. Never follow project symlinks.
+    for directory, _, _ in os.walk(source, followlinks=False):
+        os.chmod(directory, 0o700)
+
+
+def stage_tree_for_read(source):
+    shutil.copytree(WORKSPACE, source, symlinks=True, ignore=lambda _d, names: {".git"}.intersection(names))
+    for directory, _, _ in os.walk(source, followlinks=False):
+        os.chmod(directory, 0o700)
+
+
+def find_ninja_build_dir(source):
+    # Read CMake's effective generator, including inherited presets. An embedded
+    # dependency using its own generator says nothing about the parent project.
+    for cache in source.rglob("CMakeCache.txt"):
+        entries = cache.read_text(encoding="utf-8", errors="replace").splitlines()
+        if f"CMAKE_HOME_DIRECTORY:INTERNAL={source}" in entries:
+            if "CMAKE_GENERATOR:INTERNAL=Ninja" in entries and (cache.parent / "build.ninja").is_file():
+                return cache.parent
+            return None
+    return None
+
+
+def ninja_build(source):
+    return find_ninja_build_dir(source) is not None
+
+
+def junit(path):
+    """Count only tests that actually ran, preserving the selected test names."""
+    if not path.is_file():
+        raise ValueError("no CTest JUnit output, check the preset and test registration")
+    suite = ET.parse(path).getroot()
+    tests = suite.findall("testcase")
+    if suite.tag != "testsuite" or int(suite.get("tests", "-1")) != len(tests):
+        raise ValueError("inconsistent CTest JUnit suite")
+    counts = {"passed": 0, "failed": 0, "skipped": 0}
+    cases = []
+    for test in tests:
+        state = test.get("status")
+        if not test.get("name", "").strip():
+            raise ValueError("missing CTest case name")
+        if test.find("failure") is not None or test.find("error") is not None or state == "fail":
+            outcome = "failed"
+        elif test.find("skipped") is not None or state in {"notrun", "disabled", "skipped"}:
+            outcome = "skipped"
+        elif state == "run":
+            outcome = "passed"
+        else:
+            raise ValueError("unknown CTest JUnit status")
+        counts[outcome] += 1
+        cases.append({"name": test.attrib["name"], "outcome": outcome})
+    for label, actual in (("failures", "failed"), ("errors", "failed"),
+                          ("disabled", "skipped"), ("skipped", "skipped")):
+        if not 0 <= int(suite.get(label, "0")) <= counts[actual]:
+            raise ValueError("inconsistent CTest JUnit totals")
+    counts["executed"] = counts["passed"] + counts["failed"]
+    return counts, cases
+
+
+def _check_rocky8(report, raw):
+    release = platform.freedesktop_os_release()
+    if release["ID"] != "rocky" or release["VERSION_ID"].split(".")[0] != "8":
+        raise ValueError("the native task requires Rocky Linux 8 inside the image")
+    report["metadata"]["os"] = release["PRETTY_NAME"]
+    shutil.copyfile(RPM_LIST, raw / "native-rpms.txt")
+
+
+def execute_preset(args, raw, log, report, result):
+    _check_rocky8(report, raw)
+    meta = report["metadata"]
+    if not (WORKSPACE / "CMakePresets.json").is_file():
+        raise ValueError("mount a project with CMakePresets.json at /workspace")
+    xml = raw / "ctest.xml"
+    with tempfile.TemporaryDirectory(prefix="native-") as scratch:
+        source = Path(scratch) / "src"
+        stage_project(source)
+        build_dir = None
+        steps = [
+            ("configure", ["cmake", "--preset", meta["configure_preset"]]),
+            ("build", ["cmake", "--build", "--preset", meta["build_preset"], "--parallel", "2"]),
+            ("test", ["ctest", "--preset", meta["test_preset"], "--no-tests=error",
+                      "--output-on-failure", "--output-junit", str(xml)]),
+        ]
+        for stage, command in steps:
+            report["stage"] = stage
+            print(f"--- {stage} ---", file=log, flush=True)
+            child = subprocess.run(
+                command, cwd=source, stdout=log, stderr=subprocess.STDOUT,
+                env={**os.environ, "HOME": scratch}, stdin=subprocess.DEVNULL,
+            )
+            code = child.returncode
+            report["exit_code"] = 128 - code if code < 0 else code
+            if stage == "test":
+                counts, result["cases"] = junit(xml)
+                report["tests"] = result["tests"] = counts
+                if not counts["executed"]:
+                    raise ValueError("no tests executed")
+                if counts["failed"]:
+                    report.update(status="failure", message="CTest reported failed tests")
+                    return
+                if args.expect_tests and counts["executed"] != args.expect_tests:
+                    raise ValueError(f"expected {args.expect_tests} tests, ran {counts['executed']}")
+            if code:
+                report.update(status="failure", message=f"{stage} failed, see logs/native-ci.log")
+                return
+            if stage == "configure":
+                build_dir = find_ninja_build_dir(source)
+                if build_dir is None:
+                    raise ValueError("expected a Ninja build directory below the source copy")
+
+        if args.with_coverage:
+            report["stage"] = "coverage"
+            cov = native_tools.collect_gcov_coverage(build_dir or source, source, raw, log)
+            report["coverage"] = result["coverage"] = cov
+        if args.with_analysis:
+            report["stage"] = "analysis"
+            summary, findings = native_tools.run_source_analysis(
+                source,
+                build_dir,
+                raw,
+                log,
+                require_compile_commands=True,
+                exclude_dirs=(build_dir,) if build_dir is not None else (),
+            )
+            report["analysis"] = result["analysis"] = summary
+            report["completeness"] = result["completeness"] = summary["completeness"]
+            result["findings"] = findings
+    report.update(status="success", message="build and tests passed")
+
+
+def execute_analyze_source(args, raw, log, report, result):
+    _check_rocky8(report, raw)
+    report["stage"] = "analysis"
+    with tempfile.TemporaryDirectory(prefix="native-analysis-") as scratch:
+        source = Path(scratch) / "src"
+        stage_tree_for_read(source)
+        summary, findings = native_tools.run_source_analysis(
+            source,
+            None,
+            raw,
+            log,
+            require_compile_commands=not args.allow_missing_compile_commands,
+            checks=args.checks,
+        )
+        report["analysis"] = result["analysis"] = summary
+        report["completeness"] = result["completeness"] = summary["completeness"]
+        result["findings"] = findings
+    report.update(status="success", exit_code=0, message="source analysis completed")
+
+
+def execute_collect_coverage(args, raw, log, report, result):
+    _check_rocky8(report, raw)
+    report["stage"] = "coverage"
+    target = WORKSPACE if args.coverage_root is None else (WORKSPACE / args.coverage_root).resolve()
+    try:
+        target.relative_to(WORKSPACE.resolve())
+    except ValueError:
+        raise ValueError("--coverage-root must stay inside /workspace") from None
+    if not target.is_dir():
+        raise ValueError("--coverage-root must be an existing directory")
+    cov = native_tools.collect_gcov_coverage(target, WORKSPACE, raw, log)
+    report["coverage"] = result["coverage"] = cov
+    report.update(status="success", exit_code=0, message="coverage collected")
+
+
+def execute_package_fixture(args, raw, normalized, log, report, result):
+    _check_rocky8(report, raw)
+    report["stage"] = "fixture"
+    fixture = native_tools.package_fixture(
+        args.template,
+        args.name,
+        raw,
+        normalized,
+        log,
+        from_workspace=args.from_workspace,
+        workspace=WORKSPACE,
+        smoke=args.smoke,
+    )
+    report["fixture"] = result["fixture"] = fixture
+    report.update(status="success", exit_code=0, message="fixture packaged")
+
+
+def execute(args, raw, log, report, result):
+    """Backward-compatible entry point for preset execution."""
+    return execute_preset(args, raw, log, report, result)
+
+
+def write_json(path, data):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(data, stream, indent=2)
+        stream.write("\n")
+
+
+def run(args, output):
+    if os.geteuid() == 0:
+        raise ValueError("use a non-root identity")
+    if not output.is_dir() or any(output.iterdir()):
+        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
+    logs = output / "logs"
+    logs.mkdir()
+    results = output / "results/native-ci"
+    raw = results / "raw"
+    normalized = results / "normalized"
+    raw.mkdir(parents=True)
+    started = time.monotonic()
+    mode = getattr(args, "mode", "preset")
+    metadata = {"uid": str(os.geteuid()), "gid": str(os.getegid()), "mode": mode}
+    if mode == "preset":
+        metadata.update({
+            "configure_preset": args.preset,
+            "build_preset": args.build_preset or args.preset,
+            "test_preset": args.test_preset or args.preset,
+        })
+        if args.revision:
+            metadata["declared_revision"] = args.revision
+    report = {
+        "schema_version": "1.0.0", "tool": "native-ci", "job_id": args.job_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "status": "error", "stage": "prepare", "exit_code": 1,
+        "metadata": metadata,
+    }
+    result = {"schema_version": "1.0.0", "tool": "native-ci", "findings": []}
+    with (logs / "native-ci.log").open("x", encoding="utf-8") as log:
+        try:
+            if mode == "preset":
+                execute(args, raw, log, report, result)
+            elif mode == "analyze-source":
+                execute_analyze_source(args, raw, log, report, result)
+            elif mode == "collect-coverage":
+                execute_collect_coverage(args, raw, log, report, result)
+            elif mode == "package-fixture":
+                execute_package_fixture(args, raw, normalized, log, report, result)
+            else:
+                raise ValueError(f"unknown mode: {mode}")
+        except native_tools.AnalysisIncompleteError as error:
+            report.update(status="error", completeness="incomplete", message=str(error))
+            result["completeness"] = "incomplete"
+        except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
+            report.update(status="error", message=str(error))
+        if report["status"] != "success":
+            report["exit_code"] = report["exit_code"] or 1
+        print(report["message"], file=log)
+    report["duration_seconds"] = int(time.monotonic() - started)
+    result.update(status=report["status"], stage=report["stage"])
+    write_json(results / "tool-result.json", result)
+    write_json(output / "job-report.json", report)
+    subprocess.run(
+        [sys.executable, "-I", str(ROOT / "common/emit-artifact-manifest.py"),
+         "--artifacts-dir", str(output), "--job-id", args.job_id],
+        check=True, stdout=sys.stderr,
+    )
+    print(json.dumps(report))
+    return report["exit_code"]
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    os.umask(0o077)
+    try:
+        return run(args, Path(os.environ.get("ARTIFACTS_DIR", "/artifacts")).resolve())
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"native-ci: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

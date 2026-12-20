@@ -48,6 +48,43 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Check proposed dependency changes
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          # Reduce each page to a verdict. Never write advisories to logs or artifacts.
+          endpoint="repos/$GITHUB_REPOSITORY/dependency-graph/compare/$BASE_SHA...$HEAD_SHA"
+          if ! pages=$(gh api "$endpoint" --paginate --jq '
+              if type == "array" and all(.[];
+                .change_type == "removed" or
+                (.change_type == "added" and (.vulnerabilities | type == "array" and length == 0))
+              ) then "pass" else "review" end
+            ' 2>&1); then
+            # gh can include response contents in errors. Only extract an HTTP code.
+            http_pattern='\(HTTP ([1-5][0-9]{2})\)'
+            if [[ "$pages" =~ $http_pattern ]]; then
+              status=${BASH_REMATCH[1]}
+              echo "GitHub dependency comparison unavailable (HTTP $status)."
+              case "$status" in
+                401|403|404) echo "Check dependency graph settings, token access and the compared revisions." ;;
+                429|5??) echo "Retry once the rate limit or service interruption clears." ;;
+                *) echo "Check the compared revisions and repository settings." ;;
+              esac
+            else
+              echo "GitHub dependency comparison unavailable. Check gh, connectivity and repository settings."
+            fi
+            exit 1
+          fi
+          while IFS= read -r verdict; do
+            if [[ "$verdict" != pass ]]; then
+              echo "Dependency review requires attention. See docs/dependencies.md."
+              exit 1
+            fi
+          done <<< "$pages"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

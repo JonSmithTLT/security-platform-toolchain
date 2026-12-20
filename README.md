@@ -6,6 +6,44 @@ air-gapped network without internet access. The repo provides pinned images,
 wrappers, schemas, rules, queries, and examples so external tools emit
 consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 
+**Try a task** · [Check a job report](docs/tasks/validate-job-report.md)
+with two small examples, using a preloaded image or Python.
+The [repository guide](docs/architecture/repository.md) explains how
+to find a task, its runtime, inputs, results and acceptance checks.
+
+## Start with what you received
+
+For a component delivery on Linux x86-64, [verify the launcher and
+catalog](docs/tasks/component-setup.md#first-visit) against the sender's
+independent digests before running anything. Save the verified launcher
+outside the delivery. For a combined image archive, use the original
+bundle loader.
+
+| What you have | Where to start | First useful check |
+|---|---|---|
+| Offline text, reports, local source or QA cases | [Choose file jobs](docs/tasks/file-jobs.md) | Convert reports, export and search text, compare paths or verify file contents without loading an image. |
+| A complete job, local package list or file transfer | [Check a job](docs/tasks/file-validation.md), [look up name candidates](docs/tasks/file-candidates.md) or [verify an inventory](docs/tasks/file-inventory.md) | Verify a producer receipt, select a dated data snapshot or compare file paths, lengths and hashes offline. |
+| The opt-in research kit and a trusted receipt | [Check the starter and select tasks](docs/tasks/research-delivery.md) | Verify the installed files, check a Git line or reopen a saved citation without the drive. Senders can [preview the selection](docs/tasks/delivery-plan.md) and [leave the reader image behind](docs/tasks/research-delivery.md#transfer-only-the-file-jobs). |
+| `spt`, `catalog.json` and `parts/` | [Choose a task](docs/tasks/receiver-tasks.md) with `spt init` | Review required parts, sizes and paths. After approval, run the first check in the installed guide. |
+| A previous installation | [Run `spt tasks` without the transfer drive](docs/tasks/receiver-tasks.md#come-back-without-the-transfer-drive) | Verify installed files and find the next check. [Compare a new delivery](docs/tasks/receiver-tasks.md#compare-a-later-delivery) to see missing parts and reusable prerequisites before updating. |
+| A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
+| A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify six offline jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
+| A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
+| A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
+| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | [Trace callers](docs/tasks/source-calls.md). If using a [saved graph](docs/tasks/gitnexus-reuse.md), [check two known queries](docs/tasks/source-calls.md#check-two-known-queries-offline) separately. Keep the Git citations on a partial result. |
+| A reader component | [Load the reader](docs/tasks/reader-component.md) | Check the sample, [open a saved revision](docs/tasks/ghidra-server.md), [compare two programs](docs/tasks/ghidra-data.md) or [resume a listing](docs/tasks/ghidra-recovery.md). |
+| A saved Ghidra function export and its independent controls | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [import the program](docs/tasks/program-import.md) | Reopen a citation locally. With an approved model, [resume a job](docs/tasks/program-job.md) and [measure retrieval](docs/tasks/program-relevance.md) before publishing. |
+| An existing [verified export and keyword index](docs/tasks/ghidra-export.md) | [Run a scheduled delivery offline](docs/tasks/saved-program-jobs.md) | Replay the job without re-encoding unchanged inputs. |
+
+Use [`spt tasks DELIVERY --sha256 HASH`](docs/tasks/receiver-tasks.md#compare-a-later-delivery)
+with the trusted catalog digest to check the incoming layout and see
+component sizes. Preview a selection to verify its contents. Run the
+workload to check the result. An older launcher can still verify files
+with `status` and accept IDs for `update`.
+You can [update only the saved-jobs client](docs/tasks/saved-job-components.md#update-just-the-client)
+and reuse the verified wheels. Component transfers are separate from
+`make bundle`.
+
 ---
 
 ## Repository layout
@@ -13,7 +51,8 @@ consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 ```
 security-platform-toolchain/
 ├── Makefile                    # build-all, lint, test, bundle, push
-├── docker-compose.yml          # all services wired together
+├── docker-compose.yml          # Compose build and service definitions
+├── catalog/                    # explicit batch tasks and version records
 │
 ├── common/                     # shared utilities (copied into every image)
 │   ├── entrypoint.sh           # standard signal-safe entrypoint
@@ -178,8 +217,8 @@ make load-bundle TAG=1.2.3
 make verify-offline TAG=1.2.3
 ```
 
-`verify-offline` starts each image with Docker networking disabled
-(`--network none`) to catch accidental runtime internet dependencies.
+`verify-offline` runs `/bin/true` in each image with Docker networking disabled
+(`--network none`). This checks image startup only.
 
 ### Run functional smoke tests
 
@@ -195,22 +234,16 @@ make offline-egress-audit \
   DATA_DIR=data-bundles/sources
 ```
 
-This creates tiny local fixtures under `artifacts/functional-smoke`, then runs
-selected images with Docker networking disabled to prove real behavior:
-Semgrep detection, result normalization, schema validation, SBOM generation,
-Gitleaks execution, Grype execution, C/C++ analysis execution, harness build
-and smoke, AFL/libFuzzer campaign execution, boofuzz protocol failure capture,
-ASAN crash triage, coverage output, YARA scanning, lightweight RE triage, intel
-ingestion, RAG indexing, diff-impact output, GitNexus real git repo indexing
-with offline Ladybug extension loading, eval execution, and Ghidra MCP runtime
-metadata.
+Each run replaces `artifacts/functional-smoke`. The [fixture guide](examples/functional-smoke/README.md)
+explains how to inspect the original producer report, separate schema validation,
+two expected negative controls and the limits of each kind of check.
 
 Smoke test levels:
 
 | Target | Purpose |
 |--------|---------|
 | `make verify-offline` | Image-only startup check. Every image starts with Docker networking disabled. |
-| `make functional-smoke` | Fixture and mounted-data check. Tiny local fixtures prove implemented tools work offline; GitNexus also requires staged Ladybug extensions from `DATA_DIR`. |
+| `make functional-smoke` | Selected offline jobs with small fixtures and output checks. GitNexus requires staged Ladybug extensions from `DATA_DIR`. |
 | `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV, Ladybug, YARA, Semgrep, CodeQL, and intel datasets. |
 | `make offline-egress-audit` | Optional observable-egress audit. Re-runs offline functional smoke and scans generated logs for outbound attempt indicators, then writes audit evidence under `artifacts/offline-egress-audit/<TAG>/`. |
 
@@ -231,7 +264,7 @@ make cve-index-cache-store
 make cve-index-smoke TAG=2026-04-25
 make tool-catalog TAG=2026-04-25
 make candidate-correlations
-docker-compose run --rm dependency-review
+WORKSPACE=./examples/cve-index-smoke DEPENDENCY_INPUT=/workspace/bom.json docker-compose run --rm dependency-review
 ```
 
 Use this for OSV databases, CWE, CAPEC, MITRE ATT&CK, CVE/NVD, CISA KEV,
@@ -269,9 +302,17 @@ into one stable handoff layout.
 digest. Restore with
 `make release-sboms-cache-restore RELEASE_SBOMS_DIGEST=sha256:<digest>`.
 
-`make cve-index-smoke` exercises the offline CVE index with a fixture lockfile
-and emits `artifacts/cve-index-smoke/enrichment-candidate.json` containing CVE,
-aliases, CVSS, EPSS, KEV, affected ranges, and source records.
+`make cve-index-smoke` and the dependency triage example query the offline
+index with the [CycloneDX sample](examples/cve-index-smoke/bom.json).
+The historical versions are query data. Do not install them. The smoke writes
+`artifacts/cve-index-smoke/enrichment-candidate.json` with aliases, CVSS,
+EPSS, KEV, affected ranges and source records for each candidate.
+
+Both readers match package names only. A candidate can belong to another
+ecosystem or fall outside an affected range. Check the ecosystem and version
+before acting. Each raw candidate carries `match_status: candidate`,
+`match_basis: package_name` and `version_evaluated: false`. Use a rebuilt
+`spt-dependency-review` image for these labels when running the pipeline.
 
 `make cve-index-cache-store` caches the generated SQLite index by SHA-256.
 Restore with `make cve-index-cache-restore CVE_INDEX_DIGEST=sha256:<digest>`.
@@ -313,9 +354,9 @@ This switches builds to `docker buildx build --load` and uses per-image
 `--cache-from/--cache-to type=registry` refs under
 `REGISTRY_CACHE_REF_PREFIX`.
 
-`make tool-catalog` generates a descriptive MCP/tool catalog under
-`artifacts/tool-catalog/` from wrapper defaults, mount-path hints, schemas, and
-MCP example metadata.
+`make tool-catalog` writes [documented tasks](docs/architecture/repository.md#find-the-task-list)
+to `artifacts/tool-catalog/task-catalog.json` alongside the existing inferred
+MCP/tool inventory. Only tasks with explicit definitions appear in that list.
 
 `make candidate-correlations` derives soft cross-tool correlation suggestions
 and emits per-tool `candidate-correlations.json` artifacts under
@@ -326,8 +367,9 @@ looks up CVEs in the offline CVE index, and emits non-authoritative
 `vulnerability-enrichments.json` context with CVSS, EPSS, KEV, CWE, and aliases.
 
 `spt-dependency-review` consumes a lockfile/SBOM and an offline CVE index
-(`CVE_INDEX_DB`) and emits normalized findings plus enrichment candidates under
-`artifacts/results/dependency-review/`.
+(`CVE_INDEX_DB`) and emits candidate matches under
+`artifacts/results/dependency-review/`. The tool report counts candidates by
+advisory severity. These counts do not establish which versions are affected.
 
 ### Run a thin local pipeline
 
@@ -335,7 +377,8 @@ looks up CVEs in the offline CVE index, and emits non-authoritative
 parses YAML, runs declared containers, passes artifact directories, checks
 expected artifacts, validates declared JSON schemas, and emits
 `pipeline-report.json`. It does not create canonical findings or write platform
-state.
+state. For a local review without an image engine see the [file versions
+of dependency triage and release evidence review](examples/pipelines/README.md).
 
 ```bash
 make pipeline-validate PIPELINE_FILE=examples/pipelines/pipeline-smoke.yaml
@@ -370,13 +413,18 @@ defined in [`common/artifact-layout.md`](common/artifact-layout.md).
 
 ## Schemas
 
-All tool images emit JSON conforming to the schemas in [`schemas/`](schemas/):
+The [shared schemas](schemas/) include these interfaces.
 
 | Schema | Purpose |
 |--------|---------|
 | `job-report.schema.json` | Top-level run report |
 | `artifact-manifest.schema.json` | File manifest with checksums |
 | `tool-result.schema.json` | Normalised findings |
+| `capability.schema.json` | Definition of an offline batch task |
+| `spt-export.schema.json` | Draft evidence snapshot header and records |
+
+For text with traceable source bytes, [write and verify a sample export](docs/contributing/evidence-export.md).
+The example uses a local folder and requires no running service.
 
 ---
 
@@ -396,6 +444,15 @@ should be deepened in this order:
 ingestion. `ghidra-mcp` should be a separate reusable local RE environment for
 analysts and agentic workflows.
 
+To try an independently versioned Ghidra and JDK together, follow the
+[headless reader build and transfer guide](docs/tasks/ghidra-reader.md).
+Then [browse and read a saved server program](docs/tasks/ghidra-server.md)
+from the command line or through six default read-only MCP tools.
+Launch `mcp --with-data` for two additional [saved data and structure
+lookups](docs/tasks/ghidra-data.md).
+For an unattended import, [export and verify a complete function listing](docs/tasks/ghidra-export.md).
+The candidate is opt-in and leaves the standard bundle unchanged.
+
 ## Fuzzing And Triage Taxonomy
 
 | Image | Responsibility |
@@ -411,6 +468,10 @@ analysts and agentic workflows.
 
 ## Contributing
 
+Start with the [image runtime conventions](docs/contributing/image-runtime.md)
+for user identity, input and output mounts, configuration, logs and state.
+For an offline batch task using the shared base, follow these steps.
+
 1. Add a new image directory under `images/<name>/`.
 2. Include a `Dockerfile` that accepts `ARG BASE_IMAGE` and inherits
    `FROM ${BASE_IMAGE}`.
@@ -418,6 +479,7 @@ analysts and agentic workflows.
    and calls `emit-job-report` at the end.
 4. Ensure the wrapper can run with Docker `--network none`.
 5. Update `Makefile`, `docker-compose.yml`, and add a `README.md` for the image.
+6. [Document the task and test its examples](docs/architecture/repository.md#add-one-offline-batch-task).
 
 ---
 

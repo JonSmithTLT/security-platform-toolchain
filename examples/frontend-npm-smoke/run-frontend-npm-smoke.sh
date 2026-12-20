@@ -18,8 +18,8 @@ mkdir -p "${OUT_DIR}"
 
 printf '==> Running offline frontend npm smoke against %s\n' "${IMAGE}"
 
-docker run --rm --network none \
-    -v "${OUT_DIR}:/out" \
+"${FRONTEND_ENGINE:-docker}" run --rm --network none \
+    -v "${OUT_DIR}:/out:Z" \
     "${IMAGE}" \
     bash -lc '
         set -euo pipefail

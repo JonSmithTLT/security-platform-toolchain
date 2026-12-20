@@ -1,0 +1,58 @@
+# Runtime conventions for SPT images
+
+Apply these conventions to new commands and document exceptions when updating
+an existing image. A base layer, a batch task and a long-running service have
+different success conditions. State which one the image provides.
+
+## Startup and configuration
+
+- Use a non-root final user. The [SPT base](../../images/base/Dockerfile) creates
+  `spt` with UID and GID 1001. Document the actual identity and any writable
+  paths. Test the site's UID mapping with a read-only input and a new output
+  directory. A bind mount keeps its host permissions.
+- Give the image a documented default command. Preserve argument boundaries,
+  standard streams and the child exit status. Use `exec` for the final process.
+  The [shared entrypoint](../../common/entrypoint.sh) runs under `tini` in the base.
+- List each setting, default, units and permitted values. For new settings use
+  explicit command options first, then environment overrides, then documented
+  defaults. Reject invalid values before writing results. Mount credentials
+  read-only and pass a file path. Keep credentials out of examples, logs,
+  argument values, image layers and result metadata.
+- Describe whether the task runs with `--network none`. For a LAN service,
+  name each required endpoint by function, its authentication method and the
+  behavior on timeout. Keep dependency downloads in the connected build step.
+
+## State and results
+
+| Purpose | Convention |
+|---|---|
+| Input | Mount read-only. Check the intended file exists before counting a run as successful. |
+| Job output | Supply a unique, non-sensitive `JOB_ID` and a fresh writable `ARTIFACTS_DIR` (default `/artifacts`). See the [artifact layout](../../common/artifact-layout.md). |
+| Scratch | Use a per-run temporary directory. A restart may discard it. |
+| Persistent state | Declare a dedicated writable mount, its owner, format version, recovery procedure and upgrade path. Keep a working copy until its replacement has been verified. |
+| Logs | Send diagnostics to stderr via [the log helpers](../../common/logging.sh). Choose `LOG_LEVEL` from `debug`, `info`, `warn` and `error`. Keep protocol stdout free of banners and progress. |
+
+For batch work, document the exit code, [job report](../../schemas/job-report.schema.json)
+and task-specific evidence the caller needs. Distinguish a failed check from
+an incomplete run. A successful process with no eligible input may have
+checked nothing. For services, document readiness, a useful request and
+response, and how to recover from a disconnect. A listening port alone
+does not establish that a requested operation works.
+
+## Verify the boundary
+
+Run `python -m pytest -q tests/test_entrypoint.py` in the
+[CI environment](../ci.md). The test runs the real entrypoint with a small
+child process, both with the shared logger and, when available, the fallback.
+It checks argument forwarding, directory creation, diagnostic separation and
+exit status. Images that replace the entrypoint need their own checks.
+
+Before claiming an image works after transfer, run the documented command
+on a clean recipient with the advertised mounts, identity and network access.
+Use the [Linux access probe](../tasks/linux-container-access.md) on each
+target filesystem when the image has a POSIX shell, `cat` and `id`. Otherwise
+exercise the same host edit, container replacement and host delete sequence
+through the application. Create only managed directories. Preserve the
+ownership and permissions of pre-existing source trees.
+Verify a known result, an invalid input and a restart if state is retained.
+Record the exact image digest and expected outputs with the release.

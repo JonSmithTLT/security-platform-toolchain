@@ -1,0 +1,119 @@
+"""Old contracts and opt-in reader capabilities on Linux."""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from commands.ghidra_reader import __main__ as cli
+from commands.ghidra_reader import build, checkpoint, diagnostics, responses, routes, runtime, service, snapshot
+from scripts import reader_component as sender
+from test_reader_snapshot import Listing, stage
+
+
+def test_declaration_and_offline_discovery(monkeypatch, capsys):
+    expected = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())
+    assert sender.DECLARATION in build.SOURCES
+    assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
+    # A new opt-in capability advances the minor version even in the preview channel.
+    assert expected["previous"] == "0.2.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.3.0-dev.1"
+    assert expected["legacy_impact"] == "additive" and "opt in" in expected["reason"]
+    assert expected["platform"] == "linux/amd64"
+    assert expected["base_os"] == "rockylinux-8.10"
+    assert expected["local_batch"] == {
+        "stability": "experimental", "default": False,
+        "commands": ["analyze", "run-script"], "server_access": False,
+    }
+    assert expected["local_analyst"] == {
+        "stability": "experimental", "default": False,
+        "commands": ["headless", "bridge"],
+        "server_writes_allowed": False, "loopback_only": True,
+    }
+    monkeypatch.setattr(service, "execute", lambda *_: pytest.fail("unexpected session"))
+    monkeypatch.setattr(runtime, "doctor", lambda: pytest.fail("doctor is a separate contract"))
+    monkeypatch.setenv("HOME", "offline")
+    monkeypatch.setattr(sys, "argv", ["reader", "version"])
+    previous = os.umask(0o077)
+    try:
+        assert cli.main() == 0
+    finally:
+        os.umask(previous)
+    output = capsys.readouterr()
+    assert not output.err and len(output.out.splitlines()) == 1
+    assert json.loads(output.out) == {"status": "ok", "result": expected, "error": None}
+
+
+def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
+    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["contracts"]
+    assert info["default_tools"] == list(routes.TOOLS) == [
+        "repositories", "browse", "open_program", "programs", "functions", "close_program"]
+    assert info["mcp_server_version"] == runtime.VERSION == info["producer_version"] == "1.0.0"
+    assert info["functions"] == {"max_limit": 20, "offset": "requested_start",
+                                 "continue_with": "next_offset", "stop_on": None}
+    assert info["functions"]["max_limit"] == snapshot.LIMIT == routes.TOOLS["functions"][1]["limit"]["maximum"]
+    assert info["tool_result"] == responses.response("repositories")["schema"] == "spt.tool-result/1"
+    monkeypatch.setattr(runtime, "build_id", lambda: "b" * 64)
+    selected, spool = stage(Listing(21))
+    target = tmp_path / "snapshot"
+    snapshot.publish(target, selected, spool)
+    manifest = json.loads((target / "spt-export.json").read_bytes())
+    assert manifest["contract"] == info["export"] == "spt.export/1-draft"
+    assert manifest["profile"] == info["listing"] == "ghidra.listed-functions.v1"
+    assert manifest["producer"] == {"id": "ghidra-reader", "version": "1.0.0+" + "b" * 64}
+
+
+def export_options():
+    parser = argparse.ArgumentParser()
+    service.arguments(parser.add_subparsers(dest="task"))
+    return parser, ["export", "--repository", "Weather", "--path", "/Indoor", "--revision", "3",
+                    "--output", "/artifacts/new"]
+
+
+def test_recovery_contract_requires_explicit_selection():
+    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["recovery"]
+    assert info == {"stability": "experimental", "default": False, "enable": "export --checkpoint",
+                    "resume": "--resume-sha256", "store": checkpoint.FORMAT, "progress": "spt.capture-progress/1",
+                    "same_build_only": True, "session_seconds": {"min": 1, "default": 3600, "max": 86400}}
+    parser, request = export_options()
+    args = parser.parse_args(request)
+    assert args.checkpoint is args.resume_sha256 is args.timeout_seconds is None
+    assert args.diagnostics is args.operation_id is None
+    args = parser.parse_args(request + ["--checkpoint", "/artifacts/pages", "--timeout-seconds", "31"])
+    assert args.checkpoint == Path("/artifacts/pages") and args.timeout_seconds == 31
+
+
+def test_legacy_output_abbreviation_remains_required_and_unambiguous():
+    parser, request = export_options()
+    without_output = request[:-2]
+    assert parser.parse_args(without_output + ["--o", request[-1]]) == parser.parse_args(request)
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(without_output + ["--operation-id", "f" * 32])
+    assert exc.value.code == 2
+
+
+def test_diagnostics_contract_and_build_inputs():
+    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["diagnostics"]
+    assert "commands/ghidra_reader/diagnostics.py" in build.SOURCES
+    assert info == {"stability": "experimental", "default": False,
+                    "enable": "export --checkpoint --diagnostics", "correlate": "--operation-id",
+                    "report": diagnostics.SCHEMA, "max_bytes": diagnostics.MAX_BYTES,
+                    "max_events": diagnostics.MAX_EVENTS}
+    parser, request = export_options()
+    args = parser.parse_args(request + ["--checkpoint", "/artifacts/pages", "--diagnostics",
+                                       "/artifacts/report.json", "--operation-id", "f" * 32])
+    assert args.diagnostics == Path("/artifacts/report.json") and args.operation_id == "f" * 32
+
+
+@pytest.mark.parametrize("option,value", [
+    ("--checkpoint", "/artifacts/pages"), ("--timeout-seconds", "60"), ("--resume-sha256", "e" * 64),
+    ("--diagnostics", "/artifacts/report.json"), ("--operation-id", "b" * 32),
+])
+def test_no_ambiguous_resume_options(option, value):
+    parser, request = export_options()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(request + [option, value, option, value])
+    assert exc.value.code == 2

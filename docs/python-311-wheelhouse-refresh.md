@@ -8,6 +8,9 @@ target for teams that are ready to test or migrate.
 
 ## Target
 
+For an individual task, [assemble and verify a selected profile](contributing/wheel-profiles.md)
+from existing locked wheels. The steps below concern the broader catalog.
+
 | Field | Initial value | Validation required |
 |---|---|---|
 | Python runtime | CPython 3.11 | Confirm patch version used by CI/base image |

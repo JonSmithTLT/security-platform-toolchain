@@ -1,0 +1,177 @@
+"""Read-only function inventory responses from Bethington Ghidra MCP 7.1.0."""
+
+import json
+import re
+
+
+_MAX_BYTES = 8 * 1024 * 1024
+
+
+class ProtocolError(ValueError):
+    """The response cannot be used as evidence. Messages contain only fixed codes."""
+
+    def __init__(self, *args, reason=None):
+        super().__init__(*args)
+        self.reason = reason
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ProtocolError("DUPLICATE_KEY")
+    return obj
+
+
+def _check_object(obj):
+    if type(obj) is not dict:
+        raise ProtocolError("EXPECTED_OBJECT")
+    status = obj.get("status", "")
+    if type(status) is str and status.strip().casefold() == "timeout":
+        raise ProtocolError("UPSTREAM_ERROR", reason="provider_timeout")
+    if obj.get("error") is not None or obj.get("success", True) is not True:
+        raise ProtocolError("UPSTREAM_ERROR")
+    if obj.get("isError", False) is not False or obj.get("errors"):
+        raise ProtocolError("UPSTREAM_ERROR")
+    if type(status) is not str:
+        raise ProtocolError("UPSTREAM_ERROR", reason="invalid_response")
+    if status.strip().casefold() in {
+        "error", "failure", "failed", "partial", "incomplete", "cancelled", "canceled", "truncated",
+    }:
+        raise ProtocolError("UPSTREAM_ERROR", reason="provider_status")
+    if obj.get("truncated", False) is not False or obj.get("truncation"):
+        raise ProtocolError("TRUNCATED_RESULT")
+
+
+def _check_tree(value, *, nested=False):
+    # json.dumps otherwise accepts non-JSON input such as tuples and numeric keys.
+    if type(value) is dict:
+        try:
+            _check_object(value)
+        except ProtocolError as exc:
+            if nested and str(exc) == "UPSTREAM_ERROR":
+                raise ProtocolError("UPSTREAM_ERROR", reason="nested_marker") from None
+            raise
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ProtocolError("INVALID_JSON")
+            _check_tree(item, nested=True)
+    elif type(value) is list:
+        for item in value:
+            _check_tree(item, nested=True)
+    elif value is not None and type(value) not in (str, int, float, bool):
+        raise ProtocolError("INVALID_JSON")
+
+
+def _bounded(text):
+    if len(text) > _MAX_BYTES or len(text.encode("utf-8")) > _MAX_BYTES:
+        raise ProtocolError("RESPONSE_TOO_LARGE")
+    return text
+
+
+def _canonical(obj):
+    if type(obj) is not dict:
+        raise ProtocolError("EXPECTED_OBJECT")
+    if obj.keys() == {"result"} and type(obj["result"]) is str:
+        raise ProtocolError("STRING_WRAPPER")
+    _check_tree(obj)
+    return _bounded(json.dumps(
+        obj, sort_keys=True, allow_nan=False, ensure_ascii=False, separators=(",", ":")
+    ))
+
+
+def decode_result(result) -> dict:
+    """Accept one object, with at most one equivalent legacy text block."""
+    flag = getattr(result, "isError", None)
+    if flag is not False:
+        raise ProtocolError("TOOL_ERROR", reason="mcp_tool_error" if flag is True else "invalid_envelope")
+    blocks = getattr(result, "content", None)
+    structured = getattr(result, "structuredContent", None)
+    if type(blocks) is not list or len(blocks) > 1 or (not blocks and structured is None):
+        raise ProtocolError("INVALID_CONTENT")
+
+    try:
+        if not blocks:
+            _canonical(structured)
+            return structured
+        block = blocks[0]
+        text = getattr(block, "text", None)
+        if getattr(block, "type", None) != "text" or type(text) is not str:
+            raise ProtocolError("INVALID_CONTENT")
+        decoded = json.loads(_bounded(text), object_pairs_hook=_unique_object)
+        representation = _canonical(decoded)
+        if structured is None:
+            return decoded
+        # Ordinary Python equality equates 1, 1.0 and True.
+        if _canonical(structured) != representation:
+            raise ProtocolError("CONFLICTING_CONTENT")
+        return structured
+    except ProtocolError:
+        raise
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ProtocolError("INVALID_JSON") from None
+
+
+def _check_counts(response, **expected):
+    _check_object(response)
+    for field, count in expected.items():
+        if type(response.get(field)) is not int or response[field] != count:
+            raise ProtocolError("COUNTER_MISMATCH")
+
+
+def _address(value):
+    if type(value) is not str or not re.fullmatch(r"[0-9a-fA-F]+", value):
+        raise ProtocolError("INVALID_ADDRESS")
+    return int(value, 16)
+
+
+def _function(row):
+    _check_object(row)
+    if type(row.get("name")) is not str or not row["name"].strip():
+        raise ProtocolError("INVALID_NAME")
+    return _address(row.get("address"))
+
+
+def function_page(response, *, offset: int, limit: int, total: int) -> list[dict]:
+    """Validate one address-sorted find_functions page against a known total."""
+    if any(type(n) is not int for n in (offset, limit, total)):
+        raise ProtocolError("INVALID_PAGE_REQUEST")
+    if offset < 0 or not 1 <= limit <= 20 or total < 0:
+        raise ProtocolError("INVALID_PAGE_REQUEST")
+    size = min(limit, max(total - offset, 0))
+    _check_counts(response, offset=offset, limit=limit, total=total, count=size)
+    rows = response.get("functions")
+    if type(rows) is not list or len(rows) != size:
+        raise ProtocolError("INCOMPLETE_PAGE")
+    previous = -1
+    for row in rows:
+        address = _function(row)
+        if address <= previous:
+            raise ProtocolError("ADDRESS_ORDER")
+        if type(row.get("is_external")) is not bool or type(row.get("is_thunk")) is not bool:
+            raise ProtocolError("INVALID_FLAGS")
+        previous = address
+    return rows
+
+
+def function_details(response, addresses: list[str]) -> list[dict]:
+    """Check get_functions against the original batch and restore request order."""
+    if type(addresses) is not list or not 1 <= len(addresses) <= 20:
+        raise ProtocolError("INVALID_BATCH_SIZE")
+    size = len(addresses)
+    if len({_address(address) for address in addresses}) != size:
+        raise ProtocolError("DUPLICATE_ADDRESS")
+    _check_counts(response, requested=size, count=size)
+    items = response.get("functions")
+    if type(items) is not dict or items.keys() != set(addresses):
+        raise ProtocolError("INCOMPLETE_BATCH")
+    rows = []
+    for address in addresses:
+        row = items[address]
+        _function(row)
+        if row["address"] != address or row.get("entry_point") != address:
+            raise ProtocolError("IDENTITY_MISMATCH")
+        for key in ("signature", "plate_comment"):
+            if row.get(key) is not None and type(row[key]) is not str:
+                raise ProtocolError("INVALID_DETAIL")
+        rows.append(row)
+    return rows
