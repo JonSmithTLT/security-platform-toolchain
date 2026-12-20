@@ -83,8 +83,9 @@ folder without spaces if needed. It checks:
 - four builds fail for the intended reason: a failing test, a memory error that only memcheck finds, a zlib without
   `-fPIC` and a missing zlib.
 
-Old and new use the same Rocky packages for GCC 8.5, CMake, Ninja, Valgrind and Ruby, so programs, the shared
-library, mocks and CMake caches are identical byte for byte. What differs:
+Both images upgrade the packages of the pinned Rocky base. So old and new use the same Rocky packages for GCC 8.5,
+binutils, glibc, CMake, Ninja, Valgrind and Ruby, and programs, the shared library, mocks and CMake caches are
+identical byte for byte. What differs:
 
 - owner of the files: root, or the user that ran the build;
 - the static libraries, because `ar` stores the owner and the time of each object. The objects are identical;
