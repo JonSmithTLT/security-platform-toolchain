@@ -59,6 +59,13 @@ jobs:
           docker image load --input "$archive"
           [[ $(docker image inspect --format '{{.Id}}' "$image") == "$expected" ]]
           echo "Restored native image $expected"
+      - name: Require the current Rocky packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          # dnf exits 100 when an update is available. An update released during this run also fails it: rerun.
+          docker run --rm --user 0:0 --entrypoint dnf "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --enablerepo=powertools --quiet check-update
       - name: Verify access to transferred files as the receiving user
         run: python scripts/check_runtime_mounts.py --engine docker --mode host --parent "$RUNNER_TEMP" "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Exercise the presets and failure controls without network access

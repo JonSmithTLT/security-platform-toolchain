@@ -259,11 +259,18 @@ that `address,undefined` can be combined. For Clang, set
 
 Use a connected Linux x86-64 builder and a clean source snapshot.
 The base digest is pinned. Rocky package repositories can change.
-Compare the installed versions in `results/native-ci/raw/native-rpms.txt`
-between builds and retain the exact tested image ID and archive.
+The build upgrades every package that the base brought, so the image has
+Rocky's fixes as of the build day, and CI fails when an update is still
+available. Rebuild with `--no-cache` to pick up later fixes, for example
+monthly: a cached build reuses the packages of the earlier one. Compare the
+installed versions in `results/native-ci/raw/native-rpms.txt` between builds
+and retain the exact tested image ID and archive.
 
-The image takes 1.50 GB, or 617 MB when compressed with `gzip -1`. Before GCC 16
-and the error-finding tools it took 1.14 GB, or 465 MB. The additions are:
+The image takes 1.64 GB, or 679 MB when compressed with `gzip -1`. The package
+upgrade accounts for 146 MB of that, or 62 MB compressed: the upgraded files are
+stored again in the image's own layer, while the base layer keeps the old ones.
+Before the upgrade it took 1.50 GB, or 617 MB, and before GCC 16 and the
+error-finding tools 1.14 GB, or 465 MB. The additions are:
 
 | Addition | Installed size |
 |---|---|
@@ -284,8 +291,9 @@ of `llvm-libs`. The toolset's
 On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers
 through `fuse-overlayfs` and briefly held about four copies of the largest layer.
 The measured peak was 4.0 GB with the base image already present, before GCC 16
-and these tools were added. It has not been measured again: by the same ratio
-expect about 5.5 GB, and keep at least 7.5 GB free for Podman's storage and
+and these tools and the package upgrade were added. It has not been measured
+again: by the same ratio expect about 6 GB, and keep at least 8 GB free for
+Podman's storage and
 `TMPDIR` together. If
 `~/.local/share/containers` sits on a small `/home`, pass `--root` and
 `--runroot`, and set `TMPDIR`, to a larger filesystem. On that builder, a
