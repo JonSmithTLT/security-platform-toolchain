@@ -207,10 +207,11 @@ def test_fixture_specific_coverage(tmp_path, installed, name):
     root = tmp_path / "incoming"
     job_id = f"functional-{name}"
     if name == "secrets":
-        producer(root, job_id, name, primary=False, status="failure", finding_count=1)
+        producer(root, job_id, name, primary=False, status="failure", finding_count=1, exit_code=10,
+                 gitleaks_state="ran", gitleaks_dir_state="ran")
         evidence = root / "results/secrets/raw/gitleaks.json"
-        write(evidence, [{"File": "secrets.txt"}])
-        wrong = [{"File": "other.txt"}]
+        write(evidence, [{"File": "secrets.txt", "Secret": "REDACTED"}])
+        wrong = [{"File": "other.txt", "Secret": "REDACTED"}]
     elif name == "replay-runner":
         producer(root, job_id, name, status="failure", crashes_total=1, crashes_reproduced=1)
         evidence = root / "results/replay-runner/normalized/replay-result.json"
@@ -234,3 +235,15 @@ def test_fixture_specific_coverage(tmp_path, installed, name):
     installed("emit-artifact-manifest", root, job_id)
     bad = validate(root, tmp_path / "bad", "--smoke", name, code=1)
     assert bad["contract_errors"]
+
+
+@pytest.mark.parametrize("code,valid", [(10, True), (0, False), (20, False), (1, False)])
+def test_secrets_smoke_needs_the_findings_exit_code(tmp_path, installed, code, valid):
+    root = tmp_path / "incoming"
+    job_id = "functional-secrets"
+    producer(root, job_id, "secrets", primary=False, status="failure", finding_count=1, exit_code=code,
+             gitleaks_state="ran", gitleaks_dir_state="ran")
+    write(root / "results/secrets/raw/gitleaks.json", [{"File": "secrets.txt", "Secret": "REDACTED"}])
+    installed("emit-artifact-manifest", root, job_id)
+    summary = validate(root, tmp_path / "out", "--smoke", "secrets", code=0 if valid else 1)
+    assert bool(summary["contract_errors"]) is not valid

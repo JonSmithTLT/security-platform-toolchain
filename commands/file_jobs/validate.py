@@ -143,7 +143,7 @@ def _check_job(args, expected, validations, smoke, job):
     report = _read(root / "job-report.json")
     smoke.expect(report, **expected)
     if (args.smoke or expected["status"] == "success") and "exit_code" in report:
-        smoke.expect(report, exit_code=0)
+        smoke.expect(report, exit_code=smoke.expected_exit_code(args.smoke) if args.smoke else 0)
     if "artifact_manifest" in report and not _same(report["artifact_manifest"], _read(root / "manifest.json")):
         raise ValueError("Inline manifest disagrees with manifest.json.")
     if primary in checked:

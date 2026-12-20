@@ -79,7 +79,7 @@ security-platform-toolchain/
 │   ├── replay-runner/          # crash replay + Valgrind
 │   ├── sbom/                   # Syft (CycloneDX / SPDX)
 │   ├── osv-scanner/            # OSV dependency scanning
-│   ├── secrets/                # Gitleaks + TruffleHog
+│   ├── secrets/                # Gitleaks (TruffleHog not qualified)
 │   ├── image-scanner/          # Grype image/filesystem scanning
 │   ├── re-lightweight/         # lightweight RE triage
 │   ├── yara/                   # YARA scanning
