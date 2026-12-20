@@ -14,7 +14,7 @@ This workflow checks source and small fixtures. A green gate makes no claim abou
 ## Reader qualification
 
 The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
-runs on manual dispatch and pull requests matching its reader, profile,
+runs on manual dispatch, [nightly](#nightly-qualification) and on pull requests matching its reader, profile,
 transfer, guide and test paths. Review **Linux Docker reader** alongside
 the required SPT CI gate when it runs.
 
@@ -37,7 +37,7 @@ a fresh load. Server compatibility and site-specific UID mappings require
 ## Native qualification
 
 The separate [Native qualification workflow](../.github/workflows/native-qualification.yml)
-runs by request or when a pull request changes the Rocky 8 recipe, build
+runs by request, [nightly](#nightly-qualification) or when a pull request changes the Rocky 8 recipe, build
 context exclusions, example, command, report contracts, task guide or
 qualification checks. Review **Rocky 8 build and offline tests** alongside
 the required SPT CI gate when it runs.
@@ -53,7 +53,7 @@ separately. No image or archive is published.
 ## Image qualification
 
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
-manual dispatch and relevant pull requests. Check **Offline document search and Git comparisons**
+manual dispatch, [nightly](#nightly-qualification) and on relevant pull requests. Check **Offline document search and Git comparisons**
 alongside the required SPT CI gate. A disposable Docker runner builds the
 base and Python runtime, then the document pair and diff image against each
 parent used by Compose and Make. It saves and reloads the three images on that runner,
@@ -93,7 +93,7 @@ follow the [offline procedure](tasks/offline-python-runtime.md).
 ## Frontend qualification
 
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
-runs on manual dispatch and relevant pull requests. Check **Offline frontend
+runs on manual dispatch, [nightly](#nightly-qualification) and on relevant pull requests. Check **Offline frontend
 build and Chromium** alongside the required SPT CI gate. The workflow
 prepares two [component deliveries](tasks/frontend-components.md).
 The receiver uses an empty Docker daemon. It installs the build component,
@@ -113,6 +113,43 @@ steps and a fresh `spt-frontend-receiver` Docker context. For your own
 Linux Docker or rootless Podman host, follow the [component guide](tasks/frontend-components.md)
 or the [standalone archive guide](tasks/frontend-build.md).
 Check the actual application and target user separately.
+
+## Nightly qualification
+
+The six qualification workflows also run every night on `main`. This catches
+changes outside the repository, such as new Rocky packages, base images or
+tool downloads, when no pull request touches the workflow paths. The start
+times are UTC and spread out, so the seven jobs rarely overlap:
+
+| Workflow | Starts (UTC) |
+|---|---|
+| Native qualification | 02:17 |
+| QA qualification | 02:31 |
+| Chain qualification | 02:44 |
+| Reader qualification | 03:12 |
+| Image qualification | 03:26 |
+| Frontend qualification | 03:39 |
+
+The nightly image run covers **Offline Python parent and six jobs** and
+**Offline document search and Git comparisons**. The GitNexus check stays
+manual. A failed QA or chain run keeps its evidence as on pull requests.
+
+GitHub limits scheduled runs:
+
+- They run only on the default branch, with its workflow files and code.
+  A changed schedule on another branch has no effect until it merges.
+- In a public repository, GitHub disables scheduled workflows after 60 days
+  without repository activity. Re-enable each one with **Actions → (workflow)
+  → Enable workflow**, or `gh workflow enable <file>`.
+- A scheduled run can start late when GitHub Actions is busy.
+
+To see nightly results and timings:
+
+- In **Actions**, select a workflow and filter its runs with `event:schedule`.
+  Each run shows its total time and the time of each job.
+- `gh run list --workflow native-qualification.yml --event schedule` lists
+  recent nightly runs with their status and elapsed time.
+- `gh run view <run-id>` shows each job's result and duration.
 
 ## Reproduce locally
 

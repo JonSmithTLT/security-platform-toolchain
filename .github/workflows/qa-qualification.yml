@@ -1,6 +1,9 @@
 name: QA qualification
 
 on:
+  # Nightly on the default branch, staggered with the other qualifications. Times are UTC.
+  schedule:
+    - cron: '31 2 * * *' # 02:31
   workflow_dispatch:
   pull_request:
     paths:
