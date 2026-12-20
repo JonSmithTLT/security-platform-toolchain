@@ -37,6 +37,8 @@ GIT_COUNT=""
 FINDINGS=""
 IGNORE_FILE=""
 UNREADABLE=""
+DIR_BYTES=""
+GIT_BYTES=""
 IGNORE_ENTRIES=0
 GITLEAKS_VERSION=""
 CONFIG_SHA256=""
@@ -82,7 +84,9 @@ write_job_report() {
     [[ -n "${FINDINGS}" ]] && args+=(--extra "finding_count=${FINDINGS}")
     [[ -n "${DIR_COUNT}" ]] && args+=(--extra "gitleaks_dir_findings=${DIR_COUNT}")
     [[ -n "${GIT_COUNT}" ]] && args+=(--extra "gitleaks_git_findings=${GIT_COUNT}")
-    [[ -n "${UNREADABLE}" ]] && args+=(--extra "unreadable_files=${UNREADABLE}")
+    [[ -n "${UNREADABLE}" ]] && args+=(--extra "unreadable_paths=${UNREADABLE}")
+    [[ -n "${DIR_BYTES}" ]] && args+=(--extra "gitleaks_dir_bytes=${DIR_BYTES}")
+    [[ -n "${GIT_BYTES}" ]] && args+=(--extra "gitleaks_git_bytes=${GIT_BYTES}")
     [[ -n "${GITLEAKS_VERSION}" ]] && args+=(--extra-string "gitleaks_version=${GITLEAKS_VERSION}")
     [[ -n "${CONFIG_SHA256}" ]] && args+=(--extra-string "gitleaks_config_sha256=${CONFIG_SHA256}")
     if [[ -n "${IGNORE_FILE}" ]]; then
@@ -140,7 +144,12 @@ fi
 LOG_READY=1
 # Never leave results from an earlier run in place.
 rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl"
-WORK=$(mktemp -d)
+# Keep the work files out of ARTIFACTS_DIR: the per-mode reports are not yet cleaned.
+if ! WORK=$(mktemp -d 2>/dev/null); then
+    WORK=""
+    not_scanned "cannot create a temporary folder in ${TMPDIR:-/tmp} (with --read-only, mount a tmpfs at /tmp)"
+    finish
+fi
 
 # ── Tools ──────────────────────────────────────────────────────────────────
 IFS=',' read -ra ITEMS <<< "${SECRETS_TOOLS}"
@@ -190,6 +199,7 @@ run_gitleaks() {
     shift 2
     [[ "${mode}" == git ]] && prefix=("${GIT_ENV[@]}")
     MODE_COUNT=""
+    MODE_BYTES=""
     rm -f -- "${out}" "${WORK}/${mode}.log"
     say info "Running gitleaks ${mode}"
     set +e
@@ -232,7 +242,14 @@ run_gitleaks() {
         MODE_COUNT=""
         return 1
     fi
-    say info "  gitleaks ${mode} findings: ${MODE_COUNT}"
+    # The byte count tells a real scan from one that read nothing.
+    MODE_BYTES=$(sed -nE 's/.*[[:space:]]INF[[:space:]]+scanned ~([0-9]+) bytes.*/\1/p' "${WORK}/${mode}.log" | tail -n 1)
+    if [[ -z "${MODE_BYTES}" ]]; then
+        not_scanned "gitleaks ${mode} did not report how much it scanned"
+        MODE_COUNT=""
+        return 1
+    fi
+    say info "  gitleaks ${mode} findings: ${MODE_COUNT}, bytes scanned: ${MODE_BYTES}"
 }
 
 if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
@@ -262,18 +279,25 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
         if run_gitleaks dir "${WORK}/dir.json"; then
             DIR_STATE=ran
             DIR_COUNT=${MODE_COUNT}
-            # gitleaks skips files it cannot read and still exits 0.
-            UNREADABLE=$(grep -c 'skipping file: permission denied' "${WORK}/dir.log" || true)
+            DIR_BYTES=${MODE_BYTES}
+            # gitleaks skips files and folders it cannot read and still exits 0.
+            # Count them ourselves, and from its warnings in case it skips others.
+            find "${TARGET}" -path "${TARGET}/.git" -prune -o \
+                \( -type d \( ! -readable -o ! -executable \) -o -type f ! -readable \) -print \
+                > "${WORK}/unreadable.txt" 2>/dev/null || true
+            found=$(wc -l < "${WORK}/unreadable.txt")
+            warned=$(grep -cE '[[:space:]]WRN[[:space:]]+skipping (file|directory|symlink: could not)' "${WORK}/dir.log" || true)
+            UNREADABLE=$(( found > warned ? found : warned ))
             if (( UNREADABLE > 0 )); then
-                say warn "gitleaks could not read ${UNREADABLE} files and did not scan them (see the log)"
+                not_scanned "gitleaks could not read ${UNREADABLE} files or folders (run with --user as their owner; see logs/secrets.log)"
+                STATE[gitleaks]=error
+                head -n 50 "${WORK}/unreadable.txt" | while IFS= read -r path; do say warn "  not read: ${path#"${TARGET}"/}"; done
             fi
         else
             STATE[gitleaks]=error
         fi
 
         if [[ -e "${TARGET}/.git" ]]; then
-            # Trust this checkout only, whoever owns it. HOME may not be writable.
-            git config --file "${WORK}/gitconfig" safe.directory "${TARGET}"
             # Command-scope settings override the checkout's own config, so it cannot
             # run a signature program. --log-opts below also turns off text filters.
             # The ceiling stops git from using a repository above the target.
@@ -283,7 +307,13 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
                 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=log.showSignature GIT_CONFIG_VALUE_0=false
                 GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false)
             GIT_STATE=error
-            if ! GIT_OUT=$(cd "${TARGET}" && "${GIT_ENV[@]}" git rev-parse --show-toplevel 2>&1); then
+            # Trust this checkout only, whoever owns it. HOME may not be writable.
+            # Run from / so that a broken .git in the target cannot stop git config.
+            if ! GIT_OUT=$("${GIT_ENV[@]}" git -C / config --file "${WORK}/gitconfig" \
+                    safe.directory "${TARGET}" 2>&1); then
+                not_scanned "git could not write its settings for the scan: ${GIT_OUT%%$'\n'*}"
+                STATE[gitleaks]=error
+            elif ! GIT_OUT=$(cd "${TARGET}" && "${GIT_ENV[@]}" git rev-parse --show-toplevel 2>&1); then
                 not_scanned "git cannot read the checkout: ${GIT_OUT%%$'\n'*}"
                 STATE[gitleaks]=error
             elif [[ "${GIT_OUT}" != "${TARGET}" ]]; then
@@ -299,6 +329,7 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
                     --log-opts="--full-history --all --diff-filter=tuxdb --no-textconv --no-ext-diff --no-show-signature"; then
                 GIT_STATE=ran
                 GIT_COUNT=${MODE_COUNT}
+                GIT_BYTES=${MODE_BYTES}
             else
                 STATE[gitleaks]=error
             fi
@@ -306,12 +337,19 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
             say info "No .git in the target, so git history is not scanned"
         fi
 
+        # Symbolic links, empty files and empty folders give gitleaks nothing to read.
+        if [[ "${DIR_STATE}" == ran ]] && (( DIR_BYTES == 0 )) && [[ "${GIT_STATE}" != ran || "${GIT_BYTES}" == 0 ]]; then
+            not_scanned "gitleaks found nothing to scan in ${TARGET_REPO} (0 bytes; symbolic links are not followed)"
+            STATE[gitleaks]=error
+        fi
+
         # One list for consumers. History findings carry a Commit value.
+        # --redact does not cover commit messages, so blank them, with author and email.
         parts=()
         [[ "${DIR_STATE}" == ran ]] && parts+=("${WORK}/dir.json")
         [[ "${GIT_STATE}" == ran ]] && parts+=("${WORK}/git.json")
         if (( ${#parts[@]} )); then
-            jq -s 'add' "${parts[@]}" > "${REPORT}"
+            jq -s 'add | map(.Message = "" | .Author = "" | .Email = "")' "${parts[@]}" > "${REPORT}"
             FINDINGS=$(jq 'length' "${REPORT}")
             if (( FINDINGS > 0 )); then
                 say warn "Secrets found: ${FINDINGS}. Values are redacted. Locations:"

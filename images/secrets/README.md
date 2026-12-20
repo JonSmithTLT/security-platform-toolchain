@@ -25,7 +25,7 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 |----------|---------|-------------|
 | `TARGET_REPO` | `/workspace` | Folder to scan |
 | `SECRETS_TOOLS` | `gitleaks` | Comma-separated list of tools. `trufflehog` is accepted but not qualified. |
-| `SECRETS_CONFIG` | `/usr/local/share/spt/secrets/gitleaks.toml` | Gitleaks policy. The image's file uses the built-in rules with no exceptions. |
+| `SECRETS_CONFIG` | `/usr/local/share/spt/secrets/gitleaks.toml` | Gitleaks policy. The image's file uses the built-in rules and their built-in exclusions, and adds none. See [Policy](#policy). |
 | `SECRETS_MAX_ARCHIVE_DEPTH` | `4` | How deep gitleaks reads into nested archives (0 to 99) |
 | `ARTIFACTS_DIR` | `/artifacts` | Output directory |
 
@@ -43,11 +43,15 @@ Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 The image gives 20 when:
 
 - the folder is missing, empty, not readable, or nothing is mounted;
+- gitleaks cannot read some files or folders in it, for example because they
+  belong to another user;
+- there is nothing to read: only symbolic links, empty files or empty folders;
 - `SECRETS_TOOLS` names an unknown tool or no tool;
 - `trufflehog` is selected (gitleaks still runs if it is also selected);
 - git cannot read the checkout;
 - gitleaks fails, reports an error, or writes no readable report;
-- the job report cannot be written.
+- the job report cannot be written, or `/tmp` is not writable (with
+  `--read-only`, mount a tmpfs at `/tmp`).
 
 ## Outputs
 
@@ -62,7 +66,9 @@ $ARTIFACTS_DIR/
 
 `raw/gitleaks.json` is one list for the folder and the history. History
 findings have a `Commit` value. A secret in a committed file can appear twice:
-once from the folder and once from the commit that added it.
+once from the folder and once from the commit that added it. Gitleaks does not
+redact commit messages, so the image blanks `Message`, `Author` and `Email`.
+Look the commit up in git when you need them.
 
 The job report records:
 
@@ -71,8 +77,9 @@ The job report records:
   `skipped`, `error` or `not-qualified`;
 - `gitleaks_dir_state` and `gitleaks_git_state`, each `ran`, `skipped` or `error`;
 - `finding_count`, `gitleaks_dir_findings` and `gitleaks_git_findings`;
-- `unreadable_files`: files gitleaks could not read and skipped. Run with
-  `--user` as the owner of the files, or check them another way;
+- `unreadable_paths`: files and folders gitleaks could not read. The log
+  lists them. Run with `--user` as their owner;
+- `gitleaks_dir_bytes` and `gitleaks_git_bytes`: how much each mode read;
 - `gitleaks_version`, `gitleaks_config` and `gitleaks_config_sha256`;
 - `source_gitleaksignore` and its entry count, when the folder has one.
 
@@ -94,6 +101,29 @@ The image writes no `tool-result.json`. The result normalizer creates one from
 - A clean result means no recognised keys or tokens. Ordinary passwords are
   often missed.
 
+## Policy
+
+The image's policy is gitleaks' built-in configuration. Its rules apply, and so
+do its built-in exclusions: for example `node_modules`, lock files such as
+`package-lock.json`, and some `vendor` folders are not scanned. Files inside
+`.git` and commit messages are not scanned either; history is scanned as the
+changes each commit made.
+
+To use your own policy, mount it and point `SECRETS_CONFIG` at it:
+
+```bash
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD/src:/workspace:ro" \
+    -v "$PWD/artifacts/secrets:/artifacts" \
+    -v "$PWD/policy/gitleaks.toml:/policy/gitleaks.toml:ro" \
+    -e SECRETS_CONFIG=/policy/gitleaks.toml \
+    registry.internal/security-platform/spt-secrets:latest
+```
+
+Start it with `[extend]` and `useDefault = true` to keep the built-in rules.
+Keep each exception narrow: one path and one rule. The job report records the
+policy's path and sha256.
+
 ## Changes since 0.1.2
 
 This is a breaking change for anyone who reads the result of this image.
@@ -104,6 +134,7 @@ This is a breaking change for anyone who reads the result of this image.
 | Default `SECRETS_TOOLS` | `gitleaks,trufflehog` | `gitleaks` |
 | Exit code | Always 0 | 0 clean, 10 findings, 20 did not scan |
 | Did not scan | `success`, 0 findings | `error`, a `reason`, exit 20 |
+| Files it cannot read | Skipped silently | `error`, a `reason`, exit 20 |
 | Git history | Instead of the folder | Together with the folder |
 | Secret values | In `raw/gitleaks.json` | Redacted everywhere |
 | `raw/trufflehog.jsonl` | Written, often holding log lines only | Never written |
@@ -127,8 +158,10 @@ jq -r .status artifacts/job-report.json
 - Pass `--user` and `--network none`.
 - Expect more findings: the folder and history are both scanned, newer rules
   apply, and suppressions from the scanned code are ignored.
+- Run with `--user` as the owner of the files. Files and folders the scan
+  cannot read now give 20.
 - Data compatibility: `raw/gitleaks.json` keeps its format, with `Secret` and
-  `Match` redacted. Finding IDs from the result normalizer change, because they
+  `Match` redacted and `Message`, `Author` and `Email` blank. Finding IDs from the result normalizer change, because they
   include the redacted value. A folder finding and the history finding for the
   same file, line and rule now share one ID.
 
