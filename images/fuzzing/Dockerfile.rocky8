@@ -11,6 +11,8 @@ ARG AFLPP_SHA256=d5f4f72c830526654bebbc637f6164a93c22d7309ce8ba73979abadc42ce597
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # The connected builder installs signed Rocky 8.10 RPMs and builds pinned AFL++ v5.03c (source-only LLVM mode).
+# The GCC plugin (afl-gcc-fast) is built with GCC 8.5. AFL++ 5.03c's coroutine check reads a field that
+# only exists from GCC 10, and GCC 8 has no coroutines, so the check is replaced with false.
 RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         binutils \
         clang \
@@ -20,6 +22,7 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         file \
         gcc \
         gcc-c++ \
+        gcc-plugin-devel \
         gdb \
         gzip \
         libasan \
@@ -41,7 +44,10 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
     && printf '%s  %s\n' "${AFLPP_SHA256}" /tmp/aflpp.tar.gz | sha256sum --check - \
     && mkdir -p /tmp/aflpp \
     && tar -xzf /tmp/aflpp.tar.gz -C /tmp/aflpp --strip-components=1 \
+    && sed -i 's/fn->coroutine_component/false/' /tmp/aflpp/instrumentation/afl-gcc-pass.so.cc \
+    && grep -q 'if (false)' /tmp/aflpp/instrumentation/afl-gcc-pass.so.cc \
     && CC=clang CXX=clang++ LLVM_CONFIG=llvm-config NO_NYX=1 make -C /tmp/aflpp -j"$(nproc)" source-only \
+    && make -C /tmp/aflpp -f GNUmakefile.gcc_plugin CC=gcc CXX=g++ \
     && make -C /tmp/aflpp PREFIX=/usr/local install \
     && mkdir -p /opt/spt/examples/qa/native \
     && afl-fuzz --version > /opt/spt/afl-version.txt \
