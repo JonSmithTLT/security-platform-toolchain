@@ -42,9 +42,10 @@ the parser and the path in `OSV_LOCKFILES`. A relative path is read from
 Each file must be inside `TARGET_REPO`. A missing, unreadable or outside file
 gives 20. Paths cannot contain commas.
 
-`OSV_EXCLUDE` takes folder names relative to `TARGET_REPO` (`examples` skips
+`OSV_EXCLUDE` takes folder paths relative to `TARGET_REPO` (`examples` skips
 the top-level `examples/` only), `g:` globs (`g:**/fixtures` skips every
-`fixtures/`) or `r:` regular expressions.
+`fixtures/`) or `r:` regular expressions. The image runs OSV Scanner from
+`TARGET_REPO` for this.
 
 ## Exit codes
 

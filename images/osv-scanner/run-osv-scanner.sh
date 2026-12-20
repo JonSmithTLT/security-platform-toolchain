@@ -295,8 +295,12 @@ if (( ${#REASONS[@]} == 0 )); then
     # cannot hide vulnerabilities.
     : > "${WORK}/osv-scanner.toml"
     say info "Running osv-scanner ${OSV_VERSION} offline on ${TARGET}"
+    # Run from the target: OSV Scanner reads OSV_EXCLUDE folder names from its
+    # working folder.
     set +e
-    OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}" osv-scanner scan source \
+    # A failed cd gives 126, which is not one of OSV Scanner's codes.
+    (cd -- "${TARGET}" || exit 126
+     OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}" exec osv-scanner scan source \
         --recursive \
         --offline \
         --config "${WORK}/osv-scanner.toml" \
@@ -304,7 +308,7 @@ if (( ${#REASONS[@]} == 0 )); then
         --output-file "${RAW_OUT}" \
         "${LOCK_ARGS[@]}" \
         "${EXCLUDE_ARGS[@]}" \
-        "${TARGET}" 2>&1 | tee -a "${LOG_FILE}" "${WORK}/osv.log" >&2
+        "${TARGET}") 2>&1 | tee -a "${LOG_FILE}" "${WORK}/osv.log" >&2
     OSV_RC=${PIPESTATUS[0]}
     set -e
 

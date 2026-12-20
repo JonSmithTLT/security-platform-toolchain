@@ -31,7 +31,7 @@ for arg in "$@"; do
 done
 target=$arg
 zips=$(cd "$cache/osv-scalibr" 2>/dev/null && ls -d */all.zip 2>/dev/null | tr '\n' ' ')
-printf '%s|%s|%s|%s|%s\n' "$*" "$cache" "$zips" "$(wc -c < "$config")" "$(cat "$config")" >> "$FAKE_LOG"
+printf '%s|%s|%s|%s|%s|%s\n' "$*" "$cache" "$zips" "$(wc -c < "$config")" "$(cat "$config")" "$PWD" >> "$FAKE_LOG"
 echo "Scanning dir $target"
 case "${FAKE_PACKAGES:-1}" in
     none) ;;
@@ -107,11 +107,11 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
     assert "reason" not in job and "db_fetched_at" not in job
     assert "extra_lockfile_count" not in job and "excluded" not in job
     (call,) = calls
-    args, cache, zips, config_size, _ = call.split("|")
+    args, cache, zips, config_size, _, cwd = call.split("|")
     assert args.startswith("scan source --recursive --offline --config ")
     assert "--format json --output-file " in args and "--offline-vulnerabilities" not in args
     assert "--lockfile" not in args and "--x-exclude" not in args
-    assert args.endswith(" " + str(scan.target.resolve()))
+    assert args.endswith(" " + str(scan.target.resolve())) and cwd == str(scan.target.resolve())
     # The database is read in place; the target's osv-scanner.toml is replaced by an empty one.
     assert cache == str(scan.db) and zips == "PyPI/all.zip " and config_size == "0"
     result = tool_result(scan)
@@ -211,7 +211,7 @@ def test_the_data_bundle_layout_is_read_through_a_link(scan):
     smoke.expect(job, db_layout="osv-scanner", db_ecosystem_count=2, db_ecosystems="PyPI,npm",
                  db_fetched_at="2026-12-19T10:00:00Z")
     (call,) = calls
-    _, cache, zips, _, _ = call.split("|")
+    _, cache, zips, _, _, _ = call.split("|")
     assert cache != str(scan.db) and zips == "PyPI/all.zip npm/all.zip "
 
 
