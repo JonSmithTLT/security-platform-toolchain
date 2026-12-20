@@ -104,6 +104,9 @@ docker run --rm --network none \
   "$REGISTRY/spt-osv-scanner:$TAG"
 ```
 
+The osv-scanner image's wrapper does not scan with its pinned version yet:
+see [Not working](../images/osv-scanner/README.md#not-working-the-wrapper-never-scans).
+
 ## Recommended Sources
 
 | Source | Purpose |
