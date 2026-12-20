@@ -22,6 +22,15 @@ def require(condition, reason):
         raise SystemExit(f"Native qualification failed: {reason}")
 
 
+def verify_compilers(report, major):
+    compilers = report["compilers"]
+    require(compilers.keys() == {"C", "CXX"}, "missing compiler evidence")
+    for found in compilers.values():
+        require(found["id"] == "GNU" and found["version"].split(".")[0] == major
+                and found["path"].startswith("/opt/rh/gcc-toolset-16/") == (major == "16"),
+                f"expected GCC {major}, recorded {found}")
+
+
 def verify_artifacts(out, job):
     manifest = json.loads((out / "manifest.json").read_bytes())
     require(manifest["job_id"] == job, "wrong manifest")
@@ -47,7 +56,8 @@ def qualify(engine, image, source, output):
         *identity, "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "-v", f"{source}:/workspace:ro,Z",
     ]
-    # The last case has two passing tests but the caller expected three.
+    # The debug case that expects three tests has two passing tests.
+    # wrong-compiler asks for GCC 16 but keeps the default GCC 8.5.
     for preset, expected, status, stage in [
         ("debug", 2, "success", "test"),
         ("sanitized", 2, "success", "test"),
@@ -55,6 +65,10 @@ def qualify(engine, image, source, output):
         ("empty", 2, "error", "test"),
         ("missing", 2, "failure", "configure"),
         ("debug", 3, "error", "test"),
+        ("debug-gcc16", 3, "success", "test"),
+        ("sanitized-gcc16", 5, "success", "test"),
+        ("lld-gcc16", 3, "success", "test"),
+        ("wrong-compiler", 3, "failure", "test"),
     ]:
         job = f"native-{preset}-{uuid.uuid4().hex[:12]}"
         out = output / f"{preset}-{expected}"
@@ -82,53 +96,93 @@ def qualify(engine, image, source, output):
         require(result["status"] == status and result.get("tests") == report.get("tests"),
                 "normalized result")
         require((out / "logs/native-ci.log").stat().st_size > 0, "empty transcript")
+        if preset != "missing":
+            verify_compilers(report, "16" if preset.endswith("-gcc16") else "8")
+            require(result["compilers"] == report["compilers"], "normalized compiler evidence")
         if preset in {"empty", "missing"}:
             require(report.get("tests", {}).get("executed", 0) == 0, "unexpected tests")
             continue
         counts = report["tests"]
-        require(counts["executed"] == 2 and counts["failed"] == int(preset == "failing"),
+        names = {"arithmetic", "instrumentation"}
+        if preset.endswith("-gcc16") or preset == "wrong-compiler":
+            names.add("compiler")
+        if preset == "sanitized-gcc16":
+            names |= {"address-report", "undefined-report"}
+        require(counts["executed"] == len(names)
+                and counts["failed"] == int(preset in {"failing", "wrong-compiler"}),
                 "unexpected test results")
         tests = {t.attrib["name"]: t for t in ET.parse(raw / "ctest.xml").findall("testcase")}
-        require(set(tests) == {"arithmetic", "instrumentation"}, "missing example test")
+        require(set(tests) == names, "missing example test")
+        if "compiler" in names:
+            wrong = preset == "wrong-compiler"
+            require((tests["compiler"].find("failure") is not None) == wrong
+                    and ("C=8 C++=8" if wrong else "C=16 C++=16") in tests["compiler"].findtext("system-out", ""),
+                    "compiler control")
         require((tests["arithmetic"].find("failure") is not None) == (preset == "failing"),
                 "arithmetic control")
-        marker = "ASan=1 UBSan=1" if preset == "sanitized" else "ASan=0 UBSan=0"
+        marker = "ASan=1 UBSan=1" if preset.startswith("sanitized") else "ASan=0 UBSan=0"
         require(marker in tests["instrumentation"].findtext("system-out", ""), "runtime libraries")
-        if preset == "sanitized":
+        if preset.startswith("sanitized"):
             versions = (raw / "native-rpms.txt").read_text().splitlines()
             print(meta["os"], marker)
-            print(*[rpm for rpm in versions if rpm.startswith(("cmake-", "gcc-", "ninja-build-"))])
+            print(*[rpm for rpm in versions if rpm.startswith(("cmake-", "gcc-", "libasan", "ninja-build-"))])
 
     # ── P6: coverage + analysis (inside preset build before build tree discard) ──
-    cov_job = f"native-coverage-{uuid.uuid4().hex[:12]}"
-    cov_out = output / "coverage-with-analysis"
-    cov_out.mkdir(mode=0o700)
-    print(f"Checking {cov_out.name}", flush=True)
-    run = subprocess.run(
-        [*command, "-v", f"{cov_out}:/artifacts:rw,Z", "-e", f"JOB_ID={cov_job}",
-         image, "coverage", "--expect-tests", "2", "--with-coverage", "--with-analysis"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=180,
-    )
-    report = json.loads((cov_out / "job-report.json").read_bytes())
-    require(run.returncode == 0 and report["status"] == "success", "coverage preset failed")
-    verify_artifacts(cov_out, cov_job)
-    cov_meta = report["coverage"]
-    require(cov_meta["gcda_count"] > 0 and cov_meta["lines_hit"] > 0 and cov_meta["lines_missed"] > 0,
-            "expected both hit and missed lines in coverage")
-    cov_raw = cov_out / "results/native-ci/raw"
-    cov_doc = json.loads((cov_raw / "coverage.json").read_bytes())
-    sum_entries = [f for f in cov_doc["files"] if f["path"].endswith("sum.c")]
-    require(len(sum_entries) == 1 and sum_entries[0]["lines_hit"] >= 1 and sum_entries[0]["lines_missed"] >= 1,
-            "expected known hit and miss in sum.c")
-    require((cov_raw / "coverage.info").stat().st_size > 0, "empty coverage.info")
-    ana_meta = report["analysis"]
-    require(ana_meta["cppcheck"] == "ran" and ana_meta["cppcheck_exit_code"] == 0,
-            "expected cppcheck exit 0")
-    require(ana_meta["clang_tidy"] == "ran" and ana_meta["clang_tidy_exit_code"] == 0,
-            "expected clang-tidy exit 0")
-    require(ana_meta["completeness"] == "complete", "expected complete analysis")
-    require((cov_raw / "cppcheck.xml").is_file() and (cov_raw / "clang-tidy.txt").is_file(),
-            "missing analysis outputs")
+    for preset, expected, major in (("coverage", "2", "8"), ("coverage-gcc16", "3", "16")):
+        cov_job = f"native-coverage-{uuid.uuid4().hex[:12]}"
+        cov_out = output / f"{preset}-with-analysis"
+        cov_out.mkdir(mode=0o700)
+        print(f"Checking {cov_out.name}", flush=True)
+        run = subprocess.run(
+            [*command, "-v", f"{cov_out}:/artifacts:rw,Z", "-e", f"JOB_ID={cov_job}",
+             image, preset, "--expect-tests", expected, "--with-coverage", "--with-analysis"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=180,
+        )
+        report = json.loads((cov_out / "job-report.json").read_bytes())
+        require(run.returncode == 0 and report["status"] == "success", f"{preset} preset failed")
+        verify_compilers(report, major)
+        verify_artifacts(cov_out, cov_job)
+        cov_meta = report["coverage"]
+        require(cov_meta["gcda_count"] > 0 and cov_meta["lines_hit"] > 0 and cov_meta["lines_missed"] > 0,
+                "expected both hit and missed lines in coverage")
+        cov_raw = cov_out / "results/native-ci/raw"
+        cov_doc = json.loads((cov_raw / "coverage.json").read_bytes())
+        sum_entries = [f for f in cov_doc["files"] if f["path"].endswith("sum.c")]
+        require(len(sum_entries) == 1 and sum_entries[0]["lines_hit"] >= 1 and sum_entries[0]["lines_missed"] >= 1,
+                "expected known hit and miss in sum.c")
+        gcov_versions = cov_meta["gcov_versions"]
+        require(len(gcov_versions) == 1 and gcov_versions[0].split(".")[0] == major
+                and cov_doc["gcov_versions"] == gcov_versions, "gcov does not match the compiler")
+        require((cov_raw / "coverage.info").stat().st_size > 0, "empty coverage.info")
+        ana_meta = report["analysis"]
+        require(ana_meta["cppcheck"] == "ran" and ana_meta["cppcheck_exit_code"] == 0,
+                "expected cppcheck exit 0")
+        require(ana_meta["clang_tidy"] == "ran" and ana_meta["clang_tidy_exit_code"] == 0,
+                "expected clang-tidy exit 0")
+        require(ana_meta["completeness"] == "complete", "expected complete analysis")
+        require((cov_raw / "cppcheck.xml").is_file() and (cov_raw / "clang-tidy.txt").is_file(),
+                "missing analysis outputs")
+
+    # ── negative: coverage from a compiler without a matching gcov must error ──
+    foreign_job = f"native-foreign-{uuid.uuid4().hex[:12]}"
+    foreign_out = output / "coverage-foreign-compiler"
+    foreign_out.mkdir(mode=0o700)
+    print(f"Checking {foreign_out.name}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="native-foreign-") as foreign_tmp:
+        foreign = Path(foreign_tmp).resolve()
+        # Only the file headers matter: magic, then the version stamp that Clang 22 writes.
+        (foreign / "sum.gcno").write_bytes(b"oncg*11B")
+        (foreign / "sum.gcda").write_bytes(b"adcg*11B")
+        run = subprocess.run(
+            [*[f"{foreign}:/workspace:ro,Z" if item == f"{source}:/workspace:ro,Z" else item for item in command],
+             "-v", f"{foreign_out}:/artifacts:rw,Z", "-e", f"JOB_ID={foreign_job}", image, "collect-coverage"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60,
+        )
+    report = json.loads((foreign_out / "job-report.json").read_bytes())
+    require(run.returncode != 0 and (report["status"], report["stage"]) == ("error", "coverage")
+            and "no matching gcov" in report["message"],
+            "expected coverage from an unknown compiler to fail")
+    verify_artifacts(foreign_out, foreign_job)
 
     # ── P6 negative: missing .gcda must error, never pass as 0% ──
     nocov_job = f"native-nocov-{uuid.uuid4().hex[:12]}"
@@ -266,7 +320,7 @@ def qualify(engine, image, source, output):
             require((probe.returncode == 0) == expect_ok and marker in probe.stdout,
                     f"sanitized fixture {argument or 'default'} run: exit {probe.returncode}, {probe.stdout[-300:]}")
 
-    print("All thirteen Native qualification cases passed.")
+    print("All nineteen Native qualification cases passed.")
 
 
 def main():

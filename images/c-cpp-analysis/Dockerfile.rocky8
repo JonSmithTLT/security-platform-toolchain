@@ -21,6 +21,8 @@ LABEL org.opencontainers.image.description="Build, analyze, measure coverage, an
 
 # The connected builder selects signed Rocky RPMs (BaseOS, AppStream, PowerTools).
 # Keep the resolved inventory with the image so recipients can compare two builds offline.
+# gcc-toolset-16 installs beside the default GCC 8.5 and stays off PATH: a project opts in from its CMake
+# preset. clang brings gcc-toolset-15 and keeps using its headers, whatever other toolsets are installed.
 RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         clang \
         clang-tools-extra \
@@ -29,9 +31,15 @@ RUN dnf -y --enablerepo=powertools --setopt=install_weak_deps=False install \
         file \
         gcc \
         gcc-c++ \
+        gcc-toolset-16-binutils \
+        gcc-toolset-16-gcc \
+        gcc-toolset-16-gcc-c++ \
+        gcc-toolset-16-libasan-devel \
+        gcc-toolset-16-libubsan-devel \
         gzip \
         libasan \
         libubsan \
+        lld \
         ninja-build \
         python3.11 \
         shadow-utils \

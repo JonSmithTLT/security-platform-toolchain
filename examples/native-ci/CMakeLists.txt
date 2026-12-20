@@ -4,6 +4,7 @@ option(NATIVE_SANITIZERS "Use AddressSanitizer and UndefinedBehaviorSanitizer" O
 option(NATIVE_COVERAGE "Enable GCC gcov coverage instrumentation" OFF)
 option(NATIVE_TESTS "Register both checks" ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(EXPECTED_GCC_MAJOR "" CACHE STRING "Require this GCC major version for C and C++, for example 16")
 set(EXPECTED_SUM "7" CACHE STRING "Expected value for the arithmetic test")
 
 add_executable(example sum.c main.cpp)
@@ -22,4 +23,17 @@ enable_testing()
 if(NATIVE_TESTS)
     add_test(NAME arithmetic COMMAND example "${EXPECTED_SUM}")
     add_test(NAME instrumentation COMMAND example runtime)
+    if(EXPECTED_GCC_MAJOR)
+        # Ask the built program, so a wrong compiler for either language fails.
+        add_test(NAME compiler COMMAND example compiler "${EXPECTED_GCC_MAJOR}")
+        if(NATIVE_SANITIZERS)
+            # Both reports must appear: loading a runtime does not prove that it detects errors.
+            add_test(NAME address-report COMMAND example overflow)
+            add_test(NAME undefined-report COMMAND example signed-overflow)
+            set_tests_properties(address-report PROPERTIES
+                PASS_REGULAR_EXPRESSION "AddressSanitizer: heap-buffer-overflow")
+            set_tests_properties(undefined-report PROPERTIES
+                PASS_REGULAR_EXPRESSION "runtime error: signed integer overflow")
+        endif()
+    endif()
 endif()

@@ -28,6 +28,11 @@ MAX_ANALYSIS_FILES = 200
 MAX_LOG_ECHO_BYTES = 256 * 1024
 TOOL_TIMEOUT_SECONDS = 300
 GCOV_TIMEOUT_SECONDS = 60
+SYSTEM_GCOV = Path("/usr/bin/gcov")
+TOOLSETS_DIR = Path("/opt/rh")
+TOOLSET_COMPILER_RE = re.compile(r"/opt/rh/gcc-toolset-(\d+)/root/usr/bin/[^/]+")
+# First word of GCC coverage files, as stored on little-endian x86-64.
+GCOV_MAGIC = {".gcno": b"oncg", ".gcda": b"adcg"}
 
 CPPCHECK_SEVERITY_MAP = {
     "error": "high",
@@ -70,6 +75,31 @@ def _clean_env(scratch_dir: Path) -> dict[str, str]:
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "LC_ALL": "C",
     }
+
+
+def detect_compilers(build_dir: Path) -> dict[str, dict[str, str]]:
+    """Return the C and C++ compilers CMake identified when it configured build_dir."""
+    compilers: dict[str, dict[str, str]] = {}
+    for language in ("C", "CXX"):
+        for found in build_dir.glob(f"CMakeFiles/*/CMake{language}Compiler.cmake"):
+            text = found.read_text(encoding="utf-8", errors="replace")
+            values = dict(re.findall(rf'^set\(CMAKE_{language}_(COMPILER(?:_ID|_VERSION)?) "(.*)"\)$', text, re.M))
+            compilers[language] = {
+                "path": values.get("COMPILER", ""),
+                "id": values.get("COMPILER_ID", ""),
+                "version": values.get("COMPILER_VERSION", ""),
+            }
+    return compilers
+
+
+def toolset_install_dir(compilers: dict[str, dict[str, str]]) -> Path | None:
+    """Return the GCC directory whose C++ headers match a gcc-toolset build."""
+    compiler = compilers.get("CXX") or compilers.get("C") or {}
+    match = TOOLSET_COMPILER_RE.fullmatch(compiler.get("path", ""))
+    if match is None:
+        return None
+    major = match[1]
+    return TOOLSETS_DIR / f"gcc-toolset-{major}/root/usr/lib/gcc/x86_64-redhat-linux/{major}"
 
 
 def _is_excluded(path: Path, source_root: Path, exclude_dirs: tuple[Path, ...]) -> bool:
@@ -189,6 +219,7 @@ def run_source_analysis(
     require_compile_commands: bool = True,
     checks: str = DEFAULT_CLANG_TIDY_CHECKS,
     exclude_dirs: tuple[Path, ...] = (),
+    gcc_install_dir: Path | None = None,
 ) -> tuple[dict, list[dict]]:
     if not checks or not CHECKS_RE.fullmatch(checks):
         raise ValueError("invalid --checks expression")
@@ -261,6 +292,8 @@ def run_source_analysis(
                         "-p",
                         str(db_dir),
                         f"-checks={checks}",
+                        # Clang otherwise reads the C++ headers named in its own configuration file.
+                        *([f"--extra-arg=--gcc-install-dir={gcc_install_dir}"] if gcc_install_dir else []),
                         *[str(p.resolve()) for p in sources],
                     ],
                     cwd=source_root,
@@ -369,6 +402,46 @@ def _write_lcov(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
     path.write_text("\n".join(out_lines) + ("\n" if out_lines else ""), encoding="utf-8")
 
 
+def _gcov_tools() -> dict[str, tuple[str, str]]:
+    """Map the GCC major version in a coverage stamp to (gcov path, gcov version)."""
+    tools: dict[str, tuple[str, str]] = {}
+    for path in (SYSTEM_GCOV, *sorted(TOOLSETS_DIR.glob("gcc-toolset-*/root/usr/bin/gcov"))):
+        if not path.is_file():
+            continue
+        proc = subprocess.run(
+            [str(path), "--version"], env=_clean_env(Path(tempfile.gettempdir())), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, text=True, timeout=GCOV_TIMEOUT_SECONDS, check=False,
+        )
+        match = re.match(r"gcov \(.*?\) ((\d+)\.\d+\.\d+)", proc.stdout)
+        if match is not None:
+            major = int(match[2])
+            tools[f"{chr(ord('A') + major // 10)}{major % 10}"] = (str(path), match[1])
+    return tools
+
+
+def _coverage_stamp(path: Path) -> str:
+    """Read the version stamp of a .gcno or .gcda file, for example "A85R" (GCC 8.5) or "B62 " (16.2)."""
+    with path.open("rb") as handle:
+        header = handle.read(8)
+    if len(header) != 8 or header[:4] != GCOV_MAGIC[path.suffix]:
+        raise CoverageMissingError(f"{path.name} is not a complete GCC coverage file")
+    return header[:3:-1].decode("ascii", "replace")
+
+
+def _select_gcov(gcda: Path, gcno: Path, tools: dict[str, tuple[str, str]]) -> tuple[str, str]:
+    # gcov only warns about another version's files. It can then exit 0 without
+    # any lines or crash, so choose by the stamp that the compiler wrote.
+    stamp = _coverage_stamp(gcda)
+    if gcno.is_file() and _coverage_stamp(gcno) != stamp:
+        raise CoverageMissingError(f"{gcda.name} and {gcno.name} come from different compiler versions")
+    if stamp[:2] not in tools:
+        available = ", ".join(version for _, version in tools.values()) or "none"
+        raise CoverageMissingError(
+            f"no matching gcov for {gcda.name} (version stamp {stamp!r}); available gcov versions: {available}"
+        )
+    return tools[stamp[:2]]
+
+
 def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, log) -> dict:
     raw_dir.mkdir(parents=True, exist_ok=True)
     gcda_files = sorted(
@@ -381,18 +454,30 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     aggregated: dict[str, dict[int, int]] = {}
     failed_count = 0
+    for gcda in gcda_files:
+        if gcda.with_suffix(".gcno").is_symlink():
+            raise CoverageMissingError(f"refusing symlinked coverage note for {gcda.name}")
+    tools = _gcov_tools()
+    selected = [_select_gcov(gcda, gcda.with_suffix(".gcno"), tools) for gcda in gcda_files]
+    gcov_versions = sorted({version for _, version in selected})
+    # A program linked from two compilers' objects keeps only the counts of one, and still exits 0.
+    measured = {_coverage_stamp(gcda)[:2] for gcda in gcda_files}
+    for gcno in sorted(search_root.rglob("*.gcno")):
+        if gcno.is_file() and not gcno.is_symlink() and _coverage_stamp(gcno)[:2] not in measured:
+            raise CoverageMissingError(
+                f"no coverage was recorded for any code from the compiler that built {gcno.name} "
+                f"(version stamp {_coverage_stamp(gcno)!r}); build C and C++ with the same compiler version"
+            )
+    print(f"gcov versions: {', '.join(gcov_versions)}", file=log, flush=True)
     with tempfile.TemporaryDirectory(prefix="spt-gcov-") as gcov_tmp:
         tmp_root = Path(gcov_tmp)
         env = _clean_env(tmp_root)
-        for idx, gcda in enumerate(gcda_files):
-            gcno = gcda.with_suffix(".gcno")
-            if gcno.is_symlink():
-                raise CoverageMissingError(f"refusing symlinked coverage note for {gcda.name}")
+        for idx, (gcda, (gcov, _)) in enumerate(zip(gcda_files, selected)):
             # Isolate each gcov invocation so shared headers never overwrite prior .gcov outputs.
             run_dir = tmp_root / f"gcda-{idx}"
             run_dir.mkdir()
             proc = subprocess.run(
-                ["gcov", "--preserve-paths", str(gcda.resolve())],
+                [gcov, "--preserve-paths", str(gcda.resolve())],
                 cwd=run_dir,
                 env=env,
                 stdout=log,
@@ -447,6 +532,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
 
     coverage_doc = {
         "schema_version": "1.0.0",
+        "gcov_versions": gcov_versions,
         "gcda_count": len(gcda_files),
         "summary": {
             "lines_hit": total_hit,
@@ -460,6 +546,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
     _write_lcov(raw_dir / "coverage.info", aggregated)
 
     return {
+        "gcov_versions": gcov_versions,
         "gcda_count": len(gcda_files),
         "lines_hit": total_hit,
         "lines_missed": total_missed,

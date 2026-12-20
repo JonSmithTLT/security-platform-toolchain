@@ -172,6 +172,7 @@ def execute_preset(args, raw, log, report, result):
         source = Path(scratch) / "src"
         stage_project(source)
         build_dir = None
+        compilers = {}
         steps = [
             ("configure", ["cmake", "--preset", meta["configure_preset"]]),
             ("build", ["cmake", "--build", "--preset", meta["build_preset"], "--parallel", "2"]),
@@ -204,6 +205,11 @@ def execute_preset(args, raw, log, report, result):
                 build_dir = find_ninja_build_dir(source)
                 if build_dir is None:
                     raise ValueError("expected a Ninja build directory below the source copy")
+                compilers = native_tools.detect_compilers(build_dir)
+                report["compilers"] = result["compilers"] = compilers
+                for language, found in compilers.items():
+                    print(f"{language} compiler: {found['id']} {found['version']} ({found['path']})",
+                          file=log, flush=True)
 
         if args.with_coverage:
             report["stage"] = "coverage"
@@ -218,6 +224,7 @@ def execute_preset(args, raw, log, report, result):
                 log,
                 require_compile_commands=True,
                 exclude_dirs=(build_dir,) if build_dir is not None else (),
+                gcc_install_dir=native_tools.toolset_install_dir(compilers),
             )
             report["analysis"] = result["analysis"] = summary
             report["completeness"] = result["completeness"] = summary["completeness"]
