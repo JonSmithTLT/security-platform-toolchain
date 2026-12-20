@@ -41,7 +41,8 @@ docker run --rm --network=none --user "$(id -u):$(id -g)" \
 ```
 
 An image name such as `alpine:3.19` needs a registry or a Docker socket.
-Offline it gives `"status": "failure"` with 0 components.
+Offline it fails: `job-report.json` has `"status": "failure"` and an empty
+`component_count` (`""`), and the SBOM file is empty.
 
 ## Read the result, not the exit code
 
