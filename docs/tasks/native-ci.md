@@ -264,7 +264,10 @@ Rocky's fixes as of the build day, and CI fails when an update is still
 available. Rebuild with `--no-cache` to pick up later fixes, for example
 monthly: a cached build reuses the packages of the earlier one. Compare the
 installed versions in `results/native-ci/raw/native-rpms.txt` between builds
-and retain the exact tested image ID and archive.
+and retain the exact tested image ID and archive. To list the image's
+packages or check it for available fixes offline, see
+[the package list](package-list.md) and
+[the monthly vulnerability check](vulnerability-check.md).
 
 The image takes 1.64 GB, or 679 MB when compressed with `gzip -1`. The package
 upgrade accounts for 146 MB of that, or 62 MB compressed: the upgraded files are
@@ -310,7 +313,7 @@ delivery=$(mktemp -d)
 mkdir -p "$delivery"/{scripts,examples,docs/tasks}
 cp scripts/{qualify_native,qualify_native_build,check_runtime_mounts}.py "$delivery/scripts/"
 cp -R examples/native-ci examples/native-project-image "$delivery/examples/"
-cp docs/tasks/{native-ci,native-build,linux-container-access}.md "$delivery/docs/tasks/"
+cp docs/tasks/{native-ci,native-build,linux-container-access,package-list,vulnerability-check}.md "$delivery/docs/tasks/"
 cd "$delivery"
 printf '%s\n' "$image" > image.txt
 "$engine" image inspect --format '{{.Id}}' "$image" > image-id.txt
