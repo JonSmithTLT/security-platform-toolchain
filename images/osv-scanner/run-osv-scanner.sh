@@ -189,6 +189,16 @@ elif [[ -z "$(find "${TARGET_REPO}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/
     fi
 else
     TARGET=$(cd "${TARGET_REPO}" && pwd -P)
+    # OSV Scanner skips a folder it cannot list without failing, so check first.
+    # This includes folders that OSV_EXCLUDE would skip.
+    LISTED=1
+    UNLISTED=$(find "${TARGET}" -mindepth 1 -type d \( ! -readable -o ! -executable \) -print -quit 2>/dev/null) \
+        || LISTED=0
+    if [[ -n "${UNLISTED}" ]]; then
+        not_scanned "a folder in the target cannot be listed: $(clean_text "${UNLISTED#"${TARGET}/"}" 200)"
+    elif (( ! LISTED )); then
+        not_scanned "could not list every folder in ${TARGET_REPO}"
+    fi
 fi
 
 # ── Extra lockfiles and exclusions ─────────────────────────────────────────
@@ -292,7 +302,8 @@ if (( ${#REASONS[@]} == 0 )); then
     OSV_VERSION=$(osv-scanner --version 2>/dev/null | sed -n 's/^osv-scanner version: //p' | head -n 1 || true)
     OSV_VERSION=$(clean_text "${OSV_VERSION}" 40)
     # The image's own empty policy, so osv-scanner.toml files in the target
-    # cannot hide vulnerabilities.
+    # cannot hide vulnerabilities. For the same reason, --no-ignore scans files
+    # that a .gitignore in the target ignores.
     : > "${WORK}/osv-scanner.toml"
     say info "Running osv-scanner ${OSV_VERSION} offline on ${TARGET}"
     # Run from the target: OSV Scanner reads OSV_EXCLUDE folder names from its
@@ -303,6 +314,7 @@ if (( ${#REASONS[@]} == 0 )); then
      OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}" exec osv-scanner scan source \
         --recursive \
         --offline \
+        --no-ignore \
         --config "${WORK}/osv-scanner.toml" \
         --format json \
         --output-file "${RAW_OUT}" \

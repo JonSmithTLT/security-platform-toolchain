@@ -191,6 +191,8 @@ data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
 ```
 
 Set `OSV_FETCH_MODE=scanner` to use a locally installed `osv-scanner` instead.
+Scanner mode needs OSV Scanner 2.3 or earlier and lockfiles in the current
+folder. With the osv-scanner image, use the default direct mode.
 
 ## GitNexus / LadybugDB Extensions
 

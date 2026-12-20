@@ -108,7 +108,7 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
     assert "extra_lockfile_count" not in job and "excluded" not in job
     (call,) = calls
     args, cache, zips, config_size, _, cwd = call.split("|")
-    assert args.startswith("scan source --recursive --offline --config ")
+    assert args.startswith("scan source --recursive --offline --no-ignore --config ")
     assert "--format json --output-file " in args and "--offline-vulnerabilities" not in args
     assert "--lockfile" not in args and "--x-exclude" not in args
     assert args.endswith(" " + str(scan.target.resolve())) and cwd == str(scan.target.resolve())
@@ -322,6 +322,22 @@ def test_unreadable_extra_lockfile_is_not_a_clean_result(scan):
     proc, job, calls = scan(OSV_LOCKFILES="requirements.txt:app.lock")
     assert proc.returncode == 20 and calls == []
     assert "entry is not readable: requirements.txt:app.lock" in job["reason"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs a folder the test user cannot list")
+@pytest.mark.parametrize("mode", [0o300, 0o600, 0])
+def test_a_folder_that_cannot_be_listed_is_not_a_clean_result(scan, mode):
+    # OSV Scanner skips such a folder without an error, even when it can be entered.
+    sub = scan.target / "examples/sub"
+    sub.mkdir(parents=True)
+    (sub / "requirements.txt").write_text("requests==2.19.0\n", encoding="utf-8")
+    sub.chmod(mode)
+    try:
+        proc, job, calls = scan(OSV_EXCLUDE="examples")
+    finally:
+        sub.chmod(0o700)
+    assert proc.returncode == 20 and calls == []
+    assert "a folder in the target cannot be listed: examples/sub" in job["reason"]
 
 
 def test_image_pins_a_checked_release():

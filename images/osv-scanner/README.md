@@ -61,6 +61,8 @@ Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 The image gives 20 when:
 
 - the folder is missing, empty, not readable, or nothing is mounted;
+- a folder inside the target cannot be listed, even one that `OSV_EXCLUDE`
+  skips. OSV Scanner would skip it without an error;
 - no database is mounted, or it has no `<ecosystem>/all.zip` in either layout;
 - the database has no usable data for an ecosystem that the folder uses, for
   example an npm lockfile with a PyPI-only database. The other ecosystems are
@@ -135,8 +137,8 @@ gives two findings.
 
 - The image passes its own empty OSV Scanner configuration, so an
   `osv-scanner.toml` in the folder cannot hide vulnerabilities.
-- By default, OSV Scanner skips files that a `.gitignore` in the folder
-  ignores. The image keeps that default.
+- Files that a `.gitignore` in the folder ignores are scanned too. Use
+  `OSV_EXCLUDE` to skip folders.
 - Only files that OSV Scanner recognises are read, mostly lockfiles. Other
   names are not scanned, even if they hold pinned versions. Name them in
   `OSV_LOCKFILES`.
@@ -164,6 +166,7 @@ option that its wrapper passed.
 | `raw/osv-scanner.json` | `{"results":[]}` when nothing ran | Only what OSV Scanner wrote |
 | `offline` in the job report | `1` | `true` |
 | Source `osv-scanner.toml` | Would have been honoured | Ignored |
+| Files a `.gitignore` ignores | Would have been skipped | Scanned; skip folders with `OSV_EXCLUDE` |
 
 **Old invocation:**
 
@@ -183,6 +186,7 @@ jq -r .status artifacts/job-report.json
 - Remove `OSV_OFFLINE=0` if you set it. The image never scans online.
 - Mount a database that covers every ecosystem in the folder. A missing one
   now gives 20.
+- Set `OSV_EXCLUDE` for folders to skip. A `.gitignore` does not skip them.
 - Data compatibility: `raw/osv-scanner.json` is OSV Scanner's own JSON report.
   It lists affected packages only.
 
