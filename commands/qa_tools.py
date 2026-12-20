@@ -657,10 +657,13 @@ def _build_fuzz_target(
     build_dir.mkdir(parents=True, exist_ok=True)
     binary = build_dir / f"{spec.name}_target"
     build_log = build_dir / "compile.log"
+    # -g records the compile directory, which is new for every job. Record "." instead, so
+    # that the same source gives the same binary and --resume accepts it.
+    debug_flags = ["-g", "-fdebug-compilation-dir=."]
     if spec.name == "libfuzzer":
         cmd = [
             "clang",
-            "-g",
+            *debug_flags,
             "-O1",
             "-fsanitize=fuzzer,address,undefined",
             str(source_path),
@@ -669,7 +672,7 @@ def _build_fuzz_target(
         ]
     elif spec.name == "afl":
         compiler = shutil.which("afl-clang-fast") or "afl-clang-fast"
-        cmd = [compiler, "-g", "-O1", str(source_path), "-o", str(binary)]
+        cmd = [compiler, *debug_flags, "-O1", str(source_path), "-o", str(binary)]
     else:
         raise UnsupportedEngineError("ENGINE_UNSUPPORTED", f"Cannot build for engine: {spec.name}")
 

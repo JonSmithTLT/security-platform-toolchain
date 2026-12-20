@@ -701,6 +701,43 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         "seed_count_out": [lf1["seed_count_out"], lf2["seed_count_out"]],
         "exec_count": [lf1["exec_count"], lf2["exec_count"]],
     }
+
+    # P6. --build-source compiles again in every job, and a resumed job must get the same binary back.
+    (ws / "campaign_resume.c").write_bytes(b'#define SPT_FIXED 1\n#include "campaign_libfuzzer.c"\n')
+    report["build_source_resume"] = {}
+    for fuzzer, source, corpus in (
+        ("libfuzzer", "campaign_resume.c", "planted/seeds"),
+        ("afl", "afl_target.c", "seeds"),
+    ):
+        built_state = ws.parent / f"built-{fuzzer}-state-dir"
+        built_state.mkdir(mode=0o700)
+        built = []
+        for run in (1, 2):
+            built_out, _rep, _ = _run_case(
+                f"planted-build-source-{fuzzer}-resume-run{run}", engine, image, out_root,
+                [*mounts, "-v", f"{built_state}:/state:rw,Z"],
+                [
+                    "fuzz", "--engine", fuzzer, "--build-source", source, "--corpus", corpus,
+                    "--timeout", "4", "--state-dir", "/state", *(["--resume"] if run == 2 else []),
+                ],
+                expect_exit=0,
+            )
+            built.append(json.loads((built_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes()))
+        first, second = built
+        require(
+            first["resumed"] is False and second["resumed"] is True and first["target_sha256"] == second["target_sha256"],
+            f"{fuzzer} --build-source did not resume its own campaign: resumed={[c['resumed'] for c in built]} "
+            f"target_sha256={[c['target_sha256'] for c in built]}",
+        )
+        require(
+            second["seed_count_in"] >= first["seed_count_out"] > 0,
+            f"resumed {fuzzer} run started from {second['seed_count_in']} entries, run 1 ended with {first['seed_count_out']}",
+        )
+        report["build_source_resume"][fuzzer] = {
+            "target_sha256": first["target_sha256"],
+            "seed_count_in": [c["seed_count_in"] for c in built],
+            "seed_count_out": [c["seed_count_out"] for c in built],
+        }
     summary["planted_bugs"] = report
     print(f"planted-bug results: {json.dumps(report, sort_keys=True)}", flush=True)
 
