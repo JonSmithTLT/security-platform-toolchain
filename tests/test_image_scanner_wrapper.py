@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -142,6 +143,28 @@ def test_grype_causes_are_kept_and_the_reason_stays_short(scan):
 def test_without_an_error_line_the_last_output_line_is_the_detail(scan):
     _, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="first\nsegmentation fault\n\n")
     assert job["reason"] == "grype failed with exit code 1: segmentation fault (see logs/image-scanner.log)"
+
+
+@pytest.mark.parametrize("env,status", [
+    ({"FAKE_REPORT": report(3)}, "success"),
+    ({"FAKE_RC": "1", "FAKE_REPORT": "", "FAKE_STDERR": DB_TOO_OLD}, "error"),
+])
+def test_job_validation_reads_both_outcomes(scan, installed, tmp_path, env, status):
+    scan(**env)
+    installed("emit-artifact-manifest", scan.out, "image-scanner-test")
+
+    def validate(out, *options):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", ROOT / "scripts/file_jobs.py", "validate", "--input", scan.out,
+             "--artifacts", tmp_path / out, "--expect-job-id", "image-scanner-test",
+             "--expect-tool", "image-scanner", *options],
+            cwd=tmp_path, capture_output=True, text=True, timeout=20, env={**os.environ, "JOB_ID": "review"},
+        )
+
+    proc = validate("checked", "--expect-status", status)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    # A did-not-scan job never passes as a scan.
+    assert validate("as-success").returncode == (0 if status == "success" else 1)
 
 
 def test_results_from_an_earlier_run_are_not_reused(scan):

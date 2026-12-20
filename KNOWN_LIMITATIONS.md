@@ -67,9 +67,9 @@ as a polished production distribution.
   anything was found. Run Grype directly with `--fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
 - Grype refuses a database built more than 120 hours ago, including the one
-  baked into the image. The image-scanner wrapper then exits 1 and writes no
-  job report. Offline runs need `GRYPE_DB_VALIDATE_AGE=false` and a check of
-  the date with `grype db status`.
+  baked into the image. The image-scanner wrapper then exits 20, did not scan,
+  with Grype's message in `reason`. Offline runs need a fresh database, or
+  `GRYPE_DB_VALIDATE_AGE=false` and a check of the date with `grype db status`.
 - Static libraries linked into your own files are invisible to Syft and Grype.
   Both report success with nothing found. Keep a
   [hand-kept list](docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)
