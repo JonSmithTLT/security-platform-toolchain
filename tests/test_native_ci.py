@@ -245,9 +245,7 @@ def test_build_environment(tmp_path, monkeypatch):
     # /tmp/spt on a shared /tmp can belong to somebody else.
     home.chmod(0o777)
     assert runner.usable_home(str(home), uid)
-    real = os.stat(home)
-    monkeypatch.setattr(runner.os, "stat", lambda path: os.stat_result([*real[:4], uid + 1, *real[5:]]))
-    assert not runner.usable_home(str(home), uid)
+    assert not runner.usable_home(str(home), uid + 1)
 
 
 def test_only_two_dashes_select_build_mode(monkeypatch, capsys):
@@ -280,11 +278,9 @@ def test_build_replaces_the_process(tmp_path):
     assert run_build_mode(tmp_path, "sh", "-c", "kill -TERM $$").returncode == -signal.SIGTERM
     # Python ignores SIGPIPE, sets LC_CTYPE for itself and the preset runner narrows the umask. None of it may leak.
     assert run_build_mode(tmp_path, "sh", "-c", "kill -PIPE $$").returncode == -signal.SIGPIPE
-    shown = run_build_mode(tmp_path, "sh", "-c", 'echo "locale=${LC_CTYPE-none}"; touch made')
+    shown = run_build_mode(tmp_path, "sh", "-c", 'echo "locale=${LC_CTYPE-none}"; touch made', umask=0o022)
     assert shown.stdout == "locale=none\n"
-    umask = os.umask(0)
-    os.umask(umask)
-    assert (tmp_path / "made").stat().st_mode & 0o777 == 0o666 & ~umask
+    assert (tmp_path / "made").stat().st_mode & 0o777 == 0o644
 
 
 def test_build_reports_a_command_that_cannot_start(tmp_path):
