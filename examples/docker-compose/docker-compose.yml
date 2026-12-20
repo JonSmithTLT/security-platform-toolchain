@@ -1,10 +1,14 @@
 # examples/docker-compose/docker-compose.yml
-# Standalone docker-compose example: scans a local repository with semgrep,
-# codeql, and sbom, writing all outputs to ./artifacts.
+# Standalone docker-compose example: scans a local repository for secrets,
+# then with semgrep, codeql, and sbom, writing all outputs to ./artifacts.
 #
 # Usage:
 #   export TARGET=/path/to/your/project
-#   docker-compose -f examples/docker-compose/docker-compose.yml up --abort-on-container-exit
+#   mkdir -p examples/docker-compose/artifacts/secrets
+#   # Exit codes: 0 clean, 10 secrets found, 20 did not scan.
+#   docker-compose -f examples/docker-compose/docker-compose.yml run --rm secrets
+#   echo "secrets exit code: $?"
+#   docker-compose -f examples/docker-compose/docker-compose.yml up --abort-on-container-exit semgrep codeql sbom
 
 version: "3.9"
 
@@ -17,12 +21,15 @@ x-common: &common
 
 services:
 
+  # Run it on its own with "run --rm secrets" to read its exit code.
   secrets:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-secrets:${TAG:-latest}
+    network_mode: none
+    user: "${SPT_UID:-1000}:${SPT_GID:-1000}"
     volumes:
       - ${TARGET:-.}:/workspace:ro
-      - ./artifacts:/artifacts
+      - ./artifacts/secrets:/artifacts
 
   semgrep:
     <<: *common
@@ -36,8 +43,6 @@ services:
       - ${TARGET:-.}:/workspace:ro
       - ../../rules/semgrep:/rules:ro
       - ./artifacts:/artifacts
-    depends_on:
-      - secrets
 
   codeql:
     <<: *common
@@ -52,8 +57,6 @@ services:
       - ${TARGET:-.}:/workspace:ro
       - ../../queries/codeql:/queries:ro
       - ./artifacts:/artifacts
-    depends_on:
-      - secrets
 
   sbom:
     <<: *common
@@ -66,5 +69,3 @@ services:
     volumes:
       - ${TARGET:-.}:/workspace:ro
       - ./artifacts:/artifacts
-    depends_on:
-      - secrets

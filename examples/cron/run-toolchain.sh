@@ -40,7 +40,23 @@ _run() {
 
 # ── Stages ────────────────────────────────────────────────────────────────
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: secrets"
-_run spt-secrets || true
+# Exit codes: 0 clean, 10 secrets found, 20 did not scan. The stage has its own
+# folder so later stages keep its job report. Values in its output are redacted.
+mkdir -p "${ARTIFACTS}/secrets"
+secrets_status=0
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -e JOB_ID="${JOB_ID}" \
+    -e LOG_LEVEL="${LOG_LEVEL}" \
+    -e ARTIFACTS_DIR=/artifacts \
+    -v "${TARGET_REPO}:/workspace:ro" \
+    -v "${ARTIFACTS}/secrets:/artifacts" \
+    "${REGISTRY}/spt-secrets:${TAG}" || secrets_status=$?
+case "${secrets_status}" in
+    0)  echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Secrets: clean" ;;
+    10) echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Secrets: found. See ${ARTIFACTS}/secrets/job-report.json" ;;
+    *)  echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Secrets: did not scan (exit ${secrets_status})." \
+            "See ${ARTIFACTS}/secrets/logs/secrets.log" ;;
+esac
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: semgrep"
 _run spt-semgrep \
@@ -79,3 +95,5 @@ if [[ -n "${NEXUS_URL:-}" ]]; then
 fi
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] SPT cron run ${JOB_ID} complete"
+# Report the secret scan result to cron: 0 clean, 10 secrets found, 20 did not scan.
+exit "${secrets_status}"

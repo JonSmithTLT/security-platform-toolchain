@@ -49,17 +49,30 @@ pipeline {
 
         stage('Secret scanning') {
             steps {
-                sh '''
-                    docker run --rm \
-                        -e JOB_ID="${JOB_ID}" \
-                        -v "${WORKSPACE}/src:/workspace:ro" \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        "${SPT_REGISTRY}/spt-secrets:${SPT_TAG}"
-                '''
+                script {
+                    // Exit codes: 0 clean, 10 secrets found, 20 did not scan.
+                    // The stage has its own folder so later stages keep its job report.
+                    sh 'mkdir -p "${ARTIFACTS}/secrets"'
+                    def secretsStatus = sh(returnStatus: true, script: '''
+                        docker run --rm --network none --user "$(id -u):$(id -g)" \
+                            -e JOB_ID="${JOB_ID}" \
+                            -v "${WORKSPACE}/src:/workspace:ro" \
+                            -v "${ARTIFACTS}/secrets:/artifacts" \
+                            "${SPT_REGISTRY}/spt-secrets:${SPT_TAG}"
+                    ''')
+                    if (secretsStatus == 10) {
+                        // Use error() instead to stop the pipeline on findings.
+                        unstable('Secrets found. See artifacts/secrets/job-report.json and secrets.log.')
+                    } else if (secretsStatus != 0) {
+                        error("The secret scan did not complete (exit ${secretsStatus}). See artifacts/secrets/logs/secrets.log.")
+                    }
+                }
             }
             post {
                 always {
-                    archiveArtifacts artifacts: 'artifacts/results/secrets/**', allowEmptyArchive: true
+                    // The scanner redacts secret values in its report and log.
+                    archiveArtifacts artifacts: 'artifacts/secrets/job-report.json, artifacts/secrets/logs/**, artifacts/secrets/results/secrets/**',
+                                     allowEmptyArchive: true
                 }
             }
         }

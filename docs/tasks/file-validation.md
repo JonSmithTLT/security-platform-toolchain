@@ -112,7 +112,8 @@ JOB_ID=functional-eval-runner-validator "${jobs[@]}" validate \
 `--smoke NAME` sets the functional job ID, tool alias, expected status and
 fixture checks together. Use `validate --help` for supported names.
 Only the `secrets` and `replay-runner` fixtures expect failure, and each
-must show the specific expected evidence. The `secrets` and `c-cpp-analysis`
+must show the specific expected evidence. The `secrets` job report must also
+show exit code 10, and every value in its report must be redacted. The `secrets` and `c-cpp-analysis`
 fixtures can omit the separate tool result. The `normalizers` fixture
 requires both the aggregate and Semgrep results. Use ordinary job mode for
 your own workload.

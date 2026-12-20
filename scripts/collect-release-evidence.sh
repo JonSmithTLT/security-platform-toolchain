@@ -136,13 +136,37 @@ PY
             "${REGISTRY}/spt-image-scanner:${TAG}"
 done
 
-run_evidence "secret scan repository" \
-    docker run --rm \
+# Scan a clean export of HEAD with the repository's own gitleaks policy. The
+# working folder also holds generated artifacts and data that git ignores.
+# Exit 10 means findings were recorded as evidence; anything else but 0 failed.
+secrets_source="$(mktemp -d)"
+trap 'rm -rf -- "${secrets_source}"' EXIT
+secrets_dir="${ROOT_DIR}/${OUT_DIR}/repo/secrets"
+mkdir -p "${secrets_dir}"
+secrets_command="docker run spt-secrets on a clean export of HEAD"
+printf '==> %s\n' "secret scan repository"
+secrets_status=0
+git -C "${ROOT_DIR}" archive --format=tar HEAD | tar -xf - -C "${secrets_source}" || secrets_status=$?
+if (( secrets_status == 0 )); then
+    docker run --rm --network none --user "$(id -u):$(id -g)" \
         -e TARGET_REPO=/workspace \
         -e ARTIFACTS_DIR=/artifacts \
-        -v "${ROOT_DIR}:/workspace:ro" \
-        -v "${ROOT_DIR}/${OUT_DIR}/repo/secrets:/artifacts" \
-        "${REGISTRY}/spt-secrets:${TAG}"
+        -e SECRETS_CONFIG=/policy/gitleaks.toml \
+        -v "${secrets_source}:/workspace:ro" \
+        -v "${secrets_source}/.github/ci/gitleaks.toml:/policy/gitleaks.toml:ro" \
+        -v "${secrets_dir}:/artifacts" \
+        "${REGISTRY}/spt-secrets:${TAG}" || secrets_status=$?
+fi
+case "${secrets_status}" in
+    0)  record_event "secret scan repository" "success" "${secrets_command}" ;;
+    10) record_event "secret scan repository" "success" "${secrets_command}" \
+            "exit_code=10: findings recorded in repo/secrets/job-report.json" ;;
+    *)  record_event "secret scan repository" "failed" "${secrets_command}" "exit_code=${secrets_status}"
+        if [[ "${STRICT_RELEASE_EVIDENCE}" == "1" ]]; then
+            exit "${secrets_status}"
+        fi
+        ;;
+esac
 
 if [[ -d "${OSV_DB_DIR}" ]]; then
     run_evidence "osv scan repository" \

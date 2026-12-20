@@ -157,11 +157,18 @@ def test_incomplete_checks_and_changed_report_are_rejected(evaluate):
 def test_expected_failures_need_their_own_evidence(tmp_path):
     hits = tmp_path / "results/secrets/raw/gitleaks.json"
     hits.parent.mkdir(parents=True)
-    hits.write_text('[{"File":"secrets.txt"}]', encoding="utf-8")
-    smoke.check_fixture("secrets", tmp_path, {"finding_count": 1})
-    hits.write_text('[{"File":"unrelated.txt"}]', encoding="utf-8")
+    hits.write_text('[{"File":"secrets.txt","Secret":"REDACTED"}]', encoding="utf-8")
+    secrets = {"finding_count": 1, "exit_code": 10, "gitleaks_state": "ran", "gitleaks_dir_state": "ran"}
+    smoke.check_fixture("secrets", tmp_path, secrets)
+    for changed in ({"exit_code": 0}, {"exit_code": 20}, {"gitleaks_state": "error"}, {"finding_count": 2}):
+        with pytest.raises(ValueError, match="expected"):
+            smoke.check_fixture("secrets", tmp_path, {**secrets, **changed})
+    hits.write_text('[{"File":"secrets.txt","Secret":"plain"}]', encoding="utf-8")
+    with pytest.raises(ValueError, match="unredacted"):
+        smoke.check_fixture("secrets", tmp_path, secrets)
+    hits.write_text('[{"File":"unrelated.txt","Secret":"REDACTED"}]', encoding="utf-8")
     with pytest.raises(ValueError, match="synthetic file"):
-        smoke.check_fixture("secrets", tmp_path, {"finding_count": 1})
+        smoke.check_fixture("secrets", tmp_path, secrets)
 
     result = tmp_path / "results/replay-runner/normalized/replay-result.json"
     result.parent.mkdir(parents=True)

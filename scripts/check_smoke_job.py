@@ -34,11 +34,16 @@ def expect(report, **fields):
         require(type(actual) is type(value) and actual == value, f"expected {key}={value}")
 
 
-def check_report(path, job_id, tool, status):
+def expected_exit_code(name):
+    # The secrets wrapper exits 10 when it finds secrets. Every other fixture exits 0.
+    return 10 if name == "secrets" else 0
+
+
+def check_report(path, job_id, tool, status, exit_code=0):
     report = read(path)
     expect(report, job_id=job_id, tool=tool, status=status)
     if "exit_code" in report:
-        expect(report, exit_code=0)
+        expect(report, exit_code=exit_code)
     return report
 
 
@@ -50,7 +55,8 @@ def check_fixture(name, root, report):
         require(isinstance(hits, list) and any(
             Path(hit["File"]).name == "secrets.txt" for hit in hits
         ), "missing the expected synthetic file match")
-        expect(report, finding_count=len(hits))
+        require(all(hit.get("Secret") == "REDACTED" for hit in hits), "unredacted secret in the report")
+        expect(report, finding_count=len(hits), exit_code=10, gitleaks_state="ran", gitleaks_dir_state="ran")
     elif name == "diff-impact":
         impact = read(root / "results/diff-impact/raw/impact.json")
         names = impact["changed_files"]
@@ -148,7 +154,8 @@ def check(name, root, output, image):
     check_validation(root, output, validator_id, name)
     check_manifest(root, job_id)
     status = "failure" if name in ("secrets", "replay-runner") else "success"
-    report = check_report(root / "job-report.json", job_id, TOOL_ALIASES.get(name, name), status)
+    report = check_report(root / "job-report.json", job_id, TOOL_ALIASES.get(name, name), status,
+                          expected_exit_code(name))
     check_fixture(name, root, report)
 
 
