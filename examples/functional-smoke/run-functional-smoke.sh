@@ -343,14 +343,16 @@ assert_json_number_gt "${OUT_DIR}/sbom/sbom/sbom.cyclonedx.json" "len(data.get('
 log "Secrets image executes Gitleaks offline"
 mkdir -p "${OUT_DIR}/secrets"
 # The planted sample must give the findings code: 0 is clean, 20 did not scan.
-secrets_status=0
+set +e
 docker run --rm --network none \
     -e JOB_ID=functional-secrets \
     -e ARTIFACTS_DIR=/artifacts \
     -e SECRETS_TOOLS=gitleaks \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/secrets:/artifacts" \
-    "$(image secrets)" || secrets_status=$?
+    "$(image secrets)"
+secrets_status=$?
+set -e
 if [[ "${secrets_status}" != 10 ]]; then
     fail "secrets image exited ${secrets_status}; expected 10 for the planted sample"
 fi
