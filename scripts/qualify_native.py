@@ -227,7 +227,46 @@ def qualify(engine, image, source, output):
         require(verify_run.returncode == 0 and "spt-unit-fixture:ok" in verify_run.stdout,
                 "clean recipient fixture execution failed")
 
-    print("All twelve Native P6 qualification cases passed.")
+    # ── sanitized fixture: AddressSanitizer is live in the packaged binary ──
+    san_job = f"native-sanfix-{uuid.uuid4().hex[:12]}"
+    san_out = output / "fixture-unit-sanitized"
+    san_out.mkdir(mode=0o700)
+    print(f"Checking {san_out.name}", flush=True)
+    run = subprocess.run(
+        [*command, "-v", f"{san_out}:/artifacts:rw,Z", "-e", f"JOB_ID={san_job}",
+         image, "package-fixture", "--template", "unit-sanitized", "--name", "spt_san_fixture", "--smoke"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
+    )
+    report = json.loads((san_out / "job-report.json").read_bytes())
+    require(run.returncode == 0 and report["status"] == "success", "sanitized package-fixture failed")
+    verify_artifacts(san_out, san_job)
+    manifest = json.loads((san_out / "results/native-ci/normalized/harness-manifest.json").read_bytes())
+    require(manifest["status"] == "smoked" and manifest["engine"] == "unit"
+            and manifest["sanitizers"] == ["address", "undefined"],
+            "unexpected sanitized harness manifest")
+    with tempfile.TemporaryDirectory(prefix="native-san-recipient-") as recipient_tmp:
+        recipient = Path(recipient_tmp).resolve()
+        with tarfile.open(san_out / "results/native-ci/raw/harness-package.tar.gz", "r:gz") as tar:
+            tar.extractall(recipient, filter="data")
+        extracted_bin = recipient / "build/spt_san_fixture"
+        require(extracted_bin.is_file(), "missing extracted sanitized fixture binary")
+        require(hashlib.sha256(extracted_bin.read_bytes()).hexdigest() == manifest["binary_sha256"],
+                "extracted sanitized fixture SHA-256 mismatch")
+        for argument, expect_ok, marker in (
+            ([], True, "spt-unit-sanitized:ok"),
+            (["--probe-asan"], False, "ERROR: AddressSanitizer: heap-buffer-overflow"),
+        ):
+            probe = subprocess.run(
+                [engine, "run", "--rm", "--pull=never", "--network=none", "--read-only",
+                 *identity, "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                 "-e", "ASAN_OPTIONS=detect_leaks=0",
+                 "-v", f"{recipient}:/pkg:ro,Z", "--entrypoint", "/pkg/build/spt_san_fixture", image, *argument],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+            )
+            require((probe.returncode == 0) == expect_ok and marker in probe.stdout,
+                    f"sanitized fixture {argument or 'default'} run: exit {probe.returncode}, {probe.stdout[-300:]}")
+
+    print("All thirteen Native qualification cases passed.")
 
 
 def main():
