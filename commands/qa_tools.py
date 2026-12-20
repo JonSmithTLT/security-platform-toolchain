@@ -626,6 +626,7 @@ def _collect_crashes(
     raw_dir: Path,
     evidence_dir: Path,
     out_json: Path,
+    case_prefix: str = "",
 ) -> tuple[int, int, list[str]]:
     evidence_dir.mkdir(parents=True, exist_ok=True)
     crashes: list[dict[str, Any]] = []
@@ -641,7 +642,7 @@ def _collect_crashes(
         safe_name = f"{kind}-{idx}-{safe_filename(src.name)}"
         dest = evidence_dir / safe_name
         shutil.copyfile(src, dest)
-        replay_cmd = f"{target_label} {dest.name}"
+        replay_cmd = f"{target_label} {case_prefix}{dest.name}"
         replay_commands.append(replay_cmd)
         crashes.append(
             {
@@ -918,9 +919,14 @@ def run_fuzz_native(
             default_seed_used = True
             seed_count = 1
 
+        built_target: Path | None = None
         if build_source is not None:
             binary = _build_fuzz_target(spec, build_source, work_dir, env, log_stream)
             target_label = build_source.name
+            built_target = evidence_dir / "target" / binary.name
+            # Both paths resolve from results/fuzzing/evidence.
+            replay_label = f"target/{built_target.name}"
+            case_prefix = f"{crashes_ev.name}/"
         else:
             assert target_path is not None
             if target_path.is_symlink() or not target_path.is_file():
@@ -929,6 +935,8 @@ def run_fuzz_native(
                 raise QAToolError("TARGET_NOT_EXECUTABLE", f"Fuzz target is not executable: {target_path}")
             binary = target_path
             target_label = target_path.name
+            replay_label = target_label
+            case_prefix = ""
 
         target_sha = hash_regular_file(binary)
         if prev_state:
@@ -937,6 +945,17 @@ def run_fuzz_native(
                     "RESUME_MISMATCH",
                     "Existing campaign-state.json does not match requested engine or target SHA-256",
                 )
+        if built_target is not None:
+            # Keep the binary that ran, so triage-log and replay can reproduce its
+            # findings against the bytes recorded in target_sha256. The engine still
+            # runs the /tmp copy, because /artifacts may be mounted noexec.
+            built_target.parent.mkdir(parents=True, exist_ok=True)
+            partial = built_target.with_name(built_target.name + ".partial")
+            shutil.copyfile(binary, partial)
+            os.chmod(partial, 0o700)
+            os.replace(partial, built_target)
+            if hash_regular_file(built_target) != target_sha:
+                raise QAToolError("TARGET_COPY_MISMATCH", f"Saved copy of the built target differs: {built_target}")
         if state_file is not None:
             # Record the campaign identity before the engine writes into the state
             # directory, so a run killed mid-flight can still be verified on resume.
@@ -1042,7 +1061,7 @@ def run_fuzz_native(
             if exec_matches:
                 exec_count = int(exec_matches[-1])
             crash_count, hang_count, replay_commands = _collect_crashes(
-                spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
+                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", case_prefix
             )
             crash_unsaved = crash_count == 0 and hang_count == 0 and any(
                 marker in log_text for marker in LIBFUZZER_FATAL_MARKERS
@@ -1216,7 +1235,7 @@ def run_fuzz_native(
             stats = _parse_afl_stats(afl_out / "default/fuzzer_stats")
             exec_count = stats.get("execs_done", 0)
             crash_count, hang_count, replay_commands = _collect_crashes(
-                spec.name, target_label, raw_dir, crashes_ev, normalized_dir / "crashes.json"
+                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", case_prefix
             )
             queue_dir = afl_run_out / "default/queue"
             corpus_out_count = 0
@@ -1284,6 +1303,7 @@ def run_fuzz_native(
         "engine_status": spec.status,
         "target": target_label,
         "target_sha256": target_sha,
+        "built_target": built_target.as_posix() if built_target is not None else None,
         "compiler": spec.compiler,
         "instrumentation": spec.instrumentation,
         "sanitizers": list(spec.sanitizers),
