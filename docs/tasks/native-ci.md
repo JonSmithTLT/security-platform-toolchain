@@ -286,8 +286,9 @@ of `llvm-libs`. The toolset's
 On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers
 through `fuse-overlayfs` and briefly held about four copies of the largest layer.
 The measured peak was 4.0 GB with the base image already present, before GCC 16
-and these tools were added. It has not been measured again: by the same ratio
-expect about 5.5 GB, and keep at least 7.5 GB free for Podman's storage and
+and these tools and the package upgrade were added. It has not been measured
+again: by the same ratio expect about 6 GB, and keep at least 8 GB free for
+Podman's storage and
 `TMPDIR` together. If
 `~/.local/share/containers` sits on a small `/home`, pass `--root` and
 `--runroot`, and set `TMPDIR`, to a larger filesystem. On that builder, a
