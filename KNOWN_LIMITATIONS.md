@@ -46,11 +46,30 @@ as a polished production distribution.
 
 ## OSV Offline Matching
 
-- The OSV Scanner image contains the scanner binary.
+- The osv-scanner image does not scan. Its wrapper passes `--output-file`,
+  which the pinned OSV Scanner 2.3.0 rejects. The container exits 0 with
+  `"status": "failure"` and 0 vulnerabilities for every target. See the
+  [image README](images/osv-scanner/README.md).
+- `make release-evidence` therefore records the `osv scan repository` event as
+  `success` without a scan. Do not count it as release evidence.
 - True offline vulnerability matching requires the OSV offline database mounted
   at runtime.
 - Some richer dependency-resolution behavior may be unavailable in OSV offline
   mode depending on ecosystem and scanner support.
+
+## Package Lists and Vulnerability Scans
+
+- The sbom and image-scanner wrappers exit 0 whatever the result. Read
+  `status` in `job-report.json`, or run Grype directly with `--fail-on` as in
+  [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
+- The image-scanner wrapper counts every Grype match as `high`.
+- Grype refuses a database built more than 120 hours ago, including the one
+  baked into the image. Offline runs need `GRYPE_DB_VALIDATE_AGE=false` and a
+  check of the date with `grype db status`.
+- Static libraries linked into your own files are invisible to Syft and Grype.
+  Both report success with nothing found. Keep a
+  [hand-kept list](docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)
+  of these libraries.
 
 ## Data Bundle Sensitivity
 
