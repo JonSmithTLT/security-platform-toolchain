@@ -39,7 +39,7 @@ python3.11 scripts/check_runtime_mounts.py --engine "$engine" --mode "$mode" --p
 python3.11 scripts/qualify_native.py --engine "$engine" --output "$work/checks" "$image"
 ```
 
-Expect twenty-one cases to pass with a read-only source directory (mode 0555).
+Expect thirty-eight cases to pass with a read-only source directory (mode 0555).
 The first two cases compile both C and C++ and execute
 the arithmetic and instrumentation checks. The second case also checks
 that both GCC sanitizer libraries are loaded into the running program.
@@ -51,6 +51,9 @@ compiler of its C and C++ code, and the sanitizer case must report a
 deliberate overflow from each sanitizer. `wrong-compiler` expects GCC 16 but
 builds with GCC 8.5, and must fail that check. `modern-gcc16` needs a header
 that only GCC 16 has, and `coverage-mixed-compilers` must be rejected.
+Seventeen of the cases build a small program with one planted bug for each
+supported pair in [Find memory and threading errors](#find-memory-and-threading-errors).
+Each must run cleanly without the bug and name its source line with it.
 Inspect the per-case evidence in `$work/checks`. See the
 [example](../../examples/native-ci/) and [qualification script](../../scripts/qualify_native.py).
 
@@ -174,6 +177,48 @@ with no toolset installed and no network:
 A project that uses other shared libraries, such as `libatomic`, needs their
 packages on the target. Test the real program there.
 
+## Find memory and threading errors
+
+Add the flag to the compile and link options of a preset, as the `sanitized`
+example does, and run it as usual. Use a separate preset for each row, except
+that `address,undefined` can be combined. For Clang, set
+`CMAKE_C_COMPILER` to `clang` and `CMAKE_CXX_COMPILER` to `clang++`.
+
+| Check | Finds | GCC 8.5 | GCC 16 | Clang 22 | With the flags in this guide |
+|---|---|---|---|---|---|
+| `-fsanitize=address` | bad memory access, leaks | yes | yes | yes | works |
+| `-fsanitize=undefined` | undefined behavior | yes | yes | yes | works |
+| `-fsanitize=leak` | leaks only | yes | yes | yes | works |
+| `-fsanitize=thread` | data races | yes | yes | yes | depends on the host, see below |
+| `-fsanitize=memory` | uninitialized reads | no | no | yes | depends on the host, see below |
+| `-fsanitize=fuzzer` | crashes on generated input | no | no | yes | works |
+| `valgrind --error-exitcode=9 ./program` | uninitialized reads, bad access, leaks with `--leak-check=full` | yes | yes | yes | works |
+
+- Add `-fno-sanitize-recover=all` so that undefined behavior fails the test.
+  Build with `-g`, or the reports name no source lines.
+- **ThreadSanitizer and MemorySanitizer** need a predictable memory layout. With
+  strong address randomization on the host they stop before `main`, at random,
+  with `unexpected memory mapping`, `unable to disable ASLR` or a segmentation
+  fault. On a host with `vm.mmap_rnd_bits=32`, 150 runs each succeeded this often:
+  ThreadSanitizer 7 to 13% with GCC 8.5, 34 to 42% with GCC 16 and 37 to 46%
+  with Clang, and MemorySanitizer 81 to 83%. Docker's default flags do not
+  avoid this. The usual remedy is for the host administrator to set
+  `vm.mmap_rnd_bits=28`, which was not tested here. The qualification script
+  retries these two checks and prints the attempts they needed. Do not
+  treat such a stop as a finding, or a retried pass as a reliable CI job.
+- **Leak detection** uses `ptrace`. It worked with the flags in this guide on Docker
+  26.1 and Linux 6.18. A host can forbid `ptrace`. Then set
+  `ASAN_OPTIONS=detect_leaks=0` to keep the other address checks.
+- **MemorySanitizer** reports false errors when the program uses a library that
+  was not built with it, which includes the system C++ library. Keep it to C
+  code or instrument every dependency. Valgrind has no such limit.
+- **Valgrind** 3.22 read the debug information of GCC 8.5, GCC 16 and Clang 22
+  with their default flags, with `-gdwarf-4` and `-gdwarf-5`, and after linking
+  with `lld`. No extra flag is needed. Do not combine it with a sanitizer. The
+  runner has no Valgrind step: register a CTest test that runs it.
+- The GCC runtimes are separate packages on a target machine. Coverage-guided
+  campaigns with AFL++ belong to the [QA image](qa-rocky8.md).
+
 ## Read the evidence and recover
 
 - Require exit 0, a matching [job report](../../schemas/job-report.schema.json)
@@ -204,17 +249,27 @@ The base digest is pinned. Rocky package repositories can change.
 Compare the installed versions in `results/native-ci/raw/native-rpms.txt`
 between builds and retain the exact tested image ID and archive.
 
-GCC 16, its sanitizer files and `lld` raise the image from 1.14 GB to 1.42 GB
-(1,138,142,207 to 1,419,531,886 bytes), or from 465 to 590 MB when
-compressed with `gzip -1`. `lld` accounts for 7 MB of that. The
-toolset's `gdb` would add another 66 MB and is left out: no
+The image takes 1.59 GB, or 656 MB when compressed with `gzip -1`. Before GCC 16
+and the error-finding tools it took 1.14 GB, or 465 MB. The additions are:
+
+| Addition | Installed size |
+|---|---|
+| GCC 16 with binutils, ASan and UBSan | 274 MB |
+| `lld` | 7 MB |
+| `llvm`, for `llvm-symbolizer`: Clang's reports name no source lines without it | 97 MB |
+| `compiler-rt`, the Clang runtimes | 41 MB |
+| `valgrind` | 28 MB |
+| Thread and leak runtimes for GCC 8.5 and GCC 16 | 7 MB |
+
+The toolset's `gdb` would add another 66 MB and is left out: no
 workflow here uses a debugger.
 
 On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers
 through `fuse-overlayfs` and briefly held about four copies of the largest layer.
 The measured peak was 4.0 GB with the base image already present, before GCC 16
-was added. It has not been measured again: by the same ratio expect about
-5.2 GB, and keep at least 7 GB free for Podman's storage and `TMPDIR` together. If
+and these tools were
+added. It has not been measured again: by the same ratio expect about
+5.9 GB, and keep at least 8 GB free for Podman's storage and `TMPDIR` together. If
 `~/.local/share/containers` sits on a small `/home`, pass `--root` and
 `--runroot`, and set `TMPDIR`, to a larger filesystem. On that builder, a
 `storage.conf` named by `CONTAINERS_STORAGE_CONF` did not move rootless
@@ -286,7 +341,7 @@ legacy recipes intact until retirement approval:
   must report memory errors: replaying a saved crash input against a plain
   `unit-derived` build reports a read past a buffer or after `free` as fixed,
   because the program exits cleanly. Run it with `ASAN_OPTIONS=detect_leaks=0`,
-  because LeakSanitizer cannot run in these containers; `--smoke` sets this
+  because a host can forbid the `ptrace` call that leak detection needs; `--smoke` sets this
   and also stops on any UBSan report. The `qa-native` image has the
   runtimes, so `qa-native replay --target` can use the extracted binary. The
   template lives in `images/c-cpp-analysis/templates-rocky8/` and is not part

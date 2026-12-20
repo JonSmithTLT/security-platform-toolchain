@@ -14,8 +14,8 @@ a replay would call those bugs fixed.
 - With `--probe-asan`, reads one byte past a heap allocation, so
   AddressSanitizer reports `heap-buffer-overflow` and exits nonzero.
 
-Run the binary with `ASAN_OPTIONS=detect_leaks=0`, because LeakSanitizer
-cannot run in these locked-down containers. It needs the `libasan` and `libubsan`
+Run the binary with `ASAN_OPTIONS=detect_leaks=0`, because a host
+can forbid the `ptrace` call that LeakSanitizer needs. The binary needs the `libasan` and `libubsan`
 runtimes, which the Rocky 8 Native and `qa-native` images both include.
 This template ships only in the Rocky 8 Native image, not the legacy
 `harness-builder` image.

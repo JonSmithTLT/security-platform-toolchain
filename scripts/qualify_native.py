@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import uuid
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -83,6 +84,117 @@ def verify_compilers(report, major, objects=2):
     built = report["object_compilers"]
     require(list(built.values()) == [objects] and next(iter(built)).startswith(f"GNU {major}."),
             f"expected {objects} objects from GCC {major}, found {built}")
+
+
+PLANTED = r"""
+#include <limits.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef FUZZ
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    if (size > 1 && data[0] == 'H' && data[1] == 'I') abort();
+    return 0;
+}
+#else
+static int shared;
+static void *count(void *arg) {
+    for (int i = 0; i < 1000; i++) shared++;
+    return arg;
+}
+
+int main(int argc, char **argv) {
+    const char *bug = argc > 1 ? argv[1] : "none";
+    volatile char *block = malloc(argc);
+    if (!strcmp(bug, "overflow")) block[argc] = 1;
+    if (!strcmp(bug, "undefined")) printf("%d\n", INT_MAX - 1 + argc);
+    if (!strcmp(bug, "uninitialized") && block[0] == 7) puts("seven");
+    if (!strcmp(bug, "race")) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, count, NULL)) return 2;
+        count(NULL);
+        pthread_join(thread, NULL);
+    }
+    if (strcmp(bug, "leak")) free((void *)block);
+    block = NULL;
+    puts("finished");
+    return 0;
+}
+#endif
+"""
+
+# Arguments: compiler, tool, attempts, report pattern, bug. Builds planted.c, then requires a
+# clean run without the bug and a failing run that names the bug and its source line.
+PLANTED_SCRIPT = r"""
+set -u
+cd /tmp
+cat > planted.c
+compiler=$1 tool=$2 attempts=$3 report=$4 bug=$5
+run=(./planted) clean=() flags=("-fsanitize=$tool" -fno-sanitize-recover=all) planted=("$bug")
+case $tool in
+valgrind) flags=() run=(valgrind --error-exitcode=9 ./planted) ;;
+fuzzer) flags=(-DFUZZ -fsanitize=fuzzer,address) clean=(-runs=1) planted=(-seed=1 -runs=5000000) ;;
+esac
+"$compiler" -g -O0 -pthread "${flags[@]}" planted.c -o planted || { echo "BUILD FAILED"; exit 3; }
+for ((try = 1; ; try++)); do
+    output=$("${run[@]}" ${clean[@]+"${clean[@]}"} 2>&1) && break
+    ((try < attempts)) || { echo "$output"; echo "CLEAN RUN FAILED"; exit 4; }
+done
+echo "clean run passed on attempt $try"
+for ((try = 1; ; try++)); do
+    output=$("${run[@]}" "${planted[@]}" 2>&1); code=$?
+    if ((code)) && grep -Eq -- "$report" <<< "$output" && grep -q 'planted\.c:[0-9]' <<< "$output"; then break; fi
+    ((try < attempts)) || { echo "$output"; echo "BUG NOT REPORTED (exit $code)"; exit 5; }
+done
+echo "$output"
+echo "bug reported on attempt $try"
+"""
+
+# ThreadSanitizer and MemorySanitizer need a fixed memory layout. A host with more address
+# randomization than they tolerate (vm.mmap_rnd_bits above 28) stops them at random, before main.
+LAYOUT_ATTEMPTS = 300
+PLANTED_CASES = [
+    (f"{label}-{tool}", compiler, tool, attempts, report, bug)
+    for label, compiler in (("gcc8", "gcc"), ("gcc16", GCC16), ("clang", "clang"))
+    for tool, attempts, report, bug in (
+        ("address", 1, "ERROR: AddressSanitizer: heap-buffer-overflow", "overflow"),
+        ("undefined", 1, "runtime error: signed integer overflow", "undefined"),
+        ("thread", LAYOUT_ATTEMPTS, "WARNING: ThreadSanitizer: data race", "race"),
+        ("leak", 1, "ERROR: LeakSanitizer: detected memory leaks", "leak"),
+        ("memory", LAYOUT_ATTEMPTS, "WARNING: MemorySanitizer: use-of-uninitialized-value", "uninitialized"),
+        ("fuzzer", 1, "ERROR: libFuzzer: deadly signal", ""),
+        ("valgrind", 1, "Conditional jump or move depends on uninitialised value", "uninitialized"),
+    )
+    if label == "clang" or tool not in {"memory", "fuzzer"}
+]
+
+
+def verify_planted_bugs(command, image, output):
+    """Build a small bug per sanitizer and compiler. Require a clean run and the right report."""
+    logs = output / "planted-bugs"
+    logs.mkdir(mode=0o700)
+
+    def check(case):
+        name, *arguments = case
+        run = subprocess.run(
+            [*command, "-i", "--entrypoint", "bash", image, "-c", PLANTED_SCRIPT, "planted", *map(str, arguments)],
+            input=PLANTED, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120,
+        )
+        (logs / f"{name}.log").write_text(run.stdout, encoding="utf-8")
+        return name, run
+
+    print(f"Checking {len(PLANTED_CASES)} planted bugs", flush=True)
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(check, PLANTED_CASES))
+    for name, run in results:
+        attempts = [int(line.rsplit(" ", 1)[1]) for line in run.stdout.splitlines() if " on attempt " in line]
+        if run.returncode == 0 and max(attempts) > 1:
+            print(f"  {name} started only on attempts {attempts}: see vm.mmap_rnd_bits in the task guide")
+    failed = [f"{name}: {run.stdout[-400:].strip()}" for name, run in results if run.returncode]
+    require(not failed, "planted bugs\n" + "\n".join(failed))
 
 
 def verify_artifacts(out, job):
@@ -393,7 +505,9 @@ def qualify(engine, image, source, output):
             require((probe.returncode == 0) == expect_ok and marker in probe.stdout,
                     f"sanitized fixture {argument or 'default'} run: exit {probe.returncode}, {probe.stdout[-300:]}")
 
-    print("All twenty-one Native qualification cases passed.")
+    verify_planted_bugs(command, image, output)
+
+    print("All thirty-eight Native qualification cases passed.")
 
 
 def main():
