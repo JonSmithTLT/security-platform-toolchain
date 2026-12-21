@@ -16,6 +16,7 @@ GHIDRA_MCP_REF  ?= v5.5.0
 HONGGFUZZ_REPO ?= https://github.com/google/honggfuzz.git
 HONGGFUZZ_REF  ?= master
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
+INCLUDE_GRYPE_DB ?= 0
 NVD_INCREMENTAL     ?= 0
 GIT_REVISION ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
@@ -116,7 +117,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
     python-runtime python-runtime-offline python-jobs-offline \
     python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
     frontend-npm-fetch frontend-node-toolchain frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
-	data-fetch data-fetch-quick data-fetch-full data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
+	data-fetch data-fetch-quick data-fetch-full data-fetch-grype-db data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
 	cve-index-smoke cve-api \
 	tool-catalog \
 	candidate-correlations \
@@ -680,14 +681,17 @@ pull-bundle: image-list ## Pull images from SOURCE_REGISTRY and save as bundle t
 
 ## ── Data ────────────────────────────────────────────────────────────────────
 
-data-fetch: ## Fetch standard data sources (set INCLUDE_GITHUB_ADVISORY_DB=1 for full advisory data)
-	@INCLUDE_GITHUB_ADVISORY_DB=$(INCLUDE_GITHUB_ADVISORY_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
+data-fetch: ## Fetch standard data sources (set INCLUDE_GITHUB_ADVISORY_DB=1 for full advisory data, INCLUDE_GRYPE_DB=1 for the Grype database)
+	@INCLUDE_GITHUB_ADVISORY_DB=$(INCLUDE_GITHUB_ADVISORY_DB) INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
 data-fetch-quick: ## Fetch standard data sources, skipping the large GitHub Advisory DB
 	@INCLUDE_GITHUB_ADVISORY_DB=0 NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
 data-fetch-full: ## Fetch all data sources, including the large GitHub Advisory DB
 	@INCLUDE_GITHUB_ADVISORY_DB=1 NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
+
+data-fetch-grype-db: ## Fetch only the Grype database for the image scanner (about 244 MB, monthly)
+	@bash data-bundles/fetch/fetch-grype-db.sh "$(DATA_DIR)"
 
 data-bundle: ## Create a data bundle tar from sources
 	@mkdir -p $(DATA_BUNDLE_DIR)

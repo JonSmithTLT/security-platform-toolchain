@@ -24,6 +24,7 @@ CADENCE_DAYS = {
     "vendor-advisories": 30,
     "ladybug-extensions": 90,
     "python-wheels": 30,
+    "grype-db": 30,
 }
 
 
