@@ -5,7 +5,8 @@ what did that line say in this revision?” You need Linux x86-64, Bash,
 CPython 3.11, Git in `/usr/bin` or `/bin`, GNU coreutils and a writable
 `/tmp`. The installed reader needs no network, container, wheel or graph.
 It reports text matches. A match by itself cannot establish a call or
-prove that code ran.
+prove that code ran. The optional [agent server](#connect-an-agent)
+needs the MCP Python SDK, which this component does not carry.
 
 ## Start each visit here
 
@@ -35,7 +36,7 @@ reply = json.load(sys.stdin)
 if reply["status"] != "ok":
     raise SystemExit(reply["error"]["message"])
 task = reply["result"]["active"].get("source-search")
-if not task or task["version"] != 1:
+if not task or task["version"] != 2:
     raise SystemExit("Select source-search or open the guide for its active version.")
 print(task["path"])
 '
@@ -147,11 +148,51 @@ Review unrelated components before applying. Reopen the active guide and
 repeat the sample. The launcher's `rollback` command reviews restoring the
 previous selection as a whole. Project data stays separate.
 
+## Connect an agent
+
+Revision 2 adds `commands/source_mcp.py`. It is a read-only stdio MCP
+server with one tool, `search_source`, for one repository at one commit.
+Attach only clients allowed to see all searchable text at that commit.
+The server needs the MCP Python SDK in a separate CPython 3.11
+environment. This component carries no wheels. Ask the sender for the
+SDK from the SPT guide `docs/tasks/source-agent.md`, section “Send only
+the SDK to a component receiver”, and install it as that section shows.
+
+In the shell where you ran the first block, create a small launch
+script. It keeps the launcher, root and SDK paths, and runs `source_dir`
+on every start. So each client session checks the selected files again
+and runs the server of the active reader, also after `update` or
+`rollback`.
+
+```bash
+IFS= read -rp 'SDK Python path > ' py
+IFS= read -rp 'New launch script path > ' agent
+[[ $py == /* && $agent == /* && ! -e $agent ]]
+{
+    echo '#!/bin/bash'
+    echo 'set -euo pipefail'
+    printf 'launcher=%q root=%q py=%q\n' "$launcher" "$root" "$py"
+    declare -f source_dir
+    echo 'reader=$(source_dir)'
+    echo 'cd -- "$reader"'
+    echo 'exec "$py" -E -B -m commands.source_mcp "$@"'
+} > "$agent"
+chmod 700 "$agent"
+```
+
+Register the script as a **stdio** server in the client, with the actual
+project values from above as arguments:
+`--repo "$project" --repository "$project_id" --commit "$revision"`.
+The client must find `python3.11` on its `PATH`. If the check fails, the
+script prints the reason on standard error and the server does not start.
+A new component revision needs its own guide and a new script.
+
 ## Prepare the delivery on the sender
 
 Use a clean, trusted SPT source root. The fixture helper creates a small
 local Git history with fixed author, time and files. Only its bundle, the
-two reader modules, this guide and the license enter the component.
+two reader modules, the agent server, this guide and the license enter
+the component.
 
 ```bash
 set -euo pipefail
@@ -161,7 +202,7 @@ src="$work/source"
 task="$src/source-search"
 mkdir -p "$task"
 cp --parents -- LICENSE commands/source_git.py commands/source_search.py \
-    docs/tasks/source-component.md "$task/"
+    commands/source_mcp.py docs/tasks/source-component.md "$task/"
 python3.11 -B -E -s -S - "$task/meter.bundle" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
@@ -176,7 +217,7 @@ PY
 cat > "$src/components.json" <<'JSON'
 {
   "source-search": {
-    "version": 1, "title": "Find exact text and cite the Git commit, file and line",
+    "version": 2, "title": "Find exact text and cite the Git commit, file and line",
     "requires": {}, "guide": "docs/tasks/source-component.md"
   }
 }

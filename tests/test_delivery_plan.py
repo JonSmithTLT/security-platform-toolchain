@@ -18,7 +18,7 @@ IDS = ("verify", "reporting", "saved-jobs", "source-search", "ghidra-reader")
 
 def test_pilot_contract_and_existing_sender_examples():
     assert delivery.pilot_ids() == IDS
-    expected = dict(zip(IDS, (8, 1, 4, 1, 15)))
+    expected = dict(zip(IDS, (8, 1, 4, 2, 15)))
     assert delivery.pilot_versions(verify_version=8, reader_version=15) == expected
     plan = delivery.plan(reversed(IDS), verify_version=8, reader_version=15)
     assert plan["format"] == "spt.delivery-plan/1" and plan["mode"] == "preview"
@@ -81,6 +81,15 @@ def test_smallest_plans(task, included):
         assert "Git in /usr/bin or /bin" in result["recipient"]["needs"]
         assert "venv" not in result["recipient"]["needs"]
         assert result["recipient"]["images"] == []
+
+
+def test_source_inputs_cover_the_guide_sender_copy():
+    text = (ROOT / "docs/tasks/source-component.md").read_text(encoding="utf-8")
+    copied, = re.findall(r'^cp --parents -- ((?:.*\\\n)*.*) "\$task/"$', text, re.M)
+    # The plan lists task inputs only. LICENSE is copied but is not one of them.
+    files = set(copied.replace("\\\n", " ").split()) - {"LICENSE"}
+    assert "commands/source_mcp.py" in files
+    assert files <= set(delivery.plan(["source-search"])["sender"]["inputs"]["source-search"])
 
 
 @pytest.mark.parametrize("revision", [-1, 0, True, 1.5, "1", 2**31])

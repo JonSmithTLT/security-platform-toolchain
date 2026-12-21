@@ -58,9 +58,11 @@ TASKS = {
         ("commands/saved_search.files", "commands/saved_vectors.files", "commands/saved_jobs.files"),
     ),
     "source-search": Task(
-        "source-component", "Exact Git reader and sample history", ("Git in /usr/bin or /bin", "writable /tmp"),
+        "source-component", "Exact Git reader, stdio server and sample history",
+        ("Git in /usr/bin or /bin", "writable /tmp"),
         "Search the sample at two commits and reopen the cited line.",
-        ("commands/source_git.py", "commands/source_search.py", "scripts/qualify_gitnexus.py"),
+        ("commands/source_git.py", "commands/source_search.py", "commands/source_mcp.py",
+         "scripts/qualify_gitnexus.py"),
     ),
     "ghidra-reader": Task(
         "reader-component", "Headless reader image, profile, receipt, tools and sample",
@@ -87,7 +89,7 @@ def pilot_ids() -> tuple[str, ...]:
 def pilot_versions(*, verify_version: int = 1, reader_version: int = 1) -> dict[str, int]:
     """Component revisions, distinct from tool versions and content digests."""
     versions = {"verify": verify_version, "reporting": 1, "saved-jobs": 4,
-                "source-search": 1, "ghidra-reader": reader_version}
+                "source-search": 2, "ghidra-reader": reader_version}
     for name, value in versions.items():
         if type(value) is not int or not 0 < value < 2**31:
             raise PlanError("VERSION", f"Choose a {name} revision from 1 through 2147483647.")

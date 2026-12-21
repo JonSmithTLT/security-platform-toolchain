@@ -31,7 +31,7 @@ the component set. No task is selected by default.
 | `verify` | Inventory and checks included with every task | Compare the delivered files with a trusted inventory. |
 | [`reporting`](reporting-component.md) | Revision 1 validator, samples, schemas and six wheels | Accept a valid report and reject an invalid one. |
 | [`saved-jobs`](saved-job-components.md) | Revision 4 client, which adds reporting revision 1 | Import a saved export with its independent controls and reopen a citation without the reader. |
-| [`source-search`](source-component.md) | Revision 1 Git search and example history | Search at two commits and check the cited line. No graph provider is needed. |
+| [`source-search`](source-component.md) | Revision 2 Git search, stdio agent server and example history. The server's SDK wheels are separate. | Search at two commits and check the cited line. No graph provider is needed. |
 | [`ghidra-reader`](reader-component.md) | One reader image with profile, receipt, tools and sample | Load explicitly and check a local example offline. Verify shared server access separately. |
 
 Choose a task alongside `verify`. The reader alone does not include saved

@@ -189,7 +189,7 @@ python3 scripts/check_agent_text.py
 python3 scripts/check_agent_text.py --commits origin/main..HEAD
 ```
 
-For the contract checks use Linux, CPython 3.11 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository.
+For the contract checks use Linux, CPython 3.11 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository. Use pip 23.0.1 or newer in it. With glibc 2.34 or newer, pip 22.3.1 picks a `cryptography` wheel whose hash is not pinned and stops.
 
 ```bash
 venv=$(mktemp -d)

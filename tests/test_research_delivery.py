@@ -94,7 +94,7 @@ def test_detached_guide_and_exact_source_then_explicit_load(tmp_path, trial, mon
     assert t.receipt.read_bytes() == original
     assert digest((t.media / "catalog.json").read_bytes()) == result["sha256"]
     assert result["versions"] == {"verify": 1, "saved-jobs": 4, "reporting": 1,
-                                  "ghidra-reader": 1, "source-search": 1}
+                                  "ghidra-reader": 1, "source-search": 2}
     # A changed transport split may change the catalog, never a component.
     other = invoke(*t.command, "--delivery", t.builder / "other", "--part-bytes", 8192,
                    "--verify-version", 1, launcher=COMPOSE)
