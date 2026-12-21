@@ -52,6 +52,11 @@ docker build --pull -f "$stage/images/base/Dockerfile" -t "$base" "$stage"
 docker build --build-arg BASE_IMAGE="$base" -f "$stage/images/secrets/Dockerfile" -t "$image" "$stage"
 pin=$(sed -nE 's/^ARG GITLEAKS_VERSION=([0-9.]+)$/\1/p' images/secrets/Dockerfile)
 [[ -n $pin ]] || fail "no GITLEAKS_VERSION in images/secrets/Dockerfile"
+# Gitleaks is the only scanner. TruffleHog was removed: fail if it comes back.
+scanners=$(docker run --rm --pull=never --network=none --entrypoint /bin/sh "$image" \
+    -c 'command -v gitleaks; command -v trufflehog || echo "no trufflehog"')
+[[ $scanners == $'/usr/local/bin/gitleaks\nno trufflehog' ]] || fail "unexpected scanners in the image: $scanners"
+echo "PASS image: gitleaks is installed and trufflehog is not"
 
 # ── Fixtures ───────────────────────────────────────────────────────────────
 # The image's git reads these checkouts, so keep the formats it knows even when
