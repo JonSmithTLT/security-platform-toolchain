@@ -18,7 +18,7 @@ IDS = ("verify", "reporting", "saved-jobs", "source-search", "ghidra-reader")
 
 def test_pilot_contract_and_existing_sender_examples():
     assert delivery.pilot_ids() == IDS
-    expected = dict(zip(IDS, (8, 1, 4, 2, 15)))
+    expected = dict(zip(IDS, (8, 1, 4, 3, 15)))
     assert delivery.pilot_versions(verify_version=8, reader_version=15) == expected
     plan = delivery.plan(reversed(IDS), verify_version=8, reader_version=15)
     assert plan["format"] == "spt.delivery-plan/1" and plan["mode"] == "preview"

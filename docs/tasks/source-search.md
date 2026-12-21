@@ -11,8 +11,8 @@ behavior.
 Use Linux, Bash, CPython 3.11, Git under `/usr/bin` or `/bin` and a writable
 `/tmp` outside the repository. The reader uses only the standard library.
 From a clean trusted SPT source checkout, prepare the two Python files,
-this guide and a small [sample history](../../scripts/qualify_gitnexus.py).
-Generating that history needs no GitNexus installation.
+this guide and a small [sample history](../../scripts/source_sample.py).
+Generating that history needs only Git.
 
 ```bash
 set -euo pipefail
@@ -23,7 +23,7 @@ git archive HEAD -- commands/source_git.py commands/source_search.py docs/tasks/
 python3.11 -B -S - "$delivery" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
-from scripts.qualify_gitnexus import history
+from scripts.source_sample import history
 
 with tempfile.TemporaryDirectory() as scratch:
     history(Path(scratch))
