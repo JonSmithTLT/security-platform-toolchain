@@ -80,6 +80,9 @@ also gives 20, never 0 or 10.
 
 Treat any other non-zero code, such as Docker's 125, as "did not scan".
 
+The [scanner qualification](../../docs/ci.md#scanner-qualification) builds this
+image and checks these codes on each relevant pull request and every night.
+
 ## Job report
 
 Every job report names the database, once its date could be read, also on 20:

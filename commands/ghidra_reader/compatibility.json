@@ -1,16 +1,16 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.4.0-dev.1",
-  "previous": "0.3.0-dev.1",
+  "candidate": "0.6.0-dev.1",
+  "previous": "0.5.0-dev.1",
   "change": "minor",
-  "legacy_impact": "additive",
-  "reason": "Callers that opt in to mcp --with-data can read bitfields, unnamed, overlapping and zero-size members, unions and structures over 256 fields with struct_layout. Large layouts are paged with a cursor. Each struct_layout record adds field_total and fields_complete, so it says when it holds only part of the layout. The default tools keep their arguments and replies.",
+  "legacy_impact": "breaking",
+  "reason": "Callers that opt in to mcp --with-data can read bitfields, unnamed, overlapping and zero-size members, unions and structures over 256 fields with struct_layout. Large layouts are paged with a cursor. This breaks strict callers of struct_layout: field_total and fields_complete are now required keys of every struct_layout record, so a validator built from an earlier outputSchema rejects every new record, and a validator built from this one rejects every earlier record. On a structure over 256 fields, status ok now means one page. A caller must take outputSchema from tools/list and check fields_complete before it treats fields as the whole structure. The result schema stays spt.tool-result/2, and the default tools keep their arguments and replies.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
     "mcp_server_version": "1.0.0",
-    "tool_result": "spt.tool-result/1",
+    "tool_result": "spt.tool-result/2",
     "default_tools": [
       "repositories",
       "browse",
@@ -27,7 +27,53 @@
     },
     "export": "spt.export/1-draft",
     "producer_version": "1.0.0",
-    "listing": "ghidra.listed-functions.v1"
+    "listing": "ghidra.listed-functions.v1",
+    "errors": {
+      "fields": [
+        "code",
+        "reason",
+        "session"
+      ],
+      "reasons": [
+        "mcp_tool_error",
+        "invalid_envelope",
+        "provider_error",
+        "provider_status",
+        "provider_timeout",
+        "nested_marker",
+        "invalid_json",
+        "invalid_response",
+        "upstream_truncated",
+        "response_too_large",
+        "validation_failed",
+        "timeout_exception",
+        "connection_reset",
+        "connection_error",
+        "io_error",
+        "unexpected_exception"
+      ],
+      "session": [
+        "open",
+        "ended"
+      ]
+    },
+    "truncated_status": [
+      "repositories",
+      "browse"
+    ]
+  },
+  "backend_log": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "--backend-log",
+    "commands": [
+      "mcp",
+      "repositories",
+      "browse",
+      "read",
+      "export"
+    ],
+    "max_bytes": 8388608
   },
   "recovery": {
     "stability": "experimental",
@@ -60,6 +106,29 @@
       "run-script"
     ],
     "server_access": false
+  },
+  "verbose_export": {
+    "stability": "experimental",
+    "default": false,
+    "command": "export-verbose",
+    "format": "spt.ghidra-verbose/1-draft",
+    "checkpoint": "spt.ghidra-verbose-checkpoint/1-draft",
+    "heartbeat": "spt.ghidra-verbose-heartbeat/1-draft",
+    "record_schema": "schemas/ghidra-verbose-record.schema.json",
+    "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
+    "kinds": [
+      "functions",
+      "data-types",
+      "strings",
+      "globals"
+    ],
+    "server_access": false,
+    "same_build_only": true,
+    "total_seconds": {
+      "min": 60,
+      "default": 172800,
+      "max": 1209600
+    }
   },
   "local_analyst": {
     "stability": "experimental",

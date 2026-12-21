@@ -217,6 +217,7 @@ def _write_outputs(
         f"- Processor: {program['processor']}",
         f"- Functions: {program['function_count']}",
         f"- Analysis: {program['analysis']}",
+        "- Analysis timed out: " + ("yes, partial analysis" if program["analysis_timed_out"] else "no"),
         f"- Post-script: {post_script or 'none'}",
     ]
     if script_sha256:
@@ -263,6 +264,8 @@ def _write_outputs(
             "target_mode=local_binary",
             "--extra-string",
             f"project_state={project_state}",
+            "--extra",
+            f"analysis_timed_out={'true' if program['analysis_timed_out'] else 'false'}",
         ],
         check=True,
         capture_output=True,
@@ -433,8 +436,11 @@ def _run_headless(
         if status != 0:
             raise batch.BatchError("Ghidra analysis failed")
 
-        program = batch._metadata(report_file, file.name, expected_sha256)
+        program, timed_out = batch._metadata(report_file, file.name, expected_sha256)
         program["analysis"] = "disabled" if no_analysis else "enabled"
+        # Ghidra stops analysis at -analysisTimeoutPerFile and still exits 0.
+        # Say so, because the program then holds only part of the analysis.
+        program["analysis_timed_out"] = timed_out and not no_analysis
 
     output_files = _write_outputs(
         output_dir,

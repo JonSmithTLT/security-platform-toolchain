@@ -71,9 +71,11 @@ the final row count against the total, including an empty first page.
 
 The reader checks repeated or decreasing numeric addresses separately
 for each block across consecutive pages. Changing the offset out of
-sequence starts a new ordering check. The reader retains at most 4,096
-block positions per chain. It rejects malformed rows, missing labels,
-nonpositive sizes and programs reported with multiple address spaces.
+sequence starts a new ordering check. The reader keeps one address
+cursor per block, keyed by a fixed-size digest of the block name, so a
+chain can cross any number of blocks. It rejects malformed rows, missing
+labels, nonpositive sizes and programs reported with multiple address
+spaces.
 
 ### `struct_layout`
 
@@ -181,7 +183,8 @@ the layout read.
 | `UNSUPPORTED_TYPE` | Check the exact case. Only a structure or a union can be read. A typedef, enum or other type is refused. |
 | `UNSUPPORTED_LAYOUT` | Earlier readers only, for an empty structure or one over 256 fields. This reader pages instead. |
 | `CURSOR_STALE` | The cursor belongs to another type or another layout. Start again without a cursor. The session stays open. |
-| `DATA_BLOCK_LIMIT`, `partial` or `INCONSISTENT_RESULT` | Discard the incomplete scan. Check the original listing and reopen the saved revision in a fresh session. |
+| `partial` or `INCONSISTENT_RESULT` | Discard the incomplete page or layout. If `error.session` is `open`, ask for the same offset or `cursor` again, or start again from the first page. Otherwise check the original listing and reopen the saved revision in a fresh session. |
+| `DATA_BLOCK_LIMIT` | Only older readers send it. They kept at most 4,096 block positions per scan. This reader has no such limit. |
 | Other errors | Follow the [server recovery steps](ghidra-server.md). Never publish a partial result or substitute a different revision. |
 
 The [function export](ghidra-export.md) still contains functions only.

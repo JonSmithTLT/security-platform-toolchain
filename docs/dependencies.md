@@ -9,7 +9,7 @@ Check the files changed by a PR before deciding which verification applies.
 
 | Input | Routine PR limit | Review focus |
 |---|---:|---|
-| Frontend npm lock in `requirements/frontend/` | 2 | Check the resolved versions, peer requirements and the offline build. |
+| Frontend npm lock in `requirements/frontend/` | 5 | Check the resolved versions, peer requirements and the offline build. |
 | Node base in `images/frontend-node-toolchain/` | 1 | Verify the multi-platform digest, refetch the cache and rebuild with the same base. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | Python wheels in `requirements/py311/` | 5 | Check the [consumer target and offline wheelhouse](python-311-wheelhouse-refresh.md). |
@@ -26,12 +26,61 @@ updates to the first matching group. Vite and Vitest, Playwright, React and
 ESLint have dedicated groups. The final `frontend-other` group collects the
 rest. A wildcard in the manifest can still admit a major release. Review
 those separately. The CI Python group also combines minor and patch updates.
+The npm limit of 5 leaves room for one open PR per group.
+
+Dependabot ignores three platform moves. Each needs its own planned change:
+
+- Rocky Linux 9 or later for the Rocky 8 images in `images/base`.
+- Odd Node majors, such as 25, for the Node base. They never become LTS.
+- Python 3.13 or later for the Python runtime image. The next move is to 3.12.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
 separately from the routine limits. Review indirect packages as well as
 top-level pins. Upgrading a parent can be necessary when it constrains a
 transitive version. Check Dockerfiles outside the table, downloaded binaries
 and bundled data separately. The schedule does not cover every input.
+
+## Weekly version report
+
+Dependabot does not see every pin. The [version currency workflow](../.github/workflows/version-currency.yml)
+runs every Monday and by hand. It runs [`scripts/version_currency.py`](../scripts/version_currency.py), which:
+
+- reads each pin listed in [`.github/version-pins.json`](../.github/version-pins.json)
+  from the file that holds it, and compares it with the newest upstream release
+  (GitHub releases, PyPI, npm or the Node LTS list);
+- lists the deliberate holds in [`.github/version-holds.json`](../.github/version-holds.json),
+  each with a reason and a review-by date, and flags any hold past that date;
+- writes the result to the job summary.
+
+Most pins are read from the build input itself. The Playwright browser image
+is read from the comment above its digest, so update both together.
+The Notes column of the report shows such limits for each pin.
+
+A hold with `below` caps the version: the report shows the pin as held
+when only versions at or above the cap are newer. For PyPI it still reports
+a newer version below the cap. For npm it does not check versions below the cap.
+Node is compared by major version only. A pin at or above its cap needs attention.
+A hold without `below` only records the reason: a pin that falls behind still
+needs attention. An upstream answer that fails or looks wrong shows as "could not check".
+
+To keep a pin back on purpose, such as one in a legacy image, give it a hold
+with a reason, a review-by date and `below` set to the first version it must
+not take. The issue then lists only real drift until the review date.
+
+The scheduled run on `main` keeps one open issue, titled
+"Version currency report", up to date. It closes the issue when nothing
+needs attention. Only that job can write issues. Nothing else gets write access.
+
+To add a pin, give its name, file, a pattern with one group that matches the
+file exactly once, and its upstream source. Add a `note` if the report should
+show a limit of that pin. To hold a pin, add a hold with
+`pin`, `where`, `reason` and `review_by`, and name it in the pin's `hold`.
+When a hold expires, renew it with a new reason and date, or lift it.
+Run the report locally from the repository root (it needs network access):
+
+```bash
+python3 scripts/version_currency.py
+```
 
 ## Before merging
 

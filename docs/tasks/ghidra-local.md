@@ -7,7 +7,7 @@ provides explicit opt-in batch and interactive analyst modes.
 
 ## Guardrail: no Ghidra Server env
 
-`analyze`, `run-script`, `headless`, and `bridge` refuse to run
+`analyze`, `run-script`, `export-verbose`, `headless`, and `bridge` refuse to run
 (`SERVER_WRITE_FORBIDDEN`) if any `GHIDRA_SERVER_*` variable,
 `SPT_GHIDRA_CONFIG`, or `SPT_GHIDRA_SERVER_CONFIG` is set. Their child
 environments are strictly allowlisted, so server credentials cannot leak into a
@@ -28,6 +28,7 @@ write-capable session.
 |---|---|---|
 | `ghidra-exporter` `headless-basic` | `analyze` | Local binary with analysis enabled by default; emits SPT artifacts. |
 | `ghidra-exporter` `direct-script` | `run-script` | Requires `--script-dir` and a leaf `.java`/`.py` `--post-script` name. |
+| none | `export-verbose` | Experimental. Resumable JSON Lines export of every function, type, string and global. See [verbose export](ghidra-verbose-export.md). |
 | `ghidra-exporter` `mcp-scripted` | `export` | Existing read-only server export replaces the legacy port-check stub. |
 | `ghidra-mcp` `headless` | `headless` | Local project directory only; token auth enabled by default. |
 | `ghidra-mcp` `bridge` | `bridge` | Full upstream Bethington stdio bridge against a loopback endpoint only. |
@@ -47,6 +48,13 @@ Options: `--max-file-mib` (default `128`, max `1024`), `--timeout-seconds`
 (default `300`, max `7200`), `--max-cpu` (default `2`, max `16`),
 `--no-analysis`, `--project-dir` (omit for disposable `-deleteProject`),
 `--project-name`, `--scratch-dir`, and `--job-id`.
+
+Ghidra stops analysis at `--timeout-seconds` and still exits normally.
+The result then says `"analysis": "enabled"` with
+`"analysis_timed_out": true`, and the program holds only part of the
+analysis. Raise the limit, or treat facts missing from that run as
+unknown, not absent. The flag also appears in
+`normalized/ghidra-export.json`, the summary and `job-report.json`.
 
 Outputs under `--output`:
 

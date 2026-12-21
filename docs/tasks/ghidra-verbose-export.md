@@ -1,0 +1,229 @@
+# Export everything about a local program (experimental)
+
+`export-verbose` writes one JSON Lines record per function, data type,
+string and global of a local binary. Each function record holds what
+Ghidra knows about it: decompiled C, disassembly, callers, callees,
+strings, constants, types and comments. Use it to keep a full copy of
+a program's analysis that other tools can read later without Ghidra.
+
+This is an **experimental, opt-in** command of the Ghidra reader image.
+Its format is `spt.ghidra-verbose/1-draft`. It is separate from the
+saved-program listing export, which keeps `spt.export/1-draft`, its
+limits and its verifier unchanged. The command reads local files only.
+Like `analyze`, it refuses to start when Ghidra Server settings are set,
+and it never connects to a server.
+
+## Run an export
+
+Use the image and launch flags from the [reader guide](ghidra-reader.md).
+Mount the binary read-only and give the export a writable directory.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+mkdir "$work/sample" "$work/out"
+cp temperature "$work/sample/temperature"
+"${local_run[@]}" -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+  "$image" export-verbose /sample/temperature --output /artifacts/temperature \
+  > "$work/result.json" 2> "$work/progress.jsonl"
+cat "$work/result.json"
+```
+
+On success `status` is `ok` and `result.state` is `complete`. The result
+gives the manifest SHA-256 and the counts. Analysis and decompilation of a
+large program need memory and disk space. The analyzed program is kept in
+the export directory until the export is complete, so give `--output`
+room for it. The staged binary goes to `/tmp`; pass `--scratch-dir` on a
+disk mount for a large binary.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, or `all`. |
+| `--function-seconds` | 120 | Time limit for one item, 1 to 86400. |
+| `--total-seconds` | 172800 (48 hours) | Time limit for the export step of one run, 60 to 1209600 (14 days). Import and analysis are not counted. |
+| `--checkpoint-every` | 100 | Items between checkpoints. |
+| `--heartbeat-seconds` | 30 | Interval of `heartbeat.json` and progress lines. |
+| `--part-mib` | 64 | Start a new part file after this size. |
+| `--analysis-seconds` | 21600 (6 hours) | Ghidra auto-analysis limit, 10 to 86400. |
+| `--no-analysis` | off | Export without auto-analysis. |
+| `--resume` | off | Continue the export in `--output`. |
+| `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
+
+There is no limit on the number of functions or records. Records go to
+part files of about `--part-mib` each, so no single file holds the export.
+
+## What the export contains
+
+```text
+temperature/
+  manifest.json         only when the export is complete
+  checkpoint.json       position and part digests, rewritten at each checkpoint
+  heartbeat.json        last heartbeat
+  records/data_type-00001.jsonl
+  records/string-00001.jsonl
+  records/global-00001.jsonl
+  records/function-00001.jsonl
+  logs/analyzeHeadless.log
+  project/              the saved analysis, removed when the export is complete
+```
+
+Kinds are written in that order, each sorted: data types by path,
+strings and globals by address, functions by entry address with
+external functions last. Every record has `format`, `kind`, `id`,
+`name` and `status`. The [record schema](../../schemas/ghidra-verbose-record.schema.json)
+lists every field. A complete function record has:
+
+- name, qualified name, namespace, entry address and body ranges
+- signature, signature source, calling convention, return type,
+  parameters and locals with types and storage, stack frame sizes
+- thunk, external, inline, no-return and varargs flags, thunk target,
+  external library and tags
+- the function comment, repeatable comment and every listing comment
+  in its body
+- decompiled C and the decompiler's signature, or the decompiler error
+- disassembly with address, bytes and text for each instruction
+- callers and callees with call sites, imported calls, referenced
+  strings, other data references and scalar constants with counts
+
+A data type record has its path, class, size, alignment and members,
+enum values, base type or prototype. A string or global record has its
+address, label, type, length, value, comments and references.
+
+## Time limits
+
+Each item has its own time limit. When it passes, the reader stops that
+item, writes a record with `status` set to `timed_out`, the `stage` it
+reached and `limit_seconds`, and moves on. An item that fails gets
+`status` set to `error` with the stage and error type. One slow or
+broken function never stops the export. The manifest lists every
+timed-out and failed item.
+
+When only the decompiler fails, the record stays `complete` with
+`decompiled.c` set to null and the decompiler's message in
+`decompiled.error`. The manifest lists these in `decompile_errors`.
+
+Import and analysis run once per export, in the first run. If
+auto-analysis reaches `--analysis-seconds`, Ghidra stops analyzing and
+the export goes on with what it found. The manifest then has
+`analysis.timed_out` and `program.analysis_timed_out` set to true. Raise
+the limit and start a new export if you need the full analysis. If
+import and analysis together run an hour past `--analysis-seconds`, the
+reader stops them with `TIME_LIMIT`.
+
+`--total-seconds` covers the export step of one run. It starts when the
+export step starts, so a long analysis does not use it up. At the limit
+the reader finishes the current item, writes a checkpoint and exits
+with `TIME_LIMIT`. Run the same command with `--resume` to continue.
+
+## Heartbeat
+
+Every `--heartbeat-seconds` the reader rewrites `heartbeat.json` and
+prints the same JSON line to stderr. `phase` is `analysis` during import
+and analysis, then `export`, then `checking` while the reader checks
+every record, and finally `finished`, `stopped` or `failed`. During
+`export`, `progress` gives the items done and the totals per kind, and
+the current item with `elapsed_ms`. A slow item shows a growing
+`elapsed_ms` that stays under the item limit. During `checking`,
+`progress.checked` counts the records checked so far. If
+`progress.updated` stops changing while `updated` moves on, Ghidra is
+stuck. If `updated` stops too, the reader itself has stopped.
+
+## Stop and resume
+
+The reader writes a first checkpoint as soon as it creates the export
+directory, another when analysis is saved and before the first item,
+then one after every `--checkpoint-every` items and at the end of each
+kind. It flushes the part files first, so the checkpoint's sizes and
+digests always describe whole records. After a kill, a crash,
+`docker stop` or `TIME_LIMIT`, at any point, run the same command again
+with `--resume`. If the directory is still empty, `--resume` starts the
+export from the beginning.
+
+```bash
+"${local_run[@]}" -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+  "$image" export-verbose /sample/temperature --output /artifacts/temperature --resume
+```
+
+Before it changes anything, the reader checks that the checkpoint has
+the same format version, program SHA-256 and size, kinds, item time
+limit, analysis mode and time limit, reader version and build, and
+Ghidra version. Any difference gives `CHECKPOINT_MISMATCH`, so a resume
+never mixes two programs or two format versions. It then checks the
+digest of every part up to its checkpointed size. A changed part gives
+`INVALID_CHECKPOINT`.
+
+The reader then cuts each part back to its checkpointed size and
+continues from the first item after the checkpoint. Records written
+after the last checkpoint are written again, so the result has the same
+records as an uninterrupted run.
+
+The first run imports and analyzes the binary and saves the result in
+`project/`. Every later run opens that saved program read-only and does
+not analyze again, so all records of one export come from one analysis,
+even a cut one. A stop during import and analysis leaves no records;
+the resume deletes the partial project and analyzes again. The same
+happens if Ghidra cannot open the saved program before the first item.
+Once records exist, a resume without the saved project gives
+`INVALID_CHECKPOINT`.
+As a further check, the script compares the list of items, with each
+function's signature and body ranges, against the checkpoint. A
+difference stops the resume with `CHECKPOINT_MISMATCH` before any record
+is written. The time budget starts again with each run, but the
+per-item limit is part of the identity and cannot change.
+
+## Check a finished export
+
+`manifest.json` follows the [manifest schema](../../schemas/ghidra-verbose-manifest.schema.json).
+It records the program identity, tool versions with the reader
+candidate, the options of the last run, the analysis, counts per kind
+and status, timed-out and failed items, decompiler failures, every part
+with its size, record count and SHA-256, and each run with its own
+options. Before writing it, the reader checks every record against the
+record schema and the counts against the checkpoint. Then it deletes
+`project/`. The following checks the parts again offline.
+
+```bash
+python3.11 - "$work/out/temperature" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+manifest = json.loads((root / "manifest.json").read_bytes())
+for part in manifest["parts"]:
+    data = (root / part["path"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != part["sha256"] or data.count(b"\n") != part["records"]:
+        raise SystemExit("Part differs from the manifest: " + part["path"])
+print(manifest["format"], manifest["counts"], len(manifest["timeouts"]), "timed out")
+PY
+```
+
+## Format changes
+
+Within `spt.ghidra-verbose/1-draft`, records and the manifest may gain
+new fields. A reader of the format should skip fields it does not know.
+A renamed or removed field comes with a new format version, and resume
+refuses a checkpoint from another version.
+
+## Errors
+
+| Code | Meaning |
+|---|---|
+| `TARGET_EXISTS` | `--output` exists. Use `--resume` or a new name. |
+| `ALREADY_COMPLETE` | The export has a manifest. Nothing to resume. |
+| `CHECKPOINT_MISMATCH` | Another program, build, format version or option. Start a new export. |
+| `INVALID_CHECKPOINT` | Missing or changed checkpoint, part or saved analysis. Start a new export. |
+| `TIME_LIMIT` | The run reached `--total-seconds`, or import and analysis ran an hour past `--analysis-seconds`. Resume. |
+| `STOPPED` | The run got a stop signal. Resume. |
+| `EXPORT_FAILED` | Ghidra ended without finishing. Check `logs/analyzeHeadless.log`, then resume. |
+| `INVALID_EXPORT` | A part or record failed the final check. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
+| `EXPORT_BUSY` | Another run is using the directory. |
+
+## Limits
+
+- Programs on a Ghidra Server are not exported this way yet. Use the
+  [saved-program export](ghidra-export.md) for their listing.
+- The saved analysis needs disk space in the export directory until the
+  export is complete.
+- A record has no size cap. One very large function makes one large line.
+- `--stall-function` exists only to check the timeout path. Each run
+  entry in the manifest shows whether it was used.

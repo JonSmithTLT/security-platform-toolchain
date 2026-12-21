@@ -34,15 +34,18 @@ pipeline {
             steps {
                 sh 'mkdir -p "${ARTIFACTS}"'
                 // Clone target repository into workspace/src
+                // GIT_REF is free text: refuse option-like values, and say
+                // which ref failed when the clone does not have it.
                 sh '''
-                    docker run --rm \
-                        -e JOB_ID="${JOB_ID}" \
-                        -e GIT_REPO="${TARGET_REPO}" \
-                        -e GIT_REF="${GIT_REF}" \
-                        -e GITNEXUS_MODE=clone \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        -v "${WORKSPACE}/src:/workspace" \
-                        "${SPT_REGISTRY}/spt-gitnexus:${SPT_TAG}"
+                    case "${GIT_REF}" in
+                        ''|-*) echo "GIT_REF must be a branch, tag or commit, not '${GIT_REF}'" >&2; exit 2 ;;
+                    esac
+                    rm -rf "${WORKSPACE}/src"
+                    git clone --quiet -- "${TARGET_REPO}" "${WORKSPACE}/src"
+                    git -C "${WORKSPACE}/src" checkout --quiet "${GIT_REF}" -- || {
+                        echo "GIT_REF '${GIT_REF}' is not a branch, tag or commit in the clone of TARGET_REPO" >&2
+                        exit 1
+                    }
                 '''
             }
         }

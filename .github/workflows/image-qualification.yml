@@ -5,11 +5,6 @@ on:
   schedule:
     - cron: '26 3 * * *' # 03:26
   workflow_dispatch:
-    inputs:
-      gitnexus:
-        description: Run the synthetic GitNexus check only if permitted for your use
-        type: boolean
-        default: false
   pull_request:
     paths:
       - .dockerignore
@@ -69,7 +64,6 @@ concurrency:
 jobs:
   python:
     name: Offline Python parent and file jobs
-    if: ${{ !inputs.gitnexus }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -85,7 +79,7 @@ jobs:
         run: bash .github/ci/qualify-python.sh
 
   offline:
-    name: ${{ inputs.gitnexus && 'Offline GitNexus graph reuse' || 'Offline parents and file jobs' }}
+    name: Offline parents and file jobs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -98,19 +92,4 @@ jobs:
         with:
           python-version: '3.11'
       - name: Build and restore both parents, then run the file jobs
-        if: ${{ !inputs.gitnexus }}
         run: bash .github/ci/qualify-images.sh
-      - name: Build the graph image and save its archive
-        if: ${{ inputs.gitnexus }}
-        run: bash .github/ci/qualify-graph.sh send
-      - name: Start a separate receiving daemon
-        if: ${{ inputs.gitnexus }}
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
-        with:
-          version: v29.10.2
-          context: spt-graph-receiver
-      - name: Check graph reuse after transfer
-        if: ${{ inputs.gitnexus }}
-        env:
-          DOCKER_CONTEXT: spt-graph-receiver
-        run: bash .github/ci/qualify-graph.sh receive

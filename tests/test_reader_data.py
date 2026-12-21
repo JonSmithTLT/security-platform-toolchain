@@ -158,7 +158,8 @@ def test_refuse_ambiguous_or_missing_names_before_requesting_layout():
                                ("Reading\n", "INVALID_ARGUMENT"), (".*", "INVALID_ARGUMENT")):
                 result = await reader.dispatch("struct_layout", layout(handle, name))
                 rejected(result)
-                assert result["error"]["code"] == code
+                # Every refusal says the session goes on, so a caller never reopens for nothing.
+                assert result["error"] == {"code": code, "session": "open"}
             result = await reader.dispatch("struct_layout", layout(handle, "Unknown"))
             assert result["status"] == "empty" and result["source"]["revision"] == 4 and not meter.lookups
             assert ("Broad", 100) not in meter.searches
@@ -196,7 +197,7 @@ def test_small_structure_reply_adds_only_the_field_total():
             result = await reader.dispatch("struct_layout", layout(handle))
         # The bytes as the MCP adapter writes them. Only the last two record keys are new.
         assert json.dumps(result, allow_nan=False, separators=(",", ":")) == (
-            '{"schema":"spt.tool-result/1","tool":"struct_layout","kind":"structure","status":"ok",'
+            '{"schema":"spt.tool-result/2","tool":"struct_layout","kind":"structure","status":"ok",'
             '"source":{"server":"example","repository":"Weather","program_path":"/v2/compass","revision":4},'
             '"records":[{"name":"Reading","size":4,"alignment":2,"fields":['
             '{"name":"row","offset":0,"type":"word2","size":2},'
@@ -267,15 +268,25 @@ def test_accept_ordinary_c_shapes_and_keep_the_session(change):
     lambda r: r["items"][0].update(size=True), lambda r: r["items"][0].pop("block"),
     lambda r: r["items"][0].update(address="no"), lambda r: r["items"][0].update(label=""),
 ])
-def test_malformed_repeated_or_drifting_page_stops_reader(change):
+def test_malformed_repeated_or_drifting_page_returns_no_rows(change):
     async def run():
-        async with Reader(Meter(change), "example", with_data=True) as reader:
+        meter = Meter(change)
+        async with Reader(meter, "example", with_data=True) as reader:
             handle = await open_saved(reader, FIRST)
             first = await reader.dispatch("defined_data", page(handle))
             assert first["status"] == "ok"
             next_page = await reader.dispatch("defined_data", page(handle, 2))
             rejected(next_page)
-            assert reader.stopped
+            # A reply naming another program ends the session. Other bad pages
+            # keep it, because the program still matches its saved revision.
+            ended = next_page["error"]["code"] == "PROGRAM_MISMATCH"
+            assert reader.stopped is ended and next_page["error"]["session"] == ("ended" if ended else "open")
+            if not ended:
+                assert next_page["error"] == {"code": "INCONSISTENT_RESULT", "reason": "validation_failed",
+                                              "session": "open"}
+                meter.change = None
+                retry = await reader.dispatch("defined_data", page(handle, 2))
+                assert retry["status"] == "ok" and retry["page"]["next_offset"] is None
     asyncio.run(run())
 
 

@@ -26,7 +26,6 @@ PROBES=(
     "secrets|gitleaks|GITLEAKS_VERSION|gitleaks version"
     "yara|yara|YARA_VERSION|yara --version"
     "osv-scanner|osv-scanner|OSV_SCANNER_VERSION|osv-scanner --version"
-    "gitnexus|gitnexus|GITNEXUS_VERSION|gitnexus --version"
     "ghidra-base|ghidra|GHIDRA_VERSION|/opt/ghidra/support/analyzeHeadless 2>&1 | head -n 2"
     "ghidra-mcp|ghidra-mcp|GHIDRA_MCP_REF|cat /opt/ghidra-mcp/.spt-source-revision"
 )

@@ -31,7 +31,7 @@ the component set. No task is selected by default.
 | `verify` | Inventory and checks included with every task | Compare the delivered files with a trusted inventory. |
 | [`reporting`](reporting-component.md) | Revision 1 validator, samples, schemas and six wheels | Accept a valid report and reject an invalid one. |
 | [`saved-jobs`](saved-job-components.md) | Revision 4 client, which adds reporting revision 1 | Import a saved export with its independent controls and reopen a citation without the reader. |
-| [`source-search`](source-component.md) | Revision 2 Git search, stdio agent server and example history. The server's SDK wheels are separate. | Search at two commits and check the cited line. No graph provider is needed. |
+| [`source-search`](source-component.md) | Revision 3 Git search, stdio agent server and example history. The server's SDK wheels are separate. | Search at two commits and check the cited line. No graph provider is needed. |
 | [`ghidra-reader`](reader-component.md) | One reader image with profile, receipt, tools and sample | Load explicitly and check a local example offline. Verify shared server access separately. |
 
 Choose a task alongside `verify`. The reader alone does not include saved
@@ -65,7 +65,7 @@ rollback. Never use a preview as an installation catalog.
   The saved client uses Python's SQLite module. It needs no FTS5 extension.
   `sender.image_recipes` is empty for file-only plans. For
   the reader follow the [isolated build procedure](ghidra-reader.md).
-* `comparison` lists the 32 literal Make names and their direct Make
+* `comparison` lists the 26 literal Make names and their direct Make
   prerequisites. It also lists the alternate recipes for Rocky Native, the
   reader and the [staged Python parent](offline-python-runtime.md), plus
   the external browser pinned in frontend qualification.

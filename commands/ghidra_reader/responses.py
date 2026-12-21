@@ -19,7 +19,22 @@ _SOURCE = _object(server=_TEXT, repository=_TEXT, program_path=_TEXT, revision=_
 _PAGE = _object(offset=_NUMBER, limit={**_POSITIVE, "maximum": 20}, total=_NUMBER,
                 function_count=_NUMBER, import_count=_NUMBER,
                 next_offset={"type": ["integer", "null"], "minimum": 0})
-_ERROR = _object(code={"type": "string", "pattern": r"^[A-Z][A-Z0-9_]*(?![\s\S])"})
+# Fixed sub-codes for error.reason. Never raw upstream, Java or bridge text.
+REASONS = (
+    "mcp_tool_error", "invalid_envelope", "provider_error", "provider_status", "provider_timeout",
+    "nested_marker", "invalid_json", "invalid_response", "upstream_truncated", "response_too_large",
+    "validation_failed", "timeout_exception", "connection_reset", "connection_error", "io_error",
+    "unexpected_exception",
+)
+_ERROR = {"type": "object", "required": ["code"], "additionalProperties": False, "properties": {
+    "code": {"type": "string", "pattern": r"^[A-Z][A-Z0-9_]*(?![\s\S])"},
+    "reason": {"enum": list(REASONS)},
+    # Whether later calls in this session still work.
+    "session": {"enum": ["open", "ended"]},
+}}
+# Only routes that cannot page return rows cut short by upstream, and they say so.
+_CUT_TOOLS = ("repositories", "browse")
+_CUT_PAGE = _object(returned=_NUMBER, total=_NULL, truncated_by={"const": "upstream"})
 _PROGRAM = _object(program_id=_TEXT, repository=_TEXT, program_path=_TEXT,
                    revision=_POSITIVE, function_count=_NUMBER, listed_function_count=_NUMBER,
                    import_count=_NUMBER, read_only={"type": "boolean", "const": True})
@@ -99,12 +114,18 @@ def output_schema(tool):
     records = {"type": "array", "items": record}
     if single or tool == "struct_layout":
         records["maxItems"] = 1
+    cut = tool in _CUT_TOOLS
+    page = _NULL
+    if tool in _PAGES:
+        page = {"anyOf": [_NULL, _PAGES[tool]]}
+    elif tool == "struct_layout":
+        page = {"anyOf": [_NULL, _LAYOUT_PAGE]}
+    elif cut:
+        page = {"anyOf": [_NULL, _CUT_PAGE]}
     schema = _object(
-        schema={"const": "spt.tool-result/1"}, tool={"const": tool}, kind={"const": kind},
-        status={"enum": ["ok", "empty", "partial", "error"]},
-        source={"anyOf": [_NULL, _SOURCE]}, records=records,
-        page={"anyOf": [_NULL, {**_PAGES, "struct_layout": _LAYOUT_PAGE}[tool]]}
-        if tool in _PAGES or tool == "struct_layout" else _NULL,
+        schema={"const": "spt.tool-result/2"}, tool={"const": tool}, kind={"const": kind},
+        status={"enum": ["ok", "empty", "partial", "error", *(["truncated"] if cut else [])]},
+        source={"anyOf": [_NULL, _SOURCE]}, records=records, page=page,
         error={"anyOf": [_NULL, _ERROR]},
     )
     success = {"error": _NULL}
@@ -112,6 +133,8 @@ def output_schema(tool):
         success["source"] = {"type": "object"}
     if tool in _PAGES:
         success["page"] = {"type": "object"}
+    if cut:
+        success["page"] = _NULL
     schema["$schema"] = "http://json-schema.org/draft-07/schema#"
     schema["oneOf"] = [
         {"properties": {**success, "status": {"const": "ok"}, "records": {"minItems": 1}}},
@@ -122,25 +145,43 @@ def output_schema(tool):
         schema["oneOf"].append(
             {"properties": {**success, "status": {"const": "empty"}, "records": {"maxItems": 0}}}
         )
+    if cut:
+        # Rows that upstream cut short. Never complete, so never "ok".
+        schema["oneOf"].append(
+            {"properties": {"status": {"const": "truncated"}, "page": _CUT_PAGE, "error": _NULL}}
+        )
     return deepcopy(schema)
 
 
-def response(tool, records=None, *, source=None, page=None, error=None, partial=False):
-    """Build a validated result. Failed and incomplete calls must withhold all rows."""
+def response(tool, records=None, *, source=None, page=None, error=None, partial=False,
+             reason=None, session=None, truncated=False):
+    """Build a validated result. Failed and incomplete calls must withhold all rows.
+
+    truncated marks rows that upstream cut short, on a route that cannot page.
+    """
     if not isinstance(tool, str) or tool not in _TOOLS:
         raise ValueError("unknown reader tool")
-    if not isinstance(partial, bool):
-        raise ValueError("expected a boolean partial flag")
+    if not isinstance(partial, bool) or not isinstance(truncated, bool):
+        raise ValueError("expected boolean flags")
     rows = [] if records is None else records
     status = "ok" if rows else "empty"
     if partial:
         status = "partial"
     elif error is not None:
         status = "error"
+    elif truncated:
+        status = "truncated"
+        page = {"returned": len(rows), "total": None, "truncated_by": "upstream"}
+    detail = None
+    if error is not None:
+        detail = {"code": error}
+        if reason is not None:
+            detail["reason"] = reason
+        if session is not None:
+            detail["session"] = session
     result = {
-        "schema": "spt.tool-result/1", "tool": tool, "kind": _TOOLS[tool][0], "status": status,
-        "source": source, "records": rows, "page": page,
-        "error": None if error is None else {"code": error},
+        "schema": "spt.tool-result/2", "tool": tool, "kind": _TOOLS[tool][0], "status": status,
+        "source": source, "records": rows, "page": page, "error": detail,
     }
     validate_result(tool, result)
     return deepcopy(result)
@@ -224,6 +265,10 @@ def validate_result(tool, result):
                     or (cursor is None) != (following >= page["total"])
                     or (cursor is not None and int(cursor.partition(".")[0]) != following)):
                 raise ValueError("inconsistent page boundaries")
+    if page is not None and tool in _CUT_TOOLS:
+        if len(rows) != page["returned"]:
+            raise ValueError("inconsistent returned count")
+        return
     if page is not None and tool == "defined_data":
         if len(rows) != page["returned"]:
             raise ValueError("inconsistent returned count")
