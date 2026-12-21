@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from scripts.qualify_gitnexus import git
+from scripts.source_sample import git
 from test_component_setup import ROOT, digest, entry, invoke, package, select
 
 
 GUIDE = "docs/tasks/source-component.md"
 ID = "source-search"
-VERSION = 2
+VERSION = 3
 
 
 def blocks(path):

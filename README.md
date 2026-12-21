@@ -28,10 +28,10 @@ bundle loader.
 | A previous installation | [Run `spt tasks` without the transfer drive](docs/tasks/receiver-tasks.md#come-back-without-the-transfer-drive) | Verify installed files and find the next check. [Compare a new delivery](docs/tasks/receiver-tasks.md#compare-a-later-delivery) to see missing parts and reusable prerequisites before updating. |
 | A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
 | A [build image](docs/tasks/native-ci.md), loaded or saved as `native.tar` | [List its packages](docs/tasks/package-list.md) and keep a list of the static libraries you link | [Check it for fixes offline](docs/tasks/vulnerability-check.md) every month, with the Grype database carried as a separate file. [Rebuild it from a local mirror](docs/tasks/offline-image-maintenance.md). |
-| A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify six offline jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
+| A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify the parent, schema-validator and the file jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
 | A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
-| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | [Trace callers](docs/tasks/source-calls.md). If using a [saved graph](docs/tasks/gitnexus-reuse.md), [check two known queries](docs/tasks/source-calls.md#check-two-known-queries-offline) separately. Keep the Git citations on a partial result. |
+| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | SPT has [no call graph](KNOWN_LIMITATIONS.md#no-call-graph). For callers and impact, search names with `search_source`, follow a function with `git log -L`, and compare two commits with the `diff` command of the [`source-diff`](docs/tasks/file-diff.md) file job. Keep the Git citations. |
 | A reader component | [Load the reader](docs/tasks/reader-component.md) | Check the sample, [open a saved revision](docs/tasks/ghidra-server.md), [compare two programs](docs/tasks/ghidra-data.md) or [resume a listing](docs/tasks/ghidra-recovery.md). |
 | A saved Ghidra function export and its independent controls | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [import the program](docs/tasks/program-import.md) | Reopen a citation locally. With an approved model, [resume a job](docs/tasks/program-job.md) and [measure retrieval](docs/tasks/program-relevance.md) before publishing. |
 | An existing [verified export and keyword index](docs/tasks/ghidra-export.md) | [Run a scheduled delivery offline](docs/tasks/saved-program-jobs.md) | Replay the job without re-encoding unchanged inputs. |
@@ -69,7 +69,7 @@ security-platform-toolchain/
 ├── images/                     # one sub-directory per tool image
 │   ├── base/                   # Ubuntu 24.04 base layer + shared scripts
 │   ├── schema-validator/       # validates emitted SPT JSON artifacts
-│   ├── result-normalizers/     # converts raw tool output to tool-result JSON
+│   ├── result-normalizers/     # worker for the convert file job (image retired)
 │   ├── c-cpp-analysis/         # clang-tidy, cppcheck, sanitizers (ASan/UBSan/TSan), scan-build, Valgrind/Helgrind, compiler hardening, libFuzzer
 │   ├── coverage-tools/         # gcovr/lcov coverage reports
 │   ├── harness-builder/        # generate/build/smoke harnesses
@@ -79,19 +79,18 @@ security-platform-toolchain/
 │   ├── replay-runner/          # crash replay + Valgrind
 │   ├── sbom/                   # Syft (CycloneDX / SPDX)
 │   ├── osv-scanner/            # OSV dependency scanning
-│   ├── secrets/                # Gitleaks (TruffleHog not qualified)
+│   ├── secrets/                # Gitleaks secret scanning
 │   ├── image-scanner/          # Grype image/filesystem scanning
 │   ├── re-lightweight/         # lightweight RE triage
 │   ├── yara/                   # YARA scanning
-│   ├── intel-ingest/           # offline intel ingestion
-│   ├── rag-indexer/            # derived RAG indexes
-│   ├── diff-impact/            # diff impact analysis
+│   ├── intel-ingest/           # worker for the export file job (image retired)
+│   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
+│   ├── diff-impact/            # worker for the diff file job (image retired)
 │   ├── dependency-review/       # lockfile/SBOM review against offline CVE index
 │   ├── ghidra-base/            # shared Ghidra runtime
 │   ├── ghidra-exporter/        # controlled Ghidra exports
 │   ├── ghidra-mcp/             # analyst/MCP Ghidra workflows
-│   ├── eval-runner/            # workflow/RAG evaluations
-│   ├── gitnexus/               # GitNexus CLI/MCP code intelligence graph
+│   ├── eval-runner/            # worker for the eval file job (image retired)
 │   ├── semgrep/                # Semgrep SAST
 │   ├── codeql/                 # CodeQL CLI
 │   ├── corpus-tools/           # AFL++ corpus minimise/merge/dedup
@@ -245,8 +244,8 @@ Smoke test levels:
 | Target | Purpose |
 |--------|---------|
 | `make verify-offline` | Image-only startup check. Every image starts with Docker networking disabled. |
-| `make functional-smoke` | Selected offline jobs with small fixtures and output checks. GitNexus requires staged Ladybug extensions from `DATA_DIR`. |
-| `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV, Ladybug, YARA, Semgrep, CodeQL, and intel datasets. |
+| `make functional-smoke` | Selected offline jobs with small fixtures and output checks. |
+| `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV, YARA, Semgrep, CodeQL, and intel datasets. |
 | `make offline-egress-audit` | Optional observable-egress audit. Re-runs offline functional smoke and scans generated logs for outbound attempt indicators, then writes audit evidence under `artifacts/offline-egress-audit/<TAG>/`. |
 
 ### Create an offline data bundle
@@ -424,6 +423,8 @@ The [shared schemas](schemas/) include these interfaces.
 | `tool-result.schema.json` | Normalised findings |
 | `capability.schema.json` | Definition of an offline batch task |
 | `spt-export.schema.json` | Draft evidence snapshot header and records |
+| `ghidra-verbose-record.schema.json` | Experimental verbose Ghidra export records |
+| `ghidra-verbose-manifest.schema.json` | Experimental verbose Ghidra export manifest and checkpoint |
 
 For text with traceable source bytes, [write and verify a sample export](docs/contributing/evidence-export.md).
 The example uses a local folder and requires no running service.
@@ -432,15 +433,19 @@ The example uses a local folder and requires no running service.
 
 ## Planned image phases
 
-The current platform spine is `base`, `schema-validator`, `result-normalizers`,
-`semgrep`, and `gitnexus`. The newer images have first-pass implementations so
+The current platform spine is `base`, `schema-validator` and `semgrep`. The
+newer images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
 1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `fuzzing`, `protocol-fuzzing`, `crash-triage`, `replay-runner`
 2. `sbom`, `osv-scanner`, `secrets`, `image-scanner`
-3. `re-lightweight`, `yara`, `intel-ingest`, `rag-indexer`, `diff-impact`
-4. `ghidra-base`, `ghidra-exporter`, `ghidra-mcp`, `eval-runner`, `codeql`, `symbolic`
+3. `re-lightweight`, `yara`
+4. `ghidra-base`, `ghidra-exporter`, `ghidra-mcp`, `codeql`, `symbolic`
+
+File jobs replace the retired `result-normalizers`, `intel-ingest`,
+`rag-indexer`, `diff-impact` and `eval-runner` images. See
+[MIGRATING-1.0.md](MIGRATING-1.0.md).
 
 `ghidra-exporter` should be the controlled batch producer for platform
 ingestion. `ghidra-mcp` should be a separate reusable local RE environment for

@@ -42,23 +42,6 @@ services:
     volumes:
       - artifacts:/artifacts
 
-  result-normalizers:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-result-normalizers:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/result-normalizers/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - NORMALIZER_INPUT=/artifacts/results
-      - NORMALIZER_FORMAT=auto
-    volumes:
-      - artifacts:/artifacts
-
   c-cpp-analysis:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-c-cpp-analysis:${TAG:-latest}
@@ -126,33 +109,6 @@ services:
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
 
-  intel-ingest:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-intel-ingest:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/intel-ingest/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
-  rag-indexer:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-rag-indexer:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/rag-indexer/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
-  diff-impact:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-diff-impact:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/diff-impact/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
   dependency-review:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-dependency-review:${TAG:-latest}
@@ -205,15 +161,6 @@ services:
         GHIDRA_MCP_REPO: ${GHIDRA_MCP_REPO:-https://github.com/bethington/ghidra-mcp.git}
         GHIDRA_MCP_REF: ${GHIDRA_MCP_REF:-v5.5.0}
 
-  eval-runner:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-eval-runner:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/eval-runner/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
   fuzzing:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-fuzzing:${TAG:-latest}
@@ -260,27 +207,6 @@ services:
       dockerfile: images/crash-triage/Dockerfile
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
-  gitnexus:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-gitnexus:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/gitnexus/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - NEXUS_URL=${NEXUS_URL:-}
-      - NEXUS_USER=${NEXUS_USER:-}
-      - NEXUS_PASS=${NEXUS_PASS:-}
-      - GIT_REPO=${GIT_REPO:-}
-      - GIT_REF=${GIT_REF:-HEAD}
-    volumes:
-      - ${WORKSPACE:-.}:/workspace
-      - artifacts:/artifacts
 
   semgrep:
     <<: *common

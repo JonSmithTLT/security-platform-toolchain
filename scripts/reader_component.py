@@ -106,7 +106,8 @@ def payload(with_recovery=False):
     for path in (
         "LICENSE", GUIDE, "docs/tasks/component-setup.md", "docs/tasks/linux-container-access.md",
         "docs/tasks/ghidra-reader.md", "docs/tasks/ghidra-server.md", "docs/tasks/ghidra-data.md",
-        "docs/tasks/ghidra-local.md", "docs/tasks/ghidra-export.md", "docs/contributing/ghidra-results.md",
+        "docs/tasks/ghidra-local.md", "docs/tasks/ghidra-export.md", "docs/tasks/ghidra-verbose-export.md",
+        "docs/contributing/ghidra-results.md",
         "docs/contributing/evidence-export.md", "scripts/reader_component.py", "scripts/image_component.py",
         "scripts/image_config_id.py", "scripts/check_runtime_mounts.py",
     ):

@@ -1,0 +1,137 @@
+# Moving from v0.1.2 to 1.0
+
+This guide lists what changes for users of v0.1.2 on `main` so far:
+scanner exit codes, TruffleHog's removal from `secrets`, five images
+replaced by file jobs, and GitNexus's removal with no replacement. A file
+job is a command that runs on ordinary files with CPython 3.11 and the
+reporting wheels. It needs no container.
+
+The guide grows as more changes land on `main`.
+
+## Before you start
+
+- Keep the v0.1.2 media, images and data until 1.0 passes your own
+  checks. To roll back, go back to them.
+- Never move or reuse an old tag for a 1.0 image. Give 1.0 new tags.
+- Old images cannot read results written by 1.0 units. Keep the results
+  each version wrote apart.
+
+## Set up the file jobs
+
+Follow [choose offline file jobs](docs/tasks/file-jobs.md) to install the
+jobs you need and to get the verified Bash array `jobs`. In a trusted
+checkout, with a CPython 3.11 environment that has the reporting wheels
+active, use this from the repository root instead:
+
+```bash
+jobs=(python3.11 -I -B scripts/file_jobs.py)
+"${jobs[@]}" list
+"${jobs[@]}" convert --help
+```
+
+Each job writes to a new folder given by `--artifacts`. It refuses a
+folder that exists, and a folder inside its input. Set `JOB_ID` in the
+environment to name the job in its report.
+
+## Exit codes
+
+| Image | v0.1.2 | 1.0 |
+|---|---|---|
+| `secrets` | Always 0 | 0 clean, 10 findings, 20 did not scan |
+| `osv-scanner` | Always 0 | 0 clean, 10 findings, 20 did not scan |
+| `image-scanner` | Always 0 | 0 clean, 10 findings, 20 did not scan |
+
+In v0.1.2 these three wrappers caught a failed scanner and ended with the
+report writer, so they exited 0 whether the scan was clean, found
+something or failed. Only `status` in `job-report.json` told them apart.
+In 1.0, gate on the exit code. Treat any other code, such as Docker's
+125, as "did not scan". Remove `|| true` and other code that ignores the
+exit code.
+
+The file jobs below exit 0 when the job succeeds and 1 when it fails,
+for example when a case fails, a report cannot be converted, or there is
+nothing to read. They exit 2 when they refuse to start, for example for
+an unknown flag or an output folder that exists. In v0.1.2,
+`run-result-normalizers`, `run-intel-ingest`, `run-rag-indexer` and
+`run-eval-runner` exited 0 even when the job failed.
+
+## Removed tools
+
+| Image | v0.1.2 | 1.0 |
+|---|---|---|
+| `secrets` | Ran Gitleaks and TruffleHog by default (`SECRETS_TOOLS=gitleaks,trufflehog`) | Runs Gitleaks only. A `SECRETS_TOOLS` value that names `trufflehog` is an unknown tool and exits 20 |
+
+To keep TruffleHog results, run TruffleHog outside SPT, save its JSONL as
+`raw/trufflehog.jsonl`, and convert it with `"${jobs[@]}" convert`. See
+[convert saved reports](docs/tasks/file-conversion.md).
+
+## Retired images and their file jobs
+
+These images are no longer built. Make and Compose have no target for
+them. Their Python workers stay in `images/<name>/`, because the file
+jobs run them.
+
+| v0.1.2 command | 1.0 command | Select in setup |
+|---|---|---|
+| `run-result-normalizers` in `spt-result-normalizers`, with `NORMALIZER_INPUT` and `NORMALIZER_FORMAT` | `"${jobs[@]}" convert --input PATH [--format KEY] --artifacts NEW_DIR` | `report-convert` |
+| `run-intel-ingest` in `spt-intel-ingest`, with `INTEL_INPUT`, `INTEL_DATASET` and `INTEL_VERSION` | `"${jobs[@]}" export --input PATH --dataset NAME --version LABEL --artifacts NEW_DIR` | `documents` |
+| `run-rag-indexer` in `spt-rag-indexer`, with `RAG_INPUT` | `"${jobs[@]}" index --input CHUNKS --chunks-sha256 DIGEST --artifacts NEW_DIR` | `documents` |
+| None in v0.1.2. Later builds of `spt-rag-indexer` had `search-documents` | `"${jobs[@]}" query --index DATABASE --index-sha256 DIGEST --chunks-sha256 DIGEST --query TEXT [--limit N] [--offset N]` | `documents` |
+| `run-diff-impact` in `spt-diff-impact`, with `TARGET_REPO`, `DIFF_BASE` and `DIFF_HEAD` | `"${jobs[@]}" diff --input DIR [--base REV] [--head REV] --artifacts NEW_DIR` | `source-diff` |
+| `run-eval-runner` in `spt-eval-runner`, with `EVAL_CASES` | `"${jobs[@]}" eval --cases FILE --artifacts NEW_DIR` | `qa-checks` |
+
+**Later rows go here.** Add a row to this table when an image is retired
+on `main`, and not before.
+
+What changes for each:
+
+- **convert.** `NORMALIZER_OUTPUT` and `NORMALIZER_SARIF_OUTPUT` have no
+  flag. Each converted report goes to `results/<tool>/tool-result.json`
+  and the SARIF file to
+  `results/result-normalizers/normalized/result-normalizers.sarif`, both
+  under `--artifacts`. Text that is not UTF-8 now fails the conversion.
+  See [convert saved reports](docs/tasks/file-conversion.md).
+- **export.** `--dataset` and `--version` are required. The old defaults
+  were `local` and `unknown`. The report gives `chunks_sha256`. See
+  [export a text snapshot](docs/tasks/file-documents.md).
+- **index.** Pass the approved chunk digest. A different file fails the
+  job. The report gives `index_sha256`.
+- **query.** Pass both digests. The reply is JSON on standard output.
+  It writes no artifact folder.
+- **diff.** Name the folder with `--input`. `--base` alone compares that
+  commit with `HEAD`. A folder without `.git` gives an inventory of its
+  files. See [check which paths changed](docs/tasks/file-diff.md).
+- **eval.** A case file with no cases now fails the job. See
+  [check a saved file](docs/tasks/file-evaluation.md).
+
+The results keep their v0.1.2 folder names, such as
+`results/diff-impact/raw/impact.json`. Check the `job-report.json`
+fields your scripts read, because the file jobs write their own reports.
+
+## Removed with no replacement
+
+GitNexus is removed. Its licence is noncommercial, and the LadybugDB
+search extensions it needs can no longer be fetched. SPT has
+[no call graph](KNOWN_LIMITATIONS.md#no-call-graph).
+
+| v0.1.2 | 1.0 |
+|---|---|
+| `run-gitnexus` in `spt-gitnexus`, with `GITNEXUS_MODE` | Removed. Make and Compose have no target for it |
+| `make gitnexus`, `make gitnexus-ladybug-smoke` and `make gitnexus-git-smoke` | Removed. The two smoke scripts were never shipped, so those targets could not run |
+| LadybugDB extensions under `ladybug-extensions/` in data bundles, set with `LADYBUG_EXTENSION*` | Removed. `make data-fetch` no longer fetches them |
+
+Instead:
+
+- For exact text, use [source-search](docs/tasks/source-search.md).
+- For callers and impact, search names with the `search_source` agent
+  tool, follow a function with `git log -L`, and compare two commits
+  with the `diff` command of the
+  [`source-diff`](docs/tasks/file-diff.md) file job
+  (`"${jobs[@]}" diff`). These read Git text only. None of them proves
+  a call.
+
+Later builds added the call checks `source_calls`, `source_readiness`
+and `source_prepared`, and the `--smoke gitnexus` option of
+`"${jobs[@]}" validate`. They are removed too. If you installed
+components from a later build, `source-search` is now revision 3 and
+the `report-directory` file job is revision 2.

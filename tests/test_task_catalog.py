@@ -70,7 +70,7 @@ def test_catalog_includes_only_declared_tasks(tmp_path):
     assert catalog["tasks"] == expected
     images = {p.parent.name for p in (ROOT / "images").glob("*/Dockerfile")}
     assert catalog["images"] == {name: f"registry.invalid/example/spt-{name}:fixture" for name in images}
-    assert {item["id"] for item in inventory["tools"]} >= {f"spt-{name}" for name in images}
+    assert {item["id"] for item in inventory["tools"]} == {f"spt-{name}" for name in images}
     assert catalog["images_without_tasks"] == sorted(images - {t["runtime"] for t in expected})
     for task in expected:
         assert task["id"] in summary and task["guide"] in summary

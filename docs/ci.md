@@ -70,26 +70,25 @@ real project. No image is published.
 
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on relevant pull
-requests. Check **Offline document search and Git comparisons** alongside
-the required SPT CI gate. A disposable Docker runner builds the base and
-Python runtime, then the document pair and diff image against each parent
-used by Compose and Make. It saves and reloads the three images on that
-runner, verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
-with networking disabled. A separate receiving process must find the right
-sentence and version in the saved database, including after a failed retry.
-The [Git check](tasks/diff-impact.md) verifies exact paths between two commits,
-local changes and an inventory. Clean results must have a numeric zero and
-invalid comparisons must fail.
+requests. Check **Offline parents and file jobs** alongside the required
+SPT CI gate. A disposable Docker runner builds the base and Python runtime
+parents, saves and reloads both on that runner and verifies their IDs. It
+then runs the [file jobs](tasks/file-jobs.md) inside the Python runtime,
+with networking disabled and a read-only copy of the job files:
+[conversion](tasks/file-conversion.md), [evaluation](tasks/file-evaluation.md),
+[path comparison](tasks/file-diff.md) between two commits and in a worktree,
+and [document export, index and query](tasks/file-documents.md). Each has a
+passing case and a case that must fail.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
 CPython 3.11, Git, pip and internet access for the build. The script stages just
 the core wheel lock, leaves local build images and prints the temporary
-directory containing reports. It publishes nothing. This covers the two
-parent choices and a same-engine round trip. Qualify the actual transfer
-and receiving user separately.
+directory containing reports. It publishes nothing. This covers both
+parents and a same-engine round trip. Qualify the actual transfer and
+receiving user separately.
 
-Also check **Offline Python parent and six jobs** on applicable pull requests.
+Also check **Offline Python parent and file jobs** on applicable pull requests.
 The [staged build](../.github/ci/qualify-python.sh) prepares both inputs
 on a connected host, exercises a wheel transfer through `spt init`, rejects
 an incorrect image ID, then uses local images and disables networking for
@@ -98,7 +97,7 @@ the immediate build receipt and checks real results and invalid cases.
 The workflow keeps the existing carrier comparison. The new job covers
 the core profile. The optional research and RAG libraries need separate
 [offline installation checks](tasks/wheel-components.md). The symbolic
-image remains unqualified. The GitNexus-only dispatch skips this job.
+image remains unqualified.
 
 Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
 x86-64 Docker host as a non-root user with the default BuildKit builder,
@@ -116,7 +115,8 @@ shared scripts or the schemas. Check **Secrets image build and offline scans**
 alongside the required SPT CI gate.
 
 The [script](../.github/ci/qualify-secrets.sh) builds the base and secrets
-images from the pull request's files. It then runs the image without network
+images from the pull request's files and checks that gitleaks is installed
+and TruffleHog is not. It then runs the image without network
 access, as the runner's user, with a read-only container and target, and
 checks the exit code and `job-report.json` of each case:
 
@@ -135,6 +135,62 @@ script prints the end of that case's console, log and raw report.
 To repeat, run `bash .github/ci/qualify-secrets.sh` from the repository root
 as a non-root user on a disposable Linux x86-64 Docker host with Git, jq and
 internet access for the build. It removes its images and files when it ends.
+
+## Scanner qualification
+
+Two workflows check the two dependency scanner images in the same way as the
+secrets image. They run on manual dispatch, [nightly](#nightly-qualification)
+and on pull requests that change their image, the base image, the shared
+scripts or the schemas. Check their jobs alongside the required SPT CI gate.
+Each script builds the base image and the scanner image from the pull
+request's files, then runs the image without network access, as the runner's
+user, with a read-only container and target. It checks the exit code,
+`job-report.json` and the tool result of each case.
+
+**Image scanner build and offline scans**, from the
+[image scanner workflow](../.github/workflows/image-scanner-qualification.yml)
+and [script](../.github/ci/qualify-image-scanner.sh). The build downloads the
+current Grype database into the [image](../images/image-scanner/README.md),
+so it needs internet access:
+
+- a folder with no package lists gives 0;
+- a `requirements.txt` with `requests==2.31.0` gives 10, and `requests` is in
+  the matches with a fix. The database changes every day, so the check counts
+  at least one match, not an exact number;
+- the same target with `IMAGE_SCAN_DB_WARN_DAYS=0` still gives 10, with
+  `grype_db_freshness` set to `warn` and a `warning` in the job report;
+- a target that does not exist, `IMAGE_SCAN_DB_MAX_AGE_DAYS=0`, a limit that
+  is not a number, and a database folder with no database each give 20 and a
+  reason. Grype does not run for the last three.
+
+The clean and findings cases also check `grype_db_built`,
+`grype_db_freshness`, `grype_db_schema`, `grype_db_archive_sha256`,
+`finding_count`, `fixable_count` and `results.fixable` in the job report. The
+cases that do not scan check the reason, and that the database fields are
+absent when no database was read.
+
+**OSV scanner build and offline scans**, from the
+[OSV scanner workflow](../.github/workflows/osv-scanner-qualification.yml)
+and [script](../.github/ci/qualify-osv-scanner.sh). The
+[image](../images/osv-scanner/README.md) needs OSV data mounted. The script
+makes a small data set with one made-up PyPI advisory for `requests` before
+2.32.0, in the layout that the data bundle fetcher writes, with its
+`metadata.json`:
+
+- `requests==2.32.4` gives 0;
+- `requests==2.31.0` gives 10 with one high finding, with the data in the
+  fetcher's layout and in OSV Scanner's own layout;
+- an npm lockfile that the data does not cover, a folder with only a
+  `conanfile.txt`, no data mounted, an empty data folder, and nothing mounted
+  at `/workspace` each give 20 and a reason, and no tool result.
+
+No case may look up a host name. Both checks publish nothing. When a case
+fails, the script prints the end of that case's console and log.
+
+To repeat, run `bash .github/ci/qualify-image-scanner.sh` or
+`bash .github/ci/qualify-osv-scanner.sh` from the repository root as a
+non-root user on a disposable Linux x86-64 Docker host with jq and internet
+access for the build. They remove their images and files when they end.
 
 ## Frontend qualification
 
@@ -162,7 +218,7 @@ Check the actual application and target user separately.
 
 ## Nightly qualification
 
-The seven qualification workflows also run every night on `main`. This catches
+The nine qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -176,10 +232,12 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
+| [Image scanner qualification](../.github/workflows/image-scanner-qualification.yml) | 03:53 |
+| [OSV scanner qualification](../.github/workflows/osv-scanner-qualification.yml) | 04:07 |
 
-The nightly image run covers **Offline Python parent and six jobs** and
-**Offline document search and Git comparisons**. The GitNexus check stays
-manual. A failed QA or chain run keeps its evidence as on pull requests.
+The nightly image run covers **Offline Python parent and file jobs** and
+**Offline parents and file jobs**. A failed QA or chain run keeps its evidence
+as on pull requests.
 
 GitHub limits scheduled runs:
 

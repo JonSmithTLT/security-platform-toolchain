@@ -582,6 +582,57 @@ def test_rocky8_repository_list_drops_credentials_and_queries():
     ]
 
 
+# The other Rocky 8 recipes: the option each gives dnf without site repository files, and the prefix of the lists
+# each writes. They keep their pinned base.
+UPGRADED_RECIPES = {
+    "images/base/Dockerfile.rocky8": ("", "rocky8-base"),
+    "images/fuzzing/Dockerfile.rocky8": ("--enablerepo=powertools", "qa-native"),
+    "images/protocol-fuzzing/Dockerfile.rocky8": ("", "qa-protocol"),
+}
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("ls") is None, reason="needs bash and ls")
+def test_other_rocky8_recipes_upgrade_from_the_site_repositories_when_given(tmp_path):
+    root = SCHEMAS.parent
+    native = _recipes()["images/c-cpp-analysis/Dockerfile.rocky8"].replace("\\\n", "")
+    redact = native.split("| awk '", 1)[1].split("' ", 1)[0]
+    empty, given = tmp_path / "empty", tmp_path / "given"
+    empty.mkdir()
+    given.mkdir()
+    (given / "site.repo").write_text("[site]\n")
+    for name, (option, prefix) in UPGRADED_RECIPES.items():
+        recipe = (root / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+        assert not any(line.replace(" ", "").lower().startswith("#syntax=") for line in recipe.splitlines()), name
+        froms = [line.split()[1] for line in recipe.splitlines() if line.startswith("FROM ")]
+        assert froms[0] == "scratch" and set(froms[1:]) == {ROCKY_BASE}, name
+        assert "\nFROM scratch AS site-repos\n" in recipe, name
+        runs = [run for run in _runs(recipe) if "dnf " in run]
+        assert len(runs) == 1, name
+        run = runs[0]
+        assert run.startswith("--mount=type=bind,from=site-repos,target=/run/site-repos \\\n"
+                              "    --mount=type=tmpfs,target=/run/site-dnf \\\n"), name
+        assert f"set -- {option}".rstrip() + " \\\n" in run, name
+        assert SITE_OPTIONS in run and "ls /run/site-repos/*.repo > /dev/null" in run, name
+        calls = re.findall(r"\bdnf (\S+ \S+)", run)
+        assert calls, name
+        for call in calls:
+            assert call == "clean all" or call.split()[1] == '"$@"', (name, call)
+        # The upgrade runs first, and the lists are written after it.
+        upgrade = run.index('dnf -y "$@" --setopt=install_weak_deps=False upgrade')
+        assert upgrade < run.index('dnf -y "$@" --setopt=install_weak_deps=False install'), name
+        assert upgrade < run.index(f"> /opt/spt/{prefix}-repos.txt") < run.index(f"rpm -qa > /opt/spt/{prefix}-rpms.txt")
+        assert f"test -s /opt/spt/{prefix}-repos.txt" in run, name
+        assert run.replace("\\\n", "").split("| awk '", 1)[1].split("' ", 1)[0] == redact, name
+        # A listing that fails must not fall back to the public mirrors.
+        script = _choice(run)
+        failed = _run_choice(script, "/run/site-repos", tmp_path / "missing")
+        assert failed.returncode != 0 and not failed.stdout and failed.stderr.startswith("ls: "), (name, failed.stderr)
+        default = _run_choice(script, "/run/site-repos", empty)
+        assert default.returncode == 0 and default.stdout == option + "\n", (name, default.stdout, default.stderr)
+        chosen = _run_choice(script, "/run/site-repos", given)
+        assert chosen.returncode == 0 and f"--setopt=reposdir={given}\n" in chosen.stdout, (name, chosen.stderr)
+
+
 def test_native_qualification_rebuilds_offline_and_keeps_the_public_update_check():
     workflow = (SCHEMAS.parent / ".github/workflows/native-qualification.yml").read_text(encoding="utf-8")
     assert "python scripts/qualify_native_build.py --engine docker --offline-rebuild" in workflow

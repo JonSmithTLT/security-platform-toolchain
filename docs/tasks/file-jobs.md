@@ -160,10 +160,10 @@ bash "$documents/examples/file-jobs/documents.sh" "$sample/publication" \
 Check `query.json` in the publication. A missing phrase must fail the
 pipeline. A direct query with no matches returns `empty`. Keep the
 previous publication until the new one passes. Use a new path on retry.
-The historical Docker example `re-export-rag.yaml` mounts exporter
-output at `/workspace` and supplies no chunk file to the indexer.
-Its optional step cannot prove this handoff. The file example accepts
-text. Saved Ghidra listings still use the separate saved-jobs workflow.
+The Docker example `re-export-rag.yaml` no longer has an index step,
+because the indexer image is retired. Export and index text with the
+file example above. Saved Ghidra listings still use the separate
+saved-jobs workflow.
 
 ## Review a set of files
 

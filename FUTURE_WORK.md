@@ -1,7 +1,7 @@
 # Future Work
 
 Working notes after the `0.1.1` offline bundle and restore validation, updated
-after `0.1.2` wheelhouse and gitnexus offline work.
+after `0.1.2` wheelhouse and offline work.
 
 ---
 
@@ -162,7 +162,7 @@ there is a concrete workflow that needs them.
   - Exclude or redact advisory PoC text, exploit commands, webshell snippets, and other AV/DLP-sensitive content.
   - Preserve reduced metadata useful for indexing and triage.
 - Split data bundle variants.
-  - Core: OSV, NVD, CISA KEV, CWE, CAPEC, ATT&CK, EPSS, YARA, Semgrep, CodeQL packs, Ladybug extensions.
+  - Core: OSV, NVD, CISA KEV, CWE, CAPEC, ATT&CK, EPSS, YARA, Semgrep, CodeQL packs.
   - Full: core plus GitHub Advisory DB and vendor advisories.
   - Sanitized: core plus redacted advisory/intel datasets.
 - Record source versions and commits more completely.
@@ -330,17 +330,11 @@ there is a concrete workflow that needs them.
   - Verify stack hash and dedup behavior.
 - Add corpus-tools functional fixtures with before/after corpus assertions.
 
-## GitNexus
+## Source graph
 
-- Keep the LadybugDB offline extension smoke in the main functional gate.
-  - Real git repo target.
-  - Git metadata path exercised.
-  - Ladybug extensions staged and loaded offline.
-  - Index artifact exists.
-  - No `extension.ladybugdb.com` fetch attempted.
-- Track upstream GitNexus changes that could break the build-time offline Ladybug patch.
-  - Patch should fail loudly if upstream code layout changes.
-  - Record GitNexus package version/source ref in job reports.
+- Add an SPT-owned source graph for callers and impact, built offline from
+  Git, so the call checks can return. See
+  [Known Limitations](KNOWN_LIMITATIONS.md#no-call-graph).
 
 ## Platform Quality
 

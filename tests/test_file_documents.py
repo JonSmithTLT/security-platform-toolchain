@@ -1,4 +1,4 @@
-"""Check local file jobs against the installed wrappers and real SQLite FTS5."""
+"""Check local file jobs against the workers they reuse and real SQLite FTS5."""
 
 import hashlib
 import json
@@ -81,7 +81,12 @@ def rows(path):
     return result
 
 
-def test_transfer_and_reopen_match_the_wrappers(installed, tmp_path):
+def worker(name, *args):
+    subprocess.run([sys.executable, "-I", "-B", ROOT / "images" / name / f"{name}.py", *args],
+                   check=True, capture_output=True, timeout=20)
+
+
+def test_transfer_and_reopen_match_the_workers(tmp_path):
     source = tmp_path / "release #1"
     source.mkdir()
     (source / "cobalt.txt").write_text("Only a filename match.", encoding="utf-8")
@@ -96,12 +101,12 @@ def test_transfer_and_reopen_match_the_wrappers(installed, tmp_path):
     assert report["chunks_sha256"] == read(chunks.with_name("ingest-manifest.json"))["chunks_sha256"] == sha
     assert (report["dataset"], report["dataset_version"], report["chunk_count"]) == ("true", "001", 22)
     assert note.read_bytes() == original.encode()
-    old = tmp_path / "legacy"
-    installed("run-intel-ingest", old, "file-example", INTEL_INPUT=str(source),
-              INTEL_DATASET="true", INTEL_VERSION="001")
-    expected = rows(old / INGEST / "chunks.jsonl")
+    old = tmp_path / "worker"
+    old.mkdir()
+    worker("intel-ingest", f"--input={source}", "--dataset=true", "--version=001",
+           "--chunks-out", old / "chunks.jsonl", "--manifest-out", old / "ingest-manifest.json")
+    expected = rows(old / "chunks.jsonl")
     assert rows(chunks) == expected
-    assert read(old / "job-report.json")["results"] == report["results"]
 
     indexed_report = job(indexed, chunks, sha=sha)
     database = indexed / INDEX / "rag-index.sqlite"
@@ -110,9 +115,9 @@ def test_transfer_and_reopen_match_the_wrappers(installed, tmp_path):
     assert receipt["index"] == str(database)
     assert indexed_report["index_sha256"] == db_sha and indexed_report["input_sha256"] == sha
     assert receipt["input_sha256"] == sha and indexed_report["document_count"] == 22
-    other = tmp_path / "legacy-index"
-    installed("run-rag-indexer", other, "file-example", RAG_INPUT=str(chunks))
-    assert read(other / "job-report.json")["results"] == indexed_report["results"]
+    worker("rag-indexer", f"--input={chunks}", "--sqlite-out", old / "rag-index.sqlite",
+           "--manifest-out", old / "rag-index-manifest.json")
+    assert read(old / "rag-index-manifest.json")["document_count"] == indexed_report["document_count"]
 
     # A receiver only needs the selected database and both approved digests.
     saved = tmp_path / "read only #1.sqlite"

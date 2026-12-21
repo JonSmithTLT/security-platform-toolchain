@@ -1,8 +1,9 @@
 # Known Limitations
 
-This file records limitations for `v0.1.2`. These are not blockers for the
-offline bundle release, but they should be understood before treating the bundle
-as a polished production distribution.
+This file records limitations for `v0.1.2` and for the changes made since then
+on the way to 1.0. These are not blockers for the offline bundle release, but
+they should be understood before treating the bundle as a polished production
+distribution.
 
 ## Version Pinning
 
@@ -10,20 +11,23 @@ as a polished production distribution.
   base image and package repository state at build time.
 - `HONGGFUZZ_REF` defaults to `master`; a release candidate should pin it to a
   commit SHA or release tag.
-- `GITNEXUS_SOURCE_COMMIT` defaults to `unknown` unless passed at build time.
 - Some data sources are time-sensitive and should be represented in generated
   bundle manifests and checksums.
 
-## GitNexus LadybugDB Patch
+## No call graph
 
-- `spt-gitnexus` applies a downstream patch to GitNexus
-  `dist/core/lbug/lbug-adapter.js`.
-- The patch enables path-based offline `LOAD EXTENSION` behavior for LadybugDB
-  `fts` and `vector` extensions and avoids online `INSTALL` fallback when
-  `GITNEXUS_OFFLINE=1` or `SPT_OFFLINE=1`.
-- The Docker build fails if the expected upstream patch targets are not found.
-- This should eventually become an upstream GitNexus feature, configuration
-  option, or documented patch with a source commit checksum.
+- GitNexus was removed. Its licence is noncommercial, and the LadybugDB search
+  extensions it needs can no longer be fetched.
+- Removed with it: the `spt-gitnexus` image and its Make targets, the call
+  checks `source_calls`, `source_readiness` and `source_prepared`, the
+  `--smoke gitnexus` option of `validate`, and the LadybugDB extensions in
+  data bundles.
+- For exact text, use [source-search](docs/tasks/source-search.md).
+- For callers and impact until a replacement lands, search names with the
+  `search_source` agent tool, follow a function with `git log -L`, and
+  compare two commits with the `diff` command of the
+  [`source-diff`](docs/tasks/file-diff.md) file job.
+  These read Git text only. None of them proves a call.
 
 ## honggfuzz
 
@@ -71,17 +75,19 @@ as a polished production distribution.
   their transitive dependencies. Scan lockfiles.
 - The image does not check the age of the database. The job report shows the
   fetch date when the fetcher's `metadata.json` is present.
-- The result normalizer reads both the flat and the OSV Scanner 2 report
-  shapes. Run over this image's results, it writes its own
-  `results/osv-scanner/tool-result.json` over the image's. It gives one
-  finding per OSV record, not per group of aliases, so two records that alias
-  each other give two findings where the image gives one. Its ids are hashes,
-  its `location.file` is the absolute path in the container, and it has no
-  `severity_known`. Keep a copy of the image's file if you need those.
+- The [`convert` file job](docs/tasks/file-conversion.md) reads both the flat
+  and the OSV Scanner 2 report shapes. Run over this image's results, it
+  writes its own `results/osv-scanner/tool-result.json` in its new artifacts
+  folder, and leaves the image's file alone. It gives one finding per OSV
+  record, not per group of aliases, so two records that alias each other give
+  two findings where the image gives one. Its ids are hashes, its
+  `location.file` is the absolute path in the scanner's container, and it has
+  no `severity_known`. Use the image's file if you need those.
 
 ## Rocky 8 Build Images
 
-- `images/c-cpp-analysis/Dockerfile.rocky8` and the
+- The Rocky 8 recipes (`images/base`, `images/c-cpp-analysis`, `images/fuzzing`
+  and `images/protocol-fuzzing`, file `Dockerfile.rocky8`) and the
   [project image template](examples/native-project-image/Dockerfile) need
   BuildKit (Docker 23 or later) or `podman build`. The legacy builder
   (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines, which take the

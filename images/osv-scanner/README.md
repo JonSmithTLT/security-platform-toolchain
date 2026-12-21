@@ -58,6 +58,9 @@ the top-level `examples/` only), `g:` globs (`g:**/fixtures` skips every
 Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 "did not scan".
 
+The [scanner qualification](../../docs/ci.md#scanner-qualification) builds this
+image and checks these codes on each relevant pull request and every night.
+
 The image gives 20 when:
 
 - the folder is missing, empty, not readable, or nothing is mounted;

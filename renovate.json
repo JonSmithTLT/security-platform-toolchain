@@ -148,17 +148,6 @@
       ],
       "depNameTemplate": "anchore/syft",
       "datasourceTemplate": "github-releases"
-    },
-    {
-      "customType": "regex",
-      "fileMatch": [
-        "^images/.+/Dockerfile$"
-      ],
-      "matchStrings": [
-        "ARG TRUFFLEHOG_VERSION=(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "trufflesecurity/trufflehog",
-      "datasourceTemplate": "github-releases"
     }
   ]
 }

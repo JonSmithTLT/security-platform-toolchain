@@ -1,4 +1,4 @@
-"""Compare real file jobs with the installed diff wrapper on private fixtures."""
+"""Run the real diff file job on private fixtures."""
 
 import json
 import os
@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from scripts import check_smoke_job as smoke
-from scripts import qualify_diff as sample
+from scripts import qualify_file_jobs as sample
 
 
 CLI = Path(__file__).resolve().parents[1] / "scripts/file_jobs.py"
@@ -47,21 +47,7 @@ def verify(repo, out, mode, expected, *refs):
     return report
 
 
-def compare_wrapper(installed, repo, out, report, **refs):
-    legacy = out.with_name("old-" + out.name)
-    proc = installed("run-diff-impact", legacy, "paths", TARGET_REPO=str(repo), check=False, **refs)
-    assert proc.returncode == report["exit_code"]
-    old = json.loads((legacy / "job-report.json").read_bytes())
-    for key in old.keys() - {"timestamp", "duration_seconds"}:
-        assert report[key] == old[key]
-    if proc.returncode:
-        assert not (legacy / RAW).exists()
-        return
-    for filename in ("impact.json", "changed-files.txt"):
-        assert (out / RAW / filename).read_bytes() == (legacy / RAW / filename).read_bytes()
-
-
-def test_commit_pair_and_local_work_are_distinct(tmp_path, installed):
+def test_commit_pair_and_local_work_are_distinct(tmp_path):
     repo = tmp_path / 'project "one"'
     first, last = sample.history(repo)
     verify(repo, tmp_path / "clean", "working-tree", [])
@@ -74,17 +60,16 @@ def test_commit_pair_and_local_work_are_distinct(tmp_path, installed):
     pair = tmp_path / "one pair"
     report = verify(repo, pair, "commits", sample.CHANGED, "--base", "HEAD~1", "--head", last)
     assert (report["results"]["base_commit"], report["results"]["head_commit"]) == (first, last)
-    compare_wrapper(installed, repo, pair, report, DIFF_BASE="HEAD~1", DIFF_HEAD=last)
     dirty = tmp_path / "local"
     names = [*sample.WORKING, "unchanged.txt", "β staged.txt"]
-    compare_wrapper(installed, repo, dirty, verify(repo, dirty, "working-tree", names))
+    verify(repo, dirty, "working-tree", names)
     assert (repo / ".git/index").read_bytes() == before
     verify(repo, tmp_path / "same", "commits", [], "--base", last)
     verify(repo, tmp_path / "missing", None, None, "--base", "no-such-commit")
     verify(repo, tmp_path / "head-only", None, None, "--head", first)
 
 
-def test_loose_files_and_failed_comparisons(tmp_path, installed):
+def test_loose_files_and_failed_comparisons(tmp_path):
     repo = tmp_path / "copy"
     repo.mkdir()
     verify(repo, tmp_path / "empty", None, None)
@@ -94,10 +79,7 @@ def test_loose_files_and_failed_comparisons(tmp_path, installed):
     out = tmp_path / "inventory"
     report = verify(repo, out, "inventory", ["app.py", "requirements.txt"])
     smoke.check_fixture("diff-impact", out, report)
-    compare_wrapper(installed, repo, out, report)
-    refused = tmp_path / "no-git"
-    failure = verify(repo, refused, None, None, "--base", "HEAD")
-    compare_wrapper(installed, repo, refused, failure, DIFF_BASE="HEAD")
+    verify(repo, tmp_path / "no-git", None, None, "--base", "HEAD")
     (repo / "line\nbreak").write_bytes(b"data")
     verify(repo, tmp_path / "newline", None, None)
 

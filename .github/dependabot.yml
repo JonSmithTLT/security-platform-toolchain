@@ -17,7 +17,8 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 2
+    # One open PR for each of the five groups below.
+    open-pull-requests-limit: 5
     versioning-strategy: lockfile-only
     commit-message:
       prefix: deps
@@ -90,6 +91,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 1
+    # Odd Node majors never become LTS. Docker ranges use Bundler syntax: "~> 25.0" is any 25.x.
+    ignore:
+      - dependency-name: library/node
+        versions: ["~> 23.0", "~> 25.0", "~> 27.0", "~> 29.0"]
     commit-message:
       prefix: deps
     labels:
@@ -101,6 +106,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # The Rocky images stay on Rocky Linux 8. A new major is a platform move, not a routine update.
+    ignore:
+      - dependency-name: library/rockylinux
+        versions: [">= 9"]
     commit-message:
       prefix: deps
     labels:
@@ -112,6 +121,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # The Python images move to 3.12 next. Later minors need their own platform change.
+    ignore:
+      - dependency-name: python
+        versions: [">= 3.13"]
     commit-message:
       prefix: deps
     labels:

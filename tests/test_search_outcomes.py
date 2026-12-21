@@ -1,7 +1,8 @@
-"""Exercise the shipped document wrappers and query CLI with real SQLite FTS5."""
+"""Exercise the document workers through the file jobs and the query worker with real SQLite FTS5."""
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -11,11 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from scripts import qualify_search as proof
+from scripts import qualify_file_jobs as proof
 
 
 ROOT = Path(__file__).resolve().parents[1]
+JOBS = ROOT / "scripts/file_jobs.py"
 SEARCH = ROOT / "images/rag-indexer/search-documents.py"
+EXAMPLES = {"ingest": ROOT / "examples/ingest-documents", "index": ROOT / "examples/index-documents"}
 
 
 def read(path):
@@ -26,18 +29,16 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def task(name):
-    return read(ROOT / f"catalog/capabilities/{name}-documents.json")
-
-
-def run(installed, name, out, source, count):
-    spec = task(name)
-    tool = spec["runtime"]
-    key = "chunk_count" if name == "ingest" else "document_count"
-    env = {**spec["environment"], "INTEL_INPUT" if name == "ingest" else "RAG_INPUT": str(source)}
+def run(name, out, source, count, dataset=proof.DATASET, version=proof.VERSION):
+    tool, key = ("intel-ingest", "chunk_count") if name == "ingest" else ("rag-indexer", "document_count")
+    if name == "ingest":
+        command = ["export", "--dataset", dataset, "--version", version]
+    else:
+        command = ["index", "--chunks-sha256", digest(source) if source.is_file() else "0" * 64]
     job = f"example-{name}-{count}"
-    proc = installed(spec["command"][0], out, job, check=False, **env)
-    assert proc.returncode == (0 if count else 1), proc.stderr
+    proc = subprocess.run([sys.executable, "-I", "-B", JOBS, *command, "--input", source, "--artifacts", out],
+                          capture_output=True, text=True, timeout=20, env={**os.environ, "JOB_ID": job})
+    assert proc.returncode == (0 if count else 1), proc.stdout
     report = read(out / "job-report.json")
     assert (report["tool"], report["job_id"], report["exit_code"], report[key]) == (
         tool, job, proc.returncode, count,
@@ -45,9 +46,10 @@ def run(installed, name, out, source, count):
     assert report["status"] == report["results"]["status"] == ("success" if count else "failure")
     folder = out / "results" / tool
     assert read(folder / "tool-result.json") == report["results"]
-    if count:
-        for entry in spec["outputs"]:
-            assert (out / Path(entry["path"]).relative_to("/artifacts")).is_file()
+    names = ("chunks.jsonl", "ingest-manifest.json") if name == "ingest" else (
+        "rag-index.sqlite", "rag-index-manifest.json")
+    for item in names:
+        assert (folder / "raw" / item).is_file() == bool(count)
     return folder / "raw"
 
 
@@ -68,7 +70,7 @@ def query(database, sha, phrase, *options, error=None):
     return data
 
 
-def test_real_search_returns_the_selected_text_and_source(installed, tmp_path):
+def test_real_search_returns_the_selected_text_and_source(tmp_path):
     source = tmp_path / 'input "folder"'
     source.mkdir()
     note = source / "notes.md"
@@ -76,11 +78,11 @@ def test_real_search_returns_the_selected_text_and_source(installed, tmp_path):
     # Put the expected hit in the second chunk. The other file only has the token in its path.
     note.write_text("x" * 2400 + sentence + "\n", encoding="utf-8")
     (source / "cobalt.txt").write_text(proof.SOURCES["cobalt.txt"], encoding="utf-8")
-    ingest = run(installed, "ingest", tmp_path / "ingest", source, 3)
+    ingest = run("ingest", tmp_path / "ingest", source, 3)
     chunks = ingest / "chunks.jsonl"
     sha = digest(chunks)
     assert read(ingest / "ingest-manifest.json")["chunks_sha256"] == sha
-    index = run(installed, "index", tmp_path / "index", chunks, 3)
+    index = run("index", tmp_path / "index", chunks, 3)
     assert read(index / "rag-index-manifest.json")["input_sha256"] == digest(chunks) == sha
 
     # Reopen the database by itself in new processes.
@@ -107,38 +109,29 @@ def test_real_search_returns_the_selected_text_and_source(installed, tmp_path):
     assert digest(saved) == before
 
 
-def test_catalog_examples_and_failed_retries(installed, tmp_path):
+def test_examples_pass_and_fail(tmp_path):
     for name in ("ingest", "index"):
-        spec = task(name)
-        folder = ROOT / "images" / spec["runtime"]
-        assert f'CMD {json.dumps(spec["command"])}' in (folder / "Dockerfile").read_text()
-        guide = (ROOT / spec["guide"]).read_text()
-        assert all(example in guide for example in spec["examples"].values())
-        out = tmp_path / name
-        raw = run(installed, name, out, ROOT / spec["examples"]["accept"], 1)
-        before = {file.name: file.read_bytes() for file in raw.iterdir()}
-        run(installed, name, out, ROOT / spec["examples"]["reject"], 0)
-        assert before == {file.name: file.read_bytes() for file in raw.iterdir()}
-    accepted = ROOT / task("index")["examples"]["accept"]
+        accept = EXAMPLES[name] / ("accepted/releases/notes.md" if name == "ingest" else "accepted/chunks.jsonl")
+        reject = EXAMPLES[name] / ("rejected/empty.txt" if name == "ingest" else "rejected/chunks.jsonl")
+        raw = run(name, tmp_path / name, accept, 1)
+        run(name, tmp_path / f"{name}-rejected", reject, 0)
+    accepted = EXAMPLES["index"] / "accepted/chunks.jsonl"
     hit, = query(raw / "rag-index.sqlite", digest(accepted), "cobalt")["records"]
     assert hit == read(accepted)
-    assert hit["text"] == (ROOT / task("ingest")["examples"]["accept"]).read_text().strip()
+    assert hit["text"] == (EXAMPLES["ingest"] / "accepted/releases/notes.md").read_text().strip()
 
 
 @pytest.mark.parametrize("dataset,version", [("true", "001"), ("NaN", "null"), ("1e2", "NaN")])
-def test_dataset_labels_remain_strings_in_the_report(installed, tmp_path, dataset, version):
+def test_dataset_labels_remain_strings_in_the_report(tmp_path, dataset, version):
     out = tmp_path / "ingest"
-    source = ROOT / task("ingest")["examples"]["accept"]
-    installed("run-intel-ingest", out, "label-check", INTEL_INPUT=str(source),
-              INTEL_DATASET=dataset, INTEL_VERSION=version)
-    raw = out / "results/intel-ingest/raw"
+    raw = run("ingest", out, EXAMPLES["ingest"] / "accepted/releases/notes.md", 1, dataset, version)
     for record in (read(out / "job-report.json"), read(raw / "ingest-manifest.json"),
                    read(raw / "chunks.jsonl")):
         assert (record["dataset"], record["dataset_version"]) == (dataset, version)
 
 
 @pytest.mark.parametrize("name", ["ingest", "index"])
-def test_empty_or_missing_input_is_a_failed_job(installed, tmp_path, name):
+def test_empty_or_missing_input_is_a_failed_job(tmp_path, name):
     source = tmp_path / "empty"
     if name == "ingest":
         source.mkdir()
@@ -147,21 +140,21 @@ def test_empty_or_missing_input_is_a_failed_job(installed, tmp_path, name):
     else:
         source.write_bytes(b"\n  \n")
     for path in (source, tmp_path / "missing"):
-        raw = run(installed, name, tmp_path / f"out-{path.name}", path, 0)
+        raw = run(name, tmp_path / f"out-{path.name}", path, 0)
         assert not any(raw.iterdir())
 
 
-def test_bad_utf8_after_good_document_cannot_publish_a_prefix(installed, tmp_path):
+def test_bad_utf8_after_good_document_cannot_publish_a_prefix(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     (source / "a.md").write_text("first")
     (source / "b.txt").write_bytes(b"\xff")
-    raw = run(installed, "ingest", tmp_path / "out", source, 0)
+    raw = run("ingest", tmp_path / "out", source, 0)
     assert not any(raw.iterdir())
 
 
 @pytest.mark.parametrize("link", ["root", "ancestor", "file", "directory", "dangling"])
-def test_linked_inputs_cannot_publish_a_partial_import(installed, tmp_path, link):
+def test_linked_inputs_cannot_publish_a_partial_import(tmp_path, link):
     source = tmp_path / "source"
     source.mkdir()
     (source / "notes.md").write_text("readable sibling")
@@ -178,7 +171,7 @@ def test_linked_inputs_cannot_publish_a_partial_import(installed, tmp_path, link
         (source / "more.md").symlink_to(outside / ("other.md" if link == "file" else "missing"))
 
     out = tmp_path / "out"
-    raw = run(installed, "ingest", out, source, 0)
+    raw = run("ingest", out, source, 0)
     assert not any(raw.iterdir())
     assert "symbolic link" in (out / "logs/intel-ingest.log").read_text()
 
@@ -187,10 +180,9 @@ def test_linked_inputs_cannot_publish_a_partial_import(installed, tmp_path, link
     b"{", b"[]", {}, {"id": ""}, {"text": " "}, {"chunk_index": True},
     {"dataset_version": ""}, {"sha256": "0" * 64},
 ])
-def test_bad_line_cannot_replace_the_retained_database(installed, tmp_path, invalid):
-    accepted = ROOT / task("index")["examples"]["accept"]
-    out = tmp_path / "index"
-    raw = run(installed, "index", out, accepted, 1)
+def test_bad_line_fails_and_leaves_the_earlier_database(tmp_path, invalid):
+    accepted = EXAMPLES["index"] / "accepted/chunks.jsonl"
+    raw = run("index", tmp_path / "index", accepted, 1)
     before = {file.name: digest(file) for file in raw.iterdir()}
     if isinstance(invalid, dict):
         # An unchanged copy duplicates the original ID.
@@ -198,12 +190,19 @@ def test_bad_line_cannot_replace_the_retained_database(installed, tmp_path, inva
         invalid = json.dumps(row).encode()
     chunks = tmp_path / "invalid.jsonl"
     chunks.write_bytes(accepted.read_bytes().rstrip() + b"\n" + invalid + b"\n")
-    run(installed, "index", out, chunks, 0)
+    assert not any(run("index", tmp_path / "retry", chunks, 0).iterdir())
+    # The file job refuses an existing folder, so run the worker itself over the earlier database.
+    worker = subprocess.run(
+        [sys.executable, "-I", "-B", str(ROOT / "images/rag-indexer/rag-indexer.py"), f"--input={chunks}",
+         "--sqlite-out", str(raw / "rag-index.sqlite"), "--manifest-out", str(raw / "rag-index-manifest.json")],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert worker.returncode == 1, worker.stderr
     assert before == {file.name: digest(file) for file in raw.iterdir()}
 
 
-def test_old_or_damaged_database_cannot_return_a_hit(installed, tmp_path):
-    accepted = ROOT / task("index")["examples"]["accept"]
+def test_old_or_damaged_database_cannot_return_a_hit(tmp_path):
+    accepted = EXAMPLES["index"] / "accepted/chunks.jsonl"
     sha = digest(accepted)
     absent = tmp_path / "missing.sqlite"
     query(absent, sha, "ferry", error="INDEX_UNAVAILABLE")
@@ -212,7 +211,7 @@ def test_old_or_damaged_database_cannot_return_a_hit(installed, tmp_path):
         old.execute("CREATE VIRTUAL TABLE docs USING fts5(id,dataset,source_path,text)")
     query(absent, sha, "ferry", error="REBUILD_REQUIRED")
 
-    raw = run(installed, "index", tmp_path / "index", accepted, 1)
+    raw = run("index", tmp_path / "index", accepted, 1)
     db = raw / "rag-index.sqlite"
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("DELETE FROM metadata")

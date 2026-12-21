@@ -17,14 +17,12 @@ KNOWN_LICENSES = {
     "boofuzz": "GPL-2.0-or-later",
     "codeql": "LicenseRef-GitHub-CodeQL",
     "ghidra": "Apache-2.0",
-    "gitnexus": "UNKNOWN",
     "gitleaks": "MIT",
     "grype": "Apache-2.0",
     "honggfuzz": "Apache-2.0",
     "osv-scanner": "Apache-2.0",
     "semgrep": "LGPL-2.1-only",
     "syft": "Apache-2.0",
-    "trufflehog": "AGPL-3.0-only",
     "yara": "BSD-3-Clause",
 }
 

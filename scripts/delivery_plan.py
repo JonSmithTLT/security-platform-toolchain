@@ -12,11 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
     base python-wheelhouse-py311 frontend-node-toolchain python-runtime
-    schema-validator result-normalizers c-cpp-analysis coverage-tools harness-builder
+    schema-validator c-cpp-analysis coverage-tools harness-builder
     fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets
-    image-scanner re-lightweight yara intel-ingest rag-indexer diff-impact
-    dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner gitnexus
-    semgrep codeql corpus-tools symbolic
+    image-scanner re-lightweight yara dependency-review ghidra-base ghidra-exporter
+    ghidra-mcp semgrep codeql corpus-tools symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 ALTERNATES = (
@@ -62,7 +61,7 @@ TASKS = {
         ("Git in /usr/bin or /bin", "writable /tmp"),
         "Search the sample at two commits and reopen the cited line.",
         ("commands/source_git.py", "commands/source_search.py", "commands/source_mcp.py",
-         "scripts/qualify_gitnexus.py"),
+         "scripts/source_sample.py"),
     ),
     "ghidra-reader": Task(
         "reader-component", "Headless reader image, profile, receipt, tools and sample",
@@ -89,7 +88,7 @@ def pilot_ids() -> tuple[str, ...]:
 def pilot_versions(*, verify_version: int = 1, reader_version: int = 1) -> dict[str, int]:
     """Component revisions, distinct from tool versions and content digests."""
     versions = {"verify": verify_version, "reporting": 1, "saved-jobs": 4,
-                "source-search": 2, "ghidra-reader": reader_version}
+                "source-search": 3, "ghidra-reader": reader_version}
     for name, value in versions.items():
         if type(value) is not int or not 0 < value < 2**31:
             raise PlanError("VERSION", f"Choose a {name} revision from 1 through 2147483647.")

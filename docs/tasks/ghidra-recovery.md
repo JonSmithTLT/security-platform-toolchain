@@ -18,8 +18,10 @@ resume from.
    and [prove a local import](reader-component.md#prove-a-local-import).
    Keep that Bash session, `tools`, `image` and the `local_run` array.
 2. Read the installed `commands/ghidra_reader/compatibility.json`.
-   Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` adds
-   an optional private diagnostic report. This MINOR change preserves
+   Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` added
+   an optional private diagnostic report. Candidate `0.3.0-dev.1` added
+   local batch and analyst modes, and `0.4.0-dev.1` adds the experimental
+   [verbose export](ghidra-verbose-export.md). Each MINOR change preserves
    ordinary exports, progress, receipts and MCP results. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions
