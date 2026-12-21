@@ -179,43 +179,60 @@ def call_step(path, step):
     return lambda key: key["call_paths"][path]["chain"][step]
 
 
-# Each mutation sets fields of one item of the key. The first six are a review's examples.
+def setting(find, **fields):
+    return lambda key: find(key).update(fields)
+
+
+def swapping_label_paths(key):
+    label_named("reads")(key)["path"] = "g_store.stats.flushes"
+    label_named("flushes")(key)["path"] = "g_store.stats.reads"
+
+
+# Each mutation changes a hand-written column in a copy of the key, and names the reason the check
+# must give. The first six are a review's examples.
 MUTATIONS = {
-    "guard kind if to loop": (row_at("src/link.c", 19), {"guard": {"kind": "loop", "text": "!g_link.up", "line": 18}}),
-    "call line 41 to 40": (call_step(0, 1), {"line": 40}),
-    "pointer row path": (row_at("src/store.c", 15), {"path": "g_store.stats.reads"}),
-    "method alias to type": (row_at("src/store.c", 15), {"method": "type"}),
-    "label paths swapped": None,
-    "outer early exit": (row_at("src/link.c", 30), {"guard": {"kind": "early-exit", "text": "!(size == 0)", "line": 22}}),
-    "guard on a later line": (row_at("src/store.c", 29), {"guard": {"kind": "loop", "text": "i < arg", "line": 29}}),
-    "else for if": (row_at("src/conf.c", 21), {"guard": {"kind": "else", "text": "arg != 0", "line": 20}}),
-    "short circuit for if": (row_at("src/link.c", 42),
-                             {"guard": {"kind": "short-circuit", "text": "arg > 0", "line": 41}}),
-    "case label swapped": (row_at("src/pool.c", 14, "g_pool.stats.used"),
-                           {"guard": {"kind": "case", "text": "switch (up) case 1", "line": 13}}),
-    "guard dropped": (row_at("src/link.c", 13), {"guard": None}),
-    "pointee of another type": (row_at("src/store.c", 15), {"path": "g_link.stats.errors"}),
-    "pointer member target": (row_at("src/pool.c", 11, "g_pool.stats.used"), {"path": "g_pool.slot.used"}),
-    "field not in base": (row_at("src/dump.c", 16), {"configs": ["base", "trace"]}),
-    "global alias for alias": (row_at("src/store.c", 19), {"method": "global-alias"}),
-    "getter row as alias": (row_at("src/main.c", 34), {"method": "alias"}),
-    "macro naming another field": (row_at("src/pool.c", 22), {"path": "g_link.stats.sent", "expr": "g_link.stats.sent"}),
-    "label key": (label_named("tag"), {"path": "g_link.stats.err.size"}),
-    "indirect edge for direct": (call_step(1, 1), {"edge": "indirect"}),
+    "guard kind if to loop": (setting(row_at("src/link.c", 19), guard={"kind": "loop", "text": "!g_link.up", "line": 18}),
+                              "innermost loop"),
+    "call line 41 to 40": (setting(call_step(0, 1), line=40), "no direct call to fx_dispatch"),
+    "pointer row path": (setting(row_at("src/store.c", 15), path="g_store.stats.reads"),
+                         "does not end with the fields after the pointer"),
+    "method alias to type": (setting(row_at("src/store.c", 15), method="type"), "method type, but the source gives alias"),
+    "label paths swapped": (swapping_label_paths, "label reads: the key's printf argument is g_store.stats.reads"),
+    "outer early exit": (setting(row_at("src/link.c", 30), guard={"kind": "early-exit", "text": "!(size == 0)", "line": 22}),
+                         "not the last early exit"),
+    "guard on a later line": (setting(row_at("src/store.c", 29), guard={"kind": "loop", "text": "i < arg", "line": 29}),
+                              "innermost loop"),
+    "else for the if arm": (setting(row_at("src/conf.c", 21), guard={"kind": "else", "text": "!(arg != 0)", "line": 20}),
+                            "not in the else arm"),
+    "short circuit for if": (setting(row_at("src/link.c", 42), guard={"kind": "short-circuit", "text": "arg > 0", "line": 41}),
+                             "not the right operand of a short circuit"),
+    "case label swapped": (setting(row_at("src/pool.c", 14, "g_pool.stats.used"),
+                                   guard={"kind": "case", "text": "switch (up) case 1", "line": 13}),
+                           "innermost case label"),
+    "guard dropped": (setting(row_at("src/link.c", 13), guard=None), "an early exit comes before the row"),
+    "pointee of another type": (setting(row_at("src/store.c", 15), path="g_link.stats.errors"),
+                                "g_link.stats is not a store_stats"),
+    "pointer member target": (setting(row_at("src/pool.c", 11, "g_pool.stats.used"), path="g_pool.slot.used"),
+                              "g_pool.slot is not a pool_stats"),
+    "field not in base": (setting(row_at("src/dump.c", 16), configs=["base", "trace"]),
+                          "not a field in configuration base"),
+    "global alias for alias": (setting(row_at("src/store.c", 19), method="global-alias"), "the source gives alias"),
+    "getter row as alias": (setting(row_at("src/main.c", 34), method="alias"), "the source gives join"),
+    "macro naming another field": (setting(row_at("src/pool.c", 22), path="g_link.stats.sent", expr="g_link.stats.sent"),
+                                   "no macro on the line names the path"),
+    "label key": (setting(label_named("tag"), path="g_link.stats.err.size"), "printf argument is g_link.stats.err.tag"),
+    "indirect edge for direct": (setting(call_step(1, 1), edge="indirect"), "no indirect call to link_rx"),
 }
 
 
 @pytest.mark.parametrize("name", sorted(MUTATIONS))
 def test_key_checks_catch_a_changed_hand_written_column(name):
+    mutate, reason = MUTATIONS[name]
     key = copy.deepcopy(KEY)
-    if name == "label paths swapped":
-        label_named("reads")(key)["path"], label_named("flushes")(key)["path"] = (
-            "g_store.stats.flushes", "g_store.stats.reads")
-    else:
-        find, fields = MUTATIONS[name]
-        find(key).update(fields)
+    mutate(key)
     assert key != KEY
-    assert check_key.problems(key), name
+    found = check_key.problems(key)
+    assert any(reason in problem for problem in found), found
 
 
 # ---------------------------------------------------------------- compiler oracle
