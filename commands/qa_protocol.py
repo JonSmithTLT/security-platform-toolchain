@@ -896,6 +896,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
             index_start = 1
             prev_state: dict[str, Any] = {}
+            # An earlier job of this campaign ran out of cases: a resume then has nothing left to run.
+            already_exhausted = False
             state_file = args.state_dir / "protocol-state.json" if args.state_dir is not None else None
             if state_file is not None and state_file.is_symlink():
                 raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {state_file}")
@@ -934,6 +936,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     )
                 index_start = int(prev_state.get("last_case_index", 0)) + 1
                 resumed = hb.resumed = True
+                already_exhausted = prev_state.get("exhausted") is True
 
             hb.emit("starting")
 
@@ -949,7 +952,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             pcap_err = raw_dir / "tcpdump.stderr.log"
 
             target_log = raw_dir / "target.log"
-            if target_script is not None:
+            if target_script is not None and not already_exhausted:
                 target_env = qa_tools.clean_env(raw_dir)
                 with target_log.open("wb") as target_fh:
                     target_proc = subprocess.Popen(
@@ -965,7 +968,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         f"Protocol target failed to listen on {args.host}:{port}",
                     )
 
-            if args.pcap or args.require_pcap:
+            if (args.pcap or args.require_pcap) and not already_exhausted:
                 pcap_proc = _start_pcap(args.host, port, pcap_file, pcap_err)
                 time.sleep(0.25)
                 if pcap_proc is None:
@@ -999,8 +1002,6 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 allow_non_loopback=args.allow_non_loopback,
             )
 
-            hb.emit("running")
-
             def _proto_hb(_elapsed: float) -> None:
                 c_count, f_count = 0, 0
                 if progress_path.is_file() and not progress_path.is_symlink():
@@ -1017,25 +1018,36 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         pass
                 hb.emit("running", cases=c_count, failures=f_count)
 
-            print(
-                f"--- run boofuzz ({args.protocol} {args.host}:{port}, resumed={resumed}, index_start={index_start}, "
-                f"max_cases={args.max_cases or 'none'}, budget={args.timeout}s) ---",
-                file=log_stream,
-                flush=True,
-            )
-            rc, timed_out, sig, cancelled = qa_tools.run_managed(
-                campaign_cmd,
-                cwd=boofuzz_out,
-                env=qa_tools.clean_env(raw_dir),
-                timeout=args.timeout,
-                stdout_path=boofuzz_log,
-                cancel_event=cancel_event,
-                heartbeat_cb=heartbeat.guard(_proto_hb) if heartbeat.active else None,
-                heartbeat_interval=args.heartbeat_interval,
-                stop_grace_seconds=SESSION_STOP_GRACE_SECONDS,
-            )
-            qa_tools.echo_bounded(boofuzz_log, log_stream)
-            summary_data = _read_summary(boofuzz_out / SUMMARY_NAME)
+            if already_exhausted:
+                # No target, no session: the job ends as completed with 0 cases and exhausted: true.
+                rc, timed_out, sig, cancelled = 0, False, None, False
+                summary_data: dict[str, Any] = {
+                    "status": "ok", "test_case_count": 0, "failure_count": 0, "failing_case_ids": [],
+                    "last_case_index": index_start - 1, "exhausted": True,
+                }
+                print(f"--- campaign already exhausted at case {index_start - 1}: nothing left to run ---",
+                      file=log_stream, flush=True)
+            else:
+                hb.emit("running")
+                print(
+                    f"--- run boofuzz ({args.protocol} {args.host}:{port}, resumed={resumed}, "
+                    f"index_start={index_start}, max_cases={args.max_cases or 'none'}, budget={args.timeout}s) ---",
+                    file=log_stream,
+                    flush=True,
+                )
+                rc, timed_out, sig, cancelled = qa_tools.run_managed(
+                    campaign_cmd,
+                    cwd=boofuzz_out,
+                    env=qa_tools.clean_env(raw_dir),
+                    timeout=args.timeout,
+                    stdout_path=boofuzz_log,
+                    cancel_event=cancel_event,
+                    heartbeat_cb=heartbeat.guard(_proto_hb) if heartbeat.active else None,
+                    heartbeat_interval=args.heartbeat_interval,
+                    stop_grace_seconds=SESSION_STOP_GRACE_SECONDS,
+                )
+                qa_tools.echo_bounded(boofuzz_log, log_stream)
+                summary_data = _read_summary(boofuzz_out / SUMMARY_NAME)
             if summary_data.get("error_code"):
                 raise qa_tools.QAToolError(
                     str(summary_data["error_code"]), str(summary_data.get("message") or "campaign script failed")
@@ -1066,7 +1078,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 last_case_index = index_start + test_case_count - 1
             if not db_path.is_file() and test_case_count > 0:
                 raise qa_tools.QAToolError("BOOFUZZ_DB_MISSING", f"Boofuzz did not write {DB_NAME}")
-            if not cancelled and test_case_count <= 0:
+            exhausted = bool(summary_data.get("exhausted", False))
+            # A resume that finds no case left is the end of the campaign, not an error.
+            if not cancelled and test_case_count <= 0 and not (resumed and exhausted):
                 raise qa_tools.QAToolError("ZERO_TEST_CASES", "Boofuzz executed zero test cases")
 
             # Reaching the time budget is the planned end of the campaign, as in qa-native.
@@ -1082,6 +1096,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "failure_count": failure_count,
                 "budget_reached": budget_reached,
                 "last_case_index": last_case_index,
+                "exhausted": exhausted,
                 "target_unreachable": target_unreachable,
             }
             if state_file is not None:
@@ -1096,6 +1111,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         "run_count": int(prev_state.get("run_count", 0)) + 1,
                         "last_job_id": args.job_id,
                         "last_stop_reason": stop_reason,
+                        # A later --resume of an exhausted campaign ends at once, as completed.
+                        "exhausted": exhausted,
                         "updated_at": qa_tools.utc_now(),
                     },
                 )
@@ -1121,7 +1138,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "resumed": resumed,
                 "cancelled": cancelled,
                 "budget_reached": budget_reached,
-                "exhausted": bool(summary_data.get("exhausted", False)),
+                "exhausted": exhausted,
                 "forced_stop": bool(summary_data.get("forced_stop", False)),
                 "connect_retries": int(summary_data.get("connect_retries", 0)),
                 "target_unreachable": target_unreachable,
@@ -1146,6 +1163,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Stop reason: {stop_reason}" + (" (time budget reached)" if budget_reached else ""),
                     f"- Resumed: {resumed} (index_start={index_start}, last_case_index={last_case_index})",
                     f"- Test cases: {test_case_count}",
+                    f"- Case space exhausted: {exhausted}",
                     f"- Failures: {failure_count}",
                     f"- Target unreachable at the end: {target_unreachable}",
                     f"- Pcap status: {pcap_status}",
@@ -1158,10 +1176,14 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             report["cancelled"] = cancelled
             report["stop_reason"] = stop_reason
             tool_result["summary"].update(total=failure_count, high=failure_count)
+            notes: list[str] = []
+            if exhausted:
+                notes.append("no case left: the campaign is exhausted")
             report.update(
                 status="success",
                 exit_code=0,
-                message=f"protocol campaign {stop_reason} ({test_case_count} cases, {failure_count} failures, pcap={pcap_status})",
+                message=f"protocol campaign {stop_reason} ({test_case_count} cases, {failure_count} failures, "
+                f"pcap={pcap_status})" + "".join(f"; {note}" for note in notes),
             )
         except qa_tools.QAToolError as exc:
             report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))

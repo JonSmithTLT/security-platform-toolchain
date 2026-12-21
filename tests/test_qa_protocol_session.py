@@ -349,6 +349,13 @@ if behavior == "error":
 if behavior == "done":
     summary(3, False)
     sys.exit(0)
+if behavior == "done-exhausted":
+    summary(3, False, exhausted=True)
+    sys.exit(0)
+if behavior == "empty-exhausted":
+    # boofuzz had no case left after index_start.
+    summary(0, False, exhausted=True, failure_count=0, failing_case_ids=[])
+    sys.exit(0)
 if behavior == "unreachable":
     summary(3, True, target_unreachable=True, connect_retries=12)
     sys.exit(0)
@@ -506,6 +513,47 @@ def test_any_campaign_script_resumes_and_a_changed_script_is_refused(tmp_path, m
     assert rc == 0 and camp["resumed"] is True and camp["index_start"] == 4 and fake_child.calls[-1]["index_start"] == 4
     rc, report, _camp, beats = _run(tmp_path, monkeypatch, flags, script_text="def define_campaign(s, c): s.connect(1)\n")
     assert rc == 1 and report["error_code"] == "RESUME_MISMATCH" and beats[-1]["error_code"] == "RESUME_MISMATCH"
+
+
+def test_a_resume_of_an_exhausted_campaign_ends_as_completed(tmp_path, monkeypatch, fake_child):
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    fake_child.behavior = "done-exhausted"
+    rc, _report, camp, _beats = _run(tmp_path, monkeypatch, flags)
+    assert rc == 0 and camp["exhausted"] is True and camp["last_case_index"] == 3
+    saved = json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))
+    assert saved["exhausted"] is True and saved["last_stop_reason"] == "completed"
+    # The next jobs of the chain start no target and no session, and end as completed with 0 cases.
+    for run in (2, 3):
+        rc, report, camp, beats = _run(tmp_path, monkeypatch, flags)
+        assert rc == 0 and report["status"] == "success" and report["stop_reason"] == "completed", report
+        assert "exhausted" in report["message"]
+        assert camp["test_case_count"] == 0 and camp["exhausted"] is True and camp["resumed"] is True
+        assert camp["index_start"] == 4 and camp["last_case_index"] == 3
+        assert len(fake_child.calls) == 1
+        assert [b["state"] for b in beats] == ["starting", "completed"]
+        assert beats[-1]["exhausted"] is True and beats[-1]["test_case_count"] == 0
+        saved = json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))
+        assert saved["exhausted"] is True and saved["run_count"] == run and saved["last_case_index"] == 3
+
+
+def test_a_session_that_finds_no_case_left_on_a_resume_is_not_an_error(tmp_path, monkeypatch, fake_child):
+    # A window that ended on the campaign's last case leaves a state that does not say exhausted yet.
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    rc, _report, camp, _beats = _run(tmp_path, monkeypatch, flags)
+    assert rc == 0 and camp["exhausted"] is False
+    fake_child.behavior = "empty-exhausted"
+    rc, report, camp, beats = _run(tmp_path, monkeypatch, flags)
+    assert rc == 0 and report["stop_reason"] == "completed" and len(fake_child.calls) == 2
+    assert camp["test_case_count"] == 0 and camp["exhausted"] is True and camp["last_case_index"] == 3
+    assert beats[-1]["state"] == "completed" and beats[-1]["exhausted"] is True
+    assert json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))["exhausted"] is True
+    # A fresh campaign with no case at all is still an error.
+    rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [])
+    assert rc == 1 and report["error_code"] == "ZERO_TEST_CASES"
 
 
 def test_builtin_and_template_scripts_define_the_hook():
