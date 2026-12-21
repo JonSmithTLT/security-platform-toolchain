@@ -65,12 +65,12 @@ docker tag docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fe
 docker push registry.example.internal/rockylinux:8.10
 ```
 
-**Pin the digest that your registry reports.** It can differ from the public one: the public digest names a list of
-images for several platforms, and a push may keep only the image for this machine. `docker push` prints the digest
-on its last line, and this prints it again:
+**Pin the digest that your registry reports.** It can differ from the public one: Docker 26.1, for example, wrote
+the manifest in its own format and so gave it a new digest. `docker push` prints the digest on its last line, and
+this shows it again, as `Digest:`:
 
 ```bash
-docker buildx imagetools inspect registry.example.internal/rockylinux:8.10 --format '{{.Manifest.Digest}}'
+docker buildx imagetools inspect registry.example.internal/rockylinux:8.10
 ```
 
 ## Rebuild the build image
