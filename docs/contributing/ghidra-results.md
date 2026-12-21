@@ -156,7 +156,9 @@ does not include the two optional data routes.
 
 The session stays open after an error in one answered reply, if every
 open program still matches its pinned saved revision when the reader
-checks again. A timeout, a timeout status from upstream, a lost
+checks again. A nested `struct_layout` lookup that fails this way gives
+no error: its member is marked `lookup_failed`, after the same check of
+every open program. A timeout, a timeout status from upstream, a lost
 connection, an unknown failure or a failed recheck ends it. So does any
 error from the upstream step that opens the project, opens a program or
 closes a program, whether the call failed or its reply failed a check,

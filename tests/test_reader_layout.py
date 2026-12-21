@@ -9,7 +9,8 @@ import pytest
 from commands.ghidra_reader import definitions, responses, wire
 from commands.ghidra_reader.session import Reader
 from test_reader_data import Meter
-from test_reader_session import FIRST, open_saved, page, rejected
+from test_reader_errors import CANARY, Wired, raises, reply, text
+from test_reader_session import FIRST, SECOND, open_saved, page, rejected
 
 
 BLOCKS = 300
@@ -68,6 +69,8 @@ def expected_rows():
 class Catalog(Meter):
     """A program whose type inventory holds a large configuration structure."""
 
+    page_sizes = (100,)
+
     def __init__(self):
         super().__init__()
         self.layouts = []
@@ -85,7 +88,7 @@ class Catalog(Meter):
                       for n, k, s, c in types]
 
     def find_data_types(self, program, pattern, kind, offset, limit):
-        assert program in self.opened and limit == 100 and offset % limit == 0 and pattern
+        assert program in self.opened and limit in self.page_sizes and offset % limit == 0 and pattern
         assert kind in ("", "struct", "union", "typedef")
         self.searches.append((pattern, kind, offset))
         needle = pattern.lower()
@@ -397,10 +400,10 @@ def test_changed_layout_between_pages_gives_a_stale_cursor_and_keeps_the_session
             catalog.config[300]["name"] = "renamed"
             stale = await reader.dispatch("struct_layout", request(handle, cursor=cursor))
             rejected(stale)
-            assert stale["error"]["code"] == "CURSOR_STALE" and not reader.stopped
+            assert stale["error"] == {"code": "CURSOR_STALE", "session": "open"} and not reader.stopped
             # A cursor from another structure is also stale, and a cursor past the end is refused.
             other = await reader.dispatch("struct_layout", request(handle, "Inner", cursor=cursor))
-            assert other["error"]["code"] == "CURSOR_STALE"
+            assert other["error"] == {"code": "CURSOR_STALE", "session": "open"}
             fresh = await reader.dispatch("struct_layout", request(handle))
             past = "9999." + fresh["page"]["next_cursor"].partition(".")[2]
             assert (await reader.dispatch("struct_layout", request(handle, cursor=past)))["error"]["code"] \
@@ -492,3 +495,167 @@ def test_the_record_says_whether_it_holds_the_whole_layout():
         change(bad)
         with pytest.raises(ValueError, match=message):
             responses.validate_result("struct_layout", bad)
+
+
+class WiredCatalog(Catalog):
+    """A small Config with one Inner member. Each reply goes through the real decoder, and a fault can change it."""
+
+    page_sizes = (100, 20)
+    call = Wired.call
+
+    def __init__(self):
+        super().__init__()
+        self.faults, self.calls = {}, []
+        self.structs["Config"] = (8, [{"offset": 0, "size": 8, "type": "Inner", "name": "inner"}])
+        self.types[0]["size"] = 8
+
+
+# What the bridge can do to one reply: the change, the public code, the reason and whether the session goes on.
+REPLIES = {
+    "tool error": (lambda kw, r: reply(None, error=True), "UPSTREAM_FAILED", "mcp_tool_error", "open"),
+    "error": (lambda kw, r: {**r, "error": CANARY}, "UPSTREAM_FAILED", "provider_error", "open"),
+    "cut status": (lambda kw, r: {**r, "status": "partial"}, "UPSTREAM_FAILED", "upstream_truncated", "open"),
+    "cut flag": (lambda kw, r: {**r, "truncated": True}, "INCONSISTENT_RESULT", "upstream_truncated", "open"),
+    "bad json": (lambda kw, r: text("{" + CANARY), "INCONSISTENT_RESULT", "invalid_json", "open"),
+    "too large": (raises(wire.ProtocolError("RESPONSE_TOO_LARGE")), "INCONSISTENT_RESULT", "response_too_large",
+                  "open"),
+    "wrong size": (lambda kw, r: {**r, "size": 5}, "INCONSISTENT_RESULT", "validation_failed", "open"),
+    "missing key": (lambda kw, r: {k: v for k, v in r.items() if k != "fields"}, "INCONSISTENT_RESULT",
+                    "validation_failed", "open"),
+    "other program": (lambda kw, r: {**r, "program": "other"}, "PROGRAM_MISMATCH", None, "ended"),
+    "timeout status": (lambda kw, r: {**r, "status": "timeout"}, "UPSTREAM_FAILED", "provider_timeout", "ended"),
+    "timeout": (raises(TimeoutError(CANARY)), "TIMEOUT", "timeout_exception", "ended"),
+    "lost connection": (raises(ConnectionResetError(CANARY)), "UPSTREAM_FAILED", "connection_reset", "ended"),
+}
+
+
+def error(code, reason, session):
+    return {"code": code, **({"reason": reason} if reason else {}), "session": session}
+
+
+@pytest.mark.parametrize("name", sorted(REPLIES))
+def test_a_layout_error_says_why_and_whether_the_session_ended(name):
+    fault, code, reason, session = REPLIES[name]
+
+    async def run():
+        catalog = WiredCatalog()
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            catalog.faults["get_struct_layout"] = fault
+            result = await reader.dispatch("struct_layout", request(handle))
+            rejected(result)
+            assert result["error"] == error(code, reason, session) and CANARY not in str(result)
+            assert reader.stopped is (session == "ended")
+            catalog.faults.clear()
+            after = await reader.dispatch("struct_layout", request(handle))
+            assert after["status"] == "ok" if session == "open" else after["error"]["code"] == "SESSION_ENDED"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("name", sorted(REPLIES))
+def test_a_nested_lookup_keeps_the_session_for_the_same_errors(name):
+    fault, code, reason, session = REPLIES[name]
+
+    async def run():
+        catalog = WiredCatalog()
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            catalog.faults["get_struct_layout"] = lambda kw, r: fault(kw, r) if kw["struct_name"] == "Inner" else r
+            result = await reader.dispatch("struct_layout", request(handle, nested=True))
+            if session == "ended":
+                rejected(result)
+                assert result["error"] == error(code, reason, session) and reader.stopped
+                return
+            assert result["status"] == "ok" and result["error"] is None and not reader.stopped
+            assert result["records"][0]["fields"][0]["nested"] == {
+                "kind": "unknown", "type_path": None, "children": None, "reason": "lookup_failed", "next": None}
+            # The call on the type itself shows the error, as the guide says.
+            shown = await reader.dispatch("struct_layout", request(handle, "Inner"))
+            assert shown["error"] == error(code, reason, "open")
+            # That error drops the kept lookups, so the member can be read once the bridge recovers.
+            catalog.faults.clear()
+            again = await reader.dispatch("struct_layout", request(handle, nested=True))
+            assert again["records"][0]["fields"][0]["nested"]["kind"] == "struct"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failing", [True, False])
+def test_a_failed_nested_lookup_rechecks_every_open_program(failing):
+    async def run():
+        catalog = WiredCatalog()
+
+        def moved(kw, result):
+            for row in result["files"]:
+                if row["path"] == SECOND:
+                    row["latest_version"] = 5
+            return result
+
+        def inner(kw, result):
+            if kw["struct_name"] != "Inner":
+                return result
+            # The other program's saved revision moves while this lookup runs.
+            catalog.faults["list_project_files"] = moved
+            return {**result, "error": CANARY} if failing else result
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle, _ = await open_saved(reader, FIRST), await open_saved(reader, SECOND)
+            catalog.faults["get_struct_layout"] = inner
+            result = await reader.dispatch("struct_layout", request(handle, nested=True))
+            if failing:
+                rejected(result)
+                assert result["error"] == {"code": "REVISION_MISMATCH", "session": "ended"} and reader.stopped
+            else:
+                # Without an error the read confirms only its own program, like every other read.
+                assert result["status"] == "ok" and not reader.stopped
+            catalog.faults.clear()
+    asyncio.run(run())
+
+
+def test_a_refusal_does_not_hide_a_changed_program():
+    async def run():
+        catalog = Catalog()
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            catalog.fault = "newer"
+            stale = await reader.dispatch("struct_layout", request(handle, cursor="256." + "0" * 16))
+            assert stale["error"] == {"code": "REVISION_MISMATCH", "session": "ended"} and reader.stopped
+            catalog.fault = None
+    asyncio.run(run())
+
+
+def test_a_cut_type_search_is_split_for_the_named_type_but_not_for_members():
+    async def run():
+        catalog = WiredCatalog()
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            plain = await reader.dispatch("struct_layout", request(handle, "Inner"))
+            reader.types.clear()
+            # The bridge cuts every search reply of more than 20 rows.
+            catalog.faults["find_data_types"] = lambda kw, r: {**r, "truncated": True} if kw["limit"] > 20 else r
+            catalog.calls.clear()
+            assert await reader.dispatch("struct_layout", request(handle, "Inner")) == plain
+            assert [kw["limit"] for tool, kw in catalog.calls if tool == "find_data_types"] == [100, 20]
+            await reader.dispatch("struct_layout", request(handle))
+            catalog.calls.clear()
+            result = await reader.dispatch("struct_layout", request(handle, nested=True))
+            assert result["records"][0]["fields"][0]["nested"]["reason"] == "lookup_failed" and not reader.stopped
+            # One upstream call for the failed lookup, so the reply's budget counts real calls.
+            assert [kw["limit"] for tool, kw in catalog.calls if tool == "find_data_types"] == [100]
+    asyncio.run(run())
+
+
+def test_a_rejected_type_search_is_not_kept():
+    async def run():
+        catalog = WiredCatalog()
+
+        def misplaced(kw, result):
+            for row in result["data_types"]:
+                row["path"] = "/elsewhere"
+            return result
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            catalog.faults["find_data_types"] = misplaced
+            result = await reader.dispatch("struct_layout", request(handle))
+            assert result["error"] == error("INCONSISTENT_RESULT", "validation_failed", "open")
+            catalog.faults.clear()
+            assert (await reader.dispatch("struct_layout", request(handle)))["status"] == "ok"
+    asyncio.run(run())

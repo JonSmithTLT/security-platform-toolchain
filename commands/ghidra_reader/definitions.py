@@ -224,12 +224,15 @@ async def _resolve(client, path, cache, name, budget):
 
 
 def _failed(exc):
-    """A refusal or a malformed reply about one member type. Timeouts and identity errors still end the session."""
+    """An error in one answered reply about a member type: the errors that keep the session elsewhere.
+
+    Timeouts, lost connections and identity errors are not. They still end the session.
+    """
     if isinstance(exc, wire.ProtocolError):
-        return str(exc) in ("UPSTREAM_ERROR", "TOOL_ERROR") and exc.reason != "provider_timeout"
+        return exc.reason != "provider_timeout"
     if isinstance(exc, ReaderError):
         return str(exc) == "INCONSISTENT_RESULT"
-    return isinstance(exc, (KeyError, IndexError, TypeError))
+    return isinstance(exc, (ValueError, KeyError, IndexError, TypeError, AttributeError))
 
 
 async def _nested(client, path, cache, program_id, rows):
@@ -300,7 +303,9 @@ async def layout(client, source, name, *, program_id, cache, cursor=None, nested
         require(start < len(rows), "INVALID_ARGUMENT")
     chosen = rows[start:start + FIELD_PAGE]
     if nested:
-        chosen = await _nested(client, path, cache, program_id, chosen)
+        # The budget counts upstream calls, so use the client below the splitter:
+        # a cut nested reply is a failed lookup, not many smaller calls.
+        chosen = await _nested(client.client, path, cache, program_id, chosen)
     page = None
     if cursor is not None or len(rows) > FIELD_PAGE:
         end = start + len(chosen)

@@ -236,7 +236,14 @@ class Reader:
                                     "CURSOR_STALE"}:
                     raise
                 result = response(tool, source=source, error=str(exc), session="open")
-        await saved.confirm(self.client, program)
+        programs = [program]
+        if any(field.get("nested", {}).get("reason") == "lookup_failed"
+               for row in result["records"] for field in row.get("fields", ())):
+            # The reply hides an error in an answered nested lookup. As after any
+            # such error, every open program must still match its saved revision.
+            programs = list(self.opened.values())
+        for opened in programs:
+            await saved.confirm(self.client, opened)
         await saved.verify_open(self.client, self.opened.values())
         return result
 
@@ -288,6 +295,8 @@ class Reader:
             # matches its pinned saved revision.
             if answered and not self.stopped:
                 await self._recheck()
+                # A kept type search may hold the reply that failed. Ask again next time.
+                self.types.clear()
             else:
                 self.stopped = True
             return response(tool, error=code, reason=reason, session="ended" if self.stopped else "open",
