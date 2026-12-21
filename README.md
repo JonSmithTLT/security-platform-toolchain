@@ -27,7 +27,7 @@ bundle loader.
 | `spt`, `catalog.json` and `parts/` | [Choose a task](docs/tasks/receiver-tasks.md) with `spt init` | Review required parts, sizes and paths. After approval, run the first check in the installed guide. |
 | A previous installation | [Run `spt tasks` without the transfer drive](docs/tasks/receiver-tasks.md#come-back-without-the-transfer-drive) | Verify installed files and find the next check. [Compare a new delivery](docs/tasks/receiver-tasks.md#compare-a-later-delivery) to see missing parts and reusable prerequisites before updating. |
 | A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
-| A [build image](docs/tasks/native-ci.md), loaded or saved as `native.tar` | [List its packages](docs/tasks/package-list.md) and keep a list of the static libraries you link | [Check it for fixes offline](docs/tasks/vulnerability-check.md) every month, with the Grype database carried as a separate file. |
+| A [build image](docs/tasks/native-ci.md), loaded or saved as `native.tar` | [List its packages](docs/tasks/package-list.md) and keep a list of the static libraries you link | [Check it for fixes offline](docs/tasks/vulnerability-check.md) every month, with the Grype database carried as a separate file. [Rebuild it from a local mirror](docs/tasks/offline-image-maintenance.md). |
 | A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify six offline jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
 | A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
@@ -107,6 +107,7 @@ security-platform-toolchain/
 │   ├── jenkins/Jenkinsfile     # declarative pipeline
 │   ├── cron/run-toolchain.sh   # nightly cron driver
 │   ├── mcp/toolchain.mcp.json  # MCP tool-call manifest
+│   ├── sample-multimodule-project/  # modelled C/C++ build: root image vs build mode
 │   └── docker-compose/         # standalone compose example
 │
 └── offline-bundles/

@@ -245,26 +245,60 @@ def normalize_gitleaks(path: Path) -> tuple[str, dict[str, Any]]:
     return "gitleaks", tool_result("gitleaks", str(path), findings)
 
 
+def cvss_severity(score: Any) -> str | None:
+    """Map a CVSS base score, as OSV Scanner's max_severity gives it, to a severity."""
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return None
+    if value >= 9.0:
+        return "critical"
+    if value >= 7.0:
+        return "high"
+    if value >= 4.0:
+        return "medium"
+    return "low" if value > 0 else "info"
+
+
 def normalize_osv(path: Path) -> tuple[str, dict[str, Any]]:
     data = load_json(path)
     findings = []
     results = data.get("results", []) if isinstance(data, dict) else []
     for result in results:
-        package = result.get("package", {})
-        for vuln in result.get("vulnerabilities", []):
-            vuln_id = vuln.get("id") or "osv"
-            findings.append(
-                {
-                    "id": stable_id("osv", package.get("name"), vuln_id),
+        # OSV Scanner 2 nests packages under each source; older reports were flat.
+        source = result.get("source") if isinstance(result.get("source"), dict) else None
+        for entry in result.get("packages", [result]):
+            package = entry.get("package", {})
+            group_severity = {}
+            for group in entry.get("groups") or []:
+                for group_id in group.get("ids") or []:
+                    group_severity[group_id] = cvss_severity(group.get("max_severity"))
+            for vuln in entry.get("vulnerabilities", []):
+                vuln_id = vuln.get("id") or "osv"
+                # The group's highest CVSS score first, as the osv-scanner image does.
+                level = group_severity.get(vuln_id) or (vuln.get("database_specific") or {}).get("severity")
+                if source is None:
+                    finding_id = stable_id("osv", package.get("name"), vuln_id)
+                else:
+                    finding_id = stable_id(
+                        "osv", source.get("path"), package.get("ecosystem"), package.get("name"),
+                        package.get("version"), vuln_id,
+                    )
+                finding = {
+                    "id": finding_id,
                     "title": vuln.get("summary") or vuln_id,
-                    "severity": severity(vuln.get("database_specific", {}).get("severity"), "medium"),
+                    "severity": severity(level, "medium"),
                     "rule_id": vuln_id,
                     "cve": next((alias for alias in vuln.get("aliases", []) if str(alias).startswith("CVE-")), None),
                     "message": vuln.get("details") or vuln.get("summary") or "",
                     "references": [ref.get("url") for ref in vuln.get("references", []) if ref.get("url")],
                     "raw": {"package": package, "vulnerability": vuln},
                 }
-            )
+                if source is not None:
+                    finding["raw"]["source"] = source
+                    if source.get("path"):
+                        finding["location"] = location(source.get("path"))
+                findings.append(finding)
     return "osv-scanner", tool_result("osv-scanner", str(path), findings)
 
 

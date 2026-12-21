@@ -170,6 +170,24 @@ def test_expected_failures_need_their_own_evidence(tmp_path):
     with pytest.raises(ValueError, match="synthetic file"):
         smoke.check_fixture("secrets", tmp_path, secrets)
 
+    raw = tmp_path / "results/osv-scanner/raw/osv-scanner.json"
+    raw.parent.mkdir(parents=True)
+    group = {"ids": ["SPT-SMOKE-0001"], "aliases": ["SPT-SMOKE-0001"], "max_severity": "7.5"}
+    raw.write_text(json.dumps({"results": [{"packages": [{"groups": [group]}]}]}), encoding="utf-8")
+    finding = {"rule_id": "SPT-SMOKE-0001", "severity": "high", "location": {"file": "requirements.txt"}}
+    (raw.parent.parent / "tool-result.json").write_text(json.dumps({"findings": [finding]}), encoding="utf-8")
+    osv = {"exit_code": 10, "osv_scanner_exit_code": 1, "package_count": 1, "affected_package_count": 1,
+           "vulnerability_count": 1, "db_layout": "osv-scanner", "db_ecosystems": "PyPI"}
+    smoke.check_fixture("osv-scanner", tmp_path, osv)
+    for changed in ({"exit_code": 0}, {"exit_code": 20}, {"vulnerability_count": 2}, {"db_layout": "osv-scalibr"}):
+        with pytest.raises(ValueError, match="expected"):
+            smoke.check_fixture("osv-scanner", tmp_path, {**osv, **changed})
+    group["ids"] = ["OTHER-0001"]
+    raw.write_text(json.dumps({"results": [{"packages": [{"groups": [group]}]}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="fixture advisory"):
+        smoke.check_fixture("osv-scanner", tmp_path, osv)
+    assert smoke.expected_exit_code("osv-scanner") == 10 and "osv-scanner" in smoke.EXPECTED_FAILURES
+
     result = tmp_path / "results/replay-runner/normalized/replay-result.json"
     result.parent.mkdir(parents=True)
     report = {"crashes_total": 1, "crashes_reproduced": 1}

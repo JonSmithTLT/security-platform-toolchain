@@ -202,7 +202,7 @@ def test_expected_failure_is_explicit(tmp_path, installed):
     assert accepted["producer_status"] == "failure" and accepted["receipt_checked"] is False
 
 
-@pytest.mark.parametrize("name", ["secrets", "replay-runner", "normalizers", "c-cpp-analysis"])
+@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "replay-runner", "normalizers", "c-cpp-analysis"])
 def test_fixture_specific_coverage(tmp_path, installed, name):
     root = tmp_path / "incoming"
     job_id = f"functional-{name}"
@@ -212,6 +212,10 @@ def test_fixture_specific_coverage(tmp_path, installed, name):
         evidence = root / "results/secrets/raw/gitleaks.json"
         write(evidence, [{"File": "secrets.txt", "Secret": "REDACTED"}])
         wrong = [{"File": "other.txt", "Secret": "REDACTED"}]
+    elif name == "osv-scanner":
+        osv_producer(root, 10)
+        evidence = root / "results/osv-scanner/raw/osv-scanner.json"
+        wrong = {"results": [{"packages": [{"groups": [{"ids": ["OTHER-0001"]}]}]}]}
     elif name == "replay-runner":
         producer(root, job_id, name, status="failure", crashes_total=1, crashes_reproduced=1)
         evidence = root / "results/replay-runner/normalized/replay-result.json"
@@ -246,4 +250,25 @@ def test_secrets_smoke_needs_the_findings_exit_code(tmp_path, installed, code, v
     write(root / "results/secrets/raw/gitleaks.json", [{"File": "secrets.txt", "Secret": "REDACTED"}])
     installed("emit-artifact-manifest", root, job_id)
     summary = validate(root, tmp_path / "out", "--smoke", "secrets", code=0 if valid else 1)
+    assert bool(summary["contract_errors"]) is not valid
+
+
+def osv_producer(root, code):
+    finding = dict(id="osv-scanner:requirements.txt:PyPI/requests@2.31.0:SPT-SMOKE-0001", title="requests 2.31.0",
+                   severity="high", rule_id="SPT-SMOKE-0001", location={"file": "requirements.txt"})
+    result = dict(schema_version="1.0.0", tool="osv-scanner", findings=[finding])
+    producer(root, "functional-osv-scanner", "osv-scanner", primary=False, status="failure", exit_code=code,
+             osv_scanner_exit_code=1, package_count=1, affected_package_count=1, vulnerability_count=1,
+             db_layout="osv-scanner", db_ecosystems="PyPI", results=result)
+    write(root / "results/osv-scanner/tool-result.json", result)
+    write(root / "results/osv-scanner/raw/osv-scanner.json",
+          {"results": [{"packages": [{"groups": [{"ids": ["SPT-SMOKE-0001"]}]}]}]})
+
+
+@pytest.mark.parametrize("code,valid", [(10, True), (0, False), (20, False), (1, False)])
+def test_osv_smoke_needs_the_findings_exit_code(tmp_path, installed, code, valid):
+    root = tmp_path / "incoming"
+    osv_producer(root, code)
+    installed("emit-artifact-manifest", root, "functional-osv-scanner")
+    summary = validate(root, tmp_path / "out", "--smoke", "osv-scanner", code=0 if valid else 1)
     assert bool(summary["contract_errors"]) is not valid

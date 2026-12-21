@@ -41,6 +41,27 @@ jobs:
       - name: Check workflows, shell scripts, Dockerfiles and Python
         run: bash .github/ci/check.sh analyze
 
+  hidden-text:
+    name: Hidden text
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check files, commit messages and the pull request text
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: bash .github/ci/check.sh text
+
   contracts:
     name: Repository contracts
     runs-on: ubuntu-24.04
@@ -108,7 +129,7 @@ jobs:
   gate:
     name: SPT CI gate
     if: ${{ always() }}
-    needs: [secrets-scan, analysis, contracts]
+    needs: [secrets-scan, analysis, hidden-text, contracts]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -116,7 +137,9 @@ jobs:
         env:
           SCAN: ${{ needs.secrets-scan.result }}
           ANALYSIS: ${{ needs.analysis.result }}
+          HIDDEN: ${{ needs.hidden-text.result }}
           CONTRACTS: ${{ needs.contracts.result }}
         run: |
-          printf 'Gitleaks %s, source analysis %s, repository contracts %s\n' "$SCAN" "$ANALYSIS" "$CONTRACTS"
-          [[ "$SCAN" == success && "$ANALYSIS" == success && "$CONTRACTS" == success ]]
+          printf 'Gitleaks %s, source analysis %s, hidden text %s, repository contracts %s\n' \
+            "$SCAN" "$ANALYSIS" "$HIDDEN" "$CONTRACTS"
+          [[ "$SCAN" == success && "$ANALYSIS" == success && "$HIDDEN" == success && "$CONTRACTS" == success ]]

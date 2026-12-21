@@ -3,6 +3,8 @@
 import hashlib
 import io
 import json
+import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -453,6 +455,137 @@ def test_unit_sanitized_template_ships_only_in_the_rocky8_image():
     for legacy in (root / "images").glob("*/Dockerfile"):
         assert "templates-rocky8" not in legacy.read_text(encoding="utf-8")
     assert native_tools.TEMPLATE_SANITIZERS.keys() <= native_tools.SUPPORTED_ROCKY8_TEMPLATES
+
+
+ROCKY_BASE = ("docker.io/library/rockylinux:8.10@sha256:"
+              "d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b")
+SITE_OPTIONS = ("set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \\\n"
+                "            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log;")
+
+
+def _recipes():
+    root = SCHEMAS.parent
+    return {name: (root / name).read_text(encoding="utf-8")
+            for name in ("images/c-cpp-analysis/Dockerfile.rocky8", "examples/native-project-image/Dockerfile")}
+
+
+def test_rocky8_recipes_read_only_the_site_repositories_when_given():
+    for name, recipe in _recipes().items():
+        # A syntax line makes BuildKit fetch a frontend image, which an offline builder cannot.
+        assert not any(line.replace(" ", "").lower().startswith("#syntax=") for line in recipe.splitlines()), name
+        assert "\nFROM scratch AS site-repos\n" in recipe, name
+        runs = [run for run in _runs(recipe) if "dnf " in run]
+        assert runs, name
+        for run in runs:
+            assert run.startswith("--mount=type=bind,from=site-repos,target=/run/site-repos \\\n"
+                                  "    --mount=type=tmpfs,target=/run/site-dnf \\\n"
+                                  "    set -- --enablerepo=powertools \\\n"
+                                  "    && found=$(ls -A /run/site-repos) \\\n"
+                                  '    && if [ -n "$found" ]; then \\\n'), name
+            assert SITE_OPTIONS in run and 'ls /run/site-repos/*.repo > /dev/null' in run, name
+            # Every dnf call but the cleanup takes the options chosen above.
+            calls = re.findall(r"\bdnf (\S+ \S+)", run)
+            assert calls, name
+            for call in calls:
+                assert call == "clean all" or call.split()[1] == '"$@"', call
+
+
+def _runs(recipe):
+    """The text of each RUN instruction, up to its last continued line."""
+    runs = []
+    for part in recipe.split("\nRUN ")[1:]:
+        lines = part.splitlines()
+        end = next(index for index, line in enumerate(lines) if not line.endswith("\\"))
+        runs.append("\n".join(lines[:end + 1]))
+    return runs
+
+
+def _choice(run):
+    """The shell lines of a RUN that choose the options, followed by a line that prints them."""
+    start = run.index("set -- --enablerepo=powertools") if "set -- --enablerepo" in run else run.index("found=")
+    body = run[start:].split("\n    && dnf ")[0].split("\n    && python3.11 ")[0].removesuffix(" \\")
+    return body.replace("\\\n", "") + ' && printf "%s\\n" "$@"'
+
+
+def _run_choice(script, mount, folder):
+    return subprocess.run(["bash", "-c", script.replace(mount, str(folder))], capture_output=True, text=True)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("ls") is None, reason="needs bash and ls")
+def test_rocky8_recipes_stop_when_a_mount_cannot_be_listed(tmp_path):
+    choices = [(_choice(run), "/run/site-repos") for recipe in _recipes().values() for run in _runs(recipe)
+               if "from=site-repos" in run]
+    choices += [(_choice(run), "/run/wheels") for run in _runs(_recipes()["examples/native-project-image/Dockerfile"])
+                if "from=wheels" in run]
+    assert len(choices) == 3
+    empty, given = tmp_path / "empty", tmp_path / "given"
+    empty.mkdir()
+    given.mkdir()
+    (given / "site.repo").write_text("[site]\n")
+    for script, mount in choices:
+        # A listing that fails must not fall back to the public mirrors or PyPI.
+        failed = _run_choice(script, mount, tmp_path / "missing")
+        assert failed.returncode != 0 and not failed.stdout and failed.stderr.startswith("ls: "), failed.stderr
+        default = _run_choice(script, mount, empty)
+        assert default.returncode == 0, default.stderr
+        assert default.stdout == ("--enablerepo=powertools\n" if "site-repos" in mount else "\n"), default.stdout
+        chosen = _run_choice(script, mount, given)
+        assert chosen.returncode == 0, chosen.stderr
+        assert (f"--setopt=reposdir={given}\n" if "site-repos" in mount else "--no-index\n") in chosen.stdout
+
+
+def test_rocky8_base_is_a_build_argument_and_recorded():
+    recipe = _recipes()["images/c-cpp-analysis/Dockerfile.rocky8"]
+    assert f"\nARG ROCKY_IMAGE={ROCKY_BASE}\n" in recipe
+    assert [line.split()[1] for line in recipe.splitlines() if line.startswith("FROM ")] == [
+        "scratch", "${ROCKY_IMAGE}", "${ROCKY_IMAGE}"]
+    assert "printf '%s\\n' \"$ROCKY_IMAGE\" > /opt/spt/native-base.txt" in recipe
+    assert "> /opt/spt/native-repos.txt" in recipe
+    assert "chmod 0644 /opt/spt/native-rpms.txt /opt/spt/native-repos.txt" in recipe
+
+
+def test_project_template_takes_local_wheels_with_hashes():
+    recipe = _recipes()["examples/native-project-image/Dockerfile"]
+    assert "\nFROM scratch AS wheels\n" in recipe
+    assert "RUN --mount=type=bind,from=wheels,target=/run/wheels \\\n" in recipe
+    assert "set -- --no-index --find-links /run/wheels" in recipe
+    assert "--require-hashes --only-binary=:all: -r /src/tools.txt" in recipe
+
+
+@pytest.mark.skipif(shutil.which("awk") is None, reason="needs awk")
+def test_rocky8_repository_list_drops_credentials_and_queries():
+    recipe = _recipes()["images/c-cpp-analysis/Dockerfile.rocky8"].replace("\\\n", "")
+    program = recipe.split("| awk '", 1)[1].split("' ", 1)[0]
+    shown = "\n".join([
+        "Loaded plugins: builddep",
+        "Repo-id            : site",
+        "Repo-name          : Site BaseOS",
+        "Repo-baseurl       : https://user:pass@mirror.example.internal/rocky/BaseOS/os/?token=t, https://other/",
+        "Repo-id            : appstream",
+        "Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=AppStream-8",
+        "Repo-baseurl       : http://mirror.example.org/rocky/8.10/AppStream/x86_64/os/ (33 more)",
+        "Repo-id            : local",
+        "Repo-baseurl       : file:///run/site-repos/packages",
+        "Repo-id            : dated",
+        "Repo-baseurl       : file:///srv/repo@2026/os/",
+        "Repo-id            : at",
+        "Repo-baseurl       : https://user:p@ss@mirror.example.internal/a@b/#part",
+        "",
+    ])
+    listed = subprocess.run(["awk", program], input=shown, capture_output=True, text=True, check=True).stdout
+    assert sorted(listed.splitlines()) == [
+        "appstream https://mirrors.rockylinux.org/mirrorlist",
+        "at https://mirror.example.internal/a@b/",
+        "dated file:///srv/repo@2026/os/",
+        "local file:///run/site-repos/packages",
+        "site https://mirror.example.internal/rocky/BaseOS/os/",
+    ]
+
+
+def test_native_qualification_rebuilds_offline_and_keeps_the_public_update_check():
+    workflow = (SCHEMAS.parent / ".github/workflows/native-qualification.yml").read_text(encoding="utf-8")
+    assert "python scripts/qualify_native_build.py --engine docker --offline-rebuild" in workflow
+    assert "--enablerepo=powertools --quiet check-update" in workflow
 
 
 @pytest.mark.parametrize("bad_name", ["file.txt", "smoke.log", "../evil"])

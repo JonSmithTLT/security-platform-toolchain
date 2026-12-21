@@ -97,15 +97,16 @@ indicators, and scanner fixtures. See `SECURITY_NOTES.md`.
 Mount the data read-only into tools:
 
 ```bash
-docker run --rm --network none \
+mkdir -p artifacts
+docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v /opt/spt-data/sources/osv:/osv-db:ro \
   -v "$PWD/project:/workspace:ro" \
   -v "$PWD/artifacts:/artifacts" \
   "$REGISTRY/spt-osv-scanner:$TAG"
 ```
 
-The osv-scanner image's wrapper does not scan with its pinned version yet:
-see [Not working](../images/osv-scanner/README.md#not-working-the-wrapper-never-scans).
+The osv-scanner image exits 0 clean, 10 with findings and 20 when it did not
+scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/README.md).
 
 ## Recommended Sources
 
@@ -144,7 +145,7 @@ sources can be overridden through environment variables.
 | `CODEQL_IMAGE` | CodeQL image used for pack downloads. Default: `$REGISTRY/spt-codeql:$TAG` |
 | `CODEQL_USE_DOCKER` | Use Docker for CodeQL pack downloads when available. Default: `auto`; set `0` to force local `codeql` |
 | `OSV_FETCH_MODE` | OSV DB fetch mode. Default: `direct`; set `scanner` to use local `osv-scanner` |
-| `OSV_ECOSYSTEMS` | Optional space-separated OSV ecosystems to fetch. Default: all ecosystems from OSV |
+| `OSV_ECOSYSTEMS` | Optional comma-separated OSV ecosystems to fetch, for example `PyPI,npm`. Names can contain spaces, such as `Rocky Linux`. Default: all ecosystems from OSV |
 | `LADYBUG_EXTENSION_VERSION` | Backward-compatible single LadybugDB extension version. Default: `v0.15.0` |
 | `LADYBUG_EXTENSION_VERSIONS` | Space-separated LadybugDB extension versions. Default: `v0.15.0` |
 | `LADYBUG_EXTENSION_PLATFORM` | LadybugDB extension platform. Default: `linux_amd64` |
@@ -183,13 +184,15 @@ The API opens SQLite read-only and serves `/healthz`, `/metadata`,
 ## OSV Offline Cache
 
 The OSV fetcher downloads OSV ecosystem zip databases directly into the cache
-layout expected by OSV Scanner:
+layout of OSV Scanner 2.3 and earlier. The osv-scanner image also reads it:
 
 ```text
 data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
 ```
 
 Set `OSV_FETCH_MODE=scanner` to use a locally installed `osv-scanner` instead.
+Scanner mode needs OSV Scanner 2.3 or earlier and lockfiles in the current
+folder. With the osv-scanner image, use the default direct mode.
 
 ## GitNexus / LadybugDB Extensions
 

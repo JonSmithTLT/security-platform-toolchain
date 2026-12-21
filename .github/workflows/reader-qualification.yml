@@ -1,6 +1,9 @@
 name: Reader qualification
 
 on:
+  # Nightly on the default branch, staggered with the other qualifications. Times are UTC.
+  schedule:
+    - cron: '12 3 * * *' # 03:12
   workflow_dispatch:
   pull_request:
     paths:

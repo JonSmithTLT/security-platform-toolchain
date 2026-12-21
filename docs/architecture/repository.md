@@ -29,6 +29,61 @@ needs its associated check and guide in the same review. For a breaking
 change include the old and new invocation, data compatibility, migration
 and rollback steps. Record a rename separately from retiring an image.
 
+## Reasons live in the pull request
+
+Explain each change in its pull request description, under **Why** in the
+[template](../../.github/pull_request_template.md): the bug or need behind it,
+and how to tell it is still needed. Merge with a merge commit: it carries the
+pull request title and description, so `git log` shows the reason on any
+clone, offline too. A squash or rebase merge drops the description. Keep the
+reason for a check or guard there, not only in a review comment.
+
+Write the description from a file, for example `gh pr create --body-file
+FILE`. In a PowerShell string, backtick escapes such as `` `f `` and `` `r ``
+become control characters, which the hidden-text check rejects.
+
+## Hidden text
+
+Agents and reviewers read this repository's text. Hidden Unicode can show a
+reviewer one thing and give a model or a compiler another. The
+[check](../../scripts/check_agent_text.py) fails on:
+
+- bidi controls: U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F and U+061C;
+- zero-width characters: U+200B to U+200D, U+2060 and U+FEFF, including a byte order mark;
+- other invisible characters: the soft hyphen U+00AD, the Hangul fillers
+  U+115F, U+1160 and U+3164, U+180E, U+2061 to U+2064, U+206A to U+206F and
+  U+FFF9 to U+FFFB;
+- tag characters: U+E0000 to U+E007F;
+- control characters, except tab, LF and a CR that ends a line.
+
+It checks every tracked path name and every tracked file except symlinks and
+submodules. Files must be UTF-8. A file that is not fails with a hint: if it
+is binary, mark it `binary` or `-text` in `.gitattributes`. For such a path
+the check still reads the content when it is UTF-8, and skips it only when
+it is not. Each skipped path is printed, so a skip is never silent. One
+invalid byte makes a file count as binary, so review new `binary` and
+`-text` lines in `.gitattributes`.
+
+No tracked file needs an exception, so files have no allowlist. That includes
+emoji joined with U+200D. Write plain emoji or words instead.
+
+CI also checks the pull request's commit messages, title and description.
+They have one exception: U+200B directly after `@`. Dependabot writes it into
+the release notes it quotes, so that the mentions there notify no one, and
+the merge commit keeps that text. U+200B anywhere else still fails, and so
+does `@` followed by U+200B in a tracked file.
+
+Editing the title or description does not start a new run, and a re-run
+sees the old text. After fixing them, push again or close and reopen the
+pull request. The push run on `main` checks the merge commit as well.
+
+Run `python3 scripts/check_agent_text.py` from the repository root. Run
+`python3 scripts/check_agent_text.py --commits origin/main..HEAD` for your
+commit messages, and `--pr-text FILE` for a title and description you wrote
+to FILE. Findings name the code point, never the character. Tests make
+planted characters with `chr()`, so no hidden character is stored in the
+repository.
+
 ## Find the task list
 
 From the repository root, run `make tool-catalog` with the same `REGISTRY`

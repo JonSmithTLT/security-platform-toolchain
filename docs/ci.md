@@ -6,17 +6,19 @@
 |---|---|
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
 | Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. |
+| Hidden text | A bidi control, a zero-width, invisible or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description as they were when the run started. In messages and PR text, U+200B directly after `@` is allowed. Also a tracked file that is not UTF-8, unless its `text` attribute is unset. Every step runs, so one run reports every problem. See [hidden text](architecture/repository.md#hidden-text). |
 | Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
-| SPT CI gate | Any of the three jobs failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
+| SPT CI gate | Any of the four jobs failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
 
 This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
 
 ## Reader qualification
 
 The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
-runs on manual dispatch and pull requests matching its reader, profile,
-transfer, guide and test paths. Review **Linux Docker reader** alongside
-the required SPT CI gate when it runs.
+runs on manual dispatch, [nightly](#nightly-qualification) and on pull
+requests matching its reader, profile, transfer, guide and test paths.
+Review **Linux Docker reader** alongside the required SPT CI gate
+when it runs.
 
 The [script](../.github/ci/qualify-reader.sh) checks pinned inputs, builds
 with networking disabled for build steps and packs a [reader component](tasks/reader-component.md).
@@ -37,27 +39,42 @@ a fresh load. Server compatibility and site-specific UID mappings require
 ## Native qualification
 
 The separate [Native qualification workflow](../.github/workflows/native-qualification.yml)
-runs by request or when a pull request changes the Rocky 8 recipe, build
-context exclusions, example, command, report contracts, task guide or
-qualification checks. Review **Rocky 8 build and offline tests** alongside
-the required SPT CI gate when it runs.
+runs by request, [nightly](#nightly-qualification) or when a pull request
+changes the Rocky 8 recipe, build context exclusions, example, command,
+report contracts, task guide or qualification checks. Review **Rocky 8
+build and offline tests** alongside the required SPT CI gate when it runs.
 
 The Linux runner builds the opt-in image with network access, saves it,
 removes its temporary tag and loads the archive into the same Docker engine.
 It checks the image ID before running the [native CI example](tasks/native-ci.md)
 without network access inside Rocky 8. It then checks [build mode](tasks/native-build.md)
 with two other user IDs, and builds the example project image, which needs the network.
+Last, it [rebuilds both without network access](tasks/offline-image-maintenance.md#what-is-tested)
+from a local repository that holds the image's packages.
 This tests the archive round trip on one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
+
+## Sample project comparison
+
+The [sample project workflow](../.github/workflows/sample-project-comparison.yml)
+runs every Sunday at 04:53 UTC, by request, and when a pull request changes the
+[sample multi-module project](../examples/sample-multimodule-project/README.md), the Rocky 8 recipe and the
+files it copies, build context exclusions or build mode.
+It builds the Rocky 8 image, an old image that builds as root
+and a project image in build mode, which needs the network. It then builds the sample in both without network access,
+as two user IDs that the image does not know, and compares the build folders, file contents included. Four broken
+builds must fail, and a build with other compiler flags must fail the content check. The sample is modelled, not a
+real project. No image is published.
 
 ## Image qualification
 
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
-manual dispatch and relevant pull requests. Check **Offline document search and Git comparisons**
-alongside the required SPT CI gate. A disposable Docker runner builds the
-base and Python runtime, then the document pair and diff image against each
-parent used by Compose and Make. It saves and reloads the three images on that runner,
-verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
+manual dispatch, [nightly](#nightly-qualification) and on relevant pull
+requests. Check **Offline document search and Git comparisons** alongside
+the required SPT CI gate. A disposable Docker runner builds the base and
+Python runtime, then the document pair and diff image against each parent
+used by Compose and Make. It saves and reloads the three images on that
+runner, verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
 with networking disabled. A separate receiving process must find the right
 sentence and version in the saved database, including after a failed retry.
 The [Git check](tasks/diff-impact.md) verifies exact paths between two commits,
@@ -93,9 +110,9 @@ follow the [offline procedure](tasks/offline-python-runtime.md).
 ## Frontend qualification
 
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
-runs on manual dispatch and relevant pull requests. Check **Offline frontend
-build and Chromium** alongside the required SPT CI gate. The workflow
-prepares two [component deliveries](tasks/frontend-components.md).
+runs on manual dispatch, [nightly](#nightly-qualification) and on relevant
+pull requests. Check **Offline frontend build and Chromium** alongside the
+required SPT CI gate. The workflow prepares two [component deliveries](tasks/frontend-components.md).
 The receiver uses an empty Docker daemon. It installs the build component,
 checks the image configuration, rejects the wrong user and builds the
 [example](tasks/frontend-build.md) offline. It discards the original build
@@ -114,6 +131,48 @@ Linux Docker or rootless Podman host, follow the [component guide](tasks/fronten
 or the [standalone archive guide](tasks/frontend-build.md).
 Check the actual application and target user separately.
 
+## Nightly qualification
+
+The six qualification workflows also run every night on `main`. This catches
+changes outside the repository, such as new Rocky packages, base images or
+tool downloads, when no pull request touches the workflow paths. The start
+times are UTC and spread out, so only one or two jobs normally run at once:
+
+| Workflow | Starts (UTC) |
+|---|---|
+| [Native qualification](../.github/workflows/native-qualification.yml) | 02:17 |
+| [QA qualification](../.github/workflows/qa-qualification.yml) | 02:31 |
+| [Chain qualification](../.github/workflows/chain-qualification.yml) | 02:44 |
+| [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
+| [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
+| [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
+
+The nightly image run covers **Offline Python parent and six jobs** and
+**Offline document search and Git comparisons**. The GitNexus check stays
+manual. A failed QA or chain run keeps its evidence as on pull requests.
+
+GitHub limits scheduled runs:
+
+- They run only on the default branch, with its workflow files and code.
+  A changed schedule on another branch has no effect until it merges.
+- In a public repository, GitHub disables scheduled workflows after 60 days
+  without repository activity. Re-enable each one with **Actions → (workflow)
+  → Enable workflow**, or `gh workflow enable <file>`.
+- A scheduled run can start late when GitHub Actions is busy, and GitHub
+  may skip it under heavy load. A missing night is not a failure: run the
+  workflow by hand if needed.
+- GitHub notifies only the person who last changed a workflow's `cron`
+  line about its scheduled runs. Editing that line moves the notices to
+  the editor. Everyone else should check **Actions**.
+
+To see nightly results and timings:
+
+- In **Actions**, select a workflow and filter its runs with `event:schedule`.
+  Each run shows its total time and the time of each job.
+- `gh run list --workflow native-qualification.yml --event schedule` lists
+  recent nightly runs with their status and elapsed time.
+- `gh run view <run-id>` shows each job's result and duration.
+
 ## Reproduce locally
 
 Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.
@@ -121,6 +180,13 @@ Use a full clone and run the following from its root on Linux x86-64. The script
 ```bash
 bash .github/ci/check.sh secrets
 bash .github/ci/check.sh analyze
+```
+
+The hidden-text check needs Python 3 and no downloads. Check the tracked files, then your branch's commit messages:
+
+```bash
+python3 scripts/check_agent_text.py
+python3 scripts/check_agent_text.py --commits origin/main..HEAD
 ```
 
 For the contract checks use Linux, CPython 3.11 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository. Use pip 23.0.1 or newer in it. With glibc 2.34 or newer, pip 22.3.1 picks a `cryptography` wheel whose hash is not pinned and stops.
@@ -148,4 +214,5 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.
+- The nightly contract requires one daily `cron` under `schedule:` in each qualification workflow, with its own start time, at least 10 minutes from the others, with a minute other than 0, and a matching row in the [nightly table](#nightly-qualification). Change both together.
 - When adding variants or changing the image declaration format, update the inventory contract and check both missing and extra names. The current check reads the single `IMAGES :=` line without evaluating the Makefile.

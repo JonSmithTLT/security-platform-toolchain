@@ -54,17 +54,39 @@ as a polished production distribution.
 
 ## OSV Offline Matching
 
-- The osv-scanner image does not scan. Its wrapper passes `--output-file`,
-  which the pinned OSV Scanner 2.3.0 rejects. The container exits 0 with
-  `"status": "failure"` and 0 vulnerabilities for every target. See the
-  [image README](images/osv-scanner/README.md).
-- `make release-evidence` records the `osv scan repository` event by the exit
-  code alone, as `success` or, when the output directory is not writable,
-  `failed`. Neither shows a scan. Do not count it as release evidence.
-- True offline vulnerability matching requires the OSV offline database mounted
-  at runtime.
-- Some richer dependency-resolution behavior may be unavailable in OSV offline
-  mode depending on ecosystem and scanner support.
+- The osv-scanner image scans offline only, against the OSV database mounted
+  at `/osv-db`. It exits 0 clean, 10 with findings and 20 when it did not scan.
+  See the [image README](images/osv-scanner/README.md).
+- An ecosystem missing from the database gives 20, even when the other
+  ecosystems were checked.
+- OSV Scanner reads lockfiles and some manifests by name. Files with other
+  names are not scanned. For example, pip-compile output named `*.lock` is
+  not recognised: name such files in `OSV_LOCKFILES`.
+- Manifest entries without an exact version, such as `requests>=2.0`, are
+  counted as read but cannot be matched.
+- For C and C++, only `conan.lock` is read. A folder with only C or C++
+  sources gives 20 (no package sources). Public OSV data had no `ConanCenter`
+  ecosystem when checked in December 2026.
+- Offline, OSV Scanner does not use deps.dev, so manifests are not resolved to
+  their transitive dependencies. Scan lockfiles.
+- The image does not check the age of the database. The job report shows the
+  fetch date when the fetcher's `metadata.json` is present.
+- The result normalizer reads both the flat and the OSV Scanner 2 report
+  shapes. Run over this image's results, it writes its own
+  `results/osv-scanner/tool-result.json` over the image's. It gives one
+  finding per OSV record, not per group of aliases, so two records that alias
+  each other give two findings where the image gives one. Its ids are hashes,
+  its `location.file` is the absolute path in the container, and it has no
+  `severity_known`. Keep a copy of the image's file if you need those.
+
+## Rocky 8 Build Images
+
+- `images/c-cpp-analysis/Dockerfile.rocky8` and the
+  [project image template](examples/native-project-image/Dockerfile) need
+  BuildKit (Docker 23 or later) or `podman build`. The legacy builder
+  (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines, which take the
+  site's repository files when building
+  [without internet](docs/tasks/offline-image-maintenance.md).
 
 ## Package Lists and Vulnerability Scans
 
@@ -75,9 +97,9 @@ as a polished production distribution.
   anything was found. Run Grype directly with `--fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
 - Grype refuses a database built more than 120 hours ago, including the one
-  baked into the image. The image-scanner wrapper then exits 1 and writes no
-  job report. Offline runs need `GRYPE_DB_VALIDATE_AGE=false` and a check of
-  the date with `grype db status`.
+  baked into the image. The image-scanner wrapper then exits 20, did not scan,
+  with Grype's message in `reason`. Offline runs need a fresh database, or
+  `GRYPE_DB_VALIDATE_AGE=false` and a check of the date with `grype db status`.
 - Static libraries linked into your own files are invisible to Syft and Grype.
   Both report success with nothing found. Keep a
   [hand-kept list](docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)

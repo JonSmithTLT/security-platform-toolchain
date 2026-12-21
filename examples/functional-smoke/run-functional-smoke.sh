@@ -111,6 +111,7 @@ covered:
   replay-runner
   sbom
   secrets
+  osv-scanner
   image-scanner
   re-lightweight
   yara
@@ -129,12 +130,11 @@ covered:
 not-covered-in-functional-smoke:
   codeql
   ghidra-exporter
-  osv-scanner
 
 notes:
   ghidra-base is exercised indirectly through ghidra-mcp.
   codeql and ghidra-exporter are intentionally heavier than the default functional smoke.
-  osv-scanner needs a valid offline OSV database cache for a meaningful functional pass.
+  osv-scanner runs against a one-record fixture database, not the full OSV data.
 TXT
 }
 
@@ -361,8 +361,48 @@ assert_contract secrets "${OUT_DIR}/secrets"
 assert_file "${OUT_DIR}/secrets/results/secrets/raw/gitleaks.json"
 assert_json_number_gt "${OUT_DIR}/secrets/results/secrets/raw/gitleaks.json" "len(data if isinstance(data, list) else [])" 0
 
+log "OSV scanner matches a fixture database offline"
+# A one-record database in the data bundle fetcher's layout, and a lockfile it
+# matches. The fixture must give the findings code: 0 is clean, 20 did not scan.
+OSV_FIXTURE="${OUT_DIR}/osv-fixture"
+mkdir -p "${OSV_FIXTURE}/workspace" "${OSV_FIXTURE}/db/osv-scanner/PyPI" "${OUT_DIR}/osv-scanner"
+cp "${FIXTURE_DIR}/requirements.txt" "${OSV_FIXTURE}/workspace/requirements.txt"
+cat > "${OSV_FIXTURE}/SPT-SMOKE-0001.json" <<'JSON'
+{"schema_version": "1.6.0", "id": "SPT-SMOKE-0001", "modified": "2026-01-01T00:00:00Z",
+ "summary": "Functional smoke fixture advisory",
+ "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],
+ "affected": [{"package": {"ecosystem": "PyPI", "name": "requests"}, "versions": ["2.31.0"]}]}
+JSON
+docker run --rm --network none \
+    -v "${OSV_FIXTURE}:/fixture" \
+    "$(image base)" \
+    python3 -c "import zipfile; zipfile.ZipFile('/fixture/db/osv-scanner/PyPI/all.zip', 'w').write('/fixture/SPT-SMOKE-0001.json', 'SPT-SMOKE-0001.json')"
+set +e
+docker run --rm --network none \
+    -e JOB_ID=functional-osv-scanner \
+    -e ARTIFACTS_DIR=/artifacts \
+    -e GODEBUG=netdns=go+2 \
+    -v "${OSV_FIXTURE}/workspace:/workspace:ro" \
+    -v "${OSV_FIXTURE}/db:/osv-db:ro" \
+    -v "${OUT_DIR}/osv-scanner:/artifacts" \
+    "$(image osv-scanner)"
+osv_status=$?
+set -e
+if [[ "${osv_status}" != 10 ]]; then
+    fail "osv-scanner image exited ${osv_status}; expected 10 for the fixture database"
+fi
+# GODEBUG makes Go print every host lookup. An offline scan makes none.
+if grep -q "hostLookupOrder" "${OUT_DIR}/osv-scanner/logs/osv-scanner.log"; then
+    fail "osv-scanner attempted a network lookup"
+fi
+finalize_artifacts osv-scanner "${OUT_DIR}/osv-scanner"
+assert_contract osv-scanner "${OUT_DIR}/osv-scanner"
+
 log "Image scanner executes Grype offline"
 mkdir -p "${OUT_DIR}/image-scanner"
+# 0 means Grype scanned. 20 means it did not, for example because the baked
+# database is more than five days old; the job report gives the reason.
+set +e
 docker run --rm --network none \
     -e JOB_ID=functional-image-scanner \
     -e ARTIFACTS_DIR=/artifacts \
@@ -372,6 +412,15 @@ docker run --rm --network none \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/image-scanner:/artifacts" \
     "$(image image-scanner)"
+scanner_status=$?
+set -e
+if [[ "${scanner_status}" != 0 ]]; then
+    scanner_reason="$(docker run --rm --network none \
+        -v "${OUT_DIR}/image-scanner:/check:ro" \
+        "$(image base)" \
+        python3 -c "import json; print(json.load(open('/check/job-report.json')).get('reason', ''))" 2>/dev/null || true)"
+    fail "image-scanner exited ${scanner_status}; expected 0 (20 means Grype did not scan): ${scanner_reason:-no reason in the job report}"
+fi
 finalize_artifacts image-scanner "${OUT_DIR}/image-scanner"
 assert_contract image-scanner "${OUT_DIR}/image-scanner"
 assert_file "${OUT_DIR}/image-scanner/results/image-scanner/raw/grype.json"

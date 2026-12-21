@@ -1,0 +1,351 @@
+"""Run the osv-scanner wrapper with a stand-in scanner, without a container daemon."""
+
+import json
+import os
+import re
+import runpy
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from scripts import check_smoke_job as smoke
+
+
+ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux" or not shutil.which("jq"),
+    reason="uses the Linux image's bash and jq interface",
+)
+
+# Records its arguments and the database it was given, then behaves as told.
+FAKE_OSV = r"""#!/bin/bash
+if [ "$1" = --version ]; then echo "osv-scanner version: 2.8.0"; exit 0; fi
+cache=$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY
+config=""; out=""; prev=""
+for arg in "$@"; do
+    [ "$prev" = --config ] && config=$arg
+    [ "$prev" = --output-file ] && out=$arg
+    prev=$arg
+done
+target=$arg
+zips=$(cd "$cache/osv-scalibr" 2>/dev/null && ls -d */all.zip 2>/dev/null | tr '\n' ' ')
+printf '%s|%s|%s|%s|%s|%s\n' "$*" "$cache" "$zips" "$(wc -c < "$config")" "$(cat "$config")" "$PWD" >> "$FAKE_LOG"
+echo "Scanning dir $target"
+case "${FAKE_PACKAGES:-1}" in
+    none) ;;
+    1) echo "Scanned $target/requirements.txt file and found 1 package" ;;
+    *) echo "Scanned $target/requirements.txt file and found $FAKE_PACKAGES packages" ;;
+esac
+[ -z "${FAKE_STDERR:-}" ] || printf '%b\n' "$FAKE_STDERR" >&2
+[ "$FAKE_REPORT" = none ] || printf '%s' "$FAKE_REPORT" | sed "s#@TARGET@#$target#g" > "$out"
+exit "${FAKE_RC:-0}"
+"""
+
+CLEAN = '{"results":[]}'
+VULN = json.dumps({"results": [{
+    "source": {"path": "@TARGET@/requirements.txt", "type": "lockfile"},
+    "packages": [{
+        "package": {"name": "requests", "version": "2.19.0", "ecosystem": "PyPI"},
+        "groups": [
+            {"ids": ["SPT-TEST-0001"], "aliases": ["CVE-2099-0001", "SPT-TEST-0001"], "max_severity": "9.8"},
+            {"ids": ["SPT-TEST-0002"], "aliases": ["SPT-TEST-0002"], "max_severity": ""},
+        ],
+        "vulnerabilities": [
+            {"id": "SPT-TEST-0001", "aliases": ["CVE-2099-0001"], "summary": "First test advisory"},
+            {"id": "SPT-TEST-0002", "summary": "Second test advisory"},
+        ],
+    }],
+}]})
+
+
+@pytest.fixture
+def scan(tmp_path, installed):
+    fake = tmp_path / "fake-bin"
+    fake.mkdir()
+    (fake / "osv-scanner").write_text(FAKE_OSV, encoding="utf-8")
+    (fake / "osv-scanner").chmod(0o700)
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "requirements.txt").write_text("requests==2.19.0\n", encoding="utf-8")
+    db = tmp_path / "osv-db"
+    (db / "osv-scalibr/PyPI").mkdir(parents=True)
+    (db / "osv-scalibr/PyPI/all.zip").write_bytes(b"zip")
+    out = tmp_path / "out"
+    calls = tmp_path / "calls.log"
+    path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath))
+
+    def run(**env):
+        settings = {
+            "PATH": path, "TARGET_REPO": str(target), "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": str(db),
+            "FAKE_LOG": str(calls), "FAKE_RC": "0", "FAKE_REPORT": CLEAN,
+        }
+        settings.update(env)
+        proc = installed("run-osv-scanner", out, "osv-test", check=False, **settings)
+        job = smoke.read(out / "job-report.json")
+        assert job["exit_code"] == proc.returncode, proc.stderr
+        lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+        calls.unlink(missing_ok=True)
+        return proc, job, lines
+
+    run.target, run.db, run.out = target, db, out
+    return run
+
+
+def tool_result(scan):
+    return smoke.read(scan.out / "results/osv-scanner/tool-result.json")
+
+
+def test_clean_scan_is_offline_with_the_image_policy(scan):
+    proc, job, calls = scan()
+    assert proc.returncode == 0
+    smoke.expect(job, status="success", tool="osv-scanner", osv_scanner_exit_code=0, package_count=1,
+                 affected_package_count=0, vulnerability_count=0, offline=True, db_layout="osv-scalibr",
+                 db_ecosystem_count=1, db_ecosystems="PyPI", osv_scanner_version="2.8.0",
+                 offline_db_cache=str(scan.db))
+    assert "reason" not in job and "db_fetched_at" not in job
+    assert "extra_lockfile_count" not in job and "excluded" not in job
+    (call,) = calls
+    args, cache, zips, config_size, _, cwd = call.split("|")
+    assert args.startswith("scan source --recursive --offline --no-ignore --config ")
+    assert "--format json --output-file " in args and "--offline-vulnerabilities" not in args
+    assert "--lockfile" not in args and "--x-exclude" not in args
+    assert args.endswith(" " + str(scan.target.resolve())) and cwd == str(scan.target.resolve())
+    # The database is read in place; the target's osv-scanner.toml is replaced by an empty one.
+    assert cache == str(scan.db) and zips == "PyPI/all.zip " and config_size == "0"
+    result = tool_result(scan)
+    smoke.expect(result, tool="osv-scanner", tool_version="2.8.0", findings=[])
+    assert result["summary"]["total"] == 0 and job["results"] == result
+
+
+def test_findings_exit_10_with_one_finding_per_vulnerability(scan):
+    proc, job, _ = scan(FAKE_RC="1", FAKE_REPORT=VULN)
+    assert proc.returncode == 10
+    smoke.expect(job, status="failure", package_count=1, affected_package_count=1, vulnerability_count=2)
+    result = tool_result(scan)
+    assert job["results"] == result
+    assert result["summary"] == {"total": 2, "critical": 1, "high": 0, "medium": 1, "low": 0, "info": 0}
+    first, second = result["findings"]
+    smoke.expect(first, id="osv-scanner:requirements.txt:PyPI/requests@2.19.0:SPT-TEST-0001", rule_id="SPT-TEST-0001",
+                 severity="critical", severity_known=True, cve="CVE-2099-0001",
+                 title="requests 2.19.0: First test advisory", location={"file": "requirements.txt"})
+    smoke.expect(second, rule_id="SPT-TEST-0002", severity="medium", severity_known=False)
+    assert "cve" not in second
+    log = (scan.out / "logs/osv-scanner.log").read_text(encoding="utf-8")
+    assert "requests 2.19.0 SPT-TEST-0001 critical (requirements.txt)" in log
+
+
+def test_extra_lockfiles_and_exclusions_are_passed_to_the_scanner(scan):
+    (scan.target / "requirements").mkdir()
+    (scan.target / "requirements/app.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    (scan.target / "sub").mkdir()
+    (scan.target / "sub/other.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    proc, job, calls = scan(OSV_LOCKFILES=" requirements.txt:requirements/app.lock, ,sub/other.lock,",
+                            OSV_EXCLUDE="examples, g:**/fixtures")
+    assert proc.returncode == 0, proc.stderr
+    smoke.expect(job, status="success", extra_lockfile_count=2, excluded="examples,g:**/fixtures")
+    (call,) = calls
+    target = str(scan.target.resolve())
+    assert call.split("|")[0].endswith(
+        f" --lockfile requirements.txt:{target}/requirements/app.lock --lockfile {target}/sub/other.lock"
+        f" --x-exclude examples --x-exclude g:**/fixtures {target}")
+
+
+@pytest.mark.parametrize("entry,reason", [
+    ("missing.lock", "entry not found: missing.lock"),
+    ("requirements.txt:../outside.lock", "entry is outside"),
+    ("sub", "entry is not a file: sub"),
+    (":requirements.txt", "has no parser before ':'"),
+])
+def test_bad_extra_lockfiles_stop_before_scanning(scan, entry, reason):
+    (scan.target / "sub").mkdir()
+    (scan.target.parent / "outside.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    proc, job, calls = scan(OSV_LOCKFILES=f"requirements.txt,{entry}")
+    assert proc.returncode == 20 and calls == []
+    smoke.expect(job, status="error")
+    assert reason in job["reason"]
+
+
+TWO_FILES = json.dumps({"results": [{
+    "source": {"path": f"@TARGET@/{name}/requirements.txt", "type": "lockfile"},
+    "packages": [{
+        "package": {"name": "requests", "version": "2.19.0", "ecosystem": "PyPI"},
+        "groups": [{"ids": ["SPT-TEST-0001"], "aliases": ["SPT-TEST-0001"], "max_severity": "7.5"}],
+        "vulnerabilities": [{"id": "SPT-TEST-0001", "summary": "First test advisory"}],
+    }],
+} for name in ("a", "b")]})
+
+
+def test_the_same_package_in_two_lockfiles_gives_two_findings(scan):
+    proc, job, _ = scan(FAKE_RC="1", FAKE_REPORT=TWO_FILES)
+    assert proc.returncode == 10
+    smoke.expect(job, affected_package_count=2, vulnerability_count=2)
+    ids = [finding["id"] for finding in tool_result(scan)["findings"]]
+    assert ids == ["osv-scanner:a/requirements.txt:PyPI/requests@2.19.0:SPT-TEST-0001",
+                   "osv-scanner:b/requirements.txt:PyPI/requests@2.19.0:SPT-TEST-0001"]
+
+
+def test_the_result_normalizer_keeps_the_image_findings(scan):
+    proc, _, _ = scan(FAKE_RC="1", FAKE_REPORT=VULN)
+    assert proc.returncode == 10
+    normalizers = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+    tool, normalized = normalizers["normalize_osv"](scan.out / "results/osv-scanner/raw/osv-scanner.json")
+    image = tool_result(scan)
+    assert tool == "osv-scanner" and normalized["summary"] == image["summary"]
+    assert [f["rule_id"] for f in normalized["findings"]] == [f["rule_id"] for f in image["findings"]]
+    assert [f["severity"] for f in normalized["findings"]] == [f["severity"] for f in image["findings"]]
+    assert {f["location"]["file"] for f in normalized["findings"]} == {str(scan.target.resolve() / "requirements.txt")}
+
+
+def test_the_data_bundle_layout_is_read_through_a_link(scan):
+    shutil.rmtree(scan.db / "osv-scalibr")
+    (scan.db / "osv-scalibr").mkdir()  # an empty new layout does not hide the old one
+    (scan.db / "osv-scanner/PyPI").mkdir(parents=True)
+    (scan.db / "osv-scanner/PyPI/all.zip").write_bytes(b"zip")
+    (scan.db / "osv-scanner/npm").mkdir()
+    (scan.db / "osv-scanner/npm/all.zip").write_bytes(b"zip")
+    (scan.db / "metadata.json").write_text('{"fetched_at": "2026-12-19T10:00:00Z"}', encoding="utf-8")
+    proc, job, calls = scan()
+    assert proc.returncode == 0
+    smoke.expect(job, db_layout="osv-scanner", db_ecosystem_count=2, db_ecosystems="PyPI,npm",
+                 db_fetched_at="2026-12-19T10:00:00Z")
+    (call,) = calls
+    _, cache, zips, _, _, _ = call.split("|")
+    assert cache != str(scan.db) and zips == "PyPI/all.zip npm/all.zip "
+
+
+NPM_MISSING = ("could not load db for npm ecosystem: unable to fetch OSV database: no offline version\n"
+               "Error running vulnmatch/osvlocal enricher: could not load db for npm ecosystem: no offline version")
+
+
+@pytest.mark.parametrize("env,reason", [
+    ({"FAKE_RC": "128", "FAKE_REPORT": "none", "FAKE_PACKAGES": "none"}, "found no package sources"),
+    ({"FAKE_RC": "127"}, "failed with exit code 127"),
+    ({"FAKE_RC": "1", "FAKE_REPORT": VULN, "FAKE_STDERR": NPM_MISSING}, "no usable data for: npm"),
+    ({"FAKE_RC": "127", "FAKE_STDERR": NPM_MISSING}, "no usable data for: npm"),
+    ({"FAKE_STDERR": "Error running python/requirements extractor: a/requirements.txt: permission denied"},
+     "reported an error: Error running python/requirements extractor"),
+    ({"FAKE_REPORT": "none"}, "wrote no report"),
+    ({"FAKE_REPORT": "{}"}, "unreadable report"),
+    ({"FAKE_REPORT": "not json"}, "unreadable report"),
+    ({"FAKE_RC": "1"}, "disagrees"),
+    ({"FAKE_REPORT": VULN}, "disagrees"),
+    ({"FAKE_PACKAGES": "none"}, "did not report how many packages"),
+    ({"FAKE_PACKAGES": "0"}, "no packages to check"),
+])
+def test_scanner_problems_are_not_a_clean_result(scan, env, reason):
+    proc, job, calls = scan(**env)
+    assert proc.returncode == 20 and len(calls) == 1
+    smoke.expect(job, status="error")
+    assert reason in job["reason"]
+    assert "results" not in job and not (scan.out / "results/osv-scanner/tool-result.json").exists()
+
+
+@pytest.mark.parametrize("change,reason", [
+    ("missing", "no OSV database at"),
+    ("file", "not a folder"),
+    ("empty", "is empty: expected osv-scalibr"),
+    ("zero-bytes", "is empty: expected osv-scalibr"),
+    ("other", "is empty: expected osv-scalibr"),
+])
+def test_database_problems_stop_before_scanning(scan, change, reason):
+    shutil.rmtree(scan.db)
+    if change == "file":
+        scan.db.write_text("x", encoding="utf-8")
+    elif change == "empty":
+        scan.db.mkdir()
+    elif change == "zero-bytes":
+        (scan.db / "osv-scalibr/PyPI").mkdir(parents=True)
+        (scan.db / "osv-scalibr/PyPI/all.zip").write_bytes(b"")
+    elif change == "other":
+        (scan.db / "PyPI").mkdir(parents=True)
+        (scan.db / "PyPI/all.zip").write_bytes(b"zip")
+    proc, job, calls = scan()
+    assert proc.returncode == 20 and calls == []
+    smoke.expect(job, status="error")
+    assert reason in job["reason"] and "db_layout" not in job
+
+
+@pytest.mark.parametrize("change,reason", [
+    ("missing", "target folder not found"),
+    ("empty", "nothing is mounted at|target folder is empty"),
+    ("file", "not a folder"),
+])
+def test_target_problems_stop_before_scanning(scan, change, reason):
+    for path in scan.target.iterdir():
+        path.unlink()
+    if change == "missing":
+        scan.target.rmdir()
+    elif change == "file":
+        scan.target.rmdir()
+        scan.target.write_text("x", encoding="utf-8")
+    raw = scan.out / "results/osv-scanner/raw/osv-scanner.json"
+    raw.parent.mkdir(parents=True)
+    raw.write_text(CLEAN, encoding="utf-8")
+    (scan.out / "results/osv-scanner/tool-result.json").write_text("{}", encoding="utf-8")
+    proc, job, calls = scan()
+    assert proc.returncode == 20 and calls == []
+    assert not raw.exists() and not (scan.out / "results/osv-scanner/tool-result.json").exists()
+    assert re.search(reason, job["reason"]) and "vulnerability_count" not in job
+
+
+def test_relative_paths_are_read_from_the_working_folder(scan, tmp_path):
+    proc, job, calls = scan(TARGET_REPO="target", OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="osv-db")
+    assert proc.returncode == 0 and job["offline_db_cache"] == str(tmp_path / "osv-db")
+    (call,) = calls
+    assert call.split("|")[0].endswith(" " + str(scan.target.resolve()))
+
+
+@pytest.mark.parametrize("value", ["0", "false", "online"])
+def test_online_mode_is_refused(scan, value):
+    proc, job, calls = scan(OSV_OFFLINE=value)
+    assert proc.returncode == 20 and calls == []
+    assert "this image scans offline only" in job["reason"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs a folder the test user cannot read")
+def test_unreadable_target_is_not_a_clean_result(scan):
+    scan.target.chmod(0)
+    try:
+        proc, job, calls = scan()
+    finally:
+        scan.target.chmod(0o700)
+    assert proc.returncode == 20 and calls == []
+    assert "target folder is not readable" in job["reason"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs a file the test user cannot read")
+def test_unreadable_extra_lockfile_is_not_a_clean_result(scan):
+    (scan.target / "app.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    (scan.target / "app.lock").chmod(0)
+    proc, job, calls = scan(OSV_LOCKFILES="requirements.txt:app.lock")
+    assert proc.returncode == 20 and calls == []
+    assert "entry is not readable: requirements.txt:app.lock" in job["reason"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs a folder the test user cannot list")
+@pytest.mark.parametrize("mode", [0o300, 0o600, 0])
+def test_a_folder_that_cannot_be_listed_is_not_a_clean_result(scan, mode):
+    # OSV Scanner skips such a folder without an error, even when it can be entered.
+    sub = scan.target / "examples/sub"
+    sub.mkdir(parents=True)
+    (sub / "requirements.txt").write_text("requests==2.19.0\n", encoding="utf-8")
+    sub.chmod(mode)
+    try:
+        proc, job, calls = scan(OSV_EXCLUDE="examples")
+    finally:
+        sub.chmod(0o700)
+    assert proc.returncode == 20 and calls == []
+    assert "a folder in the target cannot be listed: examples/sub" in job["reason"]
+
+
+def test_image_pins_a_checked_release():
+    dockerfile = (ROOT / "images/osv-scanner/Dockerfile").read_text(encoding="utf-8")
+    version = re.search(r"^ARG OSV_SCANNER_VERSION=(\S+)$", dockerfile, re.M)[1]
+    assert re.search(r"^ARG OSV_SCANNER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
+    assert "sha256sum --check --strict" in dockerfile and not re.search(r"\| *(ba)?sh\b", dockerfile)
+    assert tuple(int(part) for part in version.split(".")) >= (2, 8, 0)
+    renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+    notes = [rule for rule in renovate["packageRules"] if "google/osv-scanner" in rule.get("matchDepNames", [])]
+    assert notes and "OSV_SCANNER_SHA256" in notes[0]["prBodyNotes"][0]
