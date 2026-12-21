@@ -143,7 +143,7 @@ have a `next` call. The other kinds have `next: null`:
 |---|---|
 | `ambiguous` | More than one type has that name. |
 | `typedef` | The type is a typedef, so it may name a structure. `reason` is `target_not_reported`: the bridge does not report what a typedef names, so the reader does not follow it. `type_path` is `null` if more than one typedef has that name. |
-| `unknown` | The reader did not finish the lookup. `reason` says why. `lookup_budget`: this reply used its lookups; repeat the same call to continue. `match_limit`: one of its searches matched over 6,400 type names or paths. `lookup_failed`: the provider refused the lookup or sent a malformed reply. |
+| `unknown` | The reader did not finish the lookup. `reason` says why. `lookup_budget`: this reply used its lookups; repeat the same call to continue. `match_limit`: one of its searches matched over 6,400 type names or paths. `lookup_failed`: the provider refused the lookup or sent a malformed reply. This result is kept for the handle; to see the error, call `struct_layout` on that type name. |
 
 Members whose type is a pointer, a bitfield, an enum or a built-in type
 get no `nested` object. So does a member type whose typedef search
