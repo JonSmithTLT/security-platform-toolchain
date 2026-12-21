@@ -250,7 +250,9 @@ Check the [structured result contract](../contributing/ghidra-results.md)
 before storing anything. One object is available in `structuredContent`
 and as equivalent JSON text. `partial` and `error` set MCP `isError`
 and withhold all rows. CLI reads exit 1 on those results. A `truncated`
-list keeps its rows without `isError`, and the CLI exits 1 on it too. Invalid CLI
+list keeps its rows without `isError`, and the CLI exits 1 on it too.
+Older readers failed such a list with an error, so a caller that checks
+only `isError` must now also check `status`. Invalid CLI
 syntax is handled by the argument parser. A failed MCP startup returns a
 short diagnostic on stderr and exits before exposing tools.
 

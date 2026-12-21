@@ -5,7 +5,7 @@
   "previous": "0.3.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Operators can opt in to a private log of raw backend and bridge output. Errors gain a fixed reason and a session marker, answered upstream errors keep the session after a recheck, cut replies are asked again in smaller pieces, cut folder and repository lists say so, and analyze reports a timed-out analysis. Existing fields, codes and success results keep their meaning.",
+  "reason": "Default behaviour changes for every caller: errors from a tool call gain a fixed reason and a session marker, answered upstream errors on read routes keep the session after a recheck, cut replies are asked again in smaller pieces, repositories and browse return status truncated with MCP isError false where they used to fail, defined_data no longer stops at 4,096 blocks, and analyze reports a timed-out analysis. The result schema stays spt.tool-result/1, so a strict validator must take the new outputSchema from tools/list. Operators can also opt in to a private log of raw backend and bridge output. Existing codes keep their meaning.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {

@@ -58,7 +58,13 @@ program together with that server ID and repository. A folder name like
 | `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and named fields with byte offsets, sizes and types |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
-the exact keys and types per operation. Successful `open_program`,
+the exact keys and types per operation. The `schema` value stays
+`spt.tool-result/1` when fields or values are added. Reader candidate
+`0.4.0-dev.1` added `reason` and `session` to `error` and the
+`truncated` status for `repositories` and `browse`. A validator built
+from an older `outputSchema` rejects those results, because `error`
+allows no other keys. Take each tool's `outputSchema` from `tools/list`
+in every session instead of keeping a copy. Successful `open_program`,
 `functions`, `defined_data` and `struct_layout` results include `source`.
 Only `functions` and `defined_data` have a non-null `page` on success,
 including an empty page. An empty `struct_layout` means this lookup did

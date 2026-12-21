@@ -28,6 +28,9 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
         "max_bytes": transport.PrivateLog.MAX_BYTES,
     }
     assert expected["legacy_impact"] == "additive" and "opt in" in expected["reason"]
+    # Not only opt-in: the reason must say what changes by default and what strict validators need.
+    assert "Default behaviour changes" in expected["reason"] and "outputSchema" in expected["reason"]
+    assert expected["contracts"]["tool_result"] == "spt.tool-result/1"
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"
     assert expected["local_batch"] == {
