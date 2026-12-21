@@ -4,7 +4,6 @@ import os
 import subprocess
 
 
-CALLER = "meter_report"
 SOURCE = "src/meter.c"
 DECOY = "src/decoy.c"
 CALLEES = ("scale_reading", "offset_reading")
