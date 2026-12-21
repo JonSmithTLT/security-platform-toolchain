@@ -28,6 +28,7 @@ SOURCES = (
     "commands/ghidra_reader/responses.py",
     "commands/ghidra_reader/routes.py",
     "commands/ghidra_reader/saved.py",
+    "commands/ghidra_reader/rebatch.py",
     "commands/ghidra_reader/service.py",
     "commands/ghidra_reader/session.py",
     "commands/ghidra_reader/definitions.py",
