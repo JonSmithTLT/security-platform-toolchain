@@ -1,5 +1,7 @@
 """Ask again in smaller pieces when the bridge cuts a reply short or it is too large."""
 
+from contextvars import ContextVar
+
 from . import wire
 
 
@@ -7,10 +9,21 @@ from . import wire
 PAGED = {"find_functions": "functions", "list_program_items": "items", "find_data_types": "data_types"}
 # The bridge answers at most 20 addresses per get_functions call.
 BATCH = 20
+# True while the call in flight can still be asked again in smaller pieces.
+_splittable = ContextVar("rebatch_splittable", default=False)
 
 
 def _smaller_helps(exc):
     return isinstance(exc, wire.ProtocolError) and (exc.cut or str(exc) == "RESPONSE_TOO_LARGE")
+
+
+def will_split(exc):
+    """True if the splitter will ask again in smaller pieces after this error.
+
+    Such an error is not a failure of the read. The progress journal and the
+    diagnostic report use this to keep it out of their failure records.
+    """
+    return _splittable.get() and _smaller_helps(exc)
 
 
 def _int(value, expected):
@@ -44,12 +57,20 @@ class Smaller:
             return await self._batch(arguments)
         return await self.client.call(tool, **arguments)
 
-    async def _page(self, tool, arguments):
-        start, limit = arguments["offset"], arguments["limit"]
+    async def _ask(self, tool, arguments, splittable):
+        token = _splittable.set(splittable)
         try:
             return await self.client.call(tool, **arguments)
+        finally:
+            _splittable.reset(token)
+
+    async def _page(self, tool, arguments):
+        start, limit = arguments["offset"], arguments["limit"]
+        splittable = type(limit) is int and type(start) is int and limit >= 2
+        try:
+            return await self._ask(tool, arguments, splittable)
         except wire.ProtocolError as exc:
-            if not _smaller_helps(exc) or type(limit) is not int or type(start) is not int or limit < 2:
+            if not (splittable and _smaller_helps(exc)):
                 raise
         size = BATCH if limit > BATCH else limit // 2
         key, rows, first = PAGED[tool], [], None
@@ -70,10 +91,11 @@ class Smaller:
     async def _batch(self, arguments):
         listed = arguments["functions"]
         addresses = listed.split(",") if type(listed) is str else []
+        splittable = len(addresses) >= 2
         try:
-            return await self.client.call("get_functions", **arguments)
+            return await self._ask("get_functions", arguments, splittable)
         except wire.ProtocolError as exc:
-            if not _smaller_helps(exc) or len(addresses) < 2:
+            if not (splittable and _smaller_helps(exc)):
                 raise
         half = len(addresses) // 2
         merged, first = {}, None

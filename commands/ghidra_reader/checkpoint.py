@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from common.spt_export import MAX_BYTES, MAX_JSON, MAX_RECORDS
 from common.write_export import encode
 
-from . import diagnostics, runtime, snapshot
+from . import diagnostics, rebatch, runtime, snapshot
 from .responses import response
 from .config import ReaderError, require
 
@@ -42,8 +42,10 @@ def track(method):
     journal.note(method)
     try:
         yield
-    except BaseException:
-        journal.event("call_failed", operation=method, duration_ms=int(1000 * (time.monotonic() - started)))
+    except BaseException as exc:
+        # A reply asked again in smaller pieces is not a failed call.
+        if not rebatch.will_split(exc):
+            journal.event("call_failed", operation=method, duration_ms=int(1000 * (time.monotonic() - started)))
         raise
     finally:
         journal.note(None)

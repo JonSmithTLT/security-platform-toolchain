@@ -14,7 +14,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
-from . import runtime, wire
+from . import rebatch, runtime, wire
 from .config import ReaderError
 
 
@@ -125,8 +125,10 @@ class Attempt:
         self.started = time.monotonic()
         self.ids = dict(operation_id=operation_id or secrets.token_hex(16), attempt_id=secrets.token_hex(16),
                         started_utc=datetime.now(timezone.utc).isoformat())
+        # asked_again counts replies cut short or over the size limit that the
+        # reader asked again in smaller pieces. They are not failure events.
         self.state = dict(phase="startup", last_success="started", active=None,
-                          verified=0, total=None, events=[], omitted=0)
+                          verified=0, total=None, events=[], omitted=0, asked_again=0)
         self.calls = 0
         self.decoded = None
         self.publication = "not_attempted"
@@ -232,7 +234,11 @@ class Attempt:
             try:
                 value = wire.decode_result(result)
             except BaseException as exc:
-                self.failure(exc, "decode", _decode_kind(exc))
+                if rebatch.will_split(exc):
+                    # Asked again in smaller pieces. A piece that still fails is recorded then.
+                    self.update(asked_again=self.state["asked_again"] + 1)
+                else:
+                    self.failure(exc, "decode", _decode_kind(exc))
                 raise
             self.decoded = dict(active, decoded_ms=_ms(self.started))
             return value
@@ -281,7 +287,8 @@ class Attempt:
         _write(path, dict(schema=SCHEMA, component="ghidra-reader", route="export", build_sha256=build, **self.ids,
                           terminal_code=code,
                           publication=self.publication, elapsed_ms=_ms(self.started),
-                          **{k: self.state[k] for k in ("last_success", "verified", "total", "events", "omitted")}))
+                          **{k: self.state[k] for k in ("last_success", "verified", "total", "events", "omitted",
+                                                        "asked_again")}))
 
 
 @contextmanager
