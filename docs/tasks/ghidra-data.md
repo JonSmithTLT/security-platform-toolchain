@@ -157,7 +157,7 @@ have a `next` call. The other kinds have `next: null`:
 |---|---|
 | `ambiguous` | More than one type has that name. |
 | `typedef` | The type is a typedef, so it may name a structure. `reason` is `target_not_reported`: the bridge does not report what a typedef names, so the reader does not follow it. `type_path` is `null` if more than one typedef has that name. |
-| `unknown` | The reader did not finish the lookup. `reason` says why. `lookup_budget`: this reply used its lookups; repeat the same call to continue. `match_limit`: one of its searches matched over 6,400 type names or paths. `lookup_failed`: the provider refused the lookup, or its reply was malformed or cut short. The session stays open, and every open program was checked again. This result is kept for the handle; to see the error, call `struct_layout` on that type name. |
+| `unknown` | The reader did not finish the lookup. `reason` says why. `lookup_budget`: this reply used its lookups; repeat the same call to continue. `match_limit`: one of its searches matched over 6,400 type names or paths. `lookup_failed`: the provider refused the lookup, or its reply was malformed or cut short. The session stays open, and every open program was checked again. This result is kept for the handle. Call `struct_layout` on that type name to read it directly or to see the error. |
 
 Members whose type is a pointer, a bitfield, an enum or a built-in type
 get no `nested` object. So does a member type whose typedef search
@@ -169,7 +169,8 @@ result. It searches structures, unions and then typedefs by kind first.
 Only an exact structure or union name gets the search of every kind and
 a layout read. One reply spends at most 64 provider calls on these
 lookups, so a nested reply that was cut short is not asked again in
-smaller pieces. The call on the type name itself does ask again. The members it did not reach are `unknown` with
+smaller pieces. A direct call on the type name does ask its type search
+again, so it can succeed while the member stays `lookup_failed`. The members it did not reach are `unknown` with
 `lookup_budget`. Repeat the same call until none are left; the results
 already found are kept, so each repeat gets further. The type search for
 the requested name is also kept per handle, so later pages repeat only

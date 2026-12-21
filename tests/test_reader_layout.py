@@ -640,6 +640,9 @@ def test_a_cut_type_search_is_split_for_the_named_type_but_not_for_members():
             assert result["records"][0]["fields"][0]["nested"]["reason"] == "lookup_failed" and not reader.stopped
             # One upstream call for the failed lookup, so the reply's budget counts real calls.
             assert [kw["limit"] for tool, kw in catalog.calls if tool == "find_data_types"] == [100]
+            # A direct call still reads the type. It gives no error, so the member's mark is kept.
+            assert await reader.dispatch("struct_layout", request(handle, "Inner")) == plain
+            assert await reader.dispatch("struct_layout", request(handle, nested=True)) == result
     asyncio.run(run())
 
 
