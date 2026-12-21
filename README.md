@@ -442,8 +442,8 @@ should be deepened in this order:
 4. `ghidra-base`, `ghidra-exporter`, `ghidra-mcp`, `codeql`, `symbolic`
 
 File jobs replace the retired `result-normalizers`, `intel-ingest`,
-`rag-indexer`, `diff-impact` and `eval-runner` images. The `gitnexus` image is
-removed with no replacement. See [MIGRATING-1.0.md](MIGRATING-1.0.md).
+`rag-indexer`, `diff-impact` and `eval-runner` images. See
+[MIGRATING-1.0.md](MIGRATING-1.0.md).
 
 `ghidra-exporter` should be the controlled batch producer for platform
 ingestion. `ghidra-mcp` should be a separate reusable local RE environment for
