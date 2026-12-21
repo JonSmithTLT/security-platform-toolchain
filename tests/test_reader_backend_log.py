@@ -52,6 +52,40 @@ def test_new_private_bounded_file(tmp_path, monkeypatch):
         transport.PrivateLog(tmp_path / "missing" / "backend.log")
 
 
+def test_a_failed_write_still_drains_the_pipe(tmp_path):
+    class Full:
+        """A disk that is full after the log was opened."""
+
+        def write(self, data):
+            raise OSError(28, "No space left on device")
+
+        def close(self):
+            pass
+
+    log = transport.PrivateLog(tmp_path / "backend.log")
+    log.file.close()
+    log.file = Full()
+
+    async def run():
+        stream = asyncio.StreamReader()
+        pump = asyncio.create_task(log.pump("backend-out", stream))
+        stream.feed_data(b"first line\n")
+        await asyncio.sleep(0.05)
+        # The first write failed. The pump must still read what follows, or
+        # the backend blocks once its pipe is full.
+        for _ in range(4):
+            stream.feed_data(b"x" * 50000 + b"\n")
+            await asyncio.sleep(0)
+        stream.feed_eof()
+        await asyncio.wait_for(pump, timeout=5)
+        assert stream.at_eof()
+
+    asyncio.run(run())
+    assert log.broken and log.written == 0
+    assert log.dropped >= len(b"first line\n") + 4 * 50001
+    log.close()
+
+
 def test_backend_output_goes_to_the_log_only_when_asked(tmp_path, monkeypatch):
     s = settings(tmp_path)
     monkeypatch.setattr(transport.runtime, "classpath", lambda: "example")

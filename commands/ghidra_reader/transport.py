@@ -55,17 +55,24 @@ class PrivateLog:
             raise ReaderError("OUTPUT_UNWRITABLE") from None
         self.file = os.fdopen(descriptor, "wb", buffering=0)
         self.written = self.dropped = 0
+        self.broken = False
 
     def write(self, data):
-        keep = data[:max(0, self.MAX_BYTES - self.written)]
+        """Never raise. After a failed write, stop writing and count the rest as dropped."""
+        keep = b"" if self.broken else data[:max(0, self.MAX_BYTES - self.written)]
         if keep:
-            self.file.write(keep)
-            self.written += len(keep)
+            try:
+                self.file.write(keep)
+            except (OSError, ValueError):
+                self.broken, keep = True, b""
+            else:
+                self.written += len(keep)
         self.dropped += len(data) - len(keep)
 
     async def pump(self, source, stream):
-        # Mark the start of each line with its source. Never raise: a broken
-        # log must not change the read.
+        # Mark the start of each line with its source. A broken log must not
+        # change the read, so keep reading to the end even when writes fail:
+        # a pipe nobody reads fills up and blocks the backend or the bridge.
         prefix, start = source.encode() + b": ", True
         with suppress(OSError, ValueError):
             while chunk := await stream.read(65536):
@@ -77,7 +84,7 @@ class PrivateLog:
 
     def close(self):
         with suppress(OSError, ValueError):
-            if self.dropped:
+            if self.dropped and not self.broken:
                 self.file.write(b"\nspt: %d bytes not kept, the log reached its limit\n" % self.dropped)
             self.file.close()
 
