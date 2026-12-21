@@ -24,6 +24,7 @@ CADENCE_DAYS = {
     "vendor-advisories": 30,
     "ladybug-extensions": 90,
     "python-wheels": 30,
+    "grype-db": 30,
 }
 
 
@@ -59,7 +60,8 @@ def main() -> int:
     rows = []
     if data_dir.exists():
         for child in sorted(data_dir.iterdir()):
-            if not child.is_dir():
+            # Hidden folders are a fetcher's staging or cache folders, not datasets.
+            if not child.is_dir() or child.name.startswith("."):
                 continue
             metadata_path = child / "metadata.json"
             metadata = {}

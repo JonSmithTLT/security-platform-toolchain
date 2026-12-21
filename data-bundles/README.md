@@ -126,6 +126,7 @@ scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/REA
 | CodeQL packs | CodeQL queries/packs |
 | Vendor advisories | Product-specific vulnerability intelligence |
 | Frontend npm cache | Offline Node/React/Vite dependency cache for the Phase 9 UI |
+| Grype database | Vulnerability database for the image-scanner image, fetched monthly (opt-in) |
 
 Keep raw source metadata, dataset version, fetch date, checksum, and license
 notes with each dataset.
@@ -158,6 +159,9 @@ sources can be overridden through environment variables.
 | `EPSS_URL` | Override EPSS URL |
 | `NVD_FEED_BASE_URL` | Override NVD feed base URL |
 | `GHSA_REPO_URL` | Override GitHub Advisory Database repo URL |
+| `INCLUDE_GRYPE_DB` | Set `1` to fetch the Grype database with `make data-fetch`. Default: `0` |
+| `GRYPE_DB_GRYPE_VERSION` | The Grype version the database is for. Default: `GRYPE_VERSION` in `images/image-scanner/Dockerfile` |
+| `GRYPE_DB_BASE_URL` | Override the Grype database address. Default: `https://grype.anchore.io/databases/v6`. It is written into the bundle and the log, so it must not hold a user name or password: the fetcher refuses one that does |
 
 ## CVE Cross-Reference Index
 
@@ -193,6 +197,45 @@ data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
 Set `OSV_FETCH_MODE=scanner` to use a locally installed `osv-scanner` instead.
 Scanner mode needs OSV Scanner 2.3 or earlier and lockfiles in the current
 folder. With the osv-scanner image, use the default direct mode.
+
+## Grype Database
+
+The image-scanner image needs a Grype database that is less than 90 days old,
+and warns after 35 days. Fetch a new one once a month on a connected machine:
+
+```bash
+make data-fetch-grype-db DATA_DIR=data-bundles/sources
+```
+
+`make data-fetch` skips it unless `INCLUDE_GRYPE_DB=1` is set. The fetcher
+reads Grype's schema 6 list, downloads the newest archive (about 244 MB) and
+checks the sha256 that the list publishes. It writes:
+
+```text
+data-bundles/sources/grype-db/
+├── vulnerability-db.tar.zst
+├── latest.json
+├── grype-db-manifest.json
+├── metadata.json
+└── SHA256SUMS
+```
+
+`grype-db-manifest.json` gives the archive's `archive_sha256`, the `built`
+date, the `schema_version`, the `grype_version` it pairs with and
+`fetched_at`. The Grype version comes from `images/image-scanner/Dockerfile`;
+set `GRYPE_DB_GRYPE_VERSION` to change it. The cache key holds the listed build,
+its checksum and the day, so an older database is never restored from the
+cache. A cached copy is checked against the listing's sha256 again before use.
+After a new database is stored in the cache, the fetcher removes every other
+Grype database entry, also one for another mirror or Grype version, so the
+cache keeps one of about 244 MB. A failed run keeps the last good folder.
+
+`docker build` leaves `grype-db/` and the fetcher's hidden staging folders out
+of the build context, and `data-check-freshness` skips hidden folders.
+
+On the offline side, import the folder with the image's `import-grype-db` and
+mount the result read-only. See
+[Check a build image for fixes offline](../docs/tasks/vulnerability-check.md).
 
 ## GitNexus / LadybugDB Extensions
 

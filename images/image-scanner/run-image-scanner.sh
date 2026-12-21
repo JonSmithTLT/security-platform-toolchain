@@ -2,6 +2,10 @@
 # images/image-scanner/run-image-scanner.sh
 # Runs Grype against a filesystem path, SBOM, or image reference.
 # Exit codes: 0 scanned (with or without findings), 20 did not scan.
+#
+# Before the scan it reads the database's build date. It warns when the
+# database is older than IMAGE_SCAN_DB_WARN_DAYS (default 35) and does not scan
+# when it is older than IMAGE_SCAN_DB_MAX_AGE_DAYS (default 90).
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
@@ -10,6 +14,8 @@ source /usr/local/lib/spt/logging.sh
 : "${ARTIFACTS_DIR:=/artifacts}"
 : "${GRYPE_DB_AUTO_UPDATE:=false}"
 : "${GRYPE_CHECK_FOR_APP_UPDATE:=false}"
+: "${IMAGE_SCAN_DB_WARN_DAYS:=35}"
+: "${IMAGE_SCAN_DB_MAX_AGE_DAYS:=90}"
 
 export GRYPE_DB_AUTO_UPDATE
 export GRYPE_CHECK_FOR_APP_UPDATE
@@ -17,6 +23,7 @@ export GRYPE_CHECK_FOR_APP_UPDATE
 readonly EXIT_NOT_SCANNED=20
 # Grype exits 2 when a GRYPE_FAIL_ON_SEVERITY threshold is met, and 1 on errors.
 readonly GRYPE_ABOVE_THRESHOLD=2
+readonly GUIDE="docs/tasks/vulnerability-check.md"
 
 RESULTS_DIR="${ARTIFACTS_DIR}/results/image-scanner"
 RAW_DIR="${RESULTS_DIR}/raw"
@@ -26,21 +33,162 @@ mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
 START_TIME=$(date +%s)
 STATUS=success
 RAW_OUT="${RAW_DIR}/grype.json"
+DB_STATUS_OUT="${RAW_DIR}/grype-db-status.json"
 RESULT="${RESULTS_DIR}/tool-result.json"
 FINDING_COUNT=""
 REASON=""
+WARNING=""
+# The database as the tool result shows it, and the same facts as job report fields.
+DATABASE='null'
+DB_FIELDS=()
 # Never leave results from an earlier run in place.
-rm -f -- "${RAW_OUT}" "${RESULT}" "${ARTIFACTS_DIR}/job-report.json"
+rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
+: > "${LOG_FILE}"
+
+# Write the reports for a run that did not scan, then exit 20.
+not_scanned() {
+    REASON=$1
+    log_error "Did not scan: ${REASON}"
+    set +e
+    # An empty or unreadable report is not a result: never count it as zero matches.
+    rm -f -- "${RAW_OUT}"
+    jq -n --arg target "${IMAGE_SCAN_TARGET}" --arg reason "${REASON}" --argjson database "${DATABASE}" \
+        '{schema_version: "1.0.0", tool: "image-scanner", target: $target,
+          status: "error", reason: $reason, findings: []}
+         + (if $database == null then {} else {database: $database} end)' > "${RESULT}"
+    if ! emit-job-report \
+        --tool image-scanner \
+        --status error \
+        --results-file "${RESULT}" \
+        --extra "duration_seconds=$(( $(date +%s) - START_TIME ))" \
+        --extra "exit_code=${EXIT_NOT_SCANNED}" \
+        --extra-string "reason=${REASON}" \
+        "${DB_FIELDS[@]}"; then
+        log_error "Could not write the job report"
+    fi
+    exit "${EXIT_NOT_SCANNED}"
+}
+
+day_limit() {
+    local name=$1 value=$2
+    if [[ ! "${value}" =~ ^[0-9]{1,5}$ ]]; then
+        not_scanned "${name} must be a whole number of days from 0 to 99999, not '${value}'"
+    fi
+}
+day_limit IMAGE_SCAN_DB_WARN_DAYS "${IMAGE_SCAN_DB_WARN_DAYS}"
+day_limit IMAGE_SCAN_DB_MAX_AGE_DAYS "${IMAGE_SCAN_DB_MAX_AGE_DAYS}"
+WARN_DAYS=$(( 10#${IMAGE_SCAN_DB_WARN_DAYS} ))
+MAX_DAYS=$(( 10#${IMAGE_SCAN_DB_MAX_AGE_DAYS} ))
 
 log_info "Running Grype"
 log_info "  Target : ${IMAGE_SCAN_TARGET}"
 log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_FOR_APP_UPDATE=${GRYPE_CHECK_FOR_APP_UPDATE}"
 
+# ── The database: identity and age ──────────────────────────────────────────
+# Grype prints the status, with the build date, even when it rejects the
+# database. Turn its own age check off here, so that SPT's limits decide.
+set +e
+GRYPE_DB_VALIDATE_AGE=false grype db status -o json > "${DB_STATUS_OUT}" 2>> "${LOG_FILE}"
+DB_STATUS_RC=$?
+set -e
+# jq -e accepts an empty file, so check for one first.
+if [[ ! -s "${DB_STATUS_OUT}" ]] || ! jq -e 'type == "object"' "${DB_STATUS_OUT}" > /dev/null 2>&1; then
+    rm -f -- "${DB_STATUS_OUT}"
+    not_scanned "grype could not report its database status (exit code ${DB_STATUS_RC}, see logs/image-scanner.log)"
+fi
+DB_ERROR=$(jq -r '.error // "" | tostring' "${DB_STATUS_OUT}" | tr -d '[:cntrl:]')
+DB_ERROR=$(jq -rn --arg text "${DB_ERROR}" '$text[0:300]')
+DB_BUILT=$(jq -r '.built // "" | tostring' "${DB_STATUS_OUT}")
+# A missing database reports no date, or the zero date 0001-01-01.
+if [[ ! "${DB_BUILT}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$ ]] \
+    || [[ "${DB_BUILT}" == 0001-* ]] || ! BUILT_EPOCH=$(date -u -d "${DB_BUILT}" +%s 2> /dev/null); then
+    not_scanned "the vulnerability database is missing or its build date cannot be read${DB_ERROR:+: ${DB_ERROR}}. Import a database as ${GUIDE} describes"
+fi
+
+NOW=$(date -u +%s)
+AGE_SECONDS=$(( NOW - BUILT_EPOCH ))
+# The import record next to the database holds the checksum Grype recorded at
+# import. It is reported as recorded, not checked again here.
+DB_PATH=$(jq -r '.path // "" | tostring' "${DB_STATUS_OUT}")
+IMPORT_RECORD="$(dirname -- "${DB_PATH:-.}")/import.json"
+DB_CHECKSUM=$(jq -r '.digest // "" | tostring' "${IMPORT_RECORD}" 2> /dev/null || true)
+DB_SOURCE=$(jq -r '.from // "" | tostring' "${DB_STATUS_OUT}")
+DB_SCHEMA=$(jq -r '.schemaVersion // "" | tostring' "${DB_STATUS_OUT}")
+# The archive checksum is known from import-grype-db's copy of the bundle
+# manifest, when its build date is the database's, or from Grype's download address.
+DB_ARCHIVE_SHA256=""
+DB_MANIFEST="${GRYPE_DB_CACHE_DIR:-}/grype-db-manifest.json"
+if [[ -n "${GRYPE_DB_CACHE_DIR:-}" && -f "${DB_MANIFEST}" ]]; then
+    MANIFEST_BUILT=$(jq -r '.built // "" | tostring' "${DB_MANIFEST}" 2> /dev/null || true)
+    if [[ -n "${MANIFEST_BUILT}" ]] \
+        && [[ "$(date -u -d "${MANIFEST_BUILT}" +%s 2> /dev/null || true)" == "${BUILT_EPOCH}" ]]; then
+        DB_ARCHIVE_SHA256=$(jq -r '.archive_sha256 // "" | tostring' "${DB_MANIFEST}" 2> /dev/null || true)
+    fi
+fi
+if [[ -z "${DB_ARCHIVE_SHA256}" && "${DB_SOURCE}" =~ checksum=sha256(:|%3[Aa])([0-9a-f]{64}) ]]; then
+    DB_ARCHIVE_SHA256=${BASH_REMATCH[2]}
+fi
+[[ "${DB_ARCHIVE_SHA256}" =~ ^[0-9a-f]{64}$ ]] || DB_ARCHIVE_SHA256=""
+
+# A date more than a day ahead means a wrong clock here or a wrong database.
+if (( AGE_SECONDS < -86400 )); then
+    FRESHNESS=future
+    AGE_DAYS=0
+else
+    (( AGE_SECONDS >= 0 )) || AGE_SECONDS=0
+    AGE_DAYS=$(( AGE_SECONDS / 86400 ))
+    if (( AGE_SECONDS > MAX_DAYS * 86400 )); then
+        FRESHNESS=too_old
+    elif (( AGE_SECONDS > WARN_DAYS * 86400 )); then
+        FRESHNESS=warn
+    else
+        FRESHNESS=ok
+    fi
+fi
+
+DATABASE=$(jq -n \
+    --arg built "${DB_BUILT}" --argjson age "${AGE_DAYS}" --arg schema "${DB_SCHEMA}" \
+    --arg checksum "${DB_CHECKSUM}" --arg archive "${DB_ARCHIVE_SHA256}" --arg source "${DB_SOURCE}" \
+    --arg freshness "${FRESHNESS}" --argjson warn "${WARN_DAYS}" --argjson max "${MAX_DAYS}" \
+    '{built: $built, age_days: $age, schema_version: $schema, checksum: $checksum,
+      archive_sha256: $archive, source: $source, freshness: $freshness,
+      warn_after_days: $warn, max_age_days: $max}
+     | with_entries(select(.value != ""))')
+DB_FIELDS=(
+    --extra-string "grype_db_built=${DB_BUILT}"
+    --extra "grype_db_age_days=${AGE_DAYS}"
+    --extra-string "grype_db_freshness=${FRESHNESS}"
+)
+[[ -z "${DB_SCHEMA}" ]] || DB_FIELDS+=(--extra-string "grype_db_schema=${DB_SCHEMA}")
+[[ -z "${DB_CHECKSUM}" ]] || DB_FIELDS+=(--extra-string "grype_db_checksum=${DB_CHECKSUM}")
+[[ -z "${DB_ARCHIVE_SHA256}" ]] || DB_FIELDS+=(--extra-string "grype_db_archive_sha256=${DB_ARCHIVE_SHA256}")
+
+log_info "  Database: built ${DB_BUILT}, ${AGE_DAYS} days ago, schema ${DB_SCHEMA:-unknown}"
+if [[ "$(jq -r '.valid' "${DB_STATUS_OUT}")" != true ]]; then
+    not_scanned "the vulnerability database is not valid${DB_ERROR:+: ${DB_ERROR}}"
+fi
+if [[ "${FRESHNESS}" == future ]]; then
+    not_scanned "the vulnerability database build date ${DB_BUILT} is in the future. Check the clock of this machine"
+fi
+if [[ "${FRESHNESS}" == too_old ]]; then
+    not_scanned "the vulnerability database was built ${DB_BUILT}, more than ${MAX_DAYS} days ago, which is over the limit. Request a new database and import it as ${GUIDE} describes, or set IMAGE_SCAN_DB_MAX_AGE_DAYS to accept this one"
+fi
+if [[ "${FRESHNESS}" == warn ]]; then
+    WARNING="the vulnerability database was built ${DB_BUILT}, more than ${WARN_DAYS} days ago. Request a new database now. The scanner stops using it after ${MAX_DAYS} days"
+    DB_FIELDS+=(--extra-string "warning=${WARNING}")
+    log_warn "${WARNING}"
+fi
+
+# Grype must accept every database that SPT accepts. It has no unit for days.
+export GRYPE_DB_VALIDATE_AGE=true
+export GRYPE_DB_MAX_ALLOWED_BUILT_AGE="$(( MAX_DAYS * 24 + 24 ))h"
+
+# ── The scan ─────────────────────────────────────────────────────────────────
 set +e
 grype "${IMAGE_SCAN_TARGET}" \
     -o json \
     --file "${RAW_OUT}" \
-    2>&1 | tee "${LOG_FILE}"
+    2>&1 | tee -a "${LOG_FILE}"
 GRYPE_RC=${PIPESTATUS[0]}
 set -e
 
@@ -63,8 +211,6 @@ elif (( GRYPE_RC == GRYPE_ABOVE_THRESHOLD )); then
     fi
 fi
 
-DURATION=$(( $(date +%s) - START_TIME ))
-
 if [[ -n "${REASON}" ]]; then
     # Add Grype's own first error, with its indented cause lines, kept short.
     # Without an ERROR line, use the last line of output. The full output is in the log.
@@ -78,34 +224,46 @@ if [[ -n "${REASON}" ]]; then
         END { print (found ? text : last) }' "${LOG_FILE}" 2>/dev/null \
         | tr -d '[:cntrl:]' | tr -s ' ' || true)
     DETAIL=$(jq -rn --arg text "${DETAIL}" '$text[0:300]' 2>/dev/null || true)
-    REASON+="${DETAIL:+: ${DETAIL}} (see logs/image-scanner.log)"
-    log_error "Did not scan: ${REASON}"
-    set +e
-    # An empty or unreadable report is not a result: never count it as zero matches.
-    rm -f -- "${RAW_OUT}"
-    jq -n --arg target "${IMAGE_SCAN_TARGET}" --arg reason "${REASON}" \
-        '{schema_version: "1.0.0", tool: "image-scanner", target: $target,
-          status: "error", reason: $reason, findings: []}' > "${RESULT}"
-    if ! emit-job-report \
-        --tool image-scanner \
-        --status error \
-        --results-file "${RESULT}" \
-        --extra "duration_seconds=${DURATION}" \
-        --extra "exit_code=${EXIT_NOT_SCANNED}" \
-        --extra-string "reason=${REASON}"; then
-        log_error "Could not write the job report"
-    fi
-    exit "${EXIT_NOT_SCANNED}"
+    [[ -z "${WARNING}" ]] || printf 'WARN %s\n' "${WARNING}" >> "${LOG_FILE}"
+    not_scanned "${REASON}${DETAIL:+: ${DETAIL}} (see logs/image-scanner.log)"
+fi
+
+# ── The result: counts by Grype's own severity, and how many have a fix ─────
+if ! SEVERITIES=$(jq -e '
+    def level: (.vulnerability.severity // "" | tostring | ascii_downcase)
+        | if IN("critical", "high", "medium", "low", "negligible") then . else "unknown" end;
+    def counts: reduce .[] as $m ({critical: 0, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0};
+        .[$m | level] += 1);
+    [.matches[]] as $all
+    | {by_severity: ($all | counts),
+       fixable: ([$all[] | select((.vulnerability.fix.state // "") == "fixed")] | counts)}' "${RAW_OUT}" 2> /dev/null) \
+    || ! FIXABLE_COUNT=$(jq -e '.fixable | add' <<< "${SEVERITIES}" 2> /dev/null); then
+    [[ -z "${WARNING}" ]] || printf 'WARN %s\n' "${WARNING}" >> "${LOG_FILE}"
+    not_scanned "grype wrote an unreadable report: its matches have no readable severity (see logs/image-scanner.log)"
 fi
 
 jq -n --arg target "${IMAGE_SCAN_TARGET}" --argjson count "${FINDING_COUNT}" \
-    '{schema_version: "1.0.0", tool: "image-scanner", target: $target,
-      summary: {total: $count, critical: 0, high: $count, medium: 0, low: 0, info: 0},
-      findings: []}' > "${RESULT}"
+    --argjson severities "${SEVERITIES}" --argjson database "${DATABASE}" \
+    '$severities.by_severity as $s
+     | {schema_version: "1.0.0", tool: "image-scanner", target: $target,
+        summary: {total: $count, critical: $s.critical, high: $s.high, medium: $s.medium,
+                  low: $s.low, info: ($s.negligible + $s.unknown)},
+        severity_counts: $s,
+        fixable: ($severities.fixable + {total: ($severities.fixable | add)}),
+        database: $database,
+        findings: []}' > "${RESULT}"
+
+log_info "Matches: ${FINDING_COUNT}, of which ${FIXABLE_COUNT} have a fix"
+if [[ -n "${WARNING}" ]]; then
+    printf 'WARN %s\n' "${WARNING}" >> "${LOG_FILE}"
+    log_warn "${WARNING}"
+fi
 
 emit-job-report \
     --tool image-scanner \
     --status "${STATUS}" \
     --results-file "${RESULT}" \
-    --extra "duration_seconds=${DURATION}" \
-    --extra "finding_count=${FINDING_COUNT}"
+    --extra "duration_seconds=$(( $(date +%s) - START_TIME ))" \
+    --extra "finding_count=${FINDING_COUNT}" \
+    --extra "fixable_count=${FIXABLE_COUNT}" \
+    "${DB_FIELDS[@]}"
