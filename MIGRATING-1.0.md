@@ -109,6 +109,9 @@ fields your scripts read, because the file jobs write their own reports.
 
 ## Ghidra reader results
 
+v0.1.2 had no Ghidra reader. This section is for callers of the reader
+preview builds from `main` (0.3.0-dev.1 and earlier).
+
 | Tool | Earlier readers | 1.0 |
 |---|---|---|
 | `struct_layout`, with `mcp --with-data` | Refused a structure over 256 fields with `UNSUPPORTED_LAYOUT`. Records had no field count | Pages a structure over 256 fields. Every record has `field_total` and `fields_complete` |

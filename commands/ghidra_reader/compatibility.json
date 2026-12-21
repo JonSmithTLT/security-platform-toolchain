@@ -83,7 +83,7 @@
       "max_fields": 256,
       "continue_with": "next_cursor",
       "stop_on": null,
-      "record_counts": [
+      "record_keys": [
         "field_total",
         "fields_complete"
       ],

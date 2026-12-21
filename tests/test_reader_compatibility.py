@@ -74,10 +74,10 @@ def test_data_tools_declaration_matches_the_routes():
     layout = info["struct_layout"]
     assert layout["max_fields"] == responses.FIELD_PAGE == 256
     assert layout["continue_with"] == "next_cursor" and layout["stop_on"] is None
-    # Every layout record must carry the declared counts.
+    # Every layout record must carry the declared keys.
     record = responses.output_schema("struct_layout")["properties"]["records"]["items"]
-    assert layout["record_counts"] == list(responses.LAYOUT_COUNTS)
-    assert set(layout["record_counts"]) <= set(record["required"])
+    assert layout["record_keys"] == list(responses.LAYOUT_KEYS)
+    assert set(layout["record_keys"]) <= set(record["required"])
     assert layout["nested_calls_per_reply"] == definitions.NESTED_CALLS
     schema = routes.input_schema("struct_layout")
     assert sorted(layout["optional_arguments"]) == sorted(set(schema["properties"]) - set(schema["required"]))

@@ -53,8 +53,8 @@ _FIELD = _optional(["name", "offset", "type", "size"], name=_LABEL, offset=_NUMB
                    bit_size={"type": ["integer", "null"], "minimum": 0}, nested=_NESTED)
 # Every layout record says how many fields the whole layout has and whether
 # this record holds them all. A union's member count is unknown, so it is null.
-LAYOUT_COUNTS = ("field_total", "fields_complete")
-_LAYOUT = _optional(["name", "type_path", "size", "alignment", "fields", *LAYOUT_COUNTS],
+LAYOUT_KEYS = ("field_total", "fields_complete")
+_LAYOUT = _optional(["name", "type_path", "size", "alignment", "fields", *LAYOUT_KEYS],
                     name=_NAME, type_path=_TYPE_PATH, size=_POSITIVE,
                     alignment={"type": ["integer", "null"], "minimum": 1},
                     fields={"type": "array", "items": _FIELD, "maxItems": FIELD_PAGE},

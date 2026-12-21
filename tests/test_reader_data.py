@@ -215,7 +215,7 @@ def test_small_structure_reply_adds_only_the_field_total():
                                   "alignment": {"type": "integer", "minimum": 1},
                                   "fields": {"type": "array", "items": field, "minItems": 1, "maxItems": 256}}}
         assert not Draft7Validator(earlier).is_valid(record)
-        earlier_keys = {key: value for key, value in record.items() if key not in responses.LAYOUT_COUNTS}
+        earlier_keys = {key: value for key, value in record.items() if key not in responses.LAYOUT_KEYS}
         Draft7Validator(earlier).validate(earlier_keys)
         assert routes.input_schema("struct_layout")["required"] == ["program_id", "name"]
     asyncio.run(run())
