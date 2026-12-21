@@ -114,6 +114,8 @@ class FakeScript:
         self.fingerprint_salt = ""
         self.analysis_crash = False
         self.analysis_timed_out = False
+        self.save_fails = False
+        self.program_missing = False
         self.launches = 0
         self.analyses = 0
 
@@ -131,13 +133,21 @@ class FakeScript:
                 self.analysis_crash = False
                 (project / "spt-verbose.lock").write_bytes(b"")
                 return
+            # Ghidra creates the project files first, runs the script, and saves the program last.
             (project / (ve.PROJECT_NAME + ".gpr")).write_bytes(b"")
             (project / (ve.PROJECT_NAME + ".rep")).mkdir()
             status.write_text(f"analyzed {'true' if self.analysis_timed_out else 'false'}\n")
-            return
+            if self.save_fails:
+                self.save_fails = False
+                return 1
+            return 0
         assert cfg["mode"] == "export" and "-import" not in command
         assert {"-process", "-noanalysis", "-readOnly"} <= set(command)
         assert (project / (ve.PROJECT_NAME + ".gpr")).is_file() and not (project / "spt-verbose.lock").exists()
+        if self.program_missing:
+            # -process finds no saved program, so the script never runs.
+            self.program_missing = False
+            return 0
         out = Path(cfg["output"])
         (out / "records").mkdir(exist_ok=True)
         kinds = cfg["kinds"].split(",")
@@ -235,7 +245,7 @@ class FakeChild:
     def __init__(self, command, script):
         self.pid = 4321
         self.command = command
-        script(command)
+        self.code = script(command) or 0
 
     def __enter__(self):
         return self
@@ -244,7 +254,7 @@ class FakeChild:
         return False
 
     def wait(self, timeout=None):
-        return 0
+        return self.code
 
 
 @pytest.fixture
@@ -295,8 +305,7 @@ def records(root):
 
 
 def snapshot(root):
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*"))
-            if p.is_file() and p.name not in ("heartbeat.json", "analyzeHeadless.log")}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 # ---- Options and identity -------------------------------------------------------------------------
@@ -470,6 +479,8 @@ def test_resume_refuses_another_program_or_profile_without_changing_files(env, m
         (root / "records" / "notes.txt").write_bytes(b"x")
     if "short" in change:
         part.write_bytes(part.read_bytes()[:-1])
+    # Without the old heartbeat, a new beat with the same content would still show up.
+    (root / "heartbeat.json").unlink()
     before = snapshot(root)
     launches = env.script.launches
     with pytest.raises(ve.ExportError) as exc:
@@ -548,6 +559,22 @@ def test_a_signal_in_either_step_reports_stopped_and_resumes(env, monkeypatch, s
     assert records(root)[1] == records(env.tmp / "reference")[1]
     # One analysis for the reference and one for this export: once saved, a resume does not analyze again.
     assert env.script.analyses == 2
+
+
+@pytest.mark.parametrize("failure", ["save_fails", "program_missing"])
+def test_an_unsaved_or_unreadable_analysis_is_analyzed_again(env, failure):
+    ve.run(args(env, name="reference"))
+    setattr(env.script, failure, True)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "EXPORT_FAILED" and "resume" in exc.value.message
+    root = env.tmp / "export"
+    checkpoint = ve.load_checkpoint(root)
+    # No record exists yet, so the export goes back to analysis rather than trust the project.
+    assert checkpoint["state"] == "analysis" and checkpoint["analysis"] is None
+    assert all(run["analysis"] is None for run in checkpoint["runs"])
+    ve.run(args(env, resume=True))
+    assert records(root)[1] == records(env.tmp / "reference")[1] and env.script.analyses == 3
 
 
 def test_a_cut_analysis_is_recorded_once_for_every_run(env):

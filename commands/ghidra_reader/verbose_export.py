@@ -616,25 +616,30 @@ def run(args) -> dict:
             except FileExistsError:
                 raise ExportError("TARGET_EXISTS", "--output already exists; use --resume or a new name") from None
         with _locked(output):
+            # An empty directory means a stop before the first checkpoint: start from the beginning.
             fresh = not args.resume or not any(output.iterdir())
             if fresh:
                 runs = [{"started": run_started, "options": options, "resumed_from": None, "analysis": None}]
                 write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=1,
                                        runs=runs, analysis=None)
+            # A refused resume leaves every file as it was, the heartbeat included.
+            context = {"started": fresh}
             try:
                 return _run_locked(args, root=root, target=target, output=output, kinds=kinds,
                                    expected=expected, options=options, program=program,
-                                   run_started=run_started, started=started, fresh=fresh)
+                                   run_started=run_started, started=started, fresh=fresh, context=context)
             except Exception as exc:
-                stopped = isinstance(exc, ExportError) and exc.code in ("STOPPED", "TIME_LIMIT")
-                with suppress(OSError):
-                    heartbeat(output, "stopped" if stopped else "failed", run_started, started)
+                if context["started"]:
+                    stopped = isinstance(exc, ExportError) and exc.code in ("STOPPED", "TIME_LIMIT")
+                    with suppress(OSError):
+                        heartbeat(output, "stopped" if stopped else "failed", run_started, started)
                 raise
 
 
 def _run_locked(args, *, root: Path, target: Path, output: Path, kinds, expected: dict, options: dict,
-                program: dict, run_started: str, started: float, fresh: bool) -> dict:
+                program: dict, run_started: str, started: float, fresh: bool, context: dict) -> dict:
     data = load_checkpoint(output) if fresh else prepare_resume(output, expected)
+    context["started"] = True
     if data["state"] == "complete":
         # Stopped after the last checkpoint but before the manifest: only finish.
         return _finish(output, args, expected=expected, options=options, program=program,
@@ -676,13 +681,14 @@ def _run_locked(args, *, root: Path, target: Path, output: Path, kinds, expected
                     "-scriptPath", str(root / "scripts"), "-postScript", SCRIPT.name, str(config)]
         step = time.monotonic()
         heartbeat(output, "analysis", run_started, started)
-        _run_ghidra(command, env, root, log, output=output, phase="analysis", run_started=run_started,
-                    started=started, heartbeat_seconds=args.heartbeat_seconds,
-                    hard_deadline=step + args.analysis_seconds + ANALYSIS_GRACE_SECONDS,
-                    late=ExportError("TIME_LIMIT", "import and analysis ran far past --analysis-seconds; "
-                                                   "rerun with --resume to analyze again"))
+        code = _run_ghidra(command, env, root, log, output=output, phase="analysis", run_started=run_started,
+                           started=started, heartbeat_seconds=args.heartbeat_seconds,
+                           hard_deadline=step + args.analysis_seconds + ANALYSIS_GRACE_SECONDS,
+                           late=ExportError("TIME_LIMIT", "import and analysis ran far past --analysis-seconds; "
+                                                          "rerun with --resume to analyze again"))
         outcome = _outcome(status)
-        require(len(outcome) == 2 and outcome[0] == "analyzed" and outcome[1] in ("true", "false")
+        # Ghidra saves the program after the script writes its status, so also require a clean exit.
+        require(code == 0 and len(outcome) == 2 and outcome[0] == "analyzed" and outcome[1] in ("true", "false")
                 and _project_saved(output), "EXPORT_FAILED",
                 "Ghidra did not finish import and analysis; see logs/analyzeHeadless.log, then resume")
         seconds = int(time.monotonic() - step)
@@ -720,6 +726,14 @@ def _run_locked(args, *, root: Path, target: Path, output: Path, kinds, expected
                           "the analyzed program differs from the checkpoint; start a new export")
     if state == "stopped":
         raise ExportError("TIME_LIMIT", "the run reached --total-seconds; rerun with --resume to continue")
+    if state is None and load_checkpoint(output)["state"] == "analyzed":
+        # The script never started, so the saved program may be missing or unreadable. No record
+        # exists yet, so the next resume may safely import and analyze again.
+        runs = [{**entry, "analysis": None} for entry in runs]
+        write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=sequence + 1,
+                               runs=runs, analysis=None)
+        raise ExportError("EXPORT_FAILED", "Ghidra could not open the saved analysis; see "
+                                           "logs/analyzeHeadless.log, then resume to analyze again")
     raise ExportError("EXPORT_FAILED", "Ghidra did not finish the export; see logs/analyzeHeadless.log, then resume")
 
 
