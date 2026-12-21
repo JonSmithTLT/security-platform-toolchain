@@ -63,9 +63,12 @@ the exact keys and types per operation. Successful `open_program`,
 `functions` and `defined_data` have a non-null `page` on success,
 including an empty page. `struct_layout` has a non-null `page` only for
 a layout over 256 fields or a call with a `cursor`. It continues with
-`page.next_cursor`, not an offset. An empty `struct_layout` means this
-lookup did not return a matching name. A populated layout describes
-saved fields, without proving runtime targets or source-level packing.
+`page.next_cursor`, not an offset. Such an `ok` reply holds one page of
+fields, not the whole layout. Earlier readers refused these layouts
+with `UNSUPPORTED_LAYOUT`, so check `page` even on an `ok` reply. An
+empty `struct_layout` means this lookup did not return a matching name.
+A populated layout describes saved fields, without proving runtime
+targets or source-level packing.
 
 The scope of `functions` is the flat, address-sorted listing. The metadata
 count (`function_count`), listing count (`listed_function_count` on the

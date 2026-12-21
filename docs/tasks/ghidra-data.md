@@ -91,21 +91,18 @@ byte layout. It cannot establish source-level packing rules,
 function-pointer targets or a runtime dispatch path. An empty result
 means no matching name was returned by this lookup.
 
-A structure with at most 256 fields and only named, separate members
-gives the same reply as earlier readers. Other shapes add keys only
-where they apply:
+A structure with at most 256 fields and only named, separate members,
+none of them a bitfield, gives the same reply as earlier readers. Other
+shapes add keys only where they apply:
 
 | Shape | What the field or record adds |
 |---|---|
 | Unnamed member | `name` is `field_0x<offset>` in lowercase hex, with `_1`, `_2` and so on when that name is taken. `unnamed` is `true`. The name is stable for the same saved layout. |
-| Members that start together or share bytes, such as bitfields or an overlay | Each has `view` with the `offset`, `size` and number of `members` of the shared byte range. `bit_offset` and `bit_size` are `null`: the bridge reports bytes, not bit positions. |
+| Members that start together or share bytes, such as bitfields or an overlay | Each has `view` with the `offset`, `size` and number of `members` of the shared byte range. The members of one view are listed next to each other. Each also has `bit_offset` and `bit_size`. |
+| Bitfield | Ghidra labels a bitfield's type `<base>:<bits>`, such as `uint:3`. `bit_size` is that width when it fits in the member's bytes, otherwise `null`. A bitfield that shares no byte with another member also has these keys, without `view`. `bit_offset` is always `null`: the bridge reports bytes, not bit positions. Other members of a view have `bit_size: null`. |
 | Zero-size member, such as `char data[]` | `size` is 0. |
 | Structure with no defined members | `fields` is empty. |
-| Union | `type_kind` is `"union"`, `alignment` is `null` and `fields` is empty. `unknown` lists `members` and `alignment` with the reason `not_reported_by_bridge`. The bridge lays out structures only. |
-
-A single bitfield that shares no byte with another member looks like an
-ordinary member. Ghidra's type label for it usually ends in `:width`, but
-the reader does not read bit positions from labels.
+| Union | `type_kind` is `"union"`, `alignment` is `null` and `fields` is empty. `unknown` lists `members` with the reason `not_reported_by_bridge`: the bridge lays out structures only. It also lists `alignment` with the reason `not_read`: the bridge can report it, but this reader does not ask. |
 
 #### More than 256 fields
 
@@ -115,13 +112,17 @@ The reply then has a `page` object and the first 256 fields:
 {"offset":0,"returned":256,"total":3301,"next_cursor":"256.5f0c2d81a9e4b730"}
 ```
 
+The status is still `ok`, so check `page` before you treat `fields` as
+the whole structure. Earlier readers refused such a structure.
+
 Call again with the same handle and name, plus `"cursor"` set to
 `page.next_cursor`. Stop when it is null. Join the `fields` arrays in
-order. The cursor is bound to the layout it came from. If that layout
-reads differently on the next call, the reply is the error
-`CURSOR_STALE`: start again without a cursor. A cursor past the end is
-`INVALID_ARGUMENT`. Each page reads the whole layout again from the
-provider.
+order. A page can end inside a view, so its members can span two pages.
+The cursor is bound to the layout it came from. A cursor from another
+type gives the error `CURSOR_STALE`: start again without a cursor. A
+handle reads one saved revision, so its layout does not change between
+pages. A cursor past the end is `INVALID_ARGUMENT`. Each page reads the
+whole layout again from the provider.
 
 #### Nested structures
 
@@ -135,16 +136,29 @@ one, a `nested` object:
 ```
 
 `children` is the nested structure's field count. Make the `next` call
-to read it. A union has `children: null`. `kind` is `"ambiguous"` when
-more than one type has that name, and `"unknown"` when its name search
-is over the limit below. Both have `next: null`. Members whose type is
-a pointer, a bitfield, a typedef, an enum or a built-in type get no
-`nested` object. A typedef of a structure is not followed, because the
-bridge does not report its target. The reader looks up each member type
-once per handle, which adds calls to the first page that uses it. It
-searches only structures and unions first, so a built-in or typedef name
-costs two short searches. The type search for the requested name is
-also kept per handle, so later pages repeat only the layout read.
+to read it. A union has `children: null`. Only `struct` and `union`
+have a `next` call. The other kinds have `next: null`:
+
+| `kind` | Meaning |
+|---|---|
+| `ambiguous` | More than one type has that name. |
+| `typedef` | The type is a typedef, so it may name a structure. `reason` is `target_not_reported`: the bridge does not report what a typedef names, so the reader does not follow it. `type_path` is `null` if more than one typedef has that name. |
+| `unknown` | The reader did not finish the lookup. `reason` says why. `lookup_budget`: this reply used its lookups; repeat the same call to continue. `match_limit`: one of its searches matched over 6,400 type names or paths. `lookup_failed`: the provider refused the lookup or sent a malformed reply. |
+
+Members whose type is a pointer, a bitfield, an enum or a built-in type
+get no `nested` object. So does a member type whose typedef search
+matches over 6,400 typedef names or paths, because the reader cannot
+then tell it from a built-in type.
+
+The reader looks up each member type once per handle and keeps the
+result. It searches structures, unions and then typedefs by kind first.
+Only an exact structure or union name gets the search of every kind and
+a layout read. One reply spends at most 64 provider calls on these
+lookups. The members it did not reach are `unknown` with
+`lookup_budget`. Repeat the same call until none are left; the results
+already found are kept, so each repeat gets further. The type search for
+the requested name is also kept per handle, so later pages repeat only
+the layout read.
 
 ## When to stop
 
@@ -154,7 +168,7 @@ also kept per handle, so later pages repeat only the layout read.
 | `TYPE_MATCH_LIMIT` | More than 10,000 type names or paths contain the requested name. Earlier readers stopped at 100. Do not select a partial match. |
 | `UNSUPPORTED_TYPE` | Check the exact case. Only a structure or a union can be read. A typedef, enum or other type is refused. |
 | `UNSUPPORTED_LAYOUT` | Earlier readers only, for an empty structure or one over 256 fields. This reader pages instead. |
-| `CURSOR_STALE` | The layout changed since the cursor was issued, or the cursor belongs to another type. Start again without a cursor. The session stays open. |
+| `CURSOR_STALE` | The cursor belongs to another type or another layout. Start again without a cursor. The session stays open. |
 | `DATA_BLOCK_LIMIT`, `partial` or `INCONSISTENT_RESULT` | Discard the incomplete scan. Check the original listing and reopen the saved revision in a fresh session. |
 | Other errors | Follow the [server recovery steps](ghidra-server.md). Never publish a partial result or substitute a different revision. |
 
