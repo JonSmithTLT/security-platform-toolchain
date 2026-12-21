@@ -51,7 +51,7 @@ jobs:
       - name: Pack independent build and browser deliveries
         run: bash .github/ci/qualify-frontend.sh send
       - name: Start a separate receiving daemon
-        uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
         with:
           version: v29.10.2
           context: spt-frontend-receiver
