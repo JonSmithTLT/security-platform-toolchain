@@ -34,8 +34,9 @@ if [[ ! "${GRYPE_DB_GRYPE_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     printf 'cannot tell the Grype version: set GRYPE_DB_GRYPE_VERSION or check %s\n' "${DOCKERFILE}" >&2
     exit 1
 fi
-# Grype 0.88 and later read schema 6 from this listing.
-SCHEMA_MAJOR="${GRYPE_DB_SCHEMA:-6}"
+# Grype 0.124.0 reads schema 6 from this listing. A Grype update that needs
+# another schema must change this too.
+SCHEMA_MAJOR=6
 BASE_URL="${GRYPE_DB_BASE_URL:-https://grype.anchore.io/databases/v${SCHEMA_MAJOR}}"
 LISTING_URL="${BASE_URL}/latest.json"
 
