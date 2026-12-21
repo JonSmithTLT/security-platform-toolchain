@@ -124,10 +124,12 @@ checks the exit code and `job-report.json` of each case:
   give 10, with one finding each. The secrets are made at run time. Neither
   value may appear in the console, the log or any report;
 - an empty folder, nothing mounted, an unreadable folder, a folder with only
-  an empty file, and a folder with one unreadable file each give 20 and a reason.
+  an empty file, a folder with one unreadable file, and a checkout with a
+  missing object each give 20 and a reason.
 
 So a change that lets the image report success without scanning fails this
-check. It takes a few minutes and publishes nothing.
+check. It takes a few minutes and publishes nothing. When a case fails, the
+script prints the end of that case's console, log and raw report.
 
 To repeat, run `bash .github/ci/qualify-secrets.sh` from the repository root
 as a non-root user on a disposable Linux x86-64 Docker host with Git, jq and

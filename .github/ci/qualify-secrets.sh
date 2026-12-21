@@ -23,7 +23,20 @@ cleanup() {
 trap cleanup EXIT
 echo "Work folder: $work"
 
+# A failure in a case prints the end of its console, log and raw report, as the
+# trap then removes them. The planted values are throwaway, so printing is safe.
+current=
+show() {
+    local file
+    for file in "$work/out/$1.console" "$work/out/$1/logs/secrets.log" \
+                "$work/out/$1/results/secrets/raw/gitleaks.json"; do
+        [[ -f $file ]] || continue
+        echo "── $file (last 40 lines)" >&2
+        tail -n 40 -- "$file" >&2
+    done
+}
 fail() {
+    [[ -z $current ]] || show "$current"
     echo "FAIL: $*" >&2
     exit 1
 }
@@ -110,11 +123,25 @@ mkdir "$partial"
 printf 'int main(void) { return 0; }\n' > "$partial/main.c"
 printf 'hidden\n' > "$partial/private.txt"
 chmod 000 "$partial/private.txt"
+# A checkout whose history lacks one object. Git fails part way through the
+# history scan, and gitleaks itself may still exit 0.
+corrupt="$work/corrupt"
+mkdir "$corrupt"
+printf 'int a(void) { return 0; }\n' > "$corrupt/a.c"
+fixture_git "$corrupt" init -q
+fixture_git "$corrupt" add -A
+fixture_git "$corrupt" commit -qm 'Add a'
+printf 'int b(void) { return 1; }\n' > "$corrupt/b.c"
+fixture_git "$corrupt" add -A
+fixture_git "$corrupt" commit -qm 'Add b'
+blob=$(fixture_git "$corrupt" rev-parse HEAD:b.c)
+rm -f -- "$corrupt/.git/objects/${blob:0:2}/${blob:2}"
 
 # ── Runs ───────────────────────────────────────────────────────────────────
 # run CASE EXPECTED_EXIT TARGET JQ_FILTER. TARGET "-" mounts nothing.
 run() {
     local name=$1 expected=$2 target=$3 filter=$4 out="$work/out/$1" rc=0 mount=()
+    current=$name
     mkdir -p "$out"
     [[ $target == - ]] || mount=(-v "$target:/workspace:ro")
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
@@ -123,7 +150,6 @@ run() {
         > "$work/out/$name.console" 2>&1 || rc=$?
     local report="$out/job-report.json"
     if [[ ! -s $report ]]; then
-        tail -n 20 "$work/out/$name.console" >&2
         fail "$name: exit $rc and no job-report.json"
     fi
     if [[ $rc != "$expected" ]] || ! jq -e --arg job "secrets-ci-$name" --argjson rc "$rc" --arg pin "$pin" '
@@ -152,9 +178,11 @@ run clean 0 "$clean" "$ran"' and .gitleaks_git_state == "ran" and .finding_count
 run findings 10 "$findings" "$ran"' and .gitleaks_git_state == "ran"
     and .gitleaks_dir_findings == 1 and .gitleaks_git_findings == 1 and .finding_count == 2
     and .gitleaks_dir_bytes > 0 and .gitleaks_git_bytes > 0'
-if grep -rlF -f "$planted/values" "$work/out/findings" "$work/out/findings.console"; then
-    fail "findings: a planted secret value is in the files listed above"
-fi
+# grep exits 0 on a match and 1 on none. Anything else means it could not search.
+leak=0
+grep -rlF -f "$planted/values" "$work/out/findings" "$work/out/findings.console" || leak=$?
+(( leak != 0 )) || fail "findings: a planted secret value is in the files listed above"
+(( leak == 1 )) || fail "findings: the leak search failed with grep exit $leak"
 echo "PASS findings: no planted value in the console, log, job report or raw report"
 jq -e '
     length == 2
@@ -173,4 +201,6 @@ run hollow 20 "$hollow" '.gitleaks_state == "error" and .gitleaks_dir_bytes == 0
     and (.reason | test("found nothing to scan"))'
 run partial 20 "$partial" '.gitleaks_state == "error" and .unreadable_paths == 1
     and (.reason | test("could not read 1 files"))'
+run corrupt 20 "$corrupt" '.gitleaks_git_state == "error"
+    and (.reason | test("gitleaks git reported an error"))'
 echo "All secrets image checks passed"
