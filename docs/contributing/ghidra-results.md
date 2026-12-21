@@ -13,7 +13,7 @@ the result. Do not attempt to extract rows from diagnostic text.
 
 ```json
 {
-  "schema": "spt.tool-result/1",
+  "schema": "spt.tool-result/2",
   "tool": "functions",
   "kind": "function",
   "status": "ok",
@@ -58,13 +58,17 @@ program together with that server ID and repository. A folder name like
 | `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and named fields with byte offsets, sizes and types |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
-the exact keys and types per operation. The `schema` value stays
-`spt.tool-result/1` when fields or values are added. Reader candidate
-`0.4.0-dev.1` added `reason` and `session` to `error` and the
-`truncated` status for `repositories` and `browse`. A validator built
-from an older `outputSchema` rejects those results, because `error`
-allows no other keys. Take each tool's `outputSchema` from `tools/list`
-in every session instead of keeping a copy. Successful `open_program`,
+the exact keys and types per operation. Reader candidate `0.4.0-dev.1`
+steps the `schema` value from `spt.tool-result/1` to
+`spt.tool-result/2`. It added `reason` and `session` to `error`, the
+`truncated` status for `repositories` and `browse` with MCP `isError`
+false, and errors that keep the session. A caller written for `/1` can
+misread these results, so it must accept `/2` on purpose. Check `status`
+as well as `isError`, and read `session` to know whether to reopen.
+Take each tool's `outputSchema` from `tools/list` in every session
+instead of keeping a copy. The
+[migration guide](../../MIGRATING-1.0.md#ghidra-reader-results) lists
+what changed. Successful `open_program`,
 `functions`, `defined_data` and `struct_layout` results include `source`.
 Only `functions` and `defined_data` have a non-null `page` on success,
 including an empty page. An empty `struct_layout` means this lookup did
@@ -146,7 +150,7 @@ closes a program, whether the call failed or its reply failed a check,
 because the reader cannot tell whether that change happened or will
 still happen. An input or
 handle error, such as `INVALID_ARGUMENT`, never ends it. Older readers
-send no `session` key. There, every code except the input and handle
+send `spt.tool-result/1` and no `session` key. There, every code except the input and handle
 errors and the `struct_layout` refusals ended the session.
 
 ## How the reader checks upstream replies

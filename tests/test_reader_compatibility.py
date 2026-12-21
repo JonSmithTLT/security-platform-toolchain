@@ -19,7 +19,7 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     expected = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
-    # A new opt-in capability advances the minor version even in the preview channel.
+    # A 0.x preview candidate takes a minor step, also for a breaking change.
     assert expected["previous"] == "0.3.0-dev.1" and expected["change"] == "minor"
     assert expected["candidate"] == "0.4.0-dev.1"
     assert expected["backend_log"] == {
@@ -27,10 +27,12 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
         "commands": ["mcp", "repositories", "browse", "read", "export"],
         "max_bytes": transport.PrivateLog.MAX_BYTES,
     }
-    assert expected["legacy_impact"] == "additive" and "opt in" in expected["reason"]
-    # Not only opt-in: the reason must say what changes by default and what strict validators need.
-    assert "Default behaviour changes" in expected["reason"] and "outputSchema" in expected["reason"]
-    assert expected["contracts"]["tool_result"] == "spt.tool-result/1"
+    assert expected["legacy_impact"] == "breaking" and "opt in" in expected["reason"]
+    # The reason must say why the result schema steps and what a caller must do.
+    reason = expected["reason"]
+    assert "steps from spt.tool-result/1 to spt.tool-result/2" in reason
+    assert all(word in reason for word in ("isError", "session", "status", "outputSchema", "tools/list"))
+    assert expected["contracts"]["tool_result"] == "spt.tool-result/2"
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"
     assert expected["local_batch"] == {
@@ -64,8 +66,8 @@ def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
     assert info["functions"] == {"max_limit": 20, "offset": "requested_start",
                                  "continue_with": "next_offset", "stop_on": None}
     assert info["functions"]["max_limit"] == snapshot.LIMIT == routes.TOOLS["functions"][1]["limit"]["maximum"]
-    assert info["tool_result"] == responses.response("repositories")["schema"] == "spt.tool-result/1"
-    # Additions to the same result: an error may carry a fixed reason and a
+    assert info["tool_result"] == responses.response("repositories")["schema"] == "spt.tool-result/2"
+    # Why the result schema stepped to /2: an error may carry a fixed reason and a
     # session marker, and two routes that cannot page may say "truncated".
     assert info["errors"] == {"fields": ["code", "reason", "session"], "reasons": list(responses.REASONS),
                               "session": ["open", "ended"]}
@@ -74,7 +76,7 @@ def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
     for tool in routes.available(True):
         assert {"ok", "empty", "partial", "error"} <= set(responses.output_schema(tool)["properties"]["status"]["enum"])
     assert responses.response("functions", error="TIMEOUT") == {
-        "schema": "spt.tool-result/1", "tool": "functions", "kind": "function", "status": "error",
+        "schema": "spt.tool-result/2", "tool": "functions", "kind": "function", "status": "error",
         "source": None, "records": [], "page": None, "error": {"code": "TIMEOUT"}}
     monkeypatch.setattr(runtime, "build_id", lambda: "b" * 64)
     selected, spool = stage(Listing(21))
@@ -84,6 +86,17 @@ def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
     assert manifest["contract"] == info["export"] == "spt.export/1-draft"
     assert manifest["profile"] == info["listing"] == "ghidra.listed-functions.v1"
     assert manifest["producer"] == {"id": "ghidra-reader", "version": "1.0.0+" + "b" * 64}
+
+
+def test_result_schema_is_two_and_one_is_gone():
+    for tool in routes.available(True):
+        schema = responses.output_schema(tool)
+        assert schema["properties"]["schema"] == {"const": "spt.tool-result/2"}
+        assert "spt.tool-result/1" not in json.dumps(schema)
+        result = responses.response(tool, error="TIMEOUT", session="ended")
+        assert result["schema"] == "spt.tool-result/2"
+        with pytest.raises(ValueError):
+            responses.validate_result(tool, {**result, "schema": "spt.tool-result/1"})
 
 
 def export_options():

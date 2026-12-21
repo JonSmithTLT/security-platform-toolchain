@@ -85,7 +85,7 @@ def output_schema(tool):
     elif cut:
         page = {"anyOf": [_NULL, _CUT_PAGE]}
     schema = _object(
-        schema={"const": "spt.tool-result/1"}, tool={"const": tool}, kind={"const": kind},
+        schema={"const": "spt.tool-result/2"}, tool={"const": tool}, kind={"const": kind},
         status={"enum": ["ok", "empty", "partial", "error", *(["truncated"] if cut else [])]},
         source={"anyOf": [_NULL, _SOURCE]}, records=records, page=page,
         error={"anyOf": [_NULL, _ERROR]},
@@ -142,7 +142,7 @@ def response(tool, records=None, *, source=None, page=None, error=None, partial=
         if session is not None:
             detail["session"] = session
     result = {
-        "schema": "spt.tool-result/1", "tool": tool, "kind": _TOOLS[tool][0], "status": status,
+        "schema": "spt.tool-result/2", "tool": tool, "kind": _TOOLS[tool][0], "status": status,
         "source": source, "records": rows, "page": page, "error": detail,
     }
     validate_result(tool, result)
