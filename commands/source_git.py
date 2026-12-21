@@ -7,6 +7,7 @@ import selectors
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -16,6 +17,11 @@ MAX_BLOB = 4 * 1024 * 1024
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PATH = 1024
 SECONDS = 15
+# Matching text is at most the searched bytes. Each line adds a commit, path and
+# number. A larger answer has too many lines for any page anyway.
+MAX_GREP = MAX_BYTES + 1_001 * (MAX_PATH + 96)
+EMPTY_TREE = {40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+              64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}
 
 
 class SourceError(ValueError):
@@ -33,7 +39,7 @@ def remaining(deadline):
     return left
 
 
-def _git(directory, env, args, maximum, deadline, *, requests=None, failure="SOURCE_READ_FAILED"):
+def _git(directory, env, args, maximum, deadline, *, requests=None, failure="SOURCE_READ_FAILED", codes=(0,)):
     """Bound output while reading. A failed process never returns partial data."""
     remaining(deadline)
     with subprocess.Popen(
@@ -51,7 +57,7 @@ def _git(directory, env, args, maximum, deadline, *, requests=None, failure="SOU
                         break
                     check(data.tell() + len(block) <= maximum, "SEARCH_LIMIT")
                     data.write(block)
-            check(process.wait(timeout=remaining(deadline)) == 0, failure)
+            check(process.wait(timeout=remaining(deadline)) in codes, failure)
             data.seek(0)
             return data
         except subprocess.TimeoutExpired:
@@ -123,17 +129,18 @@ def _batch(directory, env, files, deadline):
         return _git(directory, env, ["cat-file", "--batch"], maximum, deadline, requests=requests)
 
 
-def blobs(repo, commit, path, coverage, deadline):
-    """Yield verified UTF-8 Git paths, blob IDs and raw contents in Git tree order."""
+@contextmanager
+def _view(repo, commit, deadline):
+    """Give a private Git directory and environment for one verified commit."""
     objects = _object_store(repo)
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="spt-source-") as scratch:
         # Use only the trusted local object store. This empty Git view has no
         # remote, replace refs, checkout, index, user hooks or repository config.
+        # No locale is set, so Git compares bytes in the C locale.
         directory = Path(scratch)
         (directory / "refs").mkdir()
         (directory / "HEAD").write_bytes(b"ref: refs/heads/main\n")
-        algorithm = "sha1" if len(commit) == 40 else "sha256"
-        if algorithm == "sha256":
+        if len(commit) == 64:
             (directory / "config").write_bytes(
                 b"[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n")
         env = dict(PATH=os.defpath, HOME=scratch, GIT_DIR=scratch, GIT_OBJECT_DIRECTORY=str(objects),
@@ -141,6 +148,50 @@ def blobs(repo, commit, path, coverage, deadline):
                    GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
         kind = _git(directory, env, ["cat-file", "-t", commit], 128, deadline, failure="COMMIT_UNAVAILABLE")
         check(kind.read() == b"commit\n", "COMMIT_UNAVAILABLE")
+        yield directory, env
+
+
+def _hits(output, commit):
+    """Parse `git grep -n -z` output by fields. Paths may hold newlines and text may hold NUL."""
+    prefix = commit.encode("ascii") + b":"
+    found = {}
+    start = 0
+    while start < len(output):
+        check(output.startswith(prefix, start))
+        name = start + len(prefix)
+        number = output.find(b"\0", name) + 1
+        text = output.find(b"\0", number) + 1
+        end = output.find(b"\n", text)
+        check(name < number - 1 and number < text - 1 and end >= text)
+        line = output[number:text - 1]
+        check(line.isdigit() and line[:1] != b"0")
+        found[output[name:number - 1], int(line)] = output[text:end]
+        start = end + 1
+    return found
+
+
+def grep(repo, commit, path, patterns, deadline, *, ignore_case=False, word=False):
+    """Map (raw path, line) to line bytes for each POSIX extended pattern, as system Git matches them."""
+    options = ["grep", "--no-color", "-E", "-I", "-n", "-z"]
+    options += ["-i"] * ignore_case + ["-w"] * word
+    scope = [path] if path is not None else []
+    found = []
+    with _view(repo, commit, deadline) as (directory, env):
+        for pattern in patterns:
+            # The empty tree holds no files, so Git only compiles the pattern here.
+            # Each pattern follows -e, so a leading dash never becomes an option.
+            _git(directory, env, [*options, "-e", pattern, EMPTY_TREE[len(commit)], "--"], 0, deadline,
+                 failure="INVALID_PATTERN", codes=(0, 1))
+            output = _git(directory, env, [*options, "-e", pattern, commit, "--", *scope], MAX_GREP, deadline,
+                          codes=(0, 1))
+            found.append(_hits(output.getvalue(), commit))
+    return found
+
+
+def blobs(repo, commit, path, coverage, deadline):
+    """Yield verified UTF-8 Git paths, blob IDs and raw contents in Git tree order."""
+    with _view(repo, commit, deadline) as (directory, env):
+        algorithm = "sha1" if len(commit) == 40 else "sha256"
         args = ["ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--"]
         if path is not None:
             args.append(path)

@@ -76,15 +76,40 @@ def test_discovery_and_paged_citations(session):
     assert not output.is_valid(first)
 
 
+def test_modes_and_query_lists_through_the_handler(session):
+    server, target, _, _ = session
+    tool, = asyncio.run(server.tools())
+    inputs, output = Draft7Validator(tool.inputSchema), Draft7Validator(tool.outputSchema)
+    guesses = ["meter_report", "meterReport", r"scale_[a-z]+\(x\)"]
+    for request in (dict(query=guesses, mode="regex", limit=2), dict(query="METER_REPORT", ignore_case=True),
+                    dict(query="meter", word=True, mode="literal"), dict(query=guesses, mode="regex", word=True)):
+        assert inputs.is_valid(request)
+        reply = call(server, request)
+        output.validate(reply)
+        assert reply == source_search.search_source(target.repo, target.commit, repository=target.repository,
+                                                    **request)
+        assert reply["status"] == "ok"
+    listed = call(server, dict(query=guesses, mode="regex"))["result"]
+    assert [(r["line"], r["matched"]) for r in listed["records"]] == [
+        (2, ["meter_report"]), (10, ["meter_report"]), (11, [r"scale_[a-z]+\(x\)"])]
+    bad = call(server, dict(query=["meter_report", "("], mode="regex"))
+    output.validate(bad)
+    assert bad == source_search._error("INVALID_PATTERN")
+
+
 def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
     server, target, second, _ = session
     monkeypatch.setattr(source_git, "blobs", lambda *args: pytest.fail("unexpected read"))
+    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("unexpected read"))
     tool, = asyncio.run(server.tools())
     inputs = Draft7Validator(tool.inputSchema)
     for overrides in (dict(repo=str(target.repo)), dict(repository="other"), dict(commit=second),
                       dict(offset=1), dict(limit=True), dict(limit=21), dict(query=""),
                       dict(query="a\nb"), dict(path=None), dict(path="src/../src"),
-                      dict(path="/tmp"), dict(path="src/"), dict(cursor=None)):
+                      dict(path="/tmp"), dict(path="src/"), dict(cursor=None),
+                      dict(query=[]), dict(query=["a", "a"]), dict(query=["a", ""]), dict(query=list("abcdefghi")),
+                      dict(query=["a", 1]), dict(mode="glob"), dict(mode=None), dict(word="yes"),
+                      dict(ignore_case=1), dict(ignore_case=None), dict(mode="regex", word=0)):
         args = dict({"query": "meter_report"}, **overrides)
         assert not inputs.is_valid(args)
         assert call(server, args) == source_search._error("INVALID_REQUEST")

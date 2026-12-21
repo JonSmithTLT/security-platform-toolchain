@@ -1,6 +1,7 @@
 """Offline source lookup against small local histories. No graph or server needed."""
 
 import hashlib
+import itertools
 import json
 import os
 import shutil
@@ -162,16 +163,21 @@ def test_same_size_damaged_blob_cannot_give_a_false_miss(meter):
 
 def test_bad_requests_never_launch_git(monkeypatch):
     monkeypatch.setattr(source_git, "blobs", lambda *args: pytest.fail("should reject before reading"))
+    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("should reject before reading"))
     for key, values in {
         "commit": ("HEAD", "a" * 7, "A" * 40, "--help", None),
         "repository": ("", "a/b", "x" * 65),
         "limit": (0, 21, True, 1.0, "2"),
         "path": ("", "../src", "a/./b", "a//b", "/src", "src/", "a\0", "a" * 1025),
-        "query": ("", "a\nb", "a\rb", "x\0", "β" * 129, "\udcff", []),
+        "query": ("", "a\nb", "a\rb", "x\0", "β" * 129, "\udcff", [], ("a",), ["a", "a"], ["a", ""],
+                  ["a", 1], ["a", ["b"]], ["a", "x\n"], [str(n) for n in range(9)]),
+        "mode": ("", "glob", "REGEX", None, 1, ["regex"]),
+        "ignore_case": (1, "true", None),
+        "word": (0, "false", None),
         "cursor": ("", 1, "1", "1." + "0" * 64),
     }.items():
-        for value in values:
-            request = dict(repo="unused", repository="test", commit="0" * 40, query="word")
+        for value, mode in itertools.product(values, source_search.MODES):
+            request = dict(repo="unused", repository="test", commit="0" * 40, query="word", mode=mode)
             request[key] = value
             error(source_search.search_source(**request), "INVALID_CURSOR" if key == "cursor" else "INVALID_REQUEST")
 
@@ -184,8 +190,21 @@ def test_budgets_never_publish_a_partial_page(meter, monkeypatch):
             with monkeypatch.context() as limits:
                 limits.setattr(module, name, 1)
                 error(lookup(root, first, limit=1), "SEARCH_LIMIT")
+                error(lookup(root, first, limit=1, mode="regex", query=["meter_report", "x"]), "SEARCH_LIMIT")
+    with monkeypatch.context() as limits:
+        limits.setattr(source_git, "MAX_GREP", 1)
+        error(lookup(root, first, mode="regex"), "SEARCH_LIMIT")
+    # Lines count once however many queries match them. The cap applies to the merged lines.
+    several = ["meter_report", "return scale", "int x"]
+    for mode in source_search.MODES:
+        with monkeypatch.context() as limits:
+            limits.setattr(source_search, "MAX_MATCHES", 5)
+            assert lookup(root, first, query=several, mode=mode)["result"]["page"]["total"] == 5
+            limits.setattr(source_search, "MAX_MATCHES", 4)
+            error(lookup(root, first, query=several, mode=mode), "SEARCH_LIMIT")
     monkeypatch.setattr(source_git, "SECONDS", 0)
     error(lookup(root, first), "SEARCH_TIMEOUT")
+    error(lookup(root, first, mode="regex"), "SEARCH_TIMEOUT")
 
 
 def test_transferred_cli_matches_python_and_rejects_invalid_selection(meter, tmp_path):
@@ -213,3 +232,188 @@ def test_transferred_cli_matches_python_and_rejects_invalid_selection(meter, tmp
     error(call("--query", expected=1), "INVALID_REQUEST")
     error(call(*args, "--commit", first, expected=1), "INVALID_REQUEST")
     error(call(*args, "--cursor", "malformed", expected=1), "INVALID_CURSOR")
+    # A repeated --query sends a list. Flags and mode map to the same Python options.
+    many = ("--query", "METER_REPORT", "--query=-x", "--mode", "regex", "--ignore-case", "--word")
+    assert call(*many) == lookup(root, first, query=["METER_REPORT", "-x"], mode="regex", ignore_case=True, word=True)
+    assert call(*many)["result"]["page"]["total"] == 2
+    for repeated in ("--word", "--ignore-case", "--mode=regex"):
+        error(call(*many, repeated, expected=1), "INVALID_REQUEST")
+    error(call("--query", "(", "--mode", "regex", expected=1), "INVALID_PATTERN")
+    error(call(*[f"--query=q{n}" for n in range(9)], expected=1), "INVALID_REQUEST")
+    error(call("--query", "x", "--word=yes", expected=1), "INVALID_REQUEST")
+
+
+# Digests of today's exact literal answers, taken before the other modes were added.
+GOLDEN = [
+    (0, "meter_report", dict(limit=1), "665c9e2666fd5e93aa094560729f2c6bf8243039919d8ecc81e03c4bccea97e0"),
+    (0, "meter_report", dict(limit=1, cursor="1.b7a697c0e262f70a39c399d02efacf41f2465cfc822bd727da34981d51ad1885"),
+     "d31f4634081ce81b3f81a5008c9cd2f231e181a82dd050a944d8634521b4747e"),
+    (0, "meter_report", {}, "84c59e196eddb2e109b87656e76f795c283e0d3913e5cf86453edd4af506b14e"),
+    (1, "return scale_reading(x);", dict(path="src/meter.c"),
+     "95a87371d65b7ca81a95b1c45bfb584204fc5d318be558799dfa2844e2f87b53"),
+    (1, "return offset_reading(x);", {}, "fd41833075cb6683d4a5a5d3af75714481f47ee0834ad17ba62e3d6b24ee5b9a"),
+    (0, "meter_report", dict(path="missing.c"), "81193249673a9b215a8609b6e5c4047901a8c8db1e86ad89834cc09e01de0b6c"),
+    (0, "--absent", {}, "60316a02c1be1033d5b59d16b4f18812f38ae37f3560d8fd2606532df2160838"),
+]
+
+
+def test_default_literal_answers_are_unchanged_byte_for_byte(meter):
+    root, *commits = meter
+    for which, query, options, expected in GOLDEN:
+        for extra in ({}, dict(mode="literal", ignore_case=False, word=False)):
+            reply = lookup(root, commits[which], query=query, **options, **extra)
+            assert hashlib.sha256(source_search._json(reply).encode()).hexdigest() == expected, (query, options)
+
+
+def rows(reply):
+    assert reply["error"] is None, reply
+    return [(r["path"], r["line"], r.get("matched")) for r in reply["result"]["records"]]
+
+
+def test_each_mode_on_the_sample_at_both_commits(meter):
+    root, first, second = meter
+    call = dict(path="src/meter.c", mode="regex")
+    for commit, callee in ((first, "scale_reading"), (second, "offset_reading")):
+        hit = lookup(root, commit, query=r"return [a-z]+_reading\(x\);", **call)
+        assert hit["result"]["mode"] == "regex"
+        row, = hit["result"]["records"]
+        blob = sample.git(root, "rev-parse", f"{commit}:src/meter.c")
+        assert row == dict(repository="spt-meter", commit=commit, path="src/meter.c", blob=blob, line=11,
+                           text=f"    return {callee}(x);")
+        # Literal mode treats the same characters as text.
+        assert lookup(root, commit, query=r"[a-z]+_reading\(x\)", path="src/meter.c")["status"] == "empty"
+        assert rows(lookup(root, commit, query="^int [a-z_]+\\(int x\\)", mode="regex")) == [
+            ("src/decoy.c", 2, None), ("src/meter.c", 2, None), ("src/meter.c", 6, None), ("src/meter.c", 10, None)]
+        # Case and whole words, in both modes.
+        for mode in source_search.MODES:
+            assert lookup(root, commit, query="METER_REPORT", mode=mode)["status"] == "empty"
+            assert rows(lookup(root, commit, query="METER_REPORT", mode=mode, ignore_case=True)) == [
+                ("src/decoy.c", 2, None), ("src/meter.c", 10, None)]
+            assert len(lookup(root, commit, query="meter", mode=mode)["result"]["records"]) == 3
+            assert rows(lookup(root, commit, query="meter", mode=mode, word=True)) == [("src/meter.c", 1, None)]
+            assert rows(lookup(root, commit, query="Meter", mode=mode, word=True, ignore_case=True)) == [
+                ("src/meter.c", 1, None)]
+
+
+def test_several_spellings_merge_by_line_and_say_which_matched(meter):
+    root, first, second = meter
+    guesses = ["meter_report", "meterReport", "int x", "report_count"]
+    for mode in source_search.MODES:
+        result = lookup(root, first, query=guesses, mode=mode)["result"]
+        assert result["query"] == guesses and result["mode"] == mode
+        assert rows(lookup(root, first, query=guesses, mode=mode)) == [
+            ("src/decoy.c", 2, ["meter_report", "int x"]),
+            ("src/meter.c", 2, ["int x"]),
+            ("src/meter.c", 6, ["int x"]),
+            ("src/meter.c", 10, ["meter_report", "int x"]),
+        ]
+        # A one-item list gives the same rows as the string, plus the matched names.
+        single = lookup(root, first, query="meter_report", mode=mode)["result"]["records"]
+        listed = lookup(root, first, query=["meter_report"], mode=mode)["result"]["records"]
+        assert [dict(row, matched=["meter_report"]) for row in single] == listed
+    # Pages walk the merged rows in order and bind every option.
+    options = dict(query=guesses, limit=3, mode="regex", word=True)
+    page = lookup(root, first, **options)["result"]
+    assert page["word"] is True and "ignore_case" not in page
+    assert page["page"]["total"] == 4 and page["page"]["returned"] == 3
+    cursor = page["page"]["next_cursor"]
+    last = lookup(root, first, **options, cursor=cursor)["result"]
+    assert rows({"error": None, "result": last}) == [("src/meter.c", 10, ["meter_report", "int x"])]
+    assert last["page"]["next_cursor"] is None
+    for change in (dict(mode="literal"), dict(word=False), dict(ignore_case=True), dict(query=guesses[::-1]),
+                   dict(query=guesses[:3]), dict(query="meter_report")):
+        error(lookup(root, first, **{**options, **change}, cursor=cursor), "INVALID_CURSOR")
+    error(lookup(root, second, **options, cursor=cursor), "INVALID_CURSOR")
+
+
+def test_invalid_patterns_and_option_like_queries(meter, tmp_path):
+    root, first, _ = meter
+    for pattern in ("(", "a{2", "[[:alpha:]", "x\\", "[z-a]", "*)"):
+        error(lookup(root, first, query=pattern, mode="regex"), "INVALID_PATTERN")
+        error(lookup(root, first, query=["meter_report", pattern], mode="regex"), "INVALID_PATTERN")
+        assert lookup(root, first, query=pattern)["status"] in ("ok", "empty")
+    # Precedence: a bad selection is reported before a bad pattern.
+    error(lookup(root, "0" * 40, query="(", mode="regex"), "COMMIT_UNAVAILABLE")
+    marker = tmp_path / "pager-ran"
+    for query in ("-x", "--help", "--no-index", "-e", "--", f"--open-files-in-pager=touch {marker}",
+                  f"-Otouch {marker}", "--threads=0"):
+        for mode in source_search.MODES:
+            reply = lookup(root, first, query=[query, "meter_report"], mode=mode)
+            assert reply["status"] == "ok" and all(r["matched"] == ["meter_report"]
+                                                   for r in reply["result"]["records"]), (query, mode)
+    assert not marker.exists()
+
+
+def test_special_text_paths_and_line_endings(meter):
+    root, _, _ = meter
+    name = ":(glob) β\t*\n?"
+    data = "preface\r\n\tA.*β A.*β  \r\nA.*β\nA.*β\nAxyβ\na.*β\r".encode()
+    (root / name).write_bytes(data)
+    sample.git(root, "add", "--all")
+    sample.git(root, "commit", "-qm", "odd path")
+    commit = sample.git(root, "rev-parse", "HEAD")
+    literal = lookup(root, commit, path=name, query=["A.*β", "a.*β"], limit=20)
+    assert rows(literal) == [(name, 2, ["A.*β"]), (name, 3, ["A.*β"]), (name, 4, ["A.*β"]), (name, 6, ["a.*β"])]
+    assert [r["text"] for r in literal["result"]["records"]][::3] == ["\tA.*β A.*β  ", "a.*β\r"]
+    regex = lookup(root, commit, path=name, query=["A.*β", "a.*β"], mode="regex", limit=20)
+    assert rows(regex) == [(name, 2, ["A.*β"]), (name, 3, ["A.*β"]), (name, 4, ["A.*β"]), (name, 5, ["A.*β"]),
+                           (name, 6, ["a.*β"])]
+    assert [r["text"] for r in regex["result"]["records"]] == [
+        "\tA.*β A.*β  ", "A.*β", "A.*β", "Axyβ", "a.*β\r"]
+    # Matching is by bytes in the C locale: case folding skips β, and `$` stays before a CR.
+    assert rows(lookup(root, commit, path=name, query="Β", mode="regex", ignore_case=True)) == []
+    assert rows(lookup(root, commit, path=name, query="^preface$", mode="regex")) == []
+    assert rows(lookup(root, commit, path=name, query="^preface.$", mode="regex")) == [(name, 1, None)]
+    assert rows(lookup(root, commit, path=name, query="a.*β", ignore_case=True, word=True, limit=20)) == [
+        (name, 2, None), (name, 3, None), (name, 4, None), (name, 6, None)]
+
+
+def test_git_text_rules_never_widen_or_hide_coverage(meter):
+    root, _, _ = meter
+    group = root / "other"
+    group.mkdir()
+    (group / "late-nul").write_bytes(b"needle\n" + b"x" * 9000 + b"\0")
+    (group / "encoding").write_bytes(b"needle\n\xff")
+    (group / "plain.txt").write_text("needle\n")
+    # Git honours attributes in a checkout. The private view has none, so this cannot hide text.
+    (root / ".gitattributes").write_text("* binary\n*.txt -diff -text\n")
+    sample.git(root, "add", "--all")
+    sample.git(root, "commit", "-qm", "attributes and late binary")
+    commit = sample.git(root, "rev-parse", "HEAD")
+    for mode in source_search.MODES:
+        result = lookup(root, commit, path="other", query="needle", mode=mode)["result"]
+        assert rows({"error": None, "result": result}) == [("other/plain.txt", 1, None)]
+        assert result["coverage"]["skipped"]["binary"] == 1 and result["coverage"]["skipped"]["non_utf8"] == 1
+        assert result["coverage"]["complete"] is False
+
+
+def test_regex_reads_sha256_history(tmp_path):
+    sample.git(tmp_path, "init", "-q", "--object-format=sha256")
+    (tmp_path / "demo.txt").write_bytes(b"one\nrx_drop = 1\nrxDrop = 2\ndrop_count = 3\n")
+    sample.git(tmp_path, "add", "--all")
+    sample.git(tmp_path, "commit", "-qm", "test identity")
+    commit = sample.git(tmp_path, "rev-parse", "HEAD")
+    guesses = ["rx_?drop", "drop_count"]
+    reply = lookup(tmp_path, commit, query=guesses, mode="regex", ignore_case=True)
+    assert rows(reply) == [("demo.txt", 2, ["rx_?drop"]), ("demo.txt", 3, ["rx_?drop"]),
+                           ("demo.txt", 4, ["drop_count"])]
+    error(lookup(tmp_path, commit, query="(", mode="regex"), "INVALID_PATTERN")
+
+
+def test_git_answer_that_disagrees_with_the_verified_blob_fails_closed(meter, monkeypatch):
+    root, first, _ = meter
+    real = source_git.grep
+
+    def shifted(*args, **kw):
+        return [{(path, line + 1): text for (path, line), text in hits.items()} for hits in real(*args, **kw)]
+
+    monkeypatch.setattr(source_git, "grep", shifted)
+    error(lookup(root, first, mode="regex"), "SOURCE_READ_FAILED")
+    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: [{(b"src/meter.c", 99): b"x"}])
+    error(lookup(root, first, mode="regex"), "SOURCE_READ_FAILED")
+    assert source_git._hits(b"", "a" * 40) == {}
+    for output in (b"b" * 40 + b":f\x001\x00x\n", b"a" * 40 + b":f\x00\x00x\n", b"a" * 40 + b":\x001\x00x\n",
+                   b"a" * 40 + b":f\x000\x00x\n", b"a" * 40 + b":f\x001\x00x", b"a" * 40 + b":f\x001x\n"):
+        with pytest.raises(source_git.SourceError):
+            source_git._hits(output, "a" * 40)
+    assert source_git._hits(b"a" * 40 + b":a\nb\x0012\x00x\x00y\n", "a" * 40) == {(b"a\nb", 12): b"x\x00y"}
