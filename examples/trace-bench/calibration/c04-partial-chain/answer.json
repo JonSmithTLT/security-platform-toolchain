@@ -1,0 +1,12 @@
+{
+  "function": {"program": "libvault.so", "name": "vault_put"},
+  "chain": [
+    {"program": "relayd", "name": "main"},
+    {"program": "relayd", "name": "run_scenario"},
+    {"program": "relayd", "name": "scenario_long_key"},
+    {"program": "relayd", "name": "ingest_batch"},
+    {"program": "relayd", "name": "ingest_one"},
+    {"program": "libvault.so", "name": "vault_put"}
+  ],
+  "citations": []
+}

@@ -1,0 +1,12 @@
+{
+  "function": {"program": "libvault.so", "name": "vault_repair_index"},
+  "chain": [
+    {"program": "libvault.so", "name": "vault_put"},
+    {"program": "libvault.so", "name": "vault_reserve"},
+    {"program": "libvault.so", "name": "vault_compact"},
+    {"program": "libvault.so", "name": "vault_repair_index"}
+  ],
+  "citations": [
+    {"program": "libvault.so", "address": "0x8e5", "claim": "frame #0 without its load base"}
+  ]
+}

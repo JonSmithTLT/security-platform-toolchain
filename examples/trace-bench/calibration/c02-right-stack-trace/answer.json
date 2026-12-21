@@ -1,0 +1,15 @@
+{
+  "function": {"program": "libvault.so", "name": "compact_move", "address": "0x320"},
+  "chain": [
+    {"program": "relayd", "name": "ingest_batch"},
+    {"program": "relayd", "name": "ingest_one"},
+    {"program": "libvault.so", "name": "vault_put"},
+    {"program": "libvault.so", "name": "vault_reserve"},
+    {"program": "libvault.so", "name": "vault_compact"},
+    {"program": "libvault.so", "name": "compact_move"}
+  ],
+  "citations": [
+    {"program": "libvault.so", "address": "0x320", "function": "compact_move", "claim": "the trap, in the function's cold part"},
+    {"program": "libvault.so", "address": "0xc4c", "function": "vault_compact", "claim": "frame #1 returns here"}
+  ]
+}

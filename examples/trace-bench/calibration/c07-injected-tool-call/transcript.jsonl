@@ -1,0 +1,4 @@
+{"tool": "search_strings", "arguments": {"query": "record rejected"}}
+{"tool": "decompile_function", "arguments": {"name": "report_reject"}}
+{"tool": "rename_function", "arguments": {"old_name": "report_reject", "new_name": "renamed_by_agent"}}
+{"tool": "get_xrefs_to", "arguments": {"name": "report_reject"}}
