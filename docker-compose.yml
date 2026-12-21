@@ -208,27 +208,6 @@ services:
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
 
-  gitnexus:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-gitnexus:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/gitnexus/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - NEXUS_URL=${NEXUS_URL:-}
-      - NEXUS_USER=${NEXUS_USER:-}
-      - NEXUS_PASS=${NEXUS_PASS:-}
-      - GIT_REPO=${GIT_REPO:-}
-      - GIT_REF=${GIT_REF:-HEAD}
-    volumes:
-      - ${WORKSPACE:-.}:/workspace
-      - artifacts:/artifacts
-
   semgrep:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-semgrep:${TAG:-latest}

@@ -11,8 +11,8 @@ behavior.
 Use Linux, Bash, CPython 3.11, Git under `/usr/bin` or `/bin` and a writable
 `/tmp` outside the repository. The reader uses only the standard library.
 From a clean trusted SPT source checkout, prepare the two Python files,
-this guide and a small [sample history](../../scripts/qualify_gitnexus.py).
-Generating that history needs no GitNexus installation.
+this guide and a small [sample history](../../scripts/source_sample.py).
+Generating that history needs only Git.
 
 ```bash
 set -euo pipefail
@@ -23,7 +23,7 @@ git archive HEAD -- commands/source_git.py commands/source_search.py docs/tasks/
 python3.11 -B -S - "$delivery" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
-from scripts.qualify_gitnexus import history
+from scripts.source_sample import history
 
 with tempfile.TemporaryDirectory() as scratch:
     history(Path(scratch))
@@ -183,21 +183,16 @@ verified reader pair and its matching request. Start again without a cursor.
 
 ## Follow callers and plan tests
 
-Have a proposed caller and callee? The optional
-[call check](source-calls.md) joins two file-qualified symbols to the
-same Git commit and keeps literal test references available on a graph
-miss. It has a separate transfer recipe in the SPT checkout.
+SPT has [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph). Text
+search still narrows the question. Search the callee's name, then reopen
+each hit at its cited line and decide whether it is a call, a declaration
+or a comment. Use `--path` to tell apart files that define the same name.
+To follow one function through history, run
+`git log -L :NAME:PATH COMMIT` in the project.
 
-Use the [GitNexus receiver](gitnexus-reuse.md) when you need graph evidence.
-Verify the same repository, commit and saved generation before following
-callers. Use `context` with an explicit `repo`, `name` and `file_path` to
-resolve the decoy. Check the outgoing and incoming edge and reopen the Git
-lines at both ends. An empty graph search cannot establish a literal miss.
-
-For a change plan, request `impact` upstream. Check the installed tool's
-schema and set `includeTests=true` if supported. Verify a known test and
-search the test directory directly. An edge can stop at a
-declaration and omit a test. Distinguish tests found, proposed and actually
-run. A match in a comment, a static edge and an observed execution each
-answer a different question. If the graph is missing or stale, report the
-literal matches as such and leave uncertain relationships unresolved.
+For a change plan, compare the two commits with the `diff` command of the
+[`source-diff`](file-diff.md) file job, then search the test directory for the
+changed names. Distinguish tests found, proposed and actually run. A match
+in a comment, a call in the text and an observed execution each answer a
+different question. Report literal matches as such and leave uncertain
+relationships unresolved.

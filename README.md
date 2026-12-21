@@ -31,7 +31,7 @@ bundle loader.
 | A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify the parent, schema-validator and the file jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
 | A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
-| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | [Trace callers](docs/tasks/source-calls.md). If using a [saved graph](docs/tasks/gitnexus-reuse.md), [check two known queries](docs/tasks/source-calls.md#check-two-known-queries-offline) separately. Keep the Git citations on a partial result. |
+| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | SPT has [no call graph](KNOWN_LIMITATIONS.md#no-call-graph). For callers and impact, search names with `search_source`, follow a function with `git log -L`, and compare two commits with the `diff` command of the [`source-diff`](docs/tasks/file-diff.md) file job. Keep the Git citations. |
 | A reader component | [Load the reader](docs/tasks/reader-component.md) | Check the sample, [open a saved revision](docs/tasks/ghidra-server.md), [compare two programs](docs/tasks/ghidra-data.md) or [resume a listing](docs/tasks/ghidra-recovery.md). |
 | A saved Ghidra function export and its independent controls | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [import the program](docs/tasks/program-import.md) | Reopen a citation locally. With an approved model, [resume a job](docs/tasks/program-job.md) and [measure retrieval](docs/tasks/program-relevance.md) before publishing. |
 | An existing [verified export and keyword index](docs/tasks/ghidra-export.md) | [Run a scheduled delivery offline](docs/tasks/saved-program-jobs.md) | Replay the job without re-encoding unchanged inputs. |
@@ -91,7 +91,6 @@ security-platform-toolchain/
 │   ├── ghidra-exporter/        # controlled Ghidra exports
 │   ├── ghidra-mcp/             # analyst/MCP Ghidra workflows
 │   ├── eval-runner/            # worker for the eval file job (image retired)
-│   ├── gitnexus/               # GitNexus CLI/MCP code intelligence graph
 │   ├── semgrep/                # Semgrep SAST
 │   ├── codeql/                 # CodeQL CLI
 │   ├── corpus-tools/           # AFL++ corpus minimise/merge/dedup
@@ -245,8 +244,8 @@ Smoke test levels:
 | Target | Purpose |
 |--------|---------|
 | `make verify-offline` | Image-only startup check. Every image starts with Docker networking disabled. |
-| `make functional-smoke` | Selected offline jobs with small fixtures and output checks. GitNexus requires staged Ladybug extensions from `DATA_DIR`. |
-| `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV, Ladybug, YARA, Semgrep, CodeQL, and intel datasets. |
+| `make functional-smoke` | Selected offline jobs with small fixtures and output checks. |
+| `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV, YARA, Semgrep, CodeQL, and intel datasets. |
 | `make offline-egress-audit` | Optional observable-egress audit. Re-runs offline functional smoke and scans generated logs for outbound attempt indicators, then writes audit evidence under `artifacts/offline-egress-audit/<TAG>/`. |
 
 ### Create an offline data bundle
@@ -432,8 +431,8 @@ The example uses a local folder and requires no running service.
 
 ## Planned image phases
 
-The current platform spine is `base`, `schema-validator`, `semgrep`, and
-`gitnexus`. The newer images have first-pass implementations so
+The current platform spine is `base`, `schema-validator` and `semgrep`. The
+newer images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 

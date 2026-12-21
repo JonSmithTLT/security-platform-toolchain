@@ -18,7 +18,6 @@ FETCHERS=(
     fetch-epss.sh
     fetch-nvd.sh
     fetch-osv-db.sh
-    fetch-ladybug-extensions.sh
     fetch-yara-rules.sh
     fetch-semgrep-rules.sh
     fetch-codeql-packs.sh

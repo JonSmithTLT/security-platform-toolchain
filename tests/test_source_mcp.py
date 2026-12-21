@@ -10,7 +10,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands import source_git, source_mcp, source_search
-from scripts import qualify_gitnexus as sample
+from scripts import source_sample as sample
 
 
 class Registry:
