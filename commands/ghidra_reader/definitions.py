@@ -286,4 +286,9 @@ async def layout(client, source, name, *, program_id, cache, cursor=None, nested
         end = start + len(chosen)
         page = {"offset": start, "returned": len(chosen), "total": len(rows),
                 "next_cursor": f"{end}.{stamp}" if end < len(rows) else None}
-    return response("struct_layout", [{**record, "fields": chosen}], source=source, page=page)
+    # The record itself says whether it holds the whole layout, so a caller that
+    # ignores page cannot read one page as the whole structure. Union members are unknown.
+    union = record.get("type_kind") == "union"
+    return response("struct_layout", [{**record, "fields": chosen, "field_total": None if union else len(rows),
+                                       "fields_complete": not union and len(chosen) == len(rows)}],
+                    source=source, page=page)

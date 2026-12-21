@@ -33,8 +33,9 @@ DATA_TOOLS = {
                      {"program_id": HANDLE, "offset": COUNT,
                       "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
     "struct_layout": ("Look up one exact C structure or union name on this handle. Check the type path and "
-                      "byte offsets. Missing names return empty. Ambiguous names are refused. Over 256 fields, "
-                      "an ok reply is one page: pass page.next_cursor back as cursor until it is null. Members "
+                      "byte offsets. Missing names return empty. Ambiguous names are refused. The fields are the "
+                      "whole layout only when fields_complete is true. Over 256 fields, an ok reply is one page "
+                      "of field_total: pass page.next_cursor back as cursor until it is null. Members "
                       "marked view share bytes. Set nested to true to see the member count of nested structures "
                       "and the call that opens each one. Repeat the call while a member is marked lookup_budget.",
                       {"program_id": HANDLE, "name": {"type": "string", "maxLength": 128,

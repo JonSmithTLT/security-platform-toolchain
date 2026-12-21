@@ -55,7 +55,7 @@ program together with that server ID and repository. A folder name like
 | `functions` | `function` | Flat hexadecimal address, name, two boolean flags, nullable signature and nullable plate comment |
 | `close_program` | `closed_program` | Closed session handle |
 | `defined_data` (opt-in) | `defined_data` | Block, hexadecimal address, label, type and size in bytes |
-| `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and fields with names, byte offsets, sizes and types. Shared bytes, unnamed members, unions and nested members are marked as the [data guide](../tasks/ghidra-data.md#struct_layout) describes. |
+| `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment, fields with names, byte offsets, sizes and types, the whole layout's field count (`field_total`) and whether this row holds every field (`fields_complete`). Shared bytes, unnamed members, unions and nested members are marked as the [data guide](../tasks/ghidra-data.md#struct_layout) describes. |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
 the exact keys and types per operation. Successful `open_program`,
@@ -65,8 +65,13 @@ including an empty page. `struct_layout` has a non-null `page` only for
 a layout over 256 fields or a call with a `cursor`. It continues with
 `page.next_cursor`, not an offset. Such an `ok` reply holds one page of
 fields, not the whole layout. Earlier readers refused these layouts
-with `UNSUPPORTED_LAYOUT`, so check `page` even on an `ok` reply. An
-empty `struct_layout` means this lookup did not return a matching name.
+with `UNSUPPORTED_LAYOUT`. The row says so itself: `field_total` is the
+whole layout's count, the same as `page.total`, and `fields_complete` is
+`true` only for a row that holds every field. Every page of a layout
+over 256 fields has `fields_complete: false`. A union has
+`field_total: null` and `fields_complete: false`, because its members
+are unknown. Check `fields_complete` even on an `ok` reply. An empty
+`struct_layout` means this lookup did not return a matching name.
 A populated layout describes saved fields, without proving runtime
 targets or source-level packing.
 

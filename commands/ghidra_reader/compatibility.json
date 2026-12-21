@@ -5,7 +5,7 @@
   "previous": "0.3.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Callers that opt in to mcp --with-data can read bitfields, unnamed, overlapping and zero-size members, unions and structures over 256 fields with struct_layout. Large layouts are paged with a cursor. Existing callers keep their defaults, arguments and replies.",
+  "reason": "Callers that opt in to mcp --with-data can read bitfields, unnamed, overlapping and zero-size members, unions and structures over 256 fields with struct_layout. Large layouts are paged with a cursor. Each struct_layout record adds field_total and fields_complete, so it says when it holds only part of the layout. The default tools keep their arguments and replies.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
@@ -83,6 +83,10 @@
       "max_fields": 256,
       "continue_with": "next_cursor",
       "stop_on": null,
+      "record_counts": [
+        "field_total",
+        "fields_complete"
+      ],
       "optional_arguments": [
         "cursor",
         "nested"

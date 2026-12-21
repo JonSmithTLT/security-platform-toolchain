@@ -106,3 +106,14 @@ What changes for each:
 The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
+
+## Ghidra reader results
+
+| Tool | Earlier readers | 1.0 |
+|---|---|---|
+| `struct_layout`, with `mcp --with-data` | Refused a structure over 256 fields with `UNSUPPORTED_LAYOUT`. Records had no field count | Pages a structure over 256 fields. Every record has `field_total` and `fields_complete` |
+
+On a large structure, an `ok` reply holds one page of fields. Check
+`fields_complete`, or `page`, before you treat `fields` as the whole
+structure. To read it all, follow `page.next_cursor` until it is null.
+See [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).

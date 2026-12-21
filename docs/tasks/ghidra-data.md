@@ -84,16 +84,25 @@ nonpositive sizes and programs reported with multiple address spaces.
 Use a plain case-sensitive C identifier of up to 128 characters. The
 reader searches the whole type inventory first, page by page. A
 successful `structure` result has one row with `name`, `type_path`,
-`size`, `alignment` and a `fields` array. Cite the full source plus type
-path and field byte offset. Each field has `name`, `type`, `offset` and
-`size`. Gaps are allowed. The output describes the provider's saved
-byte layout. It cannot establish source-level packing rules,
-function-pointer targets or a runtime dispatch path. An empty result
-means no matching name was returned by this lookup.
+`size`, `alignment`, a `fields` array, `field_total` and
+`fields_complete`. Cite the full source plus type path and field byte
+offset. Each field has `name`, `type`, `offset` and `size`. Gaps are
+allowed.
+
+`field_total` is the number of fields in the whole layout, counted after
+the reader names unnamed members. `fields_complete` is `true` only when
+this row's `fields` holds all of them. Check `fields_complete` before you
+treat `fields` as the whole structure.
+
+The output describes the provider's saved byte layout. It cannot
+establish source-level packing rules, function-pointer targets or a
+runtime dispatch path. An empty result means no matching name was
+returned by this lookup.
 
 A structure with at most 256 fields and only named, separate members,
-none of them a bitfield, gives the same reply as earlier readers. Other
-shapes add keys only where they apply:
+none of them a bitfield, gives the reply of earlier readers plus
+`field_total` and `fields_complete: true`. Other shapes add keys only
+where they apply:
 
 | Shape | What the field or record adds |
 |---|---|
@@ -101,8 +110,8 @@ shapes add keys only where they apply:
 | Members that start together or share bytes, such as bitfields or an overlay | Each has `view` with the `offset`, `size` and number of `members` of the shared byte range. The members of one view are listed next to each other. Each also has `bit_offset` and `bit_size`. |
 | Bitfield | Ghidra labels a bitfield's type `<base>:<bits>`, such as `uint:3`. `bit_size` is that width when it fits in the member's bytes, otherwise `null`. A bitfield that shares no byte with another member also has these keys, without `view`. `bit_offset` is always `null`: the bridge reports bytes, not bit positions. Other members of a view have `bit_size: null`. |
 | Zero-size member, such as `char data[]` | `size` is 0. |
-| Structure with no defined members | `fields` is empty. |
-| Union | `type_kind` is `"union"`, `alignment` is `null` and `fields` is empty. `unknown` lists `members` with the reason `not_reported_by_bridge`: the bridge lays out structures only. It also lists `alignment` with the reason `not_read`: the bridge can report it, but this reader does not ask. |
+| Structure with no defined members | `fields` is empty, `field_total` is 0 and `fields_complete` is `true`. |
+| Union | `type_kind` is `"union"`, `alignment` is `null` and `fields` is empty. `unknown` lists `members` with the reason `not_reported_by_bridge`: the bridge lays out structures only. It also lists `alignment` with the reason `not_read`: the bridge can report it, but this reader does not ask. The member count is unknown too, so `field_total` is `null` and `fields_complete` is `false`. |
 
 #### More than 256 fields
 
@@ -112,12 +121,15 @@ The reply then has a `page` object and the first 256 fields:
 {"offset":0,"returned":256,"total":3301,"next_cursor":"256.5f0c2d81a9e4b730"}
 ```
 
-The status is still `ok`, so check `page` before you treat `fields` as
-the whole structure. Earlier readers refused such a structure.
+The status is still `ok`. Each page's row has `field_total` 3301 and
+`fields_complete: false`, the last page included, because no one page
+holds every field. Earlier readers refused such a structure with
+`UNSUPPORTED_LAYOUT`.
 
 Call again with the same handle and name, plus `"cursor"` set to
 `page.next_cursor`. Stop when it is null. Join the `fields` arrays in
-order. A page can end inside a view, so its members can span two pages.
+order, and check that the joined count equals `field_total`. A page can
+end inside a view, so its members can span two pages.
 The cursor is bound to the layout it came from. A cursor from another
 type gives the error `CURSOR_STALE`: start again without a cursor. A
 handle reads one saved revision, so its layout does not change between

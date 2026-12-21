@@ -182,25 +182,29 @@ def test_page_the_type_search_instead_of_refusing_past_100_matches():
             assert result["records"] == [{
                 "name": "Paged", "size": 8, "alignment": None, "fields": [], "type_path": "/u/Paged",
                 "type_kind": "union", "unknown": [{"fact": "members", "reason": "not_reported_by_bridge"},
-                                                  {"fact": "alignment", "reason": "not_read"}]}]
+                                                  {"fact": "alignment", "reason": "not_read"}],
+                # The member count is unknown, so the record never claims to be whole.
+                "field_total": None, "fields_complete": False}]
             assert not meter.lookups and not reader.stopped
     asyncio.run(run())
 
 
-def test_small_structure_reply_is_unchanged():
+def test_small_structure_reply_adds_only_the_field_total():
     async def run():
         async with Reader(Meter(), "example", with_data=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", layout(handle))
-        # The same bytes as before the paging change, as the MCP adapter writes them.
+        # The bytes as the MCP adapter writes them. Only the last two record keys are new.
         assert json.dumps(result, allow_nan=False, separators=(",", ":")) == (
             '{"schema":"spt.tool-result/1","tool":"struct_layout","kind":"structure","status":"ok",'
             '"source":{"server":"example","repository":"Weather","program_path":"/v2/compass","revision":4},'
             '"records":[{"name":"Reading","size":4,"alignment":2,"fields":['
             '{"name":"row","offset":0,"type":"word2","size":2},'
             '{"name":"column","offset":2,"type":"word2","size":2}],'
-            '"type_path":"/types/compass/Reading"}],"page":null,"error":null}')
-        # A client holding the earlier record schema still accepts it.
+            '"type_path":"/types/compass/Reading","field_total":2,"fields_complete":true}],'
+            '"page":null,"error":null}')
+        # A client holding the earlier record schema rejects the new keys, and accepts the rest.
+        record = result["records"][0]
         field = {"type": "object", "additionalProperties": False, "required": ["name", "offset", "type", "size"],
                  "properties": {"name": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
                                 "type": {"type": "string"}, "size": {"type": "integer", "minimum": 1}}}
@@ -210,9 +214,20 @@ def test_small_structure_reply_is_unchanged():
                                   "size": {"type": "integer", "minimum": 1},
                                   "alignment": {"type": "integer", "minimum": 1},
                                   "fields": {"type": "array", "items": field, "minItems": 1, "maxItems": 256}}}
-        Draft7Validator(earlier).validate(result["records"][0])
+        assert not Draft7Validator(earlier).is_valid(record)
+        earlier_keys = {key: value for key, value in record.items() if key not in responses.LAYOUT_COUNTS}
+        Draft7Validator(earlier).validate(earlier_keys)
         assert routes.input_schema("struct_layout")["required"] == ["program_id", "name"]
     asyncio.run(run())
+
+
+def test_an_empty_structure_is_whole_with_no_fields():
+    async def run():
+        async with Reader(Meter(lambda r: r["fields"].clear()), "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            return await reader.dispatch("struct_layout", layout(handle))
+    record, = asyncio.run(run())["records"]
+    assert (record["fields"], record["field_total"], record["fields_complete"]) == ([], 0, True)
 
 
 @pytest.mark.parametrize("arguments", [

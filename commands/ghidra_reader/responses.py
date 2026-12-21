@@ -51,10 +51,15 @@ _FIELD = _optional(["name", "offset", "type", "size"], name=_LABEL, offset=_NUMB
                    view=_object(offset=_NUMBER, size=_NUMBER, members={"type": "integer", "minimum": 2}),
                    bit_offset={"type": ["integer", "null"], "minimum": 0},
                    bit_size={"type": ["integer", "null"], "minimum": 0}, nested=_NESTED)
-_LAYOUT = _optional(["name", "type_path", "size", "alignment", "fields"],
+# Every layout record says how many fields the whole layout has and whether
+# this record holds them all. A union's member count is unknown, so it is null.
+LAYOUT_COUNTS = ("field_total", "fields_complete")
+_LAYOUT = _optional(["name", "type_path", "size", "alignment", "fields", *LAYOUT_COUNTS],
                     name=_NAME, type_path=_TYPE_PATH, size=_POSITIVE,
                     alignment={"type": ["integer", "null"], "minimum": 1},
                     fields={"type": "array", "items": _FIELD, "maxItems": FIELD_PAGE},
+                    field_total={"type": ["integer", "null"], "minimum": 0},
+                    fields_complete={"type": "boolean"},
                     type_kind={"const": "union"},
                     unknown={"type": "array", "minItems": 1, "items": {"anyOf": [
                         _object(fact={"const": "members"}, reason={"const": "not_reported_by_bridge"}),
@@ -164,6 +169,12 @@ def validate_result(tool, result):
         union = row.get("type_kind") == "union"
         if union != (row["alignment"] is None) or union != ("unknown" in row) or (union and row["fields"]):
             raise ValueError("inconsistent structure kind")
+        # A union's members are unknown. Otherwise the total is the page's, or this record's when unpaged,
+        # and the record is complete only when it holds every field.
+        total = None if union else len(row["fields"]) if page is None else page["total"]
+        if (row["field_total"] != total or (union and page is not None)
+                or row["fields_complete"] != (not union and len(row["fields"]) == total)):
+            raise ValueError("inconsistent field total")
         start = end = 0
         names = set()
         groups = []

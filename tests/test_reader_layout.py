@@ -107,15 +107,21 @@ def request(handle, name="Config", **extra):
     return {"program_id": handle, "name": name, **extra}
 
 
-async def walk(reader, handle, **extra):
-    """Follow next_cursor from the first page to null. Return every field and every page."""
+async def walk(reader, handle, marks=None, **extra):
+    """Follow next_cursor from the first page to null. Return every field and every page.
+
+    Each record's field_total and fields_complete are added to marks when it is given.
+    """
     fields, pages, cursor = [], [], None
     while True:
         arguments = request(handle, **extra) if cursor is None else request(handle, cursor=cursor, **extra)
         result = await reader.dispatch("struct_layout", arguments)
         assert result["status"] == "ok", result["error"]
         pages.append(result["page"])
-        fields += result["records"][0]["fields"]
+        record = result["records"][0]
+        fields += record["fields"]
+        if marks is not None:
+            marks.append((record["field_total"], record["fields_complete"]))
         cursor = result["page"]["next_cursor"]
         if cursor is None:
             return fields, pages
@@ -126,11 +132,15 @@ def test_large_config_structure_pages_fully_and_in_order():
         catalog = Catalog()
         async with Reader(catalog, "example", with_data=True) as reader:
             handle = await open_saved(reader, FIRST)
-            fields, pages = await walk(reader, handle)
+            marks = []
+            fields, pages = await walk(reader, handle, marks)
             total = len(catalog.config)
             assert total == 3301 and len(pages) == 13
             assert [p["offset"] for p in pages] == list(range(0, total, 256))
             assert all(p["total"] == total for p in pages) and sum(p["returned"] for p in pages) == total
+            # Every record gives the whole count and says it is not the whole layout,
+            # the last page included: it holds 229 of the 3,301 fields.
+            assert marks == [(3301, False)] * 13 and pages[-1]["returned"] == 229
             # Nothing is dropped or reordered, and every name is unique and stable.
             got = [(f["name"], f["offset"], f.get("view"), f.get("unnamed", False)) for f in fields]
             assert got == expected_rows()
@@ -180,8 +190,10 @@ def test_nested_members_give_their_size_and_the_call_that_opens_them():
             opened = await reader.dispatch(opener["tool"], opener["arguments"])
             assert opened["status"] == "ok" and opened["page"] is None
             assert [f["name"] for f in opened["records"][0]["fields"]] == ["a", "b"]
+            assert (opened["records"][0]["field_total"], opened["records"][0]["fields_complete"]) == (2, True)
             union = await reader.dispatch("struct_layout", request(handle, "Mode"))
             assert union["records"][0]["type_kind"] == "union" and union["records"][0]["fields"] == []
+            assert (union["records"][0]["field_total"], union["records"][0]["fields_complete"]) == (None, False)
             assert not reader.stopped
     asyncio.run(run())
 
@@ -428,6 +440,53 @@ def test_a_page_and_its_rows_must_agree():
         lambda r: r["records"][0]["fields"][0].update(nested={"kind": "struct", "type_path": "/cfg/Inner",
                                                               "children": 2, "next": None}),
     ):
+        bad = deepcopy(result)
+        change(bad)
+        with pytest.raises(ValueError):
+            responses.validate_result("struct_layout", bad)
+
+
+def test_the_record_says_whether_it_holds_the_whole_layout():
+    async def run():
+        catalog = Catalog()
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            first = await reader.dispatch("struct_layout", request(handle))
+            stamp = first["page"]["next_cursor"].partition(".")[2]
+            last = await reader.dispatch("struct_layout", request(handle, cursor=f"3072.{stamp}"))
+            inner = await reader.dispatch("struct_layout", request(handle, "Inner"))
+            union = await reader.dispatch("struct_layout", request(handle, "Mode"))
+            assert not reader.stopped
+            return first, last, inner, union
+    first, last, inner, union = asyncio.run(run())
+    assert last["page"]["next_cursor"] is None and last["page"]["returned"] == 229
+    marks = [(r["records"][0]["field_total"], r["records"][0]["fields_complete"]) for r in (first, last, inner, union)]
+    assert marks == [(3301, False), (3301, False), (2, True), (None, False)]
+
+    def record(r):
+        return r["records"][0]
+
+    # Each forgery keeps a valid schema and consistent page boundaries, so only the new check refuses it.
+    for result, change in (
+        (first, lambda r: record(r).update(fields_complete=True)),
+        (first, lambda r: record(r).update(field_total=3300)),
+        (first, lambda r: record(r).update(field_total=256)),
+        (first, lambda r: record(r).update(field_total=None)),
+        (last, lambda r: record(r).update(fields_complete=True)),
+        (last, lambda r: record(r).update(field_total=229)),
+        (inner, lambda r: record(r).update(field_total=3)),
+        (inner, lambda r: record(r).update(field_total=None)),
+        (inner, lambda r: record(r).update(fields_complete=False)),
+        (union, lambda r: record(r).update(field_total=0)),
+        (union, lambda r: record(r).update(fields_complete=True)),
+        (union, lambda r: r.update(page={"offset": 0, "returned": 0, "total": 0, "next_cursor": None})),
+        # The schema refuses a record without the keys, or with the wrong types.
+        (inner, lambda r: record(r).pop("field_total")),
+        (inner, lambda r: record(r).pop("fields_complete")),
+        (inner, lambda r: record(r).update(field_total=True)),
+        (inner, lambda r: record(r).update(fields_complete=1)),
+    ):
+        responses.validate_result("struct_layout", result)
         bad = deepcopy(result)
         change(bad)
         with pytest.raises(ValueError):
