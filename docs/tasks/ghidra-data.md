@@ -168,14 +168,16 @@ The reader looks up each member type once per handle and keeps the
 result. It searches structures, unions and then typedefs by kind first.
 Only an exact structure or union name gets the search of every kind and
 a layout read. One reply spends at most 64 provider calls on these
-lookups, so a nested reply that was cut short is not asked again in
-smaller pieces. A direct call on the type name does ask its type search
-again, so it can succeed while the member stays `lookup_failed`. The members it did not reach are `unknown` with
+lookups. The members it did not reach are `unknown` with
 `lookup_budget`. Repeat the same call until none are left; the results
-already found are kept, so each repeat gets further. The type search for
-the requested name is also kept per handle, so later pages repeat only
-the layout read. An upstream error that leaves `error.session` `open`
-drops all kept lookups, so the next call asks the provider again.
+already found are kept, so each repeat gets further. Because of this
+budget, a nested reply that was cut short is not asked again in smaller
+pieces. A direct call on the type name does ask its type search again,
+so it can succeed while the member stays `lookup_failed`. The type
+search for the requested name is also kept per handle, so later pages
+repeat only the layout read. An upstream error that leaves
+`error.session` `open` drops all kept lookups, so the next call asks the
+provider again.
 
 ## When to stop
 
