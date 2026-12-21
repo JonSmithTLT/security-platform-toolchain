@@ -73,9 +73,9 @@ unreadable branch or a symbolic link there fails the batch.
 Use UTF-8 for JSON, JSONL, sanitizer and Valgrind text reports. The
 file command rejects undecodable text and records a conversion error.
 Preserve the original bytes. If you know the encoding, convert a copy
-and retain the mapping to its source. For workflows that depend on
-replacement characters in sanitizer or Valgrind text, keep using the
-original `run-result-normalizers` wrapper and review the original log.
+and retain the mapping to its source. The retired
+`run-result-normalizers` image read such text with replacement
+characters. The file command does not.
 
 Gitleaks accepts an empty array or records with a nonblank `RuleID`
 or `rule`. Semgrep records require a nonblank `check_id`. Each SARIF run
@@ -87,6 +87,9 @@ each associated finding retains it under `raw.source`. Its explicit
 `source.path` becomes `location.file` in the individual and aggregate
 results. The aggregate's `raw_source` still identifies the saved OSV
 report. A missing manifest path stays unknown.
+
+No SPT image produces `trufflehog.jsonl`: run TruffleHog elsewhere
+and convert its saved output here.
 
 A zero-byte `trufflehog.jsonl` is a stream with zero records. It cannot
 prove that the producer finished. Check its run and exit status before
@@ -118,7 +121,7 @@ and `logs/result-normalizers.log`, correct the input or format and
 retry in a new directory. Retain the previous verified results.
 
 Use the summary's `normalized[].output` for each result. A second
-report for the same output slot gets a distinct directory. The original
-`run-result-normalizers` image remains available for workflows requiring
-custom output locations. The file command confines all writes to the
-chosen job directory.
+report for the same output slot gets a distinct directory. The file
+command confines all writes to the chosen job directory. It replaces the
+retired `run-result-normalizers` image, which also accepted custom
+output locations. See [MIGRATING-1.0.md](../../MIGRATING-1.0.md).

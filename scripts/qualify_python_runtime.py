@@ -11,16 +11,16 @@ import uuid
 from pathlib import Path
 
 if __package__:
-    from .qualify_search import expect, read, require, sha
+    from .qualify_file_jobs import expect, read, require, sha
 else:  # Direct invocation with python -I.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from qualify_search import expect, read, require, sha
+    from qualify_file_jobs import expect, read, require, sha
 
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = "requirements/py311/core-python.lock"
-JOBS = ("schema-validator", "result-normalizers", "eval-runner")
-REQUIRED = ("python-runtime", *JOBS, "intel-ingest", "rag-indexer", "diff-impact")
+JOBS = ("schema-validator",)
+REQUIRED = ("python-runtime", *JOBS)
 # Probe the actual default interpreter and UID before applying any mount mapping.
 PROBE = """
 import importlib, json, os, re, sqlite3, ssl, sys
@@ -86,72 +86,33 @@ def check_runtime(engine, image, digest, symbolic=False):
 
 def fixture(tool, source, bad):
     source.mkdir(mode=0o700)
-    if tool == "schema-validator":
-        example = ROOT / "examples/validate-job-report" / ("invalid" if bad else "valid")
-        (source / "job-report.json").write_bytes((example / "job-report.json").read_bytes())
-        return ["-e", "VALIDATE_TARGET=/incoming"]
-    if tool == "result-normalizers":
-        sample = {"results": [{"check_id": "style", "path": "notes.txt", "start": {"line": 3}}]}
-        (source / "semgrep.json").write_text("{" if bad else json.dumps(sample))
-        return ["-e", "NORMALIZER_INPUT=/incoming/semgrep.json", "-e", "NORMALIZER_FORMAT=semgrep",
-                "-e", "NORMALIZER_OUTPUT=/artifacts/converted.json"]
-    case = {"name": "delivery", "file": "/incoming/status.txt", "contains": "ready"}
-    (source / "cases.jsonl").write_text(json.dumps(case) + "\n")
-    (source / "status.txt").write_text("pending" if bad else "ready")
-    return ["-e", "EVAL_CASES=/incoming/cases.jsonl"]
+    example = ROOT / "examples/validate-job-report" / ("invalid" if bad else "valid")
+    (source / "job-report.json").write_bytes((example / "job-report.json").read_bytes())
+    return ["-e", "VALIDATE_TARGET=/incoming"]
 
 
 def check_job(tool, out, job_id, bad):
-    # All three legacy wrappers return zero even when the job failed.
+    # The legacy schema-validator wrapper returns zero even when the job failed.
     folder = out / "results" / tool
     result = json.loads(read(folder / "tool-result.json"))
     report = json.loads(read(out / "job-report.json"))
     expect(report, schema_version="1.0.0", job_id=job_id, tool=tool,
            status="failure" if bad else "success", results=result)
-    targets = {"schema-validator": "/incoming", "result-normalizers": "/incoming/semgrep.json",
-               "eval-runner": "/incoming/cases.jsonl"}
-    high = int(tool != "result-normalizers" and bad)
-    info = int(tool == "result-normalizers" and not bad)
-    expect(result, tool=tool, schema_version="1.0.0", target=targets[tool])
-    expect(result["summary"], total=high + info, critical=0, high=high, medium=0, low=0, info=info)
+    high = int(bad)
+    expect(result, tool=tool, schema_version="1.0.0", target="/incoming")
+    expect(result["summary"], total=high, critical=0, high=high, medium=0, low=0, info=0)
     require(isinstance(result.get("findings"), list), "missing findings")
-    if tool == "schema-validator":
-        raw = json.loads(read(folder / "raw/validation-summary.json"))
-        counts = {"validated_count": 1, "error_count": int(bad)}
-        row, = raw["validations"]
-        expect(row, path="/incoming/job-report.json", schema="job-report.schema.json", valid=not bad)
-        if bad:
-            finding, = result["findings"]
-            expect(finding, severity="high", rule_id=row["schema"], location={"file": row["path"]},
-                   message=row["errors"][0])
-            require("finished" in finding["message"], "expected the invalid report status")
-        else:
-            expect(result, findings=[])
-    elif tool == "result-normalizers":
-        raw = json.loads(read(folder / "raw/normalization-summary.json"))
-        counts = {"normalized_count": int(not bad), "finding_count": int(not bad), "error_count": int(bad)}
-        sarif = json.loads(read(folder / "normalized/result-normalizers.sarif"))
-        hits = sarif["runs"][0]["results"]
-        if bad:
-            error, = raw["errors"]
-            expect(error, input="/incoming/semgrep.json")
-            require(error["error"] and not hits and not result["findings"] and not (out / "converted.json").exists(),
-                    "bad input must not produce converted findings")
-        else:
-            finding, = json.loads(read(out / "converted.json"))["findings"]
-            expect(finding, rule_id="style", severity="info", location={"file": "notes.txt", "line_start": 3})
-            expect(result, findings=[{**finding, "raw_source": "/incoming/semgrep.json"}])
-            hit, = hits
-            expect(hit, ruleId="style", level="note")
-            location, = hit["locations"]
-            expect(location["physicalLocation"], artifactLocation={"uri": "notes.txt"}, region={"startLine": 3})
+    raw = json.loads(read(folder / "raw/validation-summary.json"))
+    counts = {"validated_count": 1, "error_count": int(bad)}
+    row, = raw["validations"]
+    expect(row, path="/incoming/job-report.json", schema="job-report.schema.json", valid=not bad)
+    if bad:
+        finding, = result["findings"]
+        expect(finding, severity="high", rule_id=row["schema"], location={"file": row["path"]},
+               message=row["errors"][0])
+        require("finished" in finding["message"], "expected the invalid report status")
     else:
-        raw = json.loads(read(folder / "raw/eval-results.json"))
-        counts = {"pass_count": int(not bad), "fail_count": int(bad)}
-        expect(raw, case_count=1)
         expect(result, findings=[])
-        row, = raw["results"]
-        expect(row, name="delivery", file="/incoming/status.txt", passed=not bad)
     expect(report, **counts)
     expect(raw, **counts)
 
@@ -180,14 +141,13 @@ def qualify(args, images, output, summary):
             workload(args.engine, tool, images[tool], output / stage, bad)
             checks[stage] = "passed"
 
-    # Use the existing end-to-end case suites without mixing their stdout with JSON.
-    for stage, names in (("search", ("intel-ingest", "rag-indexer")), ("diff", ("diff-impact",))):
-        summary["stage"] = stage
-        script = Path(__file__).with_name(f"qualify_{stage}.py")
-        subprocess.run([sys.executable, "-I", "-B", script, "--engine", args.engine, "--output", output / stage,
-                        *(images[name] for name in names)], stdin=subprocess.DEVNULL, stdout=sys.stderr,
-                       check=True, timeout=1200)
-        checks[stage] = "passed"
+    # Run the file jobs inside the parent itself, without mixing their stdout with JSON.
+    summary["stage"] = "file-jobs"
+    script = Path(__file__).with_name("qualify_file_jobs.py")
+    subprocess.run([sys.executable, "-I", "-B", script, "--engine", args.engine, "--output", output / "file-jobs",
+                    images["python-runtime"]], stdin=subprocess.DEVNULL, stdout=sys.stderr,
+                   check=True, timeout=1200)
+    checks["file-jobs"] = "passed"
 
     if args.symbolic:
         summary["stage"] = "symbolic-missing-input"

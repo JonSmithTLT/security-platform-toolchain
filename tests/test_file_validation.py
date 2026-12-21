@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -78,6 +79,13 @@ def test_smoke_fixtures_stay_in_sync():
     assert set(SMOKE) == set(re.findall(r"^assert_contract (\S+) ", driver, re.MULTILINE))
 
 
+def evaluate(root, case, job_id):
+    """Produce the smoke fixture with the eval file job, as the functional smoke does."""
+    subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/file_jobs.py", "eval", "--cases", case,
+                    "--artifacts", root], env={**os.environ, "JOB_ID": job_id},
+                   capture_output=True, timeout=20, check=True)
+
+
 def test_same_files_as_image_and_same_smoke_receipt(tmp_path, installed):
     root, old, new = tmp_path / "incoming job", tmp_path / "image", tmp_path / "files"
     text = tmp_path / "intel/advisory.md"
@@ -86,8 +94,7 @@ def test_same_files_as_image_and_same_smoke_receipt(tmp_path, installed):
     case = tmp_path / "cases.jsonl"
     write(case, {"name": "advisory mentions CWE", "file": str(text), "contains": "CWE"})
     job_id = "functional-eval-runner"
-    installed("run-eval-runner", root, job_id, EVAL_CASES=str(case))
-    installed("emit-artifact-manifest", root, job_id)
+    evaluate(root, case, job_id)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     installed("run-schema-validator", old, job_id + "-validator", cwd=root, VALIDATE_TARGET=".")
     summary = validate(".", new, "--smoke", "eval-runner", cwd=root, job_id=job_id + "-validator")
@@ -96,8 +103,8 @@ def test_same_files_as_image_and_same_smoke_receipt(tmp_path, installed):
     smoke.check_validation(root, new, job_id + "-validator", "eval-runner")
     assert before == {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     write(case, {"name": "wrong assertion", "file": str(text), "contains": "CWE"})
-    installed("run-eval-runner", root, job_id, EVAL_CASES=str(case))
-    installed("emit-artifact-manifest", root, job_id)
+    shutil.rmtree(root)
+    evaluate(root, case, job_id)
     bad = validate(root, tmp_path / "wrong case", "--smoke", "eval-runner", code=1)
     assert "name" in bad["contract_errors"][0]
 

@@ -24,7 +24,6 @@ PROBES=(
     "sbom|syft|SYFT_VERSION|syft version"
     "image-scanner|grype|GRYPE_VERSION|grype version"
     "secrets|gitleaks|GITLEAKS_VERSION|gitleaks version"
-    "secrets|trufflehog|TRUFFLEHOG_VERSION|trufflehog --version"
     "yara|yara|YARA_VERSION|yara --version"
     "osv-scanner|osv-scanner|OSV_SCANNER_VERSION|osv-scanner --version"
     "ghidra-base|ghidra|GHIDRA_VERSION|/opt/ghidra/support/analyzeHeadless 2>&1 | head -n 2"

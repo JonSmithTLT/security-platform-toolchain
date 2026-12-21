@@ -69,11 +69,11 @@ def test_only_complete_build_receipts_with_distinct_image_ids(tmp_path, case):
     elif case == "wrong-profile":
         data["result"]["profile_sha256"] = "b" * 64
     elif case == "missing":
-        del images["diff-impact"]
+        del images["schema-validator"]
     elif case == "tag":
-        images["diff-impact"]["id"] = "unrelated:latest"
+        images["schema-validator"]["id"] = "unrelated:latest"
     else:
-        images["diff-impact"]["id"] = images["python-runtime"]["id"]
+        images["schema-validator"]["id"] = images["python-runtime"]["id"]
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         receiver.from_receipt(path, "a" * 64)
@@ -100,6 +100,7 @@ def test_offline_default_jobs_and_explicit_hold(tmp_path, monkeypatch, capsys, e
         else:
             scripts.append(Path(argv[3]).name)
             assert kwargs["check"] and argv[4:6] == ["--engine", engine]
+            assert argv[-1] == REFS["python-runtime"]
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -112,7 +113,7 @@ def test_offline_default_jobs_and_explicit_hold(tmp_path, monkeypatch, capsys, e
     assert summary["status"] == "ok" and summary["symbolic"] == "legacy-hold"
     assert "profile/symbolic" not in summary["checks"]
     assert jobs == [REFS[name] for name in receiver.JOBS for _ in range(2)]
-    assert scripts == ["qualify_search.py", "qualify_diff.py"]
+    assert scripts == ["qualify_file_jobs.py"] and summary["checks"]["file-jobs"] == "passed"
     with pytest.raises(SystemExit):
         receiver.main(args)
 
@@ -144,31 +145,33 @@ def test_explicit_symbolic_scope_and_failure_stage(tmp_path, monkeypatch, capsys
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="Linux report ownership")
 def test_negative_control_requires_matching_failure_evidence(tmp_path):
-    folder = tmp_path / "results/eval-runner"
+    folder = tmp_path / "results/schema-validator"
     (folder / "raw").mkdir(parents=True)
-    result = {"tool": "eval-runner", "schema_version": "1.0.0", "target": "/incoming/cases.jsonl",
-              "findings": [], "summary": dict(total=1, critical=0, high=1, medium=0, low=0, info=0)}
+    row = dict(path="/incoming/job-report.json", schema="job-report.schema.json", valid=False,
+               errors=["'finished' is not one of the allowed statuses"])
+    finding = dict(severity="high", rule_id=row["schema"], location={"file": row["path"]}, message=row["errors"][0])
+    result = {"tool": "schema-validator", "schema_version": "1.0.0", "target": "/incoming",
+              "findings": [finding], "summary": dict(total=1, critical=0, high=1, medium=0, low=0, info=0)}
     (folder / "tool-result.json").write_text(json.dumps(result))
-    counts = {"pass_count": 0, "fail_count": 1}
-    report = dict(**counts, schema_version="1.0.0", job_id="test", tool="eval-runner",
+    counts = {"validated_count": 1, "error_count": 1}
+    report = dict(**counts, schema_version="1.0.0", job_id="test", tool="schema-validator",
                   status="failure", results=result)
     (tmp_path / "job-report.json").write_text(json.dumps(report))
-    row = dict(name="delivery", file="/incoming/status.txt", passed=False)
-    raw = dict(**counts, case_count=1, results=[row])
-    path = folder / "raw/eval-results.json"
+    raw = dict(**counts, validations=[row])
+    path = folder / "raw/validation-summary.json"
     path.write_text(json.dumps(raw))
-    receiver.check_job("eval-runner", tmp_path, "test", True)
-    for wrong in ({"tool": "eval-runner"}, dict(result, findings=[{}]),
+    receiver.check_job("schema-validator", tmp_path, "test", True)
+    for wrong in ({"tool": "schema-validator"}, dict(result, findings=[]),
                   dict(result, summary=dict(result["summary"], total=0))):
         (folder / "tool-result.json").write_text(json.dumps(wrong))
         (tmp_path / "job-report.json").write_text(json.dumps(dict(report, results=wrong)))
         with pytest.raises((KeyError, ValueError)):
-            receiver.check_job("eval-runner", tmp_path, "test", True)
+            receiver.check_job("schema-validator", tmp_path, "test", True)
     (folder / "tool-result.json").write_text(json.dumps(result))
     (tmp_path / "job-report.json").write_text(json.dumps(report))
     with pytest.raises(ValueError, match="job_id"):
-        receiver.check_job("eval-runner", tmp_path, "other", True)
-    row["passed"] = True
+        receiver.check_job("schema-validator", tmp_path, "other", True)
+    row["valid"] = True
     path.write_text(json.dumps(raw))
-    with pytest.raises(ValueError, match="passed"):
-        receiver.check_job("eval-runner", tmp_path, "test", True)
+    with pytest.raises(ValueError, match="valid"):
+        receiver.check_job("schema-validator", tmp_path, "test", True)
