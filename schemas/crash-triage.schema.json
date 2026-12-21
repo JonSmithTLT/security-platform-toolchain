@@ -15,6 +15,22 @@
     "input": { "type": "string" },
     "input_sha256": { "type": "string" },
     "reproduction_command": { "type": "string" },
+    "debugger": {
+      "type": "object",
+      "required": ["tool", "status", "frames"],
+      "properties": {
+        "tool": { "type": "string", "enum": ["gdb"] },
+        "version": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["captured", "no_stop", "timeout", "unavailable", "execution_error", "not_attempted"]
+        },
+        "signal": { "type": "string" },
+        "top_frame": { "type": "string" },
+        "frames": { "type": "array", "items": { "type": "string" } },
+        "detail": { "type": "string" }
+      }
+    },
     "top_frame": { "type": "string" },
     "frames": { "type": "array", "items": { "type": "string" } },
     "source_location": { "type": "string" },

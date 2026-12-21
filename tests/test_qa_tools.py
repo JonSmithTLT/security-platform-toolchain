@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -158,6 +162,334 @@ def test_replay_and_triage_reproduction_let_asan_report_abort(tmp_path):
     assert (triage["sanitizer"], triage["crash_type"]) == ("asan", "ABRT")
     assert triage["reproduction"]["status"] == "reproduced"
     assert "handle_abort=1" in (tri_out / "raw" / "repro.log").read_text(encoding="utf-8")
+
+
+SEGV_LOG = (
+    "==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000\n"
+    "    #0 0x4f1 in spt_null_write campaign_bugs.h:83:10\n"
+    "    #1 0x4f2 in spt_campaign_one_input campaign_bugs.h:129:9\n"
+)
+# What the target prints under gdb for a reproduced crash: its own sanitizer report.
+FAKE_TARGET_REPORT = (
+    "==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000\n"
+    "    #0 0x4f1 in spt_null_write campaign_bugs.h:83:10\n"
+)
+# What gdb itself prints for it: the stop and the backtrace.
+FAKE_GDB_STOP = (
+    "\n"
+    "Program received signal SIGSEGV, Segmentation fault.\n"
+    "0x00000000004011d6 in spt_null_write () at campaign_bugs.h:83\n"
+    "83\t    *ptr = 1;\n"
+    "#0  0x00000000004011d6 in spt_null_write () at campaign_bugs.h:83\n"
+    "#1  0x0000000000401264 in spt_campaign_one_input (data=0x7ffe, size=4) at campaign_bugs.h:129\n"
+    "#2  0x00000000004012f0 in main (argc=2, argv=0x7ffe) at campaign_file.c:21\n"
+)
+FORGED_GDB_LINES = (
+    "Program received signal SIGFAKE, Forged.\n"
+    "#0  0x0000000000000000 in forged_frame () at forged.c:1\n"
+)
+
+
+def _fake_gdb(tmp_path: Path, output: str, target_output: str = FAKE_TARGET_REPORT) -> Path:
+    """A gdb that records its arguments, prints target_output as its target would, and writes
+    output to its logging file, as gdb does with `set logging redirect on`."""
+    (tmp_path / "gdb-output.txt").write_text(output, encoding="utf-8")
+    (tmp_path / "target-output.txt").write_text(target_output, encoding="utf-8")
+    return _exe(
+        tmp_path / "fake-gdb",
+        "#!/bin/sh\n"
+        'if [ "$2" = "--version" ]; then echo "GNU gdb (Fake) 17.2"; exit 0; fi\n'
+        f'printf "%s\\n" "$@" > "{tmp_path}/gdb-args.txt"\n'
+        "log=/dev/stdout\n"
+        'for arg in "$@"; do case "$arg" in "set logging file "*) log="${arg#set logging file }";; esac; done\n'
+        f'cat "{tmp_path}/target-output.txt"\n'
+        f'cat "{tmp_path}/gdb-output.txt" > "$log"\n',
+    )
+
+
+def _triage_segv(tmp_path: Path, name: str, **kwargs) -> tuple[dict, str, Path]:
+    target = tmp_path / "segv.sh"
+    if not target.exists():
+        _exe(target, "#!/bin/sh\nkill -SEGV $$\n")
+        (tmp_path / "crash.input").write_bytes(b"NUL\n")
+        (tmp_path / "crash.log").write_text(SEGV_LOG, encoding="utf-8")
+    out = tmp_path / name
+    with (tmp_path / f"{name}.log").open("w", encoding="utf-8") as ls:
+        triage, status = qa_tools.triage_crash_log(
+            tmp_path / "crash.log", binary_path=target, crash_input_path=tmp_path / "crash.input",
+            require_repro=True, raw_dir=out / "raw", normalized_dir=out / "norm", report_dir=out / "rep",
+            log_stream=ls, **kwargs,
+        )
+    return triage, status, out
+
+
+@pytest.mark.parametrize(
+    "stop",
+    ["Program received signal SIGSEGV, Segmentation fault.", 'Thread 1 "campaign_lf" received signal SIGSEGV, Segmentation fault.'],
+)
+def test_triage_runs_a_reproduced_crash_under_gdb(tmp_path, monkeypatch, stop):
+    # gdb names the thread when the target has more than one, as libFuzzer targets do.
+    gdb = _fake_gdb(tmp_path, FAKE_GDB_STOP.replace("Program received signal SIGSEGV, Segmentation fault.", stop))
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (gdb,))
+    assert qa_tools.find_gdb() == str(gdb)
+    assert qa_tools.gdb_version() == "GNU gdb (Fake) 17.2"
+    triage, status, out = _triage_segv(tmp_path, "with-gdb")
+    assert status == "success" and triage["reproduction"]["status"] == "reproduced"
+    Draft7Validator(_load_schema("crash-triage.schema.json")).validate(triage)
+    debugger = triage["debugger"]
+    assert (debugger["status"], debugger["signal"], debugger["version"]) == ("captured", "SIGSEGV", "GNU gdb (Fake) 17.2")
+    # Only gdb's own backtrace, not the frames of the sanitizer report the target printed.
+    assert [frame.split()[0] for frame in debugger["frames"]] == ["#0", "#1", "#2"]
+    assert "spt_null_write" in debugger["top_frame"] and "campaign_bugs.h:83" in debugger["top_frame"]
+    # gdb's own output and the target's are kept apart.
+    gdb_log = (out / "raw" / "gdb.log").read_text(encoding="utf-8")
+    run_log = (out / "raw" / "gdb-run.log").read_text(encoding="utf-8")
+    assert stop in gdb_log and "AddressSanitizer" not in gdb_log
+    assert "AddressSanitizer" in run_log and stop not in run_log
+    assert "- Debugger: captured (stopped on SIGSEGV)" in (out / "rep" / "triage.md").read_text(encoding="utf-8")
+    args = (tmp_path / "gdb-args.txt").read_text(encoding="utf-8").splitlines()
+    assert args[:2] == ["-nx", "-batch"] and args[-3:] == ["--args", str(tmp_path / "segv.sh"), str(tmp_path / "crash.input")]
+    for setting in (
+        "set auto-load off",
+        "set debuginfod enabled off",
+        "set startup-with-shell off",
+        f"set logging file {out / 'raw' / 'gdb.log'}",
+        "set logging redirect on",
+        "set logging enabled on",
+    ):
+        assert ["-iex", setting] == args[args.index(setting) - 1:args.index(setting) + 1]
+    assert args.index("set logging redirect on") < args.index("set logging enabled on") < args.index("run")
+    assert args[args.index("run") - 1:args.index("run") + 3] == ["-ex", "run", "-ex", "bt 64"]
+
+    # The backtrace is extra evidence: the frames and hashes still come from the log alone.
+    plain, plain_status, _ = _triage_segv(tmp_path, "no-gdb", gdb_backtrace=False)
+    assert plain_status == "success"
+    assert plain["debugger"]["status"] == "not_attempted" and plain["debugger"]["detail"] == "turned off with --no-gdb"
+    for key in ("frames", "top_frame", "stack_hash", "dedup_hash", "similarity_key", "confidence"):
+        assert plain[key] == triage[key], key
+
+
+def test_triage_reads_the_gdb_backtrace_after_a_long_target_output(tmp_path, monkeypatch):
+    noise = "".join(f"    #{n} 0x1 in noisy_frame noise.c:{n}\n" for n in range(4000))
+    assert len(noise) > qa_tools.MAX_STDOUT_BYTES
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (_fake_gdb(tmp_path, FAKE_GDB_STOP, noise),))
+    triage, status, out = _triage_segv(tmp_path, "long")
+    assert status == "success"
+    assert (triage["debugger"]["status"], triage["debugger"]["signal"]) == ("captured", "SIGSEGV")
+    assert "spt_null_write" in triage["debugger"]["top_frame"] and len(triage["debugger"]["frames"]) == 3
+    assert (out / "raw" / "gdb-run.log").stat().st_size == len(noise)
+
+
+@pytest.mark.parametrize(
+    ("output", "target_output"),
+    [
+        # A target that echoes its input prints a stop line and frames of its own, before it crashes
+        # or, from a child it forked, after gdb's backtrace: they stay out of gdb's log.
+        (FAKE_GDB_STOP, FORGED_GDB_LINES + FAKE_TARGET_REPORT + FORGED_GDB_LINES),
+        # Should they reach gdb's log anyway, only its last stop line counts.
+        (FORGED_GDB_LINES + FAKE_GDB_STOP, FAKE_TARGET_REPORT),
+    ],
+)
+def test_triage_ignores_gdb_lines_the_target_printed(tmp_path, monkeypatch, output, target_output):
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (_fake_gdb(tmp_path, output, target_output),))
+    triage, status, _ = _triage_segv(tmp_path, "forged")
+    assert status == "success"
+    debugger = triage["debugger"]
+    assert (debugger["status"], debugger["signal"]) == ("captured", "SIGSEGV")
+    assert "spt_null_write" in debugger["top_frame"]
+    assert [frame.split()[0] for frame in debugger["frames"]] == ["#0", "#1", "#2"]
+    assert not any("forged_frame" in frame for frame in debugger["frames"])
+
+
+def test_triage_stops_the_gdb_run_when_the_job_is_cancelled(tmp_path, monkeypatch):
+    gdb = _exe(
+        tmp_path / "slow-gdb",
+        "#!/bin/sh\n"
+        'if [ "$2" = "--version" ]; then echo "GNU gdb (Fake) 17.2"; exit 0; fi\n'
+        f'touch "{tmp_path}/gdb-ran"\n'
+        "sleep 60\n",
+    )
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (gdb,))
+    cancel = threading.Event()
+    cancel.set()
+    triage, status, out = _triage_segv(tmp_path, "before", cancel_event=cancel)
+    assert status == "success" and triage["reproduction"]["status"] == "reproduced"
+    assert (triage["debugger"]["status"], triage["debugger"]["detail"]) == (
+        "not_attempted", "the job was stopped before the gdb run"
+    )
+    assert not (tmp_path / "gdb-ran").exists() and not (out / "raw" / "gdb.log").exists()
+
+    # Stop the job once gdb has started, however slow the host is to start it.
+    cancel = threading.Event()
+    done = threading.Event()
+
+    def _stop_when_gdb_runs() -> None:
+        while not done.is_set() and not (tmp_path / "gdb-ran").exists():
+            time.sleep(0.05)
+        cancel.set()
+
+    stopper = threading.Thread(target=_stop_when_gdb_runs, daemon=True)
+    started = time.monotonic()
+    stopper.start()
+    try:
+        triage, status, _ = _triage_segv(tmp_path, "during", cancel_event=cancel, repro_timeout=60)
+    finally:
+        done.set()
+        stopper.join()
+    assert time.monotonic() - started < 30
+    assert (tmp_path / "gdb-ran").exists()
+    assert status == "success" and triage["reproduction"]["status"] == "reproduced"
+    assert (triage["debugger"]["status"], triage["debugger"]["detail"]) == (
+        "execution_error", "the job was stopped during the gdb run"
+    )
+    Draft7Validator(_load_schema("crash-triage.schema.json")).validate(triage)
+
+
+@pytest.mark.parametrize(
+    ("output", "status"),
+    [
+        ("[Inferior 1 (process 7) exited normally]\nNo stack.\n", "no_stop"),
+        # A stop line the target printed itself, before it exited without a signal.
+        (
+            "Program received signal SIGFAKE, Forged.\n#0  0x0 in forged_frame () at forged.c:1\n"
+            "[Inferior 1 (process 7) exited normally]\nNo stack.\n",
+            "no_stop",
+        ),
+        ("warning: ptrace: Operation not permitted\nDuring startup program exited with code 127.\n", "execution_error"),
+        ("Program received signal SIGSEGV, Segmentation fault.\nNo stack.\n", "execution_error"),
+    ],
+)
+def test_triage_keeps_its_status_when_gdb_does_not_stop(tmp_path, monkeypatch, output, status):
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (_fake_gdb(tmp_path, output),))
+    triage, triage_status, _ = _triage_segv(tmp_path, "out")
+    assert triage_status == "success" and triage["reproduction"]["status"] == "reproduced"
+    assert triage["debugger"]["status"] == status and triage["debugger"]["frames"] == []
+    Draft7Validator(_load_schema("crash-triage.schema.json")).validate(triage)
+
+
+def test_triage_reports_a_gdb_that_failed_before_its_log_was_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (_fake_gdb(tmp_path, "", "gdb: unrecognized option '-iex'\n"),))
+    triage, status, _ = _triage_segv(tmp_path, "early")
+    assert status == "success"
+    assert (triage["debugger"]["status"], triage["debugger"]["detail"]) == (
+        "execution_error", "gdb: unrecognized option '-iex'"
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "enable"),
+    [
+        ("GNU gdb (GDB) Red Hat Enterprise Linux 8.2-20.el8", "set logging on"),
+        ("GNU gdb (GDB) Red Hat Enterprise Linux 17.2-1.el8_10", "set logging enabled on"),
+        ("GNU gdb (GDB) Rocky Linux 8.2-20.1.el8_10", "set logging on"),
+        ("GNU gdb (Ubuntu 12.1-0ubuntu1~22.04.2) 12.1", "set logging enabled on"),
+        ("GNU gdb (GDB; openSUSE Leap 15.3) 11.1", "set logging on"),
+        ("", "set logging enabled on"),
+    ],
+)
+def test_gdb_logging_setup_names_the_command_this_gdb_knows(tmp_path, version, enable):
+    log = tmp_path / "gdb.log"
+    assert qa_tools._gdb_logging_setup(version, log) == (
+        f"set logging file {log}", "set logging overwrite on", "set logging redirect on", enable
+    )
+
+
+def test_triage_without_gdb_or_without_a_reproduction(tmp_path, monkeypatch):
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (tmp_path / "missing-gdb",))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    assert qa_tools.find_gdb() == "" and qa_tools.gdb_version() == ""
+    triage, status, _ = _triage_segv(tmp_path, "no-gdb")
+    assert status == "success"
+    assert (triage["debugger"]["status"], triage["debugger"]["detail"]) == ("unavailable", "gdb not found")
+
+    out = tmp_path / "log-only"
+    with (tmp_path / "log-only.log").open("w", encoding="utf-8") as ls:
+        log_only, _ = qa_tools.triage_crash_log(
+            tmp_path / "crash.log", raw_dir=out / "raw", normalized_dir=out / "norm", report_dir=out / "rep",
+            log_stream=ls,
+        )
+    assert log_only["debugger"]["status"] == "not_attempted"
+    assert not (out / "raw" / "gdb.log").exists()
+
+
+def test_qa_native_image_ships_the_toolset_gdb_that_triage_looks_for():
+    recipe = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
+    assert "        gcc-toolset-16-gdb \\" in recipe.splitlines()
+    assert "        gdb \\" not in recipe.splitlines()
+    assert f"&& ln -s {qa_tools.GDB_CANDIDATES[0].as_posix()} /usr/local/bin/gdb \\" in recipe
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not qa_tools.find_gdb() or not shutil.which("cc"), reason="needs Linux, gdb and cc"
+)
+def test_triage_gdb_backtrace_of_a_planted_crash(tmp_path):
+    # The planted NUL bug (examples/qa/native/campaign_bugs.h) under the real gdb.
+    binary = tmp_path / "campaign_file"
+    subprocess.run(
+        ["cc", "-g", "-O0", "-o", str(binary), str(ROOT / "examples/qa/native/campaign_file.c")],
+        check=True, capture_output=True, timeout=120,
+    )
+    (tmp_path / "crash.input").write_bytes(b"NUL\n")
+    (tmp_path / "crash.log").write_text("Segmentation fault SIGSEGV\n", encoding="utf-8")
+    out = tmp_path / "out"
+    with (tmp_path / "t.log").open("w", encoding="utf-8") as ls:
+        triage, status = qa_tools.triage_crash_log(
+            tmp_path / "crash.log", binary_path=binary, crash_input_path=tmp_path / "crash.input",
+            require_repro=True, raw_dir=out / "raw", normalized_dir=out / "norm", report_dir=out / "rep",
+            log_stream=ls,
+        )
+    debugger = triage["debugger"]
+    assert status == "success" and debugger["status"] == "captured", debugger
+    assert debugger["signal"] == "SIGSEGV"
+    assert "spt_null_write" in debugger["top_frame"] and "campaign_bugs.h:" in debugger["top_frame"], debugger
+
+
+FORGING_TARGET = r"""
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+static const char forged[] =
+    "Program received signal SIGFAKE, Forged.\n#0  0x0000000000000000 in forged_frame () at forged.c:1\n";
+int main(void) {
+    fputs(forged, stdout);
+    fflush(stdout);
+    if (fork() == 0) {  /* gdb detaches the child, which prints again after gdb's backtrace */
+        usleep(50000);
+        write(1, forged, strlen(forged));
+        _exit(0);
+    }
+    volatile int *p = 0;
+    *p = 1;
+    return 0;
+}
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not qa_tools.find_gdb() or not shutil.which("cc"), reason="needs Linux, gdb and cc"
+)
+def test_triage_gdb_keeps_what_a_forking_target_prints_out_of_its_backtrace(tmp_path):
+    (tmp_path / "forge.c").write_text(FORGING_TARGET, encoding="utf-8")
+    binary = tmp_path / "forge"
+    subprocess.run(
+        ["cc", "-g", "-O0", "-o", str(binary), str(tmp_path / "forge.c")], check=True, capture_output=True, timeout=120
+    )
+    (tmp_path / "crash.input").write_bytes(b"x\n")
+    (tmp_path / "crash.log").write_text("Segmentation fault SIGSEGV\n", encoding="utf-8")
+    out = tmp_path / "out"
+    with (tmp_path / "t.log").open("w", encoding="utf-8") as ls:
+        triage, _ = qa_tools.triage_crash_log(
+            tmp_path / "crash.log", binary_path=binary, crash_input_path=tmp_path / "crash.input",
+            require_repro=True, raw_dir=out / "raw", normalized_dir=out / "norm", report_dir=out / "rep",
+            log_stream=ls,
+        )
+    time.sleep(0.3)  # the forked child's last write
+    debugger = triage["debugger"]
+    assert (debugger["status"], debugger["signal"]) == ("captured", "SIGSEGV"), debugger
+    assert "main" in debugger["top_frame"] and "forge.c:" in debugger["top_frame"], debugger
+    assert not any("forged_frame" in frame for frame in debugger["frames"]), debugger
+    assert "SIGFAKE" not in (out / "raw" / "gdb.log").read_text(encoding="utf-8")
+    assert "SIGFAKE" in (out / "raw" / "gdb-run.log").read_text(encoding="utf-8")
 
 
 def test_replay_cases_zero_and_mixed(tmp_path):
@@ -1114,6 +1446,51 @@ def test_qa_native_cli_doctor_and_host_triage(tmp_path, monkeypatch, capsys):
     report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
     Draft7Validator(_load_schema("job-report.schema.json")).validate(report)
     assert (out / "manifest.json").is_file()
+
+
+def test_qa_native_cli_finds_gdb_off_path_and_can_skip_it(tmp_path, monkeypatch, capsys):
+    gdb = _fake_gdb(tmp_path, FAKE_GDB_STOP)
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (gdb,))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert qa_native.main(["doctor"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["tools"]["gdb"], doc["gdb_version"]) == (str(gdb), "GNU gdb (Fake) 17.2")
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    _exe(ws / "segv.sh", "#!/bin/sh\nkill -SEGV $$\n")
+    (ws / "crash.input").write_bytes(b"NUL\n")
+    (ws / "crash.log").write_text(SEGV_LOG, encoding="utf-8")
+    for name, extra, status in (("gdb", [], "captured"), ("no-gdb", ["--no-gdb"], "not_attempted")):
+        out = tmp_path / name
+        out.mkdir()
+        monkeypatch.setenv("JOB_ID", f"unit-{name}")
+        rc = qa_native.main([
+            "triage-log", "--log", "crash.log", "--binary", "segv.sh", "--input", "crash.input", "--require-repro",
+            *extra, "--workspace", str(ws), "--artifacts-dir", str(out),
+        ])
+        assert rc == 0
+        triage = json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
+        assert triage["debugger"]["status"] == status
+        assert (out / "results/crash-triage/raw/gdb.log").exists() == (status == "captured")
+
+    # The job's stop event reaches triage, so SIGTERM or Ctrl-C can end the gdb run.
+    seen = {}
+    real_triage = qa_tools.triage_crash_log
+
+    def _triage(*args, **kwargs):
+        seen["cancel_event"] = kwargs.get("cancel_event")
+        return real_triage(*args, **kwargs)
+
+    monkeypatch.setattr(qa_tools, "triage_crash_log", _triage)
+    out = tmp_path / "event"
+    out.mkdir()
+    monkeypatch.setenv("JOB_ID", "unit-event")
+    assert qa_native.main([
+        "triage-log", "--log", "crash.log", "--binary", "segv.sh", "--input", "crash.input",
+        "--workspace", str(ws), "--artifacts-dir", str(out),
+    ]) == 0
+    assert isinstance(seen["cancel_event"], threading.Event) and not seen["cancel_event"].is_set()
 
 
 def test_qa_pipelines_conform_to_schema():

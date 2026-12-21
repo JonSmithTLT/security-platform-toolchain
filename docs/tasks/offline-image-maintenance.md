@@ -53,6 +53,13 @@ A build given this directory with `--build-context site-repos="$HOME/site-repos"
 
 Without `--build-context site-repos`, both recipes use the public mirrors, as before.
 
+The other Rocky 8 recipes take the same `--build-context site-repos` for their dnf steps:
+`images/base/Dockerfile.rocky8` (the base of the Ghidra reader), `images/fuzzing/Dockerfile.rocky8` (qa-native) and
+`images/protocol-fuzzing/Dockerfile.rocky8` (qa-protocol). They name the repositories in
+`/opt/spt/rocky8-base-repos.txt`, `qa-native-repos.txt` and `qa-protocol-repos.txt`. They keep their pinned public
+base, and qa-native and qa-protocol still download AFL++, Boofuzz and Scapy from the internet: see
+[Rocky 8 QA](qa-rocky8.md#building).
+
 ## Put the Rocky base in the local registry
 
 The recipe starts from a pinned public image, which `ROCKY_IMAGE` replaces. Copy it once, on a connected machine, or

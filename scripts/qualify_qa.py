@@ -35,6 +35,18 @@ PLANTED_BUGS: dict[bytes, dict] = {
     b"LOP": {"libfuzzer": None, "plain": "hang", "gcc": None},
 }
 PLANTED_SOURCES = ("campaign_bugs.h", "campaign_libfuzzer.c", "campaign_file.c")
+# The function in campaign_bugs.h that each planted bug fires from: triage's gdb backtrace must name it.
+PLANTED_FUNCTIONS = {
+    b"HOF": "spt_heap_overflow",
+    b"UAF": "spt_use_after_free",
+    b"SBO": "spt_stack_overflow",
+    b"DFR": "spt_double_free",
+    b"NUL": "spt_null_write",
+    b"DIV": "spt_divide_by_zero",
+    b"ABR": "spt_abort",
+}
+# qa-native's gdb: gcc-toolset-16's, linked into /usr/local/bin.
+GDB_MAJOR = "17."
 # AFL++ must find at least this many of the plain build's crashing bugs from the benign seeds.
 # On the Docker lab host (~3k execs/s) every campaign that ran its full time found 1-3 of the 4 in
 # 30 s and 2-4 in 60 s. The floor is 1, and 60 s leaves room for slower CI runners; the summary and
@@ -267,10 +279,17 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         all(doc_data["tools"].get(tool) for tool in ("afl-gcc-fast", "afl-g++-fast")),
         f"AFL++ GCC plugin compilers missing: {doc_data['tools']}",
     )
+    gdb_words = doc_data["gdb_version"].split()
+    require(
+        doc_data["tools"]["gdb"] and doc_data["gdb_version"].startswith("GNU gdb ")
+        and bool(gdb_words) and gdb_words[-1].startswith(GDB_MAJOR),
+        f"qa-native gdb is not gdb {GDB_MAJOR}x: {doc_data['tools']['gdb']!r} {doc_data['gdb_version']!r}",
+    )
     summary["native_doctor"] = {
         "os": doc_data["os"],
         "python": doc_data["python"],
         "afl_version": doc_data["afl_version"],
+        "gdb_version": doc_data["gdb_version"],
         "rpm_count": doc_data["rpm_count"],
     }
 
@@ -439,6 +458,10 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     )
     rep_data = json.loads((rep_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())
     require(rep_data["reproduction"]["status"] == "reproduced", "expected reproduced status")
+    require(
+        (rep_data["debugger"]["status"], rep_data["debugger"]["signal"]) == ("captured", "SIGABRT"),
+        f"expected a gdb backtrace at SIGABRT: {rep_data['debugger']}",
+    )
 
     # 7. replay mixed (ok=fixed, crash=still_repro, hang=timeout)
     rpl_out, _rpl_rep, _ = _run_case(
@@ -615,6 +638,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     }
 
     qualify_planted(engine, image, ws, bin_dir, out_root, summary)
+    qualify_gdb(engine, image, ws, bin_dir, summary)
     qualify_planted_gcc(engine, image, ws, bin_dir, out_root, summary)
 
 
@@ -655,6 +679,41 @@ def _finding_keys(out: Path) -> dict[str, list[bytes]]:
         kind = "hang" if item.name.startswith("hang-") else "crash"
         found[kind].append(item.read_bytes()[:3])
     return found
+
+
+def _require_gdb_names(tri: dict, key: bytes, build: str) -> None:
+    """triage-log's gdb backtrace of a reproduced planted crash must name the function that fired it."""
+    debugger = tri["debugger"]
+    function = PLANTED_FUNCTIONS[key]
+    require(
+        debugger["status"] == "captured" and any(f" {function} (" in frame for frame in debugger["frames"]),
+        f"gdb on the {build} build of {key!r}: status={debugger['status']} detail={debugger['detail']!r} "
+        f"frames={debugger['frames'][:12]}",
+    )
+
+
+def qualify_gdb(engine: str, image: str, ws: Path, bin_dir: Path, summary: dict) -> None:
+    """Run gdb from PATH, as the caller and with the job's restrictions, on the planted NULL write."""
+    _compile_in_image(engine, image, ws, bin_dir, "clang", ["-g", "-O0", "/workspace/campaign_file.c"], "campaign_gdb")
+    keys = ws / "planted" / "gdb"
+    keys.mkdir(mode=0o755, parents=True)
+    (keys / "nul").write_bytes(b"NUL\n")
+    require(bin_dir == ws / "bin", f"unexpected binary directory {bin_dir}")
+    cmd = _base_cmd(engine, image, ["-v", f"{ws}:/workspace:ro,Z", "--entrypoint", "gdb"])
+    cmd += ["-nx", "-batch", "-ex", "set disable-randomization off", "-ex", "run", "-ex", "bt",
+            "--args", "/workspace/bin/campaign_gdb", "/workspace/planted/gdb/nul"]
+    print("Checking gdb on the planted NULL write", flush=True)
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    output = proc.stdout.decode("utf-8", "replace")
+    lines = output.splitlines()
+    stop = [line for line in lines if " received signal " in line and not line.startswith(" ")]
+    frames = [line for line in lines if line.startswith("#0 ")]
+    require(
+        len(stop) == 1 and stop[0].endswith(" received signal SIGSEGV, Segmentation fault.")
+        and len(frames) == 1 and " spt_null_write () at " in frames[0] and "campaign_bugs.h:" in frames[0],
+        f"gdb did not stop in spt_null_write: {output[-1200:]}",
+    )
+    summary["gdb_planted"] = {"signal": "SIGSEGV", "top_frame": frames[0].split(" at ")[-1].rsplit("/", 1)[-1]}
 
 
 def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
@@ -713,6 +772,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         named = (tri["sanitizer"], tri["crash_type"])
         require(named == bug["libfuzzer"], f"triage named {key!r} as {named}, expected {bug['libfuzzer']}")
         require(tri["reproduction"]["status"] == "reproduced", f"{key!r} did not reproduce: {tri['reproduction']}")
+        _require_gdb_names(tri, key, "libFuzzer")
         report["libfuzzer_per_bug"][key.decode()] = "/".join(named)
 
     # P2. libFuzzer finds a planted bug on its own from benign seeds (built with --build-source).
@@ -949,6 +1009,7 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
         got = (tri["sanitizer"], tri["crash_type"])
         require(got == PLANTED_BUGS[key]["gcc"], f"triage named GCC {key!r} as {got}, expected {PLANTED_BUGS[key]['gcc']}")
         require(tri["reproduction"]["status"] == "reproduced", f"GCC {key!r} did not reproduce: {tri['reproduction']}")
+        _require_gdb_names(tri, key, "GCC")
         named[key.decode()] = "/".join(got)
     require(sorted(named) == sorted(k.decode() for k in gcc_crash_keys), f"GCC triage covered {sorted(named)}")
 
