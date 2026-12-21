@@ -55,6 +55,12 @@ class FakeSession:
         self.restart_sleep_time = kwargs["restart_sleep_time"]
         self.logger = kwargs["fuzz_loggers"][0]
         self.connect_attempts = 0
+        self.targets = [kwargs["target"]]
+        self._reuse_target_connection = kwargs.get("reuse_target_connection", False)
+
+    def _fuzz_current_case(self, index):
+        # Like boofuzz with a lost reused connection: the error escapes the case.
+        raise FakeConnectionFailed("connection lost")
 
     def connect(self, src, dst=None):
         self.edges[len(self.edges)] = (src, dst)
@@ -65,10 +71,14 @@ class FakeSession:
     def fuzz(self):
         log = self.logger
         try:
+            if self._reuse_target_connection:
+                self.targets[0].open()
             for index, step in enumerate(self.plan, start=1):
                 self.total_mutant_index = index
                 if index < self._index_start:
                     continue
+                if step == "lost":
+                    self._fuzz_current_case(index)
                 log.open_test_case(f"{index}: case", name=f"msg:{index}", index=index)
                 try:
                     if step == "nosend":
@@ -107,8 +117,14 @@ class FakeSession:
         except KeyboardInterrupt:
             log.log_error("SIGINT received ... exiting")
             raise
+        except FakeConnectionFailed:
+            pass  # boofuzz 0.4.2 swallows it, so fuzz() returns as if the cases had run out
         finally:
             log.close_test()
+
+
+class FakeConnectionFailed(Exception):
+    pass
 
 
 class FakeBackend:
@@ -121,8 +137,14 @@ class FakeConnection:
 
 
 class FakeTarget:
+    down = False
+
     def __init__(self, connection):
         self.connection = connection
+
+    def open(self):
+        if FakeTarget.down:
+            raise FakeConnectionFailed("cannot connect")
 
 
 @pytest.fixture
@@ -132,9 +154,11 @@ def fake_boofuzz(monkeypatch):
     module.Target = FakeTarget
     module.TCPSocketConnection = FakeConnection
     module.IFuzzLoggerBackend = FakeBackend
+    module.exception = types.SimpleNamespace(BoofuzzTargetConnectionFailedError=FakeConnectionFailed)
     monkeypatch.setitem(sys.modules, "boofuzz", module)
     FakeSession.plan = []
     FakeSession.last = None
+    FakeTarget.down = False
     return module
 
 
@@ -218,6 +242,25 @@ def test_session_child_judges_exhaustion_by_the_last_case_opened(tmp_path, fake_
     if "nosend" in plan:
         # The case that sent nothing is not counted, so a resume starts with it.
         assert summary["last_case_index"] == plan.index("nosend")
+
+
+def test_a_lost_connection_that_ends_boofuzz_is_not_exhaustion(tmp_path, fake_boofuzz):
+    # boofuzz swallows the connection error and returns from fuzz() as if it had run out of cases.
+    FakeSession.plan = ["ok", "ok", "lost", "ok"]
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT)
+    assert rc == 0 and summary["status"] == "ok" and summary["stopped_early"] is False
+    assert summary["exhausted"] is False and summary["target_unreachable"] is True
+    assert summary["test_case_count"] == 2 and summary["last_case_index"] == 2
+
+
+def test_a_reused_connection_that_never_opens_is_not_exhaustion(tmp_path, fake_boofuzz):
+    FakeSession.plan = ["ok"] * 3
+    FakeTarget.down = True
+    script = 'SESSION_OPTIONS = {"reuse_target_connection": True}\n' + HOOK_SCRIPT.split("\n", 2)[2]
+    rc, summary, _ = _child(tmp_path, script)
+    assert FakeSession.last.kwargs["reuse_target_connection"] is True
+    assert rc == 0 and summary["test_case_count"] == 0
+    assert summary["exhausted"] is False and summary["target_unreachable"] is True
 
 
 @pytest.mark.parametrize(

@@ -447,6 +447,35 @@ def _request_session_stop(session: Any, index_start: int) -> None:
     session.restart_sleep_time = 0
 
 
+def _watch_connection_failures(session: Any, boofuzz: Any, lost: dict[str, bool]) -> None:
+    """Record when a lost connection ends boofuzz's main loop.
+
+    boofuzz 0.4.2 swallows BoofuzzTargetConnectionFailedError there, so fuzz() returns as if the cases
+    had run out. That happens with reuse_target_connection, or after a restart threshold or timeout.
+    Without this, such a run would be marked exhausted, and a resume would never run its other cases.
+    """
+    error = getattr(getattr(boofuzz, "exception", None), "BoofuzzTargetConnectionFailedError", None)
+    if not (isinstance(error, type) and issubclass(error, BaseException)):
+        return
+
+    def _watched(fn: Any) -> Any:
+        def _call(*a: Any, **k: Any) -> Any:
+            try:
+                return fn(*a, **k)
+            except error:
+                lost["connection"] = True
+                raise
+
+        return _call
+
+    if callable(getattr(session, "_fuzz_current_case", None)):
+        session._fuzz_current_case = _watched(session._fuzz_current_case)
+    # With reuse_target_connection the main loop opens the connection itself, outside any case.
+    targets = getattr(session, "targets", None) or []
+    if getattr(session, "_reuse_target_connection", False) and targets:
+        targets[0].open = _watched(targets[0].open)
+
+
 def run_session_child(args: argparse.Namespace) -> int:
     """Build SPT's Session, let the campaign script add its messages, fuzz, and write the summary."""
     out_dir = args.out.resolve()
@@ -485,6 +514,7 @@ def run_session_child(args: argparse.Namespace) -> int:
         "log_truncated": False,
     }
     stop = {"requested": False, "forced": False}
+    lost = {"connection": False}
     holder: dict[str, Any] = {}
 
     def _force_stop(_signum: int = 0, _frame: Any = None) -> None:
@@ -587,6 +617,7 @@ def run_session_child(args: argparse.Namespace) -> int:
             if not getattr(session, "edges", None):
                 raise CampaignError("CAMPAIGN_EMPTY",
                                     f"{CAMPAIGN_HOOK} added no messages: call session.connect(s_get(...))")
+            _watch_connection_failures(session, boofuzz, lost)
             if not stop["requested"]:
                 print(f"--- fuzzing from case {index_start} to {index_end or 'the end'} ---", flush=True)
                 try:
@@ -618,7 +649,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 error_count=tracker.errors,
                 last_case_index=last_index,
                 connect_retries=tracker.connect_retries,
-                target_unreachable=tracker.target_unreachable,
+                target_unreachable=tracker.target_unreachable or lost["connection"],
             )
             tracker.write_progress(force=True)
         summary["stopped_early"] = stop["requested"]
@@ -633,6 +664,7 @@ def run_session_child(args: argparse.Namespace) -> int:
         summary["exhausted"] = (
             summary["status"] == "ok"
             and not stop["requested"]
+            and not lost["connection"]
             and (index_end is None or reached < index_end)
         )
         summary["log_truncated"] = budget.truncated
