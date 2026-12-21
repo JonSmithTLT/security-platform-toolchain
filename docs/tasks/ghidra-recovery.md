@@ -7,6 +7,11 @@ current matching revision. The result is a complete
 types and unsaved changes. The six default MCP tools stay the same.
 For a short job, use the [ordinary export](ghidra-export.md#run-and-verify).
 
+Long listings have been seen to stop partway, or to stall on one call
+for minutes, with no cause reported. This is why the reader has a
+per-call timeout, a deadline for the whole capture, and checkpoints to
+resume from.
+
 ## Check the reader first
 
 1. Follow [install and load](reader-component.md#install-on-the-receiving-host)
@@ -144,7 +149,10 @@ identify the outer listing page. `wait_ms` measures the SDK wait and
 `request_state` is `answered` for a received MCP result, `unknown` when
 dispatch or outcome cannot be confirmed and `none` outside an observed
 call. Even a returned tool error leaves internal bridge attempts and the
-server outcome unknown. The report excludes raw traffic and error text.
+server outcome unknown. The bridge has its own timeouts and retries,
+which the reader cannot see. So after a reader timeout the call may
+still have run, failed or been retried inside the bridge.
+The report excludes raw traffic and error text.
 
 | Observation | Next safe check |
 |---|---|

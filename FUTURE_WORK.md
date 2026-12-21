@@ -287,12 +287,20 @@ there is a concrete workflow that needs them.
 
 ## Ghidra
 
-- Add end-to-end `ghidra-mcp` analyst workflow smoke.
+- Superseded: end-to-end `ghidra-mcp` analyst workflow smoke. The opt-in
+  [Ghidra reader](docs/tasks/ghidra-reader.md) replaces it for saved-program
+  reads. Its offline tests use a simulated upstream, and the live check is
+  the open item below. The original plan was:
   - Start MCP runtime.
   - Connect a test MCP client.
   - Open a tiny fixture project or binary.
   - Request function list, symbols, comments, and/or decompiler output.
   - Assert expected fixture output.
+- Add an automated reader check against a saved server program.
+  - The reader qualification job runs no MCP session and uses no Ghidra Server.
+  - Start a disposable Ghidra Server with a tiny saved fixture program.
+  - Open it read-only through `mcp`, page the full listing and close it.
+  - Assert expected fixture output, revision and a saved annotation.
 - Add `ghidra-exporter` smoke for all export modes.
   - `GHIDRA_EXPORT_MODE=headless-basic`
   - `GHIDRA_EXPORT_MODE=direct-script`
