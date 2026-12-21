@@ -96,7 +96,7 @@ def scan(tmp_path, installed):
         calls.unlink(missing_ok=True)
         return proc, job, result, lines
 
-    run.target, run.out, run.db, run.status = target, out, db, status
+    run.target, run.out, run.db, run.status, run.path = target, out, db, status, path
     return run
 
 
@@ -110,12 +110,13 @@ def counts(**values):
     return base
 
 
-@pytest.mark.parametrize("count", [0, 3])
-def test_completed_scan(scan, count):
+@pytest.mark.parametrize("count,code,status", [(0, 0, "success"), (3, 10, "failure")])
+def test_completed_scan(scan, count, code, status):
     proc, job, result, calls = scan(FAKE_REPORT=report(count))
-    assert proc.returncode == 0, proc.stderr
-    smoke.expect(job, status="success", tool="image-scanner", finding_count=count, fixable_count=0)
-    assert "exit_code" not in job and "reason" not in job and "warning" not in job
+    assert proc.returncode == code, proc.stderr
+    smoke.expect(job, status=status, tool="image-scanner", exit_code=code, finding_count=count, fixable_count=0)
+    assert "reason" not in job and "warning" not in job
+    assert f"Image scanning finished: status {status}, exit code {code}" in proc.stderr
     assert result["summary"] == {"total": count, "critical": 0, "high": 0, "medium": 0, "low": count, "info": 0}
     assert result["severity_counts"] == counts(low=count)
     assert result["fixable"] == {**counts(), "total": 0}
@@ -137,21 +138,42 @@ def test_severities_come_from_grype_and_fixable_rows_are_counted(scan):
                + json.loads(report(1, "Unknown"))["matches"]
                + [{"vulnerability": {"id": "CVE-2024-9999"}}])
     proc, job, result, _ = scan(FAKE_REPORT=json.dumps({"matches": matches}))
-    assert proc.returncode == 0, proc.stderr
-    smoke.expect(job, status="success", finding_count=11, fixable_count=5)
+    assert proc.returncode == 10, proc.stderr
+    smoke.expect(job, status="failure", exit_code=10, finding_count=11, fixable_count=5)
     assert result["summary"] == {"total": 11, "critical": 2, "high": 4, "medium": 1, "low": 0, "info": 4}
     assert result["severity_counts"] == counts(critical=2, high=4, medium=1, negligible=2, unknown=2)
     assert result["fixable"] == {**counts(critical=2, high=1, negligible=2), "total": 5}
     assert "Matches: 11, of which 5 have a fix" in proc.stderr
 
 
-def test_fail_on_threshold_is_a_failure_and_exits_0(scan):
-    proc, job, result, _ = scan(FAKE_RC="2", FAKE_REPORT=report(2, "High", fixed=True),
-                                FAKE_STDERR="[0001] ERROR discovered vulnerabilities at or above the severity threshold")
-    assert proc.returncode == 0, proc.stderr
-    smoke.expect(job, status="failure", finding_count=2, fixable_count=2)
-    assert "exit_code" not in job and "reason" not in job
-    assert result["summary"]["high"] == 2
+@pytest.mark.parametrize("severity,fixed", [
+    ("Negligible", False), ("Unknown", False), ("Low", False), ("Critical", True), (None, False),
+])
+def test_any_match_gives_10(scan, severity, fixed):
+    # Every severity counts, with or without a fix, and also with no severity at all.
+    found = json.loads(report(1, severity, fixed=fixed))
+    if severity is None:
+        del found["matches"][0]["vulnerability"]["severity"]
+    proc, job, result, _ = scan(FAKE_REPORT=json.dumps(found))
+    assert proc.returncode == 10, proc.stderr
+    smoke.expect(job, status="failure", exit_code=10, finding_count=1, fixable_count=int(fixed))
+    assert result["summary"]["total"] == 1
+
+
+@pytest.mark.parametrize("count,code,status", [(2, 10, "failure"), (0, 0, "success")])
+def test_a_fail_on_threshold_does_not_change_the_result(scan, count, code, status):
+    # Grype exits 2 over a GRYPE_FAIL_ON_SEVERITY threshold and 0 under it. Any match gives 10.
+    grype_rc = "2" if count else "0"
+    proc, job, result, _ = scan(FAKE_RC=grype_rc, FAKE_REPORT=report(count, "High", fixed=True),
+                                FAKE_STDERR="[0001] ERROR discovered vulnerabilities at or above the severity threshold",
+                                GRYPE_FAIL_ON_SEVERITY="high")
+    assert proc.returncode == code, proc.stderr
+    smoke.expect(job, status=status, exit_code=code, finding_count=count, fixable_count=count)
+    assert "reason" not in job
+    assert result["summary"]["high"] == count
+    # Under the threshold, matches still give 10.
+    proc, job, _, _ = scan(FAKE_REPORT=report(1, "Low"), GRYPE_FAIL_ON_SEVERITY="high")
+    assert proc.returncode == 10 and job["status"] == "failure"
 
 
 def test_every_report_names_the_database(scan):
@@ -191,8 +213,9 @@ def test_the_archive_checksum_comes_from_grypes_download_address(scan):
 
 def test_a_database_over_35_days_warns_and_still_scans(scan):
     proc, job, result, _ = scan(FAKE_DB_STATUS=scan.status(36), FAKE_REPORT=report(1))
-    assert proc.returncode == 0, proc.stderr
-    smoke.expect(job, status="success", finding_count=1, grype_db_age_days=36, grype_db_freshness="warn")
+    assert proc.returncode == 10, proc.stderr
+    smoke.expect(job, status="failure", exit_code=10, finding_count=1, grype_db_age_days=36,
+                 grype_db_freshness="warn")
     assert "more than 35 days ago. Request a new database now" in job["warning"]
     assert "after 90 days" in job["warning"]
     assert result["database"]["freshness"] == "warn"
@@ -362,7 +385,8 @@ def test_the_log_starts_fresh(scan):
 
 
 @pytest.mark.parametrize("env,status", [
-    ({"FAKE_REPORT": report(3)}, "success"),
+    ({"FAKE_REPORT": report(0)}, "success"),
+    ({"FAKE_REPORT": report(3)}, "failure"),
     ({"FAKE_RC": "1", "FAKE_REPORT": "", "FAKE_STDERR": DB_TOO_OLD}, "error"),
     ({"FAKE_DB_STATUS": "none", "FAKE_DB_RC": "1"}, "error"),
 ])
@@ -380,7 +404,7 @@ def test_job_validation_reads_every_outcome(scan, installed, tmp_path, env, stat
 
     proc = validate("checked", "--expect-status", status)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
-    # A did-not-scan job never passes as a scan.
+    # Neither findings nor a did-not-scan job pass as a clean scan.
     assert validate("as-success").returncode == (0 if status == "success" else 1)
 
 
@@ -422,3 +446,15 @@ def test_results_from_an_earlier_run_are_not_reused(scan):
     assert not raw.exists()
     proc, job, _, _ = scan(FAKE_DB_STATUS="none")
     assert proc.returncode == 20 and not (raw.parent / "grype-db-status.json").exists()
+
+
+def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):
+    # The artifacts folder cannot be made: the wrapper gives 20, never 0, 1 or 10.
+    blocked = tmp_path / "blocked"
+    blocked.write_text("", encoding="utf-8")
+    proc = installed("run-image-scanner", blocked / "out", "image-scanner-test", check=False,
+                     PATH=scan.path, IMAGE_SCAN_TARGET=str(scan.target), FAKE_LOG=str(tmp_path / "calls.log"),
+                     FAKE_REPORT=report(2), FAKE_DB_STATUS=scan.status())
+    assert proc.returncode == 20, proc.stderr
+    assert "Did not scan: the wrapper stopped unexpectedly with exit code 1" in proc.stderr
+    assert not (tmp_path / "calls.log").exists(), "Grype must not run"

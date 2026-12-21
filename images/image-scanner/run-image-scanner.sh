@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # images/image-scanner/run-image-scanner.sh
 # Runs Grype against a filesystem path, SBOM, or image reference.
-# Exit codes: 0 scanned (with or without findings), 20 did not scan.
+# Exit codes: 0 scanned with no matches, 10 scanned with matches, 20 did not
+# scan. Every match counts, whatever its severity and whether it has a fix.
 #
 # Before the scan it reads the database's build date. It warns when the
 # database is older than IMAGE_SCAN_DB_WARN_DAYS (default 35) and does not scan
@@ -20,18 +21,16 @@ source /usr/local/lib/spt/logging.sh
 export GRYPE_DB_AUTO_UPDATE
 export GRYPE_CHECK_FOR_APP_UPDATE
 
-readonly EXIT_NOT_SCANNED=20
+readonly EXIT_CLEAN=0 EXIT_FINDINGS=10 EXIT_NOT_SCANNED=20
 # Grype exits 2 when a GRYPE_FAIL_ON_SEVERITY threshold is met, and 1 on errors.
+# The threshold does not change this wrapper's exit code: any match gives 10.
 readonly GRYPE_ABOVE_THRESHOLD=2
 readonly GUIDE="docs/tasks/vulnerability-check.md"
 
 RESULTS_DIR="${ARTIFACTS_DIR}/results/image-scanner"
 RAW_DIR="${RESULTS_DIR}/raw"
 LOG_FILE="${ARTIFACTS_DIR}/logs/image-scanner.log"
-mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
-
 START_TIME=$(date +%s)
-STATUS=success
 RAW_OUT="${RAW_DIR}/grype.json"
 DB_STATUS_OUT="${RAW_DIR}/grype-db-status.json"
 RESULT="${RESULTS_DIR}/tool-result.json"
@@ -41,9 +40,6 @@ WARNING=""
 # The database as the tool result shows it, and the same facts as job report fields.
 DATABASE='null'
 DB_FIELDS=()
-# Never leave results from an earlier run in place.
-rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
-: > "${LOG_FILE}"
 
 # Write the reports for a run that did not scan, then exit 20.
 not_scanned() {
@@ -68,6 +64,22 @@ not_scanned() {
     fi
     exit "${EXIT_NOT_SCANNED}"
 }
+
+# An unexpected stop means the scan cannot be trusted: exit 20, never 0 or 10.
+on_exit() {
+    local rc=$?
+    trap - EXIT
+    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
+        not_scanned "the wrapper stopped unexpectedly with exit code ${rc} (see logs/image-scanner.log)"
+    fi
+    exit "${rc}"
+}
+trap on_exit EXIT
+
+mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
+# Never leave results from an earlier run in place.
+rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
+: > "${LOG_FILE}"
 
 day_limit() {
     local name=$1 value=$2
@@ -201,14 +213,9 @@ elif ! FINDING_COUNT=$(jq -e 'if (.matches | type) == "array" then .matches | le
         "${RAW_OUT}" 2>/dev/null) || [[ ! "${FINDING_COUNT}" =~ ^[0-9]+$ ]]; then
     FINDING_COUNT=""
     REASON="grype wrote an unreadable report"
-elif (( GRYPE_RC == GRYPE_ABOVE_THRESHOLD )); then
-    if (( FINDING_COUNT == 0 )); then
-        REASON="grype exit code ${GRYPE_RC} disagrees with its report of 0 matches"
-        FINDING_COUNT=""
-    else
-        STATUS=failure
-        log_warn "grype found vulnerabilities at or above its fail-on threshold"
-    fi
+elif (( GRYPE_RC == GRYPE_ABOVE_THRESHOLD && FINDING_COUNT == 0 )); then
+    REASON="grype exit code ${GRYPE_RC} disagrees with its report of 0 matches"
+    FINDING_COUNT=""
 fi
 
 if [[ -n "${REASON}" ]]; then
@@ -259,11 +266,25 @@ if [[ -n "${WARNING}" ]]; then
     log_warn "${WARNING}"
 fi
 
-emit-job-report \
+# Every match counts, whatever its severity and whether it has a fix.
+if (( FINDING_COUNT > 0 )); then
+    STATUS=failure
+    CODE=${EXIT_FINDINGS}
+else
+    STATUS=success
+    CODE=${EXIT_CLEAN}
+fi
+if ! emit-job-report \
     --tool image-scanner \
     --status "${STATUS}" \
     --results-file "${RESULT}" \
     --extra "duration_seconds=$(( $(date +%s) - START_TIME ))" \
+    --extra "exit_code=${CODE}" \
     --extra "finding_count=${FINDING_COUNT}" \
     --extra "fixable_count=${FIXABLE_COUNT}" \
-    "${DB_FIELDS[@]}"
+    "${DB_FIELDS[@]}"; then
+    log_error "Could not write the job report"
+    exit "${EXIT_NOT_SCANNED}"
+fi
+log_info "Image scanning finished: status ${STATUS}, exit code ${CODE}"
+exit "${CODE}"
