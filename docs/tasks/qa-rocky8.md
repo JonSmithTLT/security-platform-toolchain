@@ -4,12 +4,14 @@ Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA wo
 
 | Image | Recipe | Covers | Key contents |
 |---|---|---|---|
-| `qa-native` | `images/fuzzing/Dockerfile.rocky8` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM mode and GCC 8.5 plugin), `gdb`, `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
+| `qa-native` | `images/fuzzing/Dockerfile.rocky8` | `25 fuzzing`, `27 crash-triage`, `28 replay-runner`, `29 corpus-tools` | Rocky 8.10 `clang`/`compiler-rt` (libFuzzer), pinned AFL++ `v5.03c` (LLVM mode and GCC 8.5 plugin), `gdb` 17 (`gcc-toolset-16-gdb`), `valgrind`, `strace`, stdlib `commands/qa_tools.py` |
 | `qa-protocol` | `images/protocol-fuzzing/Dockerfile.rocky8` | `26 protocol-fuzzing` | Isolated `/opt/spt/venv` with `boofuzz==0.4.2` and `scapy==2.8.0`, `socat`, `sqlite`, `tcpdump`, stdlib `commands/qa_tools.py` |
 
 ## Building
 
 Build both images with the repository root as context. Each first upgrades the packages of the pinned Rocky base, so it gets Rocky's current fixes, and lists what it installed in `/opt/spt/qa-native-rpms.txt` or `/opt/spt/qa-protocol-rpms.txt`. Compare two builds with `diff`. Like the [build image](offline-image-maintenance.md), each takes the site's dnf repository files with `--build-context site-repos=DIR` and names the repositories it used in `/opt/spt/qa-native-repos.txt` or `/opt/spt/qa-protocol-repos.txt`. Only dnf reads them: `qa-native` still downloads AFL++ from GitHub, and `qa-protocol` installs Boofuzz and Scapy from PyPI. The recipes need BuildKit (Docker 23 or later) or `podman build`.
+
+`qa-native` takes gdb 17 from `gcc-toolset-16-gdb`. It installs under `/opt/rh/gcc-toolset-16`, off `PATH`, so the image links it to `/usr/local/bin/gdb`. Rocky's own gdb 8.2 is not installed.
 
 `qa-native` compiles AFL++ against `llvm-devel` and removes it in the same layer, together with the packages it pulled in (`llvm-static`, `llvm-test`, `llvm-googletest`, `libzstd-devel` and `cmake-filesystem` on Rocky 8.10). Only the AFL++ build needs them. The main `RUN` of each image sets `pipefail` itself, because Podman ignores `SHELL` when it writes OCI images.
 
@@ -27,7 +29,7 @@ On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers t
 
 ## Optional QA commands (`qa-native`)
 
-- **`triage-log`** (`27`): Deterministic parser for ASan, UBSan, TSan, MSan, Valgrind, and signal crash logs. Distinguishes `parsed`, `malformed` (empty / binary null bytes), and `unrecognized`. Emits an explicit `reproduction` object (`not_attempted`, `reproduced`, `not_reproduced`, `timeout`, or `execution_error`). Never swallows reproduction failures with `|| true`. Scheduling and model-assisted review remain in the downstream orchestrator, outside SPT.
+- **`triage-log`** (`27`): Deterministic parser for ASan, UBSan, TSan, MSan, Valgrind, and signal crash logs. Distinguishes `parsed`, `malformed` (empty / binary null bytes), and `unrecognized`. Emits an explicit `reproduction` object (`not_attempted`, `reproduced`, `not_reproduced`, `timeout`, or `execution_error`). A reproduced crash then runs once more under gdb, and the `debugger` object keeps where it stopped: `status` (`captured`, `no_stop`, `timeout`, `unavailable`, `execution_error` or `not_attempted`), `signal`, `top_frame` and up to 64 `frames`, with gdb's output in `raw/gdb.log`. gdb runs in batch mode with no init files, no scripts loaded from the binary and no debuginfod. Its result never changes the job's status, the frames read from the log or the hashes. `--no-gdb` skips it. triage-log uses gcc-toolset-16's gdb when it is installed, else the first `gdb` on `PATH`. Never swallows reproduction failures with `|| true`. Scheduling and model-assisted review remain in the downstream orchestrator, outside SPT.
 - **`replay`** (`28`): Replays every regular non-symlink file in `--cases` against `--target` (optional `--valgrind`). Emits a 1:1 entry per case in `replay-result.json`, distinguishing `fixed`, `still_repro`, and `environment_error` (including timeouts and zero-case directories).
 - **`fixtures`** (`29`): Supports `--mode deduplicate`, `--mode merge`, and `--mode minimise` (`afl-cmin`). Operates on copies, disambiguates filename collisions deterministically, and verifies input directory immutability via before/after SHA-256 manifests.
 

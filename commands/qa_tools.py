@@ -162,6 +162,23 @@ AFL_STOP_GRACE_SECONDS = 15.0
 
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
 
+# triage-log runs a reproduced crash once more under gdb for a debugger backtrace. qa-native ships gdb 17 from
+# gcc-toolset-16, which installs under /opt/rh, off PATH: look there first, then on PATH.
+GDB_CANDIDATES = (Path("/opt/rh/gcc-toolset-16/root/usr/bin/gdb"),)
+# Batch mode, no init files, no auto-loaded scripts from the binary, no debuginfod, and no shell between gdb and
+# the target. Docker's default seccomp profile refuses to turn off address randomization, so gdb is not asked to.
+GDB_SETUP = (
+    "set auto-load off",
+    "set debuginfod enabled off",
+    "set startup-with-shell off",
+    "set disable-randomization off",
+    "set pagination off",
+    "set confirm off",
+)
+GDB_MAX_FRAMES = 64
+GDB_STOP_RE = re.compile(r"^Program received signal (SIG[A-Z0-9]+)", re.MULTILINE)
+GDB_EXIT_RE = re.compile(r"^\[Inferior \d+ \(process \d+\) exited", re.MULTILINE)
+
 
 def clean_env(work_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     tmp_dir = work_dir / "tmp"
@@ -1560,6 +1577,97 @@ def _attempt_reproduction(
     }
 
 
+def find_gdb() -> str:
+    """The gdb that triage-log runs: gcc-toolset-16's when installed, else the first on PATH, else ''."""
+    for candidate in GDB_CANDIDATES:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return shutil.which("gdb") or ""
+
+
+def gdb_version(gdb: str | None = None) -> str:
+    """The first line of `gdb --version`, or '' when gdb is missing or does not answer."""
+    gdb = find_gdb() if gdb is None else gdb
+    if not gdb:
+        return ""
+    try:
+        proc = subprocess.run(
+            [gdb, "-nx", "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    lines = proc.stdout.decode("utf-8", errors="replace").splitlines()
+    return lines[0].strip() if proc.returncode == 0 and lines else ""
+
+
+def _debugger_skipped(detail: str) -> dict[str, Any]:
+    return {
+        "tool": "gdb",
+        "version": "",
+        "status": "not_attempted",
+        "signal": "",
+        "top_frame": "",
+        "frames": [],
+        "detail": detail,
+    }
+
+
+def _debugger_backtrace(binary: Path, crash_input: Path, gdb_log: Path, *, timeout: int) -> dict[str, Any]:
+    """Run the crashing input once under gdb and keep the backtrace where the target stopped.
+
+    The result is extra evidence: it never changes the triage status, the frames from the log or the hashes.
+    """
+    result = _debugger_skipped("")
+    gdb = find_gdb()
+    if not gdb:
+        result.update(status="unavailable", detail="gdb not found")
+        return result
+    result["version"] = gdb_version(gdb)
+    cmd = [gdb, "-nx", "-batch"]
+    for setting in GDB_SETUP:
+        cmd += ["-iex", setting]
+    cmd += ["-ex", "run", "-ex", f"bt {GDB_MAX_FRAMES}", "--args", str(binary), str(crash_input)]
+    with tempfile.TemporaryDirectory(prefix="spt-gdb-") as tmp:
+        work_dir = Path(tmp)
+        env = clean_env(
+            work_dir,
+            {
+                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
+                "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+            },
+        )
+        try:
+            rc, timed_out, _sig, _cancelled = run_managed(
+                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=gdb_log
+            )
+        except OSError as exc:
+            result.update(status="execution_error", detail=str(exc))
+            return result
+    if timed_out:
+        result.update(status="timeout", detail=f"gdb timed out after {timeout}s")
+        return result
+    output = read_bounded_text(gdb_log)
+    stop = GDB_STOP_RE.search(output)
+    if stop is None:
+        if GDB_EXIT_RE.search(output):
+            result.update(status="no_stop", detail="the target exited under gdb without a signal")
+        else:
+            last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "")
+            result.update(status="execution_error", detail=(last or f"gdb exited {rc}")[:200])
+        return result
+    # Only gdb's own backtrace: the target's sanitizer report, printed before the stop, has indented frames.
+    frames = [line.strip() for line in output[stop.end():].splitlines() if re.match(r"#\d+\s", line)]
+    frames = frames[:GDB_MAX_FRAMES]
+    result.update(
+        status="captured" if frames else "execution_error",
+        signal=stop.group(1),
+        top_frame=frames[0] if frames else "",
+        frames=frames,
+        detail=f"stopped on {stop.group(1)}" if frames else "gdb printed no backtrace",
+    )
+    return result
+
+
 def triage_crash_log(
     log_path: Path,
     *,
@@ -1567,12 +1675,16 @@ def triage_crash_log(
     crash_input_path: Path | None = None,
     repro_timeout: int = DEFAULT_TIMEOUT_SECONDS,
     require_repro: bool = False,
+    gdb_backtrace: bool = True,
     raw_dir: Path,
     normalized_dir: Path,
     report_dir: Path,
     log_stream: Any,
 ) -> tuple[dict[str, Any], str]:
-    """Deterministically classify a saved crash log with explicit reproduction state."""
+    """Deterministically classify a saved crash log with explicit reproduction state.
+
+    A reproduced crash also runs once under gdb (see _debugger_backtrace) unless gdb_backtrace is False.
+    """
     if log_path.is_symlink() or not log_path.is_file():
         raise QAToolError("LOG_MISSING", f"Crash log not found or symlink: {log_path}")
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -1617,6 +1729,14 @@ def triage_crash_log(
         }
         repro_cmd = ""
 
+    if repro["status"] != "reproduced":
+        debugger = _debugger_skipped("the crash was not reproduced")
+    elif not gdb_backtrace:
+        debugger = _debugger_skipped("turned off with --no-gdb")
+    else:
+        assert binary_path is not None and crash_input_path is not None
+        debugger = _debugger_backtrace(binary_path, crash_input_path, raw_dir / "gdb.log", timeout=repro_timeout)
+
     if parsed["parse_status"] == "parsed" and parsed["top_frame"]:
         confidence = "high" if parsed["source_location"] else "medium"
     elif parsed["parse_status"] == "parsed":
@@ -1636,6 +1756,7 @@ def triage_crash_log(
         "input_sha256": input_sha,
         "reproduction_command": repro_cmd,
         "reproduction": repro,
+        "debugger": debugger,
         "top_frame": parsed["top_frame"],
         "frames": parsed["frames"],
         "source_location": parsed["source_location"],
@@ -1671,6 +1792,8 @@ def triage_crash_log(
             f"- Stack hash: {triage['stack_hash']}",
             f"- Dedup hash: {triage['dedup_hash']}",
             f"- Reproduction: {repro['status']} ({repro['detail']})",
+            f"- Debugger: {debugger['status']} ({debugger['detail']})",
+            f"- Debugger top frame: {debugger['top_frame'] or 'none'}",
             f"- Confidence: {triage['confidence']}",
             "",
         ]
@@ -1678,7 +1801,7 @@ def triage_crash_log(
     (report_dir / "triage.md").write_text(report_md, encoding="utf-8")
     print(
         f"triaged log: status={triage['parse_status']} sanitizer={triage['sanitizer']} "
-        f"type={triage['crash_type']} repro={repro['status']}",
+        f"type={triage['crash_type']} repro={repro['status']} gdb={debugger['status']}",
         file=log_stream,
         flush=True,
     )

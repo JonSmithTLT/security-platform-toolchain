@@ -32,6 +32,8 @@ ARG AFLPP_SHA256=d5f4f72c830526654bebbc637f6164a93c22d7309ce8ba73979abadc42ce597
 # llvm-devel is needed only to build AFL++: removing it in the same RUN also removes the packages it pulled in
 # (llvm-static, llvm-test, llvm-googletest, libzstd-devel, cmake-filesystem), so they never reach a layer.
 # Every run-time tool is installed explicitly, so dnf does not remove it with them.
+# gdb is gcc-toolset-16's gdb 17. It installs under /opt/rh, off PATH, so it is linked into /usr/local/bin.
+# Rocky's own gdb 8.2 is not installed.
 # The GCC plugin (afl-gcc-fast) is built with GCC 8.5. AFL++ 5.03c's coroutine check reads a field that
 # only exists from GCC 10, and GCC 8 has no coroutines, so the check is replaced with false.
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
@@ -55,7 +57,7 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         gcc \
         gcc-c++ \
         gcc-plugin-devel \
-        gdb \
+        gcc-toolset-16-gdb \
         gzip \
         libasan \
         libubsan \
@@ -68,6 +70,7 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         strace \
         tar \
         valgrind \
+    && ln -s /opt/rh/gcc-toolset-16/root/usr/bin/gdb /usr/local/bin/gdb \
     && mkdir -p /opt/spt \
     && dnf -q "$@" repolist --enabled -v \
         | awk '$1 == "Repo-id" { id = $3 } $1 ~ /^Repo-(metalink|mirrors|baseurl)$/ && !(id in url) { url[id] = $3 } \
