@@ -1,0 +1,104 @@
+{
+  "format": "spt.version-pins/1",
+  "pins": [
+    {
+      "name": "grype",
+      "file": "images/image-scanner/Dockerfile",
+      "pattern": "^ARG GRYPE_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "anchore/grype"}
+    },
+    {
+      "name": "osv-scanner",
+      "file": "images/osv-scanner/Dockerfile",
+      "pattern": "^ARG OSV_SCANNER_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "google/osv-scanner"}
+    },
+    {
+      "name": "gitleaks (CI)",
+      "file": ".github/ci/check.sh",
+      "pattern": "/gitleaks/releases/download/v([^/]+)/",
+      "source": {"type": "github", "repo": "gitleaks/gitleaks"}
+    },
+    {
+      "name": "AFL++ (QA native image)",
+      "file": "images/fuzzing/Dockerfile.rocky8",
+      "pattern": "^ARG AFLPP_COMMIT=([0-9a-f]{40})$",
+      "source": {"type": "github", "repo": "AFLplusplus/AFLplusplus", "compare": "commit"}
+    },
+    {
+      "name": "Ghidra (reader)",
+      "file": "catalog/versions/ghidra-reader.json",
+      "pattern": "\"ghidra\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "github", "repo": "NationalSecurityAgency/ghidra", "tag": "^Ghidra_(.+)_build$"}
+    },
+    {
+      "name": "GhidraMCP (reader)",
+      "file": "catalog/versions/ghidra-reader.json",
+      "pattern": "\"mcp\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "github", "repo": "bethington/ghidra-mcp"}
+    },
+    {
+      "name": "Ghidra (legacy image)",
+      "file": "catalog/versions/ghidra.json",
+      "pattern": "\"GHIDRA_VERSION\": \"([^\"]+)\"",
+      "source": {"type": "github", "repo": "NationalSecurityAgency/ghidra", "tag": "^Ghidra_(.+)_build$"}
+    },
+    {
+      "name": "GhidraMCP (legacy image)",
+      "file": "catalog/versions/ghidra.json",
+      "pattern": "\"GHIDRA_MCP_REF\": \"v([^\"]+)\"",
+      "source": {"type": "github", "repo": "bethington/ghidra-mcp"}
+    },
+    {
+      "name": "boofuzz (QA protocol image)",
+      "file": "images/protocol-fuzzing/Dockerfile.rocky8",
+      "pattern": "boofuzz==(\\S+)",
+      "source": {"type": "pypi", "package": "boofuzz"},
+      "hold": "boofuzz-0.4"
+    },
+    {
+      "name": "scapy (QA protocol image)",
+      "file": "images/protocol-fuzzing/Dockerfile.rocky8",
+      "pattern": "scapy==(\\S+)",
+      "source": {"type": "pypi", "package": "scapy"}
+    },
+    {
+      "name": "scapy (legacy protocol image)",
+      "file": "images/protocol-fuzzing/Dockerfile",
+      "pattern": "scapy==(\\S+)",
+      "source": {"type": "pypi", "package": "scapy"}
+    },
+    {
+      "name": "mcp (Ghidra reader bridge)",
+      "file": "requirements/ghidra/cp311/bridge-7.1.0.lock",
+      "pattern": "^mcp==(\\S+) ",
+      "source": {"type": "pypi", "package": "mcp"},
+      "hold": "mcp-1"
+    },
+    {
+      "name": "mcp (CI checks)",
+      "file": ".github/ci/requirements.txt",
+      "pattern": "^mcp==(\\S+) ",
+      "source": {"type": "pypi", "package": "mcp"},
+      "hold": "mcp-1"
+    },
+    {
+      "name": "Playwright (frontend npm lock)",
+      "file": "requirements/frontend/package-lock.json",
+      "pattern": "\"node_modules/playwright\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "npm", "package": "playwright"}
+    },
+    {
+      "name": "Playwright (browser image)",
+      "file": ".github/ci/qualify-frontend.sh",
+      "pattern": "Playwright ([0-9.]+) Noble image",
+      "source": {"type": "npm", "package": "playwright"}
+    },
+    {
+      "name": "Node (frontend toolchain)",
+      "file": "images/frontend-node-toolchain/Dockerfile",
+      "pattern": "node:([0-9]+)-bookworm-slim@",
+      "source": {"type": "node-lts"}
+    }
+  ]
+}

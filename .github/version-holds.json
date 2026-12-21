@@ -1,0 +1,36 @@
+{
+  "format": "spt.version-holds/1",
+  "holds": [
+    {
+      "id": "boofuzz-0.4",
+      "pin": "boofuzz 0.4.2",
+      "where": "images/protocol-fuzzing/Dockerfile.rocky8",
+      "reason": "0.4.2 (October 2023) is the newest boofuzz release. Later changes on its main branch are unreleased. Check it on Python 3.12 before the Python images move.",
+      "review_by": "2027-03-31"
+    },
+    {
+      "id": "typescript-5",
+      "pin": "TypeScript 5.x",
+      "where": "requirements/frontend/package-lock.json",
+      "below": "6",
+      "reason": "openapi-typescript 7.13.0 accepts only TypeScript ^5, and typescript-eslint 8.75.0 needs a version below 6.1.",
+      "review_by": "2027-03-31"
+    },
+    {
+      "id": "eslint-9",
+      "pin": "ESLint 9",
+      "where": "requirements/frontend/package.json",
+      "below": "10",
+      "reason": "The peer ranges of eslint-plugin-jsx-a11y 6.10.2 (up to ^9) and eslint-plugin-react 7.37.5 (up to ^9.7) do not include ESLint 10.",
+      "review_by": "2027-03-31"
+    },
+    {
+      "id": "mcp-1",
+      "pin": "mcp 1.x for the Ghidra reader",
+      "where": "requirements/ghidra/cp311/bridge-7.1.0.lock",
+      "below": "2",
+      "reason": "The GhidraMCP 7.1.0 bridge requires mcp below 2.0.0: it imports mcp.server.fastmcp, which mcp 2 removed. Lift it with a GhidraMCP release whose bridge supports mcp 2.",
+      "review_by": "2027-01-31"
+    }
+  ]
+}
