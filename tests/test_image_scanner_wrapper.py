@@ -1,5 +1,6 @@
 """Run the image-scanner wrapper with a stand-in Grype, without a container daemon."""
 
+import datetime
 import json
 import os
 import shutil
@@ -19,10 +20,17 @@ pytestmark = pytest.mark.skipif(
     reason="uses the Linux image's bash and jq interface",
 )
 
-# Grype creates the --file report before it fails, so an empty FAKE_REPORT
-# leaves a 0-byte file. "none" leaves no file.
+# Answers "db status -o json" with FAKE_DB_STATUS ("none" prints nothing) and
+# FAKE_DB_RC. For a scan, it writes FAKE_REPORT to the --file report: an empty
+# FAKE_REPORT leaves a 0-byte file, as Grype does before it fails, and "none"
+# leaves no file. Every call is logged with Grype's age settings.
 FAKE_GRYPE = r"""#!/bin/sh
-printf '%s\n' "$*" >> "$FAKE_LOG"
+printf '%s|%s|%s\n' "${GRYPE_DB_VALIDATE_AGE:-}" "${GRYPE_DB_MAX_ALLOWED_BUILT_AGE:-}" "$*" >> "$FAKE_LOG"
+if [ "$1 $2" = "db status" ]; then
+    [ "$FAKE_DB_STATUS" = none ] || printf '%s\n' "$FAKE_DB_STATUS"
+    [ -z "${FAKE_DB_STDERR:-}" ] || printf '%s\n' "$FAKE_DB_STDERR" >&2
+    exit "${FAKE_DB_RC:-0}"
+fi
 out=""; prev=""
 for arg in "$@"; do [ "$prev" = --file ] && out=$arg; prev=$arg; done
 [ "$FAKE_REPORT" = none ] || printf '%s' "$FAKE_REPORT" > "$out"
@@ -32,10 +40,18 @@ exit "${FAKE_RC:-0}"
 # The line Grype 0.124.0 printed in the image when its database was too old.
 DB_TOO_OLD = ("[0002] ERROR failed to load vulnerability db: the vulnerability database was built "
               "16 hours ago (max allowed age is 1 second)")
+DIGEST = "xxh64:31d98b27c9394067"
+ARCHIVE_SHA = "62f8dda9990be848d4a7898a1211bda0ec619322c5354802ef4ee1108de4f1a4"
 
 
-def report(count):
-    matches = [{"vulnerability": {"id": f"CVE-2024-{n:04d}", "severity": "Low"},
+def built(days_ago, hours=0):
+    moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_ago, hours=hours)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def report(count, severity="Low", fixed=False):
+    fix = {"versions": ["1.2.12"], "state": "fixed"} if fixed else {"versions": [], "state": "not-fixed"}
+    matches = [{"vulnerability": {"id": f"CVE-2024-{n:04d}", "severity": severity, "fix": fix},
                 "artifact": {"name": "zlib", "version": "1.2.11"}} for n in range(count)]
     return json.dumps({"matches": matches, "source": {"type": "directory"}})
 
@@ -50,12 +66,22 @@ def scan(tmp_path, installed):
     target.mkdir()
     out = tmp_path / "out"
     calls = tmp_path / "calls.log"
+    db = tmp_path / "db"
+    (db / "6").mkdir(parents=True)
+    (db / "6/import.json").write_text(json.dumps({"digest": DIGEST, "source": "manual import"}), encoding="utf-8")
     path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath))
     tool_schema = Draft7Validator(json.loads((ROOT / "schemas/tool-result.schema.json").read_text(encoding="utf-8")))
 
+    def status(days_ago=1, **fields):
+        value = {"schemaVersion": "v6.1.11", "from": "manual import", "built": built(days_ago),
+                 "path": str(db / "6/vulnerability.db"), "valid": True}
+        value.update(fields)
+        return json.dumps({k: v for k, v in value.items() if v is not None})
+
     def run(**env):
         settings = {"PATH": path, "IMAGE_SCAN_TARGET": str(target), "FAKE_LOG": str(calls),
-                    "FAKE_RC": "0", "FAKE_REPORT": report(0)}
+                    "GRYPE_DB_CACHE_DIR": str(db), "FAKE_RC": "0", "FAKE_REPORT": report(0),
+                    "FAKE_DB_STATUS": status()}
         settings.update(env)
         proc = installed("run-image-scanner", out, "image-scanner-test", check=False, **settings)
         # Every report file must be valid JSON, whatever happened.
@@ -69,38 +95,210 @@ def scan(tmp_path, installed):
         calls.unlink(missing_ok=True)
         return proc, job, result, lines
 
-    run.target, run.out = target, out
+    run.target, run.out, run.db, run.status = target, out, db, status
     return run
 
 
-def scanned(target, count):
-    """The tool result the wrapper wrote before this change, for a completed scan."""
-    return {
-        "schema_version": "1.0.0", "tool": "image-scanner", "target": str(target),
-        "summary": {"total": count, "critical": 0, "high": count, "medium": 0, "low": 0, "info": 0},
-        "findings": [],
-    }
+def log(scan):
+    return (scan.out / "logs/image-scanner.log").read_text(encoding="utf-8")
+
+
+def counts(**values):
+    base = {"critical": 0, "high": 0, "medium": 0, "low": 0, "negligible": 0, "unknown": 0}
+    base.update(values)
+    return base
 
 
 @pytest.mark.parametrize("count", [0, 3])
-def test_completed_scan_is_unchanged(scan, count):
+def test_completed_scan(scan, count):
     proc, job, result, calls = scan(FAKE_REPORT=report(count))
     assert proc.returncode == 0, proc.stderr
-    smoke.expect(job, status="success", tool="image-scanner", finding_count=count)
-    assert "exit_code" not in job and "reason" not in job
-    assert result == scanned(scan.target, count)
+    smoke.expect(job, status="success", tool="image-scanner", finding_count=count, fixable_count=0)
+    assert "exit_code" not in job and "reason" not in job and "warning" not in job
+    assert result["summary"] == {"total": count, "critical": 0, "high": 0, "medium": 0, "low": count, "info": 0}
+    assert result["severity_counts"] == counts(low=count)
+    assert result["fixable"] == {**counts(), "total": 0}
+    assert result["findings"] == []
     assert len(smoke.read(scan.out / "results/image-scanner/raw/grype.json")["matches"]) == count
-    (call,) = calls
-    assert call == f"{scan.target} -o json --file {scan.out}/results/image-scanner/raw/grype.json"
+    # The status is read with Grype's own age check off, and the scan runs with
+    # Grype's limit one day past SPT's 90 days.
+    status_call, scan_call = calls
+    assert status_call == "false||db status -o json"
+    assert scan_call == f"true|2184h|{scan.target} -o json --file {scan.out}/results/image-scanner/raw/grype.json"
+
+
+def test_severities_come_from_grype_and_fixable_rows_are_counted(scan):
+    matches = (json.loads(report(2, "Critical", fixed=True))["matches"]
+               + json.loads(report(1, "High", fixed=True))["matches"]
+               + json.loads(report(3, "High"))["matches"]
+               + json.loads(report(1, "Medium"))["matches"]
+               + json.loads(report(2, "Negligible", fixed=True))["matches"]
+               + json.loads(report(1, "Unknown"))["matches"]
+               + [{"vulnerability": {"id": "CVE-2024-9999"}}])
+    proc, job, result, _ = scan(FAKE_REPORT=json.dumps({"matches": matches}))
+    assert proc.returncode == 0, proc.stderr
+    smoke.expect(job, status="success", finding_count=11, fixable_count=5)
+    assert result["summary"] == {"total": 11, "critical": 2, "high": 4, "medium": 1, "low": 0, "info": 4}
+    assert result["severity_counts"] == counts(critical=2, high=4, medium=1, negligible=2, unknown=2)
+    assert result["fixable"] == {**counts(critical=2, high=1, negligible=2), "total": 5}
+    assert "Matches: 11, of which 5 have a fix" in proc.stderr
 
 
 def test_fail_on_threshold_is_a_failure_and_exits_0(scan):
-    proc, job, result, _ = scan(FAKE_RC="2", FAKE_REPORT=report(2),
+    proc, job, result, _ = scan(FAKE_RC="2", FAKE_REPORT=report(2, "High", fixed=True),
                                 FAKE_STDERR="[0001] ERROR discovered vulnerabilities at or above the severity threshold")
     assert proc.returncode == 0, proc.stderr
-    smoke.expect(job, status="failure", finding_count=2)
+    smoke.expect(job, status="failure", finding_count=2, fixable_count=2)
     assert "exit_code" not in job and "reason" not in job
-    assert result == scanned(scan.target, 2)
+    assert result["summary"]["high"] == 2
+
+
+def test_every_report_names_the_database(scan):
+    when = built(3)
+    proc, job, result, _ = scan(FAKE_DB_STATUS=scan.status(built=when))
+    assert proc.returncode == 0, proc.stderr
+    smoke.expect(job, grype_db_built=when, grype_db_age_days=3, grype_db_freshness="ok",
+                 grype_db_schema="v6.1.11", grype_db_checksum=DIGEST)
+    assert "grype_db_archive_sha256" not in job
+    assert result["database"] == {
+        "built": when, "age_days": 3, "schema_version": "v6.1.11", "checksum": DIGEST,
+        "source": "manual import", "freshness": "ok", "warn_after_days": 35, "max_age_days": 90,
+    }
+    assert json.loads((scan.out / "results/image-scanner/raw/grype-db-status.json").read_text())["built"] == when
+
+
+def test_the_archive_checksum_comes_from_the_imported_manifest(scan):
+    when = built(2)
+    manifest = scan.db / "grype-db-manifest.json"
+    manifest.write_text(json.dumps({"built": when, "archive_sha256": ARCHIVE_SHA}), encoding="utf-8")
+    _, job, result, _ = scan(FAKE_DB_STATUS=scan.status(built=when))
+    smoke.expect(job, grype_db_archive_sha256=ARCHIVE_SHA)
+    assert result["database"]["archive_sha256"] == ARCHIVE_SHA
+
+    # A manifest left from another import is not this database's.
+    manifest.write_text(json.dumps({"built": built(40), "archive_sha256": ARCHIVE_SHA}), encoding="utf-8")
+    _, job, result, _ = scan(FAKE_DB_STATUS=scan.status(built=when))
+    assert "grype_db_archive_sha256" not in job and "archive_sha256" not in result["database"]
+
+
+def test_the_archive_checksum_comes_from_grypes_download_address(scan):
+    source = ("https://grype.anchore.io/databases/v6/vulnerability-db_v6.1.11_2026-12-20T00:17:58Z_1797747511.tar.zst"
+              f"?checksum=sha256%3A{ARCHIVE_SHA}")
+    _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(**{"from": source}))
+    smoke.expect(job, grype_db_archive_sha256=ARCHIVE_SHA)
+
+
+def test_a_database_over_35_days_warns_and_still_scans(scan):
+    proc, job, result, _ = scan(FAKE_DB_STATUS=scan.status(36), FAKE_REPORT=report(1))
+    assert proc.returncode == 0, proc.stderr
+    smoke.expect(job, status="success", finding_count=1, grype_db_age_days=36, grype_db_freshness="warn")
+    assert "36 days ago. Request a new database now" in job["warning"]
+    assert "after 90 days" in job["warning"]
+    assert result["database"]["freshness"] == "warn"
+    assert job["warning"] in proc.stderr and job["warning"] in log(scan)
+
+
+def test_a_database_over_90_days_is_not_used(scan):
+    when = built(91)
+    proc, job, result, calls = scan(FAKE_DB_STATUS=scan.status(built=when))
+    assert proc.returncode == 20, proc.stderr
+    smoke.expect(job, status="error", exit_code=20, grype_db_built=when, grype_db_age_days=91,
+                 grype_db_freshness="too_old", grype_db_checksum=DIGEST)
+    assert job["reason"].startswith(f"the vulnerability database was built {when}, 91 days ago, "
+                                    "which is over the limit of 90 days. Request a new database")
+    assert "IMAGE_SCAN_DB_MAX_AGE_DAYS" in job["reason"]
+    smoke.expect(result, status="error", reason=job["reason"], findings=[])
+    assert result["database"]["freshness"] == "too_old"
+    assert "finding_count" not in job and "summary" not in result
+    assert len(calls) == 1, "Grype must not scan with a database over the limit"
+
+
+def test_limits_are_whole_days(scan):
+    # 35 days and 23 hours is over 35 days: it warns. Just under 90 days still scans.
+    _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(35, hours=23)))
+    smoke.expect(job, status="success", grype_db_age_days=35, grype_db_freshness="warn")
+    _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(89, hours=23)))
+    smoke.expect(job, status="success", grype_db_age_days=89, grype_db_freshness="warn")
+    _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(34, hours=23)))
+    smoke.expect(job, status="success", grype_db_freshness="ok")
+
+
+@pytest.mark.parametrize("env,code,freshness,grype_limit", [
+    ({"IMAGE_SCAN_DB_MAX_AGE_DAYS": "120"}, 0, "warn", "2904h"),
+    ({"IMAGE_SCAN_DB_WARN_DAYS": "100", "IMAGE_SCAN_DB_MAX_AGE_DAYS": "120"}, 0, "ok", "2904h"),
+    ({"IMAGE_SCAN_DB_MAX_AGE_DAYS": "30"}, 20, "too_old", None),
+    ({"IMAGE_SCAN_DB_WARN_DAYS": "0", "IMAGE_SCAN_DB_MAX_AGE_DAYS": "0100"}, 0, "warn", "2424h"),
+])
+def test_both_limits_can_be_overridden(scan, env, code, freshness, grype_limit):
+    proc, job, result, calls = scan(FAKE_DB_STATUS=scan.status(91), **env)
+    assert proc.returncode == code, proc.stderr
+    smoke.expect(job, grype_db_freshness=freshness)
+    assert result["database"]["max_age_days"] == int(env["IMAGE_SCAN_DB_MAX_AGE_DAYS"])
+    if grype_limit:
+        assert calls[-1].startswith(f"true|{grype_limit}|")
+
+
+def test_callers_cannot_switch_grypes_age_check_off(scan):
+    _, _, _, calls = scan(GRYPE_DB_VALIDATE_AGE="false", GRYPE_DB_MAX_ALLOWED_BUILT_AGE="1s")
+    assert calls[-1].startswith("true|2184h|")
+    proc, job, _, _ = scan(FAKE_DB_STATUS=scan.status(91), GRYPE_DB_VALIDATE_AGE="false")
+    assert proc.returncode == 20 and job["grype_db_freshness"] == "too_old"
+
+
+@pytest.mark.parametrize("name,value", [
+    ("IMAGE_SCAN_DB_WARN_DAYS", "35d"),
+    ("IMAGE_SCAN_DB_MAX_AGE_DAYS", "-1"),
+    ("IMAGE_SCAN_DB_MAX_AGE_DAYS", "9 0"),
+    ("IMAGE_SCAN_DB_MAX_AGE_DAYS", "100000"),
+])
+def test_a_bad_limit_is_did_not_scan(scan, name, value):
+    proc, job, result, calls = scan(**{name: value})
+    assert proc.returncode == 20, proc.stderr
+    smoke.expect(job, status="error", exit_code=20)
+    assert job["reason"] == f"{name} must be a whole number of days from 0 to 99999, not '{value}'"
+    assert "database" not in result and calls == []
+
+
+@pytest.mark.parametrize("status,reason", [
+    # What Grype 0.124.0 printed with no database.
+    ('{"schemaVersion": "", "path": "/db/6/vulnerability.db", "valid": false, "error": "database does not exist"}',
+     "the vulnerability database is missing or its build date cannot be read: database does not exist"),
+    ('{"schemaVersion": "", "built": "0001-01-01T00:00:00Z", "valid": false}',
+     "the vulnerability database is missing or its build date cannot be read"),
+    ('{"schemaVersion": "v6.1.11", "built": "yesterday", "valid": true}',
+     "the vulnerability database is missing or its build date cannot be read"),
+    ('{"schemaVersion": "v6.1.11", "built": "2026-13-45T00:00:00Z", "valid": true}',
+     "the vulnerability database is missing or its build date cannot be read"),
+    ('{"schemaVersion": "v6.1.11", "built": null, "valid": true}',
+     "the vulnerability database is missing or its build date cannot be read"),
+    ("none", "grype could not report its database status"),
+    ("not json", "grype could not report its database status"),
+    ('["a list"]', "grype could not report its database status"),
+])
+def test_an_unknown_database_date_is_did_not_scan(scan, status, reason):
+    proc, job, result, calls = scan(FAKE_DB_STATUS=status, FAKE_DB_RC="1")
+    assert proc.returncode == 20, proc.stderr
+    smoke.expect(job, status="error", exit_code=20)
+    assert job["reason"].startswith(reason)
+    assert "grype_db_built" not in job and "database" not in result
+    assert len(calls) == 1, "Grype must not scan without a known database date"
+
+
+def test_an_invalid_database_is_did_not_scan(scan):
+    proc, job, result, calls = scan(FAKE_DB_STATUS=scan.status(valid=False, error="checksum mismatch"))
+    assert proc.returncode == 20
+    assert job["reason"] == "the vulnerability database is not valid: checksum mismatch"
+    assert len(calls) == 1
+
+
+def test_a_build_date_in_the_future_is_did_not_scan(scan):
+    proc, job, result, _ = scan(FAKE_DB_STATUS=scan.status(-3))
+    assert proc.returncode == 20
+    assert "is in the future. Check the clock" in job["reason"]
+    smoke.expect(job, grype_db_freshness="future")
+    # A few hours ahead is clock skew, not a fault.
+    proc, job, _, _ = scan(FAKE_DB_STATUS=scan.status(0, built=built(0, hours=-5)))
+    assert proc.returncode == 0 and job["grype_db_age_days"] == 0
 
 
 @pytest.mark.parametrize("env,reason", [
@@ -118,10 +316,11 @@ def test_fail_on_threshold_is_a_failure_and_exits_0(scan):
 def test_grype_problems_are_did_not_scan(scan, env, reason):
     proc, job, result, _ = scan(**env)
     assert proc.returncode == 20, proc.stderr
-    smoke.expect(job, status="error", exit_code=20)
+    smoke.expect(job, status="error", exit_code=20, grype_db_freshness="ok")
     assert reason in job["reason"] and job["reason"].endswith("(see logs/image-scanner.log)")
     assert "finding_count" not in job and "summary" not in result
     smoke.expect(result, status="error", reason=job["reason"], findings=[])
+    assert result["database"]["checksum"] == DIGEST
     # An empty or unreadable report is not left behind to be read as a result.
     assert not (scan.out / "results/image-scanner/raw/grype.json").exists()
 
@@ -137,19 +336,29 @@ def test_grype_causes_are_kept_and_the_reason_stays_short(scan):
     proc, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="[0002] ERROR " + "x" * 5000)
     assert proc.returncode == 20
     assert len(job["reason"]) < 400 and "x" * 300 in job["reason"]
-    assert "x" * 5000 in (scan.out / "logs/image-scanner.log").read_text(encoding="utf-8")
+    assert "x" * 5000 in log(scan)
 
 
 def test_without_an_error_line_the_last_output_line_is_the_detail(scan):
-    _, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="first\nsegmentation fault\n\n")
+    # A warning about the database's age is not taken for Grype's last words.
+    _, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="first\nsegmentation fault\n\n",
+                        FAKE_DB_STATUS=scan.status(40))
     assert job["reason"] == "grype failed with exit code 1: segmentation fault (see logs/image-scanner.log)"
+    assert "Request a new database now" in job["warning"]
+
+
+def test_the_log_starts_fresh(scan):
+    scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="[0002] ERROR an old failure")
+    _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(95))
+    assert "old failure" not in log(scan) and job["grype_db_freshness"] == "too_old"
 
 
 @pytest.mark.parametrize("env,status", [
     ({"FAKE_REPORT": report(3)}, "success"),
     ({"FAKE_RC": "1", "FAKE_REPORT": "", "FAKE_STDERR": DB_TOO_OLD}, "error"),
+    ({"FAKE_DB_STATUS": "none", "FAKE_DB_RC": "1"}, "error"),
 ])
-def test_job_validation_reads_both_outcomes(scan, installed, tmp_path, env, status):
+def test_job_validation_reads_every_outcome(scan, installed, tmp_path, env, status):
     scan(**env)
     installed("emit-artifact-manifest", scan.out, "image-scanner-test")
 
@@ -171,6 +380,9 @@ def test_results_from_an_earlier_run_are_not_reused(scan):
     raw = scan.out / "results/image-scanner/raw/grype.json"
     raw.parent.mkdir(parents=True)
     raw.write_text(report(5), encoding="utf-8")
+    (raw.parent / "grype-db-status.json").write_text(scan.status(), encoding="utf-8")
     proc, job, _, _ = scan(FAKE_REPORT="none")
     assert proc.returncode == 20 and "grype wrote no report" in job["reason"]
     assert not raw.exists()
+    proc, job, _, _ = scan(FAKE_DB_STATUS="none")
+    assert proc.returncode == 20 and not (raw.parent / "grype-db-status.json").exists()

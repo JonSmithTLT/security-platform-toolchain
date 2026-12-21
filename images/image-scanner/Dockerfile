@@ -24,15 +24,22 @@ RUN mkdir -p "${GRYPE_DB_CACHE_DIR}" \
     && chmod -R a+rX /opt/grype
 
 COPY images/image-scanner/run-image-scanner.sh /usr/local/bin/run-image-scanner
-RUN sed -i 's/\r$//' /usr/local/bin/run-image-scanner \
-    && chmod +x /usr/local/bin/run-image-scanner
+COPY images/image-scanner/import-grype-db.sh /usr/local/bin/import-grype-db
+RUN sed -i 's/\r$//' /usr/local/bin/run-image-scanner /usr/local/bin/import-grype-db \
+    && chmod +x /usr/local/bin/run-image-scanner /usr/local/bin/import-grype-db
 
 USER spt
 
+# run-image-scanner warns about a database older than IMAGE_SCAN_DB_WARN_DAYS
+# and does not scan with one older than IMAGE_SCAN_DB_MAX_AGE_DAYS. Grype run
+# directly accepts a database up to 90 days old (2160h), not only 5 days.
 ENV IMAGE_SCAN_TARGET=/workspace \
+    IMAGE_SCAN_DB_WARN_DAYS=35 \
+    IMAGE_SCAN_DB_MAX_AGE_DAYS=90 \
     GRYPE_DB_AUTO_UPDATE=false \
     GRYPE_CHECK_FOR_APP_UPDATE=false \
     GRYPE_DB_CACHE_DIR=/opt/grype/db \
+    GRYPE_DB_MAX_ALLOWED_BUILT_AGE=2160h \
     ARTIFACTS_DIR=/artifacts
 
 CMD ["run-image-scanner"]
