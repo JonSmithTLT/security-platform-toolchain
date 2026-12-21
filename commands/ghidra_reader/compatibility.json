@@ -1,11 +1,11 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.3.0-dev.1",
-  "previous": "0.2.0-dev.1",
+  "candidate": "0.4.0-dev.1",
+  "previous": "0.3.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Operators can opt in to Rocky Linux 8.10 builds, local binary batch analysis/scripts, and guardrailed local-only headless/bridge analyst modes without Ghidra Server writes. Existing callers keep their defaults, results and read-only server contracts.",
+  "reason": "Operators can opt in to a private log of raw backend and bridge output. Errors gain a fixed reason and a session marker, answered upstream errors keep the session after a recheck, cut replies are asked again in smaller pieces, cut folder and repository lists say so, and analyze reports a timed-out analysis. Existing fields, codes and success results keep their meaning.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
@@ -27,7 +27,53 @@
     },
     "export": "spt.export/1-draft",
     "producer_version": "1.0.0",
-    "listing": "ghidra.listed-functions.v1"
+    "listing": "ghidra.listed-functions.v1",
+    "errors": {
+      "fields": [
+        "code",
+        "reason",
+        "session"
+      ],
+      "reasons": [
+        "mcp_tool_error",
+        "invalid_envelope",
+        "provider_error",
+        "provider_status",
+        "provider_timeout",
+        "nested_marker",
+        "invalid_json",
+        "invalid_response",
+        "upstream_truncated",
+        "response_too_large",
+        "validation_failed",
+        "timeout_exception",
+        "connection_reset",
+        "connection_error",
+        "io_error",
+        "unexpected_exception"
+      ],
+      "session": [
+        "open",
+        "ended"
+      ]
+    },
+    "truncated_status": [
+      "repositories",
+      "browse"
+    ]
+  },
+  "backend_log": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "--backend-log",
+    "commands": [
+      "mcp",
+      "repositories",
+      "browse",
+      "read",
+      "export"
+    ],
+    "max_bytes": 8388608
   },
   "recovery": {
     "stability": "experimental",

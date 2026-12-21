@@ -237,7 +237,10 @@ pages takes roughly quadratic time. Allow for this in deadlines.
 Upstream `get_functions` is a separate detail lookup. Its limit is 20
 addresses. A larger request can return `truncated=true` with both
 `requested` and `count` equal to 20. [SPT checks the original address
-list](../../commands/ghidra_reader/wire.py) and rejects truncated results.
+list](../../commands/ghidra_reader/wire.py) and never uses a truncated
+reply as complete. It [asks again in smaller
+batches](../../commands/ghidra_reader/rebatch.py), down to one address,
+and checks that the pieces add up to the original list.
 MCP tool discovery uses a separate cursor. Never use that cursor to
 page through a program.
 
@@ -246,7 +249,8 @@ page through a program.
 Check the [structured result contract](../contributing/ghidra-results.md)
 before storing anything. One object is available in `structuredContent`
 and as equivalent JSON text. `partial` and `error` set MCP `isError`
-and withhold all rows. CLI reads exit 1 on those results. Invalid CLI
+and withhold all rows. CLI reads exit 1 on those results. A `truncated`
+list keeps its rows without `isError`, and the CLI exits 1 on it too. Invalid CLI
 syntax is handled by the argument parser. A failed MCP startup returns a
 short diagnostic on stderr and exits before exposing tools.
 
@@ -258,13 +262,50 @@ short diagnostic on stderr and exits before exposing tools.
 | `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is two programs per reader. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
-| `UNSUPPORTED_ADDRESS_SPACE`, `INCONSISTENT_RESULT` | The requested listing could not be verified. Preserve the previous complete result. |
-| `UPSTREAM_FAILED`, `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
+| `UNSUPPORTED_ADDRESS_SPACE` | The program uses more than one address space, which this reader does not read. The reader closed it without saving. Other handles stay open. |
+| `INCONSISTENT_RESULT` | The requested listing could not be verified. Preserve the previous complete result. Check `error.reason`. |
+| `UPSTREAM_FAILED` | Upstream reported a failure. Discard the read and check `error.reason`. If `error.session` is `open`, the other handles still work. |
+| `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
 
-After any uncertain upstream state the reader stops accepting new reads.
+Errors from a call carry `error.session` and, where known, a fixed
+`error.reason`. See [what an error says](../contributing/ghidra-results.md#what-an-error-says).
+
+| `error.reason` | What it means |
+|---|---|
+| `mcp_tool_error`, `invalid_envelope` | The bridge set the MCP error flag, or sent no valid flag. |
+| `provider_error`, `provider_status` | The reply held an error object or a failure status. |
+| `provider_timeout` | The reply said the work timed out. The session ends, because the work may still run. |
+| `nested_marker` | One row in the reply was marked as failed or cut short. |
+| `upstream_truncated`, `response_too_large` | Even one row or one address came back cut short or over 8 MiB. |
+| `invalid_json`, `invalid_response`, `validation_failed` | The reply was not valid JSON, or failed the reader's checks. |
+| `timeout_exception` | The call timed out. The session ends, because the call may still run upstream. |
+| `connection_reset`, `connection_error`, `io_error`, `unexpected_exception` | The link to the bridge failed. The session ends. |
+
+After any uncertain upstream state the reader stops accepting new reads:
+a timeout, a lost connection, an unknown failure, a reply about another
+program, or a recheck that fails. After an error in one answered reply,
+the reader checks every open program against its pinned saved revision.
+If they all match, the session stays open (`error.session` is `open`).
+`repositories` and `browse` cannot page. When upstream cuts their list
+short, they return the rows with status `truncated` and an unknown
+total. Never treat such a list as complete.
+
 A `functions` page covers the address-sorted function listing only. `page.total` can
 differ from `page.function_count`. `page.import_count` is measured
 separately. Comparing counts cannot establish which imports are functions.
 This interface does not describe all globals, structures, call edges,
 overlays, external locations or dynamic binding. No desktop, local copy
 of the original binary, embedding service or database is needed.
+
+### Keep raw backend output for yourself
+
+Java and bridge output can hold paths, names and request details, so the
+reader drops it by default. To keep it while you look into a failure,
+add `--backend-log /artifacts/NAME` to `mcp`, `repositories`, `browse`,
+`read` or `export`, and mount a private directory at `/artifacts`.
+The reader creates a new file with mode 0600 and refuses an existing
+name. Each line starts with `backend-out`, `backend-err` or
+`bridge-err`. The file stops at 8 MiB, and a last line counts the bytes
+it did not keep. Nothing from it reaches a reply, the progress stream or
+a diagnostic report. Use a new name for each run. Delete the file when
+you are done, and never share it unread.

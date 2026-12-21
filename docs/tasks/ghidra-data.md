@@ -68,9 +68,11 @@ the final row count against the total, including an empty first page.
 
 The reader checks repeated or decreasing numeric addresses separately
 for each block across consecutive pages. Changing the offset out of
-sequence starts a new ordering check. The reader retains at most 4,096
-block positions per chain. It rejects malformed rows, missing labels,
-nonpositive sizes and programs reported with multiple address spaces.
+sequence starts a new ordering check. The reader keeps one address
+cursor per block, keyed by a fixed-size digest of the block name, so a
+chain can cross any number of blocks. It rejects malformed rows, missing
+labels, nonpositive sizes and programs reported with multiple address
+spaces.
 
 ### `struct_layout`
 
@@ -95,7 +97,8 @@ An empty result means no matching name was returned by this lookup.
 | `AMBIGUOUS_TYPE` | More than one candidate has the same case-folded name. Inspect the categories in Ghidra. The upstream layout call cannot select a category. |
 | `TYPE_MATCH_LIMIT` | The name lookup returned more than 100 candidates. Do not select a partial match. |
 | `UNSUPPORTED_TYPE` or `UNSUPPORTED_LAYOUT` | Check exact case, structure kind and field count. The supported shape has 1–256 named, nonoverlapping fields. |
-| `DATA_BLOCK_LIMIT`, `partial` or `INCONSISTENT_RESULT` | Discard the incomplete scan. Check the original listing and reopen the saved revision in a fresh session. |
+| `partial` or `INCONSISTENT_RESULT` | Discard the incomplete page. If `error.session` is `open`, ask for the same offset again or restart the scan at zero. Otherwise check the original listing and reopen the saved revision in a fresh session. |
+| `DATA_BLOCK_LIMIT` | Only older readers send it. They kept at most 4,096 block positions per scan. This reader has no such limit. |
 | Other errors | Follow the [server recovery steps](ghidra-server.md). Never publish a partial result or substitute a different revision. |
 
 The [function export](ghidra-export.md) still contains functions only.

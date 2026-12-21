@@ -48,6 +48,13 @@ Options: `--max-file-mib` (default `128`, max `1024`), `--timeout-seconds`
 `--no-analysis`, `--project-dir` (omit for disposable `-deleteProject`),
 `--project-name`, `--scratch-dir`, and `--job-id`.
 
+Ghidra stops analysis at `--timeout-seconds` and still exits normally.
+The result then says `"analysis": "enabled"` with
+`"analysis_timed_out": true`, and the program holds only part of the
+analysis. Raise the limit, or treat facts missing from that run as
+unknown, not absent. The flag also appears in
+`normalized/ghidra-export.json`, the summary and `job-report.json`.
+
 Outputs under `--output`:
 
 - `raw/analyzeHeadless.log`

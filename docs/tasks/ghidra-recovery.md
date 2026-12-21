@@ -20,7 +20,10 @@ resume from.
 2. Read the installed `commands/ghidra_reader/compatibility.json`.
    Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` adds
    an optional private diagnostic report. This MINOR change preserves
-   ordinary exports, progress, receipts and MCP results. Earlier
+   ordinary exports, progress, receipts and MCP results. Candidate
+   `0.4.0-dev.1` adds a fixed reason and a session marker to errors and
+   an optional private backend log. Exports, progress and successful
+   results keep their shape. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions
    and export producer versions. Require an approved image and its exact
@@ -163,6 +166,7 @@ The report excludes raw traffic and error text.
 | `readiness_timeout`, `discovery_timeout`, `reader_call_timeout`, `capture_timeout` | Check `timeout_ms` against the reader's backend startup, tool discovery, individual call or whole-session deadline respectively. |
 | `cancelled`, `worker_exit` | Check operator signals, container exit and resources. Wait for the previous session to stop. |
 | `nested_marker`, `invalid_envelope`, `invalid_json`, `invalid_response`, `validation_failed` | A nested marker only identifies a rejected inner object. Verify bridge compatibility, page counts and ordering. Withhold the result. |
+| `upstream_truncated`, `response_too_large` | Upstream cut a reply short, or it was over 8 MiB. The reader asks again in smaller pieces, so this event can appear in a run that still succeeds. A failure means even one row or address was cut short. |
 | `program_mismatch`, `revision_mismatch`, `unsafe_working_copy` | Verify the saved identity and working copy. Use a new capture if inputs changed. |
 | `repository_not_found` | List repositories using the same account. Check the exact name and access before choosing a saved program. |
 | `unsupported_address_space` | Stop the export. Check whether the program uses multiple address spaces. This reader requires a single address space. |

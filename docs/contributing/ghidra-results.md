@@ -81,6 +81,7 @@ describes the limits of this selection.
 |---|---|
 | `ok` | Accept the validated rows. Follow `next_offset` on either paged route. |
 | `empty` | Accept a complete zero-row result. An offset past the end says nothing about earlier pages. |
+| `truncated` | Only `repositories` and `browse`, which cannot page. Upstream cut the list short. The rows are real, but the list is not complete and its total is unknown. Never treat it as complete. |
 | `partial` | Discard this read. Keep the last complete snapshot. |
 | `error` | Stop and handle `error.code`. Keep the last complete snapshot. |
 
@@ -94,11 +95,44 @@ echoes the request. Follow only `next_offset`. A non-null value must equal
 the requested offset plus the row count and advance. Only JSON null ends
 the scan. Require the exact promised total at the end.
 
+A `truncated` result has this page and no error:
+
+```json
+{"returned": 2, "total": null, "truncated_by": "upstream"}
+```
+
 Function addresses must increase numerically across pages. For defined
 data, check increasing numeric addresses **within each block** across the
 page chain. Different blocks may reuse an address. Cite the source, block
 and address together. The [saved function export](../tasks/ghidra-export.md)
 does not include the two optional data routes.
+
+## What an error says
+
+`error.code` keeps its meaning. A failed call can add two keys:
+
+- `session` is `open` when later calls in the same session still work,
+  and `ended` when every later call gets `SESSION_ENDED`.
+- `reason` is a fixed sub-code from the list in the
+  [schema factory](../../commands/ghidra_reader/responses.py), such as
+  `mcp_tool_error`, `provider_error`, `provider_status`,
+  `provider_timeout`, `upstream_truncated`, `response_too_large`,
+  `invalid_json`, `validation_failed`, `connection_reset` or
+  `timeout_exception`. It never holds upstream, Java or bridge text.
+
+```json
+{"code": "UPSTREAM_FAILED", "reason": "mcp_tool_error", "session": "open"}
+```
+
+The session stays open after an error in one answered reply, if every
+open program still matches its pinned saved revision when the reader
+checks again. A timeout, a timeout status from upstream, a lost
+connection, an unknown failure or a failed recheck ends it. An input or
+handle error, such as `INVALID_ARGUMENT`, never ends it. Older readers
+send no `session` key. There, every code except the input and handle
+errors ended the session.
+
+## How the reader checks upstream replies
 
 The [upstream decoder](../../commands/ghidra_reader/wire.py) accepts
 one logical object up to 8 MiB. It rejects conflicting representations,
@@ -106,5 +140,18 @@ recursive string encodings, duplicate JSON keys, per-row errors, wrong
 types, short pages, unexpected detail keys and mismatched entry points.
 It is strict because an older bridge could report an error inside a
 string result while `isError` stayed false.
-The [decoder cases](../../tests/test_ghidra_wire.py) and
-[result examples](../../tests/test_ghidra_responses.py) run offline.
+
+When upstream marks a whole reply as cut short (`truncated`,
+`truncation`, or a `partial`, `incomplete` or `truncated` status), or a
+reply is over 8 MiB, the [reader asks again in smaller
+pieces](../../commands/ghidra_reader/rebatch.py): pages in pieces of 20
+rows or fewer, down to one row, and function batches in halves, down to
+one address. It checks the pieces against each other and returns the
+whole requested page. If one row or one address is still cut short, the
+call fails with `upstream_truncated` or `response_too_large` and the
+session stays open. A mark inside a row is a `nested_marker` and is not
+asked again.
+
+The [decoder cases](../../tests/test_ghidra_wire.py),
+[result examples](../../tests/test_ghidra_responses.py) and
+[error cases](../../tests/test_reader_errors.py) run offline.
