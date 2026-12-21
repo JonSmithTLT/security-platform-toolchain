@@ -58,6 +58,15 @@ as a polished production distribution.
 - Some richer dependency-resolution behavior may be unavailable in OSV offline
   mode depending on ecosystem and scanner support.
 
+## Rocky 8 Build Images
+
+- `images/c-cpp-analysis/Dockerfile.rocky8` and the
+  [project image template](examples/native-project-image/Dockerfile) need
+  BuildKit (Docker 23 or later) or `podman build`. The legacy builder
+  (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines, which take the
+  site's repository files when building
+  [without internet](docs/tasks/offline-image-maintenance.md).
+
 ## Package Lists and Vulnerability Scans
 
 - The sbom wrapper exits 0 even when Syft fails. Read `status` in

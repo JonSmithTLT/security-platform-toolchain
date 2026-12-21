@@ -35,7 +35,7 @@ or copies in. A project image made from the template rewrites the list, so it
 includes the RPMs that the project image adds.
 
 Beside it, `native-base.txt` names the base image that the build was given, and
-`native-repos.txt` the repositories that dnf used. See
+`native-repos.txt` the repositories enabled for dnf. See
 [Maintain the images without internet](offline-image-maintenance.md#rebuild-the-build-image).
 
 ## List a saved image without loading it

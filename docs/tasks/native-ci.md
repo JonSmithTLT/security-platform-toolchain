@@ -306,6 +306,9 @@ Podman's storage and
 Podman's store through `graphroot` alone: set `rootless_storage_path` too, and
 check the result with `podman info --format '{{.Store.GraphRoot}}'`.
 
+The recipe needs BuildKit (Docker 23 or later) or `podman build`: the legacy
+builder (`DOCKER_BUILDKIT=0`) cannot read its `RUN --mount` lines.
+
 ```bash
 set -euo pipefail
 engine=podman  # or docker

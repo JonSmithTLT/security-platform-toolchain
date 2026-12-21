@@ -14,7 +14,8 @@ use `registry.example.internal` and `mirror.example.internal`: use your own name
 
 ## Write the site's repository files
 
-Put the site's dnf repository files in a directory of their own, for example `site-repos/rocky.repo`:
+Put the site's dnf repository files in a directory of their own, outside any build context, for example
+`$HOME/site-repos/rocky.repo`. A recipe that copies its whole build context would copy them too.
 
 ```ini
 [baseos]
@@ -36,17 +37,19 @@ gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rockyofficial
 sslcacert=/run/site-repos/site-ca.pem
 ```
 
-A build given this directory with `--build-context site-repos=site-repos` works like this:
+A build given this directory with `--build-context site-repos="$HOME/site-repos"` works like this:
 
 - dnf reads only the `.repo` files in this directory. The base image's repository files, and with them the public
   mirrors, are not used, and neither is `--enablerepo=powertools`. Enable every repository that you need here.
 - The directory is mounted at `/run/site-repos` while dnf runs. Name a CA file or key in it by that path.
 - dnf checks the signature of every package, whatever `gpgcheck` says. Rocky's key is in the base image, as above.
   An internal repository of your own needs its key too, for example `gpgkey=file:///run/site-repos/team-key.asc`.
-- The files, and any CA file, key or password in them, stay out of the image: they are in no layer and not in the
-  history. dnf keeps its cache and logs in memory for that step.
-- `/opt/spt/native-repos.txt` in the build image names the repositories that dnf used, with their URLs. User names,
-  passwords and queries are removed from the URLs, but the host names stay.
+- The files themselves, with any CA file or password, stay out of the image: they are in no layer and not in the
+  history. dnf keeps its cache and logs in memory for that step. dnf does import each public signing key that it
+  uses into the image's rpm database, which `native-rpms.txt` lists as a `gpg-pubkey-*` package.
+- `/opt/spt/native-repos.txt` in the build image names the repositories enabled for dnf, with their URLs. User
+  names, passwords, queries and fragments are removed from the URLs, but the host names and paths stay: keep tokens
+  out of URL paths. With the public mirrors, every line has the same metalink URL, which names no mirror.
 
 Without `--build-context site-repos`, both recipes use the public mirrors, as before.
 
@@ -63,7 +66,12 @@ docker push registry.example.internal/rockylinux:8.10
 ```
 
 **Pin the digest that your registry reports.** It can differ from the public one: the public digest names a list of
-images for several platforms, and `docker push` stores only the image for this machine.
+images for several platforms, and a push may keep only the image for this machine. `docker push` prints the digest
+on its last line, and this prints it again:
+
+```bash
+docker buildx imagetools inspect registry.example.internal/rockylinux:8.10 --format '{{.Manifest.Digest}}'
+```
 
 ## Rebuild the build image
 
@@ -73,7 +81,7 @@ From the source snapshot:
 base=registry.example.internal/rockylinux:8.10@sha256:<digest>
 image=registry.example.internal/spt/native-rocky8:$(date -u +%Y%m%d)
 docker pull "$base"
-docker build --no-cache --build-arg ROCKY_IMAGE="$base" --build-context site-repos=site-repos \
+docker build --no-cache --build-arg ROCKY_IMAGE="$base" --build-context site-repos="$HOME/site-repos" \
     --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "$image" .
 docker push "$image"
 docker image inspect --format '{{index .RepoDigests 0}}' "$image"
@@ -100,7 +108,7 @@ docker run --rm --network=none --entrypoint cat "$image" \
 CI checks the public mirrors. Run the same check against the site's mirror, with the repository files mounted:
 
 ```bash
-docker run --rm --user 0:0 --entrypoint dnf -v "$PWD/site-repos:/run/site-repos:ro" "$image" \
+docker run --rm --user 0:0 --entrypoint dnf -v "$HOME/site-repos:/run/site-repos:ro" "$image" \
     --setopt=reposdir=/run/site-repos --quiet check-update
 ```
 
@@ -113,7 +121,7 @@ In your copy of the [project image template](../../examples/native-project-image
 
 ```bash
 docker build --no-cache --build-arg NATIVE_IMAGE=registry.example.internal/spt/native-rocky8@sha256:<digest> \
-    --build-context site-repos=/path/to/site-repos --build-context wheels=/path/to/wheels \
+    --build-context site-repos="$HOME/site-repos" --build-context wheels=/path/to/wheels \
     -t registry.example.internal/team/project-build:$(date -u +%Y%m%d) .
 ```
 
@@ -125,7 +133,7 @@ The template takes the site's repository files like the build image does. It rea
 Add the package to the `dnf` list in the last stage of the template. To see which versions the mirror has:
 
 ```bash
-docker run --rm --user 0:0 --entrypoint dnf -v "$PWD/site-repos:/run/site-repos:ro" "$image" \
+docker run --rm --user 0:0 --entrypoint dnf -v "$HOME/site-repos:/run/site-repos:ro" "$image" \
     --setopt=reposdir=/run/site-repos --quiet list --showduplicates unzip
 ```
 
@@ -146,7 +154,8 @@ Update your [list of static libraries](package-list.md#keep-a-list-of-the-static
 
 ### Add Python tools from local wheels
 
-`tools.txt` names each package with its SHA-256, dependencies included. `pip hash FILE` prints the line's hash.
+`tools.txt` names each package with its SHA-256, dependencies included. `sha256sum FILE` prints the hash of a wheel:
+write it as `--hash=sha256:<hash>`.
 The wheels must suit CPython 3.11 on Linux x86-64. On a connected machine, pip in the build image fetches the right
 ones:
 
@@ -178,14 +187,15 @@ public repositories and PyPI.
 ## What is tested
 
 The [Native qualification workflow](../../.github/workflows/native-qualification.yml) runs
-`python3.11 scripts/qualify_native_build.py --engine docker --offline-rebuild "$image"`. It places exactly the
+`python scripts/qualify_native_build.py --engine docker --offline-rebuild "$image"`. It places exactly the
 image's packages, with their module metadata, in a local `file://` repository, and then:
 
 - rebuilds the build image with `--network=none`, from the base under a local name, and requires the same
   `native-rpms.txt` and the Rocky key, although the repository file says `gpgcheck=0`;
 - builds the example project image on it the same way, with wheels from a local directory;
-- searches every file of every layer, the history and the configuration of both images for a user name, a password,
-  a CA file and a second, unused repository in the site's files. Only the local path may appear, in `native-repos.txt`;
+- searches every file of every layer, the history and the configuration of both images for a user name, a password
+  and a second, unused repository in the site's files, and for a CA file beside them that no repository uses. Only the
+  local path may appear, in `native-repos.txt`;
 - builds both again with network access, but with a package that the public mirrors have and the local repository
   lacks or excludes. Both builds must stop with `Unable to find a match`: the public mirrors were not used.
 

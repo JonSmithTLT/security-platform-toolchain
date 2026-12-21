@@ -39,11 +39,13 @@ LABEL org.opencontainers.image.description="Build, analyze, measure coverage, an
 # The pinned base carries the packages of its release. Upgrade them first, in this layer, so that the image gets
 # Rocky's current fixes and native-rpms.txt lists what is really installed.
 # With site repository files, dnf reads only those, keeps its cache and logs in memory, and checks every signature.
-# native-repos.txt names the repositories that dnf used, without user names, passwords or queries in their URLs.
+# An error in listing them stops the build. native-repos.txt names the repositories enabled for dnf, with their URLs
+# but without user names, passwords, queries or fragments. The URL paths stay.
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
     --mount=type=tmpfs,target=/run/site-dnf \
     set -- --enablerepo=powertools \
-    && if [ -n "$(ls -A /run/site-repos)" ]; then \
+    && found=$(ls -A /run/site-repos) \
+    && if [ -n "$found" ]; then \
         ls /run/site-repos/*.repo > /dev/null \
         && set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \
             --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
@@ -82,8 +84,9 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
     && mkdir -p /opt/spt \
     && dnf -q "$@" repolist --enabled -v \
         | awk '$1 == "Repo-id" { id = $3 } $1 ~ /^Repo-(metalink|mirrors|baseurl)$/ && !(id in url) { url[id] = $3 } \
-            END { for (id in url) { u = url[id]; sub(/,$/, "", u); sub(/[?#].*/, "", u); \
-                sub(/\/\/[^\/]*@/, "//", u); print id, u } }' \
+            END { for (id in url) { u = url[id]; sub(/,$/, "", u); sub(/[?#].*/, "", u); i = index(u, "://"); \
+                if (i) { rest = substr(u, i + 3); sub(/^[^\/]*@/, "", rest); u = substr(u, 1, i + 2) rest } \
+                print id, u } }' \
         | LC_ALL=C sort > /opt/spt/native-repos.txt \
     && test -s /opt/spt/native-repos.txt \
     && dnf clean all \

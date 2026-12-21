@@ -469,7 +469,8 @@ def check_offline_rebuild(runner):
     require_success(made, "preparing the local repository")
     runner.give_back()
     # gpgcheck=0 must be overridden. The user name, password, CA file and the unused repository must never be read
-    # into an image. Only the local path may appear, in native-repos.txt.
+    # into an image. Only the local path may appear, in native-repos.txt. The CA file only lies beside the repository
+    # files: no enabled repository uses TLS, so dnf never opens it. Its check shows that the directory is not copied.
     (site / "offline.repo").write_text(
         f"[offline]\nname=Local packages\nbaseurl=file:///run/site-repos/{folder}\ngpgcheck=0\n"
         "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rockyofficial\n"
