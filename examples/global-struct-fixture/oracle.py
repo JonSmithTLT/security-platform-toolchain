@@ -5,13 +5,17 @@ For each binary (-O0 and -O2) it writes oracle-<variant>.json with:
 - the full layout of every fixture global, from DWARF: leaf path, offset, size, type, bit offset
   and width, plus padding;
 - the initial value of every leaf, from the ELF section bytes;
-- the expected field-level accesses per function, from the hand-written access_key.json.
+- the expected field-level accesses per function, from the hand-written access_key.json;
+- expected noise: addresses inside a fixture global that a function's machine code uses without
+  accessing that field (a loop's end bound, for example), from objdump;
+- data references: other globals whose initial value points into a fixture global.
 
 It fails on any disagreement between independent sources:
 - DWARF layout against the compiler's own offsetof, sizeof and bitfield probes;
 - decoded values against the generator's intended values;
 - the access key against the accesses found in the compiler's GIMPLE dump;
-- the -O0 and -O2 layouts, and the -O2 binary against its stripped copy.
+- the -O0 and -O2 layouts, and the -O2 binary against its stripped copy and its copy without
+  DWARF (same loaded bytes; the second keeps each global's symbol address and size).
 
 DWARF comes from `readelf --debug-dump=info`. pyelftools is locked only in optional groups that
 are not installed in the CI test environment or the native build image, so it cannot be relied
@@ -748,6 +752,91 @@ def pointer_globals(elf, globs):
     return result
 
 
+def leaves_at(glob, rel):
+    """Keys of the leaves that hold byte rel of a global."""
+    return [leaf["key"] for leaf in glob["leaves"] if leaf["offset"] <= rel < leaf["offset"] + leaf["size"]]
+
+
+def glob_at(globs, addr):
+    for glob in globs:
+        base = int(glob["address"], 16)
+        if base <= addr < base + glob["size"]:
+            return glob, addr - base
+    return None, None
+
+
+def data_references(elf, globs):
+    """Other data globals whose pointer-sized initial value points into a fixture global."""
+    names = {g["name"] for g in globs}
+    refs = []
+    for sym in sorted(elf.symbols, key=lambda s: s["name"]):
+        if sym["type"] != 1 or sym["size"] != 8 or sym["name"] in names:
+            continue
+        glob, rel = glob_at(globs, int.from_bytes(elf.read(sym["value"], 8), "little"))
+        if glob is None:
+            continue
+        keys = [leaf_key(int(glob["address"], 16), 0, glob["size"])] if rel == 0 else leaves_at(glob, rel)
+        path = "" if rel == 0 else next(v["path"] for leaf in glob["leaves"] if leaf["key"] == keys[0]
+                                        for v in leaf["views"])
+        refs.append({"function": None, "from": sym["name"], "global": glob["name"], "offset": rel,
+                     "path": path, "kind": "addr", "keys": keys})
+    return refs
+
+
+# Expected noise: addresses inside a fixture global that a function's machine code uses without
+# accessing that field. At -O2 a loop's end bound is the address just past the array, which is the
+# next field. Found with objdump, so it tracks the compiler.
+
+DISASM_FUNC = re.compile(r"^([0-9a-f]+) <([^>]+)>:$")
+DISASM_INSN = re.compile(r"^\s*([0-9a-f]+):\s+(\S.*)$")
+COMMENT_ADDR = re.compile(r"#\s*([0-9a-f]+)\s*<")
+OPERAND_ADDR = re.compile(r"0x([0-9a-f]+)(\(%rip\))?")
+
+
+def disassemble(binary, objdump="objdump"):
+    proc = subprocess.run([objdump, "-d", "--no-show-raw-insn", str(binary)], capture_output=True, text=True,
+                          timeout=300, check=True)
+    functions, current = {}, None
+    for line in proc.stdout.splitlines():
+        head = DISASM_FUNC.match(line)
+        if head:
+            current = functions.setdefault(head[2], [])
+            continue
+        insn = DISASM_INSN.match(line)
+        if insn and current is not None:
+            current.append(" ".join(insn[2].split()))
+    return functions
+
+
+def insn_addresses(text):
+    operands, _, comment = text.partition("#")
+    found = {int(m[1], 16) for m in OPERAND_ADDR.finditer(operands) if not m[2]}
+    found |= {int(m[1], 16) for m in COMMENT_ADDR.finditer("#" + comment)}
+    return found
+
+
+def expected_noise(disasm, globs, rows):
+    by_name = {g["name"]: g for g in globs}
+    accessed, roots = {}, set()
+    for row in rows:
+        if row["path"] == "":
+            roots.add((row["function"], row["global"]))
+        accessed.setdefault((row["function"], row["global"]), set()).update(row["keys"])
+    noise = {}
+    for fname in sorted({row["function"] for row in rows}):
+        for text in disasm.get(fname, []):
+            for addr in sorted(insn_addresses(text)):
+                glob, rel = glob_at(globs, addr)
+                if glob is None or (fname, glob["name"]) in roots:
+                    continue
+                keys = leaves_at(by_name[glob["name"]], rel)
+                if set(keys) & accessed.get((fname, glob["name"]), set()):
+                    continue
+                noise.setdefault((fname, glob["name"], rel), {
+                    "function": fname, "global": glob["name"], "offset": rel, "keys": keys, "instruction": text})
+    return [noise[k] for k in sorted(noise)]
+
+
 def accesses(key_rows, globs, functions):
     by_name = {g["name"]: g for g in globs}
     rows = []
@@ -767,7 +856,7 @@ def accesses(key_rows, globs, functions):
     return rows
 
 
-def derive(build, variant, cc, readelf="readelf"):
+def derive(build, variant, cc, readelf="readelf", objdump="objdump"):
     build = Path(build)
     binary = build / ("gsfix-" + variant)
     elf = Elf(binary)
@@ -791,19 +880,29 @@ def derive(build, variant, cc, readelf="readelf"):
     record = json.loads((build / "build.json").read_bytes())
     for glob in globs:
         glob.pop("paths")
+    rows = accesses(key["rows"], globs, entries)
     return {
-        "format": "gs-oracle/1",
+        "format": "gs-oracle/2",
         "binary": binary.name,
         "sha256": record["binaries"][binary.name],
-        "build": {k: record[k] for k in ("cc_version", "ld_version", "flags", "machine")},
+        "build": dict({k: record[k] for k in ("cc_version", "ld_version", "flags", "machine")},
+                      objdump_version=first_line([objdump, "--version"])),
         "level": record["variants"][variant],
         "instances": list(INSTANCES),
         "fixture_functions": sorted({row[0] for row in key["rows"]} | {n for n in entries if n.startswith("gs_cb_")}),
         "functions": entries,
         "globals": globs,
-        "accesses": accesses(key["rows"], globs, entries),
+        "accesses": rows,
+        "expected_noise": expected_noise(disassemble(binary, objdump), globs, rows),
+        "data_references": data_references(elf, globs),
         "checks": checks,
     }
+
+
+def first_line(command):
+    proc = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+    lines = proc.stdout.splitlines()
+    return lines[0].strip() if lines else None
 
 
 def comparable(oracle):
@@ -818,10 +917,10 @@ def comparable(oracle):
     return result
 
 
-def build_oracles(build, readelf="readelf"):
+def build_oracles(build, readelf="readelf", objdump="objdump"):
     build = Path(build)
     record = json.loads((build / "build.json").read_bytes())
-    oracles = {variant: derive(build, variant, record["cc"], readelf) for variant in record["variants"]}
+    oracles = {variant: derive(build, variant, record["cc"], readelf, objdump) for variant in record["variants"]}
     names = list(oracles)
     for other in names[1:]:
         require(comparable(oracles[names[0]]) == comparable(oracles[other]),
@@ -829,7 +928,15 @@ def build_oracles(build, readelf="readelf"):
     full, stripped = Elf(build / "gsfix-o2"), Elf(build / "gsfix-o2.strip")
     require(full.loaded() == stripped.loaded(), "the stripped copy does not match the -O2 build")
     require(not stripped.symbols and not stripped.section(".debug_info"), "the stripped copy kept symbols")
-    oracles["o2"]["also"] = {"gsfix-o2.strip": record["binaries"]["gsfix-o2.strip"]}
+    # The copy with symbols and no DWARF: same loaded bytes, and each global keeps its sized symbol.
+    sym = Elf(build / "gsfix-o2.sym")
+    require(full.loaded() == sym.loaded(), "the copy without DWARF does not match the -O2 build")
+    require(not sym.section(".debug_info"), "the copy without DWARF kept .debug_info")
+    for glob in oracles["o2"]["globals"]:
+        found = sym.symbol(glob["name"], kind=1)
+        require((found["value"], found["size"]) == (int(glob["address"], 16), glob["size"]),
+                "%s: the copy without DWARF has a different symbol extent" % glob["name"])
+    oracles["o2"]["also"] = {name: record["binaries"][name] for name in ("gsfix-o2.strip", "gsfix-o2.sym")}
     for variant, oracle in oracles.items():
         path = build / ("oracle-%s.json" % variant)
         path.write_bytes((json.dumps(oracle, sort_keys=True, separators=(",", ":")) + "\n").encode())
@@ -840,9 +947,10 @@ def main():
     parser = argparse.ArgumentParser(description="Derive the oracle for a finished fixture build.")
     parser.add_argument("build", help="directory written by build.py")
     parser.add_argument("--readelf", default="readelf")
+    parser.add_argument("--objdump", default="objdump")
     args = parser.parse_args()
     try:
-        oracles = build_oracles(args.build, args.readelf)
+        oracles = build_oracles(args.build, args.readelf, args.objdump)
     except OracleError as error:
         raise SystemExit("oracle check failed: %s" % error)
     for variant, oracle in sorted(oracles.items()):

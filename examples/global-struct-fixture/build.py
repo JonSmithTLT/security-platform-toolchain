@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Build the global-struct fixture: -O0 and -O2 x86-64 ELF executables, non-PIE, plus a stripped
-copy of the -O2 build.
+"""Build the global-struct fixture: -O0 and -O2 x86-64 ELF executables, non-PIE, plus two copies
+of the -O2 build: one with everything stripped and one with symbols but no DWARF.
 
 The build is deterministic: it uses relative paths, maps the build directory out of the debug
 info and does not record compiler switches. Two builds in different directories give the same
@@ -85,6 +85,9 @@ def build(out, cc=None, strip=None):
         binaries[binary] = None
     run([strip, "--strip-all", "-o", "gsfix-o2.strip", "gsfix-o2"], out, log)
     binaries["gsfix-o2.strip"] = None
+    # Symbols kept, DWARF removed: each global is known only by its address and symbol size.
+    run([strip, "--strip-debug", "-o", "gsfix-o2.sym", "gsfix-o2"], out, log)
+    binaries["gsfix-o2.sym"] = None
     # The oracle's cross-check reads the compiler's own view of each access, before optimization.
     (out / "gimple").mkdir()
     for unit in UNITS[1:]:
