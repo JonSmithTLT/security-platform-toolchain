@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      issues: write
+      issues: write # Open, update or close the one tracking issue.
     steps:
       - name: Open, update or close the one tracking issue
         env:
