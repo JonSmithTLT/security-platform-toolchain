@@ -135,16 +135,18 @@ policy's path and sha256.
 
 ### TruffleHog removed
 
-The image no longer contains TruffleHog. It was downloaded without a checksum
-and never run by the image. Gitleaks is the only secret scanner.
+The image no longer contains TruffleHog. It was downloaded without a checksum,
+and the image had already stopped running it. Gitleaks is the only secret
+scanner.
 
 - `SECRETS_TOOLS=trufflehog` or `gitleaks,trufflehog` is now an unknown tool:
   the image scans nothing and exits 20. Set `SECRETS_TOOLS=gitleaks`, or leave
   it unset.
 - The job report no longer has `trufflehog_state`, and no state is
-  `not-qualified`.
-- The `TRUFFLEHOG_VERSION` build argument is gone. A build that passes it gets
-  Docker's unused-argument warning, and nothing else changes.
+  `not-qualified`. In that case `tools_requested` no longer lists
+  `trufflehog` (it is empty, or `gitleaks`), `gitleaks_state` is `skipped`,
+  and there is no `finding_count`.
+- The `TRUFFLEHOG_VERSION` build argument is gone. Passing it has no effect.
 - If you need TruffleHog, run it outside SPT. The result normalizer and the
   [`report-convert` file job](../../docs/tasks/file-conversion.md) still
   convert its JSONL output into SPT results.
