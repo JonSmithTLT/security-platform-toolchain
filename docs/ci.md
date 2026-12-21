@@ -6,8 +6,9 @@
 |---|---|
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
 | Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. |
+| Hidden text | A bidi control, zero-width or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description. Also a tracked file that is not UTF-8. See [hidden text](architecture/repository.md#hidden-text). |
 | Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, or a report or normalizer fixture fails. Runs the tests under `tests/` when that directory is present. |
-| SPT CI gate | Any of the three jobs failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
+| SPT CI gate | Any of the four jobs failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
 
 This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
 
@@ -121,6 +122,13 @@ Use a full clone and run the following from its root on Linux x86-64. The script
 ```bash
 bash .github/ci/check.sh secrets
 bash .github/ci/check.sh analyze
+```
+
+The hidden-text check needs Python 3 and no downloads. Check the tracked files, then your branch's commit messages:
+
+```bash
+python3 scripts/check_agent_text.py
+python3 scripts/check_agent_text.py --commits origin/main..HEAD
 ```
 
 For the contract checks use Linux, CPython 3.11 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository.

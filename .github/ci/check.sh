@@ -104,8 +104,37 @@ analyze)
     ruff check --isolated --no-cache --select E9,F63,F7,F82 .
     ruff check --isolated --no-cache .github/ci/test_contracts.py
     ;;
+text)
+    # Hidden characters in files, file names, commit messages and the PR text. Needs full history.
+    # EVENT_NAME, BASE_SHA, HEAD_SHA, BEFORE_SHA, PR_TITLE and PR_BODY come from the workflow.
+    check=$PWD/scripts/check_agent_text.py
+    python3 "$check"
+    range=
+    case ${EVENT_NAME:-} in
+    pull_request|merge_group)
+        range="${BASE_SHA:?}..${HEAD_SHA:?}"
+        ;;
+    push)
+        # Includes the merge commit, which carries the PR title and description.
+        if [[ ${BEFORE_SHA:-} =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE_SHA^{commit}" 2> /dev/null; then
+            range="$BEFORE_SHA..HEAD"
+        else
+            range='HEAD^!'
+        fi
+        ;;
+    esac
+    if [[ -n $range ]]; then
+        python3 "$check" --commits "$range"
+    fi
+    if [[ ${EVENT_NAME:-} == pull_request ]]; then
+        # A merge commit keeps the PR title and description, so check them before merge.
+        mkdir "$work/pr"
+        printf '%s\n\n%s\n' "${PR_TITLE:-}" "${PR_BODY:-}" > "$work/pr/pull-request-description"
+        (cd "$work/pr" && python3 "$check" pull-request-description)
+    fi
+    ;;
 *)
-    echo 'Usage: bash .github/ci/check.sh secrets|analyze' >&2
+    echo 'Usage: bash .github/ci/check.sh secrets|analyze|text' >&2
     exit 2
     ;;
 esac
