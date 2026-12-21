@@ -19,8 +19,10 @@ The output holds no identifiers, paths, strings or code, so it can leave the sit
 
 - It reads the sources, `.gitmodules` and the compile database.
 - For each C unit it runs the unit's own compiler command with `-E`, output to a pipe.
-  It removes `-c`, `-o`, every `-M` dependency flag, `-save-temps`, `-fdump-*` and
-  similar flags first, so the compiler writes no file. It never compiles or links.
+  First it reads any `@file` response file into the command. Then it removes `-c`,
+  `-o`, `--output`, every `-M` dependency flag and their long GCC forms,
+  `-save-temps`, `-fdump-*` and similar flags, so the compiler writes no file. It
+  also removes `-P`, `-C` and `-dM`, which change what `-E` prints. It never compiles or links.
   It sets `LC_ALL=C` for the compiler, so failures are classed from English messages.
 - It writes nothing into the tree, uses no network and needs nothing beyond Python.
 - It is one file, [`scripts/source_census.py`](../../scripts/source_census.py),
@@ -79,10 +81,11 @@ Send `census.json` as it is. Read it first: it is short, and every value is a
 number, `true`, `false`, `null` or one of the tool's own words.
 
 Before printing, the tool checks its own result. Every key must be one it knows,
-and every value a number or one of its fixed words. No word seen in the project
-may appear: identifiers, path parts and words in string literals. If the check
-fails, it prints nothing, writes no file and exits with `census: self_check_failed`.
-Any other error prints only a code, such as `census: bad_config`, and exits 2.
+and every value a number or one of its fixed words. So every word in the output is
+one of the tool's own, and no identifier, path or string from the project can appear.
+If the check fails, it prints nothing, writes no file and exits with
+`census: self_check_failed`. Any other error, a bad argument included, prints only
+a code, such as `census: bad_config`, and exits 2.
 
 ## What the counts mean
 
@@ -92,11 +95,11 @@ A site in a header is counted once, however many units include it.
 | Section | Meaning |
 |---|---|
 | `compile_database` | Whether it loaded (`problem` says why not), entries, distinct units, units in scope, and entries set aside: duplicate, outside the root, excluded, C++ or other languages. |
-| `preprocess` | Units tried, passed and failed, by class: `missing_header`, `error_directive`, `unknown_option`, `compiler_not_found`, `directory_missing`, `source_missing`, `timeout`, `other`. Also the compiler version as numbers, the size of the output, and `analysis_failed`, units the reader could not follow. |
-| `structs` | Struct and union types defined in the project, and file-scope struct variables: static, arrays, unions, and pointers to structs. `types_with_file_scope_instance` counts types that have at least one instance. |
-| `field_writes` | Sites that assign, compound-assign, increment or decrement a field, by form (below). `via_macro` counts sites whose source line does not show both the field name and the operator. `field_address_passed` counts `f(&global.field)` calls. |
+| `preprocess` | Units tried, passed and failed, by class: `missing_header`, `error_directive`, `unknown_option`, `compiler_not_found`, `directory_missing`, `source_missing`, `response_file` (an `@file` that cannot be read), `empty_output` (exit 0 but no line markers on the pipe), `timeout`, `other`. Also the compiler version as numbers, the size of the output, and `analysis_failed`, units the reader could not follow. |
+| `structs` | Struct and union types defined in the project, and file-scope struct variables: static, arrays, unions, and pointers to structs. `types_with_file_scope_instance` counts types that have at least one instance. A type is known by where it is defined: a header type is one type in every unit that includes it, and a tag defined in two `.c` files is two types. |
+| `field_writes` | Sites that assign, compound-assign, increment or decrement a field, by form (below). `total` and `by_operation` count these forms only. `via_macro` counts sites whose source line does not show both the field name and the operator. `field_address_passed` counts `f(&global.field)` calls. |
 | `pointer_struct_types` | For the struct types written through pointers: how many have one, several or no file-scope instance, and how many sites each group has. |
-| `labels` | Statements or initializer rows where a string literal equals a field name read in the same statement (`string_equals_field_read`), names it as `name=` or `name:` in a format (`format_label_field_read`), or equals the field in an `offsetof` (`string_with_offsetof`). `fields_labelled` counts distinct fields. |
+| `labels` | Statements or initializer rows where a string literal equals a field name read in the same statement (`string_equals_field_read`), names it as a JSON key `"name":` (`json_label_field_read`), or names it as `name=` or `name:` in a format (`format_label_field_read`), or equals the field in an `offsetof` (`string_with_offsetof`). Escapes such as `\"` are undone first. Each statement counts under one kind per field. `fields_labelled` counts distinct fields. |
 | `conditionals` | `#if`, `#ifdef`, `#ifndef` and `#elif` lines per thousand lines, files with any, include guards (not counted as conditionals), directives between braces, the deepest nesting and the share of code lines inside a conditional. Braces are counted from the source text. Each `#else` or `#elif` arm starts from the depth at its `#if`, and braces inside an `#if` that tests `__cplusplus` are ignored. |
 | `submodules` | Submodules declared, and their share of units, files and lines. |
 | `raw_parse` | With tree-sitter importable: files parsed raw (no preprocessing, no macro table), files and lines inside ERROR regions, and how many write sites fall in an ERROR region or outside any function a raw parse sees. Otherwise `skipped` with a reason. |
@@ -111,12 +114,17 @@ Forms of a field write:
   last pointer comes from: a parameter, a local, a file-scope pointer, a struct
   member, a function call, or a cast. `type_unknown` counts sites whose pointer
   type the reader could not tell.
-- `passed_pointer`: a write through a scalar pointer parameter, `*c += n` or `(*c)++`.
-  This is how a helper updates a field whose address the caller passed.
-  `read_modify_write` excludes plain stores such as output parameters.
 - `local_struct`: a local or parameter struct held by value, including a local that
   shadows a global's name.
 - `unresolved`: the root of the chain is not declared in the unit.
+
+`scalar_pointer_param_writes` is counted apart and is not in `total`. It counts
+writes through a scalar pointer parameter, `*c += n`, `(*c)++` or `*len = 0`. A
+helper that updates a field whose address the caller passed has this form, but so
+does every output parameter, so it is an upper bound. `read_modify_write` leaves
+out plain stores. `in_field_address_callee` counts those in a function whose name
+appears in some `f(&global.field)` call. Names are matched across units, and a call
+through a pointer or a local copy of the address is not seen, so this is approximate.
 
 Instances: a file-scope variable of the type counts once, an array counts its
 length (two if the length is not a number), and a member of the type inside
@@ -130,6 +138,10 @@ so an instance defined in another component shows as `no_instance`.
 - Many `missing_header` failures: run the census after a build, in the same place,
   so generated headers exist. Or point `--compiler` at the build image.
 - `compiler_not_found`: the compiler in the database is not on this machine. Use `--compiler`.
+- `response_file`: an `@file` in a command is missing, for example because it is
+  made during the build. Run the census after a build.
+- `empty_output`: the compiler passed but printed no line markers, so nothing could
+  be tied to a source file. A flag the census does not know may have sent the output elsewhere.
 - `status` is `partial` when the database did not load, a unit failed or a unit
   could not be read. A run that checked nothing has `preprocess.ok` equal to 0.
 
@@ -142,11 +154,21 @@ so an instance defined in another component shows as `no_instance`.
   off is not counted as sites, only as conditional lines.
 - `via_macro` compares with the source line at the expansion. A macro call split
   over several lines counts as a macro.
+- The flags it removes are a fixed list of GCC and Clang flags. A flag outside the
+  list that makes the compiler write a file, such as one passed through `-Xclang`,
+  is not removed. Run it on a copy of the tree if the commands use unusual flags.
 - C only.
 
 ## Check it
 
-`python -m pytest -q tests/test_source_census.py` builds a small synthetic tree
-and checks every count against a hand-written key. It also checks that the tree
-is unchanged after a run, that no project word reaches the output, and that a
-planted leak prints nothing. The `gcc` cases are skipped where `gcc` is missing.
+`python -m pytest -q tests/test_source_census.py` builds small synthetic trees
+and checks the counts against a hand-written key. Every count is checked except
+timings, output size and the compiler version. The raw-parse counts are checked
+with a stand-in parser. The tests also check that:
+
+- the tree is unchanged after a run, including output and dependency flags inside a response file;
+- every failure class is reported;
+- a tag defined differently in two files is two types;
+- no project word reaches the output, and a planted leak prints nothing.
+
+The `gcc` cases are skipped where `gcc` is missing.
