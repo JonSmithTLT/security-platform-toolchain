@@ -1,0 +1,327 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/JonSmithTLT/security-platform-toolchain/schemas/ghidra-verbose-record.schema.json",
+  "title": "Ghidra verbose export record (spt.ghidra-verbose/1-draft)",
+  "description": "One JSON Lines record of the experimental verbose export. Changes within 1-draft are additive: new fields may appear, so consumers must ignore fields they do not know. A rename or removal needs a new format version.",
+  "type": "object",
+  "required": ["format", "kind", "id", "name", "status"],
+  "properties": {
+    "format": {"const": "spt.ghidra-verbose/1-draft"},
+    "kind": {"enum": ["function", "data_type", "string", "global"]},
+    "id": {"type": "string", "minLength": 1},
+    "name": {"type": "string"},
+    "status": {"enum": ["complete", "timed_out", "error"]},
+    "stage": {"type": "string", "minLength": 1},
+    "limit_seconds": {"type": "number", "exclusiveMinimum": 0},
+    "error": {
+      "type": "object",
+      "required": ["type", "message"],
+      "properties": {
+        "type": {"type": "string"},
+        "message": {"type": ["string", "null"], "maxLength": 500}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "timed_out"}}},
+      "then": {"required": ["stage", "limit_seconds"]}
+    },
+    {
+      "if": {"properties": {"status": {"const": "error"}}},
+      "then": {"required": ["stage", "error"]}
+    },
+    {
+      "if": {"properties": {"status": {"const": "complete"}, "kind": {"const": "function"}}},
+      "then": {"$ref": "#/definitions/function"}
+    },
+    {
+      "if": {"properties": {"status": {"const": "complete"}, "kind": {"const": "data_type"}}},
+      "then": {"$ref": "#/definitions/data_type"}
+    },
+    {
+      "if": {"properties": {"status": {"const": "complete"}, "kind": {"enum": ["string", "global"]}}},
+      "then": {"$ref": "#/definitions/data"}
+    }
+  ],
+  "definitions": {
+    "address": {"type": "string", "minLength": 1},
+    "text": {"type": ["string", "null"]},
+    "type_ref": {
+      "type": ["object", "null"],
+      "required": ["name", "path", "size"],
+      "properties": {
+        "name": {"type": "string"},
+        "path": {"type": "string"},
+        "size": {"type": "integer"}
+      }
+    },
+    "function_ref": {
+      "type": ["object", "null"],
+      "required": ["address", "name", "is_external"],
+      "properties": {
+        "address": {"$ref": "#/definitions/address"},
+        "name": {"type": "string"},
+        "is_external": {"type": "boolean"}
+      }
+    },
+    "external": {
+      "type": ["object", "null"],
+      "required": ["library", "label", "original_name", "address"],
+      "properties": {
+        "library": {"$ref": "#/definitions/text"},
+        "label": {"$ref": "#/definitions/text"},
+        "original_name": {"$ref": "#/definitions/text"},
+        "address": {"$ref": "#/definitions/text"}
+      }
+    },
+    "variable": {
+      "type": "object",
+      "required": ["name", "type", "storage", "stack_offset", "source", "comment"],
+      "properties": {
+        "name": {"type": "string"},
+        "type": {"$ref": "#/definitions/type_ref"},
+        "storage": {"type": "string"},
+        "stack_offset": {"type": ["integer", "null"]},
+        "source": {"type": "string"},
+        "comment": {"$ref": "#/definitions/text"},
+        "ordinal": {"type": "integer"},
+        "first_use_offset": {"type": "integer"}
+      }
+    },
+    "use": {
+      "type": "object",
+      "required": ["from", "type", "function", "function_name"],
+      "properties": {
+        "from": {"$ref": "#/definitions/address"},
+        "type": {"type": "string"},
+        "function": {"$ref": "#/definitions/text"},
+        "function_name": {"$ref": "#/definitions/text"}
+      }
+    },
+    "function": {
+      "required": [
+        "address", "entry", "qualified_name", "namespace", "is_external", "is_thunk", "is_inline",
+        "no_return", "has_varargs", "custom_storage", "signature", "signature_source",
+        "calling_convention", "return_type", "body", "body_size", "parameters", "locals",
+        "stack_frame", "tags", "thunk_target", "thunk_final_target", "external", "comments",
+        "disassembly", "instruction_count", "callees", "imported_calls", "strings",
+        "data_references", "constants", "callers", "decompiled"
+      ],
+      "properties": {
+        "address": {"$ref": "#/definitions/address"},
+        "entry": {"$ref": "#/definitions/address"},
+        "qualified_name": {"type": "string"},
+        "namespace": {"$ref": "#/definitions/text"},
+        "is_external": {"type": "boolean"},
+        "is_thunk": {"type": "boolean"},
+        "is_inline": {"type": "boolean"},
+        "no_return": {"type": "boolean"},
+        "has_varargs": {"type": "boolean"},
+        "custom_storage": {"type": "boolean"},
+        "signature": {"type": "string"},
+        "signature_source": {"type": "string"},
+        "calling_convention": {"$ref": "#/definitions/text"},
+        "return_type": {"$ref": "#/definitions/type_ref"},
+        "body": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["start", "end"],
+            "properties": {"start": {"$ref": "#/definitions/address"}, "end": {"$ref": "#/definitions/address"}}
+          }
+        },
+        "body_size": {"type": "integer", "minimum": 0},
+        "parameters": {"type": "array", "items": {"$ref": "#/definitions/variable"}},
+        "locals": {"type": "array", "items": {"$ref": "#/definitions/variable"}},
+        "stack_frame": {
+          "type": "object",
+          "required": ["frame_size", "local_size", "parameter_size", "parameter_offset", "return_address_offset"],
+          "additionalProperties": {"type": "integer"}
+        },
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "thunk_target": {"$ref": "#/definitions/function_ref"},
+        "thunk_final_target": {"$ref": "#/definitions/function_ref"},
+        "external": {"$ref": "#/definitions/external"},
+        "comments": {
+          "type": "object",
+          "required": ["function", "repeatable", "listing"],
+          "properties": {
+            "function": {"$ref": "#/definitions/text"},
+            "repeatable": {"$ref": "#/definitions/text"},
+            "listing": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["address", "type", "text"],
+                "properties": {
+                  "address": {"$ref": "#/definitions/address"},
+                  "type": {"type": "string"},
+                  "text": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "disassembly": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["address", "bytes", "text"],
+            "properties": {
+              "address": {"$ref": "#/definitions/address"},
+              "bytes": {"type": "string", "pattern": "^([0-9a-f]{2})*$"},
+              "text": {"type": "string"}
+            }
+          }
+        },
+        "instruction_count": {"type": "integer", "minimum": 0},
+        "callees": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["call_site", "target", "name", "is_thunk", "is_external"],
+            "properties": {
+              "call_site": {"$ref": "#/definitions/address"},
+              "target": {"$ref": "#/definitions/address"},
+              "name": {"$ref": "#/definitions/text"},
+              "is_thunk": {"type": "boolean"},
+              "is_external": {"type": "boolean"}
+            }
+          }
+        },
+        "imported_calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["call_site", "name", "external"],
+            "properties": {
+              "call_site": {"$ref": "#/definitions/address"},
+              "name": {"type": "string"},
+              "external": {"$ref": "#/definitions/external"}
+            }
+          }
+        },
+        "strings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "address", "value"],
+            "properties": {
+              "from": {"$ref": "#/definitions/address"},
+              "address": {"$ref": "#/definitions/address"},
+              "value": {"type": "string"}
+            }
+          }
+        },
+        "data_references": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "to", "type", "symbol"],
+            "properties": {
+              "from": {"$ref": "#/definitions/address"},
+              "to": {"$ref": "#/definitions/address"},
+              "type": {"type": "string"},
+              "symbol": {"$ref": "#/definitions/text"}
+            }
+          }
+        },
+        "constants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["hex", "signed", "count"],
+            "properties": {
+              "hex": {"type": "string", "pattern": "^0x[0-9a-f]+$"},
+              "signed": {"type": "integer"},
+              "count": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "callers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["call_site", "function", "name"],
+            "properties": {
+              "call_site": {"$ref": "#/definitions/address"},
+              "function": {"$ref": "#/definitions/text"},
+              "name": {"$ref": "#/definitions/text"}
+            }
+          }
+        },
+        "decompiled": {
+          "type": "object",
+          "required": ["c", "signature", "error"],
+          "properties": {
+            "c": {"$ref": "#/definitions/text"},
+            "signature": {"$ref": "#/definitions/text"},
+            "error": {"$ref": "#/definitions/text"}
+          }
+        }
+      }
+    },
+    "data_type": {
+      "required": ["path", "category", "class", "size", "alignment", "description", "source_archive"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "category": {"type": "string"},
+        "class": {"enum": ["structure", "union", "enum", "typedef", "function_definition", "other"]},
+        "size": {"type": "integer"},
+        "alignment": {"type": "integer"},
+        "description": {"$ref": "#/definitions/text"},
+        "source_archive": {"$ref": "#/definitions/text"},
+        "packed": {"type": "boolean"},
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["offset", "ordinal", "name", "type", "size", "bitfield", "comment"],
+            "properties": {
+              "offset": {"type": "integer"},
+              "ordinal": {"type": "integer"},
+              "name": {"$ref": "#/definitions/text"},
+              "type": {"$ref": "#/definitions/type_ref"},
+              "size": {"type": "integer"},
+              "bitfield": {"type": "boolean"},
+              "comment": {"$ref": "#/definitions/text"}
+            }
+          }
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "value", "comment"],
+            "properties": {
+              "name": {"type": "string"},
+              "value": {"type": "integer"},
+              "comment": {"$ref": "#/definitions/text"}
+            }
+          }
+        },
+        "base_type": {"$ref": "#/definitions/type_ref"},
+        "prototype": {"type": "string"},
+        "return_type": {"$ref": "#/definitions/type_ref"},
+        "arguments": {"type": "array"},
+        "calling_convention": {"$ref": "#/definitions/text"},
+        "has_varargs": {"type": "boolean"}
+      }
+    },
+    "data": {
+      "required": ["address", "label", "symbol_source", "data_type", "length", "value", "comments", "references"],
+      "properties": {
+        "address": {"$ref": "#/definitions/address"},
+        "label": {"$ref": "#/definitions/text"},
+        "symbol_source": {"$ref": "#/definitions/text"},
+        "data_type": {"$ref": "#/definitions/type_ref"},
+        "length": {"type": "integer", "minimum": 0},
+        "value": {"$ref": "#/definitions/text"},
+        "namespace": {"$ref": "#/definitions/text"},
+        "comments": {"type": "object", "additionalProperties": {"type": "string"}},
+        "references": {"type": "array", "items": {"$ref": "#/definitions/use"}}
+      }
+    }
+  }
+}

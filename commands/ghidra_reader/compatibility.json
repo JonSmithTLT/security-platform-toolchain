@@ -1,11 +1,11 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.3.0-dev.1",
-  "previous": "0.2.0-dev.1",
+  "candidate": "0.4.0-dev.1",
+  "previous": "0.3.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Operators can opt in to Rocky Linux 8.10 builds, local binary batch analysis/scripts, and guardrailed local-only headless/bridge analyst modes without Ghidra Server writes. Existing callers keep their defaults, results and read-only server contracts.",
+  "reason": "Operators can opt in to an experimental verbose, resumable JSON Lines export of one local program with export-verbose. Existing commands keep their defaults, results and read-only server contracts.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
@@ -60,6 +60,29 @@
       "run-script"
     ],
     "server_access": false
+  },
+  "verbose_export": {
+    "stability": "experimental",
+    "default": false,
+    "command": "export-verbose",
+    "format": "spt.ghidra-verbose/1-draft",
+    "checkpoint": "spt.ghidra-verbose-checkpoint/1-draft",
+    "heartbeat": "spt.ghidra-verbose-heartbeat/1-draft",
+    "record_schema": "schemas/ghidra-verbose-record.schema.json",
+    "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
+    "kinds": [
+      "functions",
+      "data-types",
+      "strings",
+      "globals"
+    ],
+    "server_access": false,
+    "same_build_only": true,
+    "total_seconds": {
+      "min": 60,
+      "default": 172800,
+      "max": 1209600
+    }
   },
   "local_analyst": {
     "stability": "experimental",
