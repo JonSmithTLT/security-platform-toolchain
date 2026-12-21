@@ -40,6 +40,9 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 "did not scan".
 
+The [secrets qualification](../../docs/ci.md#secrets-qualification) builds this
+image and checks these codes on each relevant pull request and every night.
+
 The image gives 20 when:
 
 - the folder is missing, empty, not readable, or nothing is mounted;
