@@ -47,7 +47,7 @@ submodules declared unit_share line_share
 raw_parse reason files_with_errors error_regions error_line_share sites_checked sites_in_error
 sites_without_function
 labels string_equals_field_read format_label_field_read string_with_offsetof fields_labelled
-wall_seconds analysis
+wall_seconds analysis compiler_summed
 """.split())
 
 # Every string value the report may hold, besides keys.
@@ -1169,6 +1169,10 @@ def failure_class(stderr):
     return "other"
 
 
+# Compiler messages in English, so failure classes do not depend on the site's locale.
+C_LOCALE = dict(os.environ, LC_ALL="C", LANGUAGE="C")
+
+
 def run_unit(unit, timeout):
     command, directory = unit["command"], unit["directory"]
     if not os.path.isdir(directory):
@@ -1176,7 +1180,7 @@ def run_unit(unit, timeout):
     if not os.path.isfile(unit["source"]):
         return unit, None, "source_missing"
     try:
-        result = subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL,
+        result = subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, env=C_LOCALE,
                                 capture_output=True, timeout=timeout, check=False)
     except (FileNotFoundError, PermissionError, NotADirectoryError):
         return unit, None, "compiler_not_found"
@@ -1199,7 +1203,7 @@ def timed_unit(unit, timeout):
 def compiler_version(command, directory, timeout):
     try:
         result = subprocess.run(command + ["--version"], cwd=directory, stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=timeout, check=False)
+                                env=C_LOCALE, capture_output=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     found = re.search(rb"(\d+)\.(\d+)(?:\.(\d+))?", result.stdout)
@@ -1212,7 +1216,7 @@ def compiler_version(command, directory, timeout):
 
 
 COMMENT_OR_STRING = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""", re.S)
-DIRECTIVE = re.compile(r"\s*#\s*(ifdef|ifndef|if|elifdef|elifndef|elif|else|endif|define)\b\s*(\w*)")
+DIRECTIVE = re.compile(r"\s*#\s*(ifdef|ifndef|if|elifdef|elifndef|elif|else|endif|define)\b\s*(\w*)(.*)")
 
 
 def blank(match):
@@ -1225,7 +1229,10 @@ def conditional_counts(text, header):
     lines = COMMENT_OR_STRING.sub(blank, text).split("\n")
     directives = guards = inside = braces_inside = 0
     depth = max_depth = brace = 0
-    stack = []  # "guard" or "if" per open conditional
+    # Per open conditional: [kind, brace depth at the #if, whether it tests __cplusplus].
+    # Each arm starts from the depth at the #if, so `#if A / f() { / #else / g() { / #endif`
+    # opens one brace, and braces inside `#ifdef __cplusplus` (extern "C") are not counted.
+    stack = []
     candidate = None  # name of a first `#ifndef` in a header, until the next directive
     first = True
     for line in lines:
@@ -1238,10 +1245,10 @@ def conditional_counts(text, header):
                     inside += 1
                 brace += stripped.count("{") - stripped.count("}")
             continue
-        word, name = found.groups()
+        word, name, rest = found.groups()
         if candidate is not None:
             if word == "define" and name == candidate:
-                stack[-1] = "guard"
+                stack[-1][0] = "guard"
                 guards += 1
             else:
                 directives += 1
@@ -1252,21 +1259,25 @@ def conditional_counts(text, header):
             first = False
             continue
         if word in ("if", "ifdef", "ifndef"):
+            stack.append(["if", brace, "__cplusplus" in name + rest])
             if first and header and word == "ifndef" and name:
-                stack.append("if")
                 candidate = name
             else:
-                stack.append("if")
                 directives += 1
                 depth += 1
                 max_depth = max(max_depth, depth)
                 braces_inside += brace > 0
         elif word.startswith("el"):
+            if stack:
+                brace = stack[-1][1]
             if word != "else":
                 directives += 1
                 braces_inside += brace > 0
         elif word == "endif" and stack:
-            if stack.pop() != "guard":
+            kind, saved, cplusplus = stack.pop()
+            if cplusplus:
+                brace = saved
+            if kind != "guard":
                 depth = max(depth - 1, 0)
         first = False
     if candidate is not None:
@@ -1537,7 +1548,7 @@ def census(options, log):
     failed = pre["failed"] or pre["analysis_failed"] or not db["loaded"] or not units
     report["status"] = "partial" if failed else "ok"
     report["wall_seconds"] = {"total": round(time.monotonic() - started, 2),
-                              "preprocess": round(preprocess_seconds, 2),
+                              "compiler_summed": round(preprocess_seconds, 2),
                               "analysis": round(analysis_seconds, 2),
                               "raw_parse": round(raw_seconds, 2)}
     report["self_check"] = "passed"
@@ -1773,8 +1784,12 @@ def main(argv=None):
         return 2
     pretty = json.dumps(json.loads(text), indent=2, sort_keys=True) + "\n"
     if options.output:
-        with open(options.output, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(pretty)
+        try:
+            with open(options.output, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(pretty)
+        except OSError:
+            print("census: output_unwritable", file=sys.stderr)
+            return 2
     else:
         sys.stdout.write(pretty)
     return 0

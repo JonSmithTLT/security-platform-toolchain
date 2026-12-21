@@ -21,6 +21,7 @@ The output holds no identifiers, paths, strings or code, so it can leave the sit
 - For each C unit it runs the unit's own compiler command with `-E`, output to a pipe.
   It removes `-c`, `-o`, every `-M` dependency flag, `-save-temps`, `-fdump-*` and
   similar flags first, so the compiler writes no file. It never compiles or links.
+  It sets `LC_ALL=C` for the compiler, so failures are classed from English messages.
 - It writes nothing into the tree, uses no network and needs nothing beyond Python.
 - It is one file, [`scripts/source_census.py`](../../scripts/source_census.py),
   standard library only, Python 3.10 or later. Copy that file alone to the site.
@@ -54,18 +55,19 @@ python3 source_census.py --root . --component src/net --output census.json
 
 `exclude` patterns match paths relative to the root. `submodules` adds to the paths in `.gitmodules`.
 
-In a build image that has Python 3.10 or later, mount the project at its own path, as for
-[build mode](native-build.md):
+In the [Rocky 8 image](native-ci.md), use [build mode](native-build.md), which
+mounts the project at its own path:
 
 ```bash
-docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
+docker run --rm --init --network=none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
     -v "$HOME/source_census.py:/tmp/source_census.py:ro" "$image" \
-    python3 /tmp/source_census.py --root . --component src/net > census.json
+    build -- python3.11 /tmp/source_census.py --root . --component src/net > census.json
 ```
 
-If the image has no such Python, run the census on the host and run only the
-compiler in a container that mounts the project at the same path:
-`--compiler 'docker exec -w {directory} NAME gcc'`.
+In another build image, run the same census command with that image's Python 3.10
+or later. If the image has none, start a container from it that mounts the project
+at the same path, and run the census on the host with only the compiler in the
+container: `--compiler 'docker exec -w {directory} NAME gcc'`.
 
 A run on a component of about 100,000 lines takes seconds. Progress lines on
 standard error give counts only; `--quiet` turns them off.
@@ -94,10 +96,10 @@ A site in a header is counted once, however many units include it.
 | `field_writes` | Sites that assign, compound-assign, increment or decrement a field, by form (below). `via_macro` counts sites whose source line does not show both the field name and the operator. `field_address_passed` counts `f(&global.field)` calls. |
 | `pointer_struct_types` | For the struct types written through pointers: how many have one, several or no file-scope instance, and how many sites each group has. |
 | `labels` | Statements or initializer rows where a string literal equals a field name read in the same statement (`string_equals_field_read`), names it as `name=` or `name:` in a format (`format_label_field_read`), or equals the field in an `offsetof` (`string_with_offsetof`). `fields_labelled` counts distinct fields. |
-| `conditionals` | `#if`, `#ifdef`, `#ifndef` and `#elif` lines per thousand lines, files with any, include guards (not counted as conditionals), directives between braces, the deepest nesting and the share of code lines inside a conditional. |
+| `conditionals` | `#if`, `#ifdef`, `#ifndef` and `#elif` lines per thousand lines, files with any, include guards (not counted as conditionals), directives between braces, the deepest nesting and the share of code lines inside a conditional. Braces are counted from the source text. Each `#else` or `#elif` arm starts from the depth at its `#if`, and braces inside an `#if` that tests `__cplusplus` are ignored. |
 | `submodules` | Submodules declared, and their share of units, files and lines. |
 | `raw_parse` | With tree-sitter importable: files parsed raw (no preprocessing, no macro table), files and lines inside ERROR regions, and how many write sites fall in an ERROR region or outside any function a raw parse sees. Otherwise `skipped` with a reason. |
-| `wall_seconds` | Elapsed total, compiler time summed over units, reading time and raw parse time. |
+| `wall_seconds` | `total` elapsed time; `compiler_summed`, compiler time added up over units, which exceeds `total` when units run in parallel; `analysis`, reading time; `raw_parse`. |
 
 Forms of a field write:
 

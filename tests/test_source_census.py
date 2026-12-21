@@ -210,7 +210,7 @@ def test_counts_match_the_hand_written_key(tmp_path):
     assert (sub["declared"], sub["units"], sub["unit_share"], sub["files"]) == (1, 1, 0.25, 1)
     assert report["status"] == "partial"
     assert report["self_check"] == "passed"
-    assert set(report["wall_seconds"]) == {"total", "preprocess", "analysis", "raw_parse"}
+    assert set(report["wall_seconds"]) == {"total", "compiler_summed", "analysis", "raw_parse"}
 
 
 @needs_gcc
@@ -260,6 +260,14 @@ def test_without_a_database_raw_counts_still_come_back(tmp_path):
     assert report["preprocess"]["attempted"] == 0
     assert report["conditionals"]["files"] == 5
     assert report["status"] == "partial"
+
+
+def test_an_unwritable_output_prints_only_a_code(tmp_path):
+    root = make_tree(tmp_path, database=False)
+    result = run_cli("--root", str(root), "--quiet", "--output", str(tmp_path / "missing-dir" / "out.json"))
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.strip() == "census: output_unwritable"
 
 
 def test_bad_configuration_fails_with_a_code_only(tmp_path):
@@ -374,6 +382,19 @@ def test_include_guards_are_not_counted_as_conditionals():
     assert (counts["directives"], counts["guards"], counts["inside_braces"], counts["max_depth"]) == (2, 1, 1, 1)
     plain = census.conditional_counts("#ifndef G\nint a;\n#endif\n", True)
     assert (plain["directives"], plain["guards"]) == (1, 0)
+
+
+def test_braces_in_alternative_arms_and_extern_c_are_not_double_counted():
+    text = (
+        '#ifdef __cplusplus\nextern "C" {\n#endif\n'
+        "#if A\nvoid f(void) {\n#else\nvoid f(int x) {\n#endif\n"
+        "#ifdef B\n  x = 1;\n#endif\n}\n"
+        "#if C\nint c;\n#endif\n"
+        "#if defined(__cplusplus)\n}\n#endif\n"
+    )
+    counts = census.conditional_counts(text, False)
+    # Only `#ifdef B` sits between braces.
+    assert (counts["directives"], counts["inside_braces"]) == (5, 1)
 
 
 def test_dependency_and_output_flags_are_dropped():
