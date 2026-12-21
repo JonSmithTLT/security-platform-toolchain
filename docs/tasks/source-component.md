@@ -177,7 +177,8 @@ find_text "${request[@]}"
 - On exit 1 from the reader, inspect `error.code`. For `COMMIT_UNAVAILABLE`
   check local history. For `SEARCH_LIMIT` narrow the path or query.
   For `INVALID_CURSOR` restart from the first page. For `INVALID_PATTERN`
-  fix the regular expression or drop `--mode regex`.
+  fix the regular expression or drop `--mode regex`. For
+  `PATTERN_TOO_COMPLEX` use smaller repeats and no backreferences.
 
 To replace this task, verify the new catalog digest, run the retained
 launcher with `update` and the same root, and select `source-search`.

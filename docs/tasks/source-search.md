@@ -106,8 +106,10 @@ and limits count rows. With `--ignore-case`, the regex `rx_?drop|drop_count`
 finds the same lines, but cannot say which spelling matched.
 
 **Regex dialect.** Regex mode uses POSIX extended regular expressions (ERE)
-as system Git reads them in `git grep -E`. Git searches the selected commit
-without a checkout. Git runs with no locale, so matching is by bytes:
+as system Git reads them in `git grep -E`. The reader first reads and checks
+the files at the selected commit, without a checkout. Git then searches only
+the files that literal mode would search. Git runs with no locale, so
+matching is by bytes:
 
 - `.` matches one byte, so a non-ASCII character such as `β` is two.
 - Case folding and word edges cover ASCII letters, digits and `_` only. This
@@ -122,6 +124,12 @@ without a checkout. Git runs with no locale, so matching is by bytes:
 
 An invalid pattern returns `INVALID_PATTERN` and no rows. Literal mode
 reads every character as text, so `A.*β` finds only that string.
+
+Git gets at most 1 GiB of memory for each pattern. Large or nested repeat
+counts, such as `((a{1,100}){1,100}){1,100}` or `a{1,30000}`, need more, so
+they return `PATTERN_TOO_COMPLEX` and no rows. Backreferences (`\1` to `\9`)
+can take time and memory exponential in the line length, so they return
+`PATTERN_TOO_COMPLEX` too. Pattern errors come before any file is read.
 
 **Plain-language questions.** This tool needs a spelling. When you start
 from a description and know no identifier, your site's own semantic search
@@ -230,6 +238,7 @@ verified reader pair and its matching request. Start again without a cursor.
 |---|---|
 | `INVALID_REQUEST` | Check input types, exact IDs, query text and count, mode, flags, path and page limit (1–20, default 5). |
 | `INVALID_PATTERN` | Fix the regular expression, or search with `--mode literal`. |
+| `PATTERN_TOO_COMPLEX` | Use fewer or smaller `{m,n}` repeats and no backreferences. A pattern that needs too much memory on some files can also pass on a narrower path. Or search with `--mode literal`. |
 | `INVALID_CURSOR` | Start again after changing any input, including page size. |
 | `REPOSITORY_UNAVAILABLE` | Select the root of a standalone local checkout. |
 | `COMMIT_UNAVAILABLE` | Confirm the commit object exists locally. Fetch missing history separately on an authorized sender. |
