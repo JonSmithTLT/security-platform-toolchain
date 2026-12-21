@@ -166,7 +166,7 @@ REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=
 # gcc-toolset-16, which installs under /opt/rh, off PATH: look there first, then on PATH.
 GDB_CANDIDATES = (Path("/opt/rh/gcc-toolset-16/root/usr/bin/gdb"),)
 # Batch mode, no init files, no auto-loaded scripts from the binary, no debuginfod, and no shell between gdb and
-# the target. Docker's default seccomp profile refuses to turn off address randomization, so gdb is not asked to.
+# the target. gdb is not asked to turn off address randomization, which a container may refuse.
 GDB_SETUP = (
     "set auto-load off",
     "set debuginfod enabled off",
@@ -1647,7 +1647,8 @@ def _debugger_backtrace(binary: Path, crash_input: Path, gdb_log: Path, *, timeo
     if timed_out:
         result.update(status="timeout", detail=f"gdb timed out after {timeout}s")
         return result
-    output = read_bounded_text(gdb_log)
+    # gdb prints the stop and the backtrace last, after whatever the target printed.
+    output = read_tail_text(gdb_log)
     stop = GDB_STOP_RE.search(output)
     if stop is None:
         if GDB_EXIT_RE.search(output):

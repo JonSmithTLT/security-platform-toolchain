@@ -243,6 +243,16 @@ def test_triage_runs_a_reproduced_crash_under_gdb(tmp_path, monkeypatch, stop):
         assert plain[key] == triage[key], key
 
 
+def test_triage_reads_the_gdb_backtrace_after_a_long_target_output(tmp_path, monkeypatch):
+    noise = "".join(f"    #{n} 0x1 in noisy_frame noise.c:{n}\n" for n in range(4000))
+    assert len(noise) > qa_tools.MAX_STDOUT_BYTES
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (_fake_gdb(tmp_path, noise + FAKE_GDB_STOP),))
+    triage, status, _ = _triage_segv(tmp_path, "long")
+    assert status == "success"
+    assert (triage["debugger"]["status"], triage["debugger"]["signal"]) == ("captured", "SIGSEGV")
+    assert "spt_null_write" in triage["debugger"]["top_frame"] and len(triage["debugger"]["frames"]) == 3
+
+
 @pytest.mark.parametrize(
     ("output", "status"),
     [
