@@ -1601,6 +1601,22 @@ def gdb_version(gdb: str | None = None) -> str:
     return lines[0].strip() if proc.returncode == 0 and lines else ""
 
 
+def _gdb_logging_setup(version: str, log_path: Path) -> tuple[str, ...]:
+    """gdb settings that send gdb's own output to log_path alone.
+
+    gdb 12 renamed `set logging on` to `set logging enabled on`; the old name still works in gdb 17,
+    with a warning. An unknown version gets the new name.
+    """
+    found = re.search(r"\b(\d+)\.\d+", version)
+    enable = "set logging on" if found and int(found.group(1)) < 12 else "set logging enabled on"
+    return (
+        f"set logging file {log_path}",
+        "set logging overwrite on",
+        "set logging redirect on",
+        enable,
+    )
+
+
 def _debugger_skipped(detail: str) -> dict[str, Any]:
     return {
         "tool": "gdb",
@@ -1634,8 +1650,14 @@ def _debugger_backtrace(
         result.update(status="unavailable", detail="gdb not found")
         return result
     result["version"] = gdb_version(gdb)
+    # The target inherits gdb's stdout, so gdb writes its own output to gdb_log through its logging
+    # file, which it opens close-on-exec. The target's output, and anything gdb prints before that
+    # file is open, goes to run_log. So nothing the target prints, nor a child it forked that
+    # outlives gdb, can pass for gdb's stop line or backtrace.
+    run_log = gdb_log.with_name(f"{gdb_log.stem}-run.log")
+    gdb_log.parent.mkdir(parents=True, exist_ok=True)
     cmd = [gdb, "-nx", "-batch"]
-    for setting in GDB_SETUP:
+    for setting in (*GDB_SETUP, *_gdb_logging_setup(result["version"], gdb_log)):
         cmd += ["-iex", setting]
     cmd += ["-ex", "run", "-ex", f"bt {GDB_MAX_FRAMES}", "--args", str(binary), str(crash_input)]
     with tempfile.TemporaryDirectory(prefix="spt-gdb-") as tmp:
@@ -1649,7 +1671,7 @@ def _debugger_backtrace(
         )
         try:
             rc, timed_out, _sig, cancelled = run_managed(
-                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=gdb_log, cancel_event=cancel_event
+                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=run_log, cancel_event=cancel_event
             )
         except OSError as exc:
             result.update(status="execution_error", detail=str(exc))
@@ -1660,9 +1682,9 @@ def _debugger_backtrace(
     if timed_out:
         result.update(status="timeout", detail=f"gdb timed out after {timeout}s")
         return result
-    # The target writes to the same log, so it can print lines shaped like gdb's. gdb stops every
-    # thread at the signal and then prints the stop and the backtrace, after all the target wrote:
-    # so only the last stop line counts, and only if the target did not exit after it.
+    # A second guard, should the target's output still reach gdb_log: gdb stops every thread at the
+    # signal and then prints the stop and the backtrace, so only the last stop line counts, and only
+    # if the target did not exit after it.
     output = read_tail_text(gdb_log)
     stops = list(GDB_STOP_RE.finditer(output))
     stop = stops[-1] if stops else None
@@ -1673,10 +1695,19 @@ def _debugger_backtrace(
         if exits:
             result.update(status="no_stop", detail="the target exited under gdb without a signal")
         else:
-            last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "")
+            # gdb's own message, else the last line of the run: gdb may fail before its log is open.
+            last = next(
+                (
+                    line.strip()
+                    for text in (output, read_tail_text(run_log))
+                    for line in reversed(text.splitlines())
+                    if line.strip()
+                ),
+                "",
+            )
             result.update(status="execution_error", detail=(last or f"gdb exited {rc}")[:200])
         return result
-    # Only gdb's own backtrace: the target's sanitizer report, printed before the stop, has indented frames.
+    # Only the backtrace after the stop, not frames gdb printed before it.
     frames = [line.strip() for line in output[stop.end():].splitlines() if re.match(r"#\d+\s", line)]
     frames = frames[:GDB_MAX_FRAMES]
     result.update(
