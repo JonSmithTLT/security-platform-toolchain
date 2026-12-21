@@ -33,12 +33,13 @@ compile_database loaded problem entries invalid_entries units units_in_scope dup
 missing_sources outside_root excluded cpp_units_skipped other_language_skipped with_arguments with_command
 preprocess attempted ok failed failure_classes missing_header error_directive unknown_option
 compiler_not_found directory_missing source_missing timeout other compiler_version output_megabytes
-analysis_failed
+analysis_failed response_file empty_output
 structs struct_types union_types anonymous_types file_scope_struct_globals of_which_static
 of_which_arrays of_which_unions file_scope_struct_pointer_globals types_with_file_scope_instance
-field_writes total direct pointer passed_pointer local_struct unresolved sites via_macro indexed
+field_writes total direct pointer local_struct unresolved sites via_macro indexed
 from_parameter from_local from_global from_member from_call from_cast from_unknown type_unknown
 by_operation assign compound increment decrement read_modify_write field_address_passed
+scalar_pointer_param_writes in_field_address_callee
 pointer_struct_types types one_instance several_instances no_instance sites_one_instance
 sites_several_instances sites_no_instance
 conditionals files lines directives per_kloc files_with_conditionals include_guards
@@ -46,7 +47,8 @@ inside_braces max_depth lines_inside_share unreadable_files
 submodules declared unit_share line_share
 raw_parse reason files_with_errors error_regions error_line_share sites_checked sites_in_error
 sites_without_function
-labels string_equals_field_read format_label_field_read string_with_offsetof fields_labelled
+labels string_equals_field_read format_label_field_read json_label_field_read string_with_offsetof
+fields_labelled
 wall_seconds analysis compiler_summed
 """.split())
 
@@ -57,7 +59,8 @@ not_importable api_mismatch no_files internal_error self_check_failed bad_config
 """.split())
 
 FAILURE_CLASSES = ("missing_header", "error_directive", "unknown_option", "compiler_not_found",
-                   "directory_missing", "source_missing", "timeout", "other")
+                   "directory_missing", "source_missing", "response_file", "empty_output", "timeout",
+                   "other")
 
 
 class CensusError(Exception):
@@ -68,12 +71,11 @@ class CensusError(Exception):
         self.code = code
 
 
-def check_counts_only(report, observed=()):
+def check_counts_only(report):
     """Fail closed unless the report holds only allowed keys, numbers and enum words.
 
-    `observed` holds words seen in the project (identifiers, path parts, string words).
-    None of them may appear in the serialized report unless it is one of the tool's own
-    words, so a real field called `units` does not fail every run.
+    Every word in the serialized report must be one of the tool's own, so no identifier,
+    path part or string from the project can appear, whatever its spelling.
     """
     def walk(value):
         if isinstance(value, dict):
@@ -99,8 +101,7 @@ def check_counts_only(report, observed=()):
     walk(report)
     text = json.dumps(report, sort_keys=True)
     words = set(re.findall(r"(?<![\w.$])[A-Za-z_$][\w$]*", text))
-    own = ALLOWED_KEYS | ALLOWED_VALUES | {"true", "false", "null"}
-    if (words - own) or (words & set(observed)) - own:
+    if words - (ALLOWED_KEYS | ALLOWED_VALUES | {"true", "false", "null"}):
         raise CensusError("self_check_failed")
     return text
 
@@ -142,7 +143,11 @@ TOKEN = re.compile(r"""(?:u8|[uUL])?"(?:\\.|[^"\\\n])*"?|(?:u8|[uUL])?'(?:\\.|[^
                    r"""|<=|>=|==|!=|&&|\|\||[*/%+\-&|^]=|\#\#|[{}()\[\];,.<>=!~?:*/%+\-&|^#]""")
 MARKER = re.compile(r'#\s*(?:line\s+)?(\d+)(?:\s+"((?:\\.|[^"\\])*)")?')
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-FORMAT_WORD = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*[=:]")
+# `name=`, `name:` and the JSON forms `"name":` once escapes are undone.
+FORMAT_WORD = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\"?\s*[=:]")
+JSON_WORD = re.compile(r"\"([A-Za-z_][A-Za-z0-9_]*)\"\s*:")
+ESCAPE = re.compile(r"\\(.)", re.S)
+ESCAPED = {"n": " ", "t": " ", "r": " ", "v": " ", "f": " ", "a": " ", "b": " ", "0": " "}
 SCALAR = (None, 0, False, None)
 
 
@@ -171,9 +176,10 @@ def literal_int(t):
 
 
 def string_text(t):
+    """The text of a string literal with simple escapes undone: `\\"` is `"`, `\\n` a space."""
     start = t.index('"') + 1 if '"' in t else 0
     end = len(t) - 1 if t.endswith('"') and len(t) > start else len(t)
-    return t[start:end]
+    return ESCAPE.sub(lambda m: ESCAPED.get(m.group(1), m.group(1)), t[start:end])
 
 
 class Unbalanced(Exception):
@@ -201,7 +207,7 @@ class Registry:
         self.escapes = set()
         self.labels = {}
         self.labelled = set()
-        self.observed = set()
+        self.escape_callees = set()
         self.raw = {}
 
     def relative(self, path):
@@ -227,8 +233,6 @@ class Registry:
                 self.ids[path] = gid
                 self.paths.append(path)
                 self.project.append(rel is not None and not self.excluded(rel))
-                if rel:
-                    self.observed.update(WORD.findall(rel))
             self.marker_ids[key] = gid
         return gid
 
@@ -348,11 +352,16 @@ class Unit:
         self.funcs = {}
         self.scopes = []
         self.nth = Counter()
-        project = reg.project
-        reg.observed.update(t for t, g in zip(self.toks, self.gids) if project[g] and is_ident(t))
-        for t, g in zip(self.toks, self.gids):
-            if project[g] and is_string(t):
-                reg.observed.update(WORD.findall(string_text(t)))
+        # Tag (`s:name`) to the definition this unit sees. Two units may define one tag
+        # differently, so a definition is keyed by where it is, and a reference keeps the
+        # tag until it crosses into the registry.
+        self.tags = {}
+        self.added_globals = []
+        self.current = None
+
+    def resolve(self, key):
+        """The definition key for a tag reference, or the key itself."""
+        return self.tags.get(key, key) if key else key
 
     # -- declarations
 
@@ -414,8 +423,15 @@ class Unit:
             i += 1
         if i < end and toks[i] == "{":
             close = self.match[i]
-            key = f"{kind}:{tag}" if tag else f"{kind}@{self.gids[i]}:{self.lines[i]}"
+            # Keyed by where it is defined: a header definition is one type in every unit
+            # that includes it, and a tag reused in two files is two types.
+            where = f"@{self.gids[i]}:{self.lines[i]}"
+            key = f"{kind}:{tag}{where}" if tag else f"{kind}{where}"
+            if tag:
+                # Registered before the members, so `struct n { struct n *next; }` finds itself.
+                self.tags[f"{kind}:{tag}"] = key
             members = self.members(i + 1, close)
+            members = {name: (self.resolve(t[0]),) + t[1:] for name, t in members.items()}
             self.reg.define(key, members, self.gids[i], self.lines[i], kind == "u", tag is None)
             return close + 1, (key, 0, False, None)
         if tag:
@@ -431,7 +447,7 @@ class Unit:
             if spec:
                 k, base, _ = spec
                 if k >= j:
-                    nested = self.reg.structs.get(base[0]) if base[0] else None
+                    nested = self.reg.structs.get(self.resolve(base[0])) if base[0] else None
                     if nested:
                         found.update(nested)
                 elif self.toks[k] != ":":
@@ -565,6 +581,7 @@ class Unit:
                     self.file_declaration(start, i)
                 start, assigned = i + 1, False
             i += 1
+        self.settle_globals()
 
     def file_declaration(self, a, b):
         spec = self.specifiers(a, b, True)
@@ -593,6 +610,13 @@ class Unit:
         identity = ("s", gid, name) if static else ("e", name)
         if identity not in self.reg.globals:
             self.reg.globals[identity] = (tref, static)
+            self.added_globals.append(identity)
+
+    def settle_globals(self):
+        """Point this unit's globals at the definitions it saw, once the whole unit is read."""
+        for identity in self.added_globals:
+            tref, static = self.reg.globals[identity]
+            self.reg.globals[identity] = ((self.resolve(tref[0]),) + tref[1:], static)
 
     def function(self, a, brace):
         spec = self.specifiers(a, brace, True)
@@ -601,12 +625,15 @@ class Unit:
         k, base, _ = spec
         rows, _ = self.declarators(k, brace, base)
         params = {}
+        self.current = None
         for name, tref, func, _, _ in rows[:1]:
             if func is not None:
                 if name:
                     self.funcs[name] = tref
+                    self.current = name
                 params = self.params(*func)
         self.body(brace, self.match[brace], params)
+        self.current = None
 
     # -- function bodies
 
@@ -764,7 +791,7 @@ class Unit:
     def member(self, tref, name):
         if tref is None or tref[0] is None:
             return None
-        found = self.reg.structs.get(tref[0])
+        found = self.reg.structs.get(self.resolve(tref[0]))
         return found.get(name) if found else None
 
     def chain(self, s, e):
@@ -934,8 +961,9 @@ class Unit:
         self.nth[base] += 1
         key = base + (self.nth[base],)
         if key not in self.reg.sites:
+            form = (form[0], form[1], self.resolve(form[2]))
             self.reg.sites[key] = (form, info["indexed"], self.toks[op_at], self.gids[op_at],
-                                   self.lines[op_at])
+                                   self.lines[op_at], self.current)
 
     def with_derefs(self, start):
         """Move start left over unary `*` operators that apply to the lvalue."""
@@ -996,8 +1024,11 @@ class Unit:
         info = self.chain(*span)
         if not info or info["derefs"] or not info["members"] or info["arrows"] or info["root"] != "global":
             return
-        if not self.call_argument(i):
+        callee = self.call_argument(i)
+        if callee is None:
             return
+        if callee:
+            self.reg.escape_callees.add(callee)
         at = info["field_at"]
         gid = self.gids[at]
         if self.reg.project[gid]:
@@ -1006,6 +1037,7 @@ class Unit:
             self.reg.escapes.add(base + (self.nth[base],))
 
     def call_argument(self, i):
+        """For `&` at i as a call argument: the callee's name, or "" if unnamed. Else None."""
         toks, match = self.toks, self.match
         p = i - 1
         if p >= 0 and toks[p] == ",":
@@ -1014,9 +1046,11 @@ class Unit:
             while p >= 0 and toks[p] not in ("(", "{", ";"):
                 p = match[p] - 1 if toks[p] in CLOSERS else p - 1
         if p <= 0 or toks[p] != "(":
-            return False
+            return None
         before = toks[p - 1]
-        return before == ")" or (is_ident(before) and before not in KEYWORDS)
+        if before == ")":
+            return ""
+        return before if is_ident(before) and before not in KEYWORDS else None
 
     # -- label signals
 
@@ -1030,15 +1064,21 @@ class Unit:
         gid, line = where
         if not self.reg.project[gid]:
             return
-        exact = {text for text in strings if WORD.fullmatch(text)}
+        # A quoted name held alone, `"\"name\""`, equals the name too.
+        exact = {text.strip(' "') for text in strings}
+        exact = {text for text in exact if WORD.fullmatch(text)}
         hits = {}
         same = exact & reads
         if same:
             hits["string_equals_field_read"] = same
-        fmt = set()
+        fmt, json_keys = set(), set()
         for text in strings:
             fmt.update(FORMAT_WORD.findall(text))
-        fmt = (fmt & reads) - same
+            json_keys.update(JSON_WORD.findall(text))
+        json_keys = (json_keys & reads) - same
+        if json_keys:
+            hits["json_label_field_read"] = json_keys
+        fmt = (fmt & reads) - same - json_keys
         if fmt:
             hits["format_label_field_read"] = fmt
         off = exact & offsets
@@ -1105,11 +1145,44 @@ def load_database(path):
     return entries, None, invalid
 
 
-DROP_FLAGS = frozenset("-c -S -E -M -MM -MD -MMD -MP -MG -save-temps --save-temps -fsyntax-only "
-                       "-fstack-usage -ftest-coverage -fprofile-arcs --coverage -pipe".split())
-DROP_WITH_VALUE = frozenset("-o -MF -MT -MQ -dumpbase -dumpdir -aux-info".split())
-DROP_PREFIXES = ("-save-temps=", "-fdump-", "-fcallgraph-info", "-fprofile-", "-fstack-usage",
-                 "-dumpbase", "-dumpdir", "-MF", "-MT", "-MQ", "-flto", "-Wl,", "-fplugin")
+# Flags that write a file, pick another output, or change what -E prints (line markers,
+# comments, macro dumps). Long GCC aliases are listed with their short forms. Every flag
+# that starts with -M is a dependency flag and is dropped.
+DROP_FLAGS = frozenset("""
+-c -S -E -P -C -CC -save-temps --save-temps -fsyntax-only -fstack-usage -ftest-coverage
+-fprofile-arcs --coverage -pipe --compile --assemble --preprocess --no-line-commands --comments
+--comments-in-macros --dependencies --user-dependencies --write-dependencies
+--write-user-dependencies --print-missing-file-dependencies
+""".split())
+DROP_WITH_VALUE = frozenset("-o --output -MF -MT -MQ -MJ -dumpbase -dumpdir -aux-info "
+                            "--serialize-diagnostics -serialize-diagnostics".split())
+DROP_PREFIXES = ("-o", "--output=", "-M", "-save-temps=", "-fdump-", "-fcallgraph-info", "-fprofile-",
+                 "-fstack-usage", "-dumpbase", "-dumpdir", "-flto", "-Wl,", "-fplugin", "-fdiagnostics-",
+                 "-ftime-trace", "--serialize-diagnostics=")
+DUMP_FLAG = re.compile(r"-d[A-Z]+\Z")
+WRITES = ("-M", "-o", "-P", "-C", "@")
+
+
+class ResponseFileError(Exception):
+    pass
+
+
+def expand_response_files(arguments, directory, depth=0):
+    """Replace each `@file` with the arguments it holds, as GCC and Clang do."""
+    out = list(arguments[:1])
+    for arg in arguments[1:]:
+        if not (arg.startswith("@") and len(arg) > 1):
+            out.append(arg)
+            continue
+        if depth >= 8:
+            raise ResponseFileError()
+        try:
+            with open(os.path.join(directory, arg[1:]), "rb") as handle:
+                inner = shlex.split(handle.read().decode("latin-1"))
+        except (OSError, ValueError):
+            raise ResponseFileError() from None
+        out.extend(expand_response_files([None] + inner, directory, depth + 1)[1:])
+    return out
 
 
 def preprocess_command(arguments, source, directory, compiler):
@@ -1120,19 +1193,23 @@ def preprocess_command(arguments, source, directory, compiler):
         return None
     kept = []
     rest = args[1:]
-    skip = False
-    for arg in rest:
+    skip = 0
+    for n, arg in enumerate(rest):
         if skip:
-            skip = False
+            skip -= 1
             continue
         if arg in DROP_WITH_VALUE:
-            skip = True
+            skip = 1
             continue
-        if arg in DROP_FLAGS or arg.startswith(DROP_PREFIXES):
+        if arg == "-Xpreprocessor" and n + 1 < len(rest):
+            value = rest[n + 1]
+            if value.startswith(WRITES):
+                # `-Xpreprocessor -MF -Xpreprocessor x.d` drops both pairs.
+                skip = 3 if value in DROP_WITH_VALUE else 1
+                continue
+        if arg in DROP_FLAGS or arg.startswith(DROP_PREFIXES) or DUMP_FLAG.match(arg):
             continue
-        if arg.startswith("-o") and len(arg) > 2:
-            continue
-        if arg.startswith("-Wp,") and "-M" in arg:
+        if arg.startswith("-Wp,") and any(part.startswith(WRITES) for part in arg.split(",")[1:]):
             continue
         if not arg.startswith("-"):
             full = os.path.normpath(os.path.join(directory, arg))
@@ -1173,8 +1250,13 @@ def failure_class(stderr):
 C_LOCALE = dict(os.environ, LC_ALL="C", LANGUAGE="C")
 
 
+LINE_MARKER = re.compile(rb'^#(?:line)? *\d+ +"', re.M)
+
+
 def run_unit(unit, timeout):
     command, directory = unit["command"], unit["directory"]
+    if unit.get("refused"):
+        return unit, None, unit["refused"]
     if not os.path.isdir(directory):
         return unit, None, "directory_missing"
     if not os.path.isfile(unit["source"]):
@@ -1190,6 +1272,10 @@ def run_unit(unit, timeout):
         return unit, None, "other"
     if result.returncode != 0:
         return unit, None, failure_class(result.stderr)
+    if not LINE_MARKER.search(result.stdout):
+        # Without line markers nothing can be tied to a project file, so a pass here would
+        # read as a unit with no field writes. Output sent elsewhere ends here too.
+        return unit, None, "empty_output"
     return unit, result.stdout, None
 
 
@@ -1308,10 +1394,6 @@ def scope_files(reg, components, unit_sources, walk_all):
     for gid, path in enumerate(reg.paths):
         if reg.project[gid] and path.endswith(C_FILES) and os.path.isfile(path):
             files.add(path)
-    for path in files:
-        rel = reg.relative(path)
-        if rel:
-            reg.observed.update(WORD.findall(rel))
     return sorted(files)
 
 
@@ -1455,6 +1537,14 @@ def census(options, log):
             counts["duplicate_entries"] += 1
             continue
         seen.add(real)
+        # A response file can hold -o, -MD, -x or the source itself, so it is read first.
+        # One that cannot be read fails the unit rather than being passed on as it is.
+        try:
+            arguments = expand_response_files(arguments, directory)
+            refused = None
+        except ResponseFileError:
+            arguments = [a for a in arguments if not a.startswith("@")]
+            refused = "response_file"
         lang = language(arguments, source)
         if lang == "cpp":
             counts["cpp_units_skipped"] += 1
@@ -1469,7 +1559,7 @@ def census(options, log):
             counts["invalid_entries"] += 1
             continue
         units.append({"directory": directory, "source": source, "real": real, "rel": rel,
-                      "command": command})
+                      "command": command, "refused": refused})
     db["invalid_entries"] += counts["invalid_entries"]
     for key in ("with_arguments", "with_command", "outside_root", "excluded", "duplicate_entries",
                 "cpp_units_skipped", "other_language_skipped", "missing_sources"):
@@ -1527,12 +1617,14 @@ def census(options, log):
     report["preprocess"] = pre
 
     tick = time.monotonic()
+    param_writes = split_param_writes(reg)
     report["structs"] = struct_counts(reg)
-    report["field_writes"], pointer_sites = write_counts(reg)
+    report["field_writes"], pointer_sites = write_counts(reg, param_writes)
     report["pointer_struct_types"] = pointer_counts(reg, pointer_sites)
     report["labels"] = {
         **{kind: sum(1 for key in reg.labels if key[2] == kind)
-           for kind in ("string_equals_field_read", "format_label_field_read", "string_with_offsetof")},
+           for kind in ("string_equals_field_read", "format_label_field_read", "json_label_field_read",
+                        "string_with_offsetof")},
         "fields_labelled": len(reg.labelled),
     }
     analysis_seconds += time.monotonic() - tick
@@ -1552,7 +1644,7 @@ def census(options, log):
                               "analysis": round(analysis_seconds, 2),
                               "raw_parse": round(raw_seconds, 2)}
     report["self_check"] = "passed"
-    return report, reg.observed
+    return report
 
 
 def struct_counts(reg):
@@ -1578,28 +1670,46 @@ ORIGINS = {"param": "from_parameter", "local": "from_local", "global": "from_glo
            "member": "from_member", "call": "from_call", "cast": "from_cast"}
 
 
-def write_counts(reg):
-    blocks = {name: Counter() for name in ("direct", "pointer", "passed_pointer", "local_struct",
-                                           "unresolved")}
+def split_param_writes(reg):
+    """Take writes through scalar pointer parameters out of the field-write sites.
+
+    `*out = 0` in any function with an `int *out` parameter has this form, so these are an
+    upper bound, not field writes. They are counted apart and left out of `total`.
+    """
+    taken = {key: value for key, value in reg.sites.items() if key[2] == "passed_pointer"}
+    for key in taken:
+        del reg.sites[key]
+    return taken
+
+
+def via_macro(reg, key, value, patterns):
+    """True when the site's source line does not show both the field and the operator."""
+    gid, line, field = key[0], key[1], key[4]
+    op_text, op_gid, op_line = value[2], value[3], value[4]
+    pattern = patterns.get(op_text)
+    if pattern is None:
+        pattern = re.compile(r"(?<![=!<>+\-*/%&|^])=(?!=)" if op_text == "=" else re.escape(op_text))
+        patterns[op_text] = pattern
+    lines = reg.lines(gid)
+    source = lines[line - 1] if 0 < line <= len(lines) else ""
+    op_lines = reg.lines(op_gid)
+    op_source = op_lines[op_line - 1] if 0 < op_line <= len(op_lines) else ""
+    has_field = field is None or re.search(r"(?<![\w$])" + re.escape(field) + r"(?![\w$])", source)
+    return not (has_field and op_gid == gid and pattern.search(op_source))
+
+
+def write_counts(reg, param_writes):
+    blocks = {name: Counter() for name in ("direct", "pointer", "local_struct", "unresolved")}
     operations = Counter()
     pointer_sites = []
-    op_patterns = {}
+    patterns = {}
     for key, value in reg.sites.items():
-        gid, line, form_name, op, field = key[:5]
-        (form, origin, skey), indexed, op_text, op_gid, op_line = value
+        form_name, op = key[2], key[3]
+        (form, origin, skey), indexed = value[0], value[1]
         block = blocks[form_name]
         block["sites"] += 1
         operations[op] += 1
-        pattern = op_patterns.get(op_text)
-        if pattern is None:
-            pattern = re.compile(r"(?<![=!<>+\-*/%&|^])=(?!=)" if op_text == "=" else re.escape(op_text))
-            op_patterns[op_text] = pattern
-        lines = reg.lines(gid)
-        source = lines[line - 1] if 0 < line <= len(lines) else ""
-        op_lines = reg.lines(op_gid)
-        op_source = op_lines[op_line - 1] if 0 < op_line <= len(op_lines) else ""
-        has_field = field is None or re.search(r"(?<![\w$])" + re.escape(field) + r"(?![\w$])", source)
-        if not (has_field and op_gid == gid and pattern.search(op_source)):
+        if via_macro(reg, key, value, patterns):
             block["via_macro"] += 1
         if indexed and form_name == "direct":
             block["indexed"] += 1
@@ -1608,14 +1718,17 @@ def write_counts(reg):
             if skey is None:
                 block["type_unknown"] += 1
             pointer_sites.append(skey)
-        if form_name == "passed_pointer" and op != "assign":
-            block["read_modify_write"] += 1
+    params = Counter()
+    for key, value in param_writes.items():
+        params["sites"] += 1
+        params["via_macro"] += via_macro(reg, key, value, patterns)
+        params["read_modify_write"] += key[3] != "assign"
+        params["in_field_address_callee"] += value[5] in reg.escape_callees
     out = {"total": sum(b["sites"] for b in blocks.values())}
     shapes = {
         "direct": ("sites", "via_macro", "indexed"),
         "pointer": ("sites", "via_macro", "from_parameter", "from_local", "from_global", "from_member",
                     "from_call", "from_cast", "from_unknown", "type_unknown"),
-        "passed_pointer": ("sites", "via_macro", "read_modify_write"),
         "local_struct": ("sites", "via_macro"),
         "unresolved": ("sites", "via_macro"),
     }
@@ -1623,6 +1736,8 @@ def write_counts(reg):
         out[name] = {key: blocks[name][key] for key in keys}
     out["by_operation"] = {op: operations[op] for op in ("assign", "compound", "increment", "decrement")}
     out["field_address_passed"] = len(reg.escapes)
+    out["scalar_pointer_param_writes"] = {
+        key: params[key] for key in ("sites", "via_macro", "read_modify_write", "in_field_address_callee")}
     return out, pointer_sites
 
 
@@ -1753,9 +1868,15 @@ def load_config(path):
     return data
 
 
+class Arguments(argparse.ArgumentParser):
+    """An argument error is a code too: argparse would echo the argument back."""
+
+    def error(self, message):
+        raise CensusError("bad_arguments")
+
+
 def parse_args(argv):
-    parser = argparse.ArgumentParser(
-        description="Count field-write forms in one C component. Prints counts only.")
+    parser = Arguments(description="Count field-write forms in one C component. Prints counts only.")
     parser.add_argument("--root", default=".", help="repository root (default: current directory)")
     parser.add_argument("--compile-commands", help="compile database (default: ROOT/compile_commands.json)")
     parser.add_argument("--component", action="append",
@@ -1770,12 +1891,12 @@ def parse_args(argv):
 
 
 def main(argv=None):
-    options = parse_args(argv)
-    log = None if options.quiet else (lambda text: print(text, file=sys.stderr, flush=True))
     try:
+        options = parse_args(argv)
+        log = None if options.quiet else (lambda text: print(text, file=sys.stderr, flush=True))
         options.config_data = load_config(options.config)
-        report, observed = census(options, log)
-        text = check_counts_only(report, observed)
+        report = census(options, log)
+        text = check_counts_only(report)
     except CensusError as problem:
         print(f"census: {problem.code}", file=sys.stderr)
         return 2
