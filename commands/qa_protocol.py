@@ -1175,10 +1175,27 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             report["campaign"] = campaign_record
             report["cancelled"] = cancelled
             report["stop_reason"] = stop_reason
-            tool_result["summary"].update(total=failure_count, high=failure_count)
+            report["target_unreachable"] = target_unreachable
             notes: list[str] = []
             if exhausted:
                 notes.append("no case left: the campaign is exhausted")
+            high = failure_count
+            if target_unreachable:
+                # Not yet a job failure (that needs a liveness check), but a reader of the status, the
+                # message or the findings must still see it.
+                notes.append("target unreachable at the end: it stopped accepting connections")
+                tool_result["findings"].append({
+                    "id": "target-unreachable",
+                    "title": "The target stopped accepting connections",
+                    "severity": "high",
+                    "confidence": "medium",
+                    "rule_id": "target-unreachable",
+                    "message": f"boofuzz could not connect to {args.host}:{port} when the run ended "
+                    f"({int(summary_data.get('connect_retries', 0))} failed connects). The target may have "
+                    "crashed or hung; raw/target.log holds its output when SPT started it.",
+                })
+                high += 1
+            tool_result["summary"].update(total=high, high=high)
             report.update(
                 status="success",
                 exit_code=0,

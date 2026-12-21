@@ -432,6 +432,19 @@ def test_a_target_that_stopped_answering_is_reported(tmp_path, monkeypatch, fake
     assert rc == 0 and report["stop_reason"] == "completed"
     assert camp["target_unreachable"] is True and camp["connect_retries"] == 12
     assert beats[-1]["state"] == "completed" and beats[-1]["target_unreachable"] is True
+    # The job does not fail yet, but its report and findings say so.
+    assert report["target_unreachable"] is True and "target unreachable" in report["message"]
+    result = json.loads((tmp_path / "art-0/results/protocol-fuzzing/tool-result.json").read_text(encoding="utf-8"))
+    assert [f["id"] for f in result["findings"]] == ["target-unreachable"]
+    assert "12 failed connects" in result["findings"][0]["message"]
+    assert result["summary"]["high"] == 1 + camp["failure_count"] and result["summary"]["total"] == result["summary"]["high"]
+
+
+def test_a_reachable_target_adds_no_finding(tmp_path, monkeypatch, fake_child):
+    rc, report, camp, _beats = _run(tmp_path, monkeypatch, [])
+    assert rc == 0 and report["target_unreachable"] is False and "unreachable" not in report["message"]
+    result = json.loads((tmp_path / "art-0/results/protocol-fuzzing/tool-result.json").read_text(encoding="utf-8"))
+    assert result["findings"] == [] and result["summary"]["high"] == camp["failure_count"] == 1
 
 
 def test_a_used_artifacts_dir_still_ends_with_an_error_heartbeat(tmp_path, monkeypatch, fake_child):
