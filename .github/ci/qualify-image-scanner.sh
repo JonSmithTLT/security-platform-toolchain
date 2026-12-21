@@ -136,6 +136,11 @@ jq -e 'any(.matches[]; .artifact.name == "requests" and .artifact.version == "2.
     || fail "findings: the raw report has no fixable match for requests 2.31.0"
 echo "PASS findings: requests 2.31.0 is in the matches, with a fix"
 
+# A zero warning limit makes the baked database old enough to warn, but it still scans.
+run warn 10 "$findings" '.grype_db_freshness == "warn" and (.warning | test("more than 0 days ago"))
+    and .finding_count >= 1 and .results.database.warn_after_days == 0' \
+    IMAGE_SCAN_DB_WARN_DAYS=0
+
 run missing-target 20 "$clean" '(.reason | test("^grype failed")) and .grype_db_freshness == "ok"' \
     IMAGE_SCAN_TARGET=/workspace/does-not-exist
 run too-old 20 "$findings" '.grype_db_freshness == "too_old" and (.grype_db_built | length > 0)

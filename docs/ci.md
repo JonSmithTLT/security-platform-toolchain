@@ -157,14 +157,17 @@ so it needs internet access:
 - a `requirements.txt` with `requests==2.31.0` gives 10, and `requests` is in
   the matches with a fix. The database changes every day, so the check counts
   at least one match, not an exact number;
+- the same target with `IMAGE_SCAN_DB_WARN_DAYS=0` still gives 10, with
+  `grype_db_freshness` set to `warn` and a `warning` in the job report;
 - a target that does not exist, `IMAGE_SCAN_DB_MAX_AGE_DAYS=0`, a limit that
   is not a number, and a database folder with no database each give 20 and a
   reason. Grype does not run for the last three.
 
-Every scan also checks the database fields in the job report:
-`grype_db_built`, `grype_db_freshness` (`ok` for the baked database, `too_old`
-at the zero limit), `grype_db_schema`, `grype_db_archive_sha256`,
-`finding_count` and `fixable_count`, and `results.fixable`.
+The clean and findings cases also check `grype_db_built`,
+`grype_db_freshness`, `grype_db_schema`, `grype_db_archive_sha256`,
+`finding_count`, `fixable_count` and `results.fixable` in the job report. The
+cases that do not scan check the reason, and that the database fields are
+absent when no database was read.
 
 **OSV scanner build and offline scans**, from the
 [OSV scanner workflow](../.github/workflows/osv-scanner-qualification.yml)
