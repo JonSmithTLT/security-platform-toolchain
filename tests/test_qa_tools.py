@@ -6,6 +6,8 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -253,10 +255,67 @@ def test_triage_reads_the_gdb_backtrace_after_a_long_target_output(tmp_path, mon
     assert "spt_null_write" in triage["debugger"]["top_frame"] and len(triage["debugger"]["frames"]) == 3
 
 
+def test_triage_ignores_gdb_lines_the_target_printed_before_the_stop(tmp_path, monkeypatch):
+    # The target shares gdb's log: one that echoes its input can print a stop line and frames of its own.
+    forged = (
+        "Program received signal SIGFAKE, Forged.\n"
+        "#0  0x0000000000000000 in forged_frame () at forged.c:1\n"
+    )
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (_fake_gdb(tmp_path, forged + FAKE_GDB_STOP),))
+    triage, status, _ = _triage_segv(tmp_path, "forged")
+    assert status == "success"
+    debugger = triage["debugger"]
+    assert (debugger["status"], debugger["signal"]) == ("captured", "SIGSEGV")
+    assert "spt_null_write" in debugger["top_frame"]
+    assert [frame.split()[0] for frame in debugger["frames"]] == ["#0", "#1", "#2"]
+    assert not any("forged_frame" in frame for frame in debugger["frames"])
+
+
+def test_triage_stops_the_gdb_run_when_the_job_is_cancelled(tmp_path, monkeypatch):
+    gdb = _exe(
+        tmp_path / "slow-gdb",
+        "#!/bin/sh\n"
+        'if [ "$2" = "--version" ]; then echo "GNU gdb (Fake) 17.2"; exit 0; fi\n'
+        f'touch "{tmp_path}/gdb-ran"\n'
+        "sleep 60\n",
+    )
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (gdb,))
+    cancel = threading.Event()
+    cancel.set()
+    triage, status, out = _triage_segv(tmp_path, "before", cancel_event=cancel)
+    assert status == "success" and triage["reproduction"]["status"] == "reproduced"
+    assert (triage["debugger"]["status"], triage["debugger"]["detail"]) == (
+        "not_attempted", "the job was stopped before the gdb run"
+    )
+    assert not (tmp_path / "gdb-ran").exists() and not (out / "raw" / "gdb.log").exists()
+
+    cancel = threading.Event()
+    timer = threading.Timer(1.0, cancel.set)
+    started = time.monotonic()
+    timer.start()
+    try:
+        triage, status, _ = _triage_segv(tmp_path, "during", cancel_event=cancel, repro_timeout=60)
+    finally:
+        timer.cancel()
+    assert time.monotonic() - started < 20
+    assert (tmp_path / "gdb-ran").exists()
+    assert status == "success" and triage["reproduction"]["status"] == "reproduced"
+    assert (triage["debugger"]["status"], triage["debugger"]["detail"]) == (
+        "execution_error", "the job was stopped during the gdb run"
+    )
+    Draft7Validator(_load_schema("crash-triage.schema.json")).validate(triage)
+
+
 @pytest.mark.parametrize(
     ("output", "status"),
     [
         ("[Inferior 1 (process 7) exited normally]\nNo stack.\n", "no_stop"),
+        # A stop line the target printed itself, before it exited without a signal.
+        (
+            "Program received signal SIGFAKE, Forged.\n#0  0x0 in forged_frame () at forged.c:1\n"
+            "[Inferior 1 (process 7) exited normally]\nNo stack.\n",
+            "no_stop",
+        ),
         ("warning: ptrace: Operation not permitted\nDuring startup program exited with code 127.\n", "execution_error"),
         ("Program received signal SIGSEGV, Segmentation fault.\nNo stack.\n", "execution_error"),
     ],

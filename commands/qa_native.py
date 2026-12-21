@@ -259,6 +259,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         repro_timeout=args.repro_timeout,
                         require_repro=args.require_repro,
                         gdb_backtrace=not args.no_gdb,
+                        cancel_event=cancel_event,
                         raw_dir=raw_dir,
                         normalized_dir=normalized_dir,
                         report_dir=report_dir,

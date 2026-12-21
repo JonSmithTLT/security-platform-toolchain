@@ -1613,11 +1613,21 @@ def _debugger_skipped(detail: str) -> dict[str, Any]:
     }
 
 
-def _debugger_backtrace(binary: Path, crash_input: Path, gdb_log: Path, *, timeout: int) -> dict[str, Any]:
+def _debugger_backtrace(
+    binary: Path,
+    crash_input: Path,
+    gdb_log: Path,
+    *,
+    timeout: int,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
     """Run the crashing input once under gdb and keep the backtrace where the target stopped.
 
     The result is extra evidence: it never changes the triage status, the frames from the log or the hashes.
+    A set cancel_event skips the run, or ends it if it has started.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return _debugger_skipped("the job was stopped before the gdb run")
     result = _debugger_skipped("")
     gdb = find_gdb()
     if not gdb:
@@ -1638,20 +1648,29 @@ def _debugger_backtrace(binary: Path, crash_input: Path, gdb_log: Path, *, timeo
             },
         )
         try:
-            rc, timed_out, _sig, _cancelled = run_managed(
-                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=gdb_log
+            rc, timed_out, _sig, cancelled = run_managed(
+                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=gdb_log, cancel_event=cancel_event
             )
         except OSError as exc:
             result.update(status="execution_error", detail=str(exc))
             return result
+    if cancelled:
+        result.update(status="execution_error", detail="the job was stopped during the gdb run")
+        return result
     if timed_out:
         result.update(status="timeout", detail=f"gdb timed out after {timeout}s")
         return result
-    # gdb prints the stop and the backtrace last, after whatever the target printed.
+    # The target writes to the same log, so it can print lines shaped like gdb's. gdb stops every
+    # thread at the signal and then prints the stop and the backtrace, after all the target wrote:
+    # so only the last stop line counts, and only if the target did not exit after it.
     output = read_tail_text(gdb_log)
-    stop = GDB_STOP_RE.search(output)
+    stops = list(GDB_STOP_RE.finditer(output))
+    stop = stops[-1] if stops else None
+    exits = list(GDB_EXIT_RE.finditer(output))
+    if stop is not None and exits and exits[-1].start() > stop.start():
+        stop = None
     if stop is None:
-        if GDB_EXIT_RE.search(output):
+        if exits:
             result.update(status="no_stop", detail="the target exited under gdb without a signal")
         else:
             last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "")
@@ -1678,6 +1697,7 @@ def triage_crash_log(
     repro_timeout: int = DEFAULT_TIMEOUT_SECONDS,
     require_repro: bool = False,
     gdb_backtrace: bool = True,
+    cancel_event: threading.Event | None = None,
     raw_dir: Path,
     normalized_dir: Path,
     report_dir: Path,
@@ -1686,6 +1706,7 @@ def triage_crash_log(
     """Deterministically classify a saved crash log with explicit reproduction state.
 
     A reproduced crash also runs once under gdb (see _debugger_backtrace) unless gdb_backtrace is False.
+    cancel_event stops only the gdb run: the reproduction run does not take it.
     """
     if log_path.is_symlink() or not log_path.is_file():
         raise QAToolError("LOG_MISSING", f"Crash log not found or symlink: {log_path}")
@@ -1737,7 +1758,9 @@ def triage_crash_log(
         debugger = _debugger_skipped("turned off with --no-gdb")
     else:
         assert binary_path is not None and crash_input_path is not None
-        debugger = _debugger_backtrace(binary_path, crash_input_path, raw_dir / "gdb.log", timeout=repro_timeout)
+        debugger = _debugger_backtrace(
+            binary_path, crash_input_path, raw_dir / "gdb.log", timeout=repro_timeout, cancel_event=cancel_event
+        )
 
     if parsed["parse_status"] == "parsed" and parsed["top_frame"]:
         confidence = "high" if parsed["source_location"] else "medium"
