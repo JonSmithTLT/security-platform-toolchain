@@ -5,8 +5,9 @@ umask 077
 work="${RUNNER_TEMP:?}/spt-ui"
 carrier=localhost/spt-frontend-build:1
 browser=localhost/spt-frontend-browser:1
-# Linux amd64 manifest of the Playwright 1.59.1 Noble image.
-runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
+# Linux amd64 manifest of the Playwright 1.66.1 Noble image (tag v1.66.1-noble, read 2026-12-21).
+# Keep it equal to the playwright version in requirements/frontend/package-lock.json.
+runtime=mcr.microsoft.com/playwright@sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e
 
 pack() {
     local name=$1

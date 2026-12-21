@@ -27,7 +27,7 @@ ALTERNATES = (
     "images/protocol-fuzzing/Dockerfile.rocky8",
     "images/python-runtime/Dockerfile.offline",
 )
-BROWSER = "mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645"
+BROWSER = "mcr.microsoft.com/playwright@sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e"
 EVIDENCE = ("sbom", "image-scanner", "secrets", "osv-scanner")
 DUTIES = (".github/workflows/ci.yml", "make test", "make verify-offline")
 

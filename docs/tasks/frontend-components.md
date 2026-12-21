@@ -72,11 +72,11 @@ installed files, build output and the engine's own storage and scratch.
 ## Send the optional browser when needed
 
 Use the same reviewed source and sender settings. This Linux amd64 runtime
-matches the example's Playwright 1.59.1 lock. Chromium revision 1217 is the
+matches the example's Playwright 1.66.1 lock. Chromium revision 1260 is the
 only browser checked. The image contains other browsers too.
 
 ```bash
-runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
+runtime=mcr.microsoft.com/playwright@sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e
 "$engine" pull "$runtime"
 "$engine" tag "$("$engine" image inspect --format '{{.Id}}' "$runtime")" localhost/spt-frontend-browser:1
 "${pack[@]}" frontend-browser --engine "$engine" --version 1 --build-version 1 \

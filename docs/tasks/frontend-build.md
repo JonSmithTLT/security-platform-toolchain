@@ -44,12 +44,12 @@ git archive -o "$delivery/receiver.tar" HEAD -- scripts/qualify_frontend.py \
 (cd "$delivery" && sha256sum node.tar node.id receiver.tar > node.sha256)
 ```
 
-For the optional Linux amd64 Playwright 1.59.1 runtime, stage Chromium
-revision 1217 together with its OS libraries and fonts. The image contains
+For the optional Linux amd64 Playwright 1.66.1 runtime, stage Chromium
+revision 1260 together with its OS libraries and fonts. The image contains
 additional browsers. Only Chromium is exercised.
 
 ```bash
-runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
+runtime=mcr.microsoft.com/playwright@sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e
 browser=localhost/spt-ui-browser:example-1
 "$engine" pull "$runtime"
 "$engine" tag "$("$engine" image inspect --format '{{.Id}}' "$runtime")" "$browser"
