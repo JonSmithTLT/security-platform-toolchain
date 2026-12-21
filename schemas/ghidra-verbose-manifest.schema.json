@@ -1,0 +1,197 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/JonSmithTLT/security-platform-toolchain/schemas/ghidra-verbose-manifest.schema.json",
+  "title": "Ghidra verbose export manifest (spt.ghidra-verbose/1-draft)",
+  "description": "manifest.json of a finished verbose export. It is written only when every selected item has a record. #/definitions/checkpoint describes checkpoint.json, which the reader uses to resume. Changes within 1-draft are additive.",
+  "type": "object",
+  "required": [
+    "format", "state", "created", "program", "tools", "options", "identity", "identity_sha256",
+    "fingerprint", "kinds", "counts", "timeouts", "errors", "parts", "runs", "record_schema"
+  ],
+  "properties": {
+    "format": {"const": "spt.ghidra-verbose/1-draft"},
+    "state": {"const": "complete"},
+    "created": {"type": "string", "minLength": 1},
+    "program": {
+      "type": "object",
+      "required": ["name", "file_name", "sha256", "size", "format", "language", "compiler", "processor",
+                   "image_base", "function_count", "tools"],
+      "properties": {
+        "sha256": {"$ref": "#/definitions/sha256"},
+        "size": {"type": "integer", "minimum": 1},
+        "function_count": {"type": "integer", "minimum": 0}
+      }
+    },
+    "tools": {
+      "type": "object",
+      "required": ["reader", "build_sha256", "profile_sha256", "ghidra", "java", "python"],
+      "properties": {
+        "reader": {"type": "string"},
+        "build_sha256": {"$ref": "#/definitions/sha256"},
+        "profile_sha256": {"anyOf": [{"$ref": "#/definitions/sha256"}, {"type": "null"}]},
+        "ghidra": {"type": "string"},
+        "java": {"type": "string"},
+        "python": {"type": "string"}
+      }
+    },
+    "options": {
+      "type": "object",
+      "required": ["kinds", "function_seconds", "total_seconds", "checkpoint_every", "heartbeat_seconds",
+                   "part_mib", "analysis", "analysis_seconds", "stall_function"],
+      "properties": {
+        "kinds": {"$ref": "#/definitions/kinds"},
+        "function_seconds": {"type": "number", "minimum": 1},
+        "total_seconds": {"type": "integer", "minimum": 60},
+        "checkpoint_every": {"type": "integer", "minimum": 1},
+        "heartbeat_seconds": {"type": "integer", "minimum": 1},
+        "part_mib": {"type": "integer", "minimum": 1},
+        "analysis": {"enum": ["enabled", "disabled"]},
+        "analysis_seconds": {"type": "integer", "minimum": 10},
+        "stall_function": {"type": ["string", "null"]}
+      }
+    },
+    "identity": {"$ref": "#/definitions/identity"},
+    "identity_sha256": {"$ref": "#/definitions/sha256"},
+    "fingerprint": {"$ref": "#/definitions/sha256"},
+    "kinds": {"$ref": "#/definitions/kinds"},
+    "counts": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/definitions/kind"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["total", "complete", "timed_out", "error"],
+        "additionalProperties": {"type": "integer", "minimum": 0}
+      }
+    },
+    "timeouts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "id", "name", "stage"],
+        "properties": {"kind": {"$ref": "#/definitions/kind"}, "id": {"type": "string"},
+                       "name": {"type": "string"}, "stage": {"type": "string"}}
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "id", "name", "stage", "type"],
+        "properties": {"kind": {"$ref": "#/definitions/kind"}, "id": {"type": "string"},
+                       "name": {"type": "string"}, "stage": {"type": "string"}, "type": {"type": "string"}}
+      }
+    },
+    "parts": {"type": "array", "items": {"$ref": "#/definitions/part"}},
+    "runs": {"$ref": "#/definitions/runs"},
+    "record_schema": {"const": "schemas/ghidra-verbose-record.schema.json"}
+  },
+  "definitions": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "kind": {"enum": ["data_type", "string", "global", "function"]},
+    "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/kind"}},
+    "count_by_kind": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/definitions/kind"},
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
+    "identity": {
+      "type": "object",
+      "required": ["format", "program", "kinds", "function_seconds", "analysis", "reader", "ghidra"],
+      "properties": {
+        "format": {"const": "spt.ghidra-verbose/1-draft"},
+        "program": {
+          "type": "object",
+          "required": ["sha256", "size"],
+          "properties": {"sha256": {"$ref": "#/definitions/sha256"}, "size": {"type": "integer", "minimum": 1}}
+        },
+        "kinds": {"$ref": "#/definitions/kinds"},
+        "function_seconds": {"type": "number"},
+        "analysis": {"enum": ["enabled", "disabled"]},
+        "reader": {
+          "type": "object",
+          "required": ["version", "build_sha256"],
+          "properties": {"version": {"type": "string"}, "build_sha256": {"$ref": "#/definitions/sha256"}}
+        },
+        "ghidra": {"type": "string"}
+      }
+    },
+    "part": {
+      "type": "object",
+      "required": ["path", "kind", "records", "bytes", "sha256"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^records/(data_type|string|global|function)-[0-9]{5}\\.jsonl$"},
+        "kind": {"$ref": "#/definitions/kind"},
+        "records": {"type": "integer", "minimum": 0},
+        "bytes": {"type": "integer", "minimum": 0},
+        "sha256": {"$ref": "#/definitions/sha256"}
+      }
+    },
+    "runs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["started", "resumed_from"],
+        "properties": {
+          "started": {"type": "string"},
+          "resumed_from": {
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "required": ["kind", "index"],
+                "properties": {
+                  "kind": {"anyOf": [{"$ref": "#/definitions/kind"}, {"type": "null"}]},
+                  "index": {"type": "integer", "minimum": 0}
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "required": [
+        "format", "export_format", "identity", "identity_sha256", "fingerprint", "kinds", "totals", "done",
+        "next", "parts", "state", "stop_reason", "sequence", "runs", "program", "updated"
+      ],
+      "properties": {
+        "format": {"const": "spt.ghidra-verbose-checkpoint/1-draft"},
+        "export_format": {"const": "spt.ghidra-verbose/1-draft"},
+        "identity": {"$ref": "#/definitions/identity"},
+        "identity_sha256": {"$ref": "#/definitions/sha256"},
+        "fingerprint": {"$ref": "#/definitions/sha256"},
+        "kinds": {"$ref": "#/definitions/kinds"},
+        "totals": {"$ref": "#/definitions/count_by_kind"},
+        "done": {"$ref": "#/definitions/count_by_kind"},
+        "next": {
+          "type": "object",
+          "required": ["kind", "index"],
+          "properties": {
+            "kind": {"anyOf": [{"$ref": "#/definitions/kind"}, {"type": "null"}]},
+            "index": {"type": "integer", "minimum": 0}
+          }
+        },
+        "parts": {"type": "array", "items": {"$ref": "#/definitions/part"}},
+        "state": {"enum": ["running", "stopped", "complete"]},
+        "stop_reason": {"enum": [null, "total_limit"]},
+        "sequence": {"type": "integer", "minimum": 1},
+        "runs": {"$ref": "#/definitions/runs"},
+        "program": {
+          "type": "object",
+          "required": ["name", "sha256", "format", "language", "compiler", "processor", "image_base",
+                       "function_count", "tools"],
+          "properties": {
+            "tools": {
+              "type": "object",
+              "required": ["ghidra", "java"],
+              "properties": {"ghidra": {"type": "string"}, "java": {"type": "string"}}
+            }
+          }
+        },
+        "updated": {"type": "string"}
+      }
+    }
+  }
+}
