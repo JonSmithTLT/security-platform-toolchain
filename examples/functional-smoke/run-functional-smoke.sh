@@ -70,6 +70,20 @@ finalize_artifacts() {
         emit-artifact-manifest --artifacts-dir /artifacts --job-id "functional-${name}"
 }
 
+# Run a file job from this checkout inside the Python runtime image, as the host user.
+# The job writes its own report and manifest. Let the validator image read them.
+file_job() {
+    local name="$1"
+    shift
+    docker run --rm --network none --user "${HOST_UID}:${HOST_GID}" \
+        -e JOB_ID="functional-${name}" \
+        -v "${ROOT_DIR}:${ROOT_DIR}:ro" \
+        -v "${OUT_DIR}:${OUT_DIR}" \
+        "$(image python-runtime)" \
+        python3 -I -B "${ROOT_DIR}/scripts/file_jobs.py" "$@" --artifacts "${OUT_DIR}/${name}"
+    chmod -R a+rwX "${OUT_DIR}/${name}"
+}
+
 assert_contract() {
     local name="$1"
     local dir="$2"
@@ -101,7 +115,6 @@ covered:
   python-wheelhouse-py311
   python-runtime
   schema-validator
-  result-normalizers
   c-cpp-analysis
   coverage-tools
   harness-builder
@@ -115,13 +128,9 @@ covered:
   image-scanner
   re-lightweight
   yara
-  intel-ingest
-  rag-indexer
-  diff-impact
   dependency-review
   ghidra-base
   ghidra-mcp
-  eval-runner
   gitnexus
   semgrep
   corpus-tools
@@ -130,6 +139,13 @@ covered:
 not-covered-in-functional-smoke:
   codeql
   ghidra-exporter
+
+covered-by-file-jobs-in-python-runtime:
+  normalizers (convert)
+  intel-ingest (export)
+  rag-indexer (index)
+  diff-impact (diff)
+  eval-runner (eval)
 
 notes:
   ghidra-base is exercised indirectly through ghidra-mcp.
@@ -312,17 +328,8 @@ assert_contract semgrep "${OUT_DIR}/semgrep"
 assert_file "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json"
 assert_json_number_gt "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json" "len(data.get('results', []))" 0
 
-log "Result normalizer converts Semgrep JSON"
-mkdir -p "${OUT_DIR}/normalizers"
-docker run --rm --network none \
-    -e JOB_ID=functional-normalizers \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e NORMALIZER_INPUT=/incoming/results/semgrep/raw/semgrep.json \
-    -e NORMALIZER_OUTPUT=/artifacts/results/semgrep/tool-result.json \
-    -v "${OUT_DIR}/semgrep:/incoming:ro" \
-    -v "${OUT_DIR}/normalizers:/artifacts" \
-    "$(image result-normalizers)"
-finalize_artifacts normalizers "${OUT_DIR}/normalizers"
+log "The convert file job converts Semgrep JSON"
+file_job normalizers convert --input "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json"
 assert_contract normalizers "${OUT_DIR}/normalizers"
 assert_file "${OUT_DIR}/normalizers/results/semgrep/tool-result.json"
 assert_json_number_gt "${OUT_DIR}/normalizers/results/semgrep/tool-result.json" "len(data.get('findings', []))" 0
@@ -593,43 +600,19 @@ finalize_artifacts re-lightweight "${OUT_DIR}/re-lightweight"
 assert_contract re-lightweight "${OUT_DIR}/re-lightweight"
 assert_file "${OUT_DIR}/re-lightweight/results/re-lightweight/raw/inventory.jsonl"
 
-log "Intel ingest creates chunks"
-mkdir -p "${OUT_DIR}/intel-ingest"
-docker run --rm --network none \
-    -e JOB_ID=functional-intel-ingest \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e INTEL_INPUT=/intel \
-    -e INTEL_DATASET=demo \
-    -e INTEL_VERSION=smoke \
-    -v "${OUT_DIR}/intel:/intel:ro" \
-    -v "${OUT_DIR}/intel-ingest:/artifacts" \
-    "$(image intel-ingest)"
-finalize_artifacts intel-ingest "${OUT_DIR}/intel-ingest"
+log "The export file job creates chunks"
+file_job intel-ingest export --input "${OUT_DIR}/intel" --dataset demo --version smoke
 assert_contract intel-ingest "${OUT_DIR}/intel-ingest"
-assert_file "${OUT_DIR}/intel-ingest/results/intel-ingest/raw/chunks.jsonl"
+chunks="${OUT_DIR}/intel-ingest/results/intel-ingest/raw/chunks.jsonl"
+assert_file "${chunks}"
 
-log "RAG indexer creates SQLite FTS index"
-mkdir -p "${OUT_DIR}/rag-indexer"
-docker run --rm --network none \
-    -e JOB_ID=functional-rag-indexer \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e RAG_INPUT=/input/chunks.jsonl \
-    -v "${OUT_DIR}/intel-ingest/results/intel-ingest/raw/chunks.jsonl:/input/chunks.jsonl:ro" \
-    -v "${OUT_DIR}/rag-indexer:/artifacts" \
-    "$(image rag-indexer)"
-finalize_artifacts rag-indexer "${OUT_DIR}/rag-indexer"
+log "The index file job creates a SQLite FTS index"
+file_job rag-indexer index --input "${chunks}" --chunks-sha256 "$(sha256sum "${chunks}" | cut -d' ' -f1)"
 assert_contract rag-indexer "${OUT_DIR}/rag-indexer"
 assert_file "${OUT_DIR}/rag-indexer/results/rag-indexer/raw/rag-index.sqlite"
 
-log "Diff impact inventories a source-only fixture"
-mkdir -p "${OUT_DIR}/diff-impact"
-docker run --rm --network none \
-    -e JOB_ID=functional-diff-impact \
-    -e ARTIFACTS_DIR=/artifacts \
-    -v "${FIXTURE_DIR}:/workspace:ro" \
-    -v "${OUT_DIR}/diff-impact:/artifacts" \
-    "$(image diff-impact)"
-finalize_artifacts diff-impact "${OUT_DIR}/diff-impact"
+log "The diff file job inventories a source-only fixture"
+file_job diff-impact diff --input "${FIXTURE_DIR}"
 assert_contract diff-impact "${OUT_DIR}/diff-impact"
 assert_file "${OUT_DIR}/diff-impact/results/diff-impact/raw/impact.json"
 
@@ -715,17 +698,8 @@ docker run --rm --network none \
     "$(image base)" \
     python3 -c "import json; data=json.load(open('/check.json')); assert data['source_repo'] == 'https://github.com/abhigyanpatwari/GitNexus', data; assert data['source_ref'] and data['source_ref'] != 'unknown', data; assert 'source_commit' in data, data; assert data['package_name'] == 'gitnexus', data; assert data['package_version'], data; assert data['cli_entrypoint_exists'] is True, data; assert data['source_present'] is True, data; assert data['dependencies_present'] is True, data"
 
-log "Eval runner executes file-content eval"
-mkdir -p "${OUT_DIR}/eval-runner"
-docker run --rm --network none \
-    -e JOB_ID=functional-eval-runner \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e EVAL_CASES=/eval/cases.jsonl \
-    -v "${OUT_DIR}/eval:/eval:ro" \
-    -v "${OUT_DIR}/intel:${OUT_DIR}/intel:ro" \
-    -v "${OUT_DIR}/eval-runner:/artifacts" \
-    "$(image eval-runner)"
-finalize_artifacts eval-runner "${OUT_DIR}/eval-runner"
+log "The eval file job checks file content"
+file_job eval-runner eval --cases "${OUT_DIR}/eval/cases.jsonl"
 assert_contract eval-runner "${OUT_DIR}/eval-runner"
 assert_file "${OUT_DIR}/eval-runner/results/eval-runner/raw/eval-results.json"
 

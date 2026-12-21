@@ -1,4 +1,4 @@
-"""Exercise the file delivery against saved synthetic reports and the image contract."""
+"""Exercise the file delivery against saved synthetic reports and the worker it reuses."""
 
 import json
 import os
@@ -95,14 +95,21 @@ def test_batch_converts_golden_reports_and_retains_every_input(tmp_path):
         compare(read(fixture / "expected.json"), read(out / "results" / fixture.name / "tool-result.json"))
 
 
-def test_codeql_key_matches_installed_image_contract(tmp_path, installed):
+def test_codeql_key_matches_the_worker(tmp_path):
     source = tmp_path / "sample/raw/input.json"
     source.parent.mkdir(parents=True)
     source.write_text(SAMPLE, encoding="utf-8")
-    old, new = tmp_path / "image", tmp_path / "files"
+    old, new = tmp_path / "worker", tmp_path / "files"
     per_tool = Path("results/sample/tool-result.json")
-    installed("run-result-normalizers", old, "sample", NORMALIZER_FORMAT="codeql",
-              NORMALIZER_INPUT=str(source), NORMALIZER_OUTPUT=str(old / per_tool))
+    # Call the worker with the arguments the retired image wrapper passed.
+    (old / SUMMARY).parent.mkdir(parents=True)
+    subprocess.run(
+        [sys.executable, "-I", "-B", ROOT / "images/result-normalizers/result-normalizers.py",
+         "--input", source, "--format", "codeql", "--summary-out", old / SUMMARY,
+         "--aggregate-out", old / RESULT / "tool-result.json", "--output", old / per_tool,
+         "--sarif-out", old / SARIF],
+        cwd=tmp_path, check=True, capture_output=True, timeout=20,
+    )
     summary = convert(source, new, "codeql")
     for path in (per_tool, RESULT / "tool-result.json", SARIF):
         assert read(old / path) == read(new / path)

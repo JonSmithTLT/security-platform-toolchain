@@ -82,5 +82,5 @@ Expect a nonzero exit, `status=failure`, an error in the tool result
 and no count or raw list. Check local history, file permissions and path
 encoding. Paths containing a line break cannot fit the text format.
 Select a fresh destination before retrying. A missing job report or a
-report from an earlier run cannot prove a clean tree. The original
-`run-diff-impact` image command remains available.
+report from an earlier run cannot prove a clean tree. This job replaces
+the retired `run-diff-impact` image. See [MIGRATING-1.0.md](../../MIGRATING-1.0.md).

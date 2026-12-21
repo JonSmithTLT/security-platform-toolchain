@@ -12,11 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
     base python-wheelhouse-py311 frontend-node-toolchain python-runtime
-    schema-validator result-normalizers c-cpp-analysis coverage-tools harness-builder
+    schema-validator c-cpp-analysis coverage-tools harness-builder
     fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets
-    image-scanner re-lightweight yara intel-ingest rag-indexer diff-impact
-    dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner gitnexus
-    semgrep codeql corpus-tools symbolic
+    image-scanner re-lightweight yara dependency-review ghidra-base ghidra-exporter
+    ghidra-mcp gitnexus semgrep codeql corpus-tools symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 ALTERNATES = (

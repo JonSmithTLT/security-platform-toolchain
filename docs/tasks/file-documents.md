@@ -119,6 +119,6 @@ lookup, so include verification in timing large collections.
   or transfer the chunks to a prepared host.
 - After an update, keep using the previous database and hash pair until
   a known hit and miss pass on the replacement. Roll back by selecting
-  the previous pair and database. Original `run-intel-ingest`,
-  `run-rag-indexer` and `search-documents` remain available in their
-  respective images.
+  the previous pair and database. These jobs replace the retired
+  `run-intel-ingest` and `run-rag-indexer` images and their
+  `search-documents` command. See [MIGRATING-1.0.md](../../MIGRATING-1.0.md).

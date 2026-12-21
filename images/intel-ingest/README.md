@@ -1,12 +1,12 @@
 # intel-ingest
 
-Chunks offline intelligence sources into portable JSONL records for downstream
-indexing. Records include dataset name, dataset version, source path, import
-time, and content hash.
+This folder holds a worker, `intel-ingest.py`, that the `export` command of
+the `documents` file job runs. The `intel-ingest` image and its
+`run-intel-ingest` command are retired. There is no Dockerfile here, and
+Make and Compose no longer build it.
 
-Start with [the receiving check](../../docs/tasks/offline-document-search.md)
-and [produce a chunk file](../../docs/tasks/ingest-documents.md). Keep the
-original documents and completed JSONL. An empty import, a symbolic link,
-an unreadable directory or invalid UTF-8 in a selected file fails the job.
-Rebuild the base and any intermediate parent before upgrading this image
-so the shared report writer supports string labels.
+- To run the job, see [the guide](../../docs/tasks/file-documents.md).
+- For the old command and the new one, see [MIGRATING-1.0.md](../../MIGRATING-1.0.md).
+
+Keep this folder. The [file job catalog](../../catalog/file-jobs.json) copies the
+worker from this path.

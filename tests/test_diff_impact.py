@@ -1,29 +1,33 @@
-"""Exercise the installed diff command against small local Git histories."""
+"""Exercise the diff worker through the source-diff file job on small local Git histories."""
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from scripts import check_smoke_job as smoke
-from scripts import qualify_diff as sample
+from scripts import qualify_file_jobs as sample
 
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples/diff-impact"
+JOBS = Path(__file__).resolve().parents[1] / "scripts/file_jobs.py"
 
 
-def example(name):
-    text = (EXAMPLES / f"{name}.env").read_text(encoding="utf-8")
-    return dict(line.split("=", 1) for line in text.splitlines())
+def diff(repo, out, name, *refs):
+    return subprocess.run(
+        [sys.executable, "-I", "-B", JOBS, "diff", "--input", repo, "--artifacts", out, *refs],
+        cwd=out.parent, capture_output=True, text=True, timeout=20, env={**os.environ, "JOB_ID": name},
+    )
 
 
 @pytest.fixture
-def run(installed, tmp_path):
-    def check(repo, name, *, fail=False, **env):
+def run(tmp_path):
+    def check(repo, name, *refs, fail=False):
         out = tmp_path / name
-        p = installed("run-diff-impact", out, name, TARGET_REPO=str(repo), check=False, **env)
-        assert p.returncode == int(fail), p.stderr
+        p = diff(repo, out, name, *refs)
+        assert p.returncode == int(fail), p.stdout
         report = smoke.read(out / "job-report.json")
         result = smoke.read(out / "results/diff-impact/tool-result.json")
         assert report["job_id"] == name and result["target"] == str(repo)
@@ -50,15 +54,15 @@ def test_commits_ignore_dirty_checkout_and_resolve_both_refs(tmp_path, run):
     repo = tmp_path / 'project "one"'
     first, last = sample.history(repo)
     sample.modify(repo)
-    comparison = run(repo, "diff", **example("accepted"))
+    comparison = run(repo, "diff", "--base", "HEAD~1", "--head", "HEAD")
     assert comparison["mode"] == "commits"
     assert comparison["base_commit"] == first and comparison["head_commit"] == last
-    assert comparison["changed_files"] == ["added folder/new.txt", "changed file.txt", "removed.txt"]
-    assert run(repo, "same", DIFF_BASE=first, DIFF_HEAD=first)["changed_files"] == []
-    run(repo, "unknown", fail=True, **example("rejected"))
-    run(repo, "other", fail=True, DIFF_BASE=first, DIFF_HEAD="missing")
-    run(repo, "options", fail=True, DIFF_BASE="--help")
-    run(repo, "head-only", fail=True, DIFF_HEAD=first)
+    assert comparison["changed_files"] == sample.CHANGED
+    assert run(repo, "same", "--base", first, "--head", first)["changed_files"] == []
+    run(repo, "unknown", "--base", "missing-commit", fail=True)
+    run(repo, "other", "--base", first, "--head", "missing", fail=True)
+    run(repo, "options", "--base=--help", fail=True)
+    run(repo, "head-only", "--head", first, fail=True)
 
 
 def test_working_tree_and_renames(tmp_path, run):
@@ -92,29 +96,29 @@ def test_non_git_inventory_is_explicit_and_checked_by_smoke(tmp_path, run):
     path.write_text(json.dumps({**listing, "changed_files": ["requirements.txt", "unrelated"]}))
     with pytest.raises(ValueError, match="missing fixture inputs"):
         smoke.check_fixture("diff-impact", out, report)
-    run(repo, "comparison", fail=True, DIFF_BASE="HEAD")
-    run(repo, "missing", fail=True, DIFF_HEAD="v2")
+    run(repo, "comparison", "--base", "HEAD", fail=True)
+    run(repo, "missing", "--head", "v2", fail=True)
     (repo / ".git").write_text("gitdir: missing\n")
     run(repo, "broken", fail=True)
     run(tmp_path / "absent", "absent-job", fail=True)
 
 
-def test_nested_output_does_not_change_the_source(tmp_path, installed):
+def test_nested_output_does_not_change_the_source(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "example.txt").write_text("example")
     output = repo / "reports"
-    p = installed("run-diff-impact", output, "nested", check=False, TARGET_REPO=str(repo))
-    assert p.returncode == 1 and "outside the source tree" in p.stderr
+    p = diff(repo, output, "nested")
+    assert p.returncode != 0 and json.loads(p.stdout)["error"]["code"] == "OVERLAP"
     assert not output.exists()
 
 
-def test_reusing_output_never_relabels_the_previous_job(tmp_path, installed, run):
+def test_reusing_output_never_relabels_the_previous_job(tmp_path, run):
     repo = tmp_path / "repo"
     sample.history(repo)
     run(repo, "first")
     saved = tmp_path / "first"
     before = {p: p.read_bytes() for p in saved.rglob("*") if p.is_file()}
-    p = installed("run-diff-impact", saved, "second", check=False, TARGET_REPO=str(repo))
-    assert p.returncode == 1 and "fresh artifacts directory" in p.stderr
+    p = diff(repo, saved, "second")
+    assert p.returncode != 0 and json.loads(p.stdout)["error"]["code"] == "NEW_DIRECTORY"
     assert {p: p.read_bytes() for p in saved.rglob("*") if p.is_file()} == before
