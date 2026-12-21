@@ -174,6 +174,7 @@ def test_session_child_builds_the_spt_session(tmp_path, fake_boofuzz):
     assert kw["target"].connection.kwargs == {"send_timeout": 2.0, "recv_timeout": 1.5}
     assert summary["test_case_count"] == 5 and summary["failure_count"] == 2
     assert summary["failing_case_ids"] == ["case-0002", "case-0004"]
+    assert summary["failing_cases"] == [{"id": "case-0002", "name": "msg:2"}, {"id": "case-0004", "name": "msg:4"}]
     assert summary["last_case_index"] == 5 and summary["exhausted"] is True and summary["stopped_early"] is False
     progress = json.loads((out / qa_protocol.PROGRESS_NAME).read_text(encoding="utf-8"))
     assert progress["test_case_count"] == 5 and progress["failure_count"] == 2
@@ -337,7 +338,8 @@ open(os.path.join(out, "run-boofuzz.db"), "wb").close()
 
 def summary(cases, stopped, **extra):
     data = {"status": "ok", "error_code": "", "test_case_count": cases, "failure_count": 1,
-            "failing_case_ids": ["case-0001"], "last_case_index": index_start + cases - 1,
+            "failing_case_ids": ["case-0001"], "failing_cases": [{"id": "case-0001", "name": "kv:[kv.key:1]"}],
+            "last_case_index": index_start + cases - 1,
             "stopped_early": stopped, "exhausted": False, "boofuzz_version": "fake"}
     data.update(extra)
     with open(os.path.join(out, "campaign-summary.json"), "w") as fh:
@@ -354,7 +356,7 @@ if behavior == "done-exhausted":
     sys.exit(0)
 if behavior == "empty-exhausted":
     # boofuzz had no case left after index_start.
-    summary(0, False, exhausted=True, failure_count=0, failing_case_ids=[])
+    summary(0, False, exhausted=True, failure_count=0, failing_case_ids=[], failing_cases=[])
     sys.exit(0)
 if behavior == "unreachable":
     summary(3, True, target_unreachable=True, connect_retries=12)
@@ -428,6 +430,7 @@ def test_budget_end_is_the_planned_end(tmp_path, monkeypatch, fake_child):
     assert rc == 0 and report["status"] == "success" and report["stop_reason"] == "completed"
     assert camp["budget_reached"] is True and camp["cancelled"] is False and camp["test_case_count"] == 7
     assert camp["planned_seconds"] == 2 and camp["max_cases"] == 0 and camp["db_file"] == qa_protocol.DB_NAME
+    assert camp["failing_cases"] == [{"id": "case-0001", "name": "kv:[kv.key:1]"}]
     assert [b["state"] for b in beats][:2] == ["starting", "running"]
     assert beats[-1]["state"] == "completed" and beats[-1]["budget_reached"] is True
     assert beats[-1]["test_case_count"] == 7

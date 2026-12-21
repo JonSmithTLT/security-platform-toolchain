@@ -18,6 +18,14 @@
     "failure_count": { "type": "integer", "minimum": 0 },
     "failing_case_ids": { "type": "array", "items": { "type": "string" } },
     "failing_case_ids_truncated": { "type": "boolean" },
+    "failing_cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": { "id": { "type": "string" }, "name": { "type": "string" } }
+      }
+    },
     "script_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "planned_seconds": { "type": "integer", "minimum": 1 },
     "max_cases": { "type": "integer", "minimum": 0 },
@@ -35,6 +43,7 @@
     "db_file": { "type": "string" },
     "db_pass_cases": { "type": "integer", "minimum": 0 },
     "log_truncated": { "type": "boolean" },
+    "heartbeat_error": { "type": "string" },
     "pcap_status": { "type": "string" },
     "pcap_path": { "type": "string" },
     "replay_command": { "type": "string" }

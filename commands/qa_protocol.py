@@ -263,6 +263,7 @@ class _CaseTracker:
     """
 
     LINE_CHARS = 300
+    NAME_CHARS = 200
 
     def __init__(self, stream: Any, progress_path: Path | None, index_start: int) -> None:
         self._stream = stream
@@ -273,6 +274,9 @@ class _CaseTracker:
         self.failures = 0
         self.errors = 0
         self.failing_ids: list[str] = []
+        # The same failures with boofuzz's case name, which names the message and the mutated element.
+        # After a crash-threshold skip the index can be off, so the name is the surer handle.
+        self.failing_cases: list[dict[str, str]] = []
         self.current_index: int | None = None
         self.current_name = ""
         self.current_sent = False
@@ -338,7 +342,9 @@ class _CaseTracker:
             self._current_failed = True
             self.failures += 1
             if len(self.failing_ids) < MAX_FAILING_IDS and self.current_index is not None:
-                self.failing_ids.append(f"case-{self.current_index:04d}")
+                case_id = f"case-{self.current_index:04d}"
+                self.failing_ids.append(case_id)
+                self.failing_cases.append({"id": case_id, "name": self.current_name[: self.NAME_CHARS]})
         self._line("FAIL", description)
 
     def log_error(self, description: Any) -> None:
@@ -468,6 +474,7 @@ def run_session_child(args: argparse.Namespace) -> int:
         "test_case_count": 0,
         "failure_count": 0,
         "failing_case_ids": [],
+        "failing_cases": [],
         "error_count": 0,
         "last_case_index": index_start - 1,
         "stopped_early": False,
@@ -606,6 +613,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 test_case_count=cases,
                 failure_count=tracker.failures,
                 failing_case_ids=tracker.failing_ids,
+                failing_cases=tracker.failing_cases,
                 failing_case_ids_truncated=tracker.failures > len(tracker.failing_ids),
                 error_count=tracker.errors,
                 last_case_index=last_index,
@@ -1131,6 +1139,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "test_case_count": test_case_count,
                 "failure_count": failure_count,
                 "failing_case_ids": failing_ids,
+                "failing_cases": [
+                    {"id": str(item.get("id", "")), "name": str(item.get("name", ""))}
+                    for item in summary_data.get("failing_cases", [])
+                    if isinstance(item, dict)
+                ],
                 "failing_case_ids_truncated": bool(summary_data.get("failing_case_ids_truncated", False)),
                 "error_count": int(summary_data.get("error_count", 0)),
                 "index_start": index_start,
