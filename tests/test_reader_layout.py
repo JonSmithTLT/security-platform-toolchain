@@ -329,6 +329,26 @@ def test_a_failed_nested_lookup_marks_the_member(fault, kept):
     asyncio.run(run())
 
 
+def test_a_view_cut_by_a_page_keeps_the_session():
+    async def run():
+        catalog = Catalog()
+        fields = [{"offset": 4 * i, "size": 4, "type": "int", "name": f"v{i}"} for i in range(255)]
+        # The wider member ends the first page. The narrower one opens the second.
+        fields += [{"offset": 1020, "size": 4, "type": "uint:20", "name": "wide"},
+                   {"offset": 1020, "size": 1, "type": "uint:3", "name": "tail"}]
+        catalog.structs["Config"] = (1024, fields)
+        catalog.types[0]["size"] = 1024
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            got, pages = await walk(reader, handle)
+            view = {"offset": 1020, "size": 4, "members": 2}
+            assert [p["returned"] for p in pages] == [256, 1]
+            assert [(f["name"], f["view"], f["bit_size"]) for f in got[255:]] == [("wide", view, 20),
+                                                                                ("tail", view, 3)]
+            assert not reader.stopped
+    asyncio.run(run())
+
+
 def test_bit_widths_come_from_the_type_label():
     async def run():
         catalog = Catalog()

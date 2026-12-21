@@ -199,9 +199,11 @@ def validate_result(tool, result):
                 continue
             whole_start = index > 0 or page is None or page["offset"] == 0
             whole_end = index < len(groups) - 1 or page is None or page["next_cursor"] is None
+            # The member that reaches furthest may be on another page.
+            whole = whole_start and whole_end
             if (len(members) > view["members"] or (whole_start and members[0]["offset"] != view["offset"])
-                    or (whole_end and max(m["offset"] + m["size"] for m in members) != view["offset"] + view["size"])
-                    or (whole_start and whole_end and len(members) != view["members"])):
+                    or (whole and max(m["offset"] + m["size"] for m in members) != view["offset"] + view["size"])
+                    or (whole and len(members) != view["members"])):
                 raise ValueError("inconsistent view group")
         if page is not None:
             following = page["offset"] + page["returned"]
