@@ -503,7 +503,7 @@ def _runs(recipe):
 def _choice(run):
     """The shell lines of a RUN that choose the options, followed by a line that prints them."""
     start = run.index("set -- --enablerepo=powertools") if "set -- --enablerepo" in run else run.index("found=")
-    body = run[start:].split("\n    && dnf ")[0].split("\n    && python3.11 ")[0]
+    body = run[start:].split("\n    && dnf ")[0].split("\n    && python3.11 ")[0].removesuffix(" \\")
     return body.replace("\\\n", "") + ' && printf "%s\\n" "$@"'
 
 
@@ -525,7 +525,7 @@ def test_rocky8_recipes_stop_when_a_mount_cannot_be_listed(tmp_path):
     for script, mount in choices:
         # A listing that fails must not fall back to the public mirrors or PyPI.
         failed = _run_choice(script, mount, tmp_path / "missing")
-        assert failed.returncode != 0 and not failed.stdout, script
+        assert failed.returncode != 0 and not failed.stdout and failed.stderr.startswith("ls: "), failed.stderr
         default = _run_choice(script, mount, empty)
         assert default.returncode == 0, default.stderr
         assert default.stdout == ("--enablerepo=powertools\n" if "site-repos" in mount else "\n"), default.stdout
