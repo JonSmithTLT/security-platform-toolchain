@@ -10,7 +10,8 @@ are the same on every run and are recorded in commits.json.
     build_fixture.py DEST --no-git   lay out the same files without Git, for compiler runs
 
 Git runs with no global or system configuration, so local settings such as autocrlf, hooks
-or signing cannot change the result.
+or signing cannot change the result. Both repositories use SHA-1 object IDs (git 2.29 or
+later).
 """
 
 import argparse
@@ -93,12 +94,13 @@ def build(dest):
     main, tally = lay_out(dest)
 
     sub = dest / SUBMODULE
-    git(sub, "init", "-q")
+    # Pin the hash: a git whose default is SHA-256 would give other commit IDs.
+    git(sub, "init", "-q", "--object-format=sha1")
     git(sub, "add", "--", *sorted(tally))
     tally_head = commit(sub, "tally")
 
     (dest / ".gitmodules").write_bytes(GITMODULES.encode())
-    git(dest, "init", "-q")
+    git(dest, "init", "-q", "--object-format=sha1")
     git(dest, "add", "--", ".gitmodules", *FIRST)
     git(dest, "update-index", "--add", "--cacheinfo", f"160000,{tally_head},{SUBMODULE}")
     first = commit(dest, "main-1")
