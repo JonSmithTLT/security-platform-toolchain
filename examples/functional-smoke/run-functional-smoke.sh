@@ -401,7 +401,8 @@ assert_contract osv-scanner "${OUT_DIR}/osv-scanner"
 log "Image scanner executes Grype offline"
 mkdir -p "${OUT_DIR}/image-scanner"
 # 0 means Grype scanned. 20 means it did not, for example because the baked
-# database is more than five days old; the job report gives the reason.
+# database is more than 90 days old; the job report gives the reason. After
+# 35 days it still scans and the job report has a warning.
 set +e
 docker run --rm --network none \
     -e JOB_ID=functional-image-scanner \
@@ -424,6 +425,13 @@ fi
 finalize_artifacts image-scanner "${OUT_DIR}/image-scanner"
 assert_contract image-scanner "${OUT_DIR}/image-scanner"
 assert_file "${OUT_DIR}/image-scanner/results/image-scanner/raw/grype.json"
+if ! scanner_db="$(docker run --rm --network none \
+    -v "${OUT_DIR}/image-scanner:/check:ro" \
+    "$(image base)" \
+    python3 -c "import json; r = json.load(open('/check/job-report.json')); print(r['grype_db_built'], r['grype_db_age_days'], r['grype_db_freshness'], r.get('warning', ''))")"; then
+    fail "image-scanner job report does not name its database"
+fi
+log "Image scanner database: ${scanner_db}"
 if grep -Eiq "failed to fetch latest version|toolbox-data\.anchore\.io|network is unreachable" "${OUT_DIR}/image-scanner/logs/image-scanner.log"; then
     fail "image-scanner attempted a network update/version check"
 fi

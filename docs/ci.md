@@ -107,6 +107,35 @@ access. It leaves local images and a private temporary evidence directory.
 For an actual disconnected builder, transfer the two input images and
 follow the [offline procedure](tasks/offline-python-runtime.md).
 
+## Secrets qualification
+
+The [secrets workflow](../.github/workflows/secrets-qualification.yml) runs on
+manual dispatch, [nightly](#nightly-qualification) and on pull requests that
+change the [secrets image](../images/secrets/README.md), the base image, the
+shared scripts or the schemas. Check **Secrets image build and offline scans**
+alongside the required SPT CI gate.
+
+The [script](../.github/ci/qualify-secrets.sh) builds the base and secrets
+images from the pull request's files. It then runs the image without network
+access, as the runner's user, with a read-only container and target, and
+checks the exit code and `job-report.json` of each case:
+
+- a clean git checkout gives 0, and both the folder and the history were read;
+- a token in an untracked file and a private key that is only in the history
+  give 10, with one finding each. The secrets are made at run time. Neither
+  value may appear in the console, the log or any report;
+- an empty folder, nothing mounted, an unreadable folder, a folder with only
+  an empty file, a folder with one unreadable file, and a checkout with a
+  missing object each give 20 and a reason.
+
+So a change that lets the image report success without scanning fails this
+check. It takes a few minutes and publishes nothing. When a case fails, the
+script prints the end of that case's console, log and raw report.
+
+To repeat, run `bash .github/ci/qualify-secrets.sh` from the repository root
+as a non-root user on a disposable Linux x86-64 Docker host with Git, jq and
+internet access for the build. It removes its images and files when it ends.
+
 ## Frontend qualification
 
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
@@ -133,7 +162,7 @@ Check the actual application and target user separately.
 
 ## Nightly qualification
 
-The six qualification workflows also run every night on `main`. This catches
+The seven qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -143,6 +172,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Native qualification](../.github/workflows/native-qualification.yml) | 02:17 |
 | [QA qualification](../.github/workflows/qa-qualification.yml) | 02:31 |
 | [Chain qualification](../.github/workflows/chain-qualification.yml) | 02:44 |
+| [Secrets qualification](../.github/workflows/secrets-qualification.yml) | 02:58 |
 | [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |

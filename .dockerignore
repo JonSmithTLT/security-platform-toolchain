@@ -8,6 +8,8 @@ artifacts-smoke/
 offline-bundles/out/
 data-bundles/out/
 data-bundles/sources/frontend-npm/.fetch.*
+data-bundles/sources/grype-db/
+data-bundles/sources/.grype-db.*/
 __pycache__/
 .pytest_cache/
 

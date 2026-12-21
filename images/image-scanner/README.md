@@ -2,11 +2,49 @@
 
 Runs Grype against a filesystem path, SBOM, or image reference. The image bakes
 a Grype vulnerability database during connected build and disables DB updates at
-runtime.
+runtime. Before each scan it checks how old the database is.
 
 To check the build image for fixes every month, with a database carried
 separately, follow [Check a build image for fixes offline](../../docs/tasks/vulnerability-check.md).
 Run `grype` directly, as that guide does, when you need a pass or fail answer.
+
+## Environment variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `IMAGE_SCAN_TARGET` | `/workspace` | What Grype scans: a folder, or a Grype source such as `docker-archive:/target/native.tar` or `sbom:/target/packages.syft.json` |
+| `IMAGE_SCAN_DB_WARN_DAYS` | `35` | Warn when the database is older than this many days |
+| `IMAGE_SCAN_DB_MAX_AGE_DAYS` | `90` | Do not scan when the database is older than this many days |
+| `GRYPE_DB_CACHE_DIR` | `/opt/grype/db` | The database folder. The default is the database baked into the image. |
+| `ARTIFACTS_DIR` | `/artifacts` | Output directory |
+
+Both day limits take a whole number from 0 to 99999. Any other value gives 20.
+
+## Database age
+
+The wrapper reads the database's build date with `grype db status` before it
+scans.
+
+| Database age | Result |
+|---|---|
+| Up to `IMAGE_SCAN_DB_WARN_DAYS` (35) | Scans. |
+| Over 35 days | Scans. The job report gets a `warning`, and the warning is also printed and written to the log. Request the next database. |
+| Over `IMAGE_SCAN_DB_MAX_AGE_DAYS` (90) | Exit 20. `reason` gives the build date and the limit. Grype does not run. |
+| Date missing or unreadable, no database, or a date more than a day in the future | Exit 20. |
+
+The wrapper sets Grype's own limit, `GRYPE_DB_MAX_ALLOWED_BUILT_AGE`, to one day
+more than `IMAGE_SCAN_DB_MAX_AGE_DAYS`, so Grype's default of 120 hours no
+longer applies. It overrides `GRYPE_DB_VALIDATE_AGE` and
+`GRYPE_DB_MAX_ALLOWED_BUILT_AGE` from the caller: use the two `IMAGE_SCAN_DB_`
+variables instead. Grype run directly in the image, with `--entrypoint grype`,
+accepts a database up to 90 days old and gives no warning.
+
+The baked database is as old as the image. To use a newer one without
+rebuilding the image, import the monthly database with `import-grype-db` into a
+folder of your own, and mount that folder read-only with
+`-e GRYPE_DB_CACHE_DIR`. The baked folder is read-only to the runtime user.
+[Import it on the offline side](../../docs/tasks/vulnerability-check.md#import-it-on-the-offline-side)
+gives the commands.
 
 ## Exit codes
 
@@ -16,40 +54,75 @@ Run `grype` directly, as that guide does, when you need a pass or fail answer.
 | `0` | `failure` | Scanned, and a `GRYPE_FAIL_ON_SEVERITY` threshold was met. |
 | `20` | `error` | Did not scan. `reason` says why. |
 
-The image gives 20 when Grype fails, for example because its database is too
-old or missing or the target cannot be read, and when `raw/grype.json` is
-missing, empty or not a Grype report. `reason` starts with the problem and
-quotes Grype's own error, cut to 300 characters. The full output is in
-`logs/image-scanner.log`. On 20 there is no `finding_count` and no
-`raw/grype.json`, and `tool-result.json` has `"status": "error"` and the same
-`reason`.
+The image gives 20 when the database is too old, missing or has no readable
+date, when Grype fails, for example because the target cannot be read, and when
+`raw/grype.json` is missing, empty or not a Grype report. For a Grype failure,
+`reason` starts with the problem and quotes Grype's own error, cut to 300
+characters. The full output is in `logs/image-scanner.log`. On 20 there is no
+`finding_count` and no `raw/grype.json`, and `tool-result.json` has
+`"status": "error"` and the same `reason`.
 
 Treat any other non-zero code, such as Docker's 125, as "did not scan".
 
-This is a change for the failure case only. Before, a failed Grype run usually
-left an empty report, and the wrapper exited 1 with an invalid
-`tool-result.json` and no `job-report.json`. A failed run that left no report
-exited 0 with `"status": "failure"` and `finding_count` 0. A completed scan
-exits 0 with the same job report as before.
+## Job report
+
+Every job report names the database, once its date could be read, also on 20:
+
+| Field | Example | Meaning |
+|---|---|---|
+| `grype_db_built` | `2026-12-20T06:18:31Z` | When the database was built |
+| `grype_db_age_days` | `12` | Whole days since then |
+| `grype_db_freshness` | `ok`, `warn`, `too_old`, `future` | The age check's result |
+| `grype_db_schema` | `v6.1.11` | The database schema |
+| `grype_db_checksum` | `xxh64:31d98b27c9394067` | The checksum Grype recorded when it imported the database. The wrapper does not check it again. |
+| `grype_db_archive_sha256` | `62f8dd...` | The sha256 of the archive it came from, when known: for a database imported with `import-grype-db`, and for the baked one |
+| `warning` | | Only over the warning limit |
+| `finding_count`, `fixable_count` | `976`, `0` | All matches, and those with a fix. Only when Grype scanned. |
+
+`results` (also in `results/image-scanner/tool-result.json`) holds the same
+facts:
+
+- `database`: the fields above, with both limits;
+- `summary`: the matches by Grype's own severity. Grype's `Negligible` and
+  `Unknown` count as `info`;
+- `severity_counts`: the matches by all six Grype severities;
+- `fixable`: the matches that have a fix, by severity, with a `total`.
+
+`findings` stays empty. The full result is in
+`results/image-scanner/raw/grype.json`, and the database status in
+`raw/grype-db-status.json`.
+
+## Changes for callers
+
+These changed with the database age check:
+
+- `results.summary.high` is no longer the total of all matches. `summary`
+  now follows Grype's own severities, with `Negligible` and `Unknown` counted
+  as `info`. Use `summary.total` or `finding_count` for the total.
+- New fields: `severity_counts`, `fixable` and `database` in `results`, and
+  `fixable_count`, `warning` and the `grype_db_*` fields in the job report.
+- The wrapper now sets `GRYPE_DB_VALIDATE_AGE` and
+  `GRYPE_DB_MAX_ALLOWED_BUILT_AGE` itself, so a caller's values are ignored.
+  `-e GRYPE_DB_VALIDATE_AGE=false` no longer lets an old database through: set
+  `IMAGE_SCAN_DB_MAX_AGE_DAYS` instead.
+- A database over 90 days old, or one with no readable date, now gives 20
+  before Grype runs. Before, Grype itself refused any database older than 120
+  hours, and the wrapper gave 20 then.
+
+## Import a database
+
+`import-grype-db` takes a folder written by
+[`fetch-grype-db.sh`](../../data-bundles/fetch/fetch-grype-db.sh). It checks the
+archive's sha256 against the folder's `grype-db-manifest.json` and the schema
+against the image's Grype, imports into `GRYPE_DB_CACHE_DIR`, and copies the
+manifest next to the database. It exits 0 when Grype reports the manifest's
+build date, and 1 on any problem.
 
 ## What to know before relying on it
 
-- **Database age.** By default Grype refuses a database built more than 120
-  hours ago, and that includes the baked one. Five days after the build, the
-  wrapper exits 20, and `reason` quotes `the vulnerability database was built
-  ... (max allowed age is ...)`. A missing database also gives 20. Rebuild the
-  image, or pass a fresh database as the next point says. To use an older
-  database on purpose, pass `-e GRYPE_DB_VALIDATE_AGE=false` and read the date
-  with `grype db status`.
-- **Your own database.** Import a database archive into a directory that you
-  own and mount it read-only with `-e GRYPE_DB_CACHE_DIR`. The baked directory
-  is read-only to the runtime user.
-  [Import it on the offline side](../../docs/tasks/vulnerability-check.md#import-it-on-the-offline-side)
-  gives the commands.
 - **The wrapper is not a gate.** `run-image-scanner` exits 0 with findings and
-  reports `"status": "success"`. It counts every match as `high`, whatever
-  Grype's own rating, and leaves `findings` empty. The full result is in
-  `results/image-scanner/raw/grype.json`.
+  reports `"status": "success"`. Read `finding_count` and `results.fixable`, or
+  run Grype directly with `--fail-on` as the guide does.
 - **Static libraries are not seen.** A library linked into your own files has
   no package record, and Grype prints `No vulnerabilities found`. Check a
   [hand-kept list](../../docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)

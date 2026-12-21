@@ -45,7 +45,8 @@
         "anchore/grype"
       ],
       "prBodyNotes": [
-        "Update `GRYPE_SHA256` in `images/image-scanner/Dockerfile` from the release's checksums file. The image build fails until it matches."
+        "Update `GRYPE_SHA256` in `images/image-scanner/Dockerfile` from the release's checksums file. The image build fails until it matches.",
+        "Check `Supported DB Schema` in `grype version` for the new release. If it changed, update `SCHEMA_MAJOR` in `data-bundles/fetch/fetch-grype-db.sh`, or the monthly fetch keeps getting databases this Grype cannot import."
       ]
     },
     {
