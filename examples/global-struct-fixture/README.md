@@ -39,13 +39,15 @@ be scored once it writes that shape.
 
 ```sh
 python3 examples/global-struct-fixture/build.py /path/to/new/dir   # CC and STRIP may be set
-python3 examples/global-struct-fixture/oracle.py /path/to/new/dir
+python3 examples/global-struct-fixture/oracle.py /path/to/new/dir   # needs readelf and objdump
 ```
 
-`build.py` writes three x86-64 ELF executables, all non-PIE:
+`build.py` writes four x86-64 ELF executables, all non-PIE:
 
 - `gsfix-o0` (`-O0`);
 - `gsfix-o2` (`-O2`);
+- `gsfix-o2.sym`, which is `strip --strip-debug` of `gsfix-o2`: symbols with their sizes, no
+  DWARF. An exporter sees each global only as an address and a size, with no types;
 - `gsfix-o2.strip`, which is `strip --strip-all` of `gsfix-o2`.
 
 Every unit is compiled with
@@ -55,7 +57,8 @@ info, so two builds in different directories give the same bytes. `build.json` r
 compiler and linker versions, every command, and the sha256 of every source and binary.
 
 The reference compiler is GCC 8.5 in the Rocky 8 native image. The tests also pass with GCC 11,
-15 and 16. Hashes differ between compilers; the oracle is derived per build, never committed.
+15 and 16. They have not been run with GCC 13 and binutils 2.42, which the CI runner has. Hashes
+differ between compilers; the oracle is derived per build, never committed.
 
 ## Oracle
 
@@ -73,6 +76,16 @@ The reference compiler is GCC 8.5 in the Rocky 8 native image. The tests also pa
 `accesses` lists the expected accesses: function, entry address, global, path, kind, method,
 `indexed`, `bitfield`, and the keys of every leaf it covers (all elements for a `[*]` loop).
 
+`expected_noise` lists addresses inside a fixture global that a function's machine code uses
+without accessing that field. At -O2 a loop's end bound is the address just past the array, which
+falls in the next field: for example a compare against the field after `channels` in
+`gs_reset_levels`. An exporter that reports every address it sees may list these as reads. They
+are found with `objdump` on each build, so the list follows the compiler, and is usually empty at
+-O0.
+
+`data_references` lists other globals whose initial value points into a fixture global: here
+`gs_active`, which points at `g_cfg`.
+
 Where each part comes from, and what checks it:
 
 | Part | Source | Cross-check (the oracle stops on any mismatch) |
@@ -81,6 +94,8 @@ Where each part comes from, and what checks it:
 | Values | Bytes of the ELF section at each global | The generator's intended value for every leaf |
 | Accesses | `access_key.json` | The accesses found in GCC's GIMPLE dump of the same sources, with pointers followed through parameters, returns, the module pointer and field addresses |
 | Stripped copy | `gsfix-o2.strip` | Same allocated sections, addresses and bytes as `gsfix-o2`; no symbols or DWARF |
+| Copy without DWARF | `gsfix-o2.sym` | Same allocated sections, addresses and bytes as `gsfix-o2`; each fixture global keeps its symbol address and size; no DWARF |
+| Expected noise | `objdump -d` of each build | None: it is a list to read precision by, not a check |
 
 Why `readelf`: pyelftools is locked only in optional requirement groups. It is not installed in
 the CI test environment or the native build image, so the oracle could not import it where it
@@ -106,20 +121,35 @@ The expected export shape and the matching rules are at the top of `score.py`. I
 - access rows, with `function`, `keys`, `kind` and `method`, inside chunks (`direct_accesses`),
   inside `function` records (`global_accesses`), or alone on a line.
 
-Unknown records and fields are ignored. Fields are matched by position, not by name.
+Unknown records and fields are ignored. Fields are matched by position, not by name, and each
+row's key must agree with the row's own position.
+
+An access key earns exact credit only when it names the field itself: the same span, an element
+of an array of scalars, or the storage unit of a bitfield (up to 8 bytes, holding only
+bitfields). A key over a whole struct or several fields is coarse. Coarse matches are reported
+apart (`coarse`, `value_with_coarse`), never in `value`, and any coarse key keeps an export from
+a perfect score. A `[*]` loop counts as found only when the row says `"indexed": true` or names
+at least two of its elements; one plain element is reported as `pinned`.
 
 The report gives:
 
 - **layout**: leaves covered, path and type class accuracy over the covered leaves, rows that
-  match no leaf;
+  match no leaf, rows whose key disagrees with their position;
 - **values**: correct values out of all leaves outside `.bss`, by type class, with examples;
-- **truncation**: header and row counts against the oracle, the chunk list, contiguous chunk
-  ranges, and any record marked as timed out or truncated;
+  a pointer's target name, when given, must be right;
+- **truncation**: header and row counts and the header length against the oracle, the chunk
+  list, contiguous chunk ranges, any record marked as timed out or truncated, and any fixture
+  function whose `global_accesses_status` is not `complete`;
 - **accesses**: recall by kind and by method (plus `indexed`), precision by kind and by the
-  candidate's own method, the dark fields (expected and missing) and the phantom accesses.
+  candidate's own method, each exact and with coarse matches; the dark, pinned and phantom
+  lists; rows on expected noise (left out of precision); and data references found.
 
 `--write-reference` writes the oracle itself in the export shape. It scores 100% and is the
 model for an exporter's output.
+
+`--untyped` checks only the global headers, for an export of `gsfix-o2.sym`: each global's
+address, its length equal to the symbol size, `"typed": false`, and its bytes. Fields, values
+and accesses of an untyped export are not scored.
 
 ## Limits
 
@@ -128,6 +158,11 @@ model for an exporter's output.
   Score the -O0 build as well to tell exporter faults from optimizer effects.
 - An access to one element of an array of scalars (`hooks[2]`, `names[3]`, `counters[2]`) is
   keyed on the whole array, so an export that names the wrong element still matches.
-- There is no binary-level access trace yet (disassembly or a dynamic memory trace), no PIE or
-  shared-library variant, no C++ or vtables, and no DWARF 5 build.
-- x86-64 Linux with GCC only.
+- Expected noise comes from a scan of the disassembly for addresses inside the globals. It is a
+  list of what to excuse, not a binary-level access trace; there is no dynamic memory trace.
+- Not in the program yet: block copies of a struct (and so no `cover` access kind), a function
+  reached only through a function-pointer table, and an initializer the compiler turns into
+  merged stores. The only data reference is `gs_active`.
+- An untyped export (of `gsfix-o2.sym`) is scored on its headers only.
+- No PIE or shared-library variant, no C++ or vtables, and no DWARF 5 build.
+- x86-64 Linux with GCC only. CI's GCC 13 and binutils 2.42 have not been tried.

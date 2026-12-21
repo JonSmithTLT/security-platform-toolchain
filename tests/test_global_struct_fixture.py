@@ -1,6 +1,6 @@
 """Global-struct fixture: reproducible build, self-consistent oracle and a scorer that rewards only
-correct exports. All names and values are synthetic. The compiled tests need gcc, readelf and strip
-on x86-64 Linux and skip elsewhere; the scorer tests run anywhere."""
+correct exports. All names and values are synthetic. The compiled tests need gcc, readelf, strip
+and objdump on x86-64 Linux and skip elsewhere; the scorer tests run anywhere."""
 
 import copy
 import importlib.util
@@ -32,7 +32,7 @@ oracle_mod = load("oracle")
 def toolchain_missing():
     if sys.platform != "linux" or platform.machine() != "x86_64":
         return "needs x86-64 Linux"
-    tools = [os.environ.get("CC", "gcc"), "readelf", "strip"]
+    tools = [os.environ.get("CC", "gcc"), "readelf", "strip", "objdump"]
     missing = [t for t in tools if shutil.which(t) is None]
     return "missing " + ", ".join(missing) if missing else None
 
@@ -68,7 +68,8 @@ def tiny_oracle():
                 "method": method, "indexed": False, "bitfield": bitfield, "keys": keys}
 
     return {
-        "binary": "tiny", "functions": functions,
+        "binary": "tiny", "functions": functions, "fixture_functions": sorted(functions),
+        "expected_noise": [], "data_references": [],
         "globals": [{"name": "g", "address": "%08x" % base, "size": 24, "section": ".data", "bss": False,
                      "type": "struct t", "leaf_count": len(leaves), "bytes_sha256": "00" * 32, "padding": [[6, 2]],
                      "leaves": leaves}],
@@ -120,7 +121,8 @@ def test_tiny_scorer_counts_each_planted_error():
     bad.append({"kind": "global_access", "access_kind": "read", "function": "f_read", "keys": ["00601000+0x10/8"]})
     report = score.score(oracle, bad)["accesses"]
     assert (report["precision"]["hit"], report["precision"]["total"]) == (5, 7)
-    assert report["precision"]["by_method"]["unknown"] == {"hit": 0, "total": 1, "value": 0.0}
+    unknown = report["precision"]["by_method"]["unknown"]
+    assert (unknown["hit"], unknown["total"], unknown["value"]) == (0, 1, 0.0)
 
     bad = copy.deepcopy(good)
     bad[0]["leaf_count"] = 5
@@ -150,12 +152,99 @@ def test_tiny_scorer_tolerates_equivalent_shapes():
     assert report["truncation"]["problems"] == ["g: 5 rows across chunks, oracle 6 leaves"]
     assert report["accesses"]["recall"]["value"] == 1.0
     assert report["accesses"]["precision"]["value"] == 1.0
-    chunk["rows"] += [dict(whole, key="00601000+0x8/2", length=2, views=[{"path": "pair[0]", "type_class": "u16"}]),
+    chunk["rows"] += [dict(whole, key="00601000+0x8/2", length=2,
+                           views=[{"path": "pair[0]", "type_class": "u16", "value": 1}]),
                       dict(whole, key="00601000+0xa/2", offset=10, length=2,
-                           views=[{"path": "pair[1]", "type_class": "u16"}])]
-    layout = score.score(oracle, shapes)["layout"]
-    assert layout["covered"] == 6 and layout["unexpected_rows"] == 0
-    assert layout["path_accuracy"] == layout["type_class_accuracy"] == 1.0
+                           views=[{"path": "pair[1]", "type_class": "u16", "value": 2}])]
+    report = score.score(oracle, shapes)
+    assert report["perfect"], report
+    assert report["layout"]["element_rows"] == 1
+    # The header may also count each element.
+    shapes[0]["leaf_count"] = 7
+    assert score.score(oracle, shapes)["perfect"]
+    # A wrong element value is a wrong value for the array.
+    chunk["rows"][-1]["views"][0]["value"] = 3
+    assert score.score(oracle, shapes)["values"]["correct"] == 5
+
+
+def test_tiny_scorer_keeps_coarse_keys_apart():
+    oracle = tiny_oracle()
+    good = score.reference_export(oracle, chunk_rows=2)
+
+    # A key over count, both bitfields and the padding names no one field.
+    bad = copy.deepcopy(good)
+    find_access(bad, "read", "+0x0/4")[2]["keys"] = ["00601000+0x0/8"]
+    report = score.score(oracle, bad)
+    recall = report["accesses"]["recall"]
+    assert (recall["hit"], recall["coarse"], recall["total"]) == (4, 1, 5)
+    assert recall["value"] == 0.8 and recall["value_with_coarse"] == 1.0
+    assert report["accesses"]["precision"]["coarse"] == 1 and report["accesses"]["precision"]["value"] < 1.0
+    assert report["accesses"]["counts"]["coarse_keys"] == 1 and report["perfect"] is False
+
+    # One byte holding the whole of mode and part of level is mode's storage unit: exact.
+    shapes = copy.deepcopy(good)
+    find_access(shapes, "write", ".0.3")[2].update(kind="rmw", keys=["00601000+0x4/1"])
+    report = score.score(oracle, shapes)
+    assert report["perfect"], report
+    assert report["accesses"]["counts"]["coarse_keys"] == 0
+
+    # Eight bytes are not a storage unit when they hold a plain field as well.
+    bad = copy.deepcopy(good)
+    find_access(bad, "write", ".0.3")[2].update(kind="rmw", keys=["00601000+0x0/8"])
+    assert score.score(oracle, bad)["accesses"]["recall"]["coarse"] == 1
+
+
+def test_tiny_scorer_checks_keys_status_and_pointer_names():
+    oracle = tiny_oracle()
+    good = score.reference_export(oracle, chunk_rows=2)
+
+    bad = copy.deepcopy(good)
+    bad[1]["rows"][0]["key"] = "deadbeef+0x99/3"
+    report = score.score(oracle, bad)
+    assert report["layout"]["key_mismatches"] == 1 and report["layout"]["covered"] == 6
+    assert report["perfect"] is False
+
+    for change in ({"status": "timeout"}, {"global_accesses_status": "step_capped"}):
+        bad = copy.deepcopy(good)
+        [r for r in bad if r["kind"] == "function"][0].update(change)
+        report = score.score(oracle, bad)
+        assert not report["truncation"]["ok"] and report["perfect"] is False
+    # A function outside the fixture may say its tree is missing.
+    other = copy.deepcopy(good)
+    other.append({"kind": "function", "id": "function:00409000", "global_accesses_status": "no_tree"})
+    assert score.score(oracle, other)["perfect"]
+
+    bad = copy.deepcopy(good)
+    label = [r for c in bad if c["kind"] == "global_fields" for r in c["rows"] if r["offset"] == 16][0]
+    label["pointer"]["string"] = "bye"
+    report = score.score(oracle, bad)
+    assert report["values"]["correct"] == 5 and report["perfect"] is False
+
+
+def test_tiny_scorer_noise_and_data_references():
+    oracle = tiny_oracle()
+    label_key = oracle["globals"][0]["leaves"][5]["key"]
+    oracle["expected_noise"] = [{"function": "f_read", "global": "g", "offset": 16, "keys": [label_key],
+                                 "instruction": "cmp $0x601010,%rax"}]
+    oracle["data_references"] = [{"function": None, "from": "g_ptr", "global": "g", "offset": 0, "path": "",
+                                  "kind": "addr", "keys": ["00601000+0x0/24"]}]
+    records = score.reference_export(oracle, chunk_rows=2)
+    assert score.score(oracle, records)["accesses"]["data_references"]["found"] == 1
+    records.append({"function": "f_read", "keys": [label_key], "kind": "read", "method": "direct"})
+    report = score.score(oracle, records)
+    assert report["perfect"] and report["accesses"]["counts"]["expected_noise"] == 1
+    # The same row in another function is a phantom.
+    records[-1]["function"] = "f_bits"
+    assert score.score(oracle, records)["accesses"]["phantom_count"] == 1
+
+
+def test_tiny_untyped_headers():
+    oracle = tiny_oracle()
+    header = {"kind": "global", "address": "00601000", "length": 24, "typed": False, "bytes_sha256": "00" * 32}
+    assert score.score_untyped(oracle, [header])["perfect"]
+    for change in ({"length": 23}, {"typed": True}, {"bytes_sha256": "11" * 32}):
+        assert not score.score_untyped(oracle, [dict(header, **change)])["perfect"]
+    assert not score.score_untyped(oracle, [])["perfect"]
 
 
 def test_tiny_scorer_counts_wrong_paths_and_types():
@@ -202,6 +291,25 @@ def test_build_record_and_binary_shape(built):
         assert {".debug_info", ".symtab"} <= sections
     stripped = oracle_mod.Elf(out / "gsfix-o2.strip")
     assert not stripped.symbols and stripped.section(".debug_info") is None
+    nodwarf = oracle_mod.Elf(out / "gsfix-o2.sym")
+    assert nodwarf.section(".debug_info") is None and nodwarf.symbol("g_cfg", kind=1)["size"] > 0x10000
+
+
+@needs_gcc
+def test_untyped_headers_from_the_copy_without_dwarf(built):
+    # What an export of gsfix-o2.sym can show: each global's extent from its sized symbol, untyped.
+    out, _, oracles = built
+    elf = oracle_mod.Elf(out / "gsfix-o2.sym")
+    headers = []
+    for name in oracle_mod.INSTANCES:
+        sym = elf.symbol(name, kind=1)
+        raw = elf.read(sym["value"], sym["size"])
+        headers.append({"kind": "global", "address": "%08x" % sym["value"], "length": sym["size"], "typed": False,
+                        "bytes_sha256": oracle_mod.hashlib.sha256(raw).hexdigest()})
+    assert score.score_untyped(oracles["o2"], headers)["perfect"]
+    headers[0]["length"] -= 1
+    report = score.score_untyped(oracles["o2"], headers)
+    assert report["perfect"] is False and report["globals"]["g_cfg"]["length_ok"] is False
 
 
 @needs_gcc
@@ -234,6 +342,13 @@ def test_oracle_is_self_consistent(built):
         assert len(weight["keys"]) == 512
         labels = [leaf for leaf in cfg["leaves"] if leaf["views"][0]["type_class"] == "str" and leaf.get("target")]
         assert labels and all(t["target"]["string"].startswith("s:g_cfg.") for t in labels)
+        # gs_active's initializer points at g_cfg.
+        assert {(r["from"], r["global"], r["path"]) for r in oracle["data_references"]} == {("gs_active", "g_cfg", "")}
+        # Noise names fixture functions and fields they do not access; it may differ by compiler.
+        keyed = {(a["function"], a["global"], k) for a in oracle["accesses"] for k in a["keys"]}
+        for noise in oracle["expected_noise"]:
+            assert noise["function"] in oracle["fixture_functions"]
+            assert not {(noise["function"], noise["global"], k) for k in noise["keys"]} & keyed
     assert oracle_mod.comparable(oracles["o0"]) == oracle_mod.comparable(oracles["o2"])
     assert oracles["o0"]["functions"]["gs_apply"] != oracles["o2"]["functions"]["gs_apply"]
 
@@ -349,6 +464,44 @@ def test_planted_wrong_exports_score_lower(built):
     report = planted(oracle, bad_function)["accesses"]
     assert report["recall"]["hit"] == 49 and report["precision"]["hit"] == 49
 
+    def pinned_loop(records, globs):
+        # A loop reported as a plain access to element 0.
+        row = find_access(records, "read", by_path(globs)[("g_cfg", "rules[0].weight")]["key"])[2]
+        row["indexed"] = False
+    report = planted(oracle, pinned_loop)
+    assert report["accesses"]["pinned"] == [{"function": "gs_rule_weight_sum", "global": "g_cfg",
+                                             "path": "rules[*].weight", "kind": "read", "method": "direct"}]
+    indexed = report["accesses"]["recall"]["by_method"]["indexed"]
+    assert (indexed["hit"], indexed["pinned"], indexed["total"]) == (4, 1, 5) and report["perfect"] is False
+
+
+def by_path(globs):
+    return {(g, v["path"]): leaf for g in globs for leaf in globs[g]["leaves"] for v in leaf["views"]}
+
+
+@needs_gcc
+def test_keys_that_name_no_field_score_low(built):
+    # One row per expected (function, global, kind), each keyed on the whole global but its last byte.
+    oracle = built[2]["o2"]
+    globs = {g["name"]: g for g in oracle["globals"]}
+    records = [r for r in score.reference_export(oracle) if r["kind"] != "function"]
+    for rec in records:
+        rec.get("direct_accesses", []).clear()
+    seen = set()
+    for row in oracle["accesses"]:
+        glob = globs[row["global"]]
+        if (row["function"], row["global"], row["kind"]) in seen:
+            continue
+        seen.add((row["function"], row["global"], row["kind"]))
+        records.append({"function": "function:" + row["entry"], "kind": row["kind"], "method": row["method"],
+                        "keys": ["%s+0x0/%d" % (glob["address"], glob["size"] - 1)]})
+    report = score.score(oracle, records)
+    recall, precision = report["accesses"]["recall"], report["accesses"]["precision"]
+    # Only the two rows that take the address of the whole of g_cfg still match exactly.
+    assert recall["hit"] == 2 and recall["value"] < 0.1
+    assert recall["value_with_coarse"] > 0.8 and precision["value"] < 0.1
+    assert report["accesses"]["counts"]["coarse_keys"] == len(seen) and report["perfect"] is False
+
 
 @needs_gcc
 def test_equivalent_exports_still_score_perfect(built):
@@ -361,9 +514,12 @@ def test_equivalent_exports_still_score_perfect(built):
         rec["x_extra"] = {"note": "ignored"}
         for row in rec.get("rows", []):
             row["x_extra"] = 1
-    # An indexed loop reported as one plain element access.
+    # An indexed loop reported as another element, still flagged indexed.
     rec, name, row = find_access(records, "read", by_path[("g_cfg", "rules[0].weight")]["key"])
-    row.update(keys=[by_path[("g_cfg", "rules[77].weight")]["key"]], indexed=False)
+    row.update(keys=[by_path[("g_cfg", "rules[77].weight")]["key"]], indexed=True)
+    # An indexed loop reported as two plain element accesses, without the flag.
+    rec, name, row = find_access(records, "write", by_path[("g_cfg", "channels[0].level")]["key"])
+    row.update(keys=[by_path[("g_cfg", "channels[%d].level" % i)]["key"] for i in (0, 1)], indexed=False)
     # An rmw reported as a read and a write.
     rec, name, row = find_access(records, "rmw", by_path[("g_cfg", "version")]["key"])
     rec[name].remove(row)
@@ -377,6 +533,21 @@ def test_equivalent_exports_still_score_perfect(built):
     dirty[0][dirty[1]].remove(dirty[2])
     phase[0][phase[1]].remove(phase[2])
     dirty[0][dirty[1]].append(dict(dirty[2], keys=dirty[2]["keys"] + phase[2]["keys"]))
+    # The largest array of scalars given as one row per element.
+    cfg = globs["g_cfg"]
+    blob = max((leaf for leaf in cfg["leaves"] if leaf.get("array")), key=lambda leaf: leaf["size"])
+    chunk = [c for c in records if c["kind"] == "global_fields"
+             and any(r["offset"] == blob["offset"] and r["length"] == blob["size"] for r in c["rows"])][0]
+    whole = [r for r in chunk["rows"] if r["offset"] == blob["offset"] and r["length"] == blob["size"]][0]
+    chunk["rows"].remove(whole)
+    step = blob["array"]["element_size"]
+    elements = list(blob["value"]) if isinstance(blob["value"], list) else list(bytes.fromhex(blob["hex"]))
+    for i, value in enumerate(elements):
+        offset = blob["offset"] + i * step
+        chunk["rows"].append({"key": "%s+0x%x/%d" % (cfg["address"], offset, step), "offset": offset, "length": step,
+                              "views": [{"path": "%s[%d]" % (blob["views"][0]["path"], i),
+                                         "type_class": blob["array"]["element_class"], "value": value}]})
     report = score.score(oracle, records)
     assert report["perfect"], json.dumps(report)[:2000]
-    assert report["accesses"]["counts"]["coarse_keys"] == 3
+    assert report["layout"]["element_rows"] == len(elements) - 1
+    assert report["accesses"]["counts"]["coarse_keys"] == 0
