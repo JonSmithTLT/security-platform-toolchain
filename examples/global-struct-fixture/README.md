@@ -110,7 +110,8 @@ Unknown records and fields are ignored. Fields are matched by position, not by n
 
 The report gives:
 
-- **layout**: leaves covered, path and type class matches, rows that match no leaf;
+- **layout**: leaves covered, path and type class accuracy over the covered leaves, rows that
+  match no leaf;
 - **values**: correct values out of all leaves outside `.bss`, by type class, with examples;
 - **truncation**: header and row counts against the oracle, the chunk list, contiguous chunk
   ranges, and any record marked as timed out or truncated;
@@ -125,6 +126,8 @@ model for an exporter's output.
 - The access set is what the source does. At -O2 a compiler may move an access, for example a
   byte loop into a `memset` call, so a perfect machine-level exporter can still miss a row there.
   Score the -O0 build as well to tell exporter faults from optimizer effects.
+- An access to one element of an array of scalars (`hooks[2]`, `names[3]`, `counters[2]`) is
+  keyed on the whole array, so an export that names the wrong element still matches.
 - There is no binary-level access trace yet (disassembly or a dynamic memory trace), no PIE or
   shared-library variant, no C++ or vtables, and no DWARF 5 build.
 - x86-64 Linux with GCC only.

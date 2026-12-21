@@ -150,10 +150,22 @@ def test_tiny_scorer_tolerates_equivalent_shapes():
     assert report["truncation"]["problems"] == ["g: 5 rows across chunks, oracle 6 leaves"]
     assert report["accesses"]["recall"]["value"] == 1.0
     assert report["accesses"]["precision"]["value"] == 1.0
-    chunk["rows"] += [dict(whole, key="00601000+0x8/2", length=2, views=[]),
-                      dict(whole, key="00601000+0xa/2", offset=10, length=2, views=[])]
+    chunk["rows"] += [dict(whole, key="00601000+0x8/2", length=2, views=[{"path": "pair[0]", "type_class": "u16"}]),
+                      dict(whole, key="00601000+0xa/2", offset=10, length=2,
+                           views=[{"path": "pair[1]", "type_class": "u16"}])]
     layout = score.score(oracle, shapes)["layout"]
     assert layout["covered"] == 6 and layout["unexpected_rows"] == 0
+    assert layout["path_accuracy"] == layout["type_class_accuracy"] == 1.0
+
+
+def test_tiny_scorer_counts_wrong_paths_and_types():
+    oracle = tiny_oracle()
+    bad = score.reference_export(oracle, chunk_rows=2)
+    bad[1]["rows"][0]["views"][0]["path"] = "total"
+    bad[1]["rows"][1]["views"][0]["type_class"] = "s8"
+    report = score.score(oracle, bad)
+    assert (report["layout"]["path_matches"], report["layout"]["type_class_matches"]) == (5, 5)
+    assert report["layout"]["covered"] == 6 and report["perfect"] is False
 
 
 # Compiled fixture.
@@ -298,6 +310,16 @@ def test_planted_wrong_exports_score_lower(built):
     report = planted(oracle, shifted_offset)
     assert report["layout"]["covered"] == report["layout"]["leaves"] - 1
     assert report["layout"]["unexpected_rows"] == 1
+
+    def wrong_path_and_type(records, globs):
+        rows = chunk_of(records, globs["g_cfg"], 2)["rows"]
+        rows[0]["views"][0]["path"] = "no.such.field"
+        rows[1]["views"][0]["type_class"] = "u128"
+    report = planted(oracle, wrong_path_and_type)
+    layout = report["layout"]
+    assert layout["covered"] == layout["leaves"]
+    assert (layout["path_matches"], layout["type_class_matches"]) == (layout["leaves"] - 1, layout["leaves"] - 1)
+    assert report["perfect"] is False
 
     def no_helper_rows(records, globs):
         for rec in records:

@@ -20,6 +20,12 @@ The candidate is JSON Lines. Records the scorer reads (any other record or field
 
 Addresses are hex, with or without 0x or a "space:" prefix. A function may also be given by name.
 
+Paths use dots and [n], from the global down: "net.peers[2].port", or "[3].code" in an array of
+structs. Type classes: u8 u16 u32 u64 s8 s16 s32 s64 (a bitfield takes the class of its declared
+type), bool, f32, f64, enum, char[] (a char array), str (a char pointer), fnptr (a function
+pointer), ptr (any other pointer) and array (an array of scalars kept as one row; per-element rows
+use the element class). Every view in a row must carry a path and a type class of that field.
+
 Matching rules:
 - Fields are matched by physical position, never by name: the key gives the address, length and,
   for bitfields, the bit offset and width counted from the least significant bit of the first byte.
@@ -344,25 +350,30 @@ def score_layout(oracle, headers, chunks):
         for leaf in glob["leaves"]:
             span = span_of(leaf["offset"], leaf["size"], leaf["bit_offset"], leaf["bit_size"])
             found = spans.get(span)
+            want_paths = {v["path"] for v in leaf["views"]}
+            want_types = {v["type_class"] for v in leaf["views"]}
             if found:
                 used.add(span)
                 row = found[0]
+                views = row.get("views") or []
             elif leaf.get("array"):
+                # One row per element also covers an array of scalars.
                 step = leaf["array"]["element_size"]
                 parts = [span_of(leaf["offset"] + i, step) for i in range(0, leaf["size"], step)]
                 if not all(p in spans for p in parts):
                     continue
                 used.update(parts)
                 row = None
+                views = [v for p in parts for v in spans[p][0].get("views") or []]
+                want_types.add(leaf["array"]["element_class"])
             else:
                 continue
             covered += 1
-            want_paths = {v["path"] for v in leaf["views"]}
-            want_types = {v["type_class"] for v in leaf["views"]}
-            views = (row or {}).get("views") or []
-            if any(isinstance(v, dict) and v.get("path") in want_paths for v in views):
+            views = [v for v in views if isinstance(v, dict)]
+            if views and all(re.sub(r"\[\d+\]$", "", str(v.get("path"))) in want_paths if row is None
+                             else v.get("path") in want_paths for v in views):
                 layout["path_matches"] += 1
-            if any(isinstance(v, dict) and v.get("type_class") in want_types for v in views):
+            if views and all(v.get("type_class") in want_types for v in views):
                 layout["type_class_matches"] += 1
             if glob["bss"]:
                 continue
@@ -387,6 +398,8 @@ def score_layout(oracle, headers, chunks):
         if not glob["bss"]:
             values["expected"] += glob["leaf_count"]
     layout["coverage"] = ratio(layout["covered"], layout["leaves"])
+    layout["path_accuracy"] = ratio(layout["path_matches"], layout["covered"])
+    layout["type_class_accuracy"] = ratio(layout["type_class_matches"], layout["covered"])
     values["accuracy"] = ratio(values["correct"], values["expected"])
     return layout, values, {"ok": not trunc, "problems": trunc}, bytes_ok
 
@@ -490,7 +503,8 @@ def score(oracle_data, records):
     headers, chunks, access_rows = collect(records)
     layout, values, truncation, bytes_ok = score_layout(oracle, headers, chunks)
     access = score_accesses(oracle, access_rows)
-    perfect = (layout["coverage"] == 1.0 and layout["unexpected_rows"] == 0 and values["accuracy"] == 1.0
+    perfect = (layout["coverage"] == 1.0 and layout["unexpected_rows"] == 0 and layout["path_accuracy"] == 1.0
+               and layout["type_class_accuracy"] == 1.0 and values["accuracy"] == 1.0
                and truncation["ok"] and all(bytes_ok.values()) and access["recall"]["value"] == 1.0
                and access["precision"]["value"] == 1.0)
     return {"format": "gs-score/1", "binary": oracle_data["binary"], "perfect": perfect, "layout": layout,

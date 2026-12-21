@@ -277,7 +277,7 @@ def is_char(types, ref):
 
 def flatten(types, ref, path="", offset=0, union=None, parent=None):
     """Yield leaf views in declaration order. Arrays of aggregates are expanded per element;
-    arrays of scalars collapse to one leaf, as the export design proposes."""
+    arrays of scalars stay one leaf, with their element count and size."""
     die = types.strip(ref)
     tag = die["tag"]
     if tag in ("DW_TAG_structure_type", "DW_TAG_union_type"):

@@ -9,17 +9,22 @@ bytes. build.json records the compiler, the commands and every sha256.
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
 
-import gen_fixture  # noqa: E402
+
+def load_generator():
+    # Load by path, so nothing is added to sys.path for other importers.
+    spec = importlib.util.spec_from_file_location("gs_fixture_gen", HERE / "gen_fixture.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 HAND_WRITTEN = ("gs_access.h", "gs_access.c", "gs_main.c")
 UNITS = ("gs_config_data.c", "gs_access.c", "gs_main.c")
@@ -63,7 +68,7 @@ def build(out, cc=None, strip=None):
         raise SystemExit("an x86-64 Linux compiler is required, found %r" % machine)
 
     src = out / "src"
-    generated = gen_fixture.generate(src)
+    generated = load_generator().generate(src)
     for name in HAND_WRITTEN:
         shutil.copyfile(HERE / name, src / name)
     log = []
