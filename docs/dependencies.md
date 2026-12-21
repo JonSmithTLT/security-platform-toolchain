@@ -9,7 +9,7 @@ Check the files changed by a PR before deciding which verification applies.
 
 | Input | Routine PR limit | Review focus |
 |---|---:|---|
-| Frontend npm lock in `requirements/frontend/` | 2 | Check the resolved versions, peer requirements and the offline build. |
+| Frontend npm lock in `requirements/frontend/` | 5 | Check the resolved versions, peer requirements and the offline build. |
 | Node base in `images/frontend-node-toolchain/` | 1 | Verify the multi-platform digest, refetch the cache and rebuild with the same base. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | Python wheels in `requirements/py311/` | 5 | Check the [consumer target and offline wheelhouse](python-311-wheelhouse-refresh.md). |
@@ -26,6 +26,13 @@ updates to the first matching group. Vite and Vitest, Playwright, React and
 ESLint have dedicated groups. The final `frontend-other` group collects the
 rest. A wildcard in the manifest can still admit a major release. Review
 those separately. The CI Python group also combines minor and patch updates.
+The npm limit of 5 leaves room for one open PR per group.
+
+Dependabot ignores three platform moves. Each needs its own planned change:
+
+- Rocky Linux 9 or later for the Rocky 8 images in `images/base`.
+- Odd Node majors, such as 25, for the Node base. They never become LTS.
+- Python 3.13 or later for the Python runtime image. The next move is to 3.12.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
 separately from the routine limits. Review indirect packages as well as
