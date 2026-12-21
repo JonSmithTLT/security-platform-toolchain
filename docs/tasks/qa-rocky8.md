@@ -115,6 +115,8 @@ A campaign script defines `define_campaign(session, ctx)`. In it, the script add
     --target-script stateful_target.py --max-cases 0 --timeout 60
   ```
 
+  On the lab host the template's whole case space (about 2,000 cases, after boofuzz skipped the elements that failed three times) took from about 4 seconds to more than 15 seconds, depending on the host's load. A run that gets through all of it ends as `completed` with `exhausted: true`, before the budget.
+
 - The script is loaded from its own file, so keep it in one file. A script may set some session settings through a module-level `SESSION_OPTIONS` dict and the socket timeouts through `CONNECTION_OPTIONS`. The template lists the allowed keys. Any other key is refused (`CAMPAIGN_OPTION_INVALID`).
 - Errors stop the job with an error code: `CAMPAIGN_HOOK_MISSING` (no `define_campaign`), `CAMPAIGN_SCRIPT_ERROR` (the script failed to load, the hook raised, or it called `session.fuzz()`), `CAMPAIGN_EMPTY` (no messages connected), `BOOFUZZ_ERROR` (boofuzz itself raised).
 - SPT's defaults: `web_port=None`, 2-second send and receive timeouts, `receive_data_after_fuzz=True`, and `restart_sleep_time` 0.5 seconds. With no restart handler, boofuzz sleeps that long after every failing case. Its own default is 5 seconds.

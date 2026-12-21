@@ -1147,6 +1147,18 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
     hb_dir = work / "proto-template-hb"
     hb_dir.mkdir(mode=0o700)
     hb_mount = ["-v", f"{hb_dir}:/hb:rw,Z"]
+    ws = work / "proto-template-ws"
+    ws.mkdir(mode=0o700)
+    ws_mount = ["-v", f"{ws}:/workspace:ro,Z"]
+    (ws / "dying_target.py").write_bytes(DYING_TARGET.encode("utf-8"))
+    (ws / "no_hook.py").write_bytes(NO_HOOK_CAMPAIGN.encode("utf-8"))
+    # The template's whole case space takes a few seconds on a fast host. A copy paced at most 50 cases
+    # a second, as an operator would adapt the template, outlasts the budget and the SIGTERM check on any host.
+    template_text = (ROOT / "examples/qa/protocol/campaign_template.py").read_text(encoding="utf-8")
+    anchor = '"receive_data_after_fuzz": True,'
+    require(anchor in template_text, "campaign_template.py no longer sets receive_data_after_fuzz")
+    paced = template_text.replace(anchor, anchor + '\n    "sleep_time": 0.02,', 1)
+    (ws / "paced_campaign.py").write_bytes(paced.encode("utf-8"))
 
     # 18. With no case limit, the campaign runs to its time budget, which is its planned end.
     bud_out, _bud_rep, _ = _run_case(
@@ -1154,10 +1166,11 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
         engine,
         image,
         out_root,
-        hb_mount,
+        [*ws_mount, *hb_mount],
         [
-            "run", "--campaign", template, "--target-script", stand_in, "--max-cases", "0", "--timeout", "12",
-            "--db-pass-cases", "50", "--heartbeat-file", "/hb/budget.jsonl", "--heartbeat-interval", "1",
+            "run", "--campaign", "paced_campaign.py", "--target-script", stand_in, "--max-cases", "0",
+            "--timeout", "12", "--db-pass-cases", "50",
+            "--heartbeat-file", "/hb/budget.jsonl", "--heartbeat-interval", "1",
         ],
         expect_exit=0,
     )
@@ -1166,7 +1179,8 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
             f"template budget run: stop_reason={bud['stop_reason']} budget_reached={bud.get('budget_reached')}")
     require(bud["test_case_count"] > 0 and bud["failure_count"] >= 1,
             f"template budget run: {bud['test_case_count']} cases, {bud['failure_count']} failures")
-    require(bud["db_file"] == "run-boofuzz.db", f"unexpected boofuzz DB {bud['db_file']!r}")
+    require(bud["db_file"] == "run-boofuzz.db" and bud["exhausted"] is False,
+            f"template budget run: db_file={bud['db_file']!r} exhausted={bud['exhausted']}")
     bud_hb = _heartbeats(hb_dir / "budget.jsonl")
     require(bud_hb and bud_hb[0]["state"] == "starting", "template budget run: no starting heartbeat")
     require(bud_hb[-1]["state"] == "completed" and bud_hb[-1].get("budget_reached") is True,
@@ -1184,10 +1198,10 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
     tsig_out.mkdir(mode=0o700)
     tname = f"spt-ptsigterm-{uuid.uuid4().hex[:8]}"
     print("Checking protocol-template-sigterm", flush=True)
-    tsig_cmd = _base_cmd(engine, image, [*hb_mount, "-v", f"{tsig_out}:/artifacts:rw,Z"], tsig_job)
+    tsig_cmd = _base_cmd(engine, image, [*ws_mount, *hb_mount, "-v", f"{tsig_out}:/artifacts:rw,Z"], tsig_job)
     tsig_cmd.insert(2, f"--name={tname}")
     tsig_cmd.extend([
-        "run", "--campaign", template, "--target-script", stand_in, "--max-cases", "0", "--timeout", "300",
+        "run", "--campaign", "paced_campaign.py", "--target-script", stand_in, "--max-cases", "0", "--timeout", "300",
         "--heartbeat-file", "/hb/sigterm.jsonl", "--heartbeat-interval", "0.5",
     ])
     tproc = subprocess.Popen(tsig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1214,11 +1228,6 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
     summary["protocol_template_sigterm"] = {"test_case_count": tsig["test_case_count"]}
 
     # 20. A target that dies mid-campaign: at the budget the session still stops in time.
-    ws = work / "proto-template-ws"
-    ws.mkdir(mode=0o700)
-    (ws / "dying_target.py").write_bytes(DYING_TARGET.encode("utf-8"))
-    (ws / "no_hook.py").write_bytes(NO_HOOK_CAMPAIGN.encode("utf-8"))
-    ws_mount = ["-v", f"{ws}:/workspace:ro,Z"]
     die_out, _die_rep, _ = _run_case(
         "protocol-template-dead-target",
         engine,
