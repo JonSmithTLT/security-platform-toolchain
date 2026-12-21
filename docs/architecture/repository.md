@@ -29,6 +29,37 @@ needs its associated check and guide in the same review. For a breaking
 change include the old and new invocation, data compatibility, migration
 and rollback steps. Record a rename separately from retiring an image.
 
+## Reasons live in the pull request
+
+Explain each change in its pull request description, under **Why** in the
+[template](../../.github/pull_request_template.md): the bug or need behind it,
+and how to tell it is still needed. Merge commits carry the pull request title
+and description, so `git log` shows the reason on any clone, offline too.
+Keep the reason for a check or guard there, not only in a review comment.
+
+## Hidden text
+
+Agents and reviewers read this repository's text. Hidden Unicode can show a
+reviewer one thing and give a model or a compiler another. The
+[check](../../scripts/check_agent_text.py) fails on:
+
+- bidi controls: U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F and U+061C;
+- zero-width characters: U+200B to U+200D, U+2060 and U+FEFF, including a byte order mark;
+- tag characters: U+E0000 to U+E007F;
+- control characters, except tab, LF and a CR that ends a line.
+
+It checks every tracked file and file name, and every tracked file must be
+UTF-8. Only paths with the git `text` attribute unset, such as LFS archives,
+are skipped. CI also checks the pull request's commit messages, title and
+description. No file needs an exception today, so there is no allowlist. That
+includes emoji joined with U+200D. Write plain emoji or words instead.
+
+Run `python3 scripts/check_agent_text.py` from the repository root. Run
+`python3 scripts/check_agent_text.py --commits origin/main..HEAD` for your
+commit messages. Findings name the code point, never the character. Tests
+make planted characters with `chr()`, so no hidden character is stored in
+the repository.
+
 ## Find the task list
 
 From the repository root, run `make tool-catalog` with the same `REGISTRY`
