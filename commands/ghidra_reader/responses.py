@@ -166,10 +166,12 @@ def validate_result(tool, result):
             # Only members marked as views of one byte range may start together or overlap.
             placed = (offset >= end if view is None else
                       view["offset"] <= offset and stop <= view["offset"] + view["size"])
+            bits = "bit_offset" in field
+            generated = re.fullmatch(r"field_0x[0-9a-f]+(?:_[1-9][0-9]*)?", field["name"])
             if (field["name"] in names or offset < start or not placed or not field["type"].isprintable()
                     or not field["name"].isprintable() or stop > row["size"]
-                    or (view is not None) != ("bit_offset" in field) or ("bit_offset" in field) != ("bit_size" in field)
-                    or (field.get("unnamed") and not re.fullmatch(r"field_0x[0-9a-f]+(?:_[1-9][0-9]*)?", field["name"]))):
+                    or (view is not None) != bits or bits != ("bit_size" in field)
+                    or (field.get("unnamed") and not generated)):
                 raise ValueError("unsupported or inconsistent field")
             start, end = offset, max(end, stop)
             names.add(field["name"])

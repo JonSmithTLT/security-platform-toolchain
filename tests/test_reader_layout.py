@@ -6,7 +6,7 @@ from posixpath import basename
 
 import pytest
 
-from commands.ghidra_reader import responses
+from commands.ghidra_reader import definitions, responses
 from commands.ghidra_reader.session import Reader
 from test_reader_data import Meter
 from test_reader_session import FIRST, open_saved, page, rejected
@@ -190,6 +190,25 @@ def test_ambiguous_nested_type_is_marked_not_guessed():
             assert "Twin" not in catalog.layouts and not reader.stopped
             refused = await reader.dispatch("struct_layout", request(handle, "Twin"))
             assert refused["error"]["code"] == "AMBIGUOUS_TYPE" and not reader.stopped
+    asyncio.run(run())
+
+
+def test_nested_search_over_the_bound_is_marked_unknown(monkeypatch):
+    # "int" also matches uint and the Interval names, so it passes a lowered bound first.
+    monkeypatch.setattr(definitions, "TYPE_MATCHES", 100)
+
+    async def run():
+        catalog = Catalog()
+        catalog.structs["Config"] = (8, [{"offset": 0, "size": 4, "type": "int", "name": "count"},
+                                         {"offset": 4, "size": 4, "type": "Mode", "name": "mode"}])
+        catalog.types[0]["size"] = 8
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", request(handle, nested=True))
+            count, mode = result["records"][0]["fields"]
+            assert count["nested"] == {"kind": "unknown", "type_path": None, "children": None, "next": None}
+            assert mode["nested"]["kind"] == "union" and not reader.stopped
+            assert ("int", 100) not in catalog.searches
     asyncio.run(run())
 
 
