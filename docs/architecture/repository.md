@@ -48,11 +48,16 @@ reviewer one thing and give a model or a compiler another. The
 - tag characters: U+E0000 to U+E007F;
 - control characters, except tab, LF and a CR that ends a line.
 
-It checks every tracked file and file name, and every tracked file must be
-UTF-8. Only paths with the git `text` attribute unset, such as LFS archives,
-are skipped. CI also checks the pull request's commit messages, title and
-description. No file needs an exception today, so there is no allowlist. That
-includes emoji joined with U+200D. Write plain emoji or words instead.
+It checks every tracked path name and every tracked file, which must be
+UTF-8. Only the content of symlinks, submodules and paths with the git `text`
+attribute unset, such as LFS archives, is skipped. No file needs an exception
+today, so there is no allowlist. That includes emoji joined with U+200D.
+Write plain emoji or words instead.
+
+CI also checks the pull request's commit messages, title and description.
+Editing the title or description does not start a new run, and a re-run
+sees the old text. After fixing them, push again or close and reopen the
+pull request. The push run on `main` checks the merge commit as well.
 
 Run `python3 scripts/check_agent_text.py` from the repository root. Run
 `python3 scripts/check_agent_text.py --commits origin/main..HEAD` for your
