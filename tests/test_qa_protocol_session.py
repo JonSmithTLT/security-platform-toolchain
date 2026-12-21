@@ -77,10 +77,10 @@ class FakeSession:
                 self.total_mutant_index = index
                 if index < self._index_start:
                     continue
-                if step == "lost":
-                    self._fuzz_current_case(index)
                 log.open_test_case(f"{index}: case", name=f"msg:{index}", index=index)
                 try:
+                    if step == "lost":
+                        self._fuzz_current_case(index)
                     if step == "nosend":
                         # boofuzz gave up on the case before it sent anything (for example a reset).
                         log.log_fail("connection reset before sending")
