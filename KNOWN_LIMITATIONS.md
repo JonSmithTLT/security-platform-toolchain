@@ -93,13 +93,15 @@ as a polished production distribution.
 - The sbom wrapper exits 0 even when Syft fails. Read `status` in
   `job-report.json`.
 - The image-scanner wrapper exits 0 with `"status": "success"` when Grype finds
-  vulnerabilities, and counts every match as `high`. Neither tells whether
-  anything was found. Run Grype directly with `--fail-on` as in
+  vulnerabilities. The exit code does not tell whether anything was found:
+  read `finding_count` and `results.fixable`, or run Grype directly with
+  `--fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
-- Grype refuses a database built more than 120 hours ago, including the one
-  baked into the image. The image-scanner wrapper then exits 20, did not scan,
-  with Grype's message in `reason`. Offline runs need a fresh database, or
-  `GRYPE_DB_VALIDATE_AGE=false` and a check of the date with `grype db status`.
+- The Grype database must come across once a month. The image-scanner wrapper
+  warns when it is over 35 days old and does not scan (exit 20) when it is over
+  90 days old, including the database baked into the image. The warning is the
+  only reminder: nothing fetches a new database by itself. Grype run directly
+  in the image accepts up to 90 days and does not warn.
 - Static libraries linked into your own files are invisible to Syft and Grype.
   Both report success with nothing found. Keep a
   [hand-kept list](docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)
