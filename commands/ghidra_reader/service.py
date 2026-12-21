@@ -103,7 +103,9 @@ async def read_page(reader, args):
         "repository": args.repository, "program_path": args.path, "revision": args.revision,
     })
     if result["status"] != "ok":
-        return response("functions", error=result["error"]["code"], reason=result["error"].get("reason"))
+        failure = result["error"]
+        return response("functions", error=failure["code"], reason=failure.get("reason"),
+                        session=failure.get("session"))
     handle = result["records"][0]["program_id"]
     return await reader.dispatch("functions", {"program_id": handle, "offset": args.offset, "limit": args.limit})
 

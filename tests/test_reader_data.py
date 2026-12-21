@@ -144,7 +144,8 @@ def test_refuse_ambiguous_or_missing_names_before_requesting_layout():
                                ("Reading\n", "INVALID_ARGUMENT"), (".*", "INVALID_ARGUMENT")):
                 result = await reader.dispatch("struct_layout", layout(handle, name))
                 rejected(result)
-                assert result["error"]["code"] == code
+                # Every refusal says the session goes on, so a caller never reopens for nothing.
+                assert result["error"] == {"code": code, "session": "open"}
             result = await reader.dispatch("struct_layout", layout(handle, "Unknown"))
             assert result["status"] == "empty" and result["source"]["revision"] == 4 and not meter.lookups
             assert (await reader.dispatch("functions", page(handle)))["status"] == "ok"

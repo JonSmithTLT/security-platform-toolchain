@@ -201,5 +201,5 @@ def test_cli_read_keeps_the_reason_of_a_failed_open():
     args = SimpleNamespace(repository="Weather", path="/a", revision=1, offset=0, limit=10)
     result = asyncio.run(service.read_page(Reader(), args))
     assert result["status"] == "error" and result["tool"] == "functions"
-    assert result["error"] == {"code": "UPSTREAM_FAILED", "reason": "mcp_tool_error"}
+    assert result["error"] == {"code": "UPSTREAM_FAILED", "reason": "mcp_tool_error", "session": "open"}
     responses.validate_result("functions", result)

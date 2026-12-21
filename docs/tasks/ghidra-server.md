@@ -267,8 +267,10 @@ short diagnostic on stderr and exits before exposing tools.
 | `UPSTREAM_FAILED` | Upstream reported a failure. Discard the read and check `error.reason`. If `error.session` is `open`, the other handles still work. |
 | `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
 
-Errors from a call carry `error.session` and, where known, a fixed
-`error.reason`. See [what an error says](../contributing/ghidra-results.md#what-an-error-says).
+Every error returned by a tool call carries `error.session` and, where
+known, a fixed `error.reason`. A CLI error line from a reader that failed
+outside a call, such as `CONFIG_INVALID`, has no session to report.
+See [what an error says](../contributing/ghidra-results.md#what-an-error-says).
 
 | `error.reason` | What it means |
 |---|---|

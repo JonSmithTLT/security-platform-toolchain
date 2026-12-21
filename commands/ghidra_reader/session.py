@@ -209,7 +209,7 @@ class Reader:
             except ReaderError as exc:
                 if str(exc) not in {"TYPE_MATCH_LIMIT", "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT"}:
                     raise
-                result = response(tool, source=source, error=str(exc))
+                result = response(tool, source=source, error=str(exc), session="open")
         await saved.confirm(self.client, program)
         await saved.verify_open(self.client, self.opened.values())
         return result

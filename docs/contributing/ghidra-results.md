@@ -109,10 +109,17 @@ does not include the two optional data routes.
 
 ## What an error says
 
-`error.code` keeps its meaning. A failed call can add two keys:
+`error.code` keeps its meaning. An error returned by a tool call adds
+`session`, and can add `reason`:
 
 - `session` is `open` when later calls in the same session still work,
-  and `ended` when every later call gets `SESSION_ENDED`.
+  and `ended` when every later call gets `SESSION_ENDED`. Every error
+  from a tool call has it, including the `struct_layout` refusals
+  (`TYPE_MATCH_LIMIT`, `AMBIGUOUS_TYPE`, `UNSUPPORTED_TYPE`,
+  `UNSUPPORTED_LAYOUT`), which are always `open`. A CLI error line
+  for a reader that failed before or outside a call, such as
+  `CONFIG_INVALID` or `BACKEND_FAILED`, has no `session` key: there is
+  no session to keep.
 - `reason` is a fixed sub-code from the list in the
   [schema factory](../../commands/ghidra_reader/responses.py), such as
   `mcp_tool_error`, `provider_error`, `provider_status`,
@@ -130,7 +137,7 @@ checks again. A timeout, a timeout status from upstream, a lost
 connection, an unknown failure or a failed recheck ends it. An input or
 handle error, such as `INVALID_ARGUMENT`, never ends it. Older readers
 send no `session` key. There, every code except the input and handle
-errors ended the session.
+errors and the `struct_layout` refusals ended the session.
 
 ## How the reader checks upstream replies
 
