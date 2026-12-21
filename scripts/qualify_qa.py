@@ -1184,6 +1184,9 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
             f"template budget run: {bud['test_case_count']} cases, {bud['failure_count']} failures")
     require(bud["db_file"] == "run-boofuzz.db" and bud["exhausted"] is False,
             f"template budget run: db_file={bud['db_file']!r} exhausted={bud['exhausted']}")
+    require(len(bud["failing_cases"]) == len(bud["failing_case_ids"])
+            and all(":[" in item["name"] for item in bud["failing_cases"]),
+            f"template budget run: failing_cases {bud['failing_cases'][:3]}")
     bud_hb = _heartbeats(hb_dir / "budget.jsonl")
     require(bud_hb and bud_hb[0]["state"] == "starting", "template budget run: no starting heartbeat")
     require(bud_hb[-1]["state"] == "completed" and bud_hb[-1].get("budget_reached") is True,
