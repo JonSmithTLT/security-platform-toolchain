@@ -168,7 +168,7 @@ run findings-scalibr 10 "$findings" "$scalibr" "$found"' and .db_layout == "osv-
 run npm-not-covered 20 "$npm" "$db" '.reason | test("no usable data for: npm")'
 run no-package-source 20 "$conan" "$db" '.osv_scanner_exit_code == 128
     and (.reason | test("found no package sources"))'
-run no-database 20 "$findings" - '(.reason | test("no OSV database at /osv-db|OSV database at /osv-db is empty"))
+run no-database 20 "$findings" - '(.reason | test("^no OSV database at /osv-db"))
     and (has("osv_scanner_exit_code") | not)'
 run empty-database 20 "$findings" "$empty" '(.reason | test("is empty: expected osv-scalibr"))
     and (has("osv_scanner_exit_code") | not)'
