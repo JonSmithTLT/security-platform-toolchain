@@ -257,6 +257,20 @@ def test_an_answered_error_from_a_route_that_changes_state_ends_the_session(rout
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("route,key", [("open_project", "shared"), ("open_program", "function_count")])
+def test_a_malformed_reply_from_a_route_that_changes_state_ends_the_session(route, key):
+    async def run():
+        station = Wired()
+        async with Reader(station, "example") as reader:
+            station.faults[route] = lambda kw, r: {k: v for k, v in r.items() if k != key}
+            result = await reader.dispatch("open_program", selector())
+            rejected(result)
+            assert result["error"] == {"code": "INCONSISTENT_RESULT", "reason": "validation_failed",
+                                       "session": "ended"}
+            assert reader.stopped
+    asyncio.run(run())
+
+
 def test_one_program_with_several_address_spaces_is_refused_softly():
     class Mixed(Station):
         closed = []

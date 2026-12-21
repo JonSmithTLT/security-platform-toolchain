@@ -288,7 +288,8 @@ See [what an error says](../contributing/ghidra-results.md#what-an-error-says).
 After any uncertain upstream state the reader stops accepting new reads:
 a timeout, a lost connection, an unknown failure, a reply about another
 program, a recheck that fails, or any error from the upstream step that
-opens the project, opens a program or closes a program. After an error
+opens the project, opens a program or closes a program, including a
+reply that fails a check. After an error
 in any other answered reply, the reader checks every open program
 against its pinned saved revision. If they all match, the session stays
 open (`error.session` is `open`).

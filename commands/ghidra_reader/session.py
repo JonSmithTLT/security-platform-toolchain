@@ -2,6 +2,7 @@
 
 import asyncio
 import secrets
+from contextlib import contextmanager
 from posixpath import basename
 
 from . import definitions, diagnostics, rebatch, routes, saved, wire
@@ -126,15 +127,17 @@ class Reader:
                 closed = await self.client.call("close_project")
                 require(closed["closed"] == self.project, "CLOSE_FAILED")
 
-    async def _change(self, tool, **arguments):
-        """Call a route that changes upstream state: open_project, open_program or close_program.
+    @contextmanager
+    def _changing(self):
+        """Wrap a call that changes upstream state, and the checks on its reply.
 
-        After any error from one, even an answered one, the reader cannot
-        tell whether the change happened or will still happen, so the
+        That is open_project, open_program or close_program. After any error
+        there, even an answered one or a reply that fails a check, the reader
+        cannot tell whether the change happened or will still happen, so the
         session ends.
         """
         try:
-            return await self.client.call(tool, **arguments)
+            yield
         except BaseException:
             self.stopped = True
             raise
@@ -148,17 +151,19 @@ class Reader:
         await saved.visible(self.client, repository)
         await saved.revision(self.client, repository, path, revision)
         if self.project is None:
-            project = await self._change("open_project", path=self.client.project_url(repository))
-            self.project = repository
-            require(project["project"] == project["repository"] == repository and project["shared"] is True,
-                    "PROGRAM_MISMATCH")
+            with self._changing():
+                project = await self.client.call("open_project", path=self.client.project_url(repository))
+                self.project = repository
+                require(project["project"] == project["repository"] == repository and project["shared"] is True,
+                        "PROGRAM_MISMATCH")
         await saved.verify_open(self.client, self.opened.values())
         await saved.working_copy(self.client, repository, path, revision)
-        data = await self._change("open_program", path=path, auto_analyze=False)
-        require(data["path"] == path and data["name"] == basename(path), "PROGRAM_MISMATCH")
-        require(data["read_only"] is True and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
-        total = data["function_count"]
-        require(type(total) is int and 0 <= total <= 2147483647)
+        with self._changing():
+            data = await self.client.call("open_program", path=path, auto_analyze=False)
+            require(data["path"] == path and data["name"] == basename(path), "PROGRAM_MISMATCH")
+            require(data["read_only"] is True and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
+            total = data["function_count"]
+            require(type(total) is int and 0 <= total <= 2147483647)
         handle = secrets.token_hex(16)
         program = dict(program_id=handle, repository=repository, program_path=path,
                        revision=revision, function_count=total, read_only=True)
@@ -184,9 +189,10 @@ class Reader:
 
     async def _close(self, program_id):
         program = self.opened[program_id]
-        closed = await self._change("close_program", name=program["program_path"], save=False)
-        require(saved.count(closed["closed_count"], 1)
-                and closed.get("name", program["program_path"]) == program["program_path"], "CLOSE_FAILED")
+        with self._changing():
+            closed = await self.client.call("close_program", name=program["program_path"], save=False)
+            require(saved.count(closed["closed_count"], 1)
+                    and closed.get("name", program["program_path"]) == program["program_path"], "CLOSE_FAILED")
         del self.opened[program_id]
         self.boundary.pop(program_id, None)
         self.data_boundary.pop(program_id, None)
