@@ -115,8 +115,10 @@ def _limits():
 def _regex(directory, env, args, maximum, deadline):
     """Run one bounded `git grep`. Return its exit status and output.
 
-    Git counts a failed allocation inside the matcher as no match. So a run that
-    died, ran out of memory or came near the cap is never trusted.
+    Git counts a failed allocation inside the matcher as no match, so a run can
+    lose matches at the cap and still exit 0 or 1. Such a run peaks near the cap.
+    So a run that died, reported running out of memory or used over half the cap
+    is never trusted.
     """
     with tempfile.TemporaryFile(dir=directory) as errors:
         status, data, peak = _run(directory, env, args, maximum, deadline, errors=errors, limits=_limits())
@@ -233,7 +235,9 @@ def _backreference(pattern):
 
 
 def _options(ignore_case, word):
-    return ["grep", "--no-color", "-E", "-I", "-n", "-z", *["-i"] * ignore_case, *["-w"] * word]
+    # Each Git thread compiles its own copy of the pattern, and thread stacks
+    # count toward the data limit. One thread keeps memory independent of the host.
+    return ["grep", "--threads=1", "--no-color", "-E", "-I", "-n", "-z", *["-i"] * ignore_case, *["-w"] * word]
 
 
 def compile_patterns(repo, commit, patterns, deadline, *, ignore_case=False, word=False):

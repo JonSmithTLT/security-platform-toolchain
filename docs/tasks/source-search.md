@@ -125,11 +125,14 @@ matching is by bytes:
 An invalid pattern returns `INVALID_PATTERN` and no rows. Literal mode
 reads every character as text, so `A.*β` finds only that string.
 
-Git gets at most 1 GiB of memory for each pattern. Large or nested repeat
-counts, such as `((a{1,100}){1,100}){1,100}` or `a{1,30000}`, need more, so
-they return `PATTERN_TOO_COMPLEX` and no rows. Backreferences (`\1` to `\9`)
-can take time and memory exponential in the line length, so they return
-`PATTERN_TOO_COMPLEX` too. Pattern errors come before any file is read.
+Git runs on one thread with at most 1 GiB of memory for each pattern. A run
+that uses more than half of it is not trusted, because Git can lose matches
+when memory runs out. Large or nested repeat counts, such as
+`((a{1,100}){1,100}){1,100}` or `a{1,30000}`, need more, so they return
+`PATTERN_TOO_COMPLEX` and no rows. So does a pattern that needs too much
+memory on some lines. Backreferences (`\1` to `\9`) can take time and memory
+exponential in the line length, so they get the same code. Pattern errors
+come before any file is read.
 
 **Plain-language questions.** This tool needs a spelling. When you start
 from a description and know no identifier, your site's own semantic search

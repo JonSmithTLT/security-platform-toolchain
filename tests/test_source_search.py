@@ -5,6 +5,7 @@ import io
 import itertools
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -555,6 +556,23 @@ def test_memory_failures_never_look_like_a_bad_pattern_or_a_miss(meter, monkeypa
               "INVALID_PATTERN" if compiling else "SOURCE_READ_FAILED")
         outcome.update(status=1, message=b"", peak=small)
         assert lookup(root, first, path="src/meter.c", mode="regex")["status"] == ("ok" if compiling else "empty")
+
+
+def test_matcher_out_of_memory_is_never_a_silent_miss(tmp_path, monkeypatch):
+    # Under a small cap, Git's matcher runs out of memory on this line and
+    # reports no match with exit 1. The peak near the cap gives it away.
+    rng = random.Random(1)
+    line = "".join(rng.choice("ab") for _ in range(200_000)) + "a" * 21
+    sample.git(tmp_path, "init", "-q")
+    (tmp_path / "ab.txt").write_text(line + "\n")
+    sample.git(tmp_path, "add", "--all")
+    sample.git(tmp_path, "commit", "-qm", "test identity")
+    commit = sample.git(tmp_path, "rev-parse", "HEAD")
+    monkeypatch.setattr(source_git, "MAX_MEMORY", 64 * 1024 * 1024)
+    error(lookup(tmp_path, commit, query="(a|b)*a(a|b){20}$", mode="regex"), "PATTERN_TOO_COMPLEX")
+    # A simple pattern stays well under the same cap. Git finds the line, and
+    # the line is too long to publish.
+    error(lookup(tmp_path, commit, query="a{21}$", mode="regex"), "SEARCH_LIMIT")
 
 
 def test_a_pattern_that_exhausts_memory_is_stopped_with_a_stable_code(meter):
