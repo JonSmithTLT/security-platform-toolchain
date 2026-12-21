@@ -41,8 +41,11 @@ pin=$(sed -nE 's/^ARG GITLEAKS_VERSION=([0-9.]+)$/\1/p' images/secrets/Dockerfil
 [[ -n $pin ]] || fail "no GITLEAKS_VERSION in images/secrets/Dockerfile"
 
 # ── Fixtures ───────────────────────────────────────────────────────────────
+# The image's git reads these checkouts, so keep the formats it knows even when
+# the host's git defaults to newer ones. Older git ignores the two settings.
 fixture_git() {
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$1" -c user.name=spt-ci \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_DEFAULT_HASH=sha1 GIT_DEFAULT_REF_FORMAT=files \
+        git -C "$1" -c user.name=spt-ci \
         -c user.email=spt-ci@example.invalid -c commit.gpgsign=false "${@:2}"
 }
 random() {
