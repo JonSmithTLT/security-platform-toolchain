@@ -112,6 +112,18 @@ def _limits():
     return limits
 
 
+def _own_peak():
+    """Peak resident bytes of this process since its exec, or 0 if unknown.
+
+    ru_maxrss would also include the memory of whatever process started this one.
+    """
+    try:
+        status = Path("/proc/self/status").read_bytes()
+        return int(re.search(rb"^VmHWM:\s*(\d+) kB$", status, re.MULTILINE)[1]) * 1024
+    except (OSError, TypeError):
+        return 0
+
+
 def _regex(directory, env, args, maximum, deadline):
     """Run one bounded `git grep`. Return its exit status and output.
 
@@ -128,7 +140,7 @@ def _regex(directory, env, args, maximum, deadline):
     check(status != 125)
     # Linux also counts the memory of this process, as copied before exec, in
     # the child's peak. A peak above this process's own peak can only be Git's.
-    near = peak >= MAX_MEMORY // 2 and peak > resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    near = peak >= MAX_MEMORY // 2 and peak > _own_peak()
     check(status >= 0 and not near and not last.endswith(EXHAUSTED)
           and not last.startswith(b"fatal: Out of memory"), "PATTERN_TOO_COMPLEX")
     return status, data

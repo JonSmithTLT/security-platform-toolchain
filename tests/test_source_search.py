@@ -580,11 +580,14 @@ def test_matcher_out_of_memory_is_never_a_silent_miss(tmp_path):
                                 check=True, capture_output=True, timeout=60)
         return json.loads(result.stdout)
 
+    # Linux adds a parent's memory to its child's ru_maxrss. Make this test
+    # process large, so the reader must measure its own peak correctly.
+    ballast = b"x" * (128 * 1024 * 1024)
     error(search("(a|b)*a(a|b){20}$"), "PATTERN_TOO_COMPLEX")
     # A simple pattern stays well under the same cap. Git finds the line, and
     # the line is too long to publish.
     error(search("a{21}$"), "SEARCH_LIMIT")
-    assert search("c")["status"] == "empty"
+    assert search("c")["status"] == "empty" and len(ballast)
 
 
 def test_a_pattern_that_exhausts_memory_is_stopped_with_a_stable_code(meter):
