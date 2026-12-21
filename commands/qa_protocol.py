@@ -623,10 +623,17 @@ def run_session_child(args: argparse.Namespace) -> int:
             tracker.write_progress(force=True)
         summary["stopped_early"] = stop["requested"]
         summary["forced_stop"] = stop["forced"]
+        # A later resume of an exhausted campaign runs nothing, so judge by the last case boofuzz opened,
+        # not by the last case counted: a final case that sent nothing does not mean the window was short.
+        reached = index_start - 1
+        if tracker is not None and tracker.current_index is not None:
+            reached = tracker.current_index
+        if session is not None:
+            reached = max(reached, int(getattr(session, "total_mutant_index", 0) or 0))
         summary["exhausted"] = (
             summary["status"] == "ok"
             and not stop["requested"]
-            and (index_end is None or summary["last_case_index"] < index_end)
+            and (index_end is None or reached < index_end)
         )
         summary["log_truncated"] = budget.truncated
         qa_tools.write_json_atomic(summary_path, summary)

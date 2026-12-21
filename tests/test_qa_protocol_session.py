@@ -71,6 +71,12 @@ class FakeSession:
                     continue
                 log.open_test_case(f"{index}: case", name=f"msg:{index}", index=index)
                 try:
+                    if step == "nosend":
+                        # boofuzz gave up on the case before it sent anything (for example a reset).
+                        log.log_fail("connection reset before sending")
+                        if self._index_end is not None and index >= self._index_end:
+                            break
+                        continue
                     if step == "down":
                         # The target is gone: boofuzz retries the connect until restart_timeout ends it.
                         while True:
@@ -192,6 +198,26 @@ def test_session_child_passes_the_context_and_case_window(tmp_path, fake_boofuzz
     assert json.loads((tmp_path / "ctx.json").read_text()) == ["127.0.0.1", 9100, "kv", "clean"]
     assert FakeSession.last.kwargs["index_start"] == 4 and FakeSession.last.kwargs["index_end"] == 6
     assert summary["test_case_count"] == 3 and summary["last_case_index"] == 6 and summary["exhausted"] is False
+
+
+@pytest.mark.parametrize(
+    ("plan", "max_cases", "exhausted"),
+    [
+        # The window ended on a case that sent nothing: the campaign is not exhausted, and a resume
+        # repeats that case.
+        (["ok", "ok", "nosend", "ok", "ok"], 3, False),
+        # boofuzz ran out of cases inside the window.
+        (["ok", "ok"], 3, True),
+        (["ok", "nosend"], 0, True),
+    ],
+)
+def test_session_child_judges_exhaustion_by_the_last_case_opened(tmp_path, fake_boofuzz, plan, max_cases, exhausted):
+    FakeSession.plan = plan
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT, max_cases=max_cases)
+    assert rc == 0 and summary["exhausted"] is exhausted and summary["stopped_early"] is False
+    if "nosend" in plan:
+        # The case that sent nothing is not counted, so a resume starts with it.
+        assert summary["last_case_index"] == plan.index("nosend")
 
 
 @pytest.mark.parametrize(
