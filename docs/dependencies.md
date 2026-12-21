@@ -40,6 +40,36 @@ top-level pins. Upgrading a parent can be necessary when it constrains a
 transitive version. Check Dockerfiles outside the table, downloaded binaries
 and bundled data separately. The schedule does not cover every input.
 
+## Weekly version report
+
+Dependabot does not see every pin. The [version currency workflow](../.github/workflows/version-currency.yml)
+runs every Monday and by hand. It runs [`scripts/version_currency.py`](../scripts/version_currency.py), which:
+
+- reads each pin listed in [`.github/version-pins.json`](../.github/version-pins.json)
+  from the file that holds it, and compares it with the newest upstream release
+  (GitHub releases, PyPI, npm or the Node LTS list);
+- lists the deliberate holds in [`.github/version-holds.json`](../.github/version-holds.json),
+  each with a reason and a review-by date, and flags any hold past that date;
+- writes the result to the job summary.
+
+A hold with `below` caps the version: the report shows the pin as held
+when only versions at or above the cap are newer. It still reports a newer
+version below the cap.
+
+The scheduled run on `main` keeps one open issue, titled
+"Version currency report", up to date. It closes the issue when nothing
+needs attention. Only that job can write issues. Nothing else gets write access.
+
+To add a pin, give its name, file, a pattern with one group that matches the
+file exactly once, and its upstream source. To hold a pin, add a hold with
+`pin`, `where`, `reason` and `review_by`, and name it in the pin's `hold`.
+When a hold expires, renew it with a new reason and date, or lift it.
+Run the report locally from the repository root (it needs network access):
+
+```bash
+python3 scripts/version_currency.py
+```
+
 ## Before merging
 
 1. Read the manifest and lock changes together. Check for unintended changes
