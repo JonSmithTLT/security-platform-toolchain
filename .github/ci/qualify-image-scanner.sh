@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Build the image-scanner image from this tree and check its exit codes offline:
+# 0 clean, 10 findings, 20 did not scan. The build bakes the current Grype
+# database, so it needs internet access. The runs do not. Run from the
+# repository root as a non-root user on a disposable Linux x86-64 Docker host
+# with jq.
+set -euo pipefail
+umask 077
+(( EUID != 0 )) || { echo 'Run as a non-root user, as the image is run in practice.' >&2; exit 2; }
+for command in docker jq; do
+    command -v "$command" > /dev/null || { echo "$command is required" >&2; exit 2; }
+done
+
+work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-image-scanner.XXXXXXXX")
+tag=${work##*/}
+tag=${tag,,}
+base="spt-base:$tag"
+image="spt-image-scanner:$tag"
+cleanup() {
+    rm -rf -- "$work"
+    docker image rm "$image" "$base" > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
+echo "Work folder: $work"
+
+# A failure in a case prints the end of its console and log, as the trap then
+# removes them.
+current=
+show() {
+    local file
+    for file in "$work/out/$1.console" "$work/out/$1/logs/image-scanner.log"; do
+        [[ -f $file ]] || continue
+        echo "── $file (last 40 lines)" >&2
+        tail -n 40 -- "$file" >&2
+    done
+}
+fail() {
+    [[ -z $current ]] || show "$current"
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+# ── Build ──────────────────────────────────────────────────────────────────
+# Stage only the files the two Dockerfiles copy. The image's user must be able
+# to read the scripts, which keep the mode they have here.
+stage="$work/stage"
+for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
+            schemas/*.schema.json images/base/Dockerfile images/image-scanner/*; do
+    install -D -m 0644 "$file" "$stage/$file"
+done
+docker build --pull -f "$stage/images/base/Dockerfile" -t "$base" "$stage"
+docker build --build-arg BASE_IMAGE="$base" -f "$stage/images/image-scanner/Dockerfile" -t "$image" "$stage"
+rm -rf -- "$stage"
+pin=$(sed -nE 's/^ARG GRYPE_VERSION=([0-9.]+)$/\1/p' images/image-scanner/Dockerfile)
+[[ -n $pin ]] || fail "no GRYPE_VERSION in images/image-scanner/Dockerfile"
+version=$(docker run --rm --pull=never --network=none --entrypoint grype "$image" version) \
+    || fail "grype version does not run in the image"
+grep -qxE "Version:[[:space:]]+$pin" <<< "$version" || fail "the image's Grype is not $pin: $version"
+echo "PASS build: Grype $pin with a baked database"
+
+# ── Fixtures ───────────────────────────────────────────────────────────────
+# A folder with no package records, and one with a pinned Python package that
+# has published advisories with fixes.
+clean="$work/clean"
+mkdir -p "$clean/src"
+printf '# Sample\n\nA small project with no package lists.\n' > "$clean/README.md"
+printf 'int main(void) { return 0; }\n' > "$clean/src/main.c"
+findings="$work/findings"
+mkdir "$findings"
+printf 'requests==2.31.0\n' > "$findings/requirements.txt"
+
+# ── Runs ───────────────────────────────────────────────────────────────────
+# run CASE EXPECTED_EXIT TARGET JQ_FILTER [ENV...]. The filter reads the job report.
+run() {
+    local name=$1 expected=$2 target=$3 filter=$4 out="$work/out/$1" rc=0 env=() setting
+    shift 4
+    current=$name
+    mkdir -p "$out"
+    for setting in "$@"; do
+        env+=(-e "$setting")
+    done
+    docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
+        --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
+        -e JOB_ID="image-scanner-ci-$name" "${env[@]}" -v "$target:/workspace:ro" -v "$out:/artifacts" "$image" \
+        > "$work/out/$name.console" 2>&1 || rc=$?
+    local report="$out/job-report.json"
+    if [[ ! -s $report ]]; then
+        fail "$name: exit $rc and no job-report.json"
+    fi
+    if [[ $rc != "$expected" ]] || ! jq -e --arg job "image-scanner-ci-$name" --argjson rc "$rc" '
+            .schema_version and .timestamp and .tool == "image-scanner" and .job_id == $job
+            and .exit_code == $rc
+            and (.status == {"0": "success", "10": "failure", "20": "error"}[$rc | tostring])
+            and ((.reason // "") != "") == ($rc == 20)
+            and has("finding_count") == ($rc != 20)
+            and .results.tool == "image-scanner"
+        ' "$report" > /dev/null; then
+        jq . "$report" >&2
+        fail "$name: expected exit $expected with a matching job report, got exit $rc"
+    fi
+    if ! jq -e "$filter" "$report" > /dev/null; then
+        jq . "$report" >&2
+        fail "$name: the job report does not match: $filter"
+    fi
+    local raw="$out/results/image-scanner/raw/grype.json"
+    if [[ $rc == 20 ]]; then
+        [[ ! -e $raw ]] || fail "$name: a run that did not scan left raw/grype.json"
+        jq -e '.status == "error" and .reason != ""' "$out/results/image-scanner/tool-result.json" > /dev/null \
+            || fail "$name: tool-result.json does not say error with a reason"
+    else
+        jq -e '.matches | type == "array"' "$raw" > /dev/null || fail "$name: raw/grype.json is not a Grype report"
+    fi
+    echo "PASS $name: exit $rc, $(jq -r '.status + (if .reason then ": " + .reason else "" end)
+        + (if has("finding_count") then ", \(.finding_count) matches, \(.fixable_count) with a fix" else "" end)
+        + (if .grype_db_built then ", database built \(.grype_db_built) (\(.grype_db_freshness))" else "" end)
+        ' "$report")"
+}
+
+# The baked database: its build date, a fresh result, its schema and the archive checksum.
+database='(.grype_db_built | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T")) and .grype_db_freshness == "ok"
+    and .grype_db_age_days <= 35 and (.grype_db_schema | test("^v?[0-9]+\\."))
+    and (.grype_db_archive_sha256 | test("^[0-9a-f]{64}$"))
+    and .results.database.built == .grype_db_built and .results.database.max_age_days == 90'
+
+run clean 0 "$clean" "$database"' and .finding_count == 0 and .fixable_count == 0
+    and .results.summary.total == 0 and .results.fixable.total == 0 and (has("warning") | not)'
+[[ $(jq '.matches | length' "$work/out/clean/results/image-scanner/raw/grype.json") == 0 ]] \
+    || fail "clean: the raw report has matches"
+
+run findings 10 "$findings" "$database"' and .finding_count >= 1 and .fixable_count >= 1
+    and .results.summary.total == .finding_count and .results.fixable.total == .fixable_count
+    and ([.results.severity_counts[]] | add) == .finding_count'
+jq -e 'any(.matches[]; .artifact.name == "requests" and .artifact.version == "2.31.0"
+        and .vulnerability.fix.state == "fixed")' \
+    "$work/out/findings/results/image-scanner/raw/grype.json" > /dev/null \
+    || fail "findings: the raw report has no fixable match for requests 2.31.0"
+echo "PASS findings: requests 2.31.0 is in the matches, with a fix"
+
+run missing-target 20 "$clean" '(.reason | test("^grype failed")) and .grype_db_freshness == "ok"' \
+    IMAGE_SCAN_TARGET=/workspace/does-not-exist
+run too-old 20 "$findings" '.grype_db_freshness == "too_old" and (.grype_db_built | length > 0)
+    and (.reason | test("more than 0 days ago, which is over the limit"))
+    and .results.database.max_age_days == 0' \
+    IMAGE_SCAN_DB_MAX_AGE_DAYS=0
+run bad-limit 20 "$findings" '(.reason | test("IMAGE_SCAN_DB_MAX_AGE_DAYS must be a whole number"))
+    and (has("grype_db_built") | not)' \
+    IMAGE_SCAN_DB_MAX_AGE_DAYS=ninety
+run no-database 20 "$findings" '(.reason | test("database is missing")) and (has("grype_db_built") | not)' \
+    GRYPE_DB_CACHE_DIR=/workspace
+echo "All image-scanner checks passed"
