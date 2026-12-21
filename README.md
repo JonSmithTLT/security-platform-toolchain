@@ -69,7 +69,7 @@ security-platform-toolchain/
 ├── images/                     # one sub-directory per tool image
 │   ├── base/                   # Ubuntu 24.04 base layer + shared scripts
 │   ├── schema-validator/       # validates emitted SPT JSON artifacts
-│   ├── result-normalizers/     # converts raw tool output to tool-result JSON
+│   ├── result-normalizers/     # worker for the convert file job (image retired)
 │   ├── c-cpp-analysis/         # clang-tidy, cppcheck, sanitizers (ASan/UBSan/TSan), scan-build, Valgrind/Helgrind, compiler hardening, libFuzzer
 │   ├── coverage-tools/         # gcovr/lcov coverage reports
 │   ├── harness-builder/        # generate/build/smoke harnesses
@@ -83,14 +83,14 @@ security-platform-toolchain/
 │   ├── image-scanner/          # Grype image/filesystem scanning
 │   ├── re-lightweight/         # lightweight RE triage
 │   ├── yara/                   # YARA scanning
-│   ├── intel-ingest/           # offline intel ingestion
-│   ├── rag-indexer/            # derived RAG indexes
-│   ├── diff-impact/            # diff impact analysis
+│   ├── intel-ingest/           # worker for the export file job (image retired)
+│   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
+│   ├── diff-impact/            # worker for the diff file job (image retired)
 │   ├── dependency-review/       # lockfile/SBOM review against offline CVE index
 │   ├── ghidra-base/            # shared Ghidra runtime
 │   ├── ghidra-exporter/        # controlled Ghidra exports
 │   ├── ghidra-mcp/             # analyst/MCP Ghidra workflows
-│   ├── eval-runner/            # workflow/RAG evaluations
+│   ├── eval-runner/            # worker for the eval file job (image retired)
 │   ├── gitnexus/               # GitNexus CLI/MCP code intelligence graph
 │   ├── semgrep/                # Semgrep SAST
 │   ├── codeql/                 # CodeQL CLI
@@ -432,15 +432,19 @@ The example uses a local folder and requires no running service.
 
 ## Planned image phases
 
-The current platform spine is `base`, `schema-validator`, `result-normalizers`,
-`semgrep`, and `gitnexus`. The newer images have first-pass implementations so
+The current platform spine is `base`, `schema-validator`, `semgrep`, and
+`gitnexus`. The newer images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
 1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `fuzzing`, `protocol-fuzzing`, `crash-triage`, `replay-runner`
 2. `sbom`, `osv-scanner`, `secrets`, `image-scanner`
-3. `re-lightweight`, `yara`, `intel-ingest`, `rag-indexer`, `diff-impact`
-4. `ghidra-base`, `ghidra-exporter`, `ghidra-mcp`, `eval-runner`, `codeql`, `symbolic`
+3. `re-lightweight`, `yara`
+4. `ghidra-base`, `ghidra-exporter`, `ghidra-mcp`, `codeql`, `symbolic`
+
+File jobs replace the retired `result-normalizers`, `intel-ingest`,
+`rag-indexer`, `diff-impact` and `eval-runner` images. See
+[MIGRATING-1.0.md](MIGRATING-1.0.md).
 
 `ghidra-exporter` should be the controlled batch producer for platform
 ingestion. `ghidra-mcp` should be a separate reusable local RE environment for
