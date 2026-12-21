@@ -185,7 +185,7 @@ in the build cache. The parent retains installed packages and two receipts
 under `/usr/local/share/spt/python-runtime`. It runs as `spt`, UID/GID
 1001:1001. Its own checks cover imports, pip consistency, SSL and SQLite FTS5.
 
-## Prove the six jobs
+## Prove the parent and its jobs
 
 Use the complete job build above and an unused output path. Run from
 the checkout as the receiving user. The verifier uses full image IDs from
@@ -204,17 +204,21 @@ jq '{status, stage, symbolic, jobs: (.checks | keys)}' "$run/qualification/quali
 
 Expect `status=ok`, `stage=complete` and `symbolic=legacy-hold`. Inspect
 `checks["profile/python-runtime"].installed_versions` for the complete
-interpreter inventory. Each job must retain the core versions, imports,
+interpreter inventory. Each image must retain the core versions, imports,
 profile identity, FTS5 and default user. The harness checks the actual
-results because some wrappers exit zero even for a failed job.
+results because the `schema-validator` wrapper exits zero even for a
+failed job.
 
 | Job | Positive and negative evidence |
 |---|---|
-| `schema-validator` | Valid report and invalid status, with the expected finding |
-| `result-normalizers` | Converted record and SARIF path and line, then malformed input |
-| `eval-runner` | A matching file and a failed content assertion |
-| `intel-ingest` and `rag-indexer` | Reopen a cited sentence and version and preserve results on failed retry |
-| `diff-impact` | Changed and clean cases, local inputs and invalid comparisons |
+| `schema-validator` image | Valid report and invalid status, with the expected finding |
+| `convert` file job | Converted record and SARIF rule, then malformed input |
+| `eval` file job | A matching file, a failed content assertion and an empty case file |
+| `diff` file job | Two commits, local changes and a missing commit |
+| `export`, `index` and `query` file jobs | Reopen a cited sentence and version, an empty result, a wrong digest and an empty folder |
+
+The file jobs run inside the parent itself, from a read-only copy of
+their files in the checkout. See [file jobs](file-jobs.md).
 
 The seventh Make consumer, `symbolic`, installs more OS and Python packages
 on a connected builder. It stays on its existing route. Its availability

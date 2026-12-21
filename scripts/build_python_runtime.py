@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3.11 -I -B
-"""Build a local Python parent, optionally with its six offline consumers."""
+"""Build a local Python parent, optionally with its offline image consumer."""
 
 import json
 import os
@@ -22,7 +22,8 @@ from scripts.research_delivery import spt
 
 
 # Stage only the job sources. A checkout can contain unrelated data bundles.
-JOBS = ("schema-validator", "result-normalizers", "intel-ingest", "rag-indexer", "diff-impact", "eval-runner")
+# The file jobs run in the parent itself; qualify_python_runtime.py checks them there.
+JOBS = ("schema-validator",)
 PARENT = "python-runtime"
 RECIPE = ROOT / "images" / PARENT / "Dockerfile.offline"
 ID = re.compile(r"(?:sha256:)?([0-9a-f]{64})")
@@ -74,13 +75,10 @@ def job_context(folder, job):
     relative = Path("images") / job
     source, target = ROOT / relative, folder / relative
     target.mkdir(parents=True)
-    names = ["Dockerfile", f"{job}.py", f"run-{job}.sh"]
-    if job == "rag-indexer":
-        names.append("search-documents.py")
-    for name in names:
+    for name in ("Dockerfile", f"{job}.py", f"run-{job}.sh"):
         with spt.file(source / name) as stream:
             (target / name).write_bytes(stream.read())
-        # Three wrappers invoke their Python source as the non-root image user.
+        # The wrapper invokes its Python source as the non-root image user.
         (target / name).chmod(0o644)
     return target / "Dockerfile"
 

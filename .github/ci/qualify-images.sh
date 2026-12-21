@@ -40,27 +40,20 @@ docker build --network=none -f "$PWD/images/python-wheelhouse-py311/Dockerfile" 
 docker build --network=none --build-arg BASE_IMAGE="$base" --build-arg WHEELHOUSE_IMAGE="$wheel" \
     -f images/python-runtime/Dockerfile -t "$runtime" .
 
-# Compose uses base. Make uses python-runtime. Exercise all three default commands
-# after reloading the archive, with no source checkout mounted.
-for variant in compose make; do
-    parent=$base
-    if [[ $variant == make ]]; then parent=$runtime; fi
-    images=()
-    for tool in intel-ingest rag-indexer diff-impact; do
-        ref="spt-$tool:$tag-$variant"
-        docker build --network=none --build-arg BASE_IMAGE="$parent" \
-            -f "images/$tool/Dockerfile" -t "$ref" .
-        images+=("$ref")
-    done
-    expected=$(docker image inspect --format '{{.Id}}' "${images[@]}")
-    docker image save --output "$work/images.tar" "${images[@]}"
-    docker image rm --no-prune "${images[@]}"
-    docker image load --input "$work/images.tar"
-    restored=$(docker image inspect --format '{{.Id}}' "${images[@]}")
-    [[ $restored == "$expected" ]]
-    echo "Restored $variant images $restored"
-    rm -- "$work/images.tar"
-    python3.11 scripts/qualify_search.py --engine docker --output "$work/$variant-search" \
-        "${images[0]}" "${images[1]}"
-    python3.11 scripts/qualify_diff.py --engine docker --output "$work/$variant-diff" "${images[2]}"
-done
+# Reload both parents from an archive, then use python-runtime as the file jobs' host:
+# convert, eval, diff and the three document commands, with no source checkout mounted.
+images=("$base" "$runtime")
+expected=$(docker image inspect --format '{{.Id}}' "${images[@]}")
+docker image save --output "$work/images.tar" "${images[@]}"
+docker image rm --no-prune "${images[@]}"
+docker image load --input "$work/images.tar"
+restored=$(docker image inspect --format '{{.Id}}' "${images[@]}")
+[[ $restored == "$expected" ]]
+echo "Restored base and python-runtime $restored"
+rm -- "$work/images.tar"
+docker run --rm --pull=never --network=none "$runtime" /bin/bash -ec '
+    test "$(id -u)" -ne 0
+    python3 -I -c "import sys, jsonschema, sqlite3; assert sys.version_info[:2] == (3, 11)"
+    test -x /usr/bin/git
+'
+python3.11 scripts/qualify_file_jobs.py --engine docker --output "$work/file-jobs" "$runtime"

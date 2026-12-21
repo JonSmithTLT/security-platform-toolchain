@@ -91,7 +91,7 @@ def test_preflight_stops_before_building(monkeypatch, options, failure):
     if failure in ("remote", "builder", "platform"):
         options.engine = "docker"
     builds = simulate(monkeypatch, options,
-                      existing="localhost/spt-eval-runner:local-preview" if failure == "existing" else "",
+                      existing="localhost/spt-schema-validator:local-preview" if failure == "existing" else "",
                       platform="linux arm64" if failure == "arch" else "linux amd64",
                       driver="docker-container" if failure == "builder" else "docker")
     if failure == "digest":
