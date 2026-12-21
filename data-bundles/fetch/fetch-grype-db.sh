@@ -48,6 +48,7 @@ log "Fetching the Grype vulnerability database listing for Grype ${GRYPE_DB_GRYP
 mkdir -p "${OUT_ROOT}"
 STAGE="$(mktemp -d "${OUT_ROOT%/}/.grype-db.XXXXXX")"
 trap 'rm -rf -- "${STAGE}"' EXIT
+chmod 0755 "${STAGE}"
 
 # Never fall back to a cached copy when the listing cannot be read: the point
 # is to get this month's database.

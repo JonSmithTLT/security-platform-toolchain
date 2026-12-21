@@ -128,6 +128,7 @@ def test_a_good_archive_becomes_a_bundle(fetch, upstream):
     check = subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=bundle, capture_output=True, text=True)
     assert check.returncode == 0 and "vulnerability-db.tar.zst: OK" in check.stdout
     assert leftovers(fetch) == []
+    assert bundle.stat().st_mode & 0o777 == 0o755, "others can read the bundle to carry it"
     assert any(fetch.cache.iterdir()), "the bundle is cached"
 
 
