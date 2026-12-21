@@ -25,7 +25,8 @@ distribution.
 - For exact text, use [source-search](docs/tasks/source-search.md).
 - For callers and impact until a replacement lands, search names with the
   `search_source` agent tool, follow a function with `git log -L`, and
-  compare two commits with [`source-diff diff`](docs/tasks/file-diff.md).
+  compare two commits with the `diff` command of the
+  [`source-diff`](docs/tasks/file-diff.md) file job.
   These read Git text only. None of them proves a call.
 
 ## honggfuzz

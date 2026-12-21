@@ -117,7 +117,7 @@ search extensions it needs can no longer be fetched. SPT has
 | v0.1.2 | 1.0 |
 |---|---|
 | `run-gitnexus` in `spt-gitnexus`, with `GITNEXUS_MODE` | Removed. Make and Compose have no target for it |
-| `make gitnexus`, `make gitnexus-ladybug-smoke` and `make gitnexus-git-smoke` | Removed |
+| `make gitnexus`, `make gitnexus-ladybug-smoke` and `make gitnexus-git-smoke` | Removed. The two smoke scripts were never shipped, so those targets could not run |
 | LadybugDB extensions under `ladybug-extensions/` in data bundles, set with `LADYBUG_EXTENSION*` | Removed. `make data-fetch` no longer fetches them |
 
 Instead:
@@ -125,8 +125,10 @@ Instead:
 - For exact text, use [source-search](docs/tasks/source-search.md).
 - For callers and impact, search names with the `search_source` agent
   tool, follow a function with `git log -L`, and compare two commits
-  with `"${jobs[@]}" diff`. These read Git text only. None of them
-  proves a call.
+  with the `diff` command of the
+  [`source-diff`](docs/tasks/file-diff.md) file job
+  (`"${jobs[@]}" diff`). These read Git text only. None of them proves
+  a call.
 
 Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of

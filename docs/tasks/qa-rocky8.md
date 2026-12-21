@@ -119,4 +119,4 @@ Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"grace
 
 ## Legacy hold
 
-All five legacy Ubuntu Dockerfiles (`images/fuzzing/Dockerfile`, `images/protocol-fuzzing/Dockerfile`, `images/crash-triage/Dockerfile`, `images/replay-runner/Dockerfile`, `images/corpus-tools/Dockerfile`) and all 26 `Makefile` entries remain intact until explicit retirement approval.
+All five legacy Ubuntu Dockerfiles (`images/fuzzing/Dockerfile`, `images/protocol-fuzzing/Dockerfile`, `images/crash-triage/Dockerfile`, `images/replay-runner/Dockerfile`, `images/corpus-tools/Dockerfile`) and the 26 remaining `Makefile` entries stay until explicit retirement approval.

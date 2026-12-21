@@ -182,8 +182,8 @@ claiming that the test passed.
 
 For a repeatable check, give the operator the repository ID, exact commit,
 caller and callee names and paths, and a test path if present. The operator
-can follow a function with `git log -L` and compare two commits with
-[`source-diff diff`](file-diff.md).
+can follow a function with `git log -L` and compare two commits with the
+`diff` command of the [`source-diff`](file-diff.md) file job.
 
 ## Send only the SDK to a component receiver
 

@@ -190,8 +190,8 @@ or a comment. Use `--path` to tell apart files that define the same name.
 To follow one function through history, run
 `git log -L :NAME:PATH COMMIT` in the project.
 
-For a change plan, compare the two commits with
-[`source-diff diff`](file-diff.md), then search the test directory for the
+For a change plan, compare the two commits with the `diff` command of the
+[`source-diff`](file-diff.md) file job, then search the test directory for the
 changed names. Distinguish tests found, proposed and actually run. A match
 in a comment, a call in the text and an observed execution each answer a
 different question. Report literal matches as such and leave uncertain
