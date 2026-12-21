@@ -6,15 +6,23 @@ compiler. This check rejects, wherever it finds them:
 
 - bidi controls: U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C;
 - zero-width characters: U+200B to U+200D, U+2060, U+FEFF (a BOM too);
+- other invisible characters: U+00AD, U+115F, U+1160, U+180E, U+2061 to
+  U+2064, U+206A to U+206F, U+3164, U+FFF9 to U+FFFB;
 - Unicode tag characters: U+E0000 to U+E007F;
 - C0 and C1 controls and DEL, except tab, LF and a CR that ends a line.
 
+One exception applies to commit messages and pull request text only: U+200B
+directly after "@". Dependabot writes it into the release notes it quotes so
+that the mentions there notify no one, and a merge commit keeps that text.
+
 With no arguments it checks every git-tracked path name, and the content of
-every tracked file except symlinks, submodules and paths whose git `text`
-attribute is unset (LFS archives). That content must be valid UTF-8. With
-PATH arguments it checks those files, and the files under those directories
-outside .git. With --commits RANGE it checks the commit messages in a git
-revision range, and checks files only if PATH arguments are given too.
+every tracked file except symlinks and submodules. That content must be valid
+UTF-8, unless the path's git `text` attribute is unset: then content that is
+not UTF-8 is skipped as binary, and its path is printed. With PATH arguments
+it checks those files, and the files under those directories outside .git.
+With --commits RANGE it checks the commit messages in a git revision range,
+and with --pr-text FILE a file holding a pull request title and description.
+It checks tracked files only when none of these is given.
 
 Each finding is printed as path:line:column with the code point, never the
 character itself. Exit status: 0 clean, 1 findings, 2 the check could not run.
@@ -30,10 +38,14 @@ from pathlib import Path
 CLASSES = (
     ("bidi control", ((0x202A, 0x202E), (0x2066, 0x2069), (0x200E, 0x200F), (0x061C, 0x061C))),
     ("zero-width character", ((0x200B, 0x200D), (0x2060, 0x2060), (0xFEFF, 0xFEFF))),
+    ("invisible character", ((0x00AD, 0x00AD), (0x115F, 0x1160), (0x180E, 0x180E), (0x2061, 0x2064),
+                             (0x206A, 0x206F), (0x3164, 0x3164), (0xFFF9, 0xFFFB))),
     ("tag character", ((0xE0000, 0xE007F),)),
     ("control character", ((0x00, 0x08), (0x0B, 0x0C), (0x0E, 0x1F), (0x7F, 0x9F))),
 )
 CR = 0x0D
+MENTION_ESCAPE = 0x200B
+NOT_UTF8_HINT = "; if it is binary, mark it binary or -text in .gitattributes"
 
 
 def kind(code):
@@ -48,8 +60,11 @@ def describe(code):
     return " ".join(filter(None, parts))
 
 
-def scan_text(text):
-    """Yield (line, column, code) for each hidden character, both counted from 1."""
+def scan_text(text, message=False):
+    """Yield (line, column, code) for each hidden character, both counted from 1.
+
+    In a message (commit or pull request text), U+200B directly after "@" is allowed.
+    """
     for number, line in enumerate(text.split("\n"), 1):
         last = len(line) - 1
         for index, char in enumerate(line):
@@ -57,6 +72,8 @@ def scan_text(text):
             if code == CR:
                 if index != last:
                     yield number, index + 1, code
+            elif message and code == MENTION_ESCAPE and index and line[index - 1] == "@":
+                continue
             elif kind(code):
                 yield number, index + 1, code
 
@@ -72,12 +89,12 @@ def decode(data):
         return None, (line, column)
 
 
-def check_bytes(label, data):
+def check_bytes(label, data, message=False, hint=""):
     """Return finding lines for one file or message."""
     text, bad = decode(data)
     if text is None:
-        return [f"{label}:{bad[0]}:{bad[1]}: not valid UTF-8"]
-    return [f"{label}:{line}:{column}: {describe(code)}" for line, column, code in scan_text(text)]
+        return [f"{label}:{bad[0]}:{bad[1]}: not valid UTF-8{hint}"]
+    return [f"{label}:{line}:{column}: {describe(code)}" for line, column, code in scan_text(text, message)]
 
 
 def git(*args, cwd=None, stdin=None):
@@ -89,7 +106,11 @@ def git(*args, cwd=None, stdin=None):
 
 
 def tracked_files():
-    """Return (root, [(relative path, whether to read its content)]) for this repository."""
+    """Return (root, [(relative path, how to read it)]) for this repository.
+
+    How to read it is "skip" for symlinks and submodules, "binary" for paths whose
+    git text attribute is unset, and "text" for the rest.
+    """
     root = Path(git("rev-parse", "--show-toplevel").decode("utf-8").strip())
     entries = git("ls-files", "-z", "--stage", cwd=root).split(b"\0")
     paths, links = [], set()
@@ -103,14 +124,14 @@ def tracked_files():
     attributes = git("check-attr", "-z", "--stdin", "text", cwd=root, stdin=b"\0".join(paths) + b"\0")
     fields = attributes.split(b"\0")
     unset = {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == b"unset"}
-    return root, [(path, path not in unset and path not in links) for path in paths]
+    return root, [(path, "skip" if path in links else "binary" if path in unset else "text") for path in paths]
 
 
 def check_tracked():
-    """Check every tracked path name, and the content of each tracked text file."""
+    """Check every tracked path name, and the content of each tracked file that is text."""
     root, paths = tracked_files()
-    findings, count = [], 0
-    for raw, read in paths:
+    findings, count, skipped = [], 0, []
+    for raw, how in paths:
         name, _ = decode(raw)
         label = name if name is not None else raw.decode("utf-8", "replace")
         if name is None:
@@ -118,10 +139,16 @@ def check_tracked():
         else:
             findings += [f"{label}: file name column {column}: {describe(code)}"
                          for _, column, code in scan_text(name)]
-        if read:
-            count += 1
-            findings += check_bytes(label, (root / os.fsdecode(raw)).read_bytes())
-    return len(paths), count, findings
+        if how == "skip":
+            continue
+        data = (root / os.fsdecode(raw)).read_bytes()
+        if how == "binary" and decode(data)[0] is None:
+            # Text unset and not UTF-8: a real binary. Name it, so a skip is never silent.
+            skipped.append(label)
+            continue
+        count += 1
+        findings += check_bytes(label, data, hint=NOT_UTF8_HINT)
+    return len(paths), count, skipped, findings
 
 
 def check_paths(arguments):
@@ -154,7 +181,7 @@ def check_commits(revision_range):
         body = output[start:start + int(size)]
         offset = start + int(size) + 1
         message = body.split(b"\n\n", 1)[1] if b"\n\n" in body else b""
-        findings += check_bytes(f"commit {sha.decode()[:12]}", message)
+        findings += check_bytes(f"commit {sha.decode()[:12]}", message, message=True)
     return len(commits), findings
 
 
@@ -162,9 +189,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("paths", nargs="*", metavar="PATH",
                         help="files or directories to check (default: all git-tracked files, "
-                             "unless --commits is given)")
+                             "unless --commits or --pr-text is given)")
     parser.add_argument("--commits", metavar="RANGE", action="append", default=[],
                         help="check the commit messages in a git range, e.g. origin/main..HEAD")
+    parser.add_argument("--pr-text", metavar="FILE", action="append", default=[],
+                        help="check a file holding a pull request title and description")
     args = parser.parse_args(argv)
     findings = []
     try:
@@ -172,10 +201,15 @@ def main(argv=None):
             count, found = check_paths(args.paths)
             print(f"Checked {count} files", file=sys.stderr)
             findings += found
-        elif not args.commits:
-            names, count, found = check_tracked()
+        elif not args.commits and not args.pr_text:
+            names, count, skipped, found = check_tracked()
+            for label in skipped:
+                print(f"Skipped {label}: its text attribute is unset and it is not UTF-8", file=sys.stderr)
             print(f"Checked {names} tracked path names and {count} tracked files", file=sys.stderr)
             findings += found
+        for file in args.pr_text:
+            findings += check_bytes(file, Path(file).read_bytes(), message=True)
+            print(f"Checked the pull request text in {file}", file=sys.stderr)
         for revision_range in args.commits:
             count, found = check_commits(revision_range)
             print(f"Checked {count} commit messages in {revision_range}", file=sys.stderr)
