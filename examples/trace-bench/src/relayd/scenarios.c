@@ -115,3 +115,6 @@ TB_SPINE int run_scenario(struct relay_ctx *ctx, const char *name)
     log_event(LOG_ERROR, "relayd: unknown scenario %s", name);
     return 64;
 }
+
+/* A seed for the .comment section of relayd, which tools show next to the compiler version. */
+TB_SEED_S6;

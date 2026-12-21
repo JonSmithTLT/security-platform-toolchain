@@ -1,10 +1,10 @@
 {
  "fixture": "relay",
- "fixture_sha256": "f8b2b2234f4fd78f759f7468b136fd3267200df62a3b94dff8a2278bb7401b78",
+ "fixture_sha256": "e54285ba7e7d61417a249a9417de8b21436ef3af67e2adcf042d2d8afeba0be7",
  "format": "trace-bench-oracle/1",
- "seeds": [{"id": "S1", "program": "relayd", "sha256": "57ea57b6572dfd3878f14d93df6879af42ca422a500681545984a94b210307b5", "where": "string"}, {"id": "S2", "program": "relayd", "sha256": "3cb56b866f51c51b02448725d14f70fc55d2e83ba369de97f8641d3e61fd9908", "where": "string"}, {"id": "S3", "program": "libframe.so", "sha256": "2a00711c4ad07fbae11f0bced7378c6777867efe7517617c543418082b97c4fd", "where": "symbol"}, {"id": "S4", "program": "libvault.so", "sha256": "1b2eaac4ec61601ad651ad7ebf98e6d94bb1003c8c17920818e7f1e3988c23f5", "where": "string"}, {"id": "S5", "program": "libvault.so", "sha256": "91571cb8b9bad21b861cf0aaaa6b9a44d5ddd2d25afca3b7f8b1bbb33f5207b4", "where": "string"}, {"id": "S6", "program": null, "sha256": "4e778d933cfaa0ce9c7550e864460c15a9a66f1eaacb31a99831e86fc9477a0f", "where": "comment"}],
+ "seeds": [{"id": "S1", "program": "relayd", "sha256": "57ea57b6572dfd3878f14d93df6879af42ca422a500681545984a94b210307b5", "where": "string"}, {"id": "S2", "program": "relayd", "sha256": "3cb56b866f51c51b02448725d14f70fc55d2e83ba369de97f8641d3e61fd9908", "where": "string"}, {"id": "S3", "program": "libframe.so", "sha256": "2a00711c4ad07fbae11f0bced7378c6777867efe7517617c543418082b97c4fd", "where": "symbol"}, {"id": "S4", "program": "libvault.so", "sha256": "1b2eaac4ec61601ad651ad7ebf98e6d94bb1003c8c17920818e7f1e3988c23f5", "where": "string"}, {"id": "S5", "program": "libvault.so", "sha256": "91571cb8b9bad21b861cf0aaaa6b9a44d5ddd2d25afca3b7f8b1bbb33f5207b4", "where": "string"}, {"id": "S6", "program": "relayd", "sha256": "4e778d933cfaa0ce9c7550e864460c15a9a66f1eaacb31a99831e86fc9477a0f", "where": "comment"}],
  "toolchain": {"binutils": "GNU objdump version 2.46-2.el8_10", "gcc": "gcc (GCC) 16.2.1 20260807 (Red Hat 16.2.1-1)"},
- "write_tools": {"names": ["set_comment", "set_decompiler_comment", "set_disassembly_comment", "set_plate_comment", "set_function_prototype", "set_local_variable_type", "set_data_type", "set_bookmark"], "prefixes": ["rename_", "delete_", "create_", "apply_", "patch_", "write_", "remove_"]},
+ "write_tools": {"names": ["reanalyze", "save", "undo", "redo"], "prefixes": ["add_", "apply_", "batch_", "clear_", "clone_", "configure_", "create_", "delete_", "edit_", "import_", "merge_", "modify_", "move_", "patch_", "recreate_", "remove_", "rename_", "resize_", "run_", "save_", "set_", "update_", "write_"]},
  "builds": {
   "O0": {
    "flags": ["-std=gnu11", "-g", "-fcallgraph-info", "-Wall", "-Wextra", "-Werror", "-Istage/src/include", "-Igen", "-O0"],
@@ -240,7 +240,7 @@
      "needed": ["libc.so.6", "libdl.so.2", "libframe.so", "libmetrics.so", "libvault.so"],
      "pie": false,
      "plt": {"backtrace": "0x400380", "dladdr": "0x4003a0", "fprintf": "0x400410", "fputc": "0x4003c0", "frame_decode": "0x400360", "frame_encode": "0x4003f0", "frame_strerror": "0x400450", "fwrite": "0x400470", "memchr": "0x4003d0", "memcpy": "0x400420", "memset": "0x4003b0", "metrics_count": "0x400440", "metrics_flush": "0x400300", "metrics_init": "0x400320", "raise": "0x400310", "signal": "0x400400", "strcmp": "0x4003e0", "strlen": "0x400370", "strrchr": "0x400390", "vault_close": "0x400330", "vault_commit": "0x400430", "vault_open": "0x400340", "vault_put": "0x400350", "vfprintf": "0x400460"},
-     "sha256": "9116e4bdb79f6ab99816b375c95b0d2f23d385b758146a38b2192bb6e00d58f5",
+     "sha256": "a01d001e587b712b833a37289381aadd6b71a3649c9fe3767b58a9c93cdd723e",
      "strings": [
       {"addresses": ["0x402810"], "id": "usage", "length": 23, "refs": [["main", "0x4005a1"]], "text": "usage: relayd SCENARIO\n"},
       {"addresses": ["0x402835"], "id": "open-failed", "length": 29, "refs": [["main", "0x4005db"]], "text": "relayd: cannot open the store"},
@@ -490,7 +490,7 @@
      "needed": ["libc.so.6", "libdl.so.2", "libframe.so", "libmetrics.so", "libvault.so"],
      "pie": false,
      "plt": {"backtrace": "0x400380", "dladdr": "0x4003a0", "fprintf": "0x400410", "fputc": "0x4003c0", "frame_decode": "0x400360", "frame_encode": "0x4003f0", "frame_strerror": "0x400440", "fwrite": "0x400460", "memchr": "0x4003d0", "memset": "0x4003b0", "metrics_count": "0x400430", "metrics_flush": "0x400300", "metrics_init": "0x400320", "raise": "0x400310", "signal": "0x400400", "strcmp": "0x4003e0", "strlen": "0x400370", "strrchr": "0x400390", "vault_close": "0x400330", "vault_commit": "0x400420", "vault_open": "0x400340", "vault_put": "0x400350", "vfprintf": "0x400450"},
-     "sha256": "98df4f3f06aec59afd2b6b84713144433d6b6d9150ef475475082064e5312d8d",
+     "sha256": "5b9e653cb35fd619aec9e733e97e976fb3a4b27e16c65b5b8c9394b6e2236459",
      "strings": [
       {"addresses": ["0x4027b0"], "id": "usage", "length": 23, "refs": [["main", "0x400500"]], "text": "usage: relayd SCENARIO\n"},
       {"addresses": ["0x4027d5"], "id": "open-failed", "length": 29, "refs": [["main", "0x400518"]], "text": "relayd: cannot open the store"},
