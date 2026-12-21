@@ -1232,7 +1232,7 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
 
     # 20. A target that dies mid-campaign: at the budget the session still stops in time, and the record
     # says the target no longer accepted connections (there is no liveness check yet).
-    die_out, _die_rep, _ = _run_case(
+    die_out, die_rep, _ = _run_case(
         "protocol-template-dead-target",
         engine,
         image,
@@ -1246,10 +1246,18 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
     require(die["stop_reason"] == "completed" and die["budget_reached"] is True and die["test_case_count"] > 0,
             f"dead-target run: {die['stop_reason']}, {die['test_case_count']} cases")
     require(die["duration_seconds"] < 10 + 8, f"dead-target run took {die['duration_seconds']}s")
-    require(die["target_unreachable"] is True and die["connect_retries"] > 0,
+    require(die["target_unreachable"] is True and 0 < die["connect_retries"] < 1000,
             f"dead-target run: target_unreachable={die['target_unreachable']} retries={die['connect_retries']}")
+    # The next failed connect must end the run at the stop. A forced stop, or thousands of retries, means
+    # the session kept retrying until it was interrupted.
+    require(die["forced_stop"] is False, "dead-target run: the stop had to be forced while the target was down")
     require(_heartbeats(hb_dir / "dead.jsonl")[-1].get("target_unreachable") is True,
             "dead-target run: the final heartbeat does not report the unreachable target")
+    require(die_rep.get("target_unreachable") is True and "target unreachable" in die_rep.get("message", ""),
+            f"dead-target run: the job report does not say the target was unreachable: {die_rep.get('message')}")
+    die_result = json.loads((die_out / "results/protocol-fuzzing/tool-result.json").read_bytes())
+    require(any(f["id"] == "target-unreachable" for f in die_result["findings"]),
+            "dead-target run: tool-result.json has no target-unreachable finding")
     summary["protocol_template_dead_target"] = {"test_case_count": die["test_case_count"],
                                                 "duration_seconds": die["duration_seconds"],
                                                 "connect_retries": die["connect_retries"]}
@@ -1334,6 +1342,40 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
     nh_hb = _heartbeats(hb_dir / "nohook.jsonl")
     require(nh_hb and nh_hb[-1]["state"] == "error" and nh_hb[-1].get("error_code") == "CAMPAIGN_HOOK_MISSING",
             "no-hook run: final heartbeat does not name the error")
+
+    # 24. A chain of resumed jobs past the end of the campaign: the template runs out of cases, and each
+    # later --resume ends as completed with 0 cases and exhausted: true, not as an error.
+    ex_state = work / "proto-exhausted-state"
+    ex_state.mkdir(mode=0o700)
+    ex_mounts = [*hb_mount, "-v", f"{ex_state}:/state:rw,Z"]
+    ex_args = ["run", "--campaign", template, "--target-script", stand_in, "--max-cases", "0", "--timeout", "150",
+               "--state-dir", "/state", "--resume", "--db-pass-cases", "50"]
+    ex_out, _ex_rep, _ = _run_case("protocol-template-exhausted", engine, image, out_root, ex_mounts,
+                                   [*ex_args, "--heartbeat-file", "/hb/exhausted-1.jsonl"], expect_exit=0, timeout=240)
+    ex1 = json.loads((ex_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(ex1["stop_reason"] == "completed" and ex1["exhausted"] is True and ex1["budget_reached"] is False,
+            f"exhausted run 1: stop_reason={ex1['stop_reason']} exhausted={ex1['exhausted']} "
+            f"budget_reached={ex1['budget_reached']}")
+    ex_state_1 = json.loads((ex_state / "protocol-state.json").read_bytes())
+    require(ex_state_1.get("exhausted") is True, f"exhausted run 1: state {ex_state_1}")
+    chain = []
+    for run in (2, 3):
+        run_out, run_rep, _ = _run_case(f"protocol-template-exhausted-resume{run}", engine, image, out_root, ex_mounts,
+                                        [*ex_args, "--heartbeat-file", f"/hb/exhausted-{run}.jsonl"], expect_exit=0)
+        rec = json.loads((run_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+        require(run_rep["status"] == "success" and rec["stop_reason"] == "completed" and rec["resumed"] is True
+                and rec["exhausted"] is True and rec["test_case_count"] == 0,
+                f"exhausted resume {run}: {run_rep.get('message')} record={rec}")
+        require(rec["last_case_index"] == ex1["last_case_index"],
+                f"exhausted resume {run}: last_case_index {rec['last_case_index']} != {ex1['last_case_index']}")
+        final = _heartbeats(hb_dir / f"exhausted-{run}.jsonl")[-1]
+        require(final["state"] == "completed" and final.get("exhausted") is True,
+                f"exhausted resume {run}: final heartbeat {final}")
+        chain.append(rec["test_case_count"])
+    summary["protocol_template_exhausted"] = {"test_case_count": ex1["test_case_count"],
+                                              "last_case_index": ex1["last_case_index"],
+                                              "duration_seconds": ex1["duration_seconds"],
+                                              "resume_case_counts": chain}
 
 
 def _make_writable_and_retry(_func, path, _exc_info) -> None:
