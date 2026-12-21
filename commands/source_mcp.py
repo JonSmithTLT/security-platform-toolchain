@@ -1,4 +1,4 @@
-"""Serve one read-only literal search over stdio at an operator-selected commit."""
+"""Serve one read-only text search over stdio at an operator-selected commit."""
 
 import argparse
 import asyncio
@@ -12,23 +12,29 @@ from commands import source_git, source_search
 
 TOOL = "search_source"
 DESCRIPTION = (
-    "Find case-sensitive literal lines in committed UTF-8 text. Check status and coverage. "
-    "Disambiguate names by path. For more rows, repeat the same query, path and limit with "
+    "Find lines in committed UTF-8 text. Check status and coverage. "
+    "A query list tries several spellings at once; matched names the hits per row. "
+    "Disambiguate names by path. For more rows, repeat the same arguments with "
     "page.next_cursor until null. Stop on error or repeated pages. Cite commit, path, blob "
     "and line. Matches alone cannot establish calls, runtime behavior or test coverage."
 )
 BUSY = {"code": "SEARCH_BUSY", "message": "Finish the current search before sending another."}
 NULL = {"type": "null"}
-QUERY = {"type": "string", "minLength": 1, "maxLength": 256, "pattern": r"^[^\u0000\r\n]+(?![\s\S])",
-         "description": "One literal line fragment, 1 to 256 UTF-8 bytes."}
+TEXT = {"type": "string", "minLength": 1, "maxLength": 256, "pattern": r"^[^\u0000\r\n]+(?![\s\S])"}
+QUERY = {"anyOf": [TEXT, {"type": "array", "items": TEXT, "minItems": 1, "maxItems": source_search.MAX_QUERIES,
+                          "uniqueItems": True}],
+         "description": "Literal text or, in regex mode, POSIX ERE. One line, 1 to 256 UTF-8 bytes."}
+FLAG = {"type": "boolean", "default": False}
 PATH = {"type": "string", "minLength": 1, "maxLength": source_git.MAX_PATH,
         "pattern": r"^(?!(?:[^/]+/)*\.{1,2}(?:/|(?![\s\S])))[^/\u0000]+(?:/[^/\u0000]+)*(?![\s\S])",
         "description": "Exact relative file or directory, up to 1024 UTF-8 bytes. Omit for the whole tree."}
 CURSOR = {"type": "string", "pattern": r"^[1-9][0-9]{0,2}\.[0-9a-f]{64}(?![\s\S])",
           "description": "Copy next_cursor unchanged. Omit on the first page."}
 LIMIT = {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}
+MODE = {"enum": list(source_search.MODES), "default": "literal"}
 INPUT = {"type": "object", "additionalProperties": False, "required": ["query"],
-         "properties": dict(query=QUERY, path=PATH, cursor=CURSOR, limit=LIMIT)}
+         "properties": dict(query=QUERY, mode=MODE, ignore_case=FLAG, word=dict(FLAG, description="Whole words only."),
+                            path=PATH, cursor=CURSOR, limit=LIMIT)}
 
 
 def _object(**properties):
@@ -50,7 +56,9 @@ def output_schema(repository, commit):
         graph={"const": "not_used"}, complete={"type": "boolean"})
     record = _object(**source, path=PATH, line=_count(source_git.MAX_BLOB, 1),
                      blob={"type": "string", "pattern": r"^[0-9a-f]{%d}(?![\s\S])" % len(commit)},
-                     text={"type": "string", "minLength": 1, "maxLength": source_search.MAX_LINE})
+                     text={"type": "string", "maxLength": source_search.MAX_LINE})
+    # Only a query list adds `matched`, and only a set flag is echoed. Both stay optional.
+    record["properties"]["matched"] = {"type": "array", "items": {"type": "string"}, "minItems": 1}
     maximum = source_search.MAX_MATCHES
     page = _object(offset=_count(maximum - 1), limit=LIMIT, returned=_count(20), total=_count(maximum),
                    next_offset={"anyOf": [NULL, _count(maximum - 1, 1)]}, next_cursor={"anyOf": [NULL, CURSOR]})
@@ -58,8 +66,11 @@ def output_schema(repository, commit):
         {"properties": {"next_offset": NULL, "next_cursor": NULL}},
         {"properties": {"next_offset": {"type": "integer"}, "next_cursor": {"type": "string"}}},
     ]
-    result = _object(source=_object(**source), mode={"const": "literal"}, query=QUERY, path={"anyOf": [NULL, PATH]},
+    # The reader validated the query. The answer only echoes it.
+    echo = {"type": ["string", "array"], "items": {"type": "string"}}
+    result = _object(source=_object(**source), mode={"enum": MODE["enum"]}, query=echo, path={"anyOf": [NULL, PATH]},
                      records={"type": "array", "items": record, "maxItems": 20}, coverage=coverage, page=page)
+    result["properties"].update(ignore_case={"const": True}, word={"const": True})
     error = _object(code={"enum": [*source_search.MESSAGES, BUSY["code"]]},
                     message={"type": "string", "minLength": 1})
     schema = _object(status={"enum": ["ok", "empty", "error"]}, result={"anyOf": [NULL, result]},
@@ -89,10 +100,11 @@ def dispatch(target, name, arguments):
     if (name != TOOL or type(arguments) is not dict or "query" not in arguments
             or arguments.keys() - INPUT["properties"].keys() or None in arguments.values()):
         return source_search._error("INVALID_REQUEST")
+    options = {name: arguments[name] for name in ("mode", "ignore_case", "word") if name in arguments}
     return source_search.search_source(
         target.repo, target.commit, arguments["query"], repository=target.repository,
         path=arguments.get("path"), limit=arguments.get("limit", LIMIT["default"]),
-        cursor=arguments.get("cursor"))
+        cursor=arguments.get("cursor"), **options)
 
 
 def register(server, types, target):

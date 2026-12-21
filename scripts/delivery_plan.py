@@ -88,7 +88,7 @@ def pilot_ids() -> tuple[str, ...]:
 def pilot_versions(*, verify_version: int = 1, reader_version: int = 1) -> dict[str, int]:
     """Component revisions, distinct from tool versions and content digests."""
     versions = {"verify": verify_version, "reporting": 1, "saved-jobs": 4,
-                "source-search": 3, "ghidra-reader": reader_version}
+                "source-search": 4, "ghidra-reader": reader_version}
     for name, value in versions.items():
         if type(value) is not int or not 0 < value < 2**31:
             raise PlanError("VERSION", f"Choose a {name} revision from 1 through 2147483647.")

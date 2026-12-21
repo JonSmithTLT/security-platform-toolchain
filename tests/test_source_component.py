@@ -16,7 +16,7 @@ from test_component_setup import ROOT, digest, entry, invoke, package, select
 
 GUIDE = "docs/tasks/source-component.md"
 ID = "source-search"
-VERSION = 3
+VERSION = 4
 
 
 def blocks(path):
@@ -70,8 +70,19 @@ def test_detached_reader_distinguishes_files_and_reopens_exact_lines(receiver):
     incoming[0].rename(home / "detached")
     task = invoke("tasks", "--root", root, launcher=launcher)["active"][ID]
     assert "Check two commits" in task["next_step"]
-    start, example, reopen, project, _, _ = blocks(Path(task["guide"]))
-    lines = run(home, start + example + reopen, launcher, root)
+    start, example, reopen, modes, project, _, _ = blocks(Path(task["guide"]))
+    lines = run(home, start + example + reopen + modes, launcher, root)
+    # The modes block prints four answers for A, then four for B, after the reopened files.
+    tried = list(map(json.loads, lines[-8:]))
+    assert all(r["status"] == "ok" and r["result"]["coverage"]["complete"] for r in tried)
+    found = [[(row["line"], row.get("matched")) for row in r["result"]["records"]] for r in tried]
+    assert found == 2 * [[(11, None)], [(10, None)], [(1, None)],
+                         [(2, ["int x"]), (6, ["int x"]), (10, ["meter_report", "int x"])]]
+    assert [tried[i]["result"]["records"][0]["text"] for i in (0, 4)] == [
+        "    return scale_reading(x);", "    return offset_reading(x);"]
+    assert [(r["result"]["mode"], r["result"].get("ignore_case"), r["result"].get("word")) for r in tried[:4]] == [
+        ("regex", None, None), ("literal", True, None), ("literal", None, True), ("literal", None, None)]
+    lines = lines[:-8]
     assert lines[0] == task["path"]
     replies = list(map(json.loads, lines[1:5]))
     assert [r["status"] for r in replies] == ["ok", "ok", "empty", "ok"]
@@ -127,7 +138,7 @@ def test_add_only_the_reader_and_refuse_a_stale_or_damaged_installation(receiver
     assert active["active"]["other"] == original["active"]["other"]
     task = active["active"][ID]
     guide = blocks(Path(task["guide"]))
-    start, connect = guide[0], guide[4]
+    start, connect = guide[0], guide[5]
     # A stand-in for the SDK Python shows where and how the launch script starts the server.
     python = home / "sdk python"
     python.write_text('#!/bin/bash\nprintf "%s\\n" "$PWD" "$@"\n', encoding="utf-8")
