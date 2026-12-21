@@ -366,6 +366,22 @@ if behavior == "budget":
     signal.signal(signal.SIGTERM, stop)
 if behavior == "ignore":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if behavior == "db-only":
+    # A session that wrote no progress.json yet: the heartbeat reads boofuzz's DB instead.
+    import sqlite3
+    conn = sqlite3.connect(os.path.join(out, "run-boofuzz.db"))
+    conn.execute("CREATE TABLE cases (name TEXT, number INTEGER, timestamp TEXT)")
+    conn.execute("CREATE TABLE steps (test_case_index INTEGER, type TEXT, description TEXT)")
+    conn.executemany("INSERT INTO cases VALUES (?, ?, '')", [(f"m{i}", i) for i in range(1, 5)])
+    conn.executemany("INSERT INTO steps VALUES (?, ?, '')", [(1, "send"), (2, "fail"), (4, "fail"), (4, "fail")])
+    conn.commit()
+    conn.close()
+    def stop(_s, _f):
+        summary(4, True)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    while True:
+        time.sleep(0.05)
 while True:
     with open(os.path.join(out, "progress.json"), "w") as fh:
         json.dump({"test_case_count": 2, "failure_count": 0}, fh)
@@ -476,6 +492,40 @@ def test_an_unexpected_error_still_ends_with_an_error_heartbeat(tmp_path, monkey
     states = [b["state"] for b in beats]
     assert states[0] == "starting" and states[-1] == "error" and states.count("error") == 1
     assert "summary reader broke" in beats[-1]["message"]
+
+
+def test_a_heartbeat_failure_after_the_job_log_closed_does_not_hide_the_error(tmp_path, monkeypatch, fake_child):
+    # An unexpected error closes the job log; then the final heartbeat cannot be written either. The
+    # writer must not log that failure to the closed job log, or a ValueError hides the real error.
+    def _broken(_path):
+        raise RuntimeError("summary reader broke")
+
+    real_append = qa_tools.append_heartbeat
+
+    def _append(path, payload):
+        if payload.get("state") == "error":
+            raise OSError("heartbeat disk full")
+        real_append(path, payload)
+
+    monkeypatch.setattr(qa_protocol, "_read_summary", _broken)
+    monkeypatch.setattr(qa_tools, "append_heartbeat", _append)
+    monkeypatch.setenv("JOB_ID", "unit-proto-late-hb")
+    art = tmp_path / "art"
+    art.mkdir()
+    (tmp_path / "campaign.py").write_text("def define_campaign(s, c): pass\n", encoding="utf-8")
+    hb = tmp_path / "hb.jsonl"
+    with pytest.raises(RuntimeError, match="summary reader broke"):
+        qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py",
+                          "--heartbeat-file", str(hb)])
+    assert [json.loads(line)["state"] for line in hb.read_text(encoding="utf-8").splitlines()][0] == "starting"
+
+
+def test_the_heartbeat_reads_the_db_when_there_is_no_progress_file(tmp_path, monkeypatch, fake_child):
+    fake_child.behavior = "db-only"
+    rc, _report, camp, beats = _run(tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", "2"])
+    assert rc == 0 and camp["test_case_count"] == 4
+    running = [b for b in beats if b["state"] == "running" and b["test_case_count"]]
+    assert running and running[-1]["test_case_count"] == 4 and running[-1]["failure_count"] == 2
 
 
 def test_script_errors_reach_the_report_and_the_final_heartbeat(tmp_path, monkeypatch, fake_child):
