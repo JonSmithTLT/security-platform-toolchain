@@ -24,7 +24,6 @@ KNOWN_LICENSES = {
     "osv-scanner": "Apache-2.0",
     "semgrep": "LGPL-2.1-only",
     "syft": "Apache-2.0",
-    "trufflehog": "AGPL-3.0-only",
     "yara": "BSD-3-Clause",
 }
 

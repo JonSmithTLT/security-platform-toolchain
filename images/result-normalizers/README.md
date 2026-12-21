@@ -23,3 +23,6 @@ worker from this path.
 | Sanitizer logs | `*/raw/*sanitizer*.log`, `*/raw/*sanitizer*.txt` |
 | Valgrind XML/text | `*/raw/*valgrind*.xml`, `*/raw/*valgrind*.log`, `*/raw/*valgrind*.txt` |
 | AFL crashes | `*/raw/afl-out/*/crashes/id*` |
+
+SPT does not ship TruffleHog. Its JSONL is converted when you run it
+elsewhere and save the output under a `raw/` folder.

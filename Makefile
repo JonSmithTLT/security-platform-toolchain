@@ -195,7 +195,7 @@ sbom: base ## Build spt-sbom (Syft CycloneDX)
 osv-scanner: base ## Build spt-osv-scanner
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-osv-scanner:$(TAG) -f images/osv-scanner/Dockerfile .
 
-secrets: base ## Build spt-secrets (Gitleaks; TruffleHog not qualified)
+secrets: base ## Build spt-secrets (Gitleaks)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-secrets:$(TAG) -f images/secrets/Dockerfile .
 
 image-scanner: base ## Build spt-image-scanner (Grype)

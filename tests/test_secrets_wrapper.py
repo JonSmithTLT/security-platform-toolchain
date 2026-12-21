@@ -32,9 +32,6 @@ if [ "$1" = git ] && [ -n "${FAKE_BYTES_GIT:-}" ]; then bytes=$FAKE_BYTES_GIT; f
 [ "$bytes" = none ] || echo "9:00PM INF scanned ~$bytes bytes ($bytes) in 1ms" >&2
 exit "${FAKE_RC:-0}"
 """
-FAKE_TRUFFLEHOG = """#!/bin/sh
-touch "$FAKE_TRUFFLEHOG_RAN"
-"""
 HIT = '[{"File":"app.cfg","StartLine":3,"RuleID":"generic-api-key","Secret":"REDACTED","Commit":""}]'
 
 
@@ -42,22 +39,20 @@ HIT = '[{"File":"app.cfg","StartLine":3,"RuleID":"generic-api-key","Secret":"RED
 def scan(tmp_path, installed):
     fake = tmp_path / "fake-bin"
     fake.mkdir()
-    for name, text in (("gitleaks", FAKE_GITLEAKS), ("trufflehog", FAKE_TRUFFLEHOG)):
-        (fake / name).write_text(text, encoding="utf-8")
-        (fake / name).chmod(0o700)
+    (fake / "gitleaks").write_text(FAKE_GITLEAKS, encoding="utf-8")
+    (fake / "gitleaks").chmod(0o700)
     target = tmp_path / "target"
     target.mkdir()
     (target / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
     out = tmp_path / "out"
     calls = tmp_path / "calls.log"
-    marker = tmp_path / "trufflehog-ran"
     # The installed fixture stages the wrapper and its helpers in tmp_path/runtime.
     path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath))
 
     def run(cwd=None, **env):
         settings = {
             "PATH": path, "TARGET_REPO": str(target), "SECRETS_CONFIG": str(ROOT / "images/secrets/gitleaks.toml"),
-            "FAKE_LOG": str(calls), "FAKE_RC": "0", "FAKE_REPORT": "[]", "FAKE_TRUFFLEHOG_RAN": str(marker),
+            "FAKE_LOG": str(calls), "FAKE_RC": "0", "FAKE_REPORT": "[]",
         }
         settings.update(env)
         proc = installed("run-secrets", out, "secrets-test", check=False, **({"cwd": cwd} if cwd else {}), **settings)
@@ -67,7 +62,7 @@ def scan(tmp_path, installed):
         calls.unlink(missing_ok=True)
         return proc, job, lines
 
-    run.target, run.out, run.marker = target, out, marker
+    run.target, run.out = target, out
     return run
 
 
@@ -142,26 +137,23 @@ def test_target_problems_stop_before_scanning(scan, change, reason):
     ("gitleak", "unknown tool in SECRETS_TOOLS: gitleak"),
     ("gitleaks,semgrep", "unknown tool in SECRETS_TOOLS: semgrep"),
     (" , ", "selects no tool"),
+    # TruffleHog was removed from the image; the old default no longer scans.
+    ("trufflehog", "unknown tool in SECRETS_TOOLS: trufflehog"),
+    ("gitleaks,trufflehog", "unknown tool in SECRETS_TOOLS: trufflehog"),
 ])
 def test_tool_names_are_checked_before_scanning(scan, tools, reason):
     proc, job, calls = scan(SECRETS_TOOLS=tools)
     assert proc.returncode == 20 and calls == []
     assert reason in job["reason"]
+    assert "finding_count" not in job and "trufflehog_state" not in job
 
 
-def test_trufflehog_is_not_qualified_and_never_runs(scan):
-    proc, job, calls = scan(SECRETS_TOOLS="trufflehog")
-    assert proc.returncode == 20 and calls == [] and not scan.marker.exists()
-    smoke.expect(job, status="error", trufflehog_state="not-qualified", tools_requested="trufflehog")
-    assert "trufflehog is not qualified" in job["reason"]
-
-
-def test_old_default_still_runs_gitleaks_but_reports_did_not_scan(scan):
-    proc, job, calls = scan(SECRETS_TOOLS="gitleaks,trufflehog", FAKE_RC="42", FAKE_REPORT=HIT)
-    assert proc.returncode == 20 and len(calls) == 1 and not scan.marker.exists()
-    smoke.expect(job, status="error", gitleaks_state="ran", trufflehog_state="not-qualified", finding_count=1,
-                 tools_requested="gitleaks,trufflehog")
-    assert not (scan.out / "results/secrets/raw/trufflehog.jsonl").exists()
+def test_output_from_older_images_is_removed(scan):
+    stale = scan.out / "results/secrets/raw/trufflehog.jsonl"
+    stale.parent.mkdir(parents=True)
+    stale.write_text('{"DetectorName":"old"}\n', encoding="utf-8")
+    proc, _, calls = scan()
+    assert proc.returncode == 0 and len(calls) == 1 and not stale.exists()
 
 
 def test_git_history_is_scanned_with_the_folder(scan):
