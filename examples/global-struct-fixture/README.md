@@ -78,8 +78,9 @@ differ between compilers; the oracle is derived per build, never committed.
 
 `expected_noise` lists addresses inside a fixture global that a function's machine code uses
 without accessing that field. At -O2 a loop's end bound is the address just past the array, which
-falls in the next field: for example a compare against the field after `channels` in
-`gs_reset_levels`. An exporter that reports every address it sees may list these as reads. They
+falls in the next field. With GCC 8.5, 15 and 16 there are two: a compare against `banner`, the
+field after `channels`, in `gs_reset_levels`, and one against `sub_00.f02_s32`, after `rules`, in
+`gs_rule_weight_sum`. An exporter that reports every address it sees may list these as reads. They
 are found with `objdump` on each build, so the list follows the compiler, and is usually empty at
 -O0.
 

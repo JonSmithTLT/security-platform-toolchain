@@ -547,7 +547,11 @@ def test_equivalent_exports_still_score_perfect(built):
         chunk["rows"].append({"key": "%s+0x%x/%d" % (cfg["address"], offset, step), "offset": offset, "length": step,
                               "views": [{"path": "%s[%d]" % (blob["views"][0]["path"], i),
                                          "type_class": blob["array"]["element_class"], "value": value}]})
+    # Each expected noise address reported as a read: left out of precision.
+    noise = [n for n in oracle["expected_noise"] if n["keys"]]
+    records += [{"function": n["function"], "keys": n["keys"][:1], "kind": "read", "method": "direct"} for n in noise]
     report = score.score(oracle, records)
     assert report["perfect"], json.dumps(report)[:2000]
+    assert report["accesses"]["counts"].get("expected_noise", 0) == len(noise)
     assert report["layout"]["element_rows"] == len(elements) - 1
     assert report["accesses"]["counts"]["coarse_keys"] == 0
