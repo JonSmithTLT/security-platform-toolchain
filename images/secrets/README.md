@@ -144,8 +144,8 @@ scanner.
   it unset.
 - The job report no longer has `trufflehog_state`, and no state is
   `not-qualified`. In that case `tools_requested` no longer lists
-  `trufflehog` (it is empty, or `gitleaks`), `gitleaks_state` is `skipped`,
-  and there is no `finding_count`.
+  `trufflehog` (it is empty, or `gitleaks`). With `gitleaks,trufflehog`,
+  `gitleaks_state` is `skipped`. There is no `finding_count`.
 - The `TRUFFLEHOG_VERSION` build argument is gone. Passing it has no effect.
 - If you need TruffleHog, run it outside SPT. The result normalizer and the
   [`report-convert` file job](../../docs/tasks/file-conversion.md) still

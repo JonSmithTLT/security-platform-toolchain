@@ -90,6 +90,7 @@ report. A missing manifest path stays unknown.
 
 No SPT image produces `trufflehog.jsonl`: run TruffleHog elsewhere
 and convert its saved output here.
+
 A zero-byte `trufflehog.jsonl` is a stream with zero records. It cannot
 prove that the producer finished. Check its run and exit status before
 accepting the stream. Each nonblank line must contain a JSON object
