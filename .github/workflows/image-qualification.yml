@@ -1,6 +1,9 @@
 name: Image qualification
 
 on:
+  # Nightly on the default branch, staggered with the other qualifications. Times are UTC.
+  schedule:
+    - cron: '26 3 * * *' # 03:26
   workflow_dispatch:
     inputs:
       gitnexus:

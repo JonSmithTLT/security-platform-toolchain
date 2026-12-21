@@ -1,6 +1,9 @@
 name: Chain qualification
 
 on:
+  # Nightly on the default branch, staggered with the other qualifications. Times are UTC.
+  schedule:
+    - cron: '44 2 * * *' # 02:44
   workflow_dispatch:
   pull_request:
     paths:
