@@ -74,7 +74,7 @@ Every job report names the database, once its date could be read, also on 20:
 | `grype_db_age_days` | `12` | Whole days since then |
 | `grype_db_freshness` | `ok`, `warn`, `too_old`, `future` | The age check's result |
 | `grype_db_schema` | `v6.1.11` | The database schema |
-| `grype_db_checksum` | `xxh64:31d98b27c9394067` | Grype's checksum of the database file |
+| `grype_db_checksum` | `xxh64:31d98b27c9394067` | The checksum Grype recorded when it imported the database. The wrapper does not check it again. |
 | `grype_db_archive_sha256` | `62f8dd...` | The sha256 of the archive it came from, when known: for a database imported with `import-grype-db`, and for the baked one |
 | `warning` | | Only over the warning limit |
 | `finding_count`, `fixable_count` | `976`, `0` | All matches, and those with a fix. Only when Grype scanned. |
@@ -91,6 +91,23 @@ facts:
 `findings` stays empty. The full result is in
 `results/image-scanner/raw/grype.json`, and the database status in
 `raw/grype-db-status.json`.
+
+## Changes for callers
+
+These changed with the database age check:
+
+- `results.summary.high` is no longer the total of all matches. `summary`
+  now follows Grype's own severities, with `Negligible` and `Unknown` counted
+  as `info`. Use `summary.total` or `finding_count` for the total.
+- New fields: `severity_counts`, `fixable` and `database` in `results`, and
+  `fixable_count`, `warning` and the `grype_db_*` fields in the job report.
+- The wrapper now sets `GRYPE_DB_VALIDATE_AGE` and
+  `GRYPE_DB_MAX_ALLOWED_BUILT_AGE` itself, so a caller's values are ignored.
+  `-e GRYPE_DB_VALIDATE_AGE=false` no longer lets an old database through: set
+  `IMAGE_SCAN_DB_MAX_AGE_DAYS` instead.
+- A database over 90 days old, or one with no readable date, now gives 20
+  before Grype runs. Before, Grype itself refused any database older than 120
+  hours, and the wrapper gave 20 then.
 
 ## Import a database
 

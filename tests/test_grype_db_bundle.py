@@ -168,14 +168,49 @@ def test_a_cache_from_another_day_is_not_reused(fetch, upstream):
     assert "Dataset cache hit" not in proc.stdout
 
 
+def test_a_corrupt_cached_archive_is_downloaded_again(fetch, upstream):
+    listing, data = upstream()
+    assert fetch(FAKE_DAY="2026-12-20").returncode == 0
+    # Change the cached archive and its cache checksums, so only the listing's sha256 can tell.
+    (entry,) = [p for p in fetch.cache.iterdir() if p.is_dir()]
+    (entry / "vulnerability-db.tar.zst").write_bytes(b"changed in the cache")
+    sums = subprocess.run("find . -type f ! -name '.spt-*' -print0 | sort -z | xargs -0 sha256sum", shell=True,
+                          cwd=entry, capture_output=True, text=True, check=True).stdout
+    (entry / ".spt-checksums").write_text(sums, encoding="utf-8")
+    proc = fetch(FAKE_DAY="2026-12-20")
+    assert proc.returncode == 0, proc.stderr
+    assert "the cached Grype database does not match the listing" in proc.stderr
+    assert f"Downloading {upstream.site.as_uri()}/{listing['path']}" in proc.stdout
+    assert (fetch.bundle / "vulnerability-db.tar.zst").read_bytes() == data
+    assert (entry / "vulnerability-db.tar.zst").read_bytes() == data, "the cache entry is stored again"
+
+
 def test_a_new_database_replaces_the_cached_one(fetch, upstream):
     upstream(built="2026-11-20T06:00:00Z")
     assert fetch(FAKE_DAY="2026-12-20").returncode == 0
+    (old,) = [p for p in fetch.cache.iterdir() if p.is_dir()]
+    # An entry of another dataset stays.
+    other = fetch.cache / ("a" * 64)
+    other.mkdir()
+    (other / ".spt-manifest.json").write_text(json.dumps({"label": "dataset:osv-db"}), encoding="utf-8")
     listing, data = upstream(built="2026-12-20T06:00:00Z")
     proc = fetch(FAKE_DAY="2026-12-20")
     assert proc.returncode == 0 and "Dataset cache hit" not in proc.stdout
     assert json.loads((fetch.bundle / "grype-db-manifest.json").read_text())["built"] == listing["built"]
     assert (fetch.bundle / "vulnerability-db.tar.zst").read_bytes() == data
+    # Only the newest Grype database stays in the cache.
+    assert "Removed an older Grype database from the cache" in proc.stdout
+    entries = sorted(p.name for p in fetch.cache.iterdir())
+    assert len(entries) == 2 and other.name in entries and old.name not in entries
+
+
+def test_a_mirror_address_with_a_password_is_refused(fetch, upstream):
+    upstream()
+    for address in ("https://user:secret@mirror.example/v6", "https://token@mirror.example/v6"):
+        proc = fetch(GRYPE_DB_BASE_URL=address)
+        assert proc.returncode == 1 and "must not hold a user name or password" in proc.stderr
+        assert "secret" not in proc.stdout + proc.stderr and "token" not in proc.stdout + proc.stderr
+        assert not fetch.bundle.exists()
 
 
 def test_without_the_listing_nothing_comes_from_the_cache(fetch, upstream):
@@ -217,6 +252,23 @@ def test_the_grype_version_can_be_given(fetch, upstream):
     assert json.loads((fetch.bundle / "grype-db-manifest.json").read_text())["grype_version"] == "0.125.1"
     proc = fetch(GRYPE_DB_GRYPE_VERSION="latest")
     assert proc.returncode != 0 and "cannot tell the Grype version" in proc.stderr
+
+
+def test_a_left_staging_folder_is_not_a_dataset(fetch, upstream, tmp_path):
+    upstream()
+    assert fetch().returncode == 0
+    # A run killed with SIGKILL leaves its staging folder behind.
+    (fetch.out / ".grype-db.AbC123").mkdir()
+    proc = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/data-check-freshness.py", fetch.out,
+                           tmp_path / "freshness"], capture_output=True, text=True, timeout=20)
+    assert proc.returncode == 0, proc.stderr
+    rows = json.loads((tmp_path / "freshness/data-freshness.json").read_text(encoding="utf-8"))
+    assert [(row["dataset"], row["status"]) for row in rows] == [("grype-db", "fresh")]
+
+
+def test_docker_builds_leave_the_grype_database_out():
+    ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "data-bundles/sources/grype-db/" in ignored and "data-bundles/sources/.grype-db.*/" in ignored
 
 
 def test_fetch_all_runs_it_only_when_asked():
@@ -298,6 +350,8 @@ def test_import_checks_the_date_grype_reports(fetch, upstream, offline):
 
 @pytest.mark.parametrize("target,message", [
     ("/opt/grype/db", "read-only"),
+    ("/opt/grype/db/", "read-only"),
+    ("/opt/grype//db/.", "read-only"),
     ("", "set GRYPE_DB_CACHE_DIR"),
     ("/nonexistent/db", "is not a folder that this user can write"),
 ])

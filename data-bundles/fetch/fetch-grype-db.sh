@@ -35,9 +35,14 @@ if [[ ! "${GRYPE_DB_GRYPE_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 # Grype 0.124.0 reads schema 6 from this listing. A Grype update that needs
-# another schema must change this too.
+# another schema ("Supported DB Schema" in `grype version`) must change this too.
 SCHEMA_MAJOR=6
 BASE_URL="${GRYPE_DB_BASE_URL:-https://grype.anchore.io/databases/v${SCHEMA_MAJOR}}"
+# The address goes into the bundle and the log, so it must not hold a password.
+if [[ "${BASE_URL}" =~ ^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@ ]]; then
+    printf 'GRYPE_DB_BASE_URL must not hold a user name or password; give the mirror access another way\n' >&2
+    exit 1
+fi
 LISTING_URL="${BASE_URL}/latest.json"
 
 require_cmd curl
@@ -103,13 +108,16 @@ log "Listed database: built ${BUILT}, schema ${SCHEMA_VERSION}"
 # database is never restored from the cache.
 CACHE_KEY="$(dataset_cache_key "grype-db" "${LISTING_URL}" "${GRYPE_DB_GRYPE_VERSION}" \
     "${BUILT}" "${ARCHIVE_SHA256}" "$(date -u +%Y-%m-%d)")"
-if restore_dataset_cache "grype-db" "${CACHE_KEY}" "${STAGE}/cached" \
-    && [[ -f "${STAGE}/cached/${MANIFEST_NAME}" ]] \
-    && (cd "${STAGE}/cached" && printf '%s  %s\n' "${ARCHIVE_SHA256}" "${ARCHIVE_NAME}" | sha256sum --check --status -); then
-    rm -rf -- "${OUT_DIR}"
-    mv -- "${STAGE}/cached" "${OUT_DIR}"
-    log "Grype database ready: ${OUT_DIR}"
-    exit 0
+if restore_dataset_cache "grype-db" "${CACHE_KEY}" "${STAGE}/cached"; then
+    # Check the archive itself too, not only the cache's own checksums.
+    if [[ -f "${STAGE}/cached/${MANIFEST_NAME}" ]] \
+        && (cd "${STAGE}/cached" && printf '%s  %s\n' "${ARCHIVE_SHA256}" "${ARCHIVE_NAME}" | sha256sum --check --status -); then
+        rm -rf -- "${OUT_DIR}"
+        mv -- "${STAGE}/cached" "${OUT_DIR}"
+        log "Grype database ready: ${OUT_DIR}"
+        exit 0
+    fi
+    warn "the cached Grype database does not match the listing; downloading it again"
 fi
 rm -rf -- "${STAGE}/cached"
 
@@ -141,4 +149,33 @@ rm -rf -- "${OUT_DIR}"
 mv -- "${STAGE}" "${OUT_DIR}"
 trap - EXIT
 store_dataset_cache "grype-db" "${CACHE_KEY}" "${OUT_DIR}"
+
+# Each fetch day stores another entry of about 244 MB. Once this one is stored,
+# remove the older Grype database entries.
+if spt_cache_valid "${CACHE_KEY}"; then
+    OLD_KEYS="$(python3 -I - "${SPT_ARTIFACT_CACHE}" "${CACHE_KEY}" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+root, keep = Path(sys.argv[1]), sys.argv[2]
+for manifest in sorted(root.glob("*/.spt-manifest.json")):
+    key = manifest.parent.name
+    if key == keep or not re.fullmatch(r"[0-9a-f]{64}", key):
+        continue
+    try:
+        label = json.loads(manifest.read_text(encoding="utf-8")).get("label")
+    except (OSError, ValueError, AttributeError):
+        continue
+    if label == "dataset:grype-db":
+        print(key)
+PY
+)" || OLD_KEYS=""
+    while read -r key; do
+        [[ "${key}" =~ ^[0-9a-f]{64}$ ]] || continue
+        spt_cache_invalidate "${key}"
+        log "Removed an older Grype database from the cache (key=${key:0:12}...)"
+    done <<< "${OLD_KEYS}"
+fi
 log "Grype database ready: ${OUT_DIR} (built ${BUILT})"

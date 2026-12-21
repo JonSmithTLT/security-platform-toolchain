@@ -3,6 +3,7 @@
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -192,7 +193,7 @@ def test_a_database_over_35_days_warns_and_still_scans(scan):
     proc, job, result, _ = scan(FAKE_DB_STATUS=scan.status(36), FAKE_REPORT=report(1))
     assert proc.returncode == 0, proc.stderr
     smoke.expect(job, status="success", finding_count=1, grype_db_age_days=36, grype_db_freshness="warn")
-    assert "36 days ago. Request a new database now" in job["warning"]
+    assert "more than 35 days ago. Request a new database now" in job["warning"]
     assert "after 90 days" in job["warning"]
     assert result["database"]["freshness"] == "warn"
     assert job["warning"] in proc.stderr and job["warning"] in log(scan)
@@ -204,8 +205,8 @@ def test_a_database_over_90_days_is_not_used(scan):
     assert proc.returncode == 20, proc.stderr
     smoke.expect(job, status="error", exit_code=20, grype_db_built=when, grype_db_age_days=91,
                  grype_db_freshness="too_old", grype_db_checksum=DIGEST)
-    assert job["reason"].startswith(f"the vulnerability database was built {when}, 91 days ago, "
-                                    "which is over the limit of 90 days. Request a new database")
+    assert job["reason"].startswith(f"the vulnerability database was built {when}, more than 90 days ago, "
+                                    "which is over the limit. Request a new database")
     assert "IMAGE_SCAN_DB_MAX_AGE_DAYS" in job["reason"]
     smoke.expect(result, status="error", reason=job["reason"], findings=[])
     assert result["database"]["freshness"] == "too_old"
@@ -219,6 +220,7 @@ def test_limits_are_whole_days(scan):
     smoke.expect(job, status="success", grype_db_age_days=35, grype_db_freshness="warn")
     _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(89, hours=23)))
     smoke.expect(job, status="success", grype_db_age_days=89, grype_db_freshness="warn")
+    assert "more than 35 days ago" in job["warning"]
     _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(34, hours=23)))
     smoke.expect(job, status="success", grype_db_freshness="ok")
 
@@ -380,6 +382,34 @@ def test_job_validation_reads_every_outcome(scan, installed, tmp_path, env, stat
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     # A did-not-scan job never passes as a scan.
     assert validate("as-success").returncode == (0 if status == "success" else 1)
+
+
+def test_the_image_sets_grypes_limit_to_the_scanner_limit():
+    # Grype run directly in the image must accept what run-image-scanner accepts.
+    dockerfile = (ROOT / "images/image-scanner/Dockerfile").read_text(encoding="utf-8")
+    wrapper = (ROOT / "images/image-scanner/run-image-scanner.sh").read_text(encoding="utf-8")
+    days = re.findall(r"\bIMAGE_SCAN_DB_MAX_AGE_DAYS=([0-9]+)\b", dockerfile)
+    hours = re.findall(r"\bGRYPE_DB_MAX_ALLOWED_BUILT_AGE=([0-9]+)h\b", dockerfile)
+    assert len(days) == 1 and len(hours) == 1
+    assert int(hours[0]) == int(days[0]) * 24
+    assert re.search(r'^: "\$\{IMAGE_SCAN_DB_MAX_AGE_DAYS:=' + days[0] + r'\}"$', wrapper, re.M)
+
+
+def test_the_image_installs_both_commands():
+    dockerfile = (ROOT / "images/image-scanner/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    for script, command in (("run-image-scanner.sh", "run-image-scanner"), ("import-grype-db.sh", "import-grype-db")):
+        assert re.search(rf"^COPY images/image-scanner/{script} /usr/local/bin/{command}$", dockerfile, re.M)
+        assert re.search(rf"^RUN .*chmod \+x [^\n]*/usr/local/bin/{command}\b", dockerfile, re.M)
+
+
+def test_grype_updates_name_the_fetcher_schema():
+    renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+    rules = [rule for rule in renovate["packageRules"] if "anchore/grype" in rule.get("matchDepNames", [])]
+    notes = " ".join(rules[0]["prBodyNotes"]) if rules else ""
+    assert "GRYPE_SHA256" in notes and "Supported DB Schema" in notes
+    assert "SCHEMA_MAJOR" in notes and "fetch-grype-db.sh" in notes
+    fetcher = (ROOT / "data-bundles/fetch/fetch-grype-db.sh").read_text(encoding="utf-8")
+    assert re.search(r"^SCHEMA_MAJOR=[0-9]+$", fetcher, re.M)
 
 
 def test_results_from_an_earlier_run_are_not_reused(scan):

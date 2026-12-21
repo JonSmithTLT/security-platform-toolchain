@@ -107,7 +107,8 @@ fi
 
 NOW=$(date -u +%s)
 AGE_SECONDS=$(( NOW - BUILT_EPOCH ))
-# The import record next to the database holds Grype's own checksum of it.
+# The import record next to the database holds the checksum Grype recorded at
+# import. It is reported as recorded, not checked again here.
 DB_PATH=$(jq -r '.path // "" | tostring' "${DB_STATUS_OUT}")
 IMPORT_RECORD="$(dirname -- "${DB_PATH:-.}")/import.json"
 DB_CHECKSUM=$(jq -r '.digest // "" | tostring' "${IMPORT_RECORD}" 2> /dev/null || true)
@@ -170,10 +171,10 @@ if [[ "${FRESHNESS}" == future ]]; then
     not_scanned "the vulnerability database build date ${DB_BUILT} is in the future. Check the clock of this machine"
 fi
 if [[ "${FRESHNESS}" == too_old ]]; then
-    not_scanned "the vulnerability database was built ${DB_BUILT}, ${AGE_DAYS} days ago, which is over the limit of ${MAX_DAYS} days. Request a new database and import it as ${GUIDE} describes, or set IMAGE_SCAN_DB_MAX_AGE_DAYS to accept this one"
+    not_scanned "the vulnerability database was built ${DB_BUILT}, more than ${MAX_DAYS} days ago, which is over the limit. Request a new database and import it as ${GUIDE} describes, or set IMAGE_SCAN_DB_MAX_AGE_DAYS to accept this one"
 fi
 if [[ "${FRESHNESS}" == warn ]]; then
-    WARNING="the vulnerability database was built ${DB_BUILT}, ${AGE_DAYS} days ago. Request a new database now. The scanner stops using it after ${MAX_DAYS} days"
+    WARNING="the vulnerability database was built ${DB_BUILT}, more than ${WARN_DAYS} days ago. Request a new database now. The scanner stops using it after ${MAX_DAYS} days"
     DB_FIELDS+=(--extra-string "warning=${WARNING}")
     log_warn "${WARNING}"
 fi

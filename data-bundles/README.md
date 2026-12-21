@@ -161,7 +161,7 @@ sources can be overridden through environment variables.
 | `GHSA_REPO_URL` | Override GitHub Advisory Database repo URL |
 | `INCLUDE_GRYPE_DB` | Set `1` to fetch the Grype database with `make data-fetch`. Default: `0` |
 | `GRYPE_DB_GRYPE_VERSION` | The Grype version the database is for. Default: `GRYPE_VERSION` in `images/image-scanner/Dockerfile` |
-| `GRYPE_DB_BASE_URL` | Override the Grype database address. Default: `https://grype.anchore.io/databases/v6` |
+| `GRYPE_DB_BASE_URL` | Override the Grype database address. Default: `https://grype.anchore.io/databases/v6`. It is written into the bundle and the log, so it must not hold a user name or password: the fetcher refuses one that does |
 
 ## CVE Cross-Reference Index
 
@@ -225,7 +225,13 @@ date, the `schema_version`, the `grype_version` it pairs with and
 `fetched_at`. The Grype version comes from `images/image-scanner/Dockerfile`;
 set `GRYPE_DB_GRYPE_VERSION` to change it. The cache key holds the listed build,
 its checksum and the day, so an older database is never restored from the
-cache. A failed run keeps the last good folder.
+cache. A cached copy is checked against the listing's sha256 again before use.
+After a new database is stored in the cache, the fetcher removes the older
+Grype database entries, so the cache keeps one of about 244 MB. A failed run
+keeps the last good folder.
+
+`docker build` leaves `grype-db/` and the fetcher's hidden staging folders out
+of the build context, and `data-check-freshness` skips hidden folders.
 
 On the offline side, import the folder with the image's `import-grype-db` and
 mount the result read-only. See

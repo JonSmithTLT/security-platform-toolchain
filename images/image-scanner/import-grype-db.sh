@@ -21,7 +21,8 @@ fail() {
 }
 
 [[ -n "${GRYPE_DB_CACHE_DIR:-}" ]] || fail "set GRYPE_DB_CACHE_DIR to the folder to import into"
-[[ "${GRYPE_DB_CACHE_DIR}" != /opt/grype/db ]] \
+# Compare the resolved path, so that /opt/grype/db/ or a link to it is caught too.
+[[ "$(realpath -m -- "${GRYPE_DB_CACHE_DIR}")" != /opt/grype/db ]] \
     || fail "the image's own database folder is read-only; mount a folder of your own and set GRYPE_DB_CACHE_DIR to it"
 [[ -d "${GRYPE_DB_CACHE_DIR}" && -w "${GRYPE_DB_CACHE_DIR}" ]] \
     || fail "${GRYPE_DB_CACHE_DIR} is not a folder that this user can write (run as its owner with --user)"
