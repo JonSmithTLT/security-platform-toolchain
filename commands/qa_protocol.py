@@ -704,7 +704,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--workspace", type=Path, default=None)
     run.add_argument("--artifacts-dir", type=Path, default=None)
 
-    child = subparsers.add_parser("session-child", help="Internal: run SPT's boofuzz Session (started by run)")
+    # No abbreviations: a flag the run command passes under another name must fail, not match a prefix.
+    child = subparsers.add_parser("session-child", help="Internal: run SPT's boofuzz Session (started by run)",
+                                  allow_abbrev=False)
     child.add_argument("--campaign", type=Path, required=True)
     child.add_argument("--host", required=True)
     child.add_argument("--port", type=int, required=True)
