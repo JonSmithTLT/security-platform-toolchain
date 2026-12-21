@@ -104,6 +104,7 @@ class FakeScript:
 
     def __init__(self, items):
         self.items = items
+        self.undecompiled = set()
         self.crash_after = None
         self.torn = False
         self.stop_at = None
@@ -142,10 +143,11 @@ class FakeScript:
                 assert len(data) == part["bytes"]
                 assert hashlib.sha256(data).hexdigest() == cfg[f"resume.part.{n}.sha256"]
                 parts.append(part)
-            runs.append({"started": cfg["run_started"],
+            runs.append({"started": cfg["run_started"], "options": json.loads(cfg["run_options"]),
                          "resumed_from": {"kind": cfg["resume.kind"] or None, "index": start_index}})
         else:
-            runs.append({"started": cfg["run_started"], "resumed_from": None})
+            runs.append({"started": cfg["run_started"], "options": json.loads(cfg["run_options"]),
+                         "resumed_from": None})
 
         def checkpoint(next_kind, next_index, state):
             nonlocal sequence
@@ -160,7 +162,7 @@ class FakeScript:
                 "program": {"name": "sample", "sha256": hashlib.sha256(DATA).hexdigest(), "format": "ELF",
                             "language": "x86:LE:64:default", "compiler": "gcc", "processor": "x86",
                             "image_base": "00400000", "function_count": totals.get("function", 0),
-                            "tools": {"ghidra": "12.2", "java": "25"}},
+                            "analysis_timed_out": False, "tools": {"ghidra": "12.2", "java": "25"}},
                 "updated": "2026-01-01T00:00:00Z",
             }
             (out / "checkpoint.json").write_text(json.dumps(data))
@@ -177,7 +179,10 @@ class FakeScript:
                     return
                 if not parts or parts[-1]["kind"] != kind:
                     parts.append({"path": f"records/{kind}-00001.jsonl", "kind": kind, "records": 0, "bytes": 0})
-                line = ve.canonical(record(kind, index)) + b"\n"
+                row = record(kind, index)
+                if kind == "function" and index in self.undecompiled:
+                    row["decompiled"] = {"c": None, "signature": None, "error": "Low-level Error: bad data"}
+                line = ve.canonical(row) + b"\n"
                 with (out / parts[-1]["path"]).open("ab") as stream:
                     stream.write(line)
                 parts[-1]["records"] += 1
@@ -442,6 +447,21 @@ def test_total_limit_stops_cleanly_and_resumes(env):
     assert checkpoint["next"] == {"kind": "function", "index": 3}
     ve.run(args(env, name="stopped", resume=True))
     assert records(root)[1] == records(env.tmp / "reference")[1]
+
+
+def test_decompile_failures_are_listed_and_each_run_keeps_its_options(env):
+    env.script.undecompiled = {2}
+    env.script.crash_after = 12
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env, stall_function="main"))
+    result = ve.run(args(env, resume=True))
+    manifest = json.loads((env.tmp / "export" / "manifest.json").read_bytes())
+    assert result["decompile_errors"] == 1 and result["errors"] == 0 and result["analysis_timed_out"] is False
+    assert manifest["decompile_errors"] == [{"id": "function:00000002", "name": "function_2",
+                                             "error": "Low-level Error: bad data"}]
+    assert manifest["counts"]["function"]["complete"] == 7
+    assert [run["options"]["stall_function"] for run in manifest["runs"]] == ["main", None]
+    assert manifest["options"]["stall_function"] is None
 
 
 def test_complete_checkpoint_without_manifest_only_finishes(env):

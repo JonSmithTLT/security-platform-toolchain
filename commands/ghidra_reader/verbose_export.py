@@ -41,6 +41,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 DEFAULT_TOTAL_SECONDS = 48 * 3600
 MAX_TOTAL_SECONDS = 14 * 24 * 3600
 DEFAULT_FUNCTION_SECONDS = 120.0
+DEFAULT_ANALYSIS_SECONDS = 6 * 3600
 STOP_GRACE_SECONDS = 300
 MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024
 
@@ -81,8 +82,8 @@ def arguments(commands) -> None:
                         help="heartbeat interval, 1-3600 (default 30)")
     export.add_argument("--part-mib", type=int, default=64,
                         help="start a new part file after this many MiB, 1-4096 (default 64)")
-    export.add_argument("--analysis-seconds", type=int, default=3600,
-                        help="Ghidra analysis time limit, 10-86400 (default 3600)")
+    export.add_argument("--analysis-seconds", type=int, default=DEFAULT_ANALYSIS_SECONDS,
+                        help="Ghidra analysis time limit, 10-86400 (default 21600, 6 hours)")
     export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
     export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
     export.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
@@ -274,7 +275,7 @@ def _properties(values: dict) -> bytes:
 
 
 def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, expected: dict,
-                  run_started: str, resume: dict | None) -> dict:
+                  options: dict, run_started: str, resume: dict | None) -> dict:
     values = {
         "output": str(output),
         "status": str(status),
@@ -288,6 +289,8 @@ def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, 
         "identity": canonical(expected).decode("ascii"),
         "identity_sha256": identity_sha256(expected),
         "run_started": run_started,
+        # Each run records its own options, so a test option used on an earlier run stays visible.
+        "run_options": canonical(options).decode("ascii"),
         "resume": "true" if resume is not None else "false",
         "previous_runs": canonical(resume["runs"] if resume else []).decode("ascii"),
     }
@@ -340,7 +343,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
     validator = _validator(RECORD_SCHEMA)
     counts = {kind: {"total": data["totals"][kind], "complete": 0, "timed_out": 0, "error": 0}
               for kind in data["kinds"]}
-    timeouts, errors, seen = [], [], set()
+    timeouts, errors, undecompiled, seen = [], [], [], set()
     for part in data["parts"]:
         path = output / part["path"]
         info = _regular(path, "INVALID_EXPORT", "a part is missing")
@@ -368,6 +371,11 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
                 elif record["status"] == "error":
                     errors.append({"kind": record["kind"], "id": record["id"], "name": record["name"],
                                    "stage": record["stage"], "type": record["error"]["type"]})
+                elif (record["kind"] == "function" and not record["is_external"]
+                      and record["decompiled"]["c"] is None):
+                    # The rest of the record is good, so it stays complete, but list it.
+                    undecompiled.append({"id": record["id"], "name": record["name"],
+                                         "error": record["decompiled"]["error"]})
         require(checksum.hexdigest() == part["sha256"] and number == part["records"],
                 "INVALID_EXPORT", "a part differs from the checkpoint")
     for kind, count in counts.items():
@@ -399,6 +407,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
         "counts": counts,
         "timeouts": timeouts,
         "errors": errors,
+        "decompile_errors": undecompiled,
         "parts": data["parts"],
         "runs": data["runs"],
         "record_schema": "schemas/" + RECORD_SCHEMA.name,
@@ -414,6 +423,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
         "counts": counts,
         "timeouts": len(timeouts),
         "errors": len(errors),
+        "decompile_errors": len(undecompiled),
+        "analysis_timed_out": data["program"]["analysis_timed_out"],
         "parts": len(data["parts"]),
         "runs": len(data["runs"]),
         "format": FORMAT,
@@ -526,7 +537,7 @@ def run(args) -> dict:
             config = root / "export.properties"
             config.write_bytes(_properties(script_config(
                 output=output.resolve(), status=status, kinds=kinds, args=args, deadline_ms=deadline_ms,
-                expected=expected, run_started=run_started, resume=resume)))
+                expected=expected, options=options, run_started=run_started, resume=resume)))
             project = root / "project"
             project.mkdir()
             command = [local_batch.ANALYZE_HEADLESS, str(project), "spt-verbose", "-import", str(target)]

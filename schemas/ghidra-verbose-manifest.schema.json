@@ -6,7 +6,7 @@
   "type": "object",
   "required": [
     "format", "state", "created", "program", "tools", "options", "identity", "identity_sha256",
-    "fingerprint", "kinds", "counts", "timeouts", "errors", "parts", "runs", "record_schema"
+    "fingerprint", "kinds", "counts", "timeouts", "errors", "decompile_errors", "parts", "runs", "record_schema"
   ],
   "properties": {
     "format": {"const": "spt.ghidra-verbose/1-draft"},
@@ -15,11 +15,12 @@
     "program": {
       "type": "object",
       "required": ["name", "file_name", "sha256", "size", "format", "language", "compiler", "processor",
-                   "image_base", "function_count", "tools"],
+                   "image_base", "function_count", "analysis_timed_out", "tools"],
       "properties": {
         "sha256": {"$ref": "#/definitions/sha256"},
         "size": {"type": "integer", "minimum": 1},
-        "function_count": {"type": "integer", "minimum": 0}
+        "function_count": {"type": "integer", "minimum": 0},
+        "analysis_timed_out": {"type": "boolean"}
       }
     },
     "tools": {
@@ -81,6 +82,14 @@
                        "name": {"type": "string"}, "stage": {"type": "string"}, "type": {"type": "string"}}
       }
     },
+    "decompile_errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "error"],
+        "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "error": {"type": ["string", "null"]}}
+      }
+    },
     "parts": {"type": "array", "items": {"$ref": "#/definitions/part"}},
     "runs": {"$ref": "#/definitions/runs"},
     "record_schema": {"const": "schemas/ghidra-verbose-record.schema.json"}
@@ -134,6 +143,7 @@
         "required": ["started", "resumed_from"],
         "properties": {
           "started": {"type": "string"},
+          "options": {"type": ["object", "null"]},
           "resumed_from": {
             "anyOf": [
               {"type": "null"},
@@ -181,8 +191,9 @@
         "program": {
           "type": "object",
           "required": ["name", "sha256", "format", "language", "compiler", "processor", "image_base",
-                       "function_count", "tools"],
+                       "function_count", "analysis_timed_out", "tools"],
           "properties": {
+            "analysis_timed_out": {"type": "boolean"},
             "tools": {
               "type": "object",
               "required": ["ghidra", "java"],

@@ -6,7 +6,7 @@ import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileOptions;
 import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.decompiler.DecompiledFunction;
-import ghidra.app.script.GhidraScript;
+import ghidra.app.util.headless.HeadlessScript;
 import ghidra.framework.Application;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressRange;
@@ -74,7 +74,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-public class SptVerboseExport extends GhidraScript {
+public class SptVerboseExport extends HeadlessScript {
     static final String FORMAT = "spt.ghidra-verbose/1-draft";
     static final String CHECKPOINT = "spt.ghidra-verbose-checkpoint/1-draft";
     static final String[] ORDER = {"data_type", "string", "global", "function"};
@@ -861,6 +861,7 @@ public class SptVerboseExport extends GhidraScript {
     String runEntry(String kind, long index) {
         Map<String, Object> entry = new TreeMap<>();
         entry.put("started", config.getProperty("run_started"));
+        entry.put("options", new Raw(config.getProperty("run_options", "null")));
         if (Boolean.parseBoolean(config.getProperty("resume", "false"))) {
             Map<String, Object> from = new TreeMap<>();
             from.put("kind", kind);
@@ -922,6 +923,8 @@ public class SptVerboseExport extends GhidraScript {
         info.put("processor", p.getLanguage().getProcessor().toString());
         info.put("image_base", p.getImageBase().toString());
         info.put("function_count", p.getFunctionManager().getFunctionCount());
+        // A cut analysis gives fewer or other items. Say so; a resume also compares the item list.
+        info.put("analysis_timed_out", analysisTimeoutOccurred());
         Map<String, Object> tools = new TreeMap<>();
         tools.put("ghidra", Application.getApplicationVersion());
         tools.put("java", System.getProperty("java.version"));
