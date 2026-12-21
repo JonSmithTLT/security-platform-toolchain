@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -517,6 +518,18 @@ def test_set_aside_entries_and_failure_classes(tmp_path):
     assert pre["failure_classes"] == {**NO_FAILURES, "source_missing": 1, "error_directive": 1,
                                       "unknown_option": 1, "response_file": 1, "directory_missing": 1}
     assert report["status"] == "partial"
+
+
+def test_a_compiler_that_prints_nothing_makes_the_run_partial(tmp_path):
+    root = make_tree(tmp_path)
+    # The census splits --compiler with shlex, so a quoted interpreter path works anywhere.
+    result = run_cli("--root", str(root), "--compiler", shlex.join([sys.executable, "-c", "pass"]), "--quiet")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    pre = report["preprocess"]
+    assert (pre["ok"], pre["failed"]) == (0, 4)
+    assert pre["failure_classes"] == {**NO_FAILURES, "empty_output": 4}
+    assert report["field_writes"]["total"] == 0 and report["status"] == "partial"
 
 
 def test_run_unit_classes_without_a_compiler(tmp_path):
