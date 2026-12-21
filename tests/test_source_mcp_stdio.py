@@ -50,6 +50,8 @@ def test_stdio_round_trip_lists_the_tool_and_cites_a_committed_line(tmp_path):
     server = StdioServerParameters(command=sys.executable, args=args, cwd=ROOT)
     with open(tmp_path / "server.err", "w", encoding="utf-8") as errlog:
         tools, hit, bad = asyncio.run(asyncio.wait_for(exchange(server, errlog), 30))
+    # A passing exchange must not hide a traceback or warning from the server.
+    assert (tmp_path / "server.err").read_text(encoding="utf-8") == ""
 
     tool, = tools
     assert tool.name == "search_source" and tool.description == source_mcp.DESCRIPTION

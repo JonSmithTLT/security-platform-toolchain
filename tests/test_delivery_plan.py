@@ -83,6 +83,15 @@ def test_smallest_plans(task, included):
         assert result["recipient"]["images"] == []
 
 
+def test_source_inputs_cover_the_guide_sender_copy():
+    text = (ROOT / "docs/tasks/source-component.md").read_text(encoding="utf-8")
+    copied, = re.findall(r'^cp --parents -- ((?:.*\\\n)*.*) "\$task/"$', text, re.M)
+    # The plan lists task inputs only. LICENSE is copied but is not one of them.
+    files = set(copied.replace("\\\n", " ").split()) - {"LICENSE"}
+    assert "commands/source_mcp.py" in files
+    assert files <= set(delivery.plan(["source-search"])["sender"]["inputs"]["source-search"])
+
+
 @pytest.mark.parametrize("revision", [-1, 0, True, 1.5, "1", 2**31])
 def test_component_version_bounds(revision):
     with pytest.raises(delivery.PlanError, match="ghidra-reader"):
