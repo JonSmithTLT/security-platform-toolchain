@@ -1,9 +1,10 @@
 # Moving from v0.1.2 to 1.0
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
-scanner exit codes, TruffleHog's removal from `secrets`, and five images
-replaced by file jobs. A file job is a command that runs on ordinary
-files with CPython 3.11 and the reporting wheels. It needs no container.
+scanner exit codes, TruffleHog's removal from `secrets`, five images
+replaced by file jobs, and GitNexus's removal with no replacement. A file
+job is a command that runs on ordinary files with CPython 3.11 and the
+reporting wheels. It needs no container.
 
 The guide grows as more changes land on `main`.
 
@@ -106,3 +107,29 @@ What changes for each:
 The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
+
+## Removed with no replacement
+
+GitNexus is removed. Its licence is noncommercial, and the LadybugDB
+search extensions it needs can no longer be fetched. SPT has
+[no call graph](KNOWN_LIMITATIONS.md#no-call-graph).
+
+| v0.1.2 | 1.0 |
+|---|---|
+| `run-gitnexus` in `spt-gitnexus`, with `GITNEXUS_MODE` | Removed. Make and Compose have no target for it |
+| `make gitnexus`, `make gitnexus-ladybug-smoke` and `make gitnexus-git-smoke` | Removed |
+| LadybugDB extensions under `ladybug-extensions/` in data bundles, set with `LADYBUG_EXTENSION*` | Removed. `make data-fetch` no longer fetches them |
+
+Instead:
+
+- For exact text, use [source-search](docs/tasks/source-search.md).
+- For callers and impact, search names with the `search_source` agent
+  tool, follow a function with `git log -L`, and compare two commits
+  with `"${jobs[@]}" diff`. These read Git text only. None of them
+  proves a call.
+
+Later builds added the call checks `source_calls`, `source_readiness`
+and `source_prepared`, and the `--smoke gitnexus` option of
+`"${jobs[@]}" validate`. They are removed too. If you installed
+components from a later build, `source-search` is now revision 3 and
+the `report-directory` file job is revision 2.
