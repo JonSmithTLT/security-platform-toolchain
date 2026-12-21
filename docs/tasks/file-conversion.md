@@ -88,6 +88,8 @@ each associated finding retains it under `raw.source`. Its explicit
 results. The aggregate's `raw_source` still identifies the saved OSV
 report. A missing manifest path stays unknown.
 
+No SPT image produces `trufflehog.jsonl`: run TruffleHog elsewhere
+and convert its saved output here.
 A zero-byte `trufflehog.jsonl` is a stream with zero records. It cannot
 prove that the producer finished. Check its run and exit status before
 accepting the stream. Each nonblank line must contain a JSON object

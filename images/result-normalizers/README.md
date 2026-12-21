@@ -15,6 +15,9 @@ Converts common raw tool output into the shared SPT `tool-result.schema.json`.
 | Valgrind XML/text | `*/raw/*valgrind*.xml`, `*/raw/*valgrind*.log`, `*/raw/*valgrind*.txt` |
 | AFL crashes | `*/raw/afl-out/*/crashes/id*` |
 
+SPT does not ship TruffleHog. Its JSONL is converted when you run it
+elsewhere and save the output under a `raw/` folder.
+
 ## Inputs
 
 | Variable | Default | Purpose |
