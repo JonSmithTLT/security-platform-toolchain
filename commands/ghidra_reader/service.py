@@ -27,19 +27,29 @@ class _Once(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+def backend_log(parser):
+    # No other option of these commands starts with --b, so old abbreviations stay unambiguous.
+    parser.add_argument("--backend-log", type=Path, action=_Once,
+                        help="new private /artifacts/NAME for raw backend and bridge output, off by default")
+
+
 def arguments(commands):
     mcp = commands.add_parser("mcp", help="serve the six read-only tools over stdio")
     mcp.add_argument("--with-data", action="store_true", help="also read defined data and named C layouts")
-    commands.add_parser("repositories", help="list repositories available to the mounted account")
+    backend_log(mcp)
+    backend_log(commands.add_parser("repositories", help="list repositories available to the mounted account"))
     browse = commands.add_parser("browse", help="list a repository folder")
     browse.add_argument("--repository", required=True)
     browse.add_argument("--path", default="/")
+    backend_log(browse)
     read = commands.add_parser("read", help="read a page of functions from one saved program")
     selection(read)
     read.add_argument("--offset", type=int, default=0)
     read.add_argument("--limit", type=int, default=10)
+    backend_log(read)
     export = commands.add_parser("export", help="save one verified listing to /artifacts/NAME")
     selection(export)
+    backend_log(export)
     # --o was an unambiguous abbreviation before --operation-id was added.
     export.add_argument("--output", "--o", type=Path, required=True)
     export.add_argument("--checkpoint", type=Path, action=_Once, help="private page directory under /artifacts, enables progress")
@@ -112,9 +122,13 @@ async def run(home, args, spool=None, *, journal=None):
         journal.bind(settings)
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+    log = None
     try:
         extra = {"with_data": True} if args.task == "mcp" and args.with_data else {}
-        async with transport.connected(settings, home, **extra) as client:
+        link = {}
+        if getattr(args, "backend_log", None) is not None:
+            log = link["log"] = transport.PrivateLog(args.backend_log)
+        async with transport.connected(settings, home, **extra, **link) as client:
             async with Reader(client, server=settings.id, **extra) as reader:
                 if args.task == "mcp":
                     return await serve(reader)
@@ -131,6 +145,8 @@ async def run(home, args, spool=None, *, journal=None):
                 raise config.ReaderError("INVALID_ARGUMENT")
     finally:
         loop.remove_signal_handler(signal.SIGTERM)
+        if log is not None:
+            log.close()
 
 
 def error_code(exc):
@@ -162,11 +178,16 @@ def execute(home, args):
     logging.disable(logging.CRITICAL)
     if args.task == "verify-export":
         return verify(snapshot.destination(args.directory, new=False), args.manifest_sha256)
+    log_path = getattr(args, "backend_log", None)
+    if log_path is not None:
+        snapshot.destination(log_path, new=True)
     if args.task == "export":
         target = snapshot.destination(args.output, new=True)
         directory = getattr(args, "checkpoint", None)
         report_path = getattr(args, "diagnostics", None)
         operation_id = getattr(args, "operation_id", None)
+        config.require(log_path is None or log_path not in (target, directory, report_path),
+                       "INVALID_DESTINATION")
         if operation_id is not None:
             config.require(report_path is not None and re.fullmatch(r"[0-9a-f]{32}", operation_id), "INVALID_ARGUMENT")
         if report_path is not None:

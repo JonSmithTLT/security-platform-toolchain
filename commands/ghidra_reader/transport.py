@@ -34,6 +34,55 @@ DATA_ROUTES = {
 }
 
 
+class PrivateLog:
+    """Raw backend and bridge output in one new private local file. Off by default.
+
+    The output can hold paths, names, account and request details, so it
+    never reaches a reply, the progress stream or a diagnostic report. The
+    file is created new with mode 0600 and stops growing at MAX_BYTES. A
+    last line counts the bytes it did not keep.
+    """
+
+    MAX_BYTES = 8 * 1024 * 1024
+
+    def __init__(self, path):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        self.file = os.fdopen(os.open(path, flags, 0o600), "wb", buffering=0)
+        self.written = self.dropped = 0
+
+    def write(self, data):
+        keep = data[:max(0, self.MAX_BYTES - self.written)]
+        if keep:
+            self.file.write(keep)
+            self.written += len(keep)
+        self.dropped += len(data) - len(keep)
+
+    async def pump(self, source, stream):
+        # Mark the start of each line with its source. Never raise: a broken
+        # log must not change the read.
+        prefix, start = source.encode() + b": ", True
+        with suppress(OSError, ValueError):
+            while chunk := await stream.read(65536):
+                out = bytearray()
+                for line in chunk.splitlines(keepends=True):
+                    out += prefix + line if start else line
+                    start = line.endswith(b"\n")
+                self.write(bytes(out))
+
+    def close(self):
+        with suppress(OSError, ValueError):
+            if self.dropped:
+                self.file.write(b"\nspt: %d bytes not kept, the log reached its limit\n" % self.dropped)
+            self.file.close()
+
+
+async def _drain(tasks):
+    with suppress(TimeoutError):
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5)
+    for task in tasks:
+        task.cancel()
+
+
 class Upstream:
     def __init__(self, client, settings, *, with_data=False):
         self.routes = {**ROUTES, **DATA_ROUTES} if with_data else ROUTES
@@ -151,15 +200,18 @@ async def _discover(upstream):
 
 
 @asynccontextmanager
-async def _backend(settings, home, token):
+async def _backend(settings, home, token, log=None):
     with socket.socket() as listener:
         listener.bind((LOOPBACK, 0))
         port = listener.getsockname()[1]
     command, env = _command(settings, home, token, port)
+    stream = asyncio.subprocess.DEVNULL if log is None else asyncio.subprocess.PIPE
     process = await asyncio.create_subprocess_exec(
         *command, env=env, cwd=runtime.GHIDRA, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        stdout=stream, stderr=stream,
     )
+    tasks = [] if log is None else [asyncio.create_task(log.pump("backend-out", process.stdout)),
+                                    asyncio.create_task(log.pump("backend-err", process.stderr))]
     try:
         await _ready(process, port)
         yield port
@@ -173,16 +225,39 @@ async def _backend(settings, home, token):
                 with suppress(ProcessLookupError):
                     process.kill()
                 await process.wait()
+        if tasks:
+            await _drain(tasks)
 
 
 @asynccontextmanager
-async def connected(settings, home, *, with_data=False):
+async def _bridge_errors(log):
+    """Yield a file for the bridge's stderr: the null device, or a pipe into the private log."""
+    if log is None:
+        with open(os.devnull, "w") as sink:
+            yield sink
+        return
+    loop = asyncio.get_running_loop()
+    read, write = os.pipe()
+    reader = asyncio.StreamReader()
+    pipe, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(read, "rb", 0))
+    task = asyncio.create_task(log.pump("bridge-err", reader))
+    sink = os.fdopen(write, "w")
+    try:
+        yield sink
+    finally:
+        sink.close()
+        await _drain([task])
+        pipe.close()
+
+
+@asynccontextmanager
+async def connected(settings, home, *, with_data=False, log=None):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     token = secrets.token_hex(32)
-    async with _backend(settings, home, token) as port:
+    async with _backend(settings, home, token, log) as port:
         env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
                    GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
                    GHIDRA_MCP_AUTH_TOKEN=token)
@@ -190,8 +265,8 @@ async def connected(settings, home, *, with_data=False):
             command="/opt/reader/bin/bridge-mcp-ghidra", args=["--transport", "stdio", "--no-lazy"],
             env=env, cwd=home,
         )
-        with open(os.devnull, "w") as log:
-            async with stdio_client(params, errlog=log) as (reader, writer):
+        async with _bridge_errors(log) as errors:
+            async with stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
                     upstream = Upstream(client, settings, with_data=with_data)
                     await _discover(upstream)
