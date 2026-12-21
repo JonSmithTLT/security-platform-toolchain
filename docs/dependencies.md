@@ -53,8 +53,9 @@ runs every Monday and by hand. It runs [`scripts/version_currency.py`](../script
 - writes the result to the job summary.
 
 A hold with `below` caps the version: the report shows the pin as held
-when only versions at or above the cap are newer. It still reports a newer
-version below the cap.
+when only versions at or above the cap are newer. For PyPI it still reports
+a newer version below the cap. A pin at or above its cap needs attention.
+An upstream answer that fails or looks wrong shows as "could not check".
 
 The scheduled run on `main` keeps one open issue, titled
 "Version currency report", up to date. It closes the issue when nothing
