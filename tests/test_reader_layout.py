@@ -79,17 +79,18 @@ class Catalog(Meter):
                  ("Inner *", "pointer", 8, "/cfg"), ("Inner[4]", "array", 32, "/cfg"), ("int", "primitive", 4, "/"),
                  ("uint", "primitive", 4, "/"), ("undefined1", "primitive", 1, "/"), ("char", "primitive", 1, "/"),
                  ("Twin", "struct", 4, "/a"), ("Twin", "struct", 4, "/b")]
-        # Enough unrelated names that the search for "int" needs more than one page.
-        types += [(f"Interval{i}", "typedef", 4, "/noise") for i in range(150)]
+        # Many unrelated names contain "int": a search of every kind would need 31 pages.
+        types += [(f"Interval{i}", "typedef", 4, "/noise") for i in range(3000)]
         self.types = [{"name": n, "kind": k, "category": c, "size": s, "path": c.rstrip("/") + "/" + n}
                       for n, k, s, c in types]
 
-    def find_data_types(self, program, pattern, offset, limit):
+    def find_data_types(self, program, pattern, kind, offset, limit):
         assert program in self.opened and limit == 100 and offset % limit == 0 and pattern
-        self.searches.append((pattern, offset))
+        assert kind in ("", "struct", "union")
+        self.searches.append((pattern, kind, offset))
         needle = pattern.lower()
-        found = sorted((t for t in self.types if needle in t["name"].lower() or needle in t["path"].lower()),
-                       key=lambda t: t["path"])
+        found = sorted((t for t in self.types if (needle in t["name"].lower() or needle in t["path"].lower())
+                        and kind in ("", t["kind"])), key=lambda t: t["path"])
         rows = deepcopy(found[offset:offset + limit])
         return dict(program=basename(program), data_types=rows, total=len(found), count=len(rows),
                     offset=offset, limit=limit)
@@ -162,10 +163,12 @@ def test_nested_members_give_their_size_and_the_call_that_opens_them():
                 "next": {"tool": "struct_layout", "arguments": {"program_id": handle, "name": "Mode"}}}
             for name in ("count_7", "flag_a_7", f"field_0x{7 * BLOCK + 8:x}", "field_0xc"):
                 assert "nested" not in by_name[name]
-            # Each member type is looked up once per handle.
+            # Each member type is looked up once per handle. Only structure and union
+            # names get the search of every kind, so 13 pages cost few calls.
             assert catalog.layouts.count("Inner") == 1
-            assert sum(1 for s in catalog.searches if s == ("Inner", 0)) == 1
-            assert sum(1 for s in catalog.searches if s == ("int", 0)) == 1
+            assert catalog.searches.count(("Inner", "", 0)) == 1
+            assert [s for s in catalog.searches if s[0] == "int"] == [("int", "struct", 0), ("int", "union", 0)]
+            assert len(catalog.searches) <= 15, catalog.searches
             # The ready-made call works as given.
             opened = await reader.dispatch(opener["tool"], opener["arguments"])
             assert opened["status"] == "ok" and opened["page"] is None
@@ -194,7 +197,6 @@ def test_ambiguous_nested_type_is_marked_not_guessed():
 
 
 def test_nested_search_over_the_bound_is_marked_unknown(monkeypatch):
-    # "int" also matches uint and the Interval names, so it passes a lowered bound first.
     monkeypatch.setattr(definitions, "TYPE_MATCHES", 100)
 
     async def run():
@@ -202,13 +204,16 @@ def test_nested_search_over_the_bound_is_marked_unknown(monkeypatch):
         catalog.structs["Config"] = (8, [{"offset": 0, "size": 4, "type": "int", "name": "count"},
                                          {"offset": 4, "size": 4, "type": "Mode", "name": "mode"}])
         catalog.types[0]["size"] = 8
+        # 150 structures contain "Mode", over the lowered bound.
+        catalog.types += [{"name": f"Modem{i}", "kind": "struct", "category": "/m", "size": 4,
+                           "path": f"/m/Modem{i}"} for i in range(150)]
         async with Reader(catalog, "example", with_data=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", request(handle, nested=True))
             count, mode = result["records"][0]["fields"]
-            assert count["nested"] == {"kind": "unknown", "type_path": None, "children": None, "next": None}
-            assert mode["nested"]["kind"] == "union" and not reader.stopped
-            assert ("int", 100) not in catalog.searches
+            assert "nested" not in count
+            assert mode["nested"] == {"kind": "unknown", "type_path": None, "children": None, "next": None}
+            assert ("Mode", "struct", 100) not in catalog.searches and not reader.stopped
     asyncio.run(run())
 
 

@@ -141,7 +141,10 @@ is over the limit below. Both have `next: null`. Members whose type is
 a pointer, a bitfield, a typedef, an enum or a built-in type get no
 `nested` object. A typedef of a structure is not followed, because the
 bridge does not report its target. The reader looks up each member type
-once per handle, which adds calls to the first page that uses it.
+once per handle, which adds calls to the first page that uses it. It
+searches only structures and unions first, so a built-in or typedef name
+costs two short searches. The type search for the requested name is
+also kept per handle, so later pages repeat only the layout read.
 
 ## When to stop
 

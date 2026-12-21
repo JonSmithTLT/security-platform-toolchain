@@ -46,8 +46,9 @@ class Meter(Station):
             self.change(result)
         return result
 
-    def find_data_types(self, program, pattern, offset, limit):
-        assert program in self.opened and limit == 100 and offset % limit == 0
+    def find_data_types(self, program, pattern, kind, offset, limit):
+        # The top-level lookup searches every kind.
+        assert program in self.opened and kind == "" and limit == 100 and offset % limit == 0
         size = 4 if program == FIRST else 16
         category = "/types/" + basename(program)
         rows = [{"name": "Reading *", "kind": "pointer", "size": 8},
@@ -174,6 +175,9 @@ def test_page_the_type_search_instead_of_refusing_past_100_matches():
             result = await reader.dispatch("struct_layout", layout(handle, "Paged"))
             assert result["status"] == "ok" and result["page"] is None
             assert [s for s in meter.searches if s[0] == "Paged"] == [("Paged", 0), ("Paged", 100), ("Paged", 200)]
+            # The completed search is kept for this handle.
+            again = await reader.dispatch("struct_layout", layout(handle, "Paged"))
+            assert again == result and len(meter.searches) == 3
             # Unions are reported, with what the bridge cannot give marked unknown.
             assert result["records"] == [{
                 "name": "Paged", "size": 8, "alignment": None, "fields": [], "type_path": "/u/Paged",

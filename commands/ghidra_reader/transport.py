@@ -29,7 +29,7 @@ ROUTES = {
 
 
 DATA_ROUTES = {
-    "find_data_types": {"program", "pattern", "offset", "limit"},
+    "find_data_types": {"program", "pattern", "kind", "offset", "limit"},
     "get_struct_layout": {"program", "struct_name"},
 }
 

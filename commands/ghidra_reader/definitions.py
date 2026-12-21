@@ -47,11 +47,12 @@ async def listing(client, source, previous, offset, limit):
     return result, (total, end, high)
 
 
-async def _candidates(client, path, name):
-    """Page the whole name search and keep every case-folded exact match, of any kind."""
+async def _candidates(client, path, name, kind=""):
+    """Page the whole name search and keep every case-folded exact match of the kind, or of any kind."""
     found, offset, total = [], 0, None
     while total is None or offset < total:
-        reply = await client.call("find_data_types", program=path, pattern=name, offset=offset, limit=TYPE_PAGE)
+        reply = await client.call("find_data_types", program=path, pattern=name, kind=kind,
+                                  offset=offset, limit=TYPE_PAGE)
         rows, count = _page(reply, "data_types", path, offset, TYPE_PAGE)
         # The search is a substring match. Bound the number of calls before paging.
         require(count <= TYPE_MATCHES, "TYPE_MATCH_LIMIT")
@@ -61,6 +62,14 @@ async def _candidates(client, path, name):
         found += [row for row in rows if row["name"].casefold() == name.casefold()]
         offset += len(rows)
     return found
+
+
+async def _search(client, path, cache, name):
+    # A handle reads one saved revision, so a completed search stays valid.
+    key = ("search", name)
+    if key not in cache:
+        cache[key] = await _candidates(client, path, name)
+    return cache[key]
 
 
 def _type_path(match, name):
@@ -118,10 +127,14 @@ def _members(fields, size):
     return rows
 
 
-async def _resolve(client, path, name):
+async def _resolve(client, path, cache, name):
     """Describe a member's type if it is a structure or union the reader can open."""
     try:
-        found = await _candidates(client, path, name)
+        # Built-in and typedef names are common and match many types. Search
+        # structures and unions first; only a hit needs the search of every kind.
+        if not [row for kind in ("struct", "union") for row in await _candidates(client, path, name, kind)]:
+            return None
+        found = await _search(client, path, cache, name)
     except ReaderError as exc:
         if str(exc) != "TYPE_MATCH_LIMIT":
             raise
@@ -146,9 +159,9 @@ async def _nested(client, path, cache, program_id, rows):
             annotated.append(row)
             continue
         name = member.group(1)
-        if name not in cache:
-            cache[name] = await _resolve(client, path, name)
-        info = cache[name]
+        if ("member", name) not in cache:
+            cache["member", name] = await _resolve(client, path, cache, name)
+        info = cache["member", name]
         if info is None:
             annotated.append(row)
             continue
@@ -168,7 +181,7 @@ async def layout(client, source, name, *, program_id, cache, cursor=None, nested
     # The upstream layout route only accepts a short name. Never use a first
     # match when the type inventory could contain another exact definition.
     path = source["program_path"]
-    candidates = await _candidates(client, path, name)
+    candidates = await _search(client, path, cache, name)
     if not candidates:
         return response("struct_layout", [], source=source)
     require(len(candidates) == 1, "AMBIGUOUS_TYPE")
