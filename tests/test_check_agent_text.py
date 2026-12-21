@@ -141,7 +141,7 @@ def test_tracked_files_are_checked_by_default(repo):
     proc = check(cwd=repo)
     assert proc.returncode == 1
     assert proc.stdout.startswith("docs.md:1:5: U+2067 ")
-    assert "Checked 2 tracked files" in proc.stderr
+    assert "Checked 2 tracked path names and 2 tracked files" in proc.stderr
 
 
 def test_untracked_files_and_unset_text_attributes_are_skipped(repo):
@@ -151,16 +151,27 @@ def test_untracked_files_and_unset_text_attributes_are_skipped(repo):
     git(repo, "add", "bundle.tar", ".gitattributes")
     proc = check(cwd=repo)
     assert proc.returncode == 0, proc.stdout
-    assert "Checked 2 tracked files" in proc.stderr
+    assert "Checked 3 tracked path names and 2 tracked files" in proc.stderr
 
 
-def test_a_hidden_character_in_a_file_name_fails(repo):
+@pytest.mark.parametrize("skipped", [False, True], ids=["text", "unset-text"])
+def test_a_hidden_character_in_a_file_name_fails(repo, skipped):
+    # The name is checked even when the content is skipped.
     name = "report" + chr(0x202E) + "fdp.sh"
     write(repo / name, "echo ok\n")
+    if skipped:
+        write(repo / ".gitattributes", "*.sh -text\n")
     git(repo, "add", "-A")
     proc = check(cwd=repo)
     assert proc.returncode == 1
     assert "file name column 7: U+202E" in proc.stdout
+
+
+def test_a_directory_argument_skips_git_metadata(repo):
+    write(repo / ".git" / "planted", chr(0x202E) + "\n")
+    proc = check(repo)
+    assert proc.returncode == 0, proc.stdout
+    assert "Checked 1 files" in proc.stderr
 
 
 def test_a_planted_commit_message_fails(repo):

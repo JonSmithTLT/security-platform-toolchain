@@ -9,11 +9,12 @@ compiler. This check rejects, wherever it finds them:
 - Unicode tag characters: U+E0000 to U+E007F;
 - C0 and C1 controls and DEL, except tab, LF and a CR that ends a line.
 
-With no arguments it checks every git-tracked file, except paths whose git
-`text` attribute is unset (LFS archives), symlinks and submodules. Each path
-name is checked too. Every other file must be valid UTF-8. With PATH
-arguments it checks those files, and the files under those directories.
-With --commits RANGE it checks the commit messages in a git revision range.
+With no arguments it checks every git-tracked path name, and the content of
+every tracked file except symlinks, submodules and paths whose git `text`
+attribute is unset (LFS archives). That content must be valid UTF-8. With
+PATH arguments it checks those files, and the files under those directories
+outside .git. With --commits RANGE it checks the commit messages in a git
+revision range, and checks files only if PATH arguments are given too.
 
 Each finding is printed as path:line:column with the code point, never the
 character itself. Exit status: 0 clean, 1 findings, 2 the check could not run.
@@ -88,43 +89,49 @@ def git(*args, cwd=None, stdin=None):
 
 
 def tracked_files():
-    """Return (root, [relative path]) for the files to check in this repository."""
+    """Return (root, [(relative path, whether to read its content)]) for this repository."""
     root = Path(git("rev-parse", "--show-toplevel").decode("utf-8").strip())
     entries = git("ls-files", "-z", "--stage", cwd=root).split(b"\0")
-    paths = []
+    paths, links = [], set()
     for entry in filter(None, entries):
         meta, path = entry.split(b"\t", 1)
         if meta.split()[0] in (b"120000", b"160000"):
-            continue
+            links.add(path)
         paths.append(path)
     if not paths:
         return root, []
     attributes = git("check-attr", "-z", "--stdin", "text", cwd=root, stdin=b"\0".join(paths) + b"\0")
     fields = attributes.split(b"\0")
     unset = {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == b"unset"}
-    return root, [path for path in paths if path not in unset]
+    return root, [(path, path not in unset and path not in links) for path in paths]
 
 
 def check_tracked():
+    """Check every tracked path name, and the content of each tracked text file."""
     root, paths = tracked_files()
-    findings = []
-    for raw in paths:
-        name, bad = decode(raw)
+    findings, count = [], 0
+    for raw, read in paths:
+        name, _ = decode(raw)
         label = name if name is not None else raw.decode("utf-8", "replace")
         if name is None:
             findings.append(f"{label}: file name is not valid UTF-8")
         else:
             findings += [f"{label}: file name column {column}: {describe(code)}"
                          for _, column, code in scan_text(name)]
-        findings += check_bytes(label, (root / os.fsdecode(raw)).read_bytes())
-    return len(paths), findings
+        if read:
+            count += 1
+            findings += check_bytes(label, (root / os.fsdecode(raw)).read_bytes())
+    return len(paths), count, findings
 
 
 def check_paths(arguments):
     count, findings = 0, []
     for argument in arguments:
         path = Path(argument)
-        files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        if path.is_dir():
+            files = sorted(p for p in path.rglob("*") if p.is_file() and ".git" not in p.relative_to(path).parts)
+        else:
+            files = [path]
         for file in files:
             count += 1
             findings += check_bytes(str(file), file.read_bytes())
@@ -154,9 +161,10 @@ def check_commits(revision_range):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("paths", nargs="*", metavar="PATH",
-                        help="files or directories to check (default: all git-tracked files)")
+                        help="files or directories to check (default: all git-tracked files, "
+                             "unless --commits is given)")
     parser.add_argument("--commits", metavar="RANGE", action="append", default=[],
-                        help="also check the commit messages in a git range, e.g. origin/main..HEAD")
+                        help="check the commit messages in a git range, e.g. origin/main..HEAD")
     args = parser.parse_args(argv)
     findings = []
     try:
@@ -165,8 +173,8 @@ def main(argv=None):
             print(f"Checked {count} files", file=sys.stderr)
             findings += found
         elif not args.commits:
-            count, found = check_tracked()
-            print(f"Checked {count} tracked files and their names", file=sys.stderr)
+            names, count, found = check_tracked()
+            print(f"Checked {names} tracked path names and {count} tracked files", file=sys.stderr)
             findings += found
         for revision_range in args.commits:
             count, found = check_commits(revision_range)
