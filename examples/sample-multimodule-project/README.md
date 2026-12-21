@@ -83,8 +83,9 @@ folder without spaces if needed. It checks:
 - debug information names the project's files at their real path on the host;
 - nothing changed outside `build/`;
 - GCC 16 builds and passes too, with the zlib that GCC 8.5 compiled;
-- five builds fail for the intended reason: a failing test, a memory error that only memcheck finds, a zlib without
-  `-fPIC`, a missing zlib, and other compiler flags (`CFLAGS` and `CXXFLAGS`) that only the content check sees.
+- four builds fail for the intended reason: a failing test, a memory error that only memcheck finds, a zlib without
+  `-fPIC`, and a missing zlib. A fifth build with other `CFLAGS` and `CXXFLAGS` passes, and only the content check
+  fails it.
 
 Both images upgrade the packages of the pinned Rocky base. So old and new use the same Rocky packages for GCC 8.5,
 binutils, glibc, CMake, Ninja, Valgrind and Ruby, and programs, the shared library, mocks and CMake caches are
@@ -99,7 +100,7 @@ identical byte for byte. What may differ:
 `compare.py` fails if any other file differs. A newer Rocky package in one of the images can fail it too: build
 all images on the same day.
 
-The [sample project qualification](../../.github/workflows/sample-project-qualification.yml) runs these steps every
+The [sample project comparison](../../.github/workflows/sample-project-comparison.yml) runs these steps every
 week, and on pull requests that change the sample, the Rocky 8 recipe and the files it copies, or build mode.
 
 ## What it does not cover

@@ -182,7 +182,7 @@ def varies(path):
     return parts[-1] in VARYING or (len(parts) == 3 and parts[1] in VARYING_LOGS and parts[2].endswith(".log"))
 
 
-def same_contents(old, new):
+def differing(old, new):
     """Every file must be the same, apart from those in VARYING. Archives are compared member by member."""
     entries = old.entries(), new.entries()
     paths = sorted(path for path in entries[0].keys() & entries[1].keys()
@@ -191,6 +191,11 @@ def same_contents(old, new):
     if not all(f"{kind}/lib64/{LIBRARY}" in paths for kind in TYPES):
         return ["no shared library to compare"]
     return [f"another content: {path}" for path in paths if old.content(path) != new.content(path)]
+
+
+def same_contents(old, new):
+    found = differing(old, new)
+    return found[:20] + ([f"and {len(found) - 20} more"] if len(found) > 20 else [])
 
 
 def owned_by(copy, user):
@@ -370,7 +375,7 @@ def flags_found(old, copy, build):
     if code:
         return [f"exit code {code}", copy.log[-300:]]
     problems = tests_passed(copy) + memcheck_passed(copy) + same_names(old, copy)
-    found = same_contents(old, copy)
+    found = differing(old, copy)
     for kind in TYPES:
         if f"another content: {kind}/lib64/{LIBRARY}" not in found or not any(
                 problem.startswith(f"another content: {kind}/") and problem.endswith(".o") for problem in found):
@@ -395,7 +400,7 @@ class Report:
         try:
             problems = function(*arguments)
         except PermissionError as error:
-            problems = [f"cannot read {error.filename} as the calling user"]
+            problems = [f"{error.strerror}: {error.filename} (as uid {os.getuid()})"]
         except Exception as error:  # A check that cannot run has not passed.
             problems = [f"{type(error).__name__}: {error}"]
         self.passed += not problems
@@ -476,7 +481,7 @@ def compare(images, work):
         check("new: debug paths are the project's files on the host", debug_paths, new, images.new)
         for title, control in controls:
             check(f"must fail, and does: {title}", control.result)
-        check("must fail, and does: other compiler flags, which only the content check sees", flags_found, old,
+        check("builds and passes, and the content check fails: other compiler flags", flags_found, old,
               flagged, flags)
     print_contents(old, new)
     print()

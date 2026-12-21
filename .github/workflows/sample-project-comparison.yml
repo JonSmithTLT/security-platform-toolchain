@@ -1,4 +1,4 @@
-name: Sample project qualification
+name: Sample project comparison
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - .github/workflows/sample-project-qualification.yml
+      - .github/workflows/sample-project-comparison.yml
       - .dockerignore
       - commands/native_ci.py
       - commands/native_tools.py
@@ -19,7 +19,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: sample-project-qualification-${{ github.event.pull_request.number || github.run_id }}
+  group: sample-project-comparison-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
