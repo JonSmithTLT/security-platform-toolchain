@@ -5,17 +5,37 @@ import json
 import re
 from posixpath import basename
 
-from . import saved
+from . import saved, wire
 from .config import ReaderError, require
 from .responses import FIELD_PAGE, advance_blocks, response
 
 
 TYPE_PAGE = 100
 TYPE_MATCHES = 10000
+# Upstream calls that nested member lookups may add to one struct_layout reply.
+NESTED_CALLS = 64
 _UPSTREAM_FIELD = {"name", "offset", "size", "type"}
 # A member type label such as Inner, Inner[4] or Inner[2][3]. Pointers and bitfields never match.
 _MEMBER = re.compile(r"([A-Za-z_][A-Za-z_0-9]{0,127})(?:\[[0-9]+\])*")
-_NOT_REPORTED = "not_reported_by_bridge"
+# Ghidra names a bitfield type <base>:<declared bits>, for example uint:3.
+_BITS = re.compile(r"(?<!:):(0|[1-9][0-9]{0,2})\Z")
+
+
+class _Spent(Exception):
+    """The nested lookups of this reply used their upstream calls."""
+
+
+class _Budget:
+    def __init__(self, calls):
+        self.left = calls
+
+    def need(self, calls):
+        if calls > self.left:
+            raise _Spent
+
+    def spend(self):
+        self.need(1)
+        self.left -= 1
 
 
 def _page(reply, key, path, offset, limit):
@@ -47,16 +67,23 @@ async def listing(client, source, previous, offset, limit):
     return result, (total, end, high)
 
 
-async def _candidates(client, path, name, kind=""):
+async def _candidates(client, path, name, kind="", budget=None):
     """Page the whole name search and keep every case-folded exact match of the kind, or of any kind."""
     found, offset, total = [], 0, None
+    # A nested lookup must be able to finish one search within one reply's budget.
+    bound = TYPE_MATCHES if budget is None else min(TYPE_MATCHES, NESTED_CALLS * TYPE_PAGE)
     while total is None or offset < total:
+        if budget is not None:
+            budget.spend()
         reply = await client.call("find_data_types", program=path, pattern=name, kind=kind,
                                   offset=offset, limit=TYPE_PAGE)
         rows, count = _page(reply, "data_types", path, offset, TYPE_PAGE)
         # The search is a substring match. Bound the number of calls before paging.
-        require(count <= TYPE_MATCHES, "TYPE_MATCH_LIMIT")
+        require(count <= bound, "TYPE_MATCH_LIMIT")
         require(total in (None, count))
+        if total is None and budget is not None:
+            # Stop before paging a search that cannot finish in what is left.
+            budget.need(-(-count // TYPE_PAGE) - 1)
         total = count
         require(all(type(row["name"]) is str and row["name"].strip() for row in rows))
         found += [row for row in rows if row["name"].casefold() == name.casefold()]
@@ -64,11 +91,11 @@ async def _candidates(client, path, name, kind=""):
     return found
 
 
-async def _search(client, path, cache, name):
+async def _search(client, path, cache, name, kind="", budget=None):
     # A handle reads one saved revision, so a completed search stays valid.
-    key = ("search", name)
+    key = ("search", name) if not kind else ("search", name, kind)
     if key not in cache:
-        cache[key] = await _candidates(client, path, name)
+        cache[key] = await _candidates(client, path, name, kind, budget)
     return cache[key]
 
 
@@ -118,50 +145,95 @@ def _members(fields, size):
             group.append(row)
             end = max(end, row["offset"] + row["size"])
             continue
-        if len(group) > 1:
-            for member in group:
+        for member in group:
+            if len(group) > 1:
                 member["view"] = {"offset": start, "size": end - start, "members": len(group)}
-                member["bit_offset"] = member["bit_size"] = None
+            # The width is in the type label. The bridge does not send the bit position.
+            found = _BITS.search(member["type"]) if type(member["type"]) is str else None
+            width = int(found.group(1)) if found else None
+            if width is not None and width > 8 * member["size"]:
+                width = None
+            if len(group) > 1 or width is not None:
+                member["bit_offset"], member["bit_size"] = None, width
         if row is not None:
             group, start, end = [row], row["offset"], row["offset"] + row["size"]
     return rows
 
 
-async def _resolve(client, path, cache, name):
-    """Describe a member's type if it is a structure or union the reader can open."""
+def _unknown(reason):
+    return {"kind": "unknown", "type_path": None, "children": None, "reason": reason}
+
+
+async def _typedef(client, path, cache, name, budget):
+    """A typedef may name a structure. The bridge does not report its target, so only say it is one."""
     try:
-        # Built-in and typedef names are common and match many types. Search
-        # structures and unions first; only a hit needs the search of every kind.
-        if not [row for kind in ("struct", "union") for row in await _candidates(client, path, name, kind)]:
-            return None
-        found = await _search(client, path, cache, name)
+        found = [row for row in await _search(client, path, cache, name, "typedef", budget) if row["name"] == name]
     except ReaderError as exc:
         if str(exc) != "TYPE_MATCH_LIMIT":
             raise
-        return {"kind": "unknown", "type_path": None, "children": None}
+        return None
+    if not found:
+        return None
+    type_path = _type_path(found[0], name) if len(found) == 1 else None
+    return {"kind": "typedef", "type_path": type_path, "children": None, "reason": "target_not_reported"}
+
+
+async def _resolve(client, path, cache, name, budget):
+    """Describe a member's type if it is a structure, union or typedef."""
+    try:
+        # Built-in names are common and match many types. Search structures and
+        # unions first; only an exact hit needs the search of every kind.
+        if not [row for kind in ("struct", "union")
+                for row in await _search(client, path, cache, name, kind, budget) if row["name"] == name]:
+            return await _typedef(client, path, cache, name, budget)
+        found = await _search(client, path, cache, name, budget=budget)
+    except ReaderError as exc:
+        if str(exc) != "TYPE_MATCH_LIMIT":
+            raise
+        return _unknown("match_limit")
     if len(found) > 1:
         return {"kind": "ambiguous", "type_path": None, "children": None}
-    if not found or found[0]["name"] != name or found[0]["kind"] not in ("struct", "union"):
-        return None
+    require(found and found[0]["name"] == name and found[0]["kind"] in ("struct", "union"))
     match, = found
     type_path = _type_path(match, name)
     if match["kind"] == "union":
         return {"kind": "union", "type_path": type_path, "children": None}
+    budget.spend()
     data = await _structure(client, path, name, match["size"])
     return {"kind": "struct", "type_path": type_path, "children": len(data["fields"])}
 
 
+def _failed(exc):
+    """A refusal or a malformed reply about one member type. Timeouts and identity errors still end the session."""
+    if isinstance(exc, wire.ProtocolError):
+        return str(exc) in ("UPSTREAM_ERROR", "TOOL_ERROR") and exc.reason != "provider_timeout"
+    if isinstance(exc, ReaderError):
+        return str(exc) == "INCONSISTENT_RESULT"
+    return isinstance(exc, (KeyError, IndexError, TypeError))
+
+
 async def _nested(client, path, cache, program_id, rows):
-    annotated = []
+    annotated, budget, waiting = [], _Budget(NESTED_CALLS), set()
     for row in rows:
         member = _MEMBER.fullmatch(row["type"]) if type(row["type"]) is str else None
         if member is None:
             annotated.append(row)
             continue
         name = member.group(1)
-        if ("member", name) not in cache:
-            cache["member", name] = await _resolve(client, path, cache, name)
-        info = cache["member", name]
+        info = cache.get(("member", name), False)
+        if info is False and name in waiting:
+            info = _unknown("lookup_budget")
+        elif info is False:
+            try:
+                info = cache["member", name] = await _resolve(client, path, cache, name, budget)
+            except _Spent:
+                # Not cached: the same call again continues where this one stopped.
+                waiting.add(name)
+                info = _unknown("lookup_budget")
+            except Exception as exc:
+                if not _failed(exc):
+                    raise
+                info = cache["member", name] = _unknown("lookup_failed")
         if info is None:
             annotated.append(row)
             continue
@@ -190,9 +262,10 @@ async def layout(client, source, name, *, program_id, cache, cursor=None, nested
     type_path = _type_path(match, name)
     if match["kind"] == "union":
         # The bridge lays out structures only. Say what is missing instead of refusing.
+        # Its type-size route reports alignment, but this reader does not call it.
         record = {"name": name, "size": match["size"], "alignment": None, "fields": [], "type_path": type_path,
-                  "type_kind": "union", "unknown": [{"fact": "members", "reason": _NOT_REPORTED},
-                                                    {"fact": "alignment", "reason": _NOT_REPORTED}]}
+                  "type_kind": "union", "unknown": [{"fact": "members", "reason": "not_reported_by_bridge"},
+                                                    {"fact": "alignment", "reason": "not_read"}]}
     else:
         data = await _structure(client, path, name, match["size"])
         record = {key: data[key] for key in ("name", "size", "alignment")}

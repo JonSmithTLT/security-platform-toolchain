@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from commands.ghidra_reader import __main__ as cli
-from commands.ghidra_reader import build, checkpoint, diagnostics, responses, routes, runtime, service, snapshot
+from commands.ghidra_reader import (build, checkpoint, definitions, diagnostics, responses, routes, runtime,
+                                    service, snapshot)
 from scripts import reader_component as sender
 from test_reader_snapshot import Listing, stage
 
@@ -73,6 +74,7 @@ def test_data_tools_declaration_matches_the_routes():
     layout = info["struct_layout"]
     assert layout["max_fields"] == responses.FIELD_PAGE == 256
     assert layout["continue_with"] == "next_cursor" and layout["stop_on"] is None
+    assert layout["nested_calls_per_reply"] == definitions.NESTED_CALLS
     schema = routes.input_schema("struct_layout")
     assert sorted(layout["optional_arguments"]) == sorted(set(schema["properties"]) - set(schema["required"]))
     assert schema["required"] == ["program_id", "name"]

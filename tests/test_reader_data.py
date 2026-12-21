@@ -182,7 +182,7 @@ def test_page_the_type_search_instead_of_refusing_past_100_matches():
             assert result["records"] == [{
                 "name": "Paged", "size": 8, "alignment": None, "fields": [], "type_path": "/u/Paged",
                 "type_kind": "union", "unknown": [{"fact": "members", "reason": "not_reported_by_bridge"},
-                                                  {"fact": "alignment", "reason": "not_reported_by_bridge"}]}]
+                                                  {"fact": "alignment", "reason": "not_read"}]}]
             assert not meter.lookups and not reader.stopped
     asyncio.run(run())
 

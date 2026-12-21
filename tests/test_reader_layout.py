@@ -6,7 +6,7 @@ from posixpath import basename
 
 import pytest
 
-from commands.ghidra_reader import definitions, responses
+from commands.ghidra_reader import definitions, responses, wire
 from commands.ghidra_reader.session import Reader
 from test_reader_data import Meter
 from test_reader_session import FIRST, open_saved, page, rejected
@@ -86,7 +86,7 @@ class Catalog(Meter):
 
     def find_data_types(self, program, pattern, kind, offset, limit):
         assert program in self.opened and limit == 100 and offset % limit == 0 and pattern
-        assert kind in ("", "struct", "union")
+        assert kind in ("", "struct", "union", "typedef")
         self.searches.append((pattern, kind, offset))
         needle = pattern.lower()
         found = sorted((t for t in self.types if (needle in t["name"].lower() or needle in t["path"].lower())
@@ -139,6 +139,9 @@ def test_large_config_structure_pages_fully_and_in_order():
                 assert (field["offset"], field["size"], field["type"]) == (raw["offset"], raw["size"], raw["type"])
                 assert ("bit_offset" in field) == ("view" in field)
                 assert field.get("bit_offset", None) is None and "nested" not in field
+                # The width comes from Ghidra's bitfield label, such as uint:3.
+                label = field["type"]
+                assert field.get("bit_size") == (int(label.partition(":")[2]) if ":" in label else None)
             # Each page repeats the full layout read. The type search pages too.
             assert catalog.layouts == ["Config"] * len(pages)
             again, _ = await walk(reader, handle)
@@ -164,11 +167,15 @@ def test_nested_members_give_their_size_and_the_call_that_opens_them():
             for name in ("count_7", "flag_a_7", f"field_0x{7 * BLOCK + 8:x}", "field_0xc"):
                 assert "nested" not in by_name[name]
             # Each member type is looked up once per handle. Only structure and union
-            # names get the search of every kind, so 13 pages cost few calls.
+            # names get the search of every kind. Other names also get a typedef
+            # search, and 3,000 typedef names contain "int".
             assert catalog.layouts.count("Inner") == 1
             assert catalog.searches.count(("Inner", "", 0)) == 1
-            assert [s for s in catalog.searches if s[0] == "int"] == [("int", "struct", 0), ("int", "union", 0)]
-            assert len(catalog.searches) <= 15, catalog.searches
+            assert [s for s in catalog.searches if s[0] == "int"] == [
+                ("int", "struct", 0), ("int", "union", 0)] + [("int", "typedef", o) for o in range(0, 3000, 100)]
+            # Config once, int 32, then three each for undefined1, Inner, Mode and char.
+            # Bitfield labels such as uint:3 are never looked up.
+            assert len(catalog.searches) == 45, catalog.searches
             # The ready-made call works as given.
             opened = await reader.dispatch(opener["tool"], opener["arguments"])
             assert opened["status"] == "ok" and opened["page"] is None
@@ -212,8 +219,139 @@ def test_nested_search_over_the_bound_is_marked_unknown(monkeypatch):
             result = await reader.dispatch("struct_layout", request(handle, nested=True))
             count, mode = result["records"][0]["fields"]
             assert "nested" not in count
-            assert mode["nested"] == {"kind": "unknown", "type_path": None, "children": None, "next": None}
+            assert mode["nested"] == {"kind": "unknown", "type_path": None, "children": None,
+                                      "reason": "match_limit", "next": None}
             assert ("Mode", "struct", 100) not in catalog.searches and not reader.stopped
+            # 3,000 typedef names contain "int": the typedef search is over the bound,
+            # so the int member stays unmarked, and no page past the first was read.
+            assert ("int", "typedef", 100) not in catalog.searches
+    asyncio.run(run())
+
+
+def distinct_types(count):
+    """A structure whose members each have a different structure type, as in the review probe."""
+    catalog = Catalog()
+    names = [f"Part{i:03d}" for i in range(count)]
+    catalog.structs["Config"] = (4 * count, [{"offset": 4 * i, "size": 4, "type": n, "name": f"part_{i}"}
+                                             for i, n in enumerate(names)])
+    catalog.types[0]["size"] = 4 * count
+    for n in names:
+        catalog.structs[n] = (4, [{"offset": 0, "size": 4, "type": "int", "name": "value"}])
+        catalog.types.append({"name": n, "kind": "struct", "category": "/p", "size": 4, "path": "/p/" + n})
+    return catalog
+
+
+def test_nested_lookups_have_a_budget_per_reply():
+    async def run():
+        catalog = distinct_types(256)
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            calls, replies = [], []
+            while True:
+                before = len(catalog.searches) + len(catalog.layouts)
+                result = await reader.dispatch("struct_layout", request(handle, nested=True))
+                calls.append(len(catalog.searches) + len(catalog.layouts) - before)
+                assert result["status"] == "ok" and not reader.stopped
+                replies.append([f["nested"] for f in result["records"][0]["fields"]])
+                if all(n["kind"] == "struct" for n in replies[-1]):
+                    break
+                assert len(replies) < 20
+            # Each part costs 4 calls, so 16 parts fit in a budget of 64. The rest
+            # are marked and resolved by repeating the call.
+            assert definitions.NESTED_CALLS == 64 and len(replies) == 16
+            assert max(calls) <= definitions.NESTED_CALLS + 2, calls
+            first = replies[0]
+            assert [n["kind"] for n in first] == ["struct"] * 16 + ["unknown"] * 240
+            assert first[16] == {"kind": "unknown", "type_path": None, "children": None,
+                                 "reason": "lookup_budget", "next": None}
+            assert [n["kind"] for n in replies[1]] == ["struct"] * 32 + ["unknown"] * 224
+            assert replies[-1][255] == {"kind": "struct", "type_path": "/p/Part255", "children": 1,
+                                        "next": {"tool": "struct_layout",
+                                                 "arguments": {"program_id": handle, "name": "Part255"}}}
+            # Nothing is looked up twice.
+            assert sorted(catalog.layouts) == sorted(["Config"] * 16 + [f"Part{i:03d}" for i in range(256)])
+    asyncio.run(run())
+
+
+def test_typedef_members_are_marked_and_built_in_names_are_not():
+    async def run():
+        catalog = Catalog()
+        catalog.structs["Config"] = (8, [{"offset": 0, "size": 4, "type": "int", "name": "count"},
+                                         {"offset": 4, "size": 4, "type": "conf_t", "name": "conf"}])
+        catalog.types[0]["size"] = 8
+        # A structure whose name differs from a built-in type only in case.
+        catalog.types += [{"name": "INT", "kind": "struct", "category": "/x", "size": 4, "path": "/x/INT"},
+                          {"name": "conf_t", "kind": "typedef", "category": "/cfg", "size": 4,
+                           "path": "/cfg/conf_t"}]
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", request(handle, nested=True))
+            count, conf = result["records"][0]["fields"]
+            assert "nested" not in count
+            assert conf["nested"] == {"kind": "typedef", "type_path": "/cfg/conf_t", "children": None,
+                                      "reason": "target_not_reported", "next": None}
+            assert ("int", "", 0) not in catalog.searches and "INT" not in catalog.layouts
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fault, kept", [
+    (lambda: wire.ProtocolError("UPSTREAM_ERROR"), True), (lambda: wire.ProtocolError("TOOL_ERROR"), True),
+    (lambda: KeyError("fields"), True),
+    (lambda: wire.ProtocolError("UPSTREAM_ERROR", reason="provider_timeout"), False),
+    (lambda: TimeoutError(), False),
+])
+def test_a_failed_nested_lookup_marks_the_member(fault, kept):
+    async def run():
+        catalog = Catalog()
+        catalog.structs["Config"] = (8, [{"offset": 0, "size": 8, "type": "Inner", "name": "inner"}])
+        catalog.types[0]["size"] = 8
+        read = catalog.get_struct_layout
+
+        def failing(program, struct_name):
+            if struct_name == "Inner":
+                raise fault()
+            return read(program, struct_name)
+        catalog.get_struct_layout = failing
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            plain = await reader.dispatch("struct_layout", request(handle))
+            assert plain["status"] == "ok"
+            result = await reader.dispatch("struct_layout", request(handle, nested=True))
+            if not kept:
+                # A timeout may leave the provider busy: the session still ends.
+                rejected(result)
+                assert reader.stopped
+                return
+            assert result["records"][0]["fields"][0]["nested"] == {
+                "kind": "unknown", "type_path": None, "children": None, "reason": "lookup_failed", "next": None}
+            again = await reader.dispatch("struct_layout", request(handle, nested=True))
+            assert again == result and catalog.layouts.count("Config") == 3 and not reader.stopped
+    asyncio.run(run())
+
+
+def test_bit_widths_come_from_the_type_label():
+    async def run():
+        catalog = Catalog()
+        catalog.structs["Config"] = (8, [
+            {"offset": 0, "size": 1, "type": "uint:4", "name": "lone"},
+            {"offset": 1, "size": 1, "type": "char:12", "name": "clipped"},
+            {"offset": 2, "size": 2, "type": "ushort:9", "name": "low"},
+            {"offset": 2, "size": 2, "type": "word", "name": "whole"},
+            {"offset": 4, "size": 0, "type": "int:0", "name": "stop"},
+            {"offset": 4, "size": 4, "type": "std::size", "name": "named"},
+        ])
+        catalog.types[0]["size"] = 8
+        async with Reader(catalog, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", request(handle))
+            assert not reader.stopped
+            got = {f["name"]: (f.get("view"), f.get("bit_offset", "absent"), f.get("bit_size", "absent"))
+                   for f in result["records"][0]["fields"]}
+            view = {"offset": 2, "size": 2, "members": 2}
+            stop = {"offset": 4, "size": 4, "members": 2}
+            assert got == {"lone": (None, None, 4), "clipped": (None, "absent", "absent"),
+                           "low": (view, None, 9), "whole": (view, None, None),
+                           "stop": (stop, None, 0), "named": (stop, None, None)}
     asyncio.run(run())
 
 
@@ -260,6 +398,15 @@ def test_a_page_and_its_rows_must_agree():
         lambda r: r["records"][0].update(alignment=None),
         lambda r: r["records"][0]["fields"].append(r["records"][0]["fields"][0]),
         lambda r: r.update(records=[]),
+        # The width must match the label, a group must have its member count, and
+        # an ordinary member has no bit keys.
+        lambda r: r["records"][0]["fields"][1].update(bit_size=4),
+        lambda r: [f["view"].update(members=3) for f in r["records"][0]["fields"][1:3]],
+        lambda r: r["records"][0]["fields"][0].update(bit_offset=None, bit_size=None),
+        lambda r: r["records"][0]["fields"][0].update(nested={"kind": "unknown", "type_path": None,
+                                                              "children": None, "next": None}),
+        lambda r: r["records"][0]["fields"][0].update(nested={"kind": "struct", "type_path": "/cfg/Inner",
+                                                              "children": 2, "next": None}),
     ):
         bad = deepcopy(result)
         change(bad)

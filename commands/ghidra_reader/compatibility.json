@@ -86,7 +86,8 @@
       "optional_arguments": [
         "cursor",
         "nested"
-      ]
+      ],
+      "nested_calls_per_reply": 64
     }
   }
 }

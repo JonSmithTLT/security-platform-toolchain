@@ -38,22 +38,27 @@ def _optional(required, **properties):
 
 
 # Rows of an ordinary layout keep their four keys. The others appear only where they apply.
-_NESTED = _object(kind={"enum": ["struct", "union", "ambiguous", "unknown"]},
-                  type_path={"anyOf": [_NULL, _TYPE_PATH]}, children={"type": ["integer", "null"], "minimum": 0},
-                  next={"anyOf": [_NULL, _object(tool={"const": "struct_layout"},
-                                                 arguments=_object(program_id=_TEXT, name=_NAME))]})
+# The reason a nested member type was not followed, by kind.
+_NESTED_REASONS = {"struct": {None}, "union": {None}, "ambiguous": {None}, "typedef": {"target_not_reported"},
+                   "unknown": {"lookup_budget", "match_limit", "lookup_failed"}}
+_NESTED = _optional(["kind", "type_path", "children", "next"], kind={"enum": list(_NESTED_REASONS)},
+                    type_path={"anyOf": [_NULL, _TYPE_PATH]}, children={"type": ["integer", "null"], "minimum": 0},
+                    next={"anyOf": [_NULL, _object(tool={"const": "struct_layout"},
+                                                   arguments=_object(program_id=_TEXT, name=_NAME))]},
+                    reason={"enum": sorted(set().union(*_NESTED_REASONS.values()) - {None})})
 _FIELD = _optional(["name", "offset", "type", "size"], name=_LABEL, offset=_NUMBER, type=_LABEL, size=_NUMBER,
                    unnamed={"const": True},
                    view=_object(offset=_NUMBER, size=_NUMBER, members={"type": "integer", "minimum": 2}),
                    bit_offset={"type": ["integer", "null"], "minimum": 0},
-                   bit_size={"type": ["integer", "null"], "minimum": 1}, nested=_NESTED)
+                   bit_size={"type": ["integer", "null"], "minimum": 0}, nested=_NESTED)
 _LAYOUT = _optional(["name", "type_path", "size", "alignment", "fields"],
                     name=_NAME, type_path=_TYPE_PATH, size=_POSITIVE,
                     alignment={"type": ["integer", "null"], "minimum": 1},
                     fields={"type": "array", "items": _FIELD, "maxItems": FIELD_PAGE},
                     type_kind={"const": "union"},
-                    unknown={"type": "array", "minItems": 1, "items": _object(
-                        fact={"enum": ["members", "alignment"]}, reason={"const": "not_reported_by_bridge"})})
+                    unknown={"type": "array", "minItems": 1, "items": {"anyOf": [
+                        _object(fact={"const": "members"}, reason={"const": "not_reported_by_bridge"}),
+                        _object(fact={"const": "alignment"}, reason={"const": "not_read"})]}})
 _LAYOUT_PAGE = _object(offset=_NUMBER, returned=_NUMBER, total=_NUMBER,
                        next_cursor={"anyOf": [_NULL, {"type": "string", "pattern": _CURSOR}]})
 _DATA = _object(block=_LABEL, address=_ADDRESS, label=_LABEL, type=_LABEL, size=_POSITIVE)
@@ -161,20 +166,43 @@ def validate_result(tool, result):
             raise ValueError("inconsistent structure kind")
         start = end = 0
         names = set()
+        groups = []
         for field in row["fields"]:
             offset, stop, view = field["offset"], field["offset"] + field["size"], field.get("view")
             # Only members marked as views of one byte range may start together or overlap.
             placed = (offset >= end if view is None else
                       view["offset"] <= offset and stop <= view["offset"] + view["size"])
-            bits = "bit_offset" in field
+            bits, width = "bit_offset" in field, field.get("bit_size")
             generated = re.fullmatch(r"field_0x[0-9a-f]+(?:_[1-9][0-9]*)?", field["name"])
+            # A member without nested passes the nested checks below.
+            nested = field.get("nested", {"kind": "struct", "next": True})
             if (field["name"] in names or offset < start or not placed or not field["type"].isprintable()
                     or not field["name"].isprintable() or stop > row["size"]
-                    or (view is not None) != bits or bits != ("bit_size" in field)
-                    or (field.get("unnamed") and not generated)):
+                    or bits != ("bit_size" in field) or (bits and view is None and width is None)
+                    or (view is not None and not bits)
+                    or (width is not None and (width > 8 * field["size"]
+                                               or not field["type"].endswith(f":{width}")))
+                    or (field.get("unnamed") and not generated)
+                    # Only a followed structure or union has a next call; the others say why not.
+                    or nested.get("reason") not in _NESTED_REASONS[nested["kind"]]
+                    or (nested["next"] is None) == (nested["kind"] in ("struct", "union"))):
                 raise ValueError("unsupported or inconsistent field")
+            if view is not None and groups and groups[-1][0] == view:
+                groups[-1][1].append(field)
+            else:
+                groups.append((view, [field]))
             start, end = offset, max(end, stop)
             names.add(field["name"])
+        # Consecutive members with one view form its group. A page may cut only its first and last groups.
+        for index, (view, members) in enumerate(groups):
+            if view is None:
+                continue
+            whole_start = index > 0 or page is None or page["offset"] == 0
+            whole_end = index < len(groups) - 1 or page is None or page["next_cursor"] is None
+            if (len(members) > view["members"] or (whole_start and members[0]["offset"] != view["offset"])
+                    or (whole_end and max(m["offset"] + m["size"] for m in members) != view["offset"] + view["size"])
+                    or (whole_start and whole_end and len(members) != view["members"])):
+                raise ValueError("inconsistent view group")
         if page is not None:
             following = page["offset"] + page["returned"]
             cursor = page["next_cursor"]
