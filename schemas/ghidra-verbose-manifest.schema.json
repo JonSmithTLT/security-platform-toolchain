@@ -6,7 +6,8 @@
   "type": "object",
   "required": [
     "format", "state", "created", "program", "tools", "options", "identity", "identity_sha256",
-    "fingerprint", "kinds", "counts", "timeouts", "errors", "decompile_errors", "parts", "runs", "record_schema"
+    "fingerprint", "analysis", "kinds", "counts", "timeouts", "errors", "decompile_errors", "parts", "runs",
+    "record_schema"
   ],
   "properties": {
     "format": {"const": "spt.ghidra-verbose/1-draft"},
@@ -25,9 +26,10 @@
     },
     "tools": {
       "type": "object",
-      "required": ["reader", "build_sha256", "profile_sha256", "ghidra", "java", "python"],
+      "required": ["reader", "reader_candidate", "build_sha256", "profile_sha256", "ghidra", "java", "python"],
       "properties": {
         "reader": {"type": "string"},
+        "reader_candidate": {"type": "string", "minLength": 1},
         "build_sha256": {"$ref": "#/definitions/sha256"},
         "profile_sha256": {"anyOf": [{"$ref": "#/definitions/sha256"}, {"type": "null"}]},
         "ghidra": {"type": "string"},
@@ -54,6 +56,7 @@
     "identity": {"$ref": "#/definitions/identity"},
     "identity_sha256": {"$ref": "#/definitions/sha256"},
     "fingerprint": {"$ref": "#/definitions/sha256"},
+    "analysis": {"$ref": "#/definitions/analysis"},
     "kinds": {"$ref": "#/definitions/kinds"},
     "counts": {
       "type": "object",
@@ -105,7 +108,8 @@
     },
     "identity": {
       "type": "object",
-      "required": ["format", "program", "kinds", "function_seconds", "analysis", "reader", "ghidra"],
+      "required": ["format", "program", "kinds", "function_seconds", "analysis", "analysis_seconds", "reader",
+                   "ghidra"],
       "properties": {
         "format": {"const": "spt.ghidra-verbose/1-draft"},
         "program": {
@@ -116,10 +120,12 @@
         "kinds": {"$ref": "#/definitions/kinds"},
         "function_seconds": {"type": "number"},
         "analysis": {"enum": ["enabled", "disabled"]},
+        "analysis_seconds": {"type": "integer", "minimum": 10},
         "reader": {
           "type": "object",
-          "required": ["version", "build_sha256"],
-          "properties": {"version": {"type": "string"}, "build_sha256": {"$ref": "#/definitions/sha256"}}
+          "required": ["version", "candidate", "build_sha256"],
+          "properties": {"version": {"type": "string"}, "candidate": {"type": "string", "minLength": 1},
+                         "build_sha256": {"$ref": "#/definitions/sha256"}}
         },
         "ghidra": {"type": "string"}
       }
@@ -144,6 +150,17 @@
         "properties": {
           "started": {"type": "string"},
           "options": {"type": ["object", "null"]},
+          "analysis": {
+            "description": "Set on the run that imported and analyzed the program; null on runs that read the saved analysis.",
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "required": ["timed_out", "seconds"],
+                "properties": {"timed_out": {"type": "boolean"}, "seconds": {"type": "integer", "minimum": 0}}
+              }
+            ]
+          },
           "resumed_from": {
             "anyOf": [
               {"type": "null"},
@@ -160,18 +177,46 @@
         }
       }
     },
+    "analysis": {
+      "description": "The one import and analysis of this export, saved in project/ until the export is complete.",
+      "type": "object",
+      "required": ["timed_out", "seconds", "finished"],
+      "properties": {
+        "timed_out": {"type": "boolean"},
+        "seconds": {"type": "integer", "minimum": 0},
+        "finished": {"type": "string"}
+      }
+    },
     "checkpoint": {
+      "description": "State analysis: import and analysis have not finished. State analyzed: the analysis is saved and no item is exported yet. Both have no parts and no fingerprint.",
       "type": "object",
       "required": [
         "format", "export_format", "identity", "identity_sha256", "fingerprint", "kinds", "totals", "done",
-        "next", "parts", "state", "stop_reason", "sequence", "runs", "program", "updated"
+        "next", "parts", "state", "stop_reason", "sequence", "runs", "program", "analysis", "updated"
+      ],
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "analysis"}}},
+          "then": {"properties": {"analysis": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"state": {"enum": ["analysis", "analyzed"]}}},
+          "then": {"properties": {"parts": {"maxItems": 0}, "fingerprint": {"type": "null"},
+                                  "program": {"type": "null"}}},
+          "else": {"properties": {"fingerprint": {"$ref": "#/definitions/sha256"}, "program": {"type": "object"},
+                                  "analysis": {"$ref": "#/definitions/analysis"}}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "analyzed"}}},
+          "then": {"properties": {"analysis": {"$ref": "#/definitions/analysis"}}}
+        }
       ],
       "properties": {
         "format": {"const": "spt.ghidra-verbose-checkpoint/1-draft"},
         "export_format": {"const": "spt.ghidra-verbose/1-draft"},
         "identity": {"$ref": "#/definitions/identity"},
         "identity_sha256": {"$ref": "#/definitions/sha256"},
-        "fingerprint": {"$ref": "#/definitions/sha256"},
+        "fingerprint": {"anyOf": [{"$ref": "#/definitions/sha256"}, {"type": "null"}]},
         "kinds": {"$ref": "#/definitions/kinds"},
         "totals": {"$ref": "#/definitions/count_by_kind"},
         "done": {"$ref": "#/definitions/count_by_kind"},
@@ -184,12 +229,13 @@
           }
         },
         "parts": {"type": "array", "items": {"$ref": "#/definitions/part"}},
-        "state": {"enum": ["running", "stopped", "complete"]},
+        "state": {"enum": ["analysis", "analyzed", "running", "stopped", "complete"]},
         "stop_reason": {"enum": [null, "total_limit"]},
         "sequence": {"type": "integer", "minimum": 1},
         "runs": {"$ref": "#/definitions/runs"},
+        "analysis": {"anyOf": [{"$ref": "#/definitions/analysis"}, {"type": "null"}]},
         "program": {
-          "type": "object",
+          "type": ["object", "null"],
           "required": ["name", "sha256", "format", "language", "compiler", "processor", "image_base",
                        "function_count", "analysis_timed_out", "tools"],
           "properties": {

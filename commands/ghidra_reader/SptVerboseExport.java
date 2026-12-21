@@ -53,6 +53,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -62,6 +65,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentSkipListMap;
@@ -79,6 +83,11 @@ public class SptVerboseExport extends HeadlessScript {
     static final String CHECKPOINT = "spt.ghidra-verbose-checkpoint/1-draft";
     static final String[] ORDER = {"data_type", "string", "global", "function"};
     static final long GRACE_MS = 5000;
+    // Owner-only, like the reader's own files; the Ghidra launcher may use a wider umask.
+    static final FileAttribute<Set<PosixFilePermission>> PRIVATE_FILE =
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
+    static final FileAttribute<Set<PosixFilePermission>> PRIVATE_DIR =
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
 
     /** A value written as is, already encoded as JSON. */
     static final class Raw {
@@ -107,9 +116,11 @@ public class SptVerboseExport extends HeadlessScript {
         final String id;
         final String name;
         final Object target;
+        // Cheap content summary for the fingerprint: signature and body, or type and length.
+        final String summary;
 
-        Item(String kind, String id, String name, Object target) {
-            this.kind = kind; this.id = id; this.name = name; this.target = target;
+        Item(String kind, String id, String name, Object target, String summary) {
+            this.kind = kind; this.id = id; this.name = name; this.target = target; this.summary = summary;
         }
     }
 
@@ -150,6 +161,12 @@ public class SptVerboseExport extends HeadlessScript {
             config.load(in);
         }
         Path status = Path.of(config.getProperty("status"));
+        if ("analysis".equals(config.getProperty("mode"))) {
+            // First launch: import and analysis only. Headless Ghidra saves the program to the
+            // project after this script returns; the export launch opens that saved program.
+            Files.writeString(status, "analyzed " + analysisTimeoutOccurred() + "\n", StandardCharsets.UTF_8);
+            return;
+        }
         try {
             String outcome = export();
             Files.writeString(status, outcome + "\n", StandardCharsets.UTF_8);
@@ -162,7 +179,7 @@ public class SptVerboseExport extends HeadlessScript {
     String export() throws Exception {
         output = Path.of(config.getProperty("output"));
         records = output.resolve("records");
-        Files.createDirectories(records);
+        Files.createDirectories(records, PRIVATE_DIR);
         listing = currentProgram.getListing();
         functionMs = Long.parseLong(config.getProperty("function_ms"));
         deadline = Long.parseLong(config.getProperty("deadline_ms"));
@@ -177,7 +194,8 @@ public class SptVerboseExport extends HeadlessScript {
             }
         }
 
-        // Every selected item, in a stable order. The fingerprint stops a resume on a different analysis.
+        // Every selected item, in a stable order. Every run reads the same saved analysis; the
+        // fingerprint also covers each item's content summary, so a changed analysis is refused.
         Map<String, List<Item>> items = new LinkedHashMap<>();
         MessageDigest fingerprint = MessageDigest.getInstance("SHA-256");
         for (String kind : kinds) {
@@ -186,13 +204,16 @@ public class SptVerboseExport extends HeadlessScript {
             totals.put(kind, (long) list.size());
             done.put(kind, 0L);
             for (Item item : list) {
-                fingerprint.update((kind + "\t" + item.id + "\t" + item.name + "\n").getBytes(StandardCharsets.UTF_8));
+                fingerprint.update((kind + "\t" + item.id + "\t" + item.name + "\t" + item.summary + "\n")
+                        .getBytes(StandardCharsets.UTF_8));
             }
         }
         String programFingerprint = hex(fingerprint.digest());
 
         int startKind = 0;
         long startIndex = 0;
+        sequence = Integer.parseInt(config.getProperty("sequence"));
+        String run = config.getProperty("runs");
         if (Boolean.parseBoolean(config.getProperty("resume", "false"))) {
             if (!programFingerprint.equals(config.getProperty("resume.fingerprint"))) {
                 return "mismatch";
@@ -200,14 +221,15 @@ public class SptVerboseExport extends HeadlessScript {
             String kind = config.getProperty("resume.kind", "");
             startKind = kind.isEmpty() ? kinds.size() : kinds.indexOf(kind);
             startIndex = Long.parseLong(config.getProperty("resume.index"));
-            sequence = Integer.parseInt(config.getProperty("resume.sequence"));
             for (String name : kinds) {
                 done.put(name, Long.parseLong(config.getProperty("resume.done." + name, "0")));
             }
             restoreParts();
+        } else {
+            // The first checkpoint with the item list, before any record, so a stop right away resumes.
+            checkpoint(kinds, kinds.get(0), 0, programFingerprint, run, "running");
         }
 
-        String run = runEntry(startKind < kinds.size() ? kinds.get(Math.max(startKind, 0)) : null, startIndex);
         ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "spt-heartbeat");
             thread.setDaemon(true);
@@ -268,14 +290,14 @@ public class SptVerboseExport extends HeadlessScript {
         switch (kind) {
             case "function": {
                 for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
-                    list.add(new Item(kind, "function:" + f.getEntryPoint(), f.getName(), f));
+                    list.add(new Item(kind, "function:" + f.getEntryPoint(), f.getName(), f, functionSummary(f)));
                 }
                 TreeMap<Address, Function> external = new TreeMap<>();
                 for (Function f : currentProgram.getFunctionManager().getExternalFunctions()) {
                     external.put(f.getEntryPoint(), f);
                 }
                 for (Function f : external.values()) {
-                    list.add(new Item(kind, "function:" + f.getEntryPoint(), f.getName(), f));
+                    list.add(new Item(kind, "function:" + f.getEntryPoint(), f.getName(), f, functionSummary(f)));
                 }
                 break;
             }
@@ -290,7 +312,8 @@ public class SptVerboseExport extends HeadlessScript {
                     }
                 }
                 for (DataType type : types.values()) {
-                    list.add(new Item(kind, "data_type:" + type.getPathName(), type.getName(), type));
+                    list.add(new Item(kind, "data_type:" + type.getPathName(), type.getName(), type,
+                            typeClass(type) + "\t" + type.getLength()));
                 }
                 break;
             }
@@ -300,12 +323,21 @@ public class SptVerboseExport extends HeadlessScript {
                     if (data.hasStringValue() == strings) {
                         Symbol symbol = data.getPrimarySymbol();
                         String name = symbol == null ? "" : symbol.getName();
-                        list.add(new Item(kind, kind + ":" + data.getAddress(), name, data));
+                        list.add(new Item(kind, kind + ":" + data.getAddress(), name, data,
+                                data.getDataType().getPathName() + "\t" + data.getLength()));
                     }
                 }
             }
         }
         return list;
+    }
+
+    static String functionSummary(Function f) {
+        StringBuilder out = new StringBuilder(f.getPrototypeString(false, false));
+        for (AddressRange range : f.getBody().getAddressRanges()) {
+            out.append('\t').append(range.getMinAddress()).append('-').append(range.getMaxAddress());
+        }
+        return out.toString();
     }
 
     // ---- Capture with a per-item time limit ----------------------------------------------------
@@ -814,8 +846,8 @@ public class SptVerboseExport extends HeadlessScript {
 
     void open(Part part, boolean append) throws IOException {
         Path file = output.resolve(part.path);
-        part.channel = FileChannel.open(file, StandardOpenOption.WRITE, StandardOpenOption.CREATE,
-                append ? StandardOpenOption.APPEND : StandardOpenOption.CREATE_NEW);
+        part.channel = FileChannel.open(file, Set.of(StandardOpenOption.WRITE,
+                append ? StandardOpenOption.APPEND : StandardOpenOption.CREATE_NEW), PRIVATE_FILE);
         part.stream = new BufferedOutputStream(java.nio.channels.Channels.newOutputStream(part.channel), 1 << 16);
     }
 
@@ -858,23 +890,6 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
-    String runEntry(String kind, long index) {
-        Map<String, Object> entry = new TreeMap<>();
-        entry.put("started", config.getProperty("run_started"));
-        entry.put("options", new Raw(config.getProperty("run_options", "null")));
-        if (Boolean.parseBoolean(config.getProperty("resume", "false"))) {
-            Map<String, Object> from = new TreeMap<>();
-            from.put("kind", kind);
-            from.put("index", index);
-            entry.put("resumed_from", from);
-        } else {
-            entry.put("resumed_from", null);
-        }
-        String previous = config.getProperty("previous_runs", "[]").trim();
-        String inner = previous.substring(1, previous.length() - 1).trim();
-        return "[" + (inner.isEmpty() ? "" : inner + ",") + json(entry) + "]";
-    }
-
     void checkpoint(List<String> kinds, String nextKind, long nextIndex, String fingerprint, String runs,
                     String state) throws Exception {
         flushPart();
@@ -906,6 +921,7 @@ public class SptVerboseExport extends HeadlessScript {
         c.put("stop_reason", state.equals("stopped") ? "total_limit" : null);
         c.put("sequence", ++sequence);
         c.put("runs", new Raw(runs));
+        c.put("analysis", new Raw(config.getProperty("analysis")));
         c.put("program", program());
         c.put("updated", Instant.now().toString());
         replace(output.resolve("checkpoint.json"), json(c) + "\n");
@@ -923,8 +939,8 @@ public class SptVerboseExport extends HeadlessScript {
         info.put("processor", p.getLanguage().getProcessor().toString());
         info.put("image_base", p.getImageBase().toString());
         info.put("function_count", p.getFunctionManager().getFunctionCount());
-        // A cut analysis gives fewer or other items. Say so; a resume also compares the item list.
-        info.put("analysis_timed_out", analysisTimeoutOccurred());
+        // Recorded by the analysis launch; this launch opens the saved program without analysis.
+        info.put("analysis_timed_out", Boolean.parseBoolean(config.getProperty("analysis_timed_out")));
         Map<String, Object> tools = new TreeMap<>();
         tools.put("ghidra", Application.getApplicationVersion());
         tools.put("java", System.getProperty("java.version"));
@@ -961,8 +977,8 @@ public class SptVerboseExport extends HeadlessScript {
 
     static void replace(Path target, String text) throws IOException {
         Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
-        try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+        try (FileChannel channel = FileChannel.open(temporary, Set.of(StandardOpenOption.WRITE,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING), PRIVATE_FILE)) {
             channel.write(java.nio.ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)));
             channel.force(true);
         }

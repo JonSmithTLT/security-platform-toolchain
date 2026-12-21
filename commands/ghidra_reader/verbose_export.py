@@ -1,8 +1,11 @@
 """Verbose, resumable JSON Lines export of one local program (experimental).
 
-Ghidra runs the packaged SptVerboseExport.java post-script. The script writes records in parts,
-a checkpoint after every N items and a progress file. This module owns the identity check,
-resume preparation, the heartbeat, the time limits and the final manifest.
+Ghidra runs the packaged SptVerboseExport.java script twice. The first launch imports and
+analyzes the binary and saves it in a Ghidra project inside the export directory. The second
+launch opens that saved program read-only and writes records in parts, a checkpoint after every
+N items and a progress file. A resume skips the first launch once the analysis is saved, so every
+run of one export reads the same analysis. This module owns the identity check, resume
+preparation, the heartbeat, the time limits and the final manifest.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -31,6 +35,7 @@ FORMAT = "spt.ghidra-verbose/1-draft"
 CHECKPOINT_FORMAT = "spt.ghidra-verbose-checkpoint/1-draft"
 HEARTBEAT_FORMAT = "spt.ghidra-verbose-heartbeat/1-draft"
 SCRIPT = Path(__file__).with_name("SptVerboseExport.java")
+COMPATIBILITY = Path(__file__).with_name("compatibility.json")
 RECORD_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-record.schema.json"
 MANIFEST_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-manifest.schema.json"
 # Kinds in the order the script exports them. The filter names are plural, the record kinds singular.
@@ -38,12 +43,19 @@ ORDER = ("data_type", "string", "global", "function")
 FILTERS = {"data-types": "data_type", "strings": "string", "globals": "global", "functions": "function"}
 PART = re.compile(r"records/(data_type|string|global|function)-[0-9]{5}\.jsonl")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+PROJECT = "project"
+PROJECT_NAME = "spt-verbose"
+# Checkpoint states before the script has written its first checkpoint. They never list parts.
+BEFORE_EXPORT = ("analysis", "analyzed")
 DEFAULT_TOTAL_SECONDS = 48 * 3600
 MAX_TOTAL_SECONDS = 14 * 24 * 3600
 DEFAULT_FUNCTION_SECONDS = 120.0
 DEFAULT_ANALYSIS_SECONDS = 6 * 3600
+# Import and saving are not covered by --analysis-seconds; this bounds them.
+ANALYSIS_GRACE_SECONDS = 3600
 STOP_GRACE_SECONDS = 300
 MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024
+CHECK_BEAT_RECORDS = 1024
 
 
 class ExportError(RuntimeError):
@@ -75,7 +87,8 @@ def arguments(commands) -> None:
     export.add_argument("--function-seconds", type=float, default=DEFAULT_FUNCTION_SECONDS,
                         help="time limit for one item, 1-86400 (default 120)")
     export.add_argument("--total-seconds", type=int, default=DEFAULT_TOTAL_SECONDS,
-                        help=f"time limit for this run, 60-{MAX_TOTAL_SECONDS} (default {DEFAULT_TOTAL_SECONDS}, 48 hours)")
+                        help=f"time limit for the export step of this run, 60-{MAX_TOTAL_SECONDS} "
+                             f"(default {DEFAULT_TOTAL_SECONDS}, 48 hours)")
     export.add_argument("--checkpoint-every", type=int, default=100,
                         help="write a checkpoint after this many items, 1-1000000 (default 100)")
     export.add_argument("--heartbeat-seconds", type=int, default=30,
@@ -127,16 +140,26 @@ def canonical(value) -> bytes:
                       allow_nan=False).encode("ascii")
 
 
-def identity(*, program: dict, kinds, function_seconds: float, analysis: bool, build_sha256: str,
-             ghidra: str) -> dict:
-    """Everything that changes record content. Time budgets and the checkpoint interval do not."""
+def candidate() -> str:
+    """The reader candidate version from the packaged compatibility declaration."""
+    with suppress(Exception):
+        value = json.loads(COMPATIBILITY.read_bytes())["candidate"]
+        if isinstance(value, str) and value:
+            return value
+    return "unknown"
+
+
+def identity(*, program: dict, kinds, function_seconds: float, analysis: bool, analysis_seconds: int,
+             build_sha256: str, ghidra: str, reader_candidate: str) -> dict:
+    """Everything that changes record content. The run budget and the checkpoint interval do not."""
     return {
         "format": FORMAT,
         "program": {"sha256": program["sha256"], "size": program["size"]},
         "kinds": list(kinds),
         "function_seconds": float(function_seconds),
         "analysis": "enabled" if analysis else "disabled",
-        "reader": {"version": runtime.VERSION, "build_sha256": build_sha256},
+        "analysis_seconds": int(analysis_seconds),
+        "reader": {"version": runtime.VERSION, "candidate": reader_candidate, "build_sha256": build_sha256},
         "ghidra": ghidra,
     }
 
@@ -215,11 +238,21 @@ def _prefix_sha256(path: Path, length: int) -> str:
     return checksum.hexdigest()
 
 
+def _project_saved(output: Path) -> bool:
+    project = output / PROJECT
+    marker = project / (PROJECT_NAME + ".gpr")
+    return (not project.is_symlink() and project.is_dir() and not marker.is_symlink() and marker.is_file()
+            and (project / (PROJECT_NAME + ".rep")).is_dir())
+
+
 def prepare_resume(output: Path, expected: dict) -> dict:
     """Refuse a different program or profile, then cut every part back to the checkpoint."""
     data = load_checkpoint(output)
     require(data["identity"] == expected and data["identity_sha256"] == identity_sha256(expected),
             "CHECKPOINT_MISMATCH", "checkpoint is for a different program, build or export options")
+    # Analysis may run again only while no record exists. After that every run reads the saved one.
+    require(data["state"] in ("analysis", "complete") or _project_saved(output), "INVALID_CHECKPOINT",
+            "the saved analysis is missing; start a new export")
     listed = {part["path"]: part for part in data["parts"]}
     for part in data["parts"]:
         path = output / part["path"]
@@ -250,6 +283,31 @@ def prepare_resume(output: Path, expected: dict) -> dict:
     return data
 
 
+def write_early_checkpoint(output: Path, *, expected: dict, kinds, state: str, sequence: int, runs: list,
+                           analysis: dict | None) -> None:
+    """A checkpoint from before the first item: identity, no parts, and the first item next."""
+    data = {
+        "format": CHECKPOINT_FORMAT,
+        "export_format": FORMAT,
+        "identity": expected,
+        "identity_sha256": identity_sha256(expected),
+        "fingerprint": None,
+        "kinds": list(kinds),
+        "totals": {},
+        "done": {},
+        "next": {"kind": kinds[0], "index": 0},
+        "parts": [],
+        "state": state,
+        "stop_reason": None,
+        "sequence": sequence,
+        "runs": runs,
+        "program": None,
+        "analysis": analysis,
+        "updated": _now(),
+    }
+    _replace(output / "checkpoint.json", canonical(data) + b"\n")
+
+
 def _properties(values: dict) -> bytes:
     def escape(text: str) -> str:
         out = []
@@ -274,9 +332,10 @@ def _properties(values: dict) -> bytes:
     return ("\n".join(lines) + "\n").encode("ascii")
 
 
-def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, expected: dict,
-                  options: dict, run_started: str, resume: dict | None) -> dict:
+def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, expected: dict, runs: list,
+                  analysis: dict, sequence: int, resume: dict | None) -> dict:
     values = {
+        "mode": "export",
         "output": str(output),
         "status": str(status),
         "kinds": ",".join(kinds),
@@ -288,17 +347,17 @@ def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, 
         "stall_function": args.stall_function or "",
         "identity": canonical(expected).decode("ascii"),
         "identity_sha256": identity_sha256(expected),
-        "run_started": run_started,
-        # Each run records its own options, so a test option used on an earlier run stays visible.
-        "run_options": canonical(options).decode("ascii"),
+        # Every run with its own options, this one last, so a test option used earlier stays visible.
+        "runs": canonical(runs).decode("ascii"),
+        "analysis": canonical(analysis).decode("ascii"),
+        "analysis_timed_out": "true" if analysis["timed_out"] else "false",
+        "sequence": sequence,
         "resume": "true" if resume is not None else "false",
-        "previous_runs": canonical(resume["runs"] if resume else []).decode("ascii"),
     }
     if resume is not None:
         values["resume.fingerprint"] = resume["fingerprint"]
         values["resume.kind"] = resume["next"]["kind"] or ""
         values["resume.index"] = resume["next"]["index"]
-        values["resume.sequence"] = resume["sequence"]
         for kind, count in resume["done"].items():
             values["resume.done." + kind] = count
         values["resume.parts"] = len(resume["parts"])
@@ -317,12 +376,13 @@ def _read_json(path: Path, limit: int = 1 << 20):
         return None
 
 
-def heartbeat(output: Path, phase: str, run_started: str, started: float, *, emit: bool = True) -> dict:
-    progress = _read_json(output / ".progress.json")
+def heartbeat(output: Path, phase: str, run_started: str, started: float, *, progress=None,
+              emit: bool = True) -> dict:
+    if progress is None and phase != "analysis":
+        progress = _read_json(output / ".progress.json")
     beat = {
         "format": HEARTBEAT_FORMAT,
-        "phase": "export" if phase == "running" and progress is not None else
-                 ("analysis" if phase == "running" else phase),
+        "phase": phase,
         "updated": _now(),
         "run_started": run_started,
         "elapsed_seconds": int(time.monotonic() - started),
@@ -334,7 +394,8 @@ def heartbeat(output: Path, phase: str, run_started: str, started: float, *, emi
     return beat
 
 
-def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> dict:
+def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat=None,
+             beat_seconds: float = 30) -> dict:
     """Check every part against the checkpoint and the record schema, then write the manifest."""
     data = load_checkpoint(output)
     require(data["identity"] == expected, "CHECKPOINT_MISMATCH", "checkpoint is for a different export")
@@ -344,6 +405,9 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
     counts = {kind: {"total": data["totals"][kind], "complete": 0, "timed_out": 0, "error": 0}
               for kind in data["kinds"]}
     timeouts, errors, undecompiled, seen = [], [], [], set()
+    total_records = sum(part["records"] for part in data["parts"])
+    checked = 0
+    next_beat = time.monotonic() + beat_seconds
     for part in data["parts"]:
         path = output / part["path"]
         info = _regular(path, "INVALID_EXPORT", "a part is missing")
@@ -353,6 +417,10 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
             for line in stream:
                 checksum.update(line)
                 number += 1
+                checked += 1
+                if beat is not None and checked % CHECK_BEAT_RECORDS == 0 and time.monotonic() >= next_beat:
+                    beat({"checked": checked, "records": total_records})
+                    next_beat = time.monotonic() + beat_seconds
                 require(line.endswith(b"\n"), "INVALID_EXPORT", "a part ends inside a record")
                 try:
                     record = json.loads(line)
@@ -382,6 +450,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
         written = count["complete"] + count["timed_out"] + count["error"]
         require(written == count["total"] == data["done"][kind], "INVALID_EXPORT",
                 f"the {kind} records do not match the expected count")
+    if beat is not None:
+        beat({"checked": checked, "records": total_records})
     profile_sha = None
     with suppress(Exception):
         profile_sha = profile.profile_id(profile.load(profile.DEFAULT))
@@ -393,6 +463,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
                     "sha256": program["sha256"]},
         "tools": {
             "reader": runtime.VERSION,
+            "reader_candidate": expected["reader"]["candidate"],
             "build_sha256": expected["reader"]["build_sha256"],
             "profile_sha256": profile_sha,
             "ghidra": data["program"]["tools"]["ghidra"],
@@ -403,6 +474,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
         "identity": expected,
         "identity_sha256": identity_sha256(expected),
         "fingerprint": data["fingerprint"],
+        "analysis": data["analysis"],
         "kinds": data["kinds"],
         "counts": counts,
         "timeouts": timeouts,
@@ -416,6 +488,9 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
     require(not problems, "INVALID_EXPORT", "manifest does not match its schema")
     encoded = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=True).encode("ascii") + b"\n"
     _replace(output / "manifest.json", encoded)
+    # The records hold everything the export promises; the saved analysis is only needed to resume.
+    with suppress(OSError):
+        shutil.rmtree(output / PROJECT)
     return {
         "state": "complete",
         "output": str(output),
@@ -424,7 +499,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict) -> d
         "timeouts": len(timeouts),
         "errors": len(errors),
         "decompile_errors": len(undecompiled),
-        "analysis_timed_out": data["program"]["analysis_timed_out"],
+        "analysis_timed_out": data["analysis"]["timed_out"],
         "parts": len(data["parts"]),
         "runs": len(data["runs"]),
         "format": FORMAT,
@@ -444,7 +519,7 @@ def _locked(output: Path):
         os.close(fd)
 
 
-def _prepare_output(output: Path, resume: bool) -> None:
+def _check_output(output: Path, resume: bool) -> None:
     require(not output.is_symlink(), "INVALID_DESTINATION", "--output must not be a symlink")
     parent = output.parent
     require(parent.is_dir() and not parent.is_symlink(), "INVALID_DESTINATION",
@@ -455,7 +530,6 @@ def _prepare_output(output: Path, resume: bool) -> None:
                 "this export is already complete")
     else:
         require(not output.exists(), "TARGET_EXISTS", "--output already exists; use --resume or a new name")
-        output.mkdir(mode=0o700)
 
 
 def _ghidra_version() -> str:
@@ -464,8 +538,15 @@ def _ghidra_version() -> str:
     return "unknown"
 
 
-def _run_ghidra(command, env, cwd, log_path: Path, *, output: Path, run_started: str, started: float,
-                heartbeat_seconds: int, hard_deadline: float) -> int:
+def _clear_project_locks(project: Path) -> None:
+    # A killed run leaves Ghidra's project lock behind. The directory lock shows no other run uses it.
+    for name in (PROJECT_NAME + ".lock", PROJECT_NAME + ".lock~"):
+        with suppress(FileNotFoundError):
+            (project / name).unlink()
+
+
+def _run_ghidra(command, env, cwd, log_path: Path, *, output: Path, phase: str, run_started: str,
+                started: float, heartbeat_seconds: int, hard_deadline: float, late: ExportError) -> int:
     with log_path.open("ab") as log:
         with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT) as child:
@@ -480,26 +561,31 @@ def _run_ghidra(command, env, cwd, log_path: Path, *, output: Path, run_started:
                     try:
                         return child.wait(timeout=heartbeat_seconds)
                     except subprocess.TimeoutExpired:
-                        heartbeat(output, "running", run_started, started)
+                        heartbeat(output, phase, run_started, started)
                         if time.monotonic() > hard_deadline:
                             with suppress(ProcessLookupError):
                                 os.killpg(child.pid, signal.SIGKILL)
                             child.wait()
-                            raise ExportError("TIME_LIMIT",
-                                              "the run passed its time limit; rerun with --resume to continue")
+                            raise late
             finally:
                 signal.signal(signal.SIGTERM, previous[0])
                 signal.signal(signal.SIGINT, previous[1])
+
+
+def _outcome(status: Path) -> list[str]:
+    with suppress(OSError, UnicodeDecodeError):
+        if status.is_file():
+            return status.read_text(encoding="ascii").split()
+    return []
 
 
 def run(args) -> dict:
     local_mcp.ensure_no_server_env()
     kinds = check_options(args)
     output = args.output
-    _prepare_output(output, args.resume)
+    _check_output(output, args.resume)
     started = time.monotonic()
     run_started = _now()
-    deadline_ms = int(time.time() * 1000) + args.total_seconds * 1000
     options = {
         "kinds": list(kinds),
         "function_seconds": float(args.function_seconds),
@@ -511,60 +597,143 @@ def run(args) -> dict:
         "analysis_seconds": args.analysis_seconds,
         "stall_function": args.stall_function,
     }
-    with _locked(output):
-        scratch_base = local_batch._require_dir(args.scratch_dir, "scratch directory")
-        with tempfile.TemporaryDirectory(prefix="spt-verbose-", dir=scratch_base) as scratch:
-            root = Path(scratch)
-            os.chmod(root, 0o700)
-            (root / "input").mkdir()
-            target = root / "input" / args.file.name
-            sha256 = local_batch._stage_binary(args.file, target, args.max_file_mib)
-            program = {"name": args.file.name, "sha256": sha256, "size": target.stat().st_size}
-            expected = identity(program=program, kinds=kinds, function_seconds=args.function_seconds,
-                                analysis=not args.no_analysis, build_sha256=runtime.build_id(),
-                                ghidra=_ghidra_version())
-            resume = prepare_resume(output, expected) if args.resume else None
-            if resume is not None and resume["state"] == "complete":
-                # Stopped after the last checkpoint but before the manifest: only finish.
-                return finalize(output, expected=expected, options=options, program=program)
-            with suppress(FileNotFoundError):
-                (output / ".progress.json").unlink()
-            (output / "logs").mkdir(mode=0o700, exist_ok=True)
-            scripts = root / "scripts"
-            scripts.mkdir()
-            (scripts / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
-            status = root / "status.txt"
-            config = root / "export.properties"
-            config.write_bytes(_properties(script_config(
-                output=output.resolve(), status=status, kinds=kinds, args=args, deadline_ms=deadline_ms,
-                expected=expected, options=options, run_started=run_started, resume=resume)))
-            project = root / "project"
-            project.mkdir()
-            command = [local_batch.ANALYZE_HEADLESS, str(project), "spt-verbose", "-import", str(target)]
-            if args.no_analysis:
-                command.append("-noanalysis")
-            command += ["-analysisTimeoutPerFile", str(args.analysis_seconds), "-max-cpu", str(args.max_cpu),
-                        "-deleteProject", "-scriptPath", str(scripts), "-postScript", SCRIPT.name, str(config)]
-            heartbeat(output, "running", run_started, started)
-            hard_deadline = started + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS
-            _run_ghidra(command, local_batch._child_env(root), root, output / "logs" / "analyzeHeadless.log",
-                        output=output, run_started=run_started, started=started,
-                        heartbeat_seconds=args.heartbeat_seconds, hard_deadline=hard_deadline)
-            outcome = status.read_text(encoding="ascii").split() if status.is_file() else []
-        state = outcome[0] if outcome else None
-        if state == "complete":
-            # Checking a large export takes a while; say so rather than look finished.
-            heartbeat(output, "checking", run_started, started)
-            result = finalize(output, expected=expected, options=options, program=program)
-            heartbeat(output, "finished", run_started, started)
-            return result
-        heartbeat(output, "stopped" if state == "stopped" else "failed", run_started, started)
-        if state == "mismatch":
-            raise ExportError("CHECKPOINT_MISMATCH",
-                              "the analyzed program differs from the checkpoint; start a new export")
-        if state == "stopped":
-            raise ExportError("TIME_LIMIT", "the run reached --total-seconds; rerun with --resume to continue")
-        raise ExportError("EXPORT_FAILED", "Ghidra did not finish the export; see logs/analyzeHeadless.log")
+    scratch_base = local_batch._require_dir(args.scratch_dir, "scratch directory")
+    with tempfile.TemporaryDirectory(prefix="spt-verbose-", dir=scratch_base) as scratch:
+        root = Path(scratch)
+        os.chmod(root, 0o700)
+        (root / "input").mkdir()
+        target = root / "input" / args.file.name
+        # Stage and hash the binary before the export directory exists, so a bad input leaves nothing.
+        sha256 = local_batch._stage_binary(args.file, target, args.max_file_mib)
+        program = {"name": args.file.name, "sha256": sha256, "size": target.stat().st_size}
+        expected = identity(program=program, kinds=kinds, function_seconds=args.function_seconds,
+                            analysis=not args.no_analysis, analysis_seconds=args.analysis_seconds,
+                            build_sha256=runtime.build_id(), ghidra=_ghidra_version(),
+                            reader_candidate=candidate())
+        if not args.resume:
+            try:
+                output.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ExportError("TARGET_EXISTS", "--output already exists; use --resume or a new name") from None
+        with _locked(output):
+            fresh = not args.resume or not any(output.iterdir())
+            if fresh:
+                runs = [{"started": run_started, "options": options, "resumed_from": None, "analysis": None}]
+                write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=1,
+                                       runs=runs, analysis=None)
+            try:
+                return _run_locked(args, root=root, target=target, output=output, kinds=kinds,
+                                   expected=expected, options=options, program=program,
+                                   run_started=run_started, started=started, fresh=fresh)
+            except Exception as exc:
+                stopped = isinstance(exc, ExportError) and exc.code in ("STOPPED", "TIME_LIMIT")
+                with suppress(OSError):
+                    heartbeat(output, "stopped" if stopped else "failed", run_started, started)
+                raise
+
+
+def _run_locked(args, *, root: Path, target: Path, output: Path, kinds, expected: dict, options: dict,
+                program: dict, run_started: str, started: float, fresh: bool) -> dict:
+    data = load_checkpoint(output) if fresh else prepare_resume(output, expected)
+    if data["state"] == "complete":
+        # Stopped after the last checkpoint but before the manifest: only finish.
+        return _finish(output, args, expected=expected, options=options, program=program,
+                       run_started=run_started, started=started)
+    runs = data["runs"]
+    if not fresh:
+        runs = runs + [{"started": run_started, "options": options, "resumed_from": dict(data["next"]),
+                        "analysis": None}]
+    sequence = data["sequence"]
+    analysis = data["analysis"]
+    with suppress(FileNotFoundError):
+        (output / ".progress.json").unlink()
+    (output / "logs").mkdir(mode=0o700, exist_ok=True)
+    log = output / "logs" / "analyzeHeadless.log"
+    scripts = root / "scripts"
+    scripts.mkdir()
+    (scripts / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
+    env = local_batch._child_env(root)
+    project = output / PROJECT
+
+    if data["state"] == "analysis":
+        if not fresh:
+            sequence += 1
+            write_early_checkpoint(output, expected=expected, kinds=kinds, state="analysis", sequence=sequence,
+                                   runs=runs, analysis=None)
+        # Whatever a stopped analysis left behind is incomplete; start the project again.
+        if project.is_symlink() or project.is_file():
+            project.unlink()
+        elif project.exists():
+            shutil.rmtree(project)
+        project.mkdir(mode=0o700)
+        status = root / "analysis-status.txt"
+        config = root / "analysis.properties"
+        config.write_bytes(_properties({"mode": "analysis", "status": str(status)}))
+        command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-import", str(target)]
+        if args.no_analysis:
+            command.append("-noanalysis")
+        command += ["-analysisTimeoutPerFile", str(args.analysis_seconds), "-max-cpu", str(args.max_cpu),
+                    "-scriptPath", str(root / "scripts"), "-postScript", SCRIPT.name, str(config)]
+        step = time.monotonic()
+        heartbeat(output, "analysis", run_started, started)
+        _run_ghidra(command, env, root, log, output=output, phase="analysis", run_started=run_started,
+                    started=started, heartbeat_seconds=args.heartbeat_seconds,
+                    hard_deadline=step + args.analysis_seconds + ANALYSIS_GRACE_SECONDS,
+                    late=ExportError("TIME_LIMIT", "import and analysis ran far past --analysis-seconds; "
+                                                   "rerun with --resume to analyze again"))
+        outcome = _outcome(status)
+        require(len(outcome) == 2 and outcome[0] == "analyzed" and outcome[1] in ("true", "false")
+                and _project_saved(output), "EXPORT_FAILED",
+                "Ghidra did not finish import and analysis; see logs/analyzeHeadless.log, then resume")
+        seconds = int(time.monotonic() - step)
+        analysis = {"timed_out": outcome[1] == "true", "seconds": seconds, "finished": _now()}
+        runs[-1] = {**runs[-1], "analysis": {"timed_out": analysis["timed_out"], "seconds": seconds}}
+        sequence += 1
+        write_early_checkpoint(output, expected=expected, kinds=kinds, state="analyzed", sequence=sequence,
+                               runs=runs, analysis=analysis)
+        data = {**data, "state": "analyzed"}
+
+    _clear_project_locks(project)
+    status = root / "status.txt"
+    config = root / "export.properties"
+    step = time.monotonic()
+    deadline_ms = int(time.time() * 1000) + args.total_seconds * 1000
+    resume = data if data["state"] in ("running", "stopped") else None
+    config.write_bytes(_properties(script_config(
+        output=output.resolve(), status=status, kinds=kinds, args=args, deadline_ms=deadline_ms,
+        expected=expected, runs=runs, analysis=analysis, sequence=sequence, resume=resume)))
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", program["name"],
+               "-noanalysis", "-readOnly", "-max-cpu", str(args.max_cpu),
+               "-scriptPath", str(root / "scripts"), "-postScript", SCRIPT.name, str(config)]
+    heartbeat(output, "export", run_started, started)
+    _run_ghidra(command, env, root, log, output=output, phase="export", run_started=run_started,
+                started=started, heartbeat_seconds=args.heartbeat_seconds,
+                hard_deadline=step + args.total_seconds + args.function_seconds + STOP_GRACE_SECONDS,
+                late=ExportError("TIME_LIMIT", "the run passed its time limit; rerun with --resume to continue"))
+    outcome = _outcome(status)
+    state = outcome[0] if outcome else None
+    if state == "complete":
+        return _finish(output, args, expected=expected, options=options, program=program,
+                       run_started=run_started, started=started)
+    if state == "mismatch":
+        raise ExportError("CHECKPOINT_MISMATCH",
+                          "the analyzed program differs from the checkpoint; start a new export")
+    if state == "stopped":
+        raise ExportError("TIME_LIMIT", "the run reached --total-seconds; rerun with --resume to continue")
+    raise ExportError("EXPORT_FAILED", "Ghidra did not finish the export; see logs/analyzeHeadless.log, then resume")
+
+
+def _finish(output: Path, args, *, expected: dict, options: dict, program: dict, run_started: str,
+            started: float) -> dict:
+    # Checking a large export takes a while; keep the heartbeat going rather than look stopped.
+    def beat(progress):
+        heartbeat(output, "checking", run_started, started, progress=progress)
+
+    beat({"checked": 0, "records": None})
+    result = finalize(output, expected=expected, options=options, program=program, beat=beat,
+                      beat_seconds=args.heartbeat_seconds)
+    heartbeat(output, "finished", run_started, started)
+    return result
 
 
 def execute(args) -> dict:
