@@ -44,7 +44,8 @@ USER 0:0
 # Packages that the build scripts call. The base image has neither git nor find, for example. Many -devel and -static
 # packages are in PowerTools, which Rocky leaves disabled. The preset runner copies native-rpms.txt into its evidence,
 # so the list must include what is added here. With site repository files, dnf reads only those and checks every
-# signature. Pin an exact version as name-version, for example cmake-3.26.5.
+# signature. Pin an exact version as name-version, for example cmake-3.26.5. /opt/spt/native-repos.txt stays as
+# native-rocky8 wrote it.
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
     --mount=type=tmpfs,target=/run/site-dnf \
     set -- --enablerepo=powertools \

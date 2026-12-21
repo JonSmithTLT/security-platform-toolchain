@@ -479,10 +479,13 @@ def check_offline_rebuild(runner):
     (site / "site-ca.pem").write_text(f"{secret}\n")
 
     offline = f"localhost/spt-native-offline:{token}"
-    project = f"{offline}-project"
+    project, local_base = f"{offline}-project", f"{offline}-base"
     context = runner.project("offline-context", runner.me, EXAMPLES / "native-project-image")
-    recipe = ("--file", str(ROOT / "images/c-cpp-analysis/Dockerfile.rocky8"), "--build-arg", f"ROCKY_IMAGE={base}")
+    recipe = ("--file", str(ROOT / "images/c-cpp-analysis/Dockerfile.rocky8"),
+              "--build-arg", f"ROCKY_IMAGE={local_base}")
     try:
+        # The base under another name, as a copy from a local registry would have.
+        subprocess.run([runner.engine, "tag", base, local_base], check=True, timeout=60)
         print("Rebuilding the image without network access", flush=True)
         built = offline_build(runner, *recipe, "--build-context", f"site-repos={site}", "--tag", offline, str(ROOT))
         require(built.returncode == 0, f"offline image\n{built.stdout[-3000:]}")
@@ -491,7 +494,7 @@ def check_offline_rebuild(runner):
         require(rebuilt == listed, f"the packages differ: {set(rebuilt) ^ set(listed)}")
         repos = image_text(runner, offline, "/opt/spt/native-repos.txt")
         require(repos == f"offline file:///run/site-repos/{folder}\n", f"native-repos.txt: {repos}")
-        require(image_text(runner, offline, "/opt/spt/native-base.txt") == f"{base}\n", "native-base.txt")
+        require(image_text(runner, offline, "/opt/spt/native-base.txt") == f"{local_base}\n", "native-base.txt")
         require_no_leak(runner, offline, secret, {folder: "opt/spt/native-repos.txt"})
 
         print("Building the example project image without network access", flush=True)
@@ -531,7 +534,7 @@ def check_offline_rebuild(runner):
         require(failed.returncode != 0 and "Unable to find a match: valgrind" in failed.stdout,
                 f"the image did not stop at a missing package\n{failed.stdout[-3000:]}")
     finally:
-        for name in (offline, project):
+        for name in (offline, project, local_base):
             subprocess.run([runner.engine, "image", "rm", *(["--no-prune"] if runner.engine == "docker" else []),
                             name], capture_output=True, timeout=120)
 

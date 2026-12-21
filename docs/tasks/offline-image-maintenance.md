@@ -5,9 +5,9 @@ machine with no internet. You need a Rocky Linux 8 mirror with BaseOS, AppStream
 registry, and this repository's source snapshot. Run from Bash on Linux x86-64 with Docker 23 or later. The examples
 use `registry.example.internal` and `mirror.example.internal`: use your own names.
 
-- **The recipes need BuildKit**, which Docker 23 and later use by default, or `podman build`, which takes the same
-  options. The legacy builder (`DOCKER_BUILDKIT=0`) cannot read them. Neither recipe has a `# syntax=` line, so the
-  build fetches no frontend image.
+- **The recipes need BuildKit**, which Docker 23 and later use by default. The legacy builder (`DOCKER_BUILDKIT=0`)
+  cannot read them. Neither recipe has a `# syntax=` line, so the build fetches no frontend image.
+  `podman build` has the same `--build-context` option: see [what is tested](#what-is-tested).
 - **The mirror must keep its module metadata** (`modules.yaml`, which `reposync --download-metadata` copies). `clang`,
   `lld` and `llvm` come from the `llvm-toolset` module. From a repository without it, dnf refuses them with
   `No available modular metadata for modular package`.
@@ -62,8 +62,8 @@ docker tag docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fe
 docker push registry.example.internal/rockylinux:8.10
 ```
 
-**Pin the digest that your registry reports**, not the public one. The public digest names a list of images for
-several platforms. `docker push` stores only the image for this machine, under a digest of its own.
+**Pin the digest that your registry reports.** It can differ from the public one: the public digest names a list of
+images for several platforms, and `docker push` stores only the image for this machine.
 
 ## Rebuild the build image
 
@@ -90,8 +90,9 @@ docker run --rm --network=none --entrypoint cat "$image" \
 ```
 
 - `native-base.txt` is the `ROCKY_IMAGE` that the build was given. It names a digest only if you pinned one.
-  The build checks that the base matches a pinned digest.
-- `native-repos.txt` has one line for each repository: its id and URL.
+  The engine checks that the base matches a pinned digest when it fetches it.
+- `native-repos.txt` has one line for each repository: its id and URL. It describes the build image's own dnf run:
+  a project image keeps it unchanged.
 - `native-rpms.txt` is the [package list](package-list.md).
 
 ## Check for updates against the mirror
@@ -180,8 +181,8 @@ The [Native qualification workflow](../../.github/workflows/native-qualification
 `python3.11 scripts/qualify_native_build.py --engine docker --offline-rebuild "$image"`. It places exactly the
 image's packages, with their module metadata, in a local `file://` repository, and then:
 
-- rebuilds the build image with `--network=none`, and requires the same `native-rpms.txt` and the Rocky key, although
-  the repository file says `gpgcheck=0`;
+- rebuilds the build image with `--network=none`, from the base under a local name, and requires the same
+  `native-rpms.txt` and the Rocky key, although the repository file says `gpgcheck=0`;
 - builds the example project image on it the same way, with wheels from a local directory;
 - searches every file of every layer, the history and the configuration of both images for a user name, a password,
   a CA file and a second, unused repository in the site's files. Only the local path may appear, in `native-repos.txt`;
