@@ -47,7 +47,13 @@ class PrivateLog:
 
     def __init__(self, path):
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-        self.file = os.fdopen(os.open(path, flags, 0o600), "wb", buffering=0)
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError:
+            raise ReaderError("TARGET_EXISTS") from None
+        except OSError:
+            raise ReaderError("OUTPUT_UNWRITABLE") from None
+        self.file = os.fdopen(descriptor, "wb", buffering=0)
         self.written = self.dropped = 0
 
     def write(self, data):

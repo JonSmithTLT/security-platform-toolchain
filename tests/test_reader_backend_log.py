@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from commands.ghidra_reader import config, service, snapshot, transport
+from commands.ghidra_reader import config, responses, service, snapshot, transport
 from test_reader_transport import settings
 
 
@@ -41,13 +41,15 @@ def test_new_private_bounded_file(tmp_path, monkeypatch):
     assert data.startswith(b"backend-err: first line\nbackend-err: second half\n")
     assert len(data.split(b"\nspt:")[0]) == 60
     assert data.endswith(b"bytes not kept, the log reached its limit\n")
-    # Never replace or follow an existing entry.
-    with pytest.raises(FileExistsError):
+    # Never replace or follow an existing entry, and fail with a reader code.
+    with pytest.raises(config.ReaderError, match="TARGET_EXISTS"):
         transport.PrivateLog(path)
     (tmp_path / "link").symlink_to(tmp_path / "elsewhere")
-    with pytest.raises(OSError):
+    with pytest.raises(config.ReaderError, match="TARGET_EXISTS"):
         transport.PrivateLog(tmp_path / "link")
     assert not (tmp_path / "elsewhere").exists()
+    with pytest.raises(config.ReaderError, match="OUTPUT_UNWRITABLE"):
+        transport.PrivateLog(tmp_path / "missing" / "backend.log")
 
 
 def test_backend_output_goes_to_the_log_only_when_asked(tmp_path, monkeypatch):
@@ -149,3 +151,21 @@ def test_log_is_closed_after_a_failed_session(tmp_path, monkeypatch):
         asyncio.run(service.run(tmp_path, args))
     assert isinstance(seen[0], transport.PrivateLog) and seen[0].file.closed
     assert (tmp_path / "raw").read_bytes() == b""
+    # A log that cannot be opened fails with a reader code before any connection.
+    seen.clear()
+    with pytest.raises(config.ReaderError, match="TARGET_EXISTS"):
+        asyncio.run(service.run(tmp_path, args))
+    assert seen == []
+
+
+def test_cli_read_keeps_the_reason_of_a_failed_open():
+    class Reader:
+        async def dispatch(self, tool, arguments):
+            return responses.response("open_program", error="UPSTREAM_FAILED", reason="mcp_tool_error",
+                                      session="open")
+
+    args = SimpleNamespace(repository="Weather", path="/a", revision=1, offset=0, limit=10)
+    result = asyncio.run(service.read_page(Reader(), args))
+    assert result["status"] == "error" and result["tool"] == "functions"
+    assert result["error"] == {"code": "UPSTREAM_FAILED", "reason": "mcp_tool_error"}
+    responses.validate_result("functions", result)
