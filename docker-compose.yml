@@ -88,6 +88,11 @@ services:
   osv-scanner:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-osv-scanner:${TAG:-latest}
+    network_mode: none
+    volumes:
+      - workspace:/workspace
+      - artifacts:/artifacts
+      - ${OSV_DB_DIR:-./data-bundles/sources/osv}:/osv-db:ro
     build:
       context: .
       dockerfile: images/osv-scanner/Dockerfile

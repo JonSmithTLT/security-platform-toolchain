@@ -34,9 +34,13 @@ def expect(report, **fields):
         require(type(actual) is type(value) and actual == value, f"expected {key}={value}")
 
 
+# These fixtures deliberately produce failed jobs.
+EXPECTED_FAILURES = ("secrets", "replay-runner", "osv-scanner")
+
+
 def expected_exit_code(name):
-    # The secrets wrapper exits 10 when it finds secrets. Every other fixture exits 0.
-    return 10 if name == "secrets" else 0
+    # The secrets and osv-scanner wrappers exit 10 on findings. Every other fixture exits 0.
+    return 10 if name in ("secrets", "osv-scanner") else 0
 
 
 def check_report(path, job_id, tool, status, exit_code=0):
@@ -48,7 +52,7 @@ def check_report(path, job_id, tool, status, exit_code=0):
 
 
 def check_fixture(name, root, report):
-    # These two existing negative controls deliberately produce failed jobs.
+    # The negative controls deliberately produce failed jobs.
     # An arbitrary failure, empty result or nonzero wrapper exit is never enough.
     if name == "secrets":
         hits = read(root / "results/secrets/raw/gitleaks.json")
@@ -57,6 +61,15 @@ def check_fixture(name, root, report):
         ), "missing the expected synthetic file match")
         require(all(hit.get("Secret") == "REDACTED" for hit in hits), "unredacted secret in the report")
         expect(report, finding_count=len(hits), exit_code=10, gitleaks_state="ran", gitleaks_dir_state="ran")
+    elif name == "osv-scanner":
+        raw = read(root / "results/osv-scanner/raw/osv-scanner.json")
+        ids = [group["ids"] for row in raw["results"] for package in row["packages"] for group in package["groups"]]
+        require(ids == [["SPT-SMOKE-0001"]], "missing the expected fixture advisory")
+        result = read(root / "results/osv-scanner/tool-result.json")
+        finding, = result["findings"]
+        expect(finding, rule_id="SPT-SMOKE-0001", severity="high", location={"file": "requirements.txt"})
+        expect(report, exit_code=10, osv_scanner_exit_code=1, package_count=1, affected_package_count=1,
+               vulnerability_count=1, db_layout="osv-scanner", db_ecosystems="PyPI")
     elif name == "diff-impact":
         impact = read(root / "results/diff-impact/raw/impact.json")
         names = impact["changed_files"]
@@ -153,7 +166,7 @@ def check(name, root, output, image):
     ], check=True)
     check_validation(root, output, validator_id, name)
     check_manifest(root, job_id)
-    status = "failure" if name in ("secrets", "replay-runner") else "success"
+    status = "failure" if name in EXPECTED_FAILURES else "success"
     report = check_report(root / "job-report.json", job_id, TOOL_ALIASES.get(name, name), status,
                           expected_exit_code(name))
     check_fixture(name, root, report)

@@ -47,6 +47,14 @@
       "prBodyNotes": [
         "Update `GRYPE_SHA256` in `images/image-scanner/Dockerfile` from the release's checksums file. The image build fails until it matches."
       ]
+    },
+    {
+      "matchDepNames": [
+        "google/osv-scanner"
+      ],
+      "prBodyNotes": [
+        "Update `OSV_SCANNER_SHA256` in `images/osv-scanner/Dockerfile` from the release's `osv-scanner_SHA256SUMS` file. The image build fails until it matches. Check that the offline database layout and exit codes in `images/osv-scanner/README.md` still hold."
+      ]
     }
   ],
   "customManagers": [
