@@ -42,7 +42,7 @@ The command copies the fixture into `--out`, which must be empty or missing. It 
 - `observed.json`: what each scenario printed and how it ended;
 - `commands.json`: the compiler and linker commands.
 
-With Podman, add `--engine podman`. Paths in the debug information start with `/trace-bench`, so two builds in
+For Podman, `--engine podman` is provided but has not been tested yet. Paths in the debug information start with `/trace-bench`, so two builds in
 different folders give the same bytes.
 
 ## The oracle
