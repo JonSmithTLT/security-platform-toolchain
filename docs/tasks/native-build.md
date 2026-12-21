@@ -196,3 +196,7 @@ the entrypoint (they bypass the checks above), and real project libraries.
 The [sample multi-module project](../../examples/sample-multimodule-project/README.md) has the shape of a team's
 build: modules with their own CMake files, static libraries in a shared library, a static zlib, CMock mocks and
 Valgrind. Its script builds it in a root image and in a project image in build mode, and compares the build folders.
+
+The [trace bench](../../examples/trace-bench/README.md) also compiles in build mode. It builds small C programs at
+`-O0` and `-O2` and records which function and callers produce each log line, error code and crash, to score
+answers to tracing questions.
