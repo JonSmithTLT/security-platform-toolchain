@@ -22,6 +22,11 @@ wheel. The source server needs the Python SDK without that bridge, Ghidra
 or Java. The [reader profile](../../commands/ghidra_reader/profile.py)
 specifies the two Linux wheel platforms below.
 
+The [`source-search` component](source-component.md#connect-an-agent)
+carries `commands/source_mcp.py` from revision 2, but no wheels. For a
+receiver with that component, skip the `git archive` line, list only
+`sdk.lock wheels/*.whl` in `SHA256SUMS`, and send the SDK alone.
+
 ```bash
 set -euo pipefail
 git archive HEAD -- commands/source_mcp.py docs/tasks/source-agent.md |
@@ -69,7 +74,9 @@ pip=("$py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir)
 Expect `pip check` to report no broken requirements. The tested interface
 targets `mcp==1.28.1` and `jsonschema==4.26.0`.
 Register this command as a **stdio** server in your client. Use the delivery
-root as the working directory. Substitute actual values in argument arrays.
+root as the working directory, or with the component, the active reader
+directory that `source_dir` prints. Substitute actual values in argument
+arrays.
 
 ```bash
 "$py" -E -B -m commands.source_mcp --repo "$repo" --repository spt-meter --commit "$b"

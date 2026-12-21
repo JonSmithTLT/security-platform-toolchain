@@ -5,7 +5,8 @@ what did that line say in this revision?” You need Linux x86-64, Bash,
 CPython 3.11, Git in `/usr/bin` or `/bin`, GNU coreutils and a writable
 `/tmp`. The installed reader needs no network, container, wheel or graph.
 It reports text matches. A match by itself cannot establish a call or
-prove that code ran.
+prove that code ran. The optional [agent server](#connect-an-agent)
+needs the MCP Python SDK, which this component does not carry.
 
 ## Start each visit here
 
@@ -35,7 +36,7 @@ reply = json.load(sys.stdin)
 if reply["status"] != "ok":
     raise SystemExit(reply["error"]["message"])
 task = reply["result"]["active"].get("source-search")
-if not task or task["version"] != 1:
+if not task or task["version"] != 2:
     raise SystemExit("Select source-search or open the guide for its active version.")
 print(task["path"])
 '
@@ -147,11 +148,26 @@ Review unrelated components before applying. Reopen the active guide and
 repeat the sample. The launcher's `rollback` command reviews restoring the
 previous selection as a whole. Project data stays separate.
 
+## Connect an agent
+
+Revision 2 adds `commands/source_mcp.py`. It is a read-only stdio MCP
+server with one tool, `search_source`, for one repository at one commit.
+Attach only clients allowed to see all searchable text at that commit.
+The server needs `mcp==1.28.1` and `jsonschema==4.26.0` in a separate
+CPython 3.11 environment. This component carries no wheels. Ask the
+sender for the SDK lock and wheels from the SPT guide
+`docs/tasks/source-agent.md` and install them offline as it shows. Set
+`py` to that environment's Python. Register the server in the client
+with the path printed by `source_dir` as its working directory and the
+same project values as above:
+`"$py" -E -B -m commands.source_mcp --repo "$project" --repository "$project_id" --commit "$revision"`.
+
 ## Prepare the delivery on the sender
 
 Use a clean, trusted SPT source root. The fixture helper creates a small
 local Git history with fixed author, time and files. Only its bundle, the
-two reader modules, this guide and the license enter the component.
+two reader modules, the agent server, this guide and the license enter
+the component.
 
 ```bash
 set -euo pipefail
@@ -161,7 +177,7 @@ src="$work/source"
 task="$src/source-search"
 mkdir -p "$task"
 cp --parents -- LICENSE commands/source_git.py commands/source_search.py \
-    docs/tasks/source-component.md "$task/"
+    commands/source_mcp.py docs/tasks/source-component.md "$task/"
 python3.11 -B -E -s -S - "$task/meter.bundle" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
@@ -176,7 +192,7 @@ PY
 cat > "$src/components.json" <<'JSON'
 {
   "source-search": {
-    "version": 1, "title": "Find exact text and cite the Git commit, file and line",
+    "version": 2, "title": "Find exact text and cite the Git commit, file and line",
     "requires": {}, "guide": "docs/tasks/source-component.md"
   }
 }

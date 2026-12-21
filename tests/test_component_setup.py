@@ -85,6 +85,7 @@ def test_component_text_is_identical_in_lf_and_crlf_git_archives(tmp_path):
         "schemas/job-report.schema.json", "schemas/tool-result.schema.json", "schemas/artifact-manifest.schema.json",
         "examples/validate-job-report/valid/job-report.json", "examples/validate-job-report/invalid/job-report.json",
         "docs/tasks/source-component.md", "commands/source_git.py", "commands/source_search.py",
+        "commands/source_mcp.py",
     )
 
     def git(*args):

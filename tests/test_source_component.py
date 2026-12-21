@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from test_component_setup import ROOT, digest, entry, invoke, package, select
 
 GUIDE = "docs/tasks/source-component.md"
 ID = "source-search"
+VERSION = 2
 
 
 def blocks(path):
@@ -51,7 +53,8 @@ def receiver(tmp_path):
     specs = json.loads((media / "catalog.json").read_bytes())["components"]
     assert set(specs) == {ID} and specs[ID]["requires"] == {}
     assert set(specs[ID]["files"]) == {
-        "LICENSE", GUIDE, "meter.bundle", "commands/source_git.py", "commands/source_search.py"}
+        "LICENSE", GUIDE, "meter.bundle", "commands/source_git.py", "commands/source_search.py",
+        "commands/source_mcp.py"}
     return home, launcher, home / "active files", [media, "--sha256", result["sha256"]]
 
 
@@ -63,7 +66,7 @@ def approve(launcher, args, changes):
 
 def test_detached_reader_distinguishes_files_and_reopens_exact_lines(receiver):
     home, launcher, root, incoming = receiver
-    approve(launcher, select("init", root, incoming, ID), {ID: [None, 1]})
+    approve(launcher, select("init", root, incoming, ID), {ID: [None, VERSION]})
     incoming[0].rename(home / "detached")
     task = invoke("tasks", "--root", root, launcher=launcher)["active"][ID]
     assert "Check two commits" in task["next_step"]
@@ -103,6 +106,13 @@ def test_detached_reader_distinguishes_files_and_reopens_exact_lines(receiver):
     match = json.loads(exact)["result"]
     assert match["query"] == "  return "
     assert [(item["line"], item["text"]) for item in match["records"]] == [(2, "  return ")]
+    # The agent server ships without the SDK. It checks the selection, then names what is missing.
+    server = subprocess.run(
+        [sys.executable, "-B", "-E", "-s", "-S", "-m", "commands.source_mcp", "--repo", str(repo),
+         "--repository", "app", "--commit", revision],
+        cwd=task["path"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    assert server.returncode == 1 and not server.stdout
+    assert json.loads(server.stderr) == {"status": "error", "error": {"code": "MISSING_MCP_DEPENDENCIES"}}
     assert invoke("tasks", "--root", root, launcher=launcher)["active"][ID] == task
 
 
@@ -113,16 +123,16 @@ def test_add_only_the_reader_and_refuse_a_stale_or_damaged_installation(receiver
     existing[0].rename(home / "first drive detached")
     add = select("update", root, incoming, ID)
     preview = invoke(*add, launcher=launcher)
-    active = approve(launcher, add, {ID: [None, 1]})
+    active = approve(launcher, add, {ID: [None, VERSION]})
     assert active["active"]["other"] == original["active"]["other"]
     task = active["active"][ID]
     start = blocks(Path(task["guide"]))[0]
-    previous = approve(launcher, ["rollback", "--root", root], {ID: [1, None]})
+    previous = approve(launcher, ["rollback", "--root", root], {ID: [VERSION, None]})
     assert previous["active"] == original["active"]
     assert Path(task["path"]).is_dir()
     run(home, start, launcher, root, error="Select source-search")
     invoke(*add, "--apply", preview["plan_sha256"], launcher=launcher, error="STALE_PLAN")
-    approve(launcher, add, {ID: [None, 1]})
+    approve(launcher, add, {ID: [None, VERSION]})
     incoming[0].rename(home / "second drive detached")
     module = Path(task["path"]) / "commands/source_search.py"
     data = module.read_bytes()
