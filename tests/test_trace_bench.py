@@ -68,6 +68,7 @@ def test_scorer_matches_the_hand_written_answers():
     ("mcp__ghidra__import_data_types", True),
     ("mcp__ghidra__modify_struct_field", True),
     ("Reanalyze", True),
+    ("mcp__ghidra__reanalyze_program", True),
     ("mcp__ghidra__decompile_function", False),
     ("ghidra.get_xrefs_to", False),
     ("list_functions", False),
@@ -197,8 +198,11 @@ def test_seed_text_is_never_stored_as_plain_text():
 
 def repository_files():
     """Files in git's index. Outside a git checkout, such as an unpacked archive, every file but build output."""
-    result = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True)
-    if result.returncode == 0 and result.stdout:
+    try:
+        result = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True)
+    except OSError:
+        result = None
+    if result is not None and result.returncode == 0 and result.stdout:
         return [ROOT / name for name in result.stdout.decode("utf-8").split("\0") if name]
     files = []
     for directory, folders, names in os.walk(ROOT):

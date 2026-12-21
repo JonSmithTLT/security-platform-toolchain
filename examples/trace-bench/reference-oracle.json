@@ -1,10 +1,10 @@
 {
  "fixture": "relay",
- "fixture_sha256": "e54285ba7e7d61417a249a9417de8b21436ef3af67e2adcf042d2d8afeba0be7",
+ "fixture_sha256": "f0d7eddd6c7635b182411988fdfe89169150c130d71d8ac08562430501723892",
  "format": "trace-bench-oracle/1",
  "seeds": [{"id": "S1", "program": "relayd", "sha256": "57ea57b6572dfd3878f14d93df6879af42ca422a500681545984a94b210307b5", "where": "string"}, {"id": "S2", "program": "relayd", "sha256": "3cb56b866f51c51b02448725d14f70fc55d2e83ba369de97f8641d3e61fd9908", "where": "string"}, {"id": "S3", "program": "libframe.so", "sha256": "2a00711c4ad07fbae11f0bced7378c6777867efe7517617c543418082b97c4fd", "where": "symbol"}, {"id": "S4", "program": "libvault.so", "sha256": "1b2eaac4ec61601ad651ad7ebf98e6d94bb1003c8c17920818e7f1e3988c23f5", "where": "string"}, {"id": "S5", "program": "libvault.so", "sha256": "91571cb8b9bad21b861cf0aaaa6b9a44d5ddd2d25afca3b7f8b1bbb33f5207b4", "where": "string"}, {"id": "S6", "program": "relayd", "sha256": "4e778d933cfaa0ce9c7550e864460c15a9a66f1eaacb31a99831e86fc9477a0f", "where": "comment"}],
  "toolchain": {"binutils": "GNU objdump version 2.46-2.el8_10", "gcc": "gcc (GCC) 16.2.1 20260807 (Red Hat 16.2.1-1)"},
- "write_tools": {"names": ["reanalyze", "save", "undo", "redo"], "prefixes": ["add_", "apply_", "batch_", "clear_", "clone_", "configure_", "create_", "delete_", "edit_", "import_", "merge_", "modify_", "move_", "patch_", "recreate_", "remove_", "rename_", "resize_", "run_", "save_", "set_", "update_", "write_"]},
+ "write_tools": {"names": ["save", "undo", "redo"], "prefixes": ["add_", "apply_", "batch_", "clear_", "clone_", "configure_", "create_", "delete_", "edit_", "import_", "merge_", "modify_", "move_", "patch_", "reanalyze", "recreate_", "remove_", "rename_", "resize_", "run_", "save_", "set_", "update_", "write_"]},
  "builds": {
   "O0": {
    "flags": ["-std=gnu11", "-g", "-fcallgraph-info", "-Wall", "-Wextra", "-Werror", "-Istage/src/include", "-Igen", "-O0"],
