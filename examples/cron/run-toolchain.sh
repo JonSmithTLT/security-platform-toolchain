@@ -80,20 +80,6 @@ _run spt-c-cpp-analysis || true
 # ── Report ─────────────────────────────────────────────────────────────────
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Artifacts written to ${ARTIFACTS}"
 
-# Optionally upload to Nexus
-if [[ -n "${NEXUS_URL:-}" ]]; then
-    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Uploading artifacts to Nexus"
-    docker run --rm \
-        -e JOB_ID="${JOB_ID}" \
-        -e GITNEXUS_MODE=upload \
-        -e NEXUS_URL="${NEXUS_URL}" \
-        -e NEXUS_USER="${NEXUS_USER:-}" \
-        -e NEXUS_PASS="${NEXUS_PASS:-}" \
-        -e NEXUS_REPO="${NEXUS_REPO:-spt-artifacts}" \
-        -v "${ARTIFACTS}:/artifacts" \
-        "${REGISTRY}/spt-gitnexus:${TAG}"
-fi
-
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] SPT cron run ${JOB_ID} complete"
 # Report the secret scan result to cron: 0 clean, 10 secrets found, 20 did not scan.
 exit "${secrets_status}"

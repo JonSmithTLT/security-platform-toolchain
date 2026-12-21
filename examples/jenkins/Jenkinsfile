@@ -35,14 +35,9 @@ pipeline {
                 sh 'mkdir -p "${ARTIFACTS}"'
                 // Clone target repository into workspace/src
                 sh '''
-                    docker run --rm \
-                        -e JOB_ID="${JOB_ID}" \
-                        -e GIT_REPO="${TARGET_REPO}" \
-                        -e GIT_REF="${GIT_REF}" \
-                        -e GITNEXUS_MODE=clone \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        -v "${WORKSPACE}/src:/workspace" \
-                        "${SPT_REGISTRY}/spt-gitnexus:${SPT_TAG}"
+                    rm -rf "${WORKSPACE}/src"
+                    git clone --quiet -- "${TARGET_REPO}" "${WORKSPACE}/src"
+                    git -C "${WORKSPACE}/src" checkout --quiet "${GIT_REF}"
                 '''
             }
         }
