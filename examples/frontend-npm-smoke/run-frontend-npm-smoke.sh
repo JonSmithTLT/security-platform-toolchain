@@ -62,7 +62,7 @@ import * as Tooltip from "@radix-ui/react-tooltip";
 import * as Toast from "@radix-ui/react-toast";
 
 const schema = z.object({ name: z.string() });
-schema.parse({ name: "revelations" });
+schema.parse({ name: "example" });
 new QueryClient();
 create(() => ({ selected: nanoid() }));
 clsx("a", { b: true });

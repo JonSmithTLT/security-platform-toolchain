@@ -1,7 +1,7 @@
 # Frontend Node Toolchain and Dependency Cache
 
 This lane builds a Node 22 frontend dependency/toolchain image for the Phase 9
-REVELATIONS operational UI. It is a transport artifact for air-gapped frontend
+operational UI of the downstream web application. It is a transport artifact for air-gapped frontend
 development and CI, not a mandate that every downstream image install every
 package.
 

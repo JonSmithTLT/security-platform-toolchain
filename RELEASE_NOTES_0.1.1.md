@@ -82,7 +82,7 @@ See `KNOWN_LIMITATIONS.md` for current limitations. The short version:
 Before publishing, run:
 
 ```bash
-export REGISTRY=registry.internal/revelations-security-platform
+export REGISTRY=registry.internal/security-platform
 export TAG=0.1.1
 export DATA_DIR=data-bundles/sources
 

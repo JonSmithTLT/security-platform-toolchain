@@ -1,7 +1,7 @@
 # frontend-node-toolchain
 
 Node 22 frontend toolchain and npm dependency-cache artifact for the Phase 9
-REVELATIONS operational UI.
+operational UI of the downstream web application.
 
 This image is intended for connected-side build/promotion and air-gap transfer.
 It carries:

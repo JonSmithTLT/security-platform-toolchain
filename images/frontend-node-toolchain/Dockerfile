@@ -1,5 +1,5 @@
 # images/frontend-node-toolchain/Dockerfile
-# Node 22 frontend dependency/cache carrier for the Phase 9 REVELATIONS UI.
+# Node 22 frontend dependency/cache carrier for the Phase 9 UI of the downstream web application.
 # This is both a toolchain image and a transport artifact for offline npm cache
 # contents, package manifests, lockfile, checksums, and manifest metadata.
 
