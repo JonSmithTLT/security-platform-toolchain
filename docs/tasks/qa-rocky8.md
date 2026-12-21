@@ -25,7 +25,7 @@ On the measured Rocky Linux 8.10 builder, rootless Podman 4.9 committed layers t
 
 ## Optional QA commands (`qa-native`)
 
-- **`triage-log`** (`27`): Deterministic parser for ASan, UBSan, TSan, MSan, Valgrind, and signal crash logs. Distinguishes `parsed`, `malformed` (empty / binary null bytes), and `unrecognized`. Emits an explicit `reproduction` object (`not_attempted`, `reproduced`, `not_reproduced`, `timeout`, or `execution_error`). Never swallows reproduction failures with `|| true`. Scheduling and model-assisted review remain in **Revelations**, outside SPT.
+- **`triage-log`** (`27`): Deterministic parser for ASan, UBSan, TSan, MSan, Valgrind, and signal crash logs. Distinguishes `parsed`, `malformed` (empty / binary null bytes), and `unrecognized`. Emits an explicit `reproduction` object (`not_attempted`, `reproduced`, `not_reproduced`, `timeout`, or `execution_error`). Never swallows reproduction failures with `|| true`. Scheduling and model-assisted review remain in the downstream orchestrator, outside SPT.
 - **`replay`** (`28`): Replays every regular non-symlink file in `--cases` against `--target` (optional `--valgrind`). Emits a 1:1 entry per case in `replay-result.json`, distinguishing `fixed`, `still_repro`, and `environment_error` (including timeouts and zero-case directories).
 - **`fixtures`** (`29`): Supports `--mode deduplicate`, `--mode merge`, and `--mode minimise` (`afl-cmin`). Operates on copies, disambiguates filename collisions deterministically, and verifies input directory immutability via before/after SHA-256 manifests.
 
@@ -107,7 +107,7 @@ Both images run as non-root `1001:1001` with `--network=none --read-only --cap-d
 - **Loopback guardrail:** Non-loopback `--host` values are refused (`LOCAL_TARGET_ONLY`) unless `--allow-non-loopback` is explicitly supplied.
 - **Optional packet capture:** Passing `--pcap` attempts `tcpdump -i lo` and records `pcap_status: "unavailable_unprivileged"` cleanly when running without `CAP_NET_RAW`. Pass `--require-pcap` to fail explicitly if capture is unavailable.
 
-## Campaign lifecycle (Revelations / site supervision)
+## Campaign lifecycle (orchestrator / site supervision)
 
 Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"graceful_sigterm": true, "state_resume": true, "heartbeat_jsonl": true}`:
 
