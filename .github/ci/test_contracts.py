@@ -126,3 +126,46 @@ def test_nightly_qualification_schedules_match_docs():
                       section.group(1), re.MULTILINE)
     assert len(rows) == len(dict(rows))
     assert dict(rows) == {name: start for name, (_, start) in starts.items()}
+
+
+def test_version_currency_workflow_writes_only_the_issue():
+    # Read as text: the CI requirements have no YAML parser.
+    text = (ROOT / ".github/workflows/version-currency.yml").read_text(encoding="utf-8")
+    assert re.findall(r"^permissions:.*$", text, re.MULTILINE) == ["permissions: {}"]
+    # Every permission in the file: the report job reads, and only the issue job writes.
+    assert re.findall(r"^[ \t]+([a-z-]+):[ \t]*(read|write)\b", text, re.MULTILINE) == [
+        ("contents", "read"), ("issues", "write")]
+    _, _, body = text.partition("\njobs:\n")
+    assert body and "\njobs:\n" not in body
+    jobs = dict(re.findall(r"^  ([a-z-]+):\n((?:(?:    .*)?\n)*)", body, re.MULTILINE))
+    assert set(jobs) == {"report", "issue"}
+    issue = jobs["issue"]
+    assert re.findall(r"^    if:.*$", issue, re.MULTILINE) == [
+        "    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'"]
+    assert re.search(r"^    permissions:\n      issues: write\b.*\n    [a-z]", issue, re.MULTILINE)
+    assert "uses:" not in issue
+    assert re.search(r"^    permissions:\n      contents: read\n    [a-z]", jobs["report"], re.MULTILINE)
+
+
+def test_dependabot_ignores_only_the_planned_platform_moves():
+    text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+    ignored = {}
+    for block in re.split(r"^  - ", text, flags=re.MULTILINE)[1:]:
+        ecosystem = re.match(r"package-ecosystem: (\S+)\n", block)
+        directory = re.search(r"^    directory: (\S+)$", block, re.MULTILINE)
+        assert ecosystem and directory, block
+        rules = re.search(r"^    ignore:\n((?:      .*\n)+)", block, re.MULTILINE)
+        if rules:
+            entries = re.findall(r"^      - dependency-name: (\S+)\n        versions: (\[.*\])$",
+                                 rules.group(1), re.MULTILINE)
+            assert len(entries) == rules.group(1).count("dependency-name"), block
+            ignored[(ecosystem.group(1), directory.group(1))] = {
+                name: json.loads(versions) for name, versions in entries}
+        else:
+            assert "ignore:" not in block, block
+    assert ignored == {
+        ("docker", "/images/frontend-node-toolchain"): {
+            "library/node": ["~> 23.0", "~> 25.0", "~> 27.0", "~> 29.0"]},
+        ("docker", "/images/base"): {"library/rockylinux": [">= 9"]},
+        ("docker", "/images/python-runtime"): {"python": [">= 3.13"]},
+    }
