@@ -209,8 +209,13 @@ def _triage_segv(tmp_path: Path, name: str, **kwargs) -> tuple[dict, str, Path]:
     return triage, status, out
 
 
-def test_triage_runs_a_reproduced_crash_under_gdb(tmp_path, monkeypatch):
-    gdb = _fake_gdb(tmp_path, FAKE_GDB_STOP)
+@pytest.mark.parametrize(
+    "stop",
+    ["Program received signal SIGSEGV, Segmentation fault.", 'Thread 1 "campaign_lf" received signal SIGSEGV, Segmentation fault.'],
+)
+def test_triage_runs_a_reproduced_crash_under_gdb(tmp_path, monkeypatch, stop):
+    # gdb names the thread when the target has more than one, as libFuzzer targets do.
+    gdb = _fake_gdb(tmp_path, FAKE_GDB_STOP.replace("Program received signal SIGSEGV, Segmentation fault.", stop))
     monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (gdb,))
     assert qa_tools.find_gdb() == str(gdb)
     assert qa_tools.gdb_version() == "GNU gdb (Fake) 17.2"
@@ -222,7 +227,7 @@ def test_triage_runs_a_reproduced_crash_under_gdb(tmp_path, monkeypatch):
     # Only gdb's own backtrace, not the indented frames of the sanitizer report printed before the stop.
     assert [frame.split()[0] for frame in debugger["frames"]] == ["#0", "#1", "#2"]
     assert "spt_null_write" in debugger["top_frame"] and "campaign_bugs.h:83" in debugger["top_frame"]
-    assert (out / "raw" / "gdb.log").read_text(encoding="utf-8") == FAKE_GDB_STOP
+    assert stop in (out / "raw" / "gdb.log").read_text(encoding="utf-8")
     assert "- Debugger: captured (stopped on SIGSEGV)" in (out / "rep" / "triage.md").read_text(encoding="utf-8")
     args = (tmp_path / "gdb-args.txt").read_text(encoding="utf-8").splitlines()
     assert args[:2] == ["-nx", "-batch"] and args[-3:] == ["--args", str(tmp_path / "segv.sh"), str(tmp_path / "crash.input")]

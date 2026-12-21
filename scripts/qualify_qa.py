@@ -658,10 +658,10 @@ def qualify_gdb(engine: str, image: str, ws: Path, bin_dir: Path, summary: dict)
     proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
     output = proc.stdout.decode("utf-8", "replace")
     lines = output.splitlines()
-    stop = [line for line in lines if line.startswith("Program received signal ")]
+    stop = [line for line in lines if " received signal " in line and not line.startswith(" ")]
     frames = [line for line in lines if line.startswith("#0 ")]
     require(
-        stop == ["Program received signal SIGSEGV, Segmentation fault."]
+        len(stop) == 1 and stop[0].endswith(" received signal SIGSEGV, Segmentation fault.")
         and len(frames) == 1 and " spt_null_write () at " in frames[0] and "campaign_bugs.h:" in frames[0],
         f"gdb did not stop in spt_null_write: {output[-1200:]}",
     )

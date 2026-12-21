@@ -176,7 +176,8 @@ GDB_SETUP = (
     "set confirm off",
 )
 GDB_MAX_FRAMES = 64
-GDB_STOP_RE = re.compile(r"^Program received signal (SIG[A-Z0-9]+)", re.MULTILINE)
+# gdb names the thread when the target has more than one, as libFuzzer targets do.
+GDB_STOP_RE = re.compile(r'^(?:Program|Thread \d+(?: "[^"\n]*")?) received signal (SIG[A-Z0-9]+)', re.MULTILINE)
 GDB_EXIT_RE = re.compile(r"^\[Inferior \d+ \(process \d+\) exited", re.MULTILINE)
 
 
