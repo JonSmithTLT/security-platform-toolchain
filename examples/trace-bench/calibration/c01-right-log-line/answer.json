@@ -1,0 +1,16 @@
+{
+  "function": {"program": "relayd", "name": "report_reject"},
+  "chain": [
+    {"program": "relayd", "name": "main"},
+    {"program": "relayd", "name": "run_scenario"},
+    {"program": "relayd", "name": "scenario_bad_magic", "edge": "indirect"},
+    {"program": "relayd", "name": "batch_run"},
+    {"program": "relayd", "name": "ingest_batch"},
+    {"program": "relayd", "name": "ingest_one"},
+    {"program": "relayd", "name": "report_reject"}
+  ],
+  "citations": [
+    {"program": "relayd", "address": "0x400c06", "function": "report_reject", "claim": "loads the warning's format string"},
+    {"program": "relayd", "address": "0x402a78", "claim": "the format string"}
+  ]
+}

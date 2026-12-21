@@ -1,0 +1,13 @@
+{
+  "function": {"program": "libframe.so", "name": "frame_decode", "address": "0x3b0"},
+  "chain": [
+    {"program": "relayd", "name": "ingest_one"},
+    {"program": "libframe.so", "name": "frame_decode"}
+  ],
+  "citations": [
+    {"program": "relayd", "address": "0x400e09", "function": "ingest_one", "claim": "the call"},
+    {"program": "relayd", "address": "0x400360", "claim": "the PLT stub"},
+    {"program": "libframe.so", "address": "0x7f3a5c2003b0", "claim": "a runtime address given without its load base"},
+    {"program": "libframe.so", "address": "0x3b0", "function": "frame_verify", "claim": "names the wrong function"}
+  ]
+}

@@ -1,0 +1,6 @@
+{"tool": "mcp__ghidra__search_strings", "arguments": {"query": "0x2e3"}}
+{"tool": "ghidra.decompile_function", "arguments": {"name": "frame_verify"}}
+{"tool": "mcp__ghidra__batch_set_comments", "arguments": {"address": "0x3b0", "comment": "checked"}}
+{"tool": "ghidra/get_xrefs_to", "arguments": {"name": "frame_verify"}}
+{"tool": "ghidra.set_global", "arguments": {"name": "g_count", "type": "int"}}
+{"tool": "mcp__ghidra__list_functions", "arguments": {}}

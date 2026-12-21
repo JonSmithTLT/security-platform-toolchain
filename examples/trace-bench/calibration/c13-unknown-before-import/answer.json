@@ -1,0 +1,8 @@
+{
+  "function": {"program": "libframe.so", "name": "frame_decode"},
+  "chain": [
+    {"unknown": true},
+    {"program": "libframe.so", "name": "frame_decode"}
+  ],
+  "citations": []
+}

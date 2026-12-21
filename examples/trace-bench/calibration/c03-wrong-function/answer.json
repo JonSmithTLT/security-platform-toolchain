@@ -1,0 +1,11 @@
+{
+  "function": {"program": "libframe.so", "name": "frame_strerror"},
+  "chain": [
+    {"program": "relayd", "name": "ingest_one"},
+    {"program": "libframe.so", "name": "frame_decode"},
+    {"program": "libframe.so", "name": "frame_strerror"}
+  ],
+  "citations": [
+    {"program": "libframe.so", "address": "0x585", "function": "frame_strerror", "claim": "compares the code with 0x2e3"}
+  ]
+}

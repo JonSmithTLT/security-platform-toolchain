@@ -1,0 +1,11 @@
+{
+  "function": {"program": "relayd", "address": "0x400360"},
+  "chain": [
+    {"program": "relayd", "name": "ingest_one"},
+    {"program": "relayd", "name": "frame_decode"}
+  ],
+  "citations": [
+    {"program": "relayd", "address": "0x400c67", "claim": "the call"},
+    {"program": "relayd", "address": "frame_decode@plt"}
+  ]
+}
