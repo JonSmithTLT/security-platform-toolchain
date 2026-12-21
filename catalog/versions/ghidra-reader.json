@@ -17,6 +17,6 @@
   "python": {
     "version": "3.11",
     "image": "docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b",
-    "lock_sha256": "55243346ebdbb73d8c92152abf928b7e3d895326734dca92496c7f71f1c6de51"
+    "lock_sha256": "2017551c175629f6f67f2319bfc701dc8a946d9249fc4b3264c12737cfc3bab1"
   }
 }

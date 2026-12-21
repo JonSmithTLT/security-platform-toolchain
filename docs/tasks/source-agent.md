@@ -71,8 +71,8 @@ pip=("$py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir)
 ```
 
 Expect `pip check` to report no broken requirements. This guide installs
-`mcp==1.28.1` and `jsonschema==4.26.0`. SPT's CI runs the stdio test with
-`mcp==1.30.0` and `jsonschema==4.26.0`.
+`mcp==1.30.0` and `jsonschema==4.26.0`, the versions SPT's CI runs the
+stdio test with.
 Register this command as a **stdio** server in your client. Use the delivery
 root as the working directory. Substitute actual values in argument arrays.
 
