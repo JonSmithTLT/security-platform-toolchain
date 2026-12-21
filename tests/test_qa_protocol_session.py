@@ -142,14 +142,15 @@ def define_campaign(session, ctx):
 """
 
 
-def _child(tmp_path, script_text, *, max_cases=0, index_start=1, log_max_bytes=1 << 20, name="campaign.py"):
+def _child(tmp_path, script_text, *, max_cases=0, index_start=1, log_max_bytes=1 << 20, name="campaign.py",
+           host="127.0.0.1", extra=()):
     script = tmp_path / name
     script.write_text(script_text, encoding="utf-8")
     out = tmp_path / "out"
     args = qa_protocol._parse_args([
-        "session-child", "--campaign", str(script), "--host", "127.0.0.1", "--port", "9100",
+        "session-child", "--campaign", str(script), "--host", host, "--port", "9100",
         "--protocol", "kv", "--mode", "clean", "--out", str(out), "--index-start", str(index_start),
-        "--max-cases", str(max_cases), "--log-max-bytes", str(log_max_bytes),
+        "--max-cases", str(max_cases), "--log-max-bytes", str(log_max_bytes), *extra,
     ])
     rc = qa_protocol.run_session_child(args)
     summary = json.loads((out / qa_protocol.SUMMARY_NAME).read_text(encoding="utf-8"))
@@ -283,6 +284,37 @@ def test_session_child_caps_its_log(tmp_path, fake_boofuzz, capsys):
     out = capsys.readouterr().out
     assert rc == 0 and summary["failure_count"] == 200 and summary["log_truncated"] is True
     assert len(out) < 600 + 100 and "log capped" in out
+
+
+def test_session_child_refuses_a_non_loopback_host_unless_allowed(tmp_path, fake_boofuzz):
+    FakeSession.plan = ["ok"]
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT, host="192.0.2.10")
+    assert rc == 1 and summary["error_code"] == "LOCAL_TARGET_ONLY" and FakeSession.last is None
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT, host="192.0.2.10", extra=["--allow-non-loopback"])
+    assert rc == 0 and summary["status"] == "ok" and FakeSession.last.kwargs["target"].connection.host == "192.0.2.10"
+
+
+@pytest.mark.parametrize("allow_non_loopback", [False, True])
+def test_the_session_child_command_parses_back_to_the_same_values(tmp_path, monkeypatch, allow_non_loopback):
+    # The run tests replace _session_child_command with a fake child, so the parent-to-child flags are
+    # checked here: every value must reach session-child, and none may fall back to its default.
+    monkeypatch.delenv("JOB_ID", raising=False)
+    values = {
+        "campaign": tmp_path / "campaign.py", "host": "::1", "port": 4242, "protocol": "kv", "mode": "clean",
+        "out_dir": tmp_path / "out", "index_start": 77, "max_cases": 0, "db_pass_cases": 50,
+        "log_max_bytes": 123_456, "allow_non_loopback": allow_non_loopback,
+    }
+    cmd = qa_protocol._session_child_command(**values)
+    assert cmd[:4] == [sys.executable, "-I", "-B", str(Path(qa_protocol.__file__).resolve())]
+    args = qa_protocol._parse_args(cmd[4:])
+    assert args.command == "session-child"
+    parsed = {
+        "campaign": args.campaign, "host": args.host, "port": args.port, "protocol": args.protocol,
+        "mode": args.mode, "out_dir": args.out, "index_start": args.index_start, "max_cases": args.max_cases,
+        "db_pass_cases": args.db_pass_cases, "log_max_bytes": args.log_max_bytes,
+        "allow_non_loopback": args.allow_non_loopback,
+    }
+    assert parsed == values
 
 
 def test_session_child_needs_no_job_id(monkeypatch, tmp_path):

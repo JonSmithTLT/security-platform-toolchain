@@ -510,6 +510,11 @@ def run_session_child(args: argparse.Namespace) -> int:
     session: Any = None
     try:
         try:
+            # The run command checks this too; session-child can also be started directly.
+            if not args.allow_non_loopback and not is_loopback_host(args.host):
+                raise CampaignError(
+                    "LOCAL_TARGET_ONLY", f"Refusing non-loopback host {args.host!r} without --allow-non-loopback"
+                )
             try:
                 import boofuzz  # noqa: PLC0415 - only the session child needs boofuzz
             except ImportError as exc:
@@ -636,12 +641,14 @@ def _session_child_command(
     max_cases: int,
     db_pass_cases: int,
     log_max_bytes: int,
+    allow_non_loopback: bool,
 ) -> list[str]:
     return [
         sys.executable, "-I", "-B", str(Path(__file__).resolve()), "session-child",
         "--campaign", str(campaign), "--host", host, "--port", str(port), "--protocol", protocol,
         "--mode", mode, "--out", str(out_dir), "--index-start", str(index_start),
         "--max-cases", str(max_cases), "--db-pass-cases", str(db_pass_cases), "--log-max-bytes", str(log_max_bytes),
+        *(["--allow-non-loopback"] if allow_non_loopback else []),
     ]
 
 
@@ -700,6 +707,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--max-cases", type=int, default=8)
     child.add_argument("--db-pass-cases", type=int, default=0)
     child.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES)
+    child.add_argument("--allow-non-loopback", action="store_true")
 
     args = parser.parse_args(argv)
     args.job_id = os.environ.get("JOB_ID", "").strip()
@@ -988,6 +996,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 max_cases=args.max_cases,
                 db_pass_cases=args.db_pass_cases,
                 log_max_bytes=args.log_max_bytes,
+                allow_non_loopback=args.allow_non_loopback,
             )
 
             hb.emit("running")
