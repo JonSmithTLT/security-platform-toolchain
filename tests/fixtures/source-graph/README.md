@@ -15,6 +15,7 @@ and an evaluator that scores an indexer's rows against it. Everything builds in 
 | `compile_db.py` | Writes one `compile_commands.json` at the root, for configuration `base` or `trace` |
 | `expected.json` | The frozen answer key |
 | `oracle.py` | Regenerates the key's compiler-visible columns from clang or GCC |
+| `check_key.py` | Checks the key's hand-written columns against the source text, without a compiler |
 | `evaluate.py` | Scores a candidate rows file against the key |
 
 The tests are in `tests/test_source_graph_fixture.py`.
@@ -55,8 +56,8 @@ Each key row has a `case`. Misses are reported under it.
 | `submodule-global`, `submodule-macro` | `g_tally` and `TALLY_MISS()` from the submodule, used in the main repository |
 
 Also planted, outside the rows: a local `struct store_state g_store` that shadows the global,
-the name in a comment and in a string (`decoys`), and counters written but never read
-(`write_only`, among them `g_store.stats.retries`).
+the name in a comment and in a string, macro bodies that name counters (all in `decoys`), and
+counters written but never read (`write_only`, among them `g_store.stats.retries`).
 
 ## The key
 
@@ -69,13 +70,25 @@ the name in a comment and in a string (`decoys`), and counters written but never
 - `kind`: `read`, `write`, `rmw` (with `op` `inc`, `dec` or `compound`), `addr`, or `escape`
   (with `callee` and argument index `arg`);
 - `method`: `direct`, `macro`, `alias`, `global-alias`, `type` or `join`;
-- `guard`: the innermost syntactic guard, `{kind, text, line}`, or null. Kinds are `if`,
-  `else`, `early-exit`, `loop`, `case` and `short-circuit`. `#ifdef` is not a guard here:
-  it is the row's `configs`;
+- `guard`: the innermost syntactic guard, `{kind, text, line}`, or null. `#ifdef` is not a
+  guard here: it is the row's `configs`. The text is the condition as written, without the
+  outer parentheses, and `line` is the line of the statement that holds it:
+
+  | Kind | Line | Text |
+  |---|---|---|
+  | `if` | the `if` | `C` from `if (C)` |
+  | `else` | the `if` | `!(C)` |
+  | `early-exit` | the last `if` before the row whose arm returns | `!(C)` |
+  | `loop` | the `for` or `while` | the loop condition: `i < arg` from `for (i = 0; i < arg; i++)` |
+  | `case` | the `case` or `default` label | `switch (S) case V` or `switch (S) default` |
+  | `short-circuit` | the row's own line | the left operand alone: `arg > 0` from `arg > 0 && g_link.up` |
+
 - `configs`: the configurations the row exists in.
 
-`labels` maps each dump key to its field. `call_paths` gives the chain of calls from `main`
-to selected sites, with `direct` or `indirect` edges and the line of each call.
+`decoys` are sites that name a counter but are not accesses, each with a `cause`. A decoy
+with a null `path` covers every path at its line. `labels` maps each dump key to its field,
+with the line that prints it. `call_paths` gives the chain of calls from `main` to selected
+sites, with `direct` or `indirect` edges and the line of each call.
 
 ## What the oracle checks
 
@@ -90,12 +103,24 @@ through a pointer. The test compares that set with the key's rows for the config
   file-scope initializers. It assumes one access per lvalue per line, which the fixture keeps.
 
 A compiler cannot say which instance a pointer reaches, so `path` and `method` for pointer
-rows, guards, labels and call paths are by hand. The key tests check that each row's `expr`
-and guard text appear on the lines they name.
+rows, guards, labels and call paths are by hand. `check_key.py` checks those against the
+source text: each path against the struct definitions, a pointer row's path against the type
+its pointer points to, each method against how the pointer was set, each guard against the
+statement on its line, each label against the printf argument for its key, and each call
+line against the call on it. The tests also change each of these columns in a copy of the
+key and expect the check to fail.
 
 ## Evaluator
 
-The candidate is `{"rows": [...]}` or a bare list, with optional `labels` (`{key: path}`) and
-`call_paths`. Rows match on file, line and path. The score gives precision and recall per kind,
-function and guard accuracy over matched rows, false `direct` claims, misses by case and false
-positives by cause. See the docstring in `evaluate.py`.
+The candidate is `{"rows": [...]}` or a bare list, with optional `labels` and `call_paths`.
+The key file itself is a valid candidate and gets full marks. Rows match on file, line and
+path. The score gives:
+
+- precision and recall overall and per kind;
+- function, guard and method accuracy over matched rows. The guard line is not scored;
+- false `direct` claims, misses by case and false positives by cause;
+- precision and recall for labels, over (dump key, path) pairs, and for exact call paths.
+
+Labels are a list as in the key, or a `{key: path}` object. Only the list form can name
+configurations, so with `--config base` an object that maps `traced` is charged for it. See
+the docstring in `evaluate.py`.

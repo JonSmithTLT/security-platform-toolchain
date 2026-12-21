@@ -1,6 +1,6 @@
 {
  "format": 1,
- "about": "Frozen answer key for the source-graph fixture at the main repository's second commit. Rows were written by hand; oracle.py checks their compiler-visible columns.",
+ "about": "Frozen answer key for the source-graph fixture at the main repository's second commit. Rows were written by hand; oracle.py checks their compiler-visible columns and check_key.py the rest against the source text.",
  "commits": "commits.json",
  "configs": {"base": [], "trace": ["-DFX_TRACE"]},
  "globals": ["g_link", "g_store", "g_conf", "g_pool", "g_tally"],
@@ -63,7 +63,10 @@
   {"file": "src/store.c", "line": 37, "path": "g_store.stats.reads", "cause": "shadowing-local"},
   {"file": "src/store.c", "line": 38, "path": "g_store.stats.reads", "cause": "shadowing-local"},
   {"file": "src/link.c", "line": 47, "path": "g_link.stats.drops", "cause": "comment"},
-  {"file": "src/dump.c", "line": 11, "path": "g_store.stats.retries", "cause": "string"}
+  {"file": "src/dump.c", "line": 11, "path": "g_store.stats.retries", "cause": "string"},
+  {"file": "include/link.h", "line": 36, "path": "g_link.stats.drops", "cause": "macro-definition"},
+  {"file": "lib/tally/include/tally.h", "line": 18, "path": "g_tally.cache.misses", "cause": "macro-definition"},
+  {"file": "src/dump.c", "line": 7, "path": null, "cause": "macro-definition"}
  ],
  "write_only": [
   "g_conf.limits.max_retry", "g_conf.limits.max_size", "g_conf.stats.changes", "g_conf.stats.reloads",

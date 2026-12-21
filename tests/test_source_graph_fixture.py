@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -22,7 +23,8 @@ def load(name):
     return module
 
 
-builder, compile_db, oracle, evaluate = (load(n) for n in ("build_fixture", "compile_db", "oracle", "evaluate"))
+builder, compile_db, oracle, evaluate, check_key = (
+    load(n) for n in ("build_fixture", "compile_db", "oracle", "evaluate", "check_key"))
 KEY = json.loads((FIXTURE / "expected.json").read_text(encoding="utf-8"))
 COMMITS = json.loads((FIXTURE / "commits.json").read_text(encoding="utf-8"))
 CONFIGS = sorted(KEY["configs"])
@@ -132,8 +134,15 @@ def test_key_rows_are_well_formed_and_point_at_their_source():
 def test_key_decoys_labels_paths_and_write_only_list_agree_with_the_rows():
     sites = {(r["file"], r["line"], r["path"]): r for r in KEY["rows"]}
     for decoy in KEY["decoys"]:
-        assert (decoy["file"], decoy["line"], decoy["path"]) not in sites
-        assert decoy["path"].split(".")[-1] in line_text(decoy["file"], decoy["line"])
+        assert (decoy["file"], decoy["line"]) not in {(r["file"], r["line"]) for r in KEY["rows"]}
+        text = line_text(decoy["file"], decoy["line"])
+        if decoy["path"] is None:
+            # Any path at this line: a macro body that names a field through its parameter.
+            assert decoy["cause"] == "macro-definition" and text.startswith("#define")
+        else:
+            assert decoy["path"].split(".")[-1] in text
+        if decoy["cause"] == "macro-definition":
+            assert "#define" in "\n".join(source_lines(decoy["file"])[decoy["line"] - 2:decoy["line"]])
     written = {r["path"] for r in KEY["rows"] if r["kind"] in ("write", "rmw")}
     read = {r["path"] for r in KEY["rows"] if r["kind"] == "read"}
     assert KEY["write_only"] == sorted(written - read)
@@ -152,6 +161,63 @@ def test_key_decoys_labels_paths_and_write_only_list_agree_with_the_rows():
             assert step["edge"] in ("direct", "indirect")
 
 
+def test_key_hand_written_columns_agree_with_the_source_text():
+    assert check_key.problems(KEY) == []
+    assert check_key.main([]) == 0
+
+
+def row_at(file, line, path=None):
+    return lambda key: next(r for r in key["rows"] if r["file"] == file and r["line"] == line
+                            and (path is None or r["path"] == path))
+
+
+def label_named(name):
+    return lambda key: next(item for item in key["labels"] if item["key"] == name)
+
+
+def call_step(path, step):
+    return lambda key: key["call_paths"][path]["chain"][step]
+
+
+# Each mutation sets fields of one item of the key. The first six are a review's examples.
+MUTATIONS = {
+    "guard kind if to loop": (row_at("src/link.c", 19), {"guard": {"kind": "loop", "text": "!g_link.up", "line": 18}}),
+    "call line 41 to 40": (call_step(0, 1), {"line": 40}),
+    "pointer row path": (row_at("src/store.c", 15), {"path": "g_store.stats.reads"}),
+    "method alias to type": (row_at("src/store.c", 15), {"method": "type"}),
+    "label paths swapped": None,
+    "outer early exit": (row_at("src/link.c", 30), {"guard": {"kind": "early-exit", "text": "!(size == 0)", "line": 22}}),
+    "guard on a later line": (row_at("src/store.c", 29), {"guard": {"kind": "loop", "text": "i < arg", "line": 29}}),
+    "else for if": (row_at("src/conf.c", 21), {"guard": {"kind": "else", "text": "arg != 0", "line": 20}}),
+    "short circuit for if": (row_at("src/link.c", 42),
+                             {"guard": {"kind": "short-circuit", "text": "arg > 0", "line": 41}}),
+    "case label swapped": (row_at("src/pool.c", 14, "g_pool.stats.used"),
+                           {"guard": {"kind": "case", "text": "switch (up) case 1", "line": 13}}),
+    "guard dropped": (row_at("src/link.c", 13), {"guard": None}),
+    "pointee of another type": (row_at("src/store.c", 15), {"path": "g_link.stats.errors"}),
+    "pointer member target": (row_at("src/pool.c", 11, "g_pool.stats.used"), {"path": "g_pool.slot.used"}),
+    "field not in base": (row_at("src/dump.c", 16), {"configs": ["base", "trace"]}),
+    "global alias for alias": (row_at("src/store.c", 19), {"method": "global-alias"}),
+    "getter row as alias": (row_at("src/main.c", 34), {"method": "alias"}),
+    "macro naming another field": (row_at("src/pool.c", 22), {"path": "g_link.stats.sent", "expr": "g_link.stats.sent"}),
+    "label key": (label_named("tag"), {"path": "g_link.stats.err.size"}),
+    "indirect edge for direct": (call_step(1, 1), {"edge": "indirect"}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MUTATIONS))
+def test_key_checks_catch_a_changed_hand_written_column(name):
+    key = copy.deepcopy(KEY)
+    if name == "label paths swapped":
+        label_named("reads")(key)["path"], label_named("flushes")(key)["path"] = (
+            "g_store.stats.flushes", "g_store.stats.reads")
+    else:
+        find, fields = MUTATIONS[name]
+        find(key).update(fields)
+    assert key != KEY
+    assert check_key.problems(key), name
+
+
 # ---------------------------------------------------------------- compiler oracle
 
 
@@ -160,6 +226,9 @@ def test_key_decoys_labels_paths_and_write_only_list_agree_with_the_rows():
 def test_oracle_regenerates_the_key_for_the_built_configuration(tmp_path, backend, config):
     compiler = shutil.which(backend)
     if compiler is None:
+        # CI's runner has both compilers. A skip there would hide the check on the hand-built key.
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail(f"{backend} is not installed on the CI runner")
         pytest.skip(f"{backend} is not installed")
     builder.lay_out(tmp_path)
     compile_db.write(tmp_path, config)
@@ -196,20 +265,27 @@ def test_oracle_reads_gimple_from_old_and_new_gcc_alike():
 
 
 def perfect_candidate():
-    return {"rows": copy.deepcopy(KEY["rows"]),
-            "labels": {item["key"]: item["path"] for item in KEY["labels"]},
+    return {"rows": copy.deepcopy(KEY["rows"]), "labels": copy.deepcopy(KEY["labels"]),
             "call_paths": copy.deepcopy(KEY["call_paths"])}
+
+
+def assert_full_marks(result, config):
+    assert result["precision"] == result["recall"] == 1.0
+    assert result["function_accuracy"] == result["guard_accuracy"] == result["method_accuracy"] == 1.0
+    assert result["wrong_methods"] == {} and result["false_direct"] == 0
+    assert result["misses"] == {} and result["false_positives"] == {}
+    for part in ("labels", "call_paths"):
+        assert result[part]["precision"] == result[part]["recall"] == 1.0
+    assert result["labels"]["wrong"] == []
+    assert all(v["fp"] == v["fn"] == 0 for v in result["kinds"].values())
+    assert result["rows"]["key"] == {"all": 53, "base": 51, "trace": 52}[config]
+    assert result["labels"]["key"] == {"all": 12, "base": 11, "trace": 12}[config]
+    assert result["call_paths"]["key"] == 8
 
 
 @pytest.mark.parametrize("config", ["all", *CONFIGS])
 def test_evaluator_gives_full_marks_to_the_key(config):
-    result = evaluate.score(KEY, perfect_candidate(), config)
-    assert result["precision"] == result["recall"] == 1.0
-    assert result["function_accuracy"] == result["guard_accuracy"] == 1.0
-    assert result["false_direct"] == 0 and result["misses"] == {} and result["false_positives"] == {}
-    assert result["labels"]["accuracy"] == result["call_paths"]["accuracy"] == 1.0
-    assert all(v["fp"] == v["fn"] == 0 for v in result["kinds"].values())
-    assert result["rows"]["key"] == {"all": 53, "base": 51, "trace": 52}[config]
+    assert_full_marks(evaluate.score(KEY, perfect_candidate(), config), config)
 
 
 def test_evaluator_scores_an_indexer_that_only_follows_names():
@@ -232,15 +308,27 @@ def test_evaluator_scores_a_naive_indexer():
         if row["case"] == "assign-add":
             row["kind"] = "write"
             del row["op"]
-    rows += [dict(decoy, kind="read", method="direct", function="x") for decoy in KEY["decoys"]]
+    # A macro body names a field through its parameter, so a site at its definition has no fixed path.
+    rows += [dict(decoy, path=decoy["path"] or "g_link.stats.name", kind="read", method="direct", function="x")
+             for decoy in KEY["decoys"]]
     result = evaluate.score(KEY, {"rows": rows})
-    assert result["rows"] == {"key": 53, "candidate": 57, "matched": 51}
-    assert result["precision"] == round(51 / 57, 6) and result["recall"] == round(51 / 53, 6)
+    assert result["rows"] == {"key": 53, "candidate": 60, "matched": 51}
+    assert result["precision"] == round(51 / 60, 6) and result["recall"] == round(51 / 53, 6)
     assert {cause: len(v) for cause, v in result["false_positives"].items()} == {
-        "comment": 1, "shadowing-local": 2, "string": 1, "wrong-kind": 2}
+        "comment": 1, "macro-definition": 3, "shadowing-local": 2, "string": 1, "wrong-kind": 2}
     assert {case: len(v) for case, v in result["misses"].items()} == {"assign-add": 2}
     assert result["kinds"]["write"]["fp"] == 2 and result["kinds"]["rmw:compound"]["fn"] == 2
-    assert result["false_direct"] == 4 + 13
+    assert result["false_direct"] == 7 + 13
+    assert result["method_accuracy"] == round(32 / 51, 6)
+    assert result["wrong_methods"] == {"alias": 3, "global-alias": 2, "join": 2, "macro": 6, "type": 6}
+
+
+def test_evaluator_scores_wrong_methods():
+    rows = [dict(row, method="macro") for row in KEY["rows"]]
+    result = evaluate.score(KEY, {"rows": rows})
+    assert result["precision"] == result["recall"] == 1.0 and result["false_direct"] == 0
+    assert result["method_accuracy"] == round(6 / 53, 6)
+    assert result["wrong_methods"] == {"alias": 3, "direct": 34, "global-alias": 2, "join": 2, "type": 6}
 
 
 @pytest.mark.parametrize("config, functions, guards", [("all", (47, 53), (44, 53)), ("base", (45, 51), (43, 51))])
@@ -251,15 +339,49 @@ def test_evaluator_scores_wrong_functions_and_guards(config, functions, guards):
             row["function"] = None
         if row["guard"] and row["guard"]["kind"] == "early-exit":
             row["guard"] = None
-    candidate["labels"]["errors"] = "g_store.stats.errors"
+    next(item for item in candidate["labels"] if item["key"] == "errors")["path"] = "g_store.stats.errors"
     candidate["call_paths"][0]["chain"][2]["edge"] = "direct"
     result = evaluate.score(KEY, candidate, config)
     assert result["precision"] == result["recall"] == 1.0
     assert result["function_accuracy"] == round(functions[0] / functions[1], 6)
     assert result["guard_accuracy"] == round(guards[0] / guards[1], 6)
     labels = 12 if config == "all" else 11
-    assert result["labels"] == {"key": labels, "right": labels - 1, "accuracy": round((labels - 1) / labels, 6)}
-    assert result["call_paths"]["exact"] == 7
+    assert result["labels"] == {"key": labels, "candidate": labels, "right": labels - 1,
+                                "precision": round((labels - 1) / labels, 6), "recall": round((labels - 1) / labels, 6),
+                                "wrong": [{"key": "errors", "path": "g_store.stats.errors"}]}
+    assert result["call_paths"] == {"key": 8, "candidate": 8, "right": 7, "precision": 0.875, "recall": 0.875}
+
+
+def test_evaluator_charges_extra_labels_and_call_paths():
+    """Mapping every dump string to some field, or claiming extra paths, lowers precision."""
+    candidate = perfect_candidate()
+    candidate["labels"] += [{"key": "skip", "path": "g_store.stats.retries"}, {"key": "junk", "path": "g_link.up"}]
+    extra = copy.deepcopy(candidate["call_paths"][4])
+    extra["chain"].insert(1, {"function": "fx_dispatch", "edge": "direct", "line": 41})
+    candidate["call_paths"].append(extra)
+    result = evaluate.score(KEY, candidate)
+    assert result["labels"]["recall"] == 1.0 and result["labels"]["precision"] == round(12 / 14, 6)
+    assert result["labels"]["wrong"] == [{"key": "junk", "path": "g_link.up"},
+                                         {"key": "skip", "path": "g_store.stats.retries"}]
+    assert result["call_paths"] == {"key": 8, "candidate": 9, "right": 8, "precision": round(8 / 9, 6), "recall": 1.0}
+
+
+def test_evaluator_filters_candidate_labels_by_configuration():
+    # In the list form, traced is only in trace; the object form carries no configuration.
+    listed = evaluate.score(KEY, {"rows": [], "labels": KEY["labels"]}, "base")["labels"]
+    assert listed["candidate"] == listed["right"] == listed["key"] == 11 and listed["wrong"] == []
+    plain = {item["key"]: item["path"] for item in KEY["labels"]}
+    flat = evaluate.score(KEY, {"rows": [], "labels": plain}, "base")["labels"]
+    assert flat["candidate"] == 12 and flat["right"] == 11 and flat["recall"] == 1.0
+    assert flat["wrong"] == [{"key": "traced", "path": "g_link.stats.traced"}]
+    assert evaluate.score(KEY, {"rows": [], "labels": plain}, "trace")["labels"]["precision"] == 1.0
+
+
+@pytest.mark.parametrize("config", ["all", *CONFIGS])
+def test_evaluator_command_line_gives_full_marks_to_the_key_file(config):
+    result = subprocess.run([sys.executable, str(FIXTURE / "evaluate.py"), str(FIXTURE / "expected.json"),
+                             "--config", config], capture_output=True, text=True, check=True, timeout=60)
+    assert_full_marks(json.loads(result.stdout), config)
 
 
 def test_evaluator_command_line(tmp_path):
