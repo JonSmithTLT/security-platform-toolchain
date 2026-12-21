@@ -1,0 +1,72 @@
+"""Template for a qa-protocol campaign script. Copy it, then replace the messages with your protocol's.
+
+The script only describes the protocol. qa-protocol builds the boofuzz Session (connection, results
+database, loggers, case limits, time budget and stop handling) and then calls define_campaign once.
+Do not create a Session, Target or connection here, and do not call session.fuzz().
+
+Run it against the stand-in server next to this file:
+
+    JOB_ID=demo qa_protocol.py run --campaign campaign_template.py \
+        --target-script stateful_target.py --max-cases 0 --timeout 60
+
+The script is loaded from its own file: keep it in one file, with imports from boofuzz and the
+standard library only.
+"""
+
+from __future__ import annotations
+
+from boofuzz import s_delim, s_get, s_group, s_initialize, s_static, s_string
+
+# Optional. Session settings this script may change; any other key is refused (CAMPAIGN_OPTION_INVALID).
+# Allowed: receive_data_after_each_request, receive_data_after_fuzz, check_data_received_each_request,
+# ignore_connection_reset, ignore_connection_aborted, ignore_connection_issues_when_sending_fuzz_data,
+# reuse_target_connection, sleep_time, restart_sleep_time, crash_threshold_request, crash_threshold_element.
+SESSION_OPTIONS = {
+    "receive_data_after_fuzz": True,
+}
+
+# Optional. Socket timeouts in seconds (above 0, at most 30). A stop waits for the case in flight, so
+# keep them short: SPT gives the session 5 s after a cancellation and 10 s at the end of the budget.
+CONNECTION_OPTIONS = {
+    "send_timeout": 2.0,
+    "recv_timeout": 2.0,
+}
+
+
+def check_reply(target, fuzz_data_logger, session, **_kwargs) -> None:
+    """Runs after each case. Call fuzz_data_logger.log_fail(...) to record a failure.
+
+    Return values are ignored. An exception raised here is logged as an error, not a failure.
+    """
+    _ = target
+    reply = getattr(session, "last_recv", b"") or b""
+    if not reply:
+        fuzz_data_logger.log_fail("no reply")
+    elif reply.startswith(b"ERR INTERNAL"):
+        fuzz_data_logger.log_fail(f"internal error reply: {reply[:80]!r}")
+
+
+def define_campaign(session, ctx) -> None:
+    """Add the messages and the order they are sent in.
+
+    ctx.host and ctx.port name the target, ctx.protocol is --protocol and ctx.mode is --mode.
+    """
+    # SET <key> <value>: the key comes from a short list, the value is fuzzed.
+    s_initialize("set")
+    s_static("SET ")
+    s_group("key", values=["alpha", "beta", "gamma"])
+    s_delim(" ", fuzzable=False)
+    s_string("value", fuzzable=True)
+    s_static("\r\n")
+
+    # GET <key>: the key is fuzzed.
+    s_initialize("get")
+    s_static("GET ")
+    s_string("alpha", fuzzable=True)
+    s_static("\r\n")
+
+    # Order: every case starts with a new connection. A message reached through others is sent after
+    # them, unfuzzed first, so GET cases run after a normal SET on the same connection.
+    session.connect(s_get("set"))
+    session.connect(s_get("set"), s_get("get"))
+    session.register_post_test_case_callback(check_reply)

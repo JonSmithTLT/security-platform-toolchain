@@ -1,0 +1,387 @@
+"""Offline tests for qa-protocol's own boofuzz Session (session-child) and the run lifecycle around it.
+
+boofuzz is not installed where these run, so the session child is tested in-process against a small
+fake boofuzz module, and the run command against a fake child process. scripts/qualify_qa.py runs the
+real thing in the built image.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+import qa_protocol  # noqa: E402
+import qa_tools  # noqa: E402
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX signals and process groups")
+
+
+# --------------------------------------------------------------------------------------------------
+# A fake boofuzz: enough of Session for the session child.
+# --------------------------------------------------------------------------------------------------
+
+
+class FakeSession:
+    """Runs `plan` (one entry per case index: "ok", "fail", "term" or "down") like boofuzz's main loop."""
+
+    plan: list[str] = []
+    last: FakeSession | None = None
+
+    def __init__(self, **kwargs):
+        FakeSession.last = self
+        self.kwargs = kwargs
+        self.edges: dict[int, tuple] = {}
+        self.callbacks: list = []
+        self.total_mutant_index = 0
+        self._index_start = kwargs["index_start"]
+        self._index_end = kwargs["index_end"]
+        self.restart_timeout = kwargs.get("restart_timeout")
+        self.restart_sleep_time = kwargs["restart_sleep_time"]
+        self.logger = kwargs["fuzz_loggers"][0]
+        self.connect_attempts = 0
+
+    def connect(self, src, dst=None):
+        self.edges[len(self.edges)] = (src, dst)
+
+    def register_post_test_case_callback(self, method):
+        self.callbacks.append(method)
+
+    def fuzz(self):
+        log = self.logger
+        try:
+            for index, step in enumerate(self.plan, start=1):
+                self.total_mutant_index = index
+                if index < self._index_start:
+                    continue
+                log.open_test_case(f"{index}: case", name=f"msg:{index}", index=index)
+                if step == "down":
+                    # The target is gone: boofuzz retries the connect until restart_timeout ends it.
+                    while True:
+                        self.connect_attempts += 1
+                        if self.connect_attempts == 1:
+                            os.kill(os.getpid(), signal.SIGTERM)
+                        if self.restart_timeout:
+                            break
+                        assert self.connect_attempts < 50, "stop did not end the connect retries"
+                    log.close_test_case()
+                    break
+                log.log_send(b"data")
+                if step == "term":
+                    os.kill(os.getpid(), signal.SIGTERM)
+                for callback in self.callbacks:
+                    callback(target=None, fuzz_data_logger=log, session=self)
+                if step == "fail":
+                    log.log_fail("bad reply")
+                log.close_test_case()
+                if self._index_end is not None and self.total_mutant_index >= self._index_end:
+                    break
+        finally:
+            log.close_test()
+
+
+class FakeBackend:
+    pass
+
+
+class FakeConnection:
+    def __init__(self, host, port, **kwargs):
+        self.host, self.port, self.kwargs = host, port, kwargs
+
+
+class FakeTarget:
+    def __init__(self, connection):
+        self.connection = connection
+
+
+@pytest.fixture
+def fake_boofuzz(monkeypatch):
+    module = types.ModuleType("boofuzz")
+    module.Session = FakeSession
+    module.Target = FakeTarget
+    module.TCPSocketConnection = FakeConnection
+    module.IFuzzLoggerBackend = FakeBackend
+    monkeypatch.setitem(sys.modules, "boofuzz", module)
+    FakeSession.plan = []
+    FakeSession.last = None
+    return module
+
+
+HOOK_SCRIPT = """
+SESSION_OPTIONS = {"sleep_time": 0.25, "crash_threshold_element": 5}
+CONNECTION_OPTIONS = {"recv_timeout": 1.5}
+
+def define_campaign(session, ctx):
+    session.connect("first")
+    session.connect("first", "second")
+"""
+
+
+def _child(tmp_path, script_text, *, max_cases=0, index_start=1, log_max_bytes=1 << 20, name="campaign.py"):
+    script = tmp_path / name
+    script.write_text(script_text, encoding="utf-8")
+    out = tmp_path / "out"
+    args = qa_protocol._parse_args([
+        "session-child", "--campaign", str(script), "--host", "127.0.0.1", "--port", "9100",
+        "--protocol", "kv", "--mode", "clean", "--out", str(out), "--index-start", str(index_start),
+        "--max-cases", str(max_cases), "--log-max-bytes", str(log_max_bytes),
+    ])
+    rc = qa_protocol.run_session_child(args)
+    summary = json.loads((out / qa_protocol.SUMMARY_NAME).read_text(encoding="utf-8"))
+    return rc, summary, out
+
+
+def test_session_child_builds_the_spt_session(tmp_path, fake_boofuzz):
+    FakeSession.plan = ["ok", "fail", "ok", "fail", "ok"]
+    rc, summary, out = _child(tmp_path, HOOK_SCRIPT)
+    assert rc == 0 and summary["status"] == "ok" and summary["error_code"] == ""
+    kw = FakeSession.last.kwargs
+    # SPT owns the results DB path, the logger, the web UI and the limits.
+    assert kw["db_filename"] == str(out.resolve() / qa_protocol.DB_NAME)
+    assert kw["web_port"] is None and kw["keep_web_open"] is False and kw["console_gui"] is False
+    assert len(kw["fuzz_loggers"]) == 1 and isinstance(kw["fuzz_loggers"][0], FakeBackend)
+    assert kw["index_start"] == 1 and kw["index_end"] is None
+    assert kw["fuzz_db_keep_only_n_pass_cases"] == 0
+    # The script's options are applied; SPT's defaults fill the rest.
+    assert kw["sleep_time"] == 0.25 and kw["crash_threshold_element"] == 5
+    assert kw["restart_sleep_time"] == qa_protocol.DEFAULT_SESSION_SETTINGS["restart_sleep_time"]
+    assert kw["target"].connection.kwargs == {"send_timeout": 2.0, "recv_timeout": 1.5}
+    assert summary["test_case_count"] == 5 and summary["failure_count"] == 2
+    assert summary["failing_case_ids"] == ["case-0002", "case-0004"]
+    assert summary["last_case_index"] == 5 and summary["exhausted"] is True and summary["stopped_early"] is False
+    progress = json.loads((out / qa_protocol.PROGRESS_NAME).read_text(encoding="utf-8"))
+    assert progress["test_case_count"] == 5 and progress["failure_count"] == 2
+
+
+def test_session_child_passes_the_context_and_case_window(tmp_path, fake_boofuzz):
+    FakeSession.plan = ["ok"] * 10
+    script = HOOK_SCRIPT + "\nimport json, pathlib\n" + (
+        "def define_campaign(session, ctx):\n"
+        f"    pathlib.Path({str(tmp_path / 'ctx.json')!r}).write_text(json.dumps([ctx.host, ctx.port, ctx.protocol, ctx.mode]))\n"
+        "    session.connect('first')\n"
+    )
+    rc, summary, _ = _child(tmp_path, script, index_start=4, max_cases=3)
+    assert rc == 0
+    assert json.loads((tmp_path / "ctx.json").read_text()) == ["127.0.0.1", 9100, "kv", "clean"]
+    assert FakeSession.last.kwargs["index_start"] == 4 and FakeSession.last.kwargs["index_end"] == 6
+    assert summary["test_case_count"] == 3 and summary["last_case_index"] == 6 and summary["exhausted"] is False
+
+
+@pytest.mark.parametrize(
+    ("script", "code"),
+    [
+        ("x = 1\n", "CAMPAIGN_HOOK_MISSING"),
+        ("raise RuntimeError('broken import')\n", "CAMPAIGN_SCRIPT_ERROR"),
+        ("def define_campaign(session, ctx):\n    raise ValueError('bad message')\n", "CAMPAIGN_SCRIPT_ERROR"),
+        ("def define_campaign(session, ctx):\n    session.connect('m')\n    session.fuzz()\n", "CAMPAIGN_SCRIPT_ERROR"),
+        ("def define_campaign(session, ctx):\n    pass\n", "CAMPAIGN_EMPTY"),
+        ("SESSION_OPTIONS = {'web_port': 26000}\ndef define_campaign(s, c):\n    s.connect('m')\n", "CAMPAIGN_OPTION_INVALID"),
+        ("SESSION_OPTIONS = {'sleep_time': 'slow'}\ndef define_campaign(s, c):\n    s.connect('m')\n", "CAMPAIGN_OPTION_INVALID"),
+        ("CONNECTION_OPTIONS = {'recv_timeout': 120}\ndef define_campaign(s, c):\n    s.connect('m')\n", "CAMPAIGN_OPTION_INVALID"),
+    ],
+)
+def test_session_child_reports_script_errors(tmp_path, fake_boofuzz, script, code):
+    FakeSession.plan = ["ok"]
+    rc, summary, _ = _child(tmp_path, script)
+    assert rc == 1 and summary["status"] == "error" and summary["error_code"] == code
+    assert summary["test_case_count"] == 0
+
+
+def test_session_child_without_boofuzz(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "boofuzz", None)
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT)
+    assert rc == 1 and summary["error_code"] == "BOOFUZZ_MISSING"
+
+
+def test_session_child_stops_after_the_case_in_flight_on_sigterm(tmp_path, fake_boofuzz):
+    before = signal.getsignal(signal.SIGTERM)
+    FakeSession.plan = ["ok", "ok", "term"] + ["ok"] * 50
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT)
+    assert rc == 0 and summary["status"] == "ok"
+    assert summary["stopped_early"] is True and summary["exhausted"] is False
+    assert summary["test_case_count"] == 3 and summary["last_case_index"] == 3
+    assert FakeSession.last._index_end == 3
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_session_child_stops_while_the_target_is_down(tmp_path, fake_boofuzz):
+    FakeSession.plan = ["ok", "ok", "down", "ok"]
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT)
+    session = FakeSession.last
+    assert rc == 0 and summary["stopped_early"] is True
+    assert session.restart_timeout and session.restart_sleep_time == 0
+    # The case that never reached the target is not counted, and a resume repeats it.
+    assert summary["test_case_count"] == 2 and summary["last_case_index"] == 2
+
+
+def test_session_child_caps_its_log(tmp_path, fake_boofuzz, capsys):
+    FakeSession.plan = ["fail"] * 200
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT, log_max_bytes=600)
+    out = capsys.readouterr().out
+    assert rc == 0 and summary["failure_count"] == 200 and summary["log_truncated"] is True
+    assert len(out) < 600 + 100 and "log capped" in out
+
+
+def test_session_child_needs_no_job_id(monkeypatch, tmp_path):
+    monkeypatch.delenv("JOB_ID", raising=False)
+    args = qa_protocol._parse_args(["session-child", "--campaign", "c.py", "--host", "127.0.0.1", "--port", "1",
+                                    "--out", str(tmp_path)])
+    assert args.command == "session-child"
+    with pytest.raises(SystemExit):
+        qa_protocol._parse_args(["run", "--builtin-benign"])
+
+
+# --------------------------------------------------------------------------------------------------
+# The run command around a fake session child.
+# --------------------------------------------------------------------------------------------------
+
+FAKE_CHILD = r"""
+import json, os, signal, sys, time
+out, behavior, index_start = sys.argv[1], sys.argv[2], int(sys.argv[3])
+open(os.path.join(out, "run-boofuzz.db"), "wb").close()
+
+def summary(cases, stopped, **extra):
+    data = {"status": "ok", "error_code": "", "test_case_count": cases, "failure_count": 1,
+            "failing_case_ids": ["case-0001"], "last_case_index": index_start + cases - 1,
+            "stopped_early": stopped, "exhausted": False, "boofuzz_version": "fake"}
+    data.update(extra)
+    with open(os.path.join(out, "campaign-summary.json"), "w") as fh:
+        json.dump(data, fh)
+
+if behavior == "error":
+    summary(0, False, status="error", error_code="CAMPAIGN_HOOK_MISSING", message="no hook")
+    sys.exit(1)
+if behavior == "done":
+    summary(3, False)
+    sys.exit(0)
+if behavior == "budget":
+    def stop(_s, _f):
+        summary(7, True)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+if behavior == "ignore":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+while True:
+    with open(os.path.join(out, "progress.json"), "w") as fh:
+        json.dump({"test_case_count": 2, "failure_count": 0}, fh)
+    time.sleep(0.05)
+"""
+
+
+@pytest.fixture
+def fake_child(monkeypatch):
+    calls: list[dict] = []
+
+    def _command(**kwargs):
+        calls.append(kwargs)
+        return [sys.executable, "-c", FAKE_CHILD, str(kwargs["out_dir"]), _command.behavior, str(kwargs["index_start"])]
+
+    _command.behavior = "done"
+    monkeypatch.setattr(qa_protocol, "_session_child_command", _command)
+    monkeypatch.setattr(qa_protocol, "SESSION_STOP_GRACE_SECONDS", 1.0)
+    _command.calls = calls
+    return _command
+
+
+def _run(tmp_path, monkeypatch, extra: list[str], *, script_text: str = "def define_campaign(s, c): pass\n"):
+    n = len(list(tmp_path.glob("art-*")))
+    monkeypatch.setenv("JOB_ID", f"unit-proto-{n}")
+    art = tmp_path / f"art-{n}"
+    art.mkdir()
+    script = tmp_path / "campaign.py"
+    if not script.exists() or script.read_text(encoding="utf-8") != script_text:
+        script.write_text(script_text, encoding="utf-8")
+    hb = tmp_path / f"hb-{n}.jsonl"
+    rc = qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py",
+                           "--heartbeat-file", str(hb), "--heartbeat-interval", "0.5", *extra])
+    report = json.loads((art / "job-report.json").read_text(encoding="utf-8"))
+    camp_path = art / "results/protocol-fuzzing/normalized/protocol-campaign.json"
+    camp = json.loads(camp_path.read_text(encoding="utf-8")) if camp_path.is_file() else {}
+    beats = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()] if hb.is_file() else []
+    return rc, report, camp, beats
+
+
+def test_budget_end_is_the_planned_end(tmp_path, monkeypatch, fake_child):
+    fake_child.behavior = "budget"
+    rc, report, camp, beats = _run(tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", "2"])
+    assert rc == 0 and report["status"] == "success" and report["stop_reason"] == "completed"
+    assert camp["budget_reached"] is True and camp["cancelled"] is False and camp["test_case_count"] == 7
+    assert camp["planned_seconds"] == 2 and camp["max_cases"] == 0 and camp["db_file"] == qa_protocol.DB_NAME
+    assert [b["state"] for b in beats][:2] == ["starting", "running"]
+    assert beats[-1]["state"] == "completed" and beats[-1]["budget_reached"] is True
+    assert beats[-1]["test_case_count"] == 7
+    assert any(b["state"] == "running" and b["test_case_count"] == 2 for b in beats), "progress.json not read"
+    assert fake_child.calls[0]["max_cases"] == 0
+
+
+def test_a_child_that_ignores_the_budget_stop_is_an_error(tmp_path, monkeypatch, fake_child):
+    fake_child.behavior = "ignore"
+    rc, report, camp, beats = _run(tmp_path, monkeypatch, ["--timeout", "1"])
+    assert rc == 1 and report["error_code"] == "BOOFUZZ_STOP_TIMEOUT" and camp == {}
+    assert beats[-1]["state"] == "error" and beats[-1]["error_code"] == "BOOFUZZ_STOP_TIMEOUT"
+
+
+def test_script_errors_reach_the_report_and_the_final_heartbeat(tmp_path, monkeypatch, fake_child):
+    fake_child.behavior = "error"
+    rc, report, _camp, beats = _run(tmp_path, monkeypatch, [])
+    assert rc == 1 and report["error_code"] == "CAMPAIGN_HOOK_MISSING"
+    assert beats[-1]["state"] == "error" and beats[-1]["error_code"] == "CAMPAIGN_HOOK_MISSING"
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        (["--max-cases", "-1"], "BAD_MAX_CASES"),
+        (["--max-cases", str(qa_protocol.MAX_CASES_LIMIT + 1)], "BAD_MAX_CASES"),
+        (["--timeout", "0"], "BAD_TIMEOUT"),
+        (["--timeout", str(qa_protocol.TIMEOUT_LIMIT_SECONDS + 1)], "BAD_TIMEOUT"),
+        (["--log-max-bytes", "10"], "BAD_LOG_MAX_BYTES"),
+        (["--db-pass-cases", "-1"], "BAD_DB_PASS_CASES"),
+    ],
+)
+def test_limits_and_a_final_heartbeat_on_early_errors(tmp_path, monkeypatch, fake_child, args, code):
+    rc, report, _camp, beats = _run(tmp_path, monkeypatch, args)
+    assert rc == 1 and report["error_code"] == code
+    assert len(beats) == 1 and beats[0]["state"] == "error" and beats[0]["error_code"] == code
+    assert fake_child.calls == []
+
+
+def test_long_runs_are_accepted(tmp_path, monkeypatch, fake_child):
+    rc, report, camp, beats = _run(
+        tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", str(qa_protocol.TIMEOUT_LIMIT_SECONDS),
+                                "--db-pass-cases", "100"]
+    )
+    assert rc == 0 and report["stop_reason"] == "completed"
+    assert camp["budget_reached"] is False and camp["test_case_count"] == 3 and camp["db_pass_cases"] == 100
+    assert fake_child.calls[0]["db_pass_cases"] == 100
+    assert beats[-1]["state"] == "completed"
+
+
+def test_any_campaign_script_resumes_and_a_changed_script_is_refused(tmp_path, monkeypatch, fake_child):
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    rc, _report, camp, _beats = _run(tmp_path, monkeypatch, flags)
+    assert rc == 0 and camp["index_start"] == 1 and camp["last_case_index"] == 3
+    saved = json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))
+    assert saved["script_sha256"] == camp["script_sha256"] and saved["last_case_index"] == 3
+    rc, _report, camp, _beats = _run(tmp_path, monkeypatch, flags)
+    assert rc == 0 and camp["resumed"] is True and camp["index_start"] == 4 and fake_child.calls[-1]["index_start"] == 4
+    rc, report, _camp, beats = _run(tmp_path, monkeypatch, flags, script_text="def define_campaign(s, c): s.connect(1)\n")
+    assert rc == 1 and report["error_code"] == "RESUME_MISMATCH" and beats[-1]["error_code"] == "RESUME_MISMATCH"
+
+
+def test_builtin_and_template_scripts_define_the_hook():
+    for name in ("benign_boofuzz_campaign.py", "campaign_template.py"):
+        text = (ROOT / "examples/qa/protocol" / name).read_text(encoding="utf-8")
+        assert f"def {qa_protocol.CAMPAIGN_HOOK}(session, ctx)" in text
+        assert "Session(" not in text and "TCPSocketConnection" not in text
