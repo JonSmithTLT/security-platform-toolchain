@@ -721,15 +721,9 @@ def _protocol_error(tmp_path, monkeypatch, extra_args: list[str]) -> str:
     return json.loads((art / "job-report.json").read_text(encoding="utf-8")).get("error_code", "")
 
 
-def test_protocol_resume_refuses_custom_campaigns_and_unrequested_reuse(tmp_path, monkeypatch):
+def test_protocol_resume_refuses_unrequested_reuse_and_mismatch(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
-    campaign = tmp_path / "custom_campaign.py"
-    campaign.write_text("raise SystemExit(0)\n", encoding="utf-8")
-    assert _protocol_error(
-        tmp_path, monkeypatch, ["--campaign", campaign.name, "--state-dir", str(state), "--resume"]
-    ) == "RESUME_UNSUPPORTED"
-
     qa_tools.write_json_atomic(state / "protocol-state.json", {"protocol": "spt-line", "mode": "fault", "last_case_index": 2})
     assert _protocol_error(tmp_path, monkeypatch, ["--builtin-benign", "--state-dir", str(state)]) == "STATE_EXISTS"
     assert _protocol_error(

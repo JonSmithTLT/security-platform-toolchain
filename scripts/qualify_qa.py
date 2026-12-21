@@ -99,6 +99,54 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
+# Answers 40 connections (one OK line per request line), then exits: the target dies mid-campaign.
+DYING_TARGET = '''#!/usr/bin/env python3
+"""Benign loopback target that serves 40 connections and then exits."""
+import argparse
+import socket
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    args = parser.parse_args()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((args.host, args.port))
+    server.listen(16)
+    for _ in range(40):
+        conn, _peer = server.accept()
+        with conn:
+            conn.settimeout(2.0)
+            try:
+                while conn.recv(4096):
+                    conn.sendall(b"OK\\r\\n")
+            except OSError:
+                pass
+    server.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+NO_HOOK_CAMPAIGN = '''"""A campaign script without define_campaign: qa-protocol refuses it."""
+from boofuzz import s_initialize
+
+s_initialize("unused")
+'''
+
+IMAGE_PROTOCOL_EXAMPLES = "/opt/spt/examples/qa/protocol"
+
+
+def _heartbeats(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
 
 def verify_artifacts(out: Path, job_id: str) -> None:
     manifest = json.loads((out / "manifest.json").read_bytes())
@@ -1088,6 +1136,249 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         "test_case_count": psig_camp["test_case_count"],
         "stop_reason": psig_camp["stop_reason"],
     }
+
+    qualify_protocol_template(engine, image, work, out_root, summary)
+
+
+def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Path, summary: dict) -> None:
+    """The campaign template, run by SPT's own Session against the stateful stand-in server in the image."""
+    template = f"{IMAGE_PROTOCOL_EXAMPLES}/campaign_template.py"
+    stand_in = f"{IMAGE_PROTOCOL_EXAMPLES}/stateful_target.py"
+    hb_dir = work / "proto-template-hb"
+    hb_dir.mkdir(mode=0o700)
+    hb_mount = ["-v", f"{hb_dir}:/hb:rw,Z"]
+    ws = work / "proto-template-ws"
+    ws.mkdir(mode=0o700)
+    ws_mount = ["-v", f"{ws}:/workspace:ro,Z"]
+    (ws / "dying_target.py").write_bytes(DYING_TARGET.encode("utf-8"))
+    (ws / "no_hook.py").write_bytes(NO_HOOK_CAMPAIGN.encode("utf-8"))
+    # The template's whole case space takes a few seconds on a fast host. A copy paced at most 50 cases
+    # a second, as an operator would adapt the template, outlasts the budget and the SIGTERM check on any host.
+    template_text = (ROOT / "examples/qa/protocol/campaign_template.py").read_text(encoding="utf-8")
+    anchor = '"receive_data_after_fuzz": True,'
+    require(anchor in template_text, "campaign_template.py no longer sets receive_data_after_fuzz")
+    paced = template_text.replace(anchor, anchor + '\n    "sleep_time": 0.02,', 1)
+    (ws / "paced_campaign.py").write_bytes(paced.encode("utf-8"))
+    # A script whose cases outlast every stop grace: 20 seconds of sleep_time after each case.
+    slow = template_text.replace(anchor, anchor + '\n    "sleep_time": 20,', 1)
+    (ws / "slow_campaign.py").write_bytes(slow.encode("utf-8"))
+
+    # 18. With no case limit, the campaign runs to its time budget, which is its planned end.
+    bud_out, _bud_rep, _ = _run_case(
+        "protocol-template-budget",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        [
+            "run", "--campaign", "paced_campaign.py", "--target-script", stand_in, "--max-cases", "0",
+            "--timeout", "12", "--db-pass-cases", "50",
+            "--heartbeat-file", "/hb/budget.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    bud = json.loads((bud_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(bud["stop_reason"] == "completed" and bud["budget_reached"] is True,
+            f"template budget run: stop_reason={bud['stop_reason']} budget_reached={bud.get('budget_reached')}")
+    require(bud["test_case_count"] > 0 and bud["failure_count"] >= 1,
+            f"template budget run: {bud['test_case_count']} cases, {bud['failure_count']} failures")
+    require(bud["db_file"] == "run-boofuzz.db" and bud["exhausted"] is False,
+            f"template budget run: db_file={bud['db_file']!r} exhausted={bud['exhausted']}")
+    require(len(bud["failing_cases"]) == len(bud["failing_case_ids"])
+            and all(":[" in item["name"] for item in bud["failing_cases"]),
+            f"template budget run: failing_cases {bud['failing_cases'][:3]}")
+    bud_hb = _heartbeats(hb_dir / "budget.jsonl")
+    require(bud_hb and bud_hb[0]["state"] == "starting", "template budget run: no starting heartbeat")
+    require(bud_hb[-1]["state"] == "completed" and bud_hb[-1].get("budget_reached") is True,
+            f"template budget run: final heartbeat {bud_hb[-1] if bud_hb else None}")
+    summary["protocol_template_budget"] = {
+        "test_case_count": bud["test_case_count"],
+        "failure_count": bud["failure_count"],
+        "last_case_index": bud["last_case_index"],
+        "duration_seconds": bud["duration_seconds"],
+    }
+
+    # 19. SIGTERM in the middle of the template campaign: SPT's session stops after the case in flight.
+    tsig_job = f"qa-protocol-template-sigterm-{uuid.uuid4().hex[:10]}"
+    tsig_out = out_root / "protocol-template-sigterm"
+    tsig_out.mkdir(mode=0o700)
+    tname = f"spt-ptsigterm-{uuid.uuid4().hex[:8]}"
+    print("Checking protocol-template-sigterm", flush=True)
+    tsig_cmd = _base_cmd(engine, image, [*ws_mount, *hb_mount, "-v", f"{tsig_out}:/artifacts:rw,Z"], tsig_job)
+    tsig_cmd.insert(2, f"--name={tname}")
+    tsig_cmd.extend([
+        "run", "--campaign", "paced_campaign.py", "--target-script", stand_in, "--max-cases", "0", "--timeout", "300",
+        "--heartbeat-file", "/hb/sigterm.jsonl", "--heartbeat-interval", "0.5",
+    ])
+    tproc = subprocess.Popen(tsig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + 60.0
+    seen = 0
+    while time.monotonic() < deadline and tproc.poll() is None and seen < 20:
+        for beat in _heartbeats(hb_dir / "sigterm.jsonl"):
+            seen = max(seen, int(beat.get("test_case_count", 0)))
+        time.sleep(0.25)
+    require(seen >= 20, f"template SIGTERM case saw only {seen} cases before the stop")
+    subprocess.run([engine, "kill", "--signal", "TERM", tname], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _tout, terr = tproc.communicate(timeout=30)
+    require(tproc.returncode == 0,
+            f"protocol-template-sigterm exited {tproc.returncode}; stderr={terr.decode('utf-8', 'replace')[:400]}")
+    tsig = json.loads((tsig_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(tsig["stop_reason"] == "cancelled" and tsig["budget_reached"] is False,
+            f"template SIGTERM: stop_reason={tsig['stop_reason']}")
+    require(tsig["test_case_count"] >= seen, f"template SIGTERM: {tsig['test_case_count']} cases, saw {seen}")
+    tsum = json.loads((tsig_out / "results/protocol-fuzzing/raw/boofuzz-results/campaign-summary.json").read_bytes())
+    require(tsum["stopped_early"] is True and tsum["status"] == "ok", f"template SIGTERM summary: {tsum}")
+    require(_heartbeats(hb_dir / "sigterm.jsonl")[-1]["state"] == "cancelled", "template SIGTERM: no final heartbeat")
+    verify_artifacts(tsig_out, tsig_job)
+    summary["protocol_template_sigterm"] = {"test_case_count": tsig["test_case_count"]}
+
+    # 20. A target that dies mid-campaign: at the budget the session still stops in time, and the record
+    # says the target no longer accepted connections (there is no liveness check yet).
+    die_out, die_rep, _ = _run_case(
+        "protocol-template-dead-target",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        ["run", "--campaign", template, "--target-script", "dying_target.py", "--max-cases", "0", "--timeout", "10",
+         "--heartbeat-file", "/hb/dead.jsonl"],
+        expect_exit=0,
+    )
+    die = json.loads((die_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(die["stop_reason"] == "completed" and die["budget_reached"] is True and die["test_case_count"] > 0,
+            f"dead-target run: {die['stop_reason']}, {die['test_case_count']} cases")
+    require(die["duration_seconds"] < 10 + 8, f"dead-target run took {die['duration_seconds']}s")
+    require(die["target_unreachable"] is True and 0 < die["connect_retries"] < 1000,
+            f"dead-target run: target_unreachable={die['target_unreachable']} retries={die['connect_retries']}")
+    # The next failed connect must end the run at the stop. A forced stop, or thousands of retries, means
+    # the session kept retrying until it was interrupted.
+    require(die["forced_stop"] is False, "dead-target run: the stop had to be forced while the target was down")
+    require(_heartbeats(hb_dir / "dead.jsonl")[-1].get("target_unreachable") is True,
+            "dead-target run: the final heartbeat does not report the unreachable target")
+    require(die_rep.get("target_unreachable") is True and "target unreachable" in die_rep.get("message", ""),
+            f"dead-target run: the job report does not say the target was unreachable: {die_rep.get('message')}")
+    die_result = json.loads((die_out / "results/protocol-fuzzing/tool-result.json").read_bytes())
+    require(any(f["id"] == "target-unreachable" for f in die_result["findings"]),
+            "dead-target run: tool-result.json has no target-unreachable finding")
+    summary["protocol_template_dead_target"] = {"test_case_count": die["test_case_count"],
+                                                "duration_seconds": die["duration_seconds"],
+                                                "connect_retries": die["connect_retries"]}
+
+    # 21. A case that outlasts the stop grace (20 s of sleep_time) at the end of the budget: the session
+    # child interrupts it and still writes its summary, so the budget end is not a kill.
+    slow_out, _slow_rep, _ = _run_case(
+        "protocol-slow-budget",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        ["run", "--campaign", "slow_campaign.py", "--target-script", stand_in, "--max-cases", "0", "--timeout", "8",
+         "--heartbeat-file", "/hb/slow-budget.jsonl"],
+        expect_exit=0,
+    )
+    slow_rec = json.loads((slow_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    slow_sum = json.loads((slow_out / "results/protocol-fuzzing/raw/boofuzz-results/campaign-summary.json").read_bytes())
+    require(slow_rec["stop_reason"] == "completed" and slow_rec["budget_reached"] is True
+            and slow_rec["forced_stop"] is True and slow_rec["test_case_count"] >= 1,
+            f"slow budget run: {slow_rec}")
+    require(slow_sum["stopped_early"] is True and slow_sum["status"] == "ok", f"slow budget summary: {slow_sum}")
+    require(slow_rec["duration_seconds"] < 8 + 8, f"slow budget run took {slow_rec['duration_seconds']}s")
+    summary["protocol_slow_budget"] = {"test_case_count": slow_rec["test_case_count"],
+                                       "duration_seconds": slow_rec["duration_seconds"]}
+
+    # 22. SIGTERM while such a case is in flight: the job still ends as cancelled with SPT's summary.
+    ssig_job = f"qa-protocol-slow-sigterm-{uuid.uuid4().hex[:10]}"
+    ssig_out = out_root / "protocol-slow-sigterm"
+    ssig_out.mkdir(mode=0o700)
+    sname = f"spt-pslowterm-{uuid.uuid4().hex[:8]}"
+    print("Checking protocol-slow-sigterm", flush=True)
+    ssig_cmd = _base_cmd(engine, image, [*ws_mount, *hb_mount, "-v", f"{ssig_out}:/artifacts:rw,Z"], ssig_job)
+    ssig_cmd.insert(2, f"--name={sname}")
+    ssig_cmd.extend([
+        "run", "--campaign", "slow_campaign.py", "--target-script", stand_in, "--max-cases", "0", "--timeout", "300",
+        "--heartbeat-file", "/hb/slow-sigterm.jsonl", "--heartbeat-interval", "0.5",
+    ])
+    sproc = subprocess.Popen(ssig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Wait until the session child has started fuzzing, not only until the job is running.
+    slow_log = ssig_out / "results/protocol-fuzzing/raw/boofuzz.log"
+    deadline = time.monotonic() + 60.0
+    fuzzing = False
+    while time.monotonic() < deadline and sproc.poll() is None and not fuzzing:
+        try:
+            fuzzing = "--- fuzzing from case" in slow_log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+        time.sleep(0.25)
+    require(fuzzing, "slow SIGTERM: the session child never started fuzzing")
+    time.sleep(2.0)  # the first case has sent its messages and is in its 20 s sleep
+    stop_sent = time.monotonic()
+    subprocess.run([engine, "kill", "--signal", "TERM", sname], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _sout, serr = sproc.communicate(timeout=30)
+    stop_seconds = round(time.monotonic() - stop_sent, 2)
+    require(sproc.returncode == 0,
+            f"protocol-slow-sigterm exited {sproc.returncode}; stderr={serr.decode('utf-8', 'replace')[:400]}")
+    ssig = json.loads((ssig_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    ssum_path = ssig_out / "results/protocol-fuzzing/raw/boofuzz-results/campaign-summary.json"
+    require(ssum_path.is_file(), "slow SIGTERM: the session child was killed before it wrote its summary")
+    ssum = json.loads(ssum_path.read_bytes())
+    require(ssig["stop_reason"] == "cancelled" and ssum["stopped_early"] is True and ssum["forced_stop"] is True,
+            f"slow SIGTERM: stop_reason={ssig['stop_reason']} summary={ssum}")
+    require(ssig["test_case_count"] >= 1, f"slow SIGTERM: {ssig['test_case_count']} cases")
+    require(_heartbeats(hb_dir / "slow-sigterm.jsonl")[-1]["state"] == "cancelled", "slow SIGTERM: no final heartbeat")
+    verify_artifacts(ssig_out, ssig_job)
+    summary["protocol_slow_sigterm"] = {"test_case_count": ssig["test_case_count"], "stop_seconds": stop_seconds}
+
+    # 23. A script without define_campaign is refused, with a final heartbeat that names the error.
+    _nh_out, nh_rep, _ = _run_case(
+        "protocol-no-hook",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        ["run", "--campaign", "no_hook.py", "--target-script", stand_in,
+         "--heartbeat-file", "/hb/nohook.jsonl"],
+        expect_exit=1,
+    )
+    require(nh_rep.get("error_code") == "CAMPAIGN_HOOK_MISSING", f"expected CAMPAIGN_HOOK_MISSING, got {nh_rep}")
+    nh_hb = _heartbeats(hb_dir / "nohook.jsonl")
+    require(nh_hb and nh_hb[-1]["state"] == "error" and nh_hb[-1].get("error_code") == "CAMPAIGN_HOOK_MISSING",
+            "no-hook run: final heartbeat does not name the error")
+
+    # 24. A chain of resumed jobs past the end of the campaign: the template runs out of cases, and each
+    # later --resume ends as completed with 0 cases and exhausted: true, not as an error.
+    ex_state = work / "proto-exhausted-state"
+    ex_state.mkdir(mode=0o700)
+    ex_mounts = [*hb_mount, "-v", f"{ex_state}:/state:rw,Z"]
+    ex_args = ["run", "--campaign", template, "--target-script", stand_in, "--max-cases", "0", "--timeout", "150",
+               "--state-dir", "/state", "--resume", "--db-pass-cases", "50"]
+    ex_out, _ex_rep, _ = _run_case("protocol-template-exhausted", engine, image, out_root, ex_mounts,
+                                   [*ex_args, "--heartbeat-file", "/hb/exhausted-1.jsonl"], expect_exit=0, timeout=240)
+    ex1 = json.loads((ex_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(ex1["stop_reason"] == "completed" and ex1["exhausted"] is True and ex1["budget_reached"] is False,
+            f"exhausted run 1: stop_reason={ex1['stop_reason']} exhausted={ex1['exhausted']} "
+            f"budget_reached={ex1['budget_reached']}")
+    ex_state_1 = json.loads((ex_state / "protocol-state.json").read_bytes())
+    require(ex_state_1.get("exhausted") is True, f"exhausted run 1: state {ex_state_1}")
+    chain = []
+    for run in (2, 3):
+        run_out, run_rep, _ = _run_case(f"protocol-template-exhausted-resume{run}", engine, image, out_root, ex_mounts,
+                                        [*ex_args, "--heartbeat-file", f"/hb/exhausted-{run}.jsonl"], expect_exit=0)
+        rec = json.loads((run_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+        require(run_rep["status"] == "success" and rec["stop_reason"] == "completed" and rec["resumed"] is True
+                and rec["exhausted"] is True and rec["test_case_count"] == 0,
+                f"exhausted resume {run}: {run_rep.get('message')} record={rec}")
+        require(rec["last_case_index"] == ex1["last_case_index"],
+                f"exhausted resume {run}: last_case_index {rec['last_case_index']} != {ex1['last_case_index']}")
+        final = _heartbeats(hb_dir / f"exhausted-{run}.jsonl")[-1]
+        require(final["state"] == "completed" and final.get("exhausted") is True,
+                f"exhausted resume {run}: final heartbeat {final}")
+        chain.append(rec["test_case_count"])
+    summary["protocol_template_exhausted"] = {"test_case_count": ex1["test_case_count"],
+                                              "last_case_index": ex1["last_case_index"],
+                                              "duration_seconds": ex1["duration_seconds"],
+                                              "resume_case_counts": chain}
 
 
 def _make_writable_and_retry(_func, path, _exc_info) -> None:
