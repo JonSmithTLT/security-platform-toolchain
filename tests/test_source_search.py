@@ -558,7 +558,7 @@ def test_memory_failures_never_look_like_a_bad_pattern_or_a_miss(meter, monkeypa
         assert lookup(root, first, path="src/meter.c", mode="regex")["status"] == ("ok" if compiling else "empty")
 
 
-def test_matcher_out_of_memory_is_never_a_silent_miss(tmp_path, monkeypatch):
+def test_matcher_out_of_memory_is_never_a_silent_miss(tmp_path):
     # Under a small cap, Git's matcher runs out of memory on this line and
     # reports no match with exit 1. The peak near the cap gives it away.
     rng = random.Random(1)
@@ -568,11 +568,23 @@ def test_matcher_out_of_memory_is_never_a_silent_miss(tmp_path, monkeypatch):
     sample.git(tmp_path, "add", "--all")
     sample.git(tmp_path, "commit", "-qm", "test identity")
     commit = sample.git(tmp_path, "rev-parse", "HEAD")
-    monkeypatch.setattr(source_git, "MAX_MEMORY", 64 * 1024 * 1024)
-    error(lookup(tmp_path, commit, query="(a|b)*a(a|b){20}$", mode="regex"), "PATTERN_TOO_COMPLEX")
+    # A fresh process keeps the reader's own memory well below the small cap.
+    script = ("import json, sys\nfrom commands import source_git, source_search\n"
+              "source_git.MAX_MEMORY = 64 * 1024 * 1024\n"
+              "print(json.dumps(source_search.search_source(sys.argv[1], sys.argv[2], sys.argv[3],"
+              " repository='ab', mode='regex')))\n")
+
+    def search(pattern):
+        result = subprocess.run([sys.executable, "-B", "-S", "-c", script, str(tmp_path), commit, pattern],
+                                cwd=Path(source_search.__file__).resolve().parents[1], env=dict(PATH=os.defpath),
+                                check=True, capture_output=True, timeout=60)
+        return json.loads(result.stdout)
+
+    error(search("(a|b)*a(a|b){20}$"), "PATTERN_TOO_COMPLEX")
     # A simple pattern stays well under the same cap. Git finds the line, and
     # the line is too long to publish.
-    error(lookup(tmp_path, commit, query="a{21}$", mode="regex"), "SEARCH_LIMIT")
+    error(search("a{21}$"), "SEARCH_LIMIT")
+    assert search("c")["status"] == "empty"
 
 
 def test_a_pattern_that_exhausts_memory_is_stopped_with_a_stable_code(meter):

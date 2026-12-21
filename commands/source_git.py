@@ -118,7 +118,7 @@ def _regex(directory, env, args, maximum, deadline):
     Git counts a failed allocation inside the matcher as no match, so a run can
     lose matches at the cap and still exit 0 or 1. Such a run peaks near the cap.
     So a run that died, reported running out of memory or used over half the cap
-    is never trusted.
+    is never trusted. This process's own memory must stay below the cap.
     """
     with tempfile.TemporaryFile(dir=directory) as errors:
         status, data, peak = _run(directory, env, args, maximum, deadline, errors=errors, limits=_limits())
@@ -126,7 +126,10 @@ def _regex(directory, env, args, maximum, deadline):
         # Git's message is never returned. Its last line only selects the code.
         last = errors.read(4096).rstrip(b"\n").rsplit(b"\n", 1)[-1]
     check(status != 125)
-    check(status >= 0 and peak < MAX_MEMORY // 2 and not last.endswith(EXHAUSTED)
+    # Linux also counts the memory of this process, as copied before exec, in
+    # the child's peak. A peak above this process's own peak can only be Git's.
+    near = peak >= MAX_MEMORY // 2 and peak > resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    check(status >= 0 and not near and not last.endswith(EXHAUSTED)
           and not last.startswith(b"fatal: Out of memory"), "PATTERN_TOO_COMPLEX")
     return status, data
 
