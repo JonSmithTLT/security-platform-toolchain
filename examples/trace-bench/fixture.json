@@ -42,6 +42,7 @@
     {"id": "opened", "program": "libvault.so", "text": "opened store %s with %u slots", "functions": ["vault_open"]},
     {"id": "invalid-record", "program": "libvault.so", "text": "invalid record: %s", "functions": ["vault_put"]},
     {"id": "full", "program": "libvault.so", "text": "store %s is full (code %d)", "functions": ["vault_put"]},
+    {"id": "put-counter", "program": "libvault.so", "text": "vault.put", "functions": ["vault_put"]},
     {"id": "commit-failed", "program": "libvault.so", "text": "commit failed for %s (code %d)", "functions": ["vault_commit"]},
     {"id": "commit-done", "program": "libvault.so", "text": "commit generation %u (%u records)", "functions": ["vault_commit"]},
     {"id": "compacting", "program": "libvault.so", "text": "compacting %s (%u records)", "functions": ["vault_compact"]},
@@ -58,6 +59,7 @@
     {"program": "libframe.so", "value": "0x2e3", "functions": ["frame_verify"]},
     {"program": "libvault.so", "value": "0x56534c54", "functions": ["vault_put", "compact_move", "vault_repair_index"]},
     {"program": "libvault.so", "value": "0x3b1", "functions": ["vault_put"]},
+    {"program": "libvault.so", "value": "0x3b2", "functions": ["vault_put"]},
     {"program": "libvault.so", "value": "0x3b3", "functions": ["vault_commit"]},
     {"program": "libvault.so", "value": "0xfffffff0", "functions": ["compact_move"]}
   ],
