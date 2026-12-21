@@ -23,7 +23,7 @@ NULL = {"type": "null"}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 256, "pattern": r"^[^\u0000\r\n]+(?![\s\S])"}
 QUERY = {"anyOf": [TEXT, {"type": "array", "items": TEXT, "minItems": 1, "maxItems": source_search.MAX_QUERIES,
                           "uniqueItems": True}],
-         "description": "Case-sensitive literal or, in regex mode, POSIX ERE. One line, 1 to 256 UTF-8 bytes."}
+         "description": "Literal text or, in regex mode, POSIX ERE. One line, 1 to 256 UTF-8 bytes."}
 FLAG = {"type": "boolean", "default": False}
 PATH = {"type": "string", "minLength": 1, "maxLength": source_git.MAX_PATH,
         "pattern": r"^(?!(?:[^/]+/)*\.{1,2}(?:/|(?![\s\S])))[^/\u0000]+(?:/[^/\u0000]+)*(?![\s\S])",
