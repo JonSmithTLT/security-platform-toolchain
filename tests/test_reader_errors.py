@@ -374,6 +374,32 @@ def test_a_replayed_data_page_is_still_rejected():
     asyncio.run(run())
 
 
+def test_a_rejected_data_page_leaves_the_cursors_as_they_were():
+    class Repeat(Blocks):
+        repeat = True
+
+        def list_program_items(self, program, kind, offset, limit):
+            result = super().list_program_items(program, kind, offset, limit)
+            if kind == "data_items" and offset == 20 and self.repeat:
+                # New blocks first, then a block from the first page again.
+                result["items"][-1] = {**result["items"][-1], "block": ".seg0"}
+            return result
+
+    async def run():
+        meter = Repeat(60)
+        async with Reader(meter, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            first = await reader.dispatch("defined_data", {"program_id": handle, "offset": 0, "limit": 20})
+            assert first["status"] == "ok"
+            rejected(await reader.dispatch("defined_data", {"program_id": handle, "offset": 20, "limit": 20}))
+            # The rejected page moved 19 block cursors before it failed. They are back,
+            # so the honest page that follows is accepted.
+            meter.repeat = False
+            honest = await reader.dispatch("defined_data", {"program_id": handle, "offset": 20, "limit": 20})
+            assert honest["status"] == "ok", honest["error"]
+    asyncio.run(run())
+
+
 def test_splitter_checks_the_pieces_before_joining_them():
     class Shifted:
         def __init__(self):

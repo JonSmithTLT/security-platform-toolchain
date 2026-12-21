@@ -36,13 +36,24 @@ async def listing(client, source, previous, offset, limit):
         "offset": offset, "limit": limit, "returned": len(rows), "total": total,
         "next_offset": end if end < total else None,
     })
-    # Copy, so a failed page leaves the stored cursors as they were.
-    cursors = dict(previous[2]) if previous is not None and previous[1] == offset else {}
-    for row in rows:
-        key = hashlib.blake2b(row["block"].encode("utf-8", "surrogatepass"), digest_size=16).digest()
-        address = int(row["address"], 16)
-        require(address > cursors.get(key, -1))
-        cursors[key] = address
+    # Update the cursors in place, so a page costs only its own rows. If the
+    # page fails, put back the few cursors it touched.
+    cursors = previous[2] if previous is not None and previous[1] == offset else {}
+    undo = {}
+    try:
+        for row in rows:
+            key = hashlib.blake2b(row["block"].encode("utf-8", "surrogatepass"), digest_size=16).digest()
+            address = int(row["address"], 16)
+            require(address > cursors.get(key, -1))
+            undo.setdefault(key, cursors.get(key))
+            cursors[key] = address
+    except BaseException:
+        for key, address in undo.items():
+            if address is None:
+                del cursors[key]
+            else:
+                cursors[key] = address
+        raise
     return result, (total, end, cursors)
 
 
