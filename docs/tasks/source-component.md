@@ -36,7 +36,7 @@ reply = json.load(sys.stdin)
 if reply["status"] != "ok":
     raise SystemExit(reply["error"]["message"])
 task = reply["result"]["active"].get("source-search")
-if not task or task["version"] != 2:
+if not task or task["version"] != 3:
     raise SystemExit("Select source-search or open the guide for its active version.")
 print(task["path"])
 '
@@ -186,6 +186,10 @@ project values from above as arguments:
 The client must find `python3.11` on its `PATH`. If the check fails, the
 script prints the reason on standard error and the server does not start.
 A new component revision needs its own guide and a new script.
+Revision 3 changes only this guide, where the sender takes the sample
+from a new helper. The reader, the server and the sample bundle are the
+same bytes as in revision 2. After an update from revision 2, create
+the launch script again.
 
 ## Prepare the delivery on the sender
 
@@ -206,7 +210,7 @@ cp --parents -- LICENSE commands/source_git.py commands/source_search.py \
 python3.11 -B -E -s -S - "$task/meter.bundle" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
-from scripts.qualify_gitnexus import history
+from scripts.source_sample import history
 
 with tempfile.TemporaryDirectory() as temp:
     commits = history(Path(temp))
@@ -217,7 +221,7 @@ PY
 cat > "$src/components.json" <<'JSON'
 {
   "source-search": {
-    "version": 2, "title": "Find exact text and cite the Git commit, file and line",
+    "version": 3, "title": "Find exact text and cite the Git commit, file and line",
     "requires": {}, "guide": "docs/tasks/source-component.md"
   }
 }

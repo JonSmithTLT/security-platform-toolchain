@@ -58,7 +58,7 @@ program together with that server ID and repository. A folder name like
 | `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and named fields with byte offsets, sizes and types |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
-the exact keys and types per operation. Reader candidate `0.4.0-dev.1`
+the exact keys and types per operation. Reader candidate `0.5.0-dev.1`
 steps the `schema` value from `spt.tool-result/1` to
 `spt.tool-result/2`. It added `reason` and `session` to `error`, the
 `truncated` status for `repositories` and `browse` with MCP `isError`

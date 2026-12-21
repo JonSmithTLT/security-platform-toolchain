@@ -97,7 +97,7 @@ the immediate build receipt and checks real results and invalid cases.
 The workflow keeps the existing carrier comparison. The new job covers
 the core profile. The optional research and RAG libraries need separate
 [offline installation checks](tasks/wheel-components.md). The symbolic
-image remains unqualified. The GitNexus-only dispatch skips this job.
+image remains unqualified.
 
 Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
 x86-64 Docker host as a non-root user with the default BuildKit builder,
@@ -136,6 +136,62 @@ To repeat, run `bash .github/ci/qualify-secrets.sh` from the repository root
 as a non-root user on a disposable Linux x86-64 Docker host with Git, jq and
 internet access for the build. It removes its images and files when it ends.
 
+## Scanner qualification
+
+Two workflows check the two dependency scanner images in the same way as the
+secrets image. They run on manual dispatch, [nightly](#nightly-qualification)
+and on pull requests that change their image, the base image, the shared
+scripts or the schemas. Check their jobs alongside the required SPT CI gate.
+Each script builds the base image and the scanner image from the pull
+request's files, then runs the image without network access, as the runner's
+user, with a read-only container and target. It checks the exit code,
+`job-report.json` and the tool result of each case.
+
+**Image scanner build and offline scans**, from the
+[image scanner workflow](../.github/workflows/image-scanner-qualification.yml)
+and [script](../.github/ci/qualify-image-scanner.sh). The build downloads the
+current Grype database into the [image](../images/image-scanner/README.md),
+so it needs internet access:
+
+- a folder with no package lists gives 0;
+- a `requirements.txt` with `requests==2.31.0` gives 10, and `requests` is in
+  the matches with a fix. The database changes every day, so the check counts
+  at least one match, not an exact number;
+- the same target with `IMAGE_SCAN_DB_WARN_DAYS=0` still gives 10, with
+  `grype_db_freshness` set to `warn` and a `warning` in the job report;
+- a target that does not exist, `IMAGE_SCAN_DB_MAX_AGE_DAYS=0`, a limit that
+  is not a number, and a database folder with no database each give 20 and a
+  reason. Grype does not run for the last three.
+
+The clean and findings cases also check `grype_db_built`,
+`grype_db_freshness`, `grype_db_schema`, `grype_db_archive_sha256`,
+`finding_count`, `fixable_count` and `results.fixable` in the job report. The
+cases that do not scan check the reason, and that the database fields are
+absent when no database was read.
+
+**OSV scanner build and offline scans**, from the
+[OSV scanner workflow](../.github/workflows/osv-scanner-qualification.yml)
+and [script](../.github/ci/qualify-osv-scanner.sh). The
+[image](../images/osv-scanner/README.md) needs OSV data mounted. The script
+makes a small data set with one made-up PyPI advisory for `requests` before
+2.32.0, in the layout that the data bundle fetcher writes, with its
+`metadata.json`:
+
+- `requests==2.32.4` gives 0;
+- `requests==2.31.0` gives 10 with one high finding, with the data in the
+  fetcher's layout and in OSV Scanner's own layout;
+- an npm lockfile that the data does not cover, a folder with only a
+  `conanfile.txt`, no data mounted, an empty data folder, and nothing mounted
+  at `/workspace` each give 20 and a reason, and no tool result.
+
+No case may look up a host name. Both checks publish nothing. When a case
+fails, the script prints the end of that case's console and log.
+
+To repeat, run `bash .github/ci/qualify-image-scanner.sh` or
+`bash .github/ci/qualify-osv-scanner.sh` from the repository root as a
+non-root user on a disposable Linux x86-64 Docker host with jq and internet
+access for the build. They remove their images and files when they end.
+
 ## Frontend qualification
 
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
@@ -162,7 +218,7 @@ Check the actual application and target user separately.
 
 ## Nightly qualification
 
-The seven qualification workflows also run every night on `main`. This catches
+The nine qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -176,10 +232,12 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
+| [Image scanner qualification](../.github/workflows/image-scanner-qualification.yml) | 03:53 |
+| [OSV scanner qualification](../.github/workflows/osv-scanner-qualification.yml) | 04:07 |
 
 The nightly image run covers **Offline Python parent and file jobs** and
-**Offline parents and file jobs**. The GitNexus check stays
-manual. A failed QA or chain run keeps its evidence as on pull requests.
+**Offline parents and file jobs**. A failed QA or chain run keeps its evidence
+as on pull requests.
 
 GitHub limits scheduled runs:
 

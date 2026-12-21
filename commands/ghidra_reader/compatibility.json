@@ -1,8 +1,8 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.4.0-dev.1",
-  "previous": "0.3.0-dev.1",
+  "candidate": "0.5.0-dev.1",
+  "previous": "0.4.0-dev.1",
   "change": "minor",
   "legacy_impact": "breaking",
   "reason": "The result schema steps from spt.tool-result/1 to spt.tool-result/2, because errors from a tool call gain a fixed reason and a session marker, repositories and browse may return status truncated with MCP isError false where they used to fail, and some errors keep the session: an answered upstream error on a read route after a recheck, and a program with more than one address space. Other default behaviour changes: cut replies are asked again in smaller pieces, defined_data no longer stops at 4,096 blocks, and analyze reports a timed-out analysis. A caller must accept spt.tool-result/2, check status as well as isError, read session to know whether to reopen, and take each outputSchema from tools/list. Operators can also opt in to a private log of raw backend and bridge output. Existing codes keep their meaning.",
@@ -106,6 +106,29 @@
       "run-script"
     ],
     "server_access": false
+  },
+  "verbose_export": {
+    "stability": "experimental",
+    "default": false,
+    "command": "export-verbose",
+    "format": "spt.ghidra-verbose/1-draft",
+    "checkpoint": "spt.ghidra-verbose-checkpoint/1-draft",
+    "heartbeat": "spt.ghidra-verbose-heartbeat/1-draft",
+    "record_schema": "schemas/ghidra-verbose-record.schema.json",
+    "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
+    "kinds": [
+      "functions",
+      "data-types",
+      "strings",
+      "globals"
+    ],
+    "server_access": false,
+    "same_build_only": true,
+    "total_seconds": {
+      "min": 60,
+      "default": 172800,
+      "max": 1209600
+    }
   },
   "local_analyst": {
     "stability": "experimental",

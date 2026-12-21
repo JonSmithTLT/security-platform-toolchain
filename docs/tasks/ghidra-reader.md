@@ -13,6 +13,8 @@ For an unattended read of a complete listing, use the
 For local binary batch analysis, allowlisted post-scripts, and guardrailed
 local-only `headless`/`bridge` analyst modes (with Ghidra Server writes
 forbidden), see [local Ghidra workflows](ghidra-local.md).
+For an experimental, resumable export of everything about a local
+program, see [verbose export](ghidra-verbose-export.md).
 
 ## Moving from v0.1.2
 
@@ -149,7 +151,7 @@ cp --parents -- "${search_files[@]}" "$work/delivery/search/"
 cp scripts/check_runtime_mounts.py "$work/delivery/scripts/"
 cp docs/tasks/linux-container-access.md "$work/delivery/docs/tasks/"
 cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
-cp docs/tasks/ghidra-{reader,server,local,export}.md "$work/delivery/docs/tasks/"
+cp docs/tasks/ghidra-{reader,server,local,export,verbose-export}.md "$work/delivery/docs/tasks/"
 cp docs/contributing/{ghidra-results,evidence-export}.md "$work/delivery/docs/contributing/"
 cd "$work/delivery"
 image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')

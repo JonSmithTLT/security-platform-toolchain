@@ -17,7 +17,6 @@ KNOWN_LICENSES = {
     "boofuzz": "GPL-2.0-or-later",
     "codeql": "LicenseRef-GitHub-CodeQL",
     "ghidra": "Apache-2.0",
-    "gitnexus": "UNKNOWN",
     "gitleaks": "MIT",
     "grype": "Apache-2.0",
     "honggfuzz": "Apache-2.0",

@@ -6,7 +6,7 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base python-wheelhouse-py311 frontend-node-toolchain python-runtime schema-validator c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara dependency-review ghidra-base ghidra-exporter ghidra-mcp gitnexus semgrep codeql corpus-tools symbolic
+IMAGES     := base python-wheelhouse-py311 frontend-node-toolchain python-runtime schema-validator c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara dependency-review ghidra-base ghidra-exporter ghidra-mcp semgrep codeql corpus-tools symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 GHIDRA_VERSION ?= 12.0.4
@@ -112,7 +112,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
 .PHONY: all build-all build-report registry-cache-build help \
     doctor native-worktree native-release-smoke \
     lint test test-normalizers test-offline verify-offline \
-	functional-smoke smoke-honggfuzz data-bundle-smoke gitnexus-ladybug-smoke gitnexus-git-smoke offline-egress-audit \
+	functional-smoke smoke-honggfuzz data-bundle-smoke offline-egress-audit \
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
     python-runtime python-runtime-offline python-jobs-offline \
     python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
@@ -219,9 +219,6 @@ ghidra-exporter: ghidra-base ## Build spt-ghidra-exporter
 ghidra-mcp: ghidra-base ## Build spt-ghidra-mcp
 	$(DOCKER_BUILD) --build-arg GHIDRA_BASE_IMAGE=$(REGISTRY)/spt-ghidra-base:$(TAG) --build-arg GHIDRA_VERSION=$(GHIDRA_VERSION) --build-arg GHIDRA_MCP_REPO=$(GHIDRA_MCP_REPO) --build-arg GHIDRA_MCP_REF=$(GHIDRA_MCP_REF) -t $(REGISTRY)/spt-ghidra-mcp:$(TAG) -f images/ghidra-mcp/Dockerfile .
 
-gitnexus: base ## Build spt-gitnexus (offline LadybugDB patch applied at build time)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-gitnexus:$(TAG) -f images/gitnexus/Dockerfile .
-
 semgrep: base ## Build spt-semgrep
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-semgrep:$(TAG) -f images/semgrep/Dockerfile .
 
@@ -288,12 +285,6 @@ offline-egress-audit: ## Audit offline smoke logs for observable outbound networ
 	    --out-dir "artifacts/offline-egress-audit/$(TAG)" \
 	    --run-functional-smoke \
 	    $(if $(filter 1,$(ALLOW_EGRESS_AUDIT_FINDINGS)),--allow-findings,)
-
-gitnexus-ladybug-smoke: ## Prove offline LadybugDB extension loading under --network none
-	@bash examples/gitnexus-ladybug-smoke/run-gitnexus-ladybug-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
-
-gitnexus-git-smoke: ## Prove real git repo indexing with LadybugDB extensions offline
-	@bash examples/gitnexus-git-smoke/run-gitnexus-git-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
 
 smoke-honggfuzz: ## Run experimental honggfuzz smoke (non-gating)
 	@mkdir -p artifacts/honggfuzz-smoke && chmod 777 artifacts/honggfuzz-smoke

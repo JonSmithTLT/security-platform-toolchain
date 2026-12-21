@@ -20,8 +20,8 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
     # A 0.x preview candidate takes a minor step, also for a breaking change.
-    assert expected["previous"] == "0.3.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.4.0-dev.1"
+    assert expected["previous"] == "0.4.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.5.0-dev.1"
     assert expected["backend_log"] == {
         "stability": "experimental", "default": False, "enable": "--backend-log",
         "commands": ["mcp", "repositories", "browse", "read", "export"],

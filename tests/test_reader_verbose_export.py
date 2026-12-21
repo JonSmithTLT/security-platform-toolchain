@@ -1,0 +1,756 @@
+"""Checkpoint, resume, identity and schema checks for the verbose export, without Java or Ghidra.
+
+A small fake stands in for SptVerboseExport.java. It follows the same file contract: an analysis
+launch that saves the project, then an export launch that writes parts under records/,
+checkpoint.json before the first item, after every N items and at the end of each kind, and one
+status word. The reader qualification runs the real script through a kill and a resume.
+"""
+
+import argparse
+import copy
+import hashlib
+import json
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from jsonschema import Draft7Validator
+
+from commands.ghidra_reader import __main__ as cli
+from commands.ghidra_reader import build, runtime, verbose_export as ve
+
+
+BUILD = "b" * 64
+DATA = b"verbose export fixture binary"
+
+FUNCTION = {
+    "format": ve.FORMAT, "kind": "function", "id": "function:00401000", "name": "main", "status": "complete",
+    "address": "00401000", "entry": "00401000", "qualified_name": "main", "namespace": "Global",
+    "is_external": False, "is_thunk": False, "is_inline": False, "no_return": False, "has_varargs": False,
+    "custom_storage": False, "signature": "int main(void)", "signature_source": "IMPORTED",
+    "calling_convention": "__stdcall", "return_type": {"name": "int", "path": "/int", "size": 4},
+    "body": [{"start": "00401000", "end": "00401018"}], "body_size": 25,
+    "parameters": [{"ordinal": 0, "name": "argc", "type": {"name": "int", "path": "/int", "size": 4},
+                    "storage": "EDI:4", "stack_offset": None, "source": "IMPORTED", "comment": None}],
+    "locals": [{"name": "local_c", "type": {"name": "int", "path": "/int", "size": 4}, "storage": "Stack[-0xc]:4",
+                "stack_offset": -12, "source": "DEFAULT", "comment": None, "first_use_offset": 0}],
+    "stack_frame": {"frame_size": 16, "local_size": 8, "parameter_size": 0, "parameter_offset": 8,
+                    "return_address_offset": 0},
+    "tags": [], "thunk_target": None, "thunk_final_target": None, "external": None,
+    "comments": {"function": None, "repeatable": None,
+                 "listing": [{"address": "00401004", "type": "eol", "text": "convert"}]},
+    "disassembly": [{"address": "00401000", "bytes": "55", "text": "PUSH RBP"}], "instruction_count": 1,
+    "callees": [{"call_site": "0040100a", "target": "00401100", "name": "puts", "is_thunk": True,
+                 "is_external": False}],
+    "imported_calls": [{"call_site": "0040100a", "name": "puts",
+                        "external": {"library": "libc.so.6", "label": "puts", "original_name": None,
+                                     "address": None}}],
+    "strings": [{"from": "00401005", "address": "00402000", "value": "hello"}],
+    "data_references": [{"from": "00401010", "to": "00404000", "type": "READ", "symbol": "counter"}],
+    "constants": [{"hex": "0x14", "signed": 20, "count": 1}],
+    "callers": [{"call_site": "00400478", "function": "00400450", "name": "_start"}],
+    "decompiled": {"c": "int main(void)\n{\n  return 0;\n}\n", "signature": "int main(void);", "error": None},
+}
+DATA_TYPE = {
+    "format": ve.FORMAT, "kind": "data_type", "id": "data_type:/demo/point", "name": "point", "status": "complete",
+    "path": "/demo/point", "category": "/demo", "class": "structure", "size": 8, "alignment": 4,
+    "description": None, "source_archive": None, "packed": True,
+    "members": [{"offset": 0, "ordinal": 0, "name": "x", "type": {"name": "int", "path": "/int", "size": 4},
+                 "size": 4, "bitfield": False, "comment": None}],
+}
+STRING = {
+    "format": ve.FORMAT, "kind": "string", "id": "string:00402000", "name": "s_hello", "status": "complete",
+    "address": "00402000", "label": "s_hello", "symbol_source": "DEFAULT",
+    "data_type": {"name": "string", "path": "/string", "size": -1}, "length": 6, "value": "hello",
+    "comments": {}, "references": [{"from": "00401005", "type": "DATA", "function": "00401000",
+                                    "function_name": "main"}],
+}
+
+
+def record(kind, index):
+    template = {"function": FUNCTION, "data_type": DATA_TYPE, "string": STRING, "global": STRING}[kind]
+    item = copy.deepcopy(template)
+    item["kind"] = kind
+    item["id"] = f"{kind}:{index:08x}"
+    item["name"] = f"{kind}_{index}"
+    return item
+
+
+def load_properties(path):
+    """Read the subset of the Java properties format that the reader writes."""
+    values = {}
+    for line in Path(path).read_text(encoding="ascii").splitlines():
+        out, key, i = [], None, 0
+        while i < len(line):
+            char = line[i]
+            if char == "\\":
+                nxt = line[i + 1]
+                if nxt == "u":
+                    out.append(chr(int(line[i + 2:i + 6], 16)))
+                    i += 6
+                    continue
+                out.append({"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt))
+                i += 2
+                continue
+            if char == "=" and key is None:
+                key, out = "".join(out), []
+            else:
+                out.append(char)
+            i += 1
+        values[key] = "".join(out).encode("utf-16", "surrogatepass").decode("utf-16")
+    return values
+
+
+class FakeScript:
+    """Writes what SptVerboseExport.java writes, with switches for a kill, a stop and a changed analysis."""
+
+    def __init__(self, items):
+        self.items = items
+        self.undecompiled = set()
+        self.crash_after = None
+        self.torn = False
+        self.stop_at = None
+        self.fingerprint_salt = ""
+        self.analysis_crash = False
+        self.analysis_timed_out = False
+        self.save_fails = False
+        self.program_missing = False
+        self.launches = 0
+        self.analyses = 0
+
+    def __call__(self, command):
+        self.launches += 1
+        cfg = load_properties(command[-1])
+        project = Path(command[1])
+        status = Path(cfg["status"])
+        assert command[2] == ve.PROJECT_NAME and "-deleteProject" not in command
+        if cfg["mode"] == "analysis":
+            assert "-import" in command and "-process" not in command
+            assert not any(project.iterdir())
+            self.analyses += 1
+            if self.analysis_crash:
+                self.analysis_crash = False
+                (project / "spt-verbose.lock").write_bytes(b"")
+                return
+            # Ghidra creates the project files first, runs the script, and saves the program last.
+            (project / (ve.PROJECT_NAME + ".gpr")).write_bytes(b"")
+            (project / (ve.PROJECT_NAME + ".rep")).mkdir()
+            status.write_text(f"analyzed {'true' if self.analysis_timed_out else 'false'}\n")
+            if self.save_fails:
+                self.save_fails = False
+                return 1
+            return 0
+        assert cfg["mode"] == "export" and "-import" not in command
+        assert {"-process", "-noanalysis", "-readOnly"} <= set(command)
+        assert (project / (ve.PROJECT_NAME + ".gpr")).is_file() and not (project / "spt-verbose.lock").exists()
+        if self.program_missing:
+            # -process finds no saved program, so the script never runs.
+            self.program_missing = False
+            return 0
+        out = Path(cfg["output"])
+        (out / "records").mkdir(exist_ok=True)
+        kinds = cfg["kinds"].split(",")
+        every = int(cfg["checkpoint_every"])
+        # Like the script: kind, id, name and a content summary of every item.
+        checksum = hashlib.sha256(self.fingerprint_salt.encode())
+        for kind in kinds:
+            for index in range(self.items[kind]):
+                checksum.update(f"{kind}\t{kind}:{index:08x}\t{kind}_{index}\tsummary\n".encode())
+        fingerprint = checksum.hexdigest()
+        totals = {kind: self.items[kind] for kind in kinds}
+        done = {kind: 0 for kind in kinds}
+        parts, start_kind, start_index = [], 0, 0
+        sequence = int(cfg["sequence"])
+        runs = json.loads(cfg["runs"])
+
+        def checkpoint(next_kind, next_index, state):
+            nonlocal sequence
+            sequence += 1
+            listed = [{**p, "sha256": hashlib.sha256((out / p["path"]).read_bytes()).hexdigest()} for p in parts]
+            data = {
+                "format": ve.CHECKPOINT_FORMAT, "export_format": ve.FORMAT, "identity": json.loads(cfg["identity"]),
+                "identity_sha256": cfg["identity_sha256"], "fingerprint": fingerprint, "kinds": kinds,
+                "totals": totals, "done": dict(done), "next": {"kind": next_kind, "index": next_index},
+                "parts": listed, "state": state, "stop_reason": "total_limit" if state == "stopped" else None,
+                "sequence": sequence, "runs": runs, "analysis": json.loads(cfg["analysis"]),
+                "program": {"name": "sample", "sha256": hashlib.sha256(DATA).hexdigest(), "format": "ELF",
+                            "language": "x86:LE:64:default", "compiler": "gcc", "processor": "x86",
+                            "image_base": "00400000", "function_count": totals.get("function", 0),
+                            "analysis_timed_out": cfg["analysis_timed_out"] == "true",
+                            "tools": {"ghidra": "12.2", "java": "25"}},
+                "updated": "2026-01-01T00:00:00Z",
+            }
+            (out / "checkpoint.json").write_text(json.dumps(data))
+
+        if cfg["resume"] == "true":
+            if cfg["resume.fingerprint"] != fingerprint:
+                status.write_text("mismatch\n")
+                return
+            start_kind = kinds.index(cfg["resume.kind"]) if cfg["resume.kind"] else len(kinds)
+            start_index = int(cfg["resume.index"])
+            done.update({kind: int(cfg.get("resume.done." + kind, 0)) for kind in kinds})
+            for n in range(int(cfg["resume.parts"])):
+                part = {key: cfg[f"resume.part.{n}.{key}"] for key in ("path", "kind", "records", "bytes")}
+                part["records"], part["bytes"] = int(part["records"]), int(part["bytes"])
+                data = (out / part["path"]).read_bytes()
+                assert len(data) == part["bytes"]
+                assert hashlib.sha256(data).hexdigest() == cfg[f"resume.part.{n}.sha256"]
+                parts.append(part)
+        else:
+            checkpoint(kinds[0], 0, "running")
+
+        written = 0
+        for k in range(start_kind, len(kinds)):
+            kind = kinds[k]
+            since = 0
+            for index in range(start_index if k == start_kind else 0, self.items[kind]):
+                if self.stop_at == (kind, index):
+                    checkpoint(kind, index, "stopped")
+                    status.write_text("stopped\n")
+                    self.stop_at = None
+                    return
+                if not parts or parts[-1]["kind"] != kind:
+                    parts.append({"path": f"records/{kind}-00001.jsonl", "kind": kind, "records": 0, "bytes": 0})
+                row = record(kind, index)
+                if kind == "function" and index in self.undecompiled:
+                    row["decompiled"] = {"c": None, "signature": None, "error": "Low-level Error: bad data"}
+                line = ve.canonical(row) + b"\n"
+                with (out / parts[-1]["path"]).open("ab") as stream:
+                    stream.write(line)
+                parts[-1]["records"] += 1
+                parts[-1]["bytes"] += len(line)
+                done[kind] += 1
+                written += 1
+                since += 1
+                if self.crash_after is not None and written == self.crash_after:
+                    if self.torn:
+                        with (out / parts[-1]["path"]).open("ab") as stream:
+                            stream.write(b'{"format":"spt.ghidra-')
+                    # A killed Ghidra leaves its project lock behind.
+                    (project / "spt-verbose.lock").write_bytes(b"")
+                    self.crash_after = None
+                    return
+                if since >= every:
+                    last = index + 1 == self.items[kind]
+                    nxt = (kinds[k + 1] if k + 1 < len(kinds) else None) if last else kind
+                    checkpoint(nxt, 0 if last else index + 1, "running")
+                    since = 0
+            checkpoint(kinds[k + 1] if k + 1 < len(kinds) else None, 0, "running")
+        checkpoint(None, 0, "complete")
+        status.write_text("complete\n")
+
+
+class FakeChild:
+    def __init__(self, command, script):
+        self.pid = 4321
+        self.command = command
+        self.code = script(command) or 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def wait(self, timeout=None):
+        return self.code
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    for var in ("GHIDRA_SERVER_HOST", "SPT_GHIDRA_CONFIG", "SPT_GHIDRA_SERVER_CONFIG"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(runtime, "build_id", lambda: BUILD)
+    script = FakeScript({"data_type": 3, "string": 4, "function": 7, "global": 2})
+    commands = []
+
+    def popen(command, **options):
+        commands.append(command)
+        assert options["env"]["PATH"].startswith("/opt/jdk/bin") and "GHIDRA_SERVER_HOST" not in options["env"]
+        return FakeChild(command, script)
+
+    monkeypatch.setattr(ve.subprocess, "Popen", popen)
+    binary = tmp_path / "sample"
+    binary.write_bytes(DATA)
+    (tmp_path / "scratch").mkdir()
+    return SimpleNamespace(tmp=tmp_path, script=script, commands=commands, binary=binary)
+
+
+def args(env, name="export", **overrides):
+    values = dict(file=env.binary, output=env.tmp / name, resume=False, kinds="all", function_seconds=120.0,
+                  total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
+                  analysis_seconds=3600, max_file_mib=128, max_cpu=2, no_analysis=False,
+                  scratch_dir=env.tmp / "scratch", stall_function=None)
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def expected_identity(kinds=ve.ORDER):
+    return ve.identity(program={"sha256": hashlib.sha256(DATA).hexdigest(), "size": len(DATA)}, kinds=kinds,
+                       function_seconds=120.0, analysis=True, analysis_seconds=3600, build_sha256=BUILD,
+                       ghidra=ve._ghidra_version(), reader_candidate=ve.candidate())
+
+
+def beat(root):
+    return json.loads((root / "heartbeat.json").read_bytes())
+
+
+def records(root):
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    joined = {}
+    for part in manifest["parts"]:
+        joined[part["kind"]] = joined.get(part["kind"], b"") + (root / part["path"]).read_bytes()
+    return manifest, joined
+
+
+def snapshot(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+# ---- Options and identity -------------------------------------------------------------------------
+
+
+def test_kinds_filter_keeps_a_fixed_order():
+    assert ve.parse_kinds("all") == ("data_type", "string", "global", "function")
+    assert ve.parse_kinds("functions") == ("function",)
+    assert ve.parse_kinds("functions,strings") == ve.parse_kinds("strings, functions") == ("string", "function")
+    for bad in ("", "functions,", "structs", "all,functions"):
+        with pytest.raises(ve.ExportError) as exc:
+            ve.parse_kinds(bad)
+        assert exc.value.code == "INVALID_ARGUMENT"
+
+
+def test_defaults_allow_an_unattended_run_of_more_than_twelve_hours():
+    parser = argparse.ArgumentParser()
+    ve.arguments(parser.add_subparsers(dest="task"))
+    parsed = parser.parse_args(["export-verbose", "/sample/x", "--output", "/artifacts/x"])
+    assert parsed.total_seconds == ve.DEFAULT_TOTAL_SECONDS >= 12 * 3600
+    assert parsed.kinds == "all" and parsed.function_seconds == 120 and parsed.checkpoint_every == 100
+    assert parsed.resume is False and parsed.stall_function is None
+    assert ve.check_options(parsed) == ve.ORDER
+
+
+@pytest.mark.parametrize("option,value", [
+    ("function_seconds", 0.5), ("total_seconds", 59), ("total_seconds", ve.MAX_TOTAL_SECONDS + 1),
+    ("checkpoint_every", 0), ("heartbeat_seconds", 0), ("part_mib", 0), ("stall_function", " main"),
+])
+def test_out_of_range_options_are_refused(env, option, value):
+    with pytest.raises(ve.ExportError) as exc:
+        ve.check_options(args(env, **{option: value}))
+    assert exc.value.code == "INVALID_ARGUMENT"
+
+
+def test_identity_covers_content_but_not_budgets():
+    program = {"sha256": "a" * 64, "size": 10}
+    base = dict(program=program, kinds=ve.ORDER, function_seconds=120, analysis=True, analysis_seconds=3600,
+                build_sha256=BUILD, ghidra="12.2", reader_candidate=ve.candidate())
+    first = ve.identity(**base)
+    assert first["format"] == ve.FORMAT and ve.identity_sha256(first) == ve.identity_sha256(ve.identity(**base))
+    for change in ({"program": {"sha256": "c" * 64, "size": 10}}, {"kinds": ("function",)},
+                   {"function_seconds": 60}, {"analysis": False}, {"analysis_seconds": 60},
+                   {"build_sha256": "d" * 64}, {"ghidra": "12.3"}, {"reader_candidate": "another-candidate"}):
+        assert ve.identity_sha256(ve.identity(**{**base, **change})) != ve.identity_sha256(first)
+    declared = json.loads(Path(cli.__file__).with_name("compatibility.json").read_bytes())["candidate"]
+    assert ve.candidate() == declared and expected_identity()["reader"]["candidate"] == declared
+    Draft7Validator({"$ref": "#/definitions/identity",
+                     "definitions": json.loads(ve.MANIFEST_SCHEMA.read_bytes())["definitions"]}).validate(first)
+
+
+def test_properties_are_ascii_and_round_trip(tmp_path):
+    values = {"plain": "a", "tricky": "x=y:z #!\\ end\n\tnext", "wide": "caf\u00e9 \U0001f600"}
+    path = tmp_path / "x.properties"
+    path.write_bytes(ve._properties(values))
+    assert path.read_bytes().isascii()
+    assert load_properties(path) == values
+
+
+# ---- Full runs, checkpoints and resume -----------------------------------------------------------
+
+
+def test_uninterrupted_export_writes_a_valid_manifest(env):
+    result = ve.run(args(env))
+    root = env.tmp / "export"
+    manifest, joined = records(root)
+    assert result["state"] == "complete" and result["runs"] == 1
+    assert result["manifest_sha256"] == hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
+    Draft7Validator(json.loads(ve.MANIFEST_SCHEMA.read_bytes())).validate(manifest)
+    assert manifest["counts"]["function"] == {"total": 7, "complete": 7, "timed_out": 0, "error": 0}
+    assert manifest["kinds"] == list(ve.ORDER) and manifest["identity"]["reader"]["build_sha256"] == BUILD
+    assert manifest["program"]["sha256"] == hashlib.sha256(DATA).hexdigest()
+    assert sorted(joined) == sorted(ve.ORDER)
+    assert root.stat().st_mode & 0o077 == 0
+    assert manifest["tools"]["reader_candidate"] == ve.candidate() and manifest["analysis"]["timed_out"] is False
+    assert manifest["runs"][0]["analysis"]["timed_out"] is False
+    # One launch imports and analyzes into the kept project, the next reads it; done, the project goes.
+    analysis, export = env.commands
+    assert analysis[0] == export[0] == "/opt/ghidra/support/analyzeHeadless"
+    assert analysis[1] == export[1] == str(root / "project") and "-import" in analysis
+    assert export[export.index("-process") + 1] == "sample"
+    for command in env.commands:
+        assert command[command.index("-postScript") + 1] == "SptVerboseExport.java"
+    assert not (root / "project").exists()
+    heartbeat = beat(root)
+    assert heartbeat["format"] == ve.HEARTBEAT_FORMAT and heartbeat["phase"] == "finished"
+
+
+@pytest.mark.parametrize("crash_after,torn", [(5, False), (9, True), (16, True)])
+def test_kill_and_resume_gives_the_same_records(env, crash_after, torn):
+    ve.run(args(env, name="reference"))
+    env.script.crash_after, env.script.torn = crash_after, torn
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, name="killed"))
+    assert exc.value.code == "EXPORT_FAILED"
+    root = env.tmp / "killed"
+    assert not (root / "manifest.json").exists()
+    checkpoint = json.loads((root / "checkpoint.json").read_bytes())
+    assert checkpoint["state"] == "running" and beat(root)["phase"] == "failed"
+    assert env.script.analyses == 2
+    result = ve.run(args(env, name="killed", resume=True))
+    assert result["state"] == "complete" and result["runs"] == 2
+    # The resume read the saved analysis instead of analyzing again.
+    assert env.script.analyses == 2
+    reference, expected = records(env.tmp / "reference")
+    resumed, actual = records(root)
+    assert actual == expected
+    assert resumed["runs"][1]["resumed_from"] == checkpoint["next"]
+    assert resumed["runs"][0]["analysis"] is not None and resumed["runs"][1]["analysis"] is None
+
+
+def test_resume_truncates_records_written_after_the_checkpoint(env):
+    # Data types 3, strings 4 and globals 2 come first. The kill lands on the fourth function,
+    # two records after the last checkpoint, and leaves half a record behind.
+    env.script.crash_after, env.script.torn = 13, True
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    root = env.tmp / "export"
+    checkpoint = ve.load_checkpoint(root)
+    last = checkpoint["parts"][-1]
+    assert last["kind"] == "function" and last["records"] == 2
+    assert (root / last["path"]).stat().st_size > last["bytes"]
+    (root / "records" / "function-00002.jsonl").write_bytes(b"stray\n")
+    ve.prepare_resume(root, expected_identity())
+    assert (root / last["path"]).stat().st_size == last["bytes"]
+    assert not (root / "records" / "function-00002.jsonl").exists()
+
+
+@pytest.mark.parametrize("change,code", [
+    ({"kinds": "functions"}, "CHECKPOINT_MISMATCH"),
+    ({"function_seconds": 30.0}, "CHECKPOINT_MISMATCH"),
+    ({"no_analysis": True}, "CHECKPOINT_MISMATCH"),
+    ({"analysis_seconds": 60}, "CHECKPOINT_MISMATCH"),
+    ({"binary": b"another program"}, "CHECKPOINT_MISMATCH"),
+    ({"build": "e" * 64}, "CHECKPOINT_MISMATCH"),
+    ({"candidate": "another-candidate"}, "CHECKPOINT_MISMATCH"),
+    ({"checkpoint_format": "spt.ghidra-verbose-checkpoint/2-draft"}, "CHECKPOINT_MISMATCH"),
+    ({"export_format": "spt.ghidra-verbose/2-draft"}, "CHECKPOINT_MISMATCH"),
+    ({"tamper": True}, "INVALID_CHECKPOINT"),
+    ({"unknown_file": True}, "INVALID_CHECKPOINT"),
+    ({"short": True}, "INVALID_CHECKPOINT"),
+    ({"no_project": True}, "INVALID_CHECKPOINT"),
+])
+def test_resume_refuses_another_program_or_profile_without_changing_files(env, monkeypatch, change, code):
+    env.script.crash_after = 9
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    root = env.tmp / "export"
+    overrides = {k: v for k, v in change.items()
+                 if k in ("kinds", "function_seconds", "no_analysis", "analysis_seconds")}
+    if "binary" in change:
+        env.binary.write_bytes(change["binary"])
+    if "build" in change:
+        monkeypatch.setattr(runtime, "build_id", lambda: change["build"])
+    if "candidate" in change:
+        monkeypatch.setattr(ve, "candidate", lambda: change["candidate"])
+    if "no_project" in change:
+        # Records exist, so analysis must not run again: a new analysis could differ.
+        shutil.rmtree(root / "project")
+    if "checkpoint_format" in change or "export_format" in change:
+        data = json.loads((root / "checkpoint.json").read_bytes())
+        data["format"] = change.get("checkpoint_format", data["format"])
+        data["export_format"] = change.get("export_format", data["export_format"])
+        (root / "checkpoint.json").write_text(json.dumps(data))
+    part = root / json.loads((root / "checkpoint.json").read_bytes())["parts"][0]["path"]
+    if "tamper" in change:
+        data = bytearray(part.read_bytes())
+        data[3] ^= 1
+        part.write_bytes(bytes(data))
+    if "unknown_file" in change:
+        (root / "records" / "notes.txt").write_bytes(b"x")
+    if "short" in change:
+        part.write_bytes(part.read_bytes()[:-1])
+    # Without the old heartbeat, a new beat with the same content would still show up.
+    (root / "heartbeat.json").unlink()
+    before = snapshot(root)
+    launches = env.script.launches
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, resume=True, **overrides))
+    assert exc.value.code == code
+    assert snapshot(root) == before and env.script.launches == launches
+
+
+def test_a_changed_analysis_is_refused_by_the_script_fingerprint(env):
+    env.script.crash_after = 6
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    root = env.tmp / "export"
+    env.script.fingerprint_salt = "analysis found another function"
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, resume=True))
+    assert exc.value.code == "CHECKPOINT_MISMATCH"
+    assert not (root / "manifest.json").exists()
+
+
+def test_total_limit_stops_cleanly_and_resumes(env):
+    ve.run(args(env, name="reference"))
+    env.script.stop_at = ("function", 3)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, name="stopped"))
+    assert exc.value.code == "TIME_LIMIT"
+    root = env.tmp / "stopped"
+    checkpoint = ve.load_checkpoint(root)
+    assert checkpoint["state"] == "stopped" and checkpoint["stop_reason"] == "total_limit"
+    assert checkpoint["next"] == {"kind": "function", "index": 3}
+    ve.run(args(env, name="stopped", resume=True))
+    assert records(root)[1] == records(env.tmp / "reference")[1]
+
+
+def test_a_crash_during_analysis_leaves_a_resumable_export(env):
+    ve.run(args(env, name="reference"))
+    env.script.analysis_crash = True
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, name="early"))
+    assert exc.value.code == "EXPORT_FAILED" and "resume" in exc.value.message
+    root = env.tmp / "early"
+    checkpoint = ve.load_checkpoint(root)
+    assert checkpoint["state"] == "analysis" and checkpoint["parts"] == [] and checkpoint["identity"] == expected_identity()
+    assert checkpoint["next"] == {"kind": "data_type", "index": 0} and beat(root)["phase"] == "failed"
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, name="early"))
+    assert exc.value.code == "TARGET_EXISTS"
+    result = ve.run(args(env, name="early", resume=True))
+    assert result["state"] == "complete" and env.script.analyses == 3
+    manifest, joined = records(root)
+    assert joined == records(env.tmp / "reference")[1]
+    assert [run["analysis"] is None for run in manifest["runs"]] == [True, False]
+    assert manifest["runs"][1]["resumed_from"] == {"kind": "data_type", "index": 0}
+
+
+@pytest.mark.parametrize("step", [0, 1])
+def test_a_signal_in_either_step_reports_stopped_and_resumes(env, monkeypatch, step):
+    ve.run(args(env, name="reference"))
+    real, calls = ve._run_ghidra, []
+
+    def interrupted(command, *a, **k):
+        calls.append(command)
+        if len(calls) == step + 1:
+            raise ve.ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue")
+        return real(command, *a, **k)
+
+    monkeypatch.setattr(ve, "_run_ghidra", interrupted)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "STOPPED"
+    root = env.tmp / "export"
+    assert beat(root)["phase"] == "stopped"
+    assert ve.load_checkpoint(root)["state"] == ("analysis", "analyzed")[step]
+    monkeypatch.setattr(ve, "_run_ghidra", real)
+    ve.run(args(env, resume=True))
+    assert records(root)[1] == records(env.tmp / "reference")[1]
+    # One analysis for the reference and one for this export: once saved, a resume does not analyze again.
+    assert env.script.analyses == 2
+
+
+@pytest.mark.parametrize("failure", ["save_fails", "program_missing"])
+def test_an_unsaved_or_unreadable_analysis_is_analyzed_again(env, failure):
+    ve.run(args(env, name="reference"))
+    setattr(env.script, failure, True)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "EXPORT_FAILED" and "resume" in exc.value.message
+    root = env.tmp / "export"
+    checkpoint = ve.load_checkpoint(root)
+    # No record exists yet, so the export goes back to analysis rather than trust the project.
+    assert checkpoint["state"] == "analysis" and checkpoint["analysis"] is None
+    assert all(run["analysis"] is None for run in checkpoint["runs"])
+    ve.run(args(env, resume=True))
+    assert records(root)[1] == records(env.tmp / "reference")[1] and env.script.analyses == 3
+
+
+def test_a_cut_analysis_is_recorded_once_for_every_run(env):
+    env.script.analysis_timed_out = True
+    env.script.crash_after = 4
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    result = ve.run(args(env, resume=True))
+    manifest = json.loads((env.tmp / "export" / "manifest.json").read_bytes())
+    assert result["analysis_timed_out"] is True and manifest["program"]["analysis_timed_out"] is True
+    assert manifest["analysis"]["timed_out"] is True and env.script.analyses == 1
+    assert [run["analysis"] and run["analysis"]["timed_out"] for run in manifest["runs"]] == [True, None]
+
+
+def test_decompile_failures_are_listed_and_each_run_keeps_its_options(env):
+    env.script.undecompiled = {2}
+    env.script.crash_after = 12
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env, stall_function="main"))
+    result = ve.run(args(env, resume=True))
+    manifest = json.loads((env.tmp / "export" / "manifest.json").read_bytes())
+    assert result["decompile_errors"] == 1 and result["errors"] == 0 and result["analysis_timed_out"] is False
+    assert manifest["decompile_errors"] == [{"id": "function:00000002", "name": "function_2",
+                                             "error": "Low-level Error: bad data"}]
+    assert manifest["counts"]["function"]["complete"] == 7
+    assert [run["options"]["stall_function"] for run in manifest["runs"]] == ["main", None]
+    assert manifest["options"]["stall_function"] is None
+
+
+def test_complete_checkpoint_without_manifest_only_finishes(env):
+    ve.run(args(env))
+    root = env.tmp / "export"
+    (root / "manifest.json").unlink()
+    launches = env.script.launches
+    result = ve.run(args(env, resume=True))
+    assert result["state"] == "complete" and env.script.launches == launches
+
+
+def test_existing_and_finished_outputs_are_protected(env):
+    ve.run(args(env))
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env))
+    assert exc.value.code == "TARGET_EXISTS"
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, resume=True))
+    assert exc.value.code == "ALREADY_COMPLETE"
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, name="never-started", resume=True))
+    assert exc.value.code == "INVALID_CHECKPOINT"
+    # Stopped between creating the directory and the first checkpoint: nothing to keep, so start.
+    (env.tmp / "empty").mkdir(mode=0o700)
+    assert ve.run(args(env, name="empty", resume=True))["state"] == "complete"
+
+
+def test_filter_exports_only_the_selected_kinds(env):
+    ve.run(args(env, kinds="strings,functions"))
+    manifest, joined = records(env.tmp / "export")
+    assert manifest["kinds"] == ["string", "function"] and sorted(joined) == ["function", "string"]
+    assert manifest["identity"]["kinds"] == ["string", "function"]
+
+
+def test_finalize_rejects_a_record_outside_the_schema(env):
+    ve.run(args(env))
+    root = env.tmp / "export"
+    (root / "manifest.json").unlink()
+    checkpoint = json.loads((root / "checkpoint.json").read_bytes())
+    part = checkpoint["parts"][0]
+    path = root / part["path"]
+    lines = path.read_bytes().splitlines(keepends=True)
+    bad = json.loads(lines[0])
+    del bad["status"]
+    lines[0] = ve.canonical(bad) + b"\n"
+    path.write_bytes(b"".join(lines))
+    part["bytes"] = path.stat().st_size
+    part["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (root / "checkpoint.json").write_text(json.dumps(checkpoint))
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, resume=True))
+    assert exc.value.code == "INVALID_EXPORT"
+
+
+@pytest.mark.parametrize("field", ["totals", "done"])
+def test_finalize_refuses_counts_that_disagree_with_the_records(env, field):
+    ve.run(args(env))
+    root = env.tmp / "export"
+    (root / "manifest.json").unlink()
+    checkpoint = json.loads((root / "checkpoint.json").read_bytes())
+    checkpoint[field]["function"] += 1
+    (root / "checkpoint.json").write_text(json.dumps(checkpoint))
+    with pytest.raises(ve.ExportError) as exc:
+        ve.finalize(root, expected=expected_identity(), options={}, program={})
+    assert exc.value.code == "INVALID_EXPORT" and "function records" in exc.value.message
+    assert not (root / "manifest.json").exists()
+
+
+def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
+    env.script.crash_after = 16
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    monkeypatch.setattr(ve, "CHECK_BEAT_RECORDS", 1)
+    beats = []
+    real = ve.finalize
+    monkeypatch.setattr(ve, "finalize", lambda *a, **k: real(*a, **{**k, "beat_seconds": 0}))
+    real_heartbeat = ve.heartbeat
+
+    def record_beat(output, phase, *a, **k):
+        beats.append((phase, k.get("progress")))
+        return real_heartbeat(output, phase, *a, **k)
+
+    monkeypatch.setattr(ve, "heartbeat", record_beat)
+    ve.run(args(env, resume=True))
+    checking = [progress for phase, progress in beats if phase == "checking"]
+    # One beat as checking starts, one per record here, and one at the end.
+    assert checking[0] == {"checked": 0, "records": None}
+    assert [p["checked"] for p in checking[1:]] == list(range(1, 17)) + [16]
+    assert all(p["records"] == 16 for p in checking[1:]) and beats[-1][0] == "finished"
+
+
+def test_server_settings_are_refused(env, monkeypatch):
+    monkeypatch.setenv("GHIDRA_SERVER_HOST", "shared.invalid")
+    with pytest.raises(Exception) as exc:
+        ve.run(args(env))
+    assert getattr(exc.value, "code", None) == "SERVER_WRITE_FORBIDDEN"
+    assert not (env.tmp / "export").exists()
+
+
+# ---- Record schema --------------------------------------------------------------------------------
+
+
+def validator():
+    return Draft7Validator(json.loads(ve.RECORD_SCHEMA.read_bytes()))
+
+
+@pytest.mark.parametrize("item", [FUNCTION, DATA_TYPE, STRING])
+def test_complete_records_match_the_schema(item):
+    validator().validate(item)
+    missing = {k: v for k, v in item.items() if k not in ("decompiled", "path", "references")}
+    assert not validator().is_valid(missing)
+
+
+def test_records_may_gain_fields_but_not_lose_required_ones():
+    added = {**FUNCTION, "new_optional_field": {"anything": [1, 2]}}
+    validator().validate(added)
+    timed_out = {"format": ve.FORMAT, "kind": "function", "id": "function:1", "name": "slow",
+                 "status": "timed_out", "stage": "decompile", "limit_seconds": 120.0}
+    validator().validate(timed_out)
+    assert not validator().is_valid({k: v for k, v in timed_out.items() if k != "stage"})
+    failed = {**timed_out, "status": "error", "error": {"type": "java.lang.IllegalStateException", "message": None}}
+    del failed["limit_seconds"]
+    validator().validate(failed)
+    assert not validator().is_valid({**failed, "format": "spt.ghidra-verbose/2-draft"})
+
+
+def test_packaging_and_compatibility_declaration():
+    for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/verbose_export.py",
+                 "schemas/ghidra-verbose-record.schema.json", "schemas/ghidra-verbose-manifest.schema.json"):
+        assert name in build.SOURCES
+    declared = json.loads(Path(cli.__file__).with_name("compatibility.json").read_bytes())["verbose_export"]
+    assert declared == {
+        "stability": "experimental", "default": False, "command": "export-verbose",
+        "format": ve.FORMAT, "checkpoint": ve.CHECKPOINT_FORMAT, "heartbeat": ve.HEARTBEAT_FORMAT,
+        "record_schema": "schemas/ghidra-verbose-record.schema.json",
+        "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
+        "kinds": ["functions", "data-types", "strings", "globals"],
+        "server_access": False, "same_build_only": True,
+        "total_seconds": {"min": 60, "default": ve.DEFAULT_TOTAL_SECONDS, "max": ve.MAX_TOTAL_SECONDS},
+    }
+
+
+def test_cli_reports_a_fixed_error(monkeypatch, capsys):
+    def refuse(_args):
+        raise ve.ExportError("CHECKPOINT_MISMATCH", "checkpoint is for a different program")
+
+    monkeypatch.setattr(ve, "execute", refuse)
+    monkeypatch.setattr("sys.argv", ["reader", "export-verbose", "/sample/x", "--output", "/artifacts/x", "--resume"])
+    assert cli.main() == 1
+    output = json.loads(capsys.readouterr().out)
+    assert output == {"status": "error", "result": None,
+                      "error": {"code": "CHECKPOINT_MISMATCH", "message": "checkpoint is for a different program"}}

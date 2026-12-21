@@ -22,7 +22,6 @@ CADENCE_DAYS = {
     "codeql-packs": 30,
     "yara-rules": 30,
     "vendor-advisories": 30,
-    "ladybug-extensions": 90,
     "python-wheels": 30,
     "grype-db": 30,
 }

@@ -74,6 +74,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     triage.add_argument("--input", dest="crash_input", type=Path, default=None, help="Optional input for reproduction")
     triage.add_argument("--repro-timeout", type=int, default=15)
     triage.add_argument("--require-repro", action="store_true", help="Fail unless reproduction succeeds")
+    triage.add_argument("--no-gdb", action="store_true", help="Do not run a reproduced crash again under gdb")
     triage.add_argument("--workspace", type=Path, default=None)
     triage.add_argument("--artifacts-dir", type=Path, default=None)
 
@@ -121,9 +122,11 @@ def _doctor_info() -> dict[str, Any]:
     tools = {
         tool: shutil.which(tool) or ""
         for tool in (
-            "clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-gcc-fast", "afl-g++-fast", "afl-cmin", "gdb", "valgrind", "strace"
+            "clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-gcc-fast", "afl-g++-fast", "afl-cmin", "valgrind", "strace"
         )
     }
+    # The gdb that triage-log runs, which need not be on PATH.
+    tools["gdb"] = qa_tools.find_gdb()
     afl_ver = AFL_VERSION.read_text(encoding="utf-8", errors="replace").strip() if AFL_VERSION.is_file() else ""
     rpm_count = (
         len(RPM_LIST.read_text(encoding="utf-8", errors="replace").splitlines()) if RPM_LIST.is_file() else 0
@@ -136,6 +139,7 @@ def _doctor_info() -> dict[str, Any]:
         "engines": engines,
         "tools": tools,
         "afl_version": afl_ver,
+        "gdb_version": qa_tools.gdb_version(tools["gdb"]),
         "rpm_count": rpm_count,
         "builtin_examples": BUILTIN_NATIVE_EXAMPLES.is_dir(),
         "lifecycle": {
@@ -254,6 +258,8 @@ def _run_job(args: argparse.Namespace) -> int:
                         crash_input_path=crash_in,
                         repro_timeout=args.repro_timeout,
                         require_repro=args.require_repro,
+                        gdb_backtrace=not args.no_gdb,
+                        cancel_event=cancel_event,
                         raw_dir=raw_dir,
                         normalized_dir=normalized_dir,
                         report_dir=report_dir,

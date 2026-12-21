@@ -139,6 +139,70 @@ jq -e --arg sha "$probe_sha" \
     "$work/scripted.json"
 grep -q 'spt-benign-probe:temperature' "$work/scripted/raw/analyzeHeadless.log"
 
+echo "Checking the experimental verbose export, its per-function time limit, and kill and resume"
+mkdir -m 700 "$work/verbose"
+verbose_run=("${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/verbose:/artifacts:rw,Z")
+verbose=("$image" export-verbose /sample/temperature --kinds functions)
+verbose_failed() {
+    cat "$work/$1.json" >&2 || true
+    tail -n 80 "$work/verbose/$2/logs/analyzeHeadless.log" >&2 || true
+    exit 1
+}
+if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/functions > "$work/verbose.json" 2> /dev/null; then
+    verbose_failed verbose functions
+fi
+jq -e '.status == "ok" and .result.state == "complete" and .result.errors == 0
+    and .result.decompile_errors == 0 and .result.counts.function.total > 0
+    and .result.counts.function.complete == .result.counts.function.total' "$work/verbose.json"
+[[ $(stat -c %a "$work/verbose/functions/records") == 700
+    && $(stat -c %a "$work/verbose/functions/records/function-00001.jsonl") == 600
+    && ! -e "$work/verbose/functions/project" ]]
+if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/slow --function-seconds 2 --stall-function main \
+    > "$work/verbose-slow.json" 2> /dev/null; then
+    verbose_failed verbose-slow slow
+fi
+jq -e '.status == "ok" and .result.timeouts == 1 and .result.counts.function.timed_out == 1' \
+    "$work/verbose-slow.json"
+jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
+
+# Stop once during analysis, then kill while main is held after some checkpointed records. The
+# last resume must give the same records as the clean export and must not analyze again.
+verbose_kill() {
+    docker kill "$killed" > /dev/null
+    docker wait "$killed" > /dev/null 2>&1 || true
+}
+verbose_wait() {
+    for _ in $(seq 1 600); do
+        if "$@" > /dev/null 2>&1; then return 0; fi
+        sleep 0.5
+    done
+    echo "Timed out waiting for: $*" >&2
+    verbose_kill || true
+    tail -n 80 "$work/verbose/killed/logs/analyzeHeadless.log" >&2 || true
+    exit 1
+}
+killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed)
+# Ghidra creates the project as it starts and saves the program only after analysis.
+verbose_wait test -f "$work/verbose/killed/project/spt-verbose.gpr"
+docker stop "$killed" > /dev/null
+docker wait "$killed" > /dev/null 2>&1 || true
+jq -e '.phase == "stopped"' "$work/verbose/killed/heartbeat.json"
+jq -e '.state == "analysis" and .parts == [] and .analysis == null' "$work/verbose/killed/checkpoint.json"
+killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed --resume \
+    --checkpoint-every 1 --stall-function main)
+verbose_wait jq -e '.current.name == "main"' "$work/verbose/killed/.progress.json"
+verbose_kill
+jq -e '.state == "running" and .done.function > 0 and .analysis.seconds >= 0
+    and (.parts | length) == 1' "$work/verbose/killed/checkpoint.json"
+test -f "$work/verbose/killed/project/spt-verbose.gpr"
+if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/killed --resume \
+    > "$work/verbose-resumed.json" 2> /dev/null; then
+    verbose_failed verbose-resumed killed
+fi
+jq -e '.status == "ok" and .result.runs == 3 and .result.timeouts == 0' "$work/verbose-resumed.json"
+jq -e '[.runs[].analysis != null] == [false, true, false]' "$work/verbose/killed/manifest.json"
+cmp <(cat "$work"/verbose/functions/records/function-*.jsonl) <(cat "$work"/verbose/killed/records/function-*.jsonl)
+
 rc=0
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
     -v "$work/escape:/artifacts:rw,Z" \

@@ -18,12 +18,14 @@ resume from.
    and [prove a local import](reader-component.md#prove-a-local-import).
    Keep that Bash session, `tools`, `image` and the `local_run` array.
 2. Read the installed `commands/ghidra_reader/compatibility.json`.
-   Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` adds
-   an optional private diagnostic report. This MINOR change preserves
-   ordinary exports, progress, receipts and MCP results. Candidate
-   `0.4.0-dev.1` adds a fixed reason and a session marker to errors,
-   an optional private backend log, and `asked_again` and `cut_lists`
-   counts in the diagnostic report. It steps MCP results to
+   Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` added
+   an optional private diagnostic report. Candidate `0.3.0-dev.1` added
+   local batch and analyst modes, and `0.4.0-dev.1` added the experimental
+   [verbose export](ghidra-verbose-export.md). Each of these MINOR changes
+   preserves ordinary exports, progress, receipts and MCP results.
+   Candidate `0.5.0-dev.1` adds a fixed reason and a session marker to
+   errors, an optional private backend log, and `asked_again` and
+   `cut_lists` counts in the diagnostic report. It steps MCP results to
    `spt.tool-result/2`, a breaking change for MCP callers; see the
    [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results).
    Exports and progress events keep their shape. Earlier

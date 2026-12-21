@@ -15,7 +15,7 @@ MAKE_IMAGES = tuple("""
     schema-validator c-cpp-analysis coverage-tools harness-builder
     fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets
     image-scanner re-lightweight yara dependency-review ghidra-base ghidra-exporter
-    ghidra-mcp gitnexus semgrep codeql corpus-tools symbolic
+    ghidra-mcp semgrep codeql corpus-tools symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 ALTERNATES = (
@@ -61,7 +61,7 @@ TASKS = {
         ("Git in /usr/bin or /bin", "writable /tmp"),
         "Search the sample at two commits and reopen the cited line.",
         ("commands/source_git.py", "commands/source_search.py", "commands/source_mcp.py",
-         "scripts/qualify_gitnexus.py"),
+         "scripts/source_sample.py"),
     ),
     "ghidra-reader": Task(
         "reader-component", "Headless reader image, profile, receipt, tools and sample",
@@ -88,7 +88,7 @@ def pilot_ids() -> tuple[str, ...]:
 def pilot_versions(*, verify_version: int = 1, reader_version: int = 1) -> dict[str, int]:
     """Component revisions, distinct from tool versions and content digests."""
     versions = {"verify": verify_version, "reporting": 1, "saved-jobs": 4,
-                "source-search": 2, "ghidra-reader": reader_version}
+                "source-search": 3, "ghidra-reader": reader_version}
     for name, value in versions.items():
         if type(value) is not int or not 0 < value < 2**31:
             raise PlanError("VERSION", f"Choose a {name} revision from 1 through 2147483647.")
