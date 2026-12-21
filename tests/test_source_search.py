@@ -1,12 +1,14 @@
 """Offline source lookup against small local histories. No graph or server needed."""
 
 import hashlib
+import io
 import itertools
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -191,9 +193,10 @@ def test_budgets_never_publish_a_partial_page(meter, monkeypatch):
                 limits.setattr(module, name, 1)
                 error(lookup(root, first, limit=1), "SEARCH_LIMIT")
                 error(lookup(root, first, limit=1, mode="regex", query=["meter_report", "x"]), "SEARCH_LIMIT")
-    with monkeypatch.context() as limits:
-        limits.setattr(source_git, "MAX_GREP", 1)
-        error(lookup(root, first, mode="regex"), "SEARCH_LIMIT")
+    # Git's output for each query has its own byte budget.
+    blob = sample.git(root, "rev-parse", f"{first}:src/meter.c")
+    with pytest.raises(source_git.SourceError, match="SEARCH_LIMIT"):
+        source_git.grep(root, first, [blob], ["meter"], time.monotonic() + 15, maximum=1)
     # Lines count once however many queries match them. The cap applies to the merged lines.
     several = ["meter_report", "return scale", "int x"]
     for mode in source_search.MODES:
@@ -423,11 +426,151 @@ def test_git_answer_that_disagrees_with_the_verified_blob_fails_closed(meter, mo
 
     monkeypatch.setattr(source_git, "grep", shifted)
     error(lookup(root, first, mode="regex"), "SOURCE_READ_FAILED")
-    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: [{(b"src/meter.c", 99): b"x"}])
+    blob = sample.git(root, "rev-parse", f"{first}:src/meter.c")
+    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: [{(blob, 99): b"x"}])
     error(lookup(root, first, mode="regex"), "SOURCE_READ_FAILED")
-    assert source_git._hits(b"", "a" * 40) == {}
-    for output in (b"b" * 40 + b":f\x001\x00x\n", b"a" * 40 + b":f\x00\x00x\n", b"a" * 40 + b":\x001\x00x\n",
-                   b"a" * 40 + b":f\x000\x00x\n", b"a" * 40 + b":f\x001\x00x", b"a" * 40 + b":f\x001x\n"):
+    # Two queries must agree on the text of a line.
+    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: [{(blob, 10): b"x"}, {(blob, 10): b"y"}])
+    error(lookup(root, first, query=["a", "b"], mode="regex"), "SOURCE_READ_FAILED")
+    names = {"a" * 40}
+    assert source_git._hits(b"", names, {}) == {}
+    for output in (b"b" * 40 + b"\x001\x00x\n", b"a" * 40 + b"\x00\x00x\n", b"\x001\x00x\n",
+                   b"a" * 40 + b"\x000\x00x\n", b"a" * 40 + b"\x001\x00x", b"a" * 40 + b"\x001x\n",
+                   b"a" * 40 + b":f\x001\x00x\n"):
         with pytest.raises(source_git.SourceError):
-            source_git._hits(output, "a" * 40)
-    assert source_git._hits(b"a" * 40 + b":a\nb\x0012\x00x\x00y\n", "a" * 40) == {(b"a\nb", 12): b"x\x00y"}
+            source_git._hits(output, names, {})
+    assert source_git._hits(b"a" * 40 + b"\x0012\x00x\x00y\n" + b"a" * 40 + b"\x003\x00\n", names, {}) == {
+        ("a" * 40, 12): b"x\x00y", ("a" * 40, 3): b""}
+
+
+def spy_on_grep(monkeypatch):
+    seen, real = [], source_git.grep
+
+    def spy(repo, commit, blobs, *args, **kw):
+        seen.append(list(blobs))
+        return real(repo, commit, blobs, *args, **kw)
+
+    monkeypatch.setattr(source_git, "grep", spy)
+    return seen
+
+
+def test_regex_skips_the_same_files_as_literal_and_git_never_reads_them(meter, monkeypatch):
+    root, _, _ = meter
+    group = root / "skip"
+    group.mkdir()
+    (group / "plain.txt").write_bytes(b"a\n")
+    # Each matches on every line. Literal mode skips them, so regex mode must too.
+    (group / "encoding").write_bytes(b"a\n" * 2_000_000 + b"\xff")
+    (group / "late-nul").write_bytes(b"a\n" * 4_100 + b"\0" + b"a\n" * 1_990_000)
+    # Over the blob limit, but under a path that is not UTF-8, so never counted.
+    with open(os.fsencode(group) + b"/big\xff", "wb") as big:
+        big.write(b"a\n" * 2_600_000)
+    sample.git(root, "add", "--all")
+    sample.git(root, "commit", "-qm", "large skipped files")
+    commit = sample.git(root, "rev-parse", "HEAD")
+    seen = spy_on_grep(monkeypatch)
+    answers = [lookup(root, commit, path="skip", query="a", mode=mode) for mode in source_search.MODES]
+    assert answers[0]["status"] == "ok" and answers[0]["result"]["page"]["total"] == 1
+    assert rows(answers[0]) == rows(answers[1]) == [("skip/plain.txt", 1, None)]
+    assert answers[0]["result"]["coverage"] == answers[1]["result"]["coverage"]
+    assert answers[0]["result"]["coverage"]["skipped"] == dict(symlink=0, gitlink=0, path_encoding=1, binary=1,
+                                                              non_utf8=1)
+    assert seen == [[sample.git(root, "rev-parse", f"{commit}:skip/plain.txt")]]
+    # No searchable file means no Git search at all, never one of the work tree.
+    seen.clear()
+    reply = lookup(root, commit, path="skip/encoding", query="a", mode="regex")
+    assert reply["status"] == "empty" and seen == [[]]
+
+
+def test_git_reads_each_blob_once_in_chunks(meter, monkeypatch):
+    root, first, _ = meter
+    (root / "dup").mkdir()
+    for name in ("a", "b"):
+        (root / "dup" / name).write_text("meter_report\n")
+    sample.git(root, "add", "--all")
+    sample.git(root, "commit", "-qm", "two paths, one blob")
+    commit = sample.git(root, "rev-parse", "HEAD")
+    whole = lookup(root, commit, query=["meter_report", "int x"], mode="regex", limit=20)
+    seen = spy_on_grep(monkeypatch)
+    monkeypatch.setattr(source_git, "CHUNK", 1)
+    assert lookup(root, commit, query=["meter_report", "int x"], mode="regex", limit=20) == whole
+    assert rows(lookup(root, commit, path="dup", mode="regex")) == [("dup/a", 1, None), ("dup/b", 1, None)]
+    assert seen[-1] == [sample.git(root, "rev-parse", f"{commit}:dup/a")]
+    assert all(len(set(blobs)) == len(blobs) for blobs in seen)
+
+
+def test_pattern_errors_come_before_any_file_is_read(meter, monkeypatch):
+    root, first, _ = meter
+    error(lookup(root, first, query="(", mode="regex", path="missing.c"), "INVALID_PATTERN")
+    error(lookup(root, first, query="(a)\\1", mode="regex", path="missing.c"), "PATTERN_TOO_COMPLEX")
+    monkeypatch.setattr(source_git, "MAX_ENTRIES", 1)
+    error(lookup(root, first, query=["meter", "("], mode="regex"), "INVALID_PATTERN")
+    error(lookup(root, first, query="meter", mode="regex"), "SEARCH_LIMIT")
+
+
+def test_backreferences_are_refused_before_git_matches(meter):
+    root, first, _ = meter
+    for pattern in ("(a)\\1", "(a*)*\\1c", "(x)(y)\\2", "([a-z])\\1"):
+        error(lookup(root, first, query=pattern, mode="regex"), "PATTERN_TOO_COMPLEX")
+        error(lookup(root, first, query=["meter_report", pattern], mode="regex"), "PATTERN_TOO_COMPLEX")
+    # A backslash in a bracket expression is literal, and \\1 is a backslash then 1.
+    for pattern in ("[\\1]", "\\\\1", "[[:digit:]\\1]", "[]\\1]", "a{1}"):
+        assert lookup(root, first, query=pattern, mode="regex")["status"] in ("ok", "empty"), pattern
+    assert lookup(root, first, query="(a)\\1")["status"] == "empty"
+
+
+def test_memory_failures_never_look_like_a_bad_pattern_or_a_miss(meter, monkeypatch):
+    root, first, _ = meter
+    real = source_git._run
+    outcome = {}
+
+    def fake(directory, env, args, maximum, deadline, **kw):
+        status, data, peak = real(directory, env, args, maximum, deadline, **kw)
+        if args[0] == "grep" and outcome.get("step") in args:
+            status, message, peak = outcome["status"], outcome["message"], outcome["peak"]
+            kw["errors"].write(message)
+            data = io.BytesIO()
+        return status, data, peak
+
+    monkeypatch.setattr(source_git, "_run", fake)
+    small = 64 * 1024 * 1024
+    cases = [
+        (0, b"", source_git.MAX_MEMORY // 2, "PATTERN_TOO_COMPLEX"),
+        (1, b"", source_git.MAX_MEMORY, "PATTERN_TOO_COMPLEX"),
+        (-9, b"", small, "PATTERN_TOO_COMPLEX"),
+        (-24, b"", small, "PATTERN_TOO_COMPLEX"),
+        (128, b"fatal: -e option, 'a{1,30000}': Memory exhausted\n", small, "PATTERN_TOO_COMPLEX"),
+        (128, b"fatal: -e option, 'x': Regular expression too big\n", small, "PATTERN_TOO_COMPLEX"),
+        (128, b"fatal: Out of memory, malloc failed (tried to allocate 9 bytes)\n", small, "PATTERN_TOO_COMPLEX"),
+        (125, b"", small, "SOURCE_READ_FAILED"),
+    ]
+    blob = sample.git(root, "rev-parse", f"{first}:src/meter.c")
+    for step, compiling in ((source_git.EMPTY_TREE[40], True), (blob, False)):
+        for status, message, peak, code in cases:
+            outcome.update(step=step, status=status, message=message, peak=peak)
+            error(lookup(root, first, path="src/meter.c", mode="regex"), code)
+        # The pattern text is echoed first, so only the end of the message counts.
+        outcome.update(status=128, message=b"fatal: -e option, 'Memory exhausted(': Unmatched ( or \\(\n", peak=small)
+        error(lookup(root, first, path="src/meter.c", mode="regex"),
+              "INVALID_PATTERN" if compiling else "SOURCE_READ_FAILED")
+        outcome.update(status=1, message=b"", peak=small)
+        assert lookup(root, first, path="src/meter.c", mode="regex")["status"] == ("ok" if compiling else "empty")
+
+
+def test_a_pattern_that_exhausts_memory_is_stopped_with_a_stable_code(meter):
+    root, first, _ = meter
+    project = Path(source_search.__file__).resolve().parents[1]
+    for pattern in ("((a{1,100}){1,100}){1,100}", "(((a{0,255}){0,255}){0,255})", "a{1,30000}"):
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-S", "-m", "commands.source_search", "--repo", str(root),
+             "--repository", "spt-meter", "--commit", first, "--mode", "regex", "--query", pattern],
+            cwd=project, env=dict(PATH=os.defpath), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with process.stdout:
+            out = process.stdout.read()
+        # The usage of a reaped child includes the Git processes it reaped.
+        _, status, usage = os.wait4(process.pid, 0)
+        process.returncode = os.waitstatus_to_exitcode(status)
+        assert process.returncode == 1, pattern
+        error(json.loads(out), "PATTERN_TOO_COMPLEX")
+        # Without the limit Git used most of the host's memory. Here it stays under the cap.
+        assert usage.ru_maxrss * 1024 < source_git.MAX_MEMORY + 256 * 1024 * 1024, pattern

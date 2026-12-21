@@ -3,6 +3,8 @@
 import hashlib
 import io
 import os
+import re
+import resource
 import selectors
 import subprocess
 import tempfile
@@ -17,11 +19,20 @@ MAX_BLOB = 4 * 1024 * 1024
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PATH = 1024
 SECONDS = 15
-# Matching text is at most the searched bytes. Each line adds a commit, path and
-# number. A larger answer has too many lines for any page anyway.
-MAX_GREP = MAX_BYTES + 1_001 * (MAX_PATH + 96)
+# Heap and private writable memory for one regex run of Git. Pack and index
+# files are mapped read-only, so they do not count, whatever the repository size.
+MAX_MEMORY = 1024 * 1024 * 1024
+# Blob IDs per Git call, well below the kernel's argument limit.
+CHUNK = 1_000
 EMPTY_TREE = {40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
               64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}
+# glibc's messages for a regex that needs too much memory, and Git's for any
+# failed allocation, in the C locale. Git prints the pattern first, so only the
+# end of a message is compared.
+EXHAUSTED = (b": Memory exhausted", b": Regular expression too big", b": Cannot allocate memory")
+# A backreference makes matching exponential in time and memory. Bracket
+# expressions are skipped, because a backslash in them is literal.
+TOKEN = re.compile(r"\\.|\[\^?\]?(?:\[([:.=]).*?\1\]|[^\]])*\]|.", re.DOTALL)
 
 
 class SourceError(ValueError):
@@ -39,12 +50,29 @@ def remaining(deadline):
     return left
 
 
-def _git(directory, env, args, maximum, deadline, *, requests=None, failure="SOURCE_READ_FAILED", codes=(0,)):
-    """Bound output while reading. A failed process never returns partial data."""
+def _wait(process, deadline):
+    """Reap the child. Return its exit status (negative for a signal) and peak resident bytes."""
+    while True:
+        pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+        if pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+            return process.returncode, usage.ru_maxrss * 1024
+        remaining(deadline)
+        time.sleep(0.002)
+
+
+def _run(directory, env, args, maximum, deadline, *, requests=None, errors=None, limits=None):
+    """Bound output while reading. Return the exit status, the output and the peak resident bytes."""
     remaining(deadline)
+    command = ["git", "--no-pager", "--literal-pathspecs", *args]
+    if limits:
+        # A shell applies the limits, then becomes Git with the same process ID.
+        # This avoids preexec_fn, which is unsafe in the threaded MCP server.
+        script = " && ".join(f"ulimit -{flag} {value}" for flag, value in limits)
+        command = ["sh", "-c", script + ' || exit 125; exec "$@"', "sh", *command]
     with subprocess.Popen(
-        ["git", "--no-pager", "--literal-pathspecs", *args], cwd=directory, env=env,
-        stdin=requests or subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        command, cwd=directory, env=env,
+        stdin=requests or subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors or subprocess.DEVNULL,
     ) as process:
         try:
             data = io.BytesIO()
@@ -57,14 +85,48 @@ def _git(directory, env, args, maximum, deadline, *, requests=None, failure="SOU
                         break
                     check(data.tell() + len(block) <= maximum, "SEARCH_LIMIT")
                     data.write(block)
-            check(process.wait(timeout=remaining(deadline)) in codes, failure)
+            status, peak = _wait(process, deadline)
             data.seek(0)
-            return data
-        except subprocess.TimeoutExpired:
-            raise SourceError("SEARCH_TIMEOUT") from None
+            return status, data, peak
         finally:
             if process.poll() is None:
                 process.kill()
+
+
+def _git(directory, env, args, maximum, deadline, *, requests=None, failure="SOURCE_READ_FAILED"):
+    """A failed process never returns partial data."""
+    status, data, _ = _run(directory, env, args, maximum, deadline, requests=requests)
+    check(status == 0, failure)
+    return data
+
+
+def _limits():
+    """Shell ulimit flags for Git's data size (KiB), CPU seconds and core files, within the current hard limits."""
+    limits = []
+    for flag, name, value in (("d", "RLIMIT_DATA", MAX_MEMORY // 1024), ("t", "RLIMIT_CPU", SECONDS + 1),
+                              ("c", "RLIMIT_CORE", 0)):
+        hard = resource.getrlimit(getattr(resource, name))[1]
+        if hard != resource.RLIM_INFINITY:
+            value = min(value, hard // 1024 if flag == "d" else hard)
+        limits.append((flag, value))
+    return limits
+
+
+def _regex(directory, env, args, maximum, deadline):
+    """Run one bounded `git grep`. Return its exit status and output.
+
+    Git counts a failed allocation inside the matcher as no match. So a run that
+    died, ran out of memory or came near the cap is never trusted.
+    """
+    with tempfile.TemporaryFile(dir=directory) as errors:
+        status, data, peak = _run(directory, env, args, maximum, deadline, errors=errors, limits=_limits())
+        errors.seek(0)
+        # Git's message is never returned. Its last line only selects the code.
+        last = errors.read(4096).rstrip(b"\n").rsplit(b"\n", 1)[-1]
+    check(status != 125)
+    check(status >= 0 and peak < MAX_MEMORY // 2 and not last.endswith(EXHAUSTED)
+          and not last.startswith(b"fatal: Out of memory"), "PATTERN_TOO_COMPLEX")
+    return status, data
 
 
 def _object_store(repo):
@@ -151,42 +213,61 @@ def _view(repo, commit, deadline):
         yield directory, env
 
 
-def _hits(output, commit):
-    """Parse `git grep -n -z` output by fields. Paths may hold newlines and text may hold NUL."""
-    prefix = commit.encode("ascii") + b":"
-    found = {}
+def _hits(output, names, found):
+    """Parse `git grep -n -z` output for blobs by fields: blob ID, line number and text."""
     start = 0
     while start < len(output):
-        check(output.startswith(prefix, start))
-        name = start + len(prefix)
-        number = output.find(b"\0", name) + 1
+        number = output.find(b"\0", start) + 1
         text = output.find(b"\0", number) + 1
         end = output.find(b"\n", text)
-        check(name < number - 1 and number < text - 1 and end >= text)
-        line = output[number:text - 1]
-        check(line.isdigit() and line[:1] != b"0")
-        found[output[name:number - 1], int(line)] = output[text:end]
+        check(start < number - 1 and number < text - 1 and end >= text)
+        name, line = output[start:number - 1].decode("ascii"), output[number:text - 1]
+        check(name in names and line.isdigit() and line[:1] != b"0")
+        found[name, int(line)] = output[text:end]
         start = end + 1
     return found
 
 
-def grep(repo, commit, path, patterns, deadline, *, ignore_case=False, word=False):
-    """Map (raw path, line) to line bytes for each POSIX extended pattern, as system Git matches them."""
-    options = ["grep", "--no-color", "-E", "-I", "-n", "-z"]
-    options += ["-i"] * ignore_case + ["-w"] * word
-    scope = [path] if path is not None else []
+def _backreference(pattern):
+    return any(re.fullmatch(r"\\[1-9]", token.group()) for token in TOKEN.finditer(pattern))
+
+
+def _options(ignore_case, word):
+    return ["grep", "--no-color", "-E", "-I", "-n", "-z", *["-i"] * ignore_case, *["-w"] * word]
+
+
+def compile_patterns(repo, commit, patterns, deadline, *, ignore_case=False, word=False):
+    """Check each POSIX extended pattern as system Git compiles it, before any file is read."""
+    with _view(repo, commit, deadline) as (directory, env):
+        for text in patterns:
+            # The empty tree holds no files, so Git only compiles the pattern here.
+            # Each pattern follows -e, so a leading dash never becomes an option.
+            # Send UTF-8 bytes whatever the caller's locale, as literal mode compares.
+            args = [*_options(ignore_case, word), "-e", text.encode(), EMPTY_TREE[len(commit)], "--"]
+            status, _ = _regex(directory, env, args, 0, deadline)
+            check(status in (0, 1), "INVALID_PATTERN")
+            check(not _backreference(text), "PATTERN_TOO_COMPLEX")
+
+
+def grep(repo, commit, blobs, patterns, deadline, *, maximum, ignore_case=False, word=False):
+    """Map (blob ID, line) to line bytes for each pattern, as system Git matches them.
+
+    Git reads only the given blob IDs. Each pattern's output is bounded by `maximum` bytes.
+    """
     found = []
     with _view(repo, commit, deadline) as (directory, env):
         for text in patterns:
-            # Send UTF-8 bytes whatever the caller's locale, as literal mode compares.
-            pattern = text.encode()
-            # The empty tree holds no files, so Git only compiles the pattern here.
-            # Each pattern follows -e, so a leading dash never becomes an option.
-            _git(directory, env, [*options, "-e", pattern, EMPTY_TREE[len(commit)], "--"], 0, deadline,
-                 failure="INVALID_PATTERN", codes=(0, 1))
-            output = _git(directory, env, [*options, "-e", pattern, commit, "--", *scope], MAX_GREP, deadline,
-                          codes=(0, 1))
-            found.append(_hits(output.getvalue(), commit))
+            hits, left = {}, maximum
+            # Never call Git with no blob: it would search a work tree instead.
+            for start in range(0, len(blobs), CHUNK):
+                names = blobs[start:start + CHUNK]
+                args = [*_options(ignore_case, word), "-e", text.encode(), *names, "--"]
+                status, output = _regex(directory, env, args, left, deadline)
+                check(status in (0, 1))
+                output = output.getvalue()
+                left -= len(output)
+                _hits(output, set(names), hits)
+            found.append(hits)
     return found
 
 
