@@ -199,7 +199,7 @@ def test_a_new_database_replaces_the_cached_one(fetch, upstream):
     assert json.loads((fetch.bundle / "grype-db-manifest.json").read_text())["built"] == listing["built"]
     assert (fetch.bundle / "vulnerability-db.tar.zst").read_bytes() == data
     # Only the newest Grype database stays in the cache.
-    assert "Removed an older Grype database from the cache" in proc.stdout
+    assert "Removed another Grype database from the cache" in proc.stdout
     entries = sorted(p.name for p in fetch.cache.iterdir())
     assert len(entries) == 2 and other.name in entries and old.name not in entries
 

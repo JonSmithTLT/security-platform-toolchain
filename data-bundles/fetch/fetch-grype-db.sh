@@ -151,7 +151,7 @@ trap - EXIT
 store_dataset_cache "grype-db" "${CACHE_KEY}" "${OUT_DIR}"
 
 # Each fetch day stores another entry of about 244 MB. Once this one is stored,
-# remove the older Grype database entries.
+# remove every other Grype database entry, whatever its mirror or Grype version.
 if spt_cache_valid "${CACHE_KEY}"; then
     OLD_KEYS="$(python3 -I - "${SPT_ARTIFACT_CACHE}" "${CACHE_KEY}" <<'PY'
 import json
@@ -175,7 +175,7 @@ PY
     while read -r key; do
         [[ "${key}" =~ ^[0-9a-f]{64}$ ]] || continue
         spt_cache_invalidate "${key}"
-        log "Removed an older Grype database from the cache (key=${key:0:12}...)"
+        log "Removed another Grype database from the cache (key=${key:0:12}...)"
     done <<< "${OLD_KEYS}"
 fi
 log "Grype database ready: ${OUT_DIR} (built ${BUILT})"
