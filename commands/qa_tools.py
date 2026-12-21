@@ -1605,9 +1605,11 @@ def _gdb_logging_setup(version: str, log_path: Path) -> tuple[str, ...]:
     """gdb settings that send gdb's own output to log_path alone.
 
     gdb 12 renamed `set logging on` to `set logging enabled on`; the old name still works in gdb 17,
-    with a warning. An unknown version gets the new name.
+    with a warning. The version is the last word of `gdb --version`'s first line, since the vendor
+    text before it can hold other numbers. An unknown version gets the new name.
     """
-    found = re.search(r"\b(\d+)\.\d+", version)
+    words = version.split()
+    found = re.match(r"(\d+)\.\d+", words[-1]) if words else None
     enable = "set logging on" if found and int(found.group(1)) < 12 else "set logging enabled on"
     return (
         f"set logging file {log_path}",

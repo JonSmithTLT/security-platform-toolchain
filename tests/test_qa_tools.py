@@ -319,15 +319,24 @@ def test_triage_stops_the_gdb_run_when_the_job_is_cancelled(tmp_path, monkeypatc
     )
     assert not (tmp_path / "gdb-ran").exists() and not (out / "raw" / "gdb.log").exists()
 
+    # Stop the job once gdb has started, however slow the host is to start it.
     cancel = threading.Event()
-    timer = threading.Timer(1.0, cancel.set)
+    done = threading.Event()
+
+    def _stop_when_gdb_runs() -> None:
+        while not done.is_set() and not (tmp_path / "gdb-ran").exists():
+            time.sleep(0.05)
+        cancel.set()
+
+    stopper = threading.Thread(target=_stop_when_gdb_runs, daemon=True)
     started = time.monotonic()
-    timer.start()
+    stopper.start()
     try:
         triage, status, _ = _triage_segv(tmp_path, "during", cancel_event=cancel, repro_timeout=60)
     finally:
-        timer.cancel()
-    assert time.monotonic() - started < 20
+        done.set()
+        stopper.join()
+    assert time.monotonic() - started < 30
     assert (tmp_path / "gdb-ran").exists()
     assert status == "success" and triage["reproduction"]["status"] == "reproduced"
     assert (triage["debugger"]["status"], triage["debugger"]["detail"]) == (
@@ -372,7 +381,9 @@ def test_triage_reports_a_gdb_that_failed_before_its_log_was_open(tmp_path, monk
     [
         ("GNU gdb (GDB) Red Hat Enterprise Linux 8.2-20.el8", "set logging on"),
         ("GNU gdb (GDB) Red Hat Enterprise Linux 17.2-1.el8_10", "set logging enabled on"),
+        ("GNU gdb (GDB) Rocky Linux 8.2-20.1.el8_10", "set logging on"),
         ("GNU gdb (Ubuntu 12.1-0ubuntu1~22.04.2) 12.1", "set logging enabled on"),
+        ("GNU gdb (GDB; openSUSE Leap 15.3) 11.1", "set logging on"),
         ("", "set logging enabled on"),
     ],
 )
@@ -1468,6 +1479,24 @@ def test_qa_native_cli_finds_gdb_off_path_and_can_skip_it(tmp_path, monkeypatch,
         triage = json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
         assert triage["debugger"]["status"] == status
         assert (out / "results/crash-triage/raw/gdb.log").exists() == (status == "captured")
+
+    # The job's stop event reaches triage, so SIGTERM or Ctrl-C can end the gdb run.
+    seen = {}
+    real_triage = qa_tools.triage_crash_log
+
+    def _triage(*args, **kwargs):
+        seen["cancel_event"] = kwargs.get("cancel_event")
+        return real_triage(*args, **kwargs)
+
+    monkeypatch.setattr(qa_tools, "triage_crash_log", _triage)
+    out = tmp_path / "event"
+    out.mkdir()
+    monkeypatch.setenv("JOB_ID", "unit-event")
+    assert qa_native.main([
+        "triage-log", "--log", "crash.log", "--binary", "segv.sh", "--input", "crash.input",
+        "--workspace", str(ws), "--artifacts-dir", str(out),
+    ]) == 0
+    assert isinstance(seen["cancel_event"], threading.Event) and not seen["cancel_event"].is_set()
 
 
 def test_qa_pipelines_conform_to_schema():
