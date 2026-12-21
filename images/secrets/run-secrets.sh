@@ -142,7 +142,8 @@ if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"; then
     exit "${EXIT_NOT_SCANNED}"
 fi
 LOG_READY=1
-# Never leave results from an earlier run in place.
+# Never leave results from an earlier run in place. Older images also wrote
+# trufflehog.jsonl, and the result normalizer would still convert it.
 rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl"
 # Keep the work files out of ARTIFACTS_DIR: the per-mode reports are not yet cleaned.
 if ! WORK=$(mktemp -d 2>/dev/null); then
@@ -158,7 +159,7 @@ for ITEM in "${ITEMS[@]}"; do
     ITEM="${ITEM,,}"
     [[ -n "${ITEM}" ]] || continue
     case "${ITEM}" in
-        gitleaks|trufflehog)
+        gitleaks)
             [[ " ${REQUESTED[*]} " == *" ${ITEM} "* ]] || REQUESTED+=("${ITEM}")
             STATE[${ITEM}]=skipped
             ;;
@@ -358,14 +359,6 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
             fi
         fi
     fi
-fi
-
-# ── TruffleHog ─────────────────────────────────────────────────────────────
-# Kept in the image but never run: it is not qualified for offline use, and
-# its output would put secret values in the console and logs.
-if [[ -n "${STATE[trufflehog]:-}" ]]; then
-    STATE[trufflehog]=not-qualified
-    not_scanned "trufflehog is not qualified in this image and did not run (use gitleaks)"
 fi
 
 finish
