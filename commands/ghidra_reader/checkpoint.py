@@ -43,8 +43,9 @@ def track(method):
     try:
         yield
     except BaseException as exc:
-        # A reply asked again in smaller pieces is not a failed call.
-        if not rebatch.will_split(exc):
+        # A reply asked again in smaller pieces, or a cut list the reader can
+        # still use, is not a failed call. If the read fails on it, `failed` says so.
+        if not (rebatch.will_split(exc) or rebatch.will_keep(exc)):
             journal.event("call_failed", operation=method, duration_ms=int(1000 * (time.monotonic() - started)))
         raise
     finally:

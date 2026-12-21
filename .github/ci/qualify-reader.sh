@@ -87,7 +87,7 @@ rc=0
 jq -es '. == [{"status":"error","result":null,"error":{"code":"CONFIG_INVALID"}}]' "$work/failure.json"
 jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].result.build_sha256
     and .[0].publication == "not_attempted" and .[0].events[0].kind == "configuration_invalid"
-    and .[0].asked_again == 0' \
+    and .[0].asked_again == 0 and .[0].cut_lists == 0' \
     "$work/check/attempt.json" "$work/doctor.json"
 
 mkdir "$work/input"

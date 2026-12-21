@@ -126,14 +126,18 @@ class Attempt:
         self.ids = dict(operation_id=operation_id or secrets.token_hex(16), attempt_id=secrets.token_hex(16),
                         started_utc=datetime.now(timezone.utc).isoformat())
         # asked_again counts replies cut short or over the size limit that the
-        # reader asked again in smaller pieces. They are not failure events.
+        # reader asked again in smaller pieces. cut_lists counts repository or
+        # folder lists that upstream cut short. Neither is a failure event by
+        # itself: a cut list becomes one only if the reader then fails on it.
         self.state = dict(phase="startup", last_success="started", active=None,
-                          verified=0, total=None, events=[], omitted=0, asked_again=0)
+                          verified=0, total=None, events=[], omitted=0, asked_again=0, cut_lists=0)
         self.calls = 0
         self.decoded = None
         self.publication = "not_attempted"
         self.stop = None
         self.handled = deque(maxlen=MAX_EVENTS)
+        # Decode events for cut lists in use. Recorded only if that same error fails the read.
+        self.kept = deque(maxlen=MAX_EVENTS)
         # The forked worker is the only writer. Swap slots after a complete
         # update, so a killed or blocked worker cannot strand the supervisor.
         self.slots = mmap.mmap(-1, 1 + 2 * MAX_BYTES)
@@ -175,6 +179,13 @@ class Attempt:
 
     def failure(self, exc, layer, kind=None, timeout_ms=None, *, decoded=None):
         if any(exc is saved for saved in self.handled):
+            return
+        kept = next((event for saved, event in self.kept if saved is exc), None)
+        if kept is not None:
+            # A cut list the reader could not use after all. Keep its decode detail.
+            self.handled.append(exc)
+            self._append(kept)
+            self.update()
             return
         if isinstance(exc, BaseExceptionGroup):
             for error in exc.exceptions:
@@ -237,6 +248,9 @@ class Attempt:
                 if rebatch.will_split(exc):
                     # Asked again in smaller pieces. A piece that still fails is recorded then.
                     self.update(asked_again=self.state["asked_again"] + 1)
+                elif rebatch.will_keep(exc):
+                    self.kept.append((exc, self._event(self.state, "decode", _decode_kind(exc))))
+                    self.update(cut_lists=self.state["cut_lists"] + 1)
                 else:
                     self.failure(exc, "decode", _decode_kind(exc))
                 raise
@@ -288,7 +302,7 @@ class Attempt:
                           terminal_code=code,
                           publication=self.publication, elapsed_ms=_ms(self.started),
                           **{k: self.state[k] for k in ("last_success", "verified", "total", "events", "omitted",
-                                                        "asked_again")}))
+                                                        "asked_again", "cut_lists")}))
 
 
 @contextmanager

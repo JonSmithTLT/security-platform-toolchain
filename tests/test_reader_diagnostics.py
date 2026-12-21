@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from commands.ghidra_reader import checkpoint, config, diagnostics, rebatch, service, snapshot, transport
+from commands.ghidra_reader import checkpoint, config, diagnostics, rebatch, saved, service, snapshot, transport
 from commands.ghidra_reader.session import Reader
 from test_reader_checkpoint import events, mock_session, request
 from test_reader_checkpoint import site as site
@@ -449,6 +449,51 @@ def test_a_piece_that_cannot_be_split_is_the_recorded_failure(tmp_path, site):
     event, = data["events"]
     assert (event["layer"], event["kind"], event["operation"]) == ("decode", "upstream_truncated", "find_functions")
     assert (event["offset"], event["limit"], event["request_state"]) == (0, 1, "answered")
+
+
+class CutRepositories:
+    """Upstream cuts the repository list short."""
+
+    def __init__(self, names):
+        self.names = names
+
+    async def call_tool(self, method, arguments):
+        assert method == "server_repositories"
+        return envelope({"repositories": self.names, "count": 99, "truncated": True})
+
+
+def test_a_cut_list_the_reader_can_use_is_not_a_failure(tmp_path, site):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    journal = Journal()
+    token = checkpoint.current.set(journal)
+    try:
+        with pytest.raises(OSError), diagnostics.recording(args.diagnostics, None, service.error_code) as report:
+            # The selected repository is in the part of the list that came back.
+            client = rebatch.Smaller(transport.Upstream(CutRepositories(["Weather"]), None))
+            with diagnostics.validating():
+                asyncio.run(saved.visible(client, "Weather"))
+            report.publication = "unconfirmed"
+            raise OSError(MARKER)
+    finally:
+        checkpoint.current.reset(token)
+    assert "call_failed" not in journal.stages
+    data = read(args)
+    assert data["cut_lists"] == 1 and data["asked_again"] == 0
+    assert [(e["phase"], e["layer"], e["kind"]) for e in data["events"]] == [("publication", "storage", "io_error")]
+
+
+def test_a_cut_list_that_fails_the_read_keeps_its_decode_detail(tmp_path, site, monkeypatch, capfd):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    mock_session(monkeypatch, Reader(transport.Upstream(CutRepositories([]), site), site.id))
+    with pytest.raises(config.ReaderError, match="^INCONSISTENT_RESULT$"):
+        service.execute(tmp_path, args)
+    progress = events(capfd)
+    assert progress[-1]["code"] == "INCONSISTENT_RESULT"
+    data = read(args)
+    assert data["terminal_code"] == "INCONSISTENT_RESULT" and data["cut_lists"] == 1
+    event, = data["events"]
+    assert (event["layer"], event["kind"], event["operation"]) == ("decode", "upstream_truncated", "server_repositories")
+    assert event["request_state"] == "answered" and not args.output.exists()
 
 
 def test_abrupt_exit_and_grouped_failure_are_bounded(tmp_path, site, monkeypatch):

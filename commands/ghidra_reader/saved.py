@@ -2,7 +2,7 @@
 
 from posixpath import basename, dirname, join
 
-from . import wire
+from . import rebatch, wire
 from .config import ReaderError, require
 from .routes import leaf
 
@@ -21,7 +21,8 @@ def remote_path(row):
 async def _listing(client, tool, **arguments):
     """Return a reply and the cut error if upstream marked it as cut short."""
     try:
-        return await client.call(tool, **arguments), None
+        with rebatch.keeping():
+            return await client.call(tool, **arguments), None
     except wire.ProtocolError as exc:
         if not exc.cut:
             raise

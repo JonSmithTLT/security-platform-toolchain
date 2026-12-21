@@ -1,5 +1,6 @@
 """Ask again in smaller pieces when the bridge cuts a reply short or it is too large."""
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 from . import wire
@@ -11,6 +12,8 @@ PAGED = {"find_functions": "functions", "list_program_items": "items", "find_dat
 BATCH = 20
 # True while the call in flight can still be asked again in smaller pieces.
 _splittable = ContextVar("rebatch_splittable", default=False)
+# True while the caller can use a list that upstream cut short as it is.
+_keepable = ContextVar("rebatch_keepable", default=False)
 
 
 def _smaller_helps(exc):
@@ -24,6 +27,25 @@ def will_split(exc):
     diagnostic report use this to keep it out of their failure records.
     """
     return _splittable.get() and _smaller_helps(exc)
+
+
+@contextmanager
+def keeping():
+    """Mark a call whose reply, if cut short, the caller uses as an incomplete list."""
+    token = _keepable.set(True)
+    try:
+        yield
+    finally:
+        _keepable.reset(token)
+
+
+def will_keep(exc):
+    """True if the caller will use this cut reply as an incomplete list.
+
+    The caller can still fail on it later, for example when a name it
+    needs is missing from the list. Only then is it a failure.
+    """
+    return _keepable.get() and isinstance(exc, wire.ProtocolError) and exc.cut
 
 
 def _int(value, expected):
