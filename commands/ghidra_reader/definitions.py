@@ -1,10 +1,21 @@
-"""Optional reads of saved listing entries and unambiguous C structure layouts."""
+"""Optional reads of saved listing entries and unambiguous C structure and union layouts."""
 
+import hashlib
+import json
+import re
 from posixpath import basename
 
 from . import saved
-from .config import require
-from .responses import advance_blocks, response
+from .config import ReaderError, require
+from .responses import FIELD_PAGE, advance_blocks, response
+
+
+TYPE_PAGE = 100
+TYPE_MATCHES = 10000
+_UPSTREAM_FIELD = {"name", "offset", "size", "type"}
+# A member type label such as Inner, Inner[4] or Inner[2][3]. Pointers and bitfields never match.
+_MEMBER = re.compile(r"([A-Za-z_][A-Za-z_0-9]{0,127})(?:\[[0-9]+\])*")
+_NOT_REPORTED = "not_reported_by_bridge"
 
 
 def _page(reply, key, path, offset, limit):
@@ -36,26 +47,157 @@ async def listing(client, source, previous, offset, limit):
     return result, (total, end, high)
 
 
-async def layout(client, source, name):
+async def _candidates(client, path, name):
+    """Page the whole name search and keep every case-folded exact match, of any kind."""
+    found, offset, total = [], 0, None
+    while total is None or offset < total:
+        reply = await client.call("find_data_types", program=path, pattern=name, offset=offset, limit=TYPE_PAGE)
+        rows, count = _page(reply, "data_types", path, offset, TYPE_PAGE)
+        # The search is a substring match. Bound the number of calls before paging.
+        require(count <= TYPE_MATCHES, "TYPE_MATCH_LIMIT")
+        require(total in (None, count))
+        total = count
+        require(all(type(row["name"]) is str and row["name"].strip() for row in rows))
+        found += [row for row in rows if row["name"].casefold() == name.casefold()]
+        offset += len(rows)
+    return found
+
+
+def _type_path(match, name):
+    category = match["category"]
+    require(type(category) is str and category.startswith("/") and (category == "/" or not category.endswith("/"))
+            and match["path"] == category.rstrip("/") + "/" + name)
+    return match["path"]
+
+
+async def _structure(client, path, name, size):
+    data = await client.call("get_struct_layout", program=path, struct_name=name)
+    require(data["program"] == basename(path), "PROGRAM_MISMATCH")
+    require(data["name"] == name and saved.count(size, data["size"]) and type(data["fields"]) is list)
+    return data
+
+
+def _members(fields, size):
+    """Name, check and group the upstream members. Keep the upstream key order of ordinary rows."""
+    rows, previous = [], 0
+    for field in fields:
+        require(type(field) is dict and field.keys() <= _UPSTREAM_FIELD and {"offset", "size", "type"} <= field.keys())
+        offset, width = field["offset"], field["size"]
+        require(type(offset) is int and type(width) is int and previous <= offset and 0 <= width
+                and offset + width <= size)
+        previous = offset
+        rows.append(dict(field))
+    # Ghidra omits or blanks the name of an unnamed member. It keeps real names unique.
+    blank = [row.get("name") is None or (type(row["name"]) is str and not row["name"].strip()) for row in rows]
+    used = [row["name"] for row, unnamed in zip(rows, blank) if not unnamed]
+    require(len(used) == len(set(used)))
+    used = set(used)
+    for row in (row for row, unnamed in zip(rows, blank) if unnamed):
+        stem = name = f"field_0x{row['offset']:x}"
+        number = 0
+        while name in used:
+            number += 1
+            name = f"{stem}_{number}"
+        used.add(name)
+        row["name"] = name
+        row["unnamed"] = True
+    # Members that start together or share bytes (bitfields, overlays, zero-size
+    # members) are alternative views of one byte range.
+    group, start, end = [], 0, 0
+    for row in rows + [None]:
+        if row is not None and group and (row["offset"] < end or row["offset"] == start):
+            group.append(row)
+            end = max(end, row["offset"] + row["size"])
+            continue
+        if len(group) > 1:
+            for member in group:
+                member["view"] = {"offset": start, "size": end - start, "members": len(group)}
+                member["bit_offset"] = member["bit_size"] = None
+        if row is not None:
+            group, start, end = [row], row["offset"], row["offset"] + row["size"]
+    return rows
+
+
+async def _resolve(client, path, name):
+    """Describe a member's type if it is a structure or union the reader can open."""
+    try:
+        found = await _candidates(client, path, name)
+    except ReaderError as exc:
+        if str(exc) != "TYPE_MATCH_LIMIT":
+            raise
+        return {"kind": "unknown", "type_path": None, "children": None}
+    if len(found) > 1:
+        return {"kind": "ambiguous", "type_path": None, "children": None}
+    if not found or found[0]["name"] != name or found[0]["kind"] not in ("struct", "union"):
+        return None
+    match, = found
+    type_path = _type_path(match, name)
+    if match["kind"] == "union":
+        return {"kind": "union", "type_path": type_path, "children": None}
+    data = await _structure(client, path, name, match["size"])
+    return {"kind": "struct", "type_path": type_path, "children": len(data["fields"])}
+
+
+async def _nested(client, path, cache, program_id, rows):
+    annotated = []
+    for row in rows:
+        member = _MEMBER.fullmatch(row["type"]) if type(row["type"]) is str else None
+        if member is None:
+            annotated.append(row)
+            continue
+        name = member.group(1)
+        if name not in cache:
+            cache[name] = await _resolve(client, path, name)
+        info = cache[name]
+        if info is None:
+            annotated.append(row)
+            continue
+        call = None
+        if info["kind"] in ("struct", "union"):
+            call = {"tool": "struct_layout", "arguments": {"program_id": program_id, "name": name}}
+        annotated.append({**row, "nested": {**info, "next": call}})
+    return annotated
+
+
+def _digest(record):
+    text = json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+async def layout(client, source, name, *, program_id, cache, cursor=None, nested=False):
     # The upstream layout route only accepts a short name. Never use a first
     # match when the type inventory could contain another exact definition.
     path = source["program_path"]
-    page = await client.call("find_data_types", program=path, pattern=name, offset=0, limit=100)
-    rows, total = _page(page, "data_types", path, 0, 100)
-    require(total == len(rows), "TYPE_MATCH_LIMIT")
-    require(all(type(row["name"]) is str and row["name"].strip() for row in rows))
-    candidates = [row for row in rows if row["name"].casefold() == name.casefold()]
+    candidates = await _candidates(client, path, name)
     if not candidates:
         return response("struct_layout", [], source=source)
     require(len(candidates) == 1, "AMBIGUOUS_TYPE")
     match, = candidates
-    require(match["name"] == name and match["kind"] == "struct", "UNSUPPORTED_TYPE")
-    category = match["category"]
-    require(type(category) is str and category.startswith("/") and (category == "/" or not category.endswith("/"))
-            and match["path"] == category.rstrip("/") + "/" + name)
-    data = await client.call("get_struct_layout", program=path, struct_name=name)
-    require(data["program"] == basename(path), "PROGRAM_MISMATCH")
-    require(data["name"] == name and saved.count(match["size"], data["size"]))
-    require(type(data["fields"]) is list and 1 <= len(data["fields"]) <= 256, "UNSUPPORTED_LAYOUT")
-    record = {key: data[key] for key in ("name", "size", "alignment", "fields")}
-    return response("struct_layout", [{**record, "type_path": match["path"]}], source=source)
+    require(match["name"] == name and match["kind"] in ("struct", "union"), "UNSUPPORTED_TYPE")
+    type_path = _type_path(match, name)
+    if match["kind"] == "union":
+        # The bridge lays out structures only. Say what is missing instead of refusing.
+        record = {"name": name, "size": match["size"], "alignment": None, "fields": [], "type_path": type_path,
+                  "type_kind": "union", "unknown": [{"fact": "members", "reason": _NOT_REPORTED},
+                                                    {"fact": "alignment", "reason": _NOT_REPORTED}]}
+    else:
+        data = await _structure(client, path, name, match["size"])
+        record = {key: data[key] for key in ("name", "size", "alignment")}
+        record.update(fields=_members(data["fields"], data["size"]), type_path=type_path)
+    rows = record["fields"]
+    stamp = _digest(record)
+    start = 0
+    if cursor is not None:
+        position, _, check = cursor.partition(".")
+        require(check == stamp, "CURSOR_STALE")
+        start = int(position)
+        require(start < len(rows), "INVALID_ARGUMENT")
+    chosen = rows[start:start + FIELD_PAGE]
+    if nested:
+        chosen = await _nested(client, path, cache, program_id, chosen)
+    page = None
+    if cursor is not None or len(rows) > FIELD_PAGE:
+        end = start + len(chosen)
+        page = {"offset": start, "returned": len(chosen), "total": len(rows),
+                "next_cursor": f"{end}.{stamp}" if end < len(rows) else None}
+    return response("struct_layout", [{**record, "fields": chosen}], source=source, page=page)

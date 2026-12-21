@@ -63,6 +63,8 @@ class Reader:
     def __init__(self, upstream, server, *, with_data=False):
         self.tools = routes.available(with_data)
         self.data_boundary = {}
+        # Nested type lookups per handle. A handle reads one saved revision.
+        self.types = {}
         self.client = upstream
         self.server = server
         self.project = None
@@ -134,6 +136,7 @@ class Reader:
         del self.opened[program_id]
         self.boundary.pop(program_id, None)
         self.data_boundary.pop(program_id, None)
+        self.types.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
         await saved.confirm(self.client, program)
         return response("close_program", [{"program_id": program_id}])
@@ -164,9 +167,11 @@ class Reader:
             self.data_boundary[program_id] = boundary
         else:
             try:
-                result = await definitions.layout(self.client, source, **arguments)
+                result = await definitions.layout(self.client, source, program_id=program_id,
+                                                  cache=self.types.setdefault(program_id, {}), **arguments)
             except ReaderError as exc:
-                if str(exc) not in {"TYPE_MATCH_LIMIT", "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT"}:
+                if str(exc) not in {"TYPE_MATCH_LIMIT", "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT",
+                                    "CURSOR_STALE"}:
                     raise
                 result = response(tool, source=source, error=str(exc))
         await saved.confirm(self.client, program)

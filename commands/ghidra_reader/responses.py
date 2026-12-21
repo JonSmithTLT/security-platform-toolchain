@@ -1,5 +1,6 @@
 """Typed, transport-independent results for the read-only Ghidra tools."""
 
+import re
 from copy import deepcopy
 
 from jsonschema import Draft7Validator, validators
@@ -27,9 +28,34 @@ _NAME = {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])", "max
 _LABEL = {**_TEXT, "maxLength": 1024}
 _DATA_PAGE = _object(offset=_NUMBER, limit={**_POSITIVE, "maximum": 20}, returned=_NUMBER,
                      total=_NUMBER, next_offset={"type": ["integer", "null"], "minimum": 0})
-_FIELD = _object(name=_NAME, offset=_NUMBER, type=_LABEL, size=_POSITIVE)
-_LAYOUT = _object(name=_NAME, type_path={**_TEXT, "maxLength": 4096}, size=_POSITIVE,
-                  alignment=_POSITIVE, fields={"type": "array", "items": _FIELD, "minItems": 1, "maxItems": 256})
+FIELD_PAGE = 256
+_TYPE_PATH = {**_TEXT, "maxLength": 4096}
+_CURSOR = r"^[0-9]{1,10}\.[0-9a-f]{16}(?![\s\S])"
+
+
+def _optional(required, **properties):
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+# Rows of an ordinary layout keep their four keys. The others appear only where they apply.
+_NESTED = _object(kind={"enum": ["struct", "union", "ambiguous", "unknown"]},
+                  type_path={"anyOf": [_NULL, _TYPE_PATH]}, children={"type": ["integer", "null"], "minimum": 0},
+                  next={"anyOf": [_NULL, _object(tool={"const": "struct_layout"},
+                                                 arguments=_object(program_id=_TEXT, name=_NAME))]})
+_FIELD = _optional(["name", "offset", "type", "size"], name=_LABEL, offset=_NUMBER, type=_LABEL, size=_NUMBER,
+                   unnamed={"const": True},
+                   view=_object(offset=_NUMBER, size=_NUMBER, members={"type": "integer", "minimum": 2}),
+                   bit_offset={"type": ["integer", "null"], "minimum": 0},
+                   bit_size={"type": ["integer", "null"], "minimum": 1}, nested=_NESTED)
+_LAYOUT = _optional(["name", "type_path", "size", "alignment", "fields"],
+                    name=_NAME, type_path=_TYPE_PATH, size=_POSITIVE,
+                    alignment={"type": ["integer", "null"], "minimum": 1},
+                    fields={"type": "array", "items": _FIELD, "maxItems": FIELD_PAGE},
+                    type_kind={"const": "union"},
+                    unknown={"type": "array", "minItems": 1, "items": _object(
+                        fact={"enum": ["members", "alignment"]}, reason={"const": "not_reported_by_bridge"})})
+_LAYOUT_PAGE = _object(offset=_NUMBER, returned=_NUMBER, total=_NUMBER,
+                       next_cursor={"anyOf": [_NULL, {"type": "string", "pattern": _CURSOR}]})
 _DATA = _object(block=_LABEL, address=_ADDRESS, label=_LABEL, type=_LABEL, size=_POSITIVE)
 _PAGES = {"functions": _PAGE, "defined_data": _DATA_PAGE}
 _TOOLS = {
@@ -67,7 +93,8 @@ def output_schema(tool):
         schema={"const": "spt.tool-result/1"}, tool={"const": tool}, kind={"const": kind},
         status={"enum": ["ok", "empty", "partial", "error"]},
         source={"anyOf": [_NULL, _SOURCE]}, records=records,
-        page={"anyOf": [_NULL, _PAGES[tool]]} if tool in _PAGES else _NULL,
+        page={"anyOf": [_NULL, {**_PAGES, "struct_layout": _LAYOUT_PAGE}[tool]]}
+        if tool in _PAGES or tool == "struct_layout" else _NULL,
         error={"anyOf": [_NULL, _ERROR]},
     )
     success = {"error": _NULL}
@@ -121,20 +148,39 @@ def validate_result(tool, result):
         for row in rows:
             if not 0 <= row["function_count"] - row["listed_function_count"] <= row["import_count"]:
                 raise ValueError("inconsistent inventory counts")
+    if tool == "struct_layout" and page is not None and not rows:
+        raise ValueError("page without a layout")
     if tool == "struct_layout" and rows:
         row, = rows
         path = row["type_path"]
         if (not path.startswith("/") or not path.isprintable() or not path.endswith("/" + row["name"])
                 or any(part in ("", ".", "..") for part in path[1:].split("/"))):
             raise ValueError("inconsistent structure identity")
-        end = 0
+        union = row.get("type_kind") == "union"
+        if union != (row["alignment"] is None) or union != ("unknown" in row) or (union and row["fields"]):
+            raise ValueError("inconsistent structure kind")
+        start = end = 0
         names = set()
         for field in row["fields"]:
-            if (field["name"] in names or field["offset"] < end or not field["type"].isprintable()
-                    or field["offset"] + field["size"] > row["size"]):
+            offset, stop, view = field["offset"], field["offset"] + field["size"], field.get("view")
+            # Only members marked as views of one byte range may start together or overlap.
+            placed = (offset >= end if view is None else
+                      view["offset"] <= offset and stop <= view["offset"] + view["size"])
+            if (field["name"] in names or offset < start or not placed or not field["type"].isprintable()
+                    or not field["name"].isprintable() or stop > row["size"]
+                    or (view is not None) != ("bit_offset" in field) or ("bit_offset" in field) != ("bit_size" in field)
+                    or (field.get("unnamed") and not re.fullmatch(r"field_0x[0-9a-f]+(?:_[1-9][0-9]*)?", field["name"]))):
                 raise ValueError("unsupported or inconsistent field")
-            end = field["offset"] + field["size"]
+            start, end = offset, max(end, stop)
             names.add(field["name"])
+        if page is not None:
+            following = page["offset"] + page["returned"]
+            cursor = page["next_cursor"]
+            if (page["returned"] != len(row["fields"])
+                    or page["returned"] != min(FIELD_PAGE, max(0, page["total"] - page["offset"]))
+                    or (cursor is None) != (following >= page["total"])
+                    or (cursor is not None and int(cursor.partition(".")[0]) != following)):
+                raise ValueError("inconsistent page boundaries")
     if page is not None and tool == "defined_data":
         if len(rows) != page["returned"]:
             raise ValueError("inconsistent returned count")
@@ -145,7 +191,7 @@ def validate_result(tool, result):
         addresses = [int(row["address"], 16) for row in rows]
         if addresses != sorted(set(addresses)):
             raise ValueError("unordered or repeated function addresses")
-    if page is not None:
+    if page is not None and tool in _PAGES:
         offset, limit, total = page["offset"], page["limit"], page["total"]
         count = min(limit, max(0, total - offset))
         following = offset + count if offset + count < total else None

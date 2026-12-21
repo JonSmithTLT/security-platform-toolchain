@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 from copy import deepcopy
 from posixpath import basename
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ class Meter(Station):
         super().__init__()
         self.change = change
         self.lookups = []
+        self.searches = []
 
     def list_program_items(self, program, kind, offset, limit):
         if kind == "imports":
@@ -45,12 +47,13 @@ class Meter(Station):
         return result
 
     def find_data_types(self, program, pattern, offset, limit):
-        assert program in self.opened and offset == 0 and limit == 100
+        assert program in self.opened and limit == 100 and offset % limit == 0
         size = 4 if program == FIRST else 16
         category = "/types/" + basename(program)
         rows = [{"name": "Reading *", "kind": "pointer", "size": 8},
                 {"name": "Reading", "kind": "struct", "size": size,
                  "category": category, "path": category + "/Reading"}]
+        total = None
         if pattern == "Unknown":
             rows = []
         if pattern == "Duplicate":
@@ -59,8 +62,18 @@ class Meter(Station):
         if pattern == "Scalar":
             rows = [dict(name=pattern, kind="int", size=4)]
         if pattern == "Broad":
-            rows = [dict(name="Broad" + str(i)) for i in range(100)]
-        return dict(program=basename(program), data_types=rows, total=101 if pattern == "Broad" else len(rows),
+            # Over the bound: refused from the first page, with no further calls.
+            assert offset == 0
+            rows, total = [dict(name="Broad" + str(i)) for i in range(100)], 10001
+        if pattern == "Paged":
+            # The only exact match is on the third page of a substring search.
+            rows = [dict(name="Paged" + str(i)) for i in range(230)]
+            rows.append(dict(name=pattern, kind="union", size=8, category="/u", path="/u/" + pattern))
+        if total is None:
+            total = len(rows)
+            rows = rows[offset:offset + limit]
+        self.searches.append((pattern, offset))
+        return dict(program=basename(program), data_types=rows, total=total,
                     count=len(rows), offset=offset, limit=limit)
 
     def get_struct_layout(self, program, struct_name):
@@ -147,6 +160,83 @@ def test_refuse_ambiguous_or_missing_names_before_requesting_layout():
                 assert result["error"]["code"] == code
             result = await reader.dispatch("struct_layout", layout(handle, "Unknown"))
             assert result["status"] == "empty" and result["source"]["revision"] == 4 and not meter.lookups
+            assert ("Broad", 100) not in meter.searches
+            assert (await reader.dispatch("functions", page(handle)))["status"] == "ok"
+            assert not reader.stopped
+    asyncio.run(run())
+
+
+def test_page_the_type_search_instead_of_refusing_past_100_matches():
+    async def run():
+        meter = Meter()
+        async with Reader(meter, "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", layout(handle, "Paged"))
+            assert result["status"] == "ok" and result["page"] is None
+            assert [s for s in meter.searches if s[0] == "Paged"] == [("Paged", 0), ("Paged", 100), ("Paged", 200)]
+            # Unions are reported, with what the bridge cannot give marked unknown.
+            assert result["records"] == [{
+                "name": "Paged", "size": 8, "alignment": None, "fields": [], "type_path": "/u/Paged",
+                "type_kind": "union", "unknown": [{"fact": "members", "reason": "not_reported_by_bridge"},
+                                                  {"fact": "alignment", "reason": "not_reported_by_bridge"}]}]
+            assert not meter.lookups and not reader.stopped
+    asyncio.run(run())
+
+
+def test_small_structure_reply_is_unchanged():
+    async def run():
+        async with Reader(Meter(), "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", layout(handle))
+        # The same bytes as before the paging change, as the MCP adapter writes them.
+        assert json.dumps(result, allow_nan=False, separators=(",", ":")) == (
+            '{"schema":"spt.tool-result/1","tool":"struct_layout","kind":"structure","status":"ok",'
+            '"source":{"server":"example","repository":"Weather","program_path":"/v2/compass","revision":4},'
+            '"records":[{"name":"Reading","size":4,"alignment":2,"fields":['
+            '{"name":"row","offset":0,"type":"word2","size":2},'
+            '{"name":"column","offset":2,"type":"word2","size":2}],'
+            '"type_path":"/types/compass/Reading"}],"page":null,"error":null}')
+        # A client holding the earlier record schema still accepts it.
+        field = {"type": "object", "additionalProperties": False, "required": ["name", "offset", "type", "size"],
+                 "properties": {"name": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
+                                "type": {"type": "string"}, "size": {"type": "integer", "minimum": 1}}}
+        earlier = {"type": "object", "additionalProperties": False,
+                   "required": ["name", "type_path", "size", "alignment", "fields"],
+                   "properties": {"name": {"type": "string"}, "type_path": {"type": "string"},
+                                  "size": {"type": "integer", "minimum": 1},
+                                  "alignment": {"type": "integer", "minimum": 1},
+                                  "fields": {"type": "array", "items": field, "minItems": 1, "maxItems": 256}}}
+        Draft7Validator(earlier).validate(result["records"][0])
+        assert routes.input_schema("struct_layout")["required"] == ["program_id", "name"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("arguments", [
+    {"cursor": "0.0123456789abcdef0"}, {"cursor": "a.0123456789abcdef"}, {"cursor": 5}, {"nested": 1},
+    {"nested": "true"}, {"depth": 2},
+])
+def test_refuse_malformed_paging_arguments(arguments):
+    async def run():
+        async with Reader(Meter(), "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", {**layout(handle), **arguments})
+            rejected(result)
+            assert result["error"]["code"] == "INVALID_ARGUMENT" and not reader.stopped
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r["fields"][1].update(offset=1), lambda r: r["fields"][1].update(offset=0),
+    lambda r: r["fields"][1].update(size=0), lambda r: r["fields"][0].pop("name"),
+    lambda r: r["fields"][0].update(name=None), lambda r: r["fields"][0].update(name=""),
+    lambda r: r["fields"].clear(), lambda r: r["fields"][0].update(name="field 1"),
+])
+def test_accept_ordinary_c_shapes_and_keep_the_session(change):
+    async def run():
+        async with Reader(Meter(change), "example", with_data=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", layout(handle))
+            assert result["status"] == "ok" and not reader.stopped
             assert (await reader.dispatch("functions", page(handle)))["status"] == "ok"
     asyncio.run(run())
 
@@ -172,10 +262,11 @@ def test_malformed_repeated_or_drifting_page_stops_reader(change):
 
 @pytest.mark.parametrize("change", [
     lambda r: r.update(program="other"), lambda r: r.update(name="Unexpected"), lambda r: r.update(size=8),
-    lambda r: r["fields"][1].update(name="row"), lambda r: r["fields"][1].update(offset=1),
-    lambda r: r["fields"][1].update(offset=3), lambda r: r["fields"][1].update(type=None),
-    lambda r: r["fields"][1].update(size=0), lambda r: r["fields"][0].update(offset=0.0),
-    lambda r: r["fields"][0].update(bits=2),
+    lambda r: r["fields"][1].update(name="row"), lambda r: r["fields"][1].update(offset=3),
+    lambda r: r["fields"][1].update(type=None), lambda r: r["fields"][0].update(offset=0.0),
+    lambda r: r["fields"][0].update(bits=2), lambda r: r["fields"][1].update(size=-1),
+    lambda r: r["fields"].reverse(), lambda r: r["fields"][0].update(name=3),
+    lambda r: r["fields"][0].update(type="a\nb"), lambda r: r.update(fields={}),
 ])
 def test_never_emit_a_misleading_layout(change):
     async def run():
