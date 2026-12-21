@@ -70,7 +70,7 @@ def test_detached_reader_distinguishes_files_and_reopens_exact_lines(receiver):
     incoming[0].rename(home / "detached")
     task = invoke("tasks", "--root", root, launcher=launcher)["active"][ID]
     assert "Check two commits" in task["next_step"]
-    start, example, reopen, project, _ = blocks(Path(task["guide"]))
+    start, example, reopen, project, _, _ = blocks(Path(task["guide"]))
     lines = run(home, start + example + reopen, launcher, root)
     assert lines[0] == task["path"]
     replies = list(map(json.loads, lines[1:5]))
@@ -126,16 +126,38 @@ def test_add_only_the_reader_and_refuse_a_stale_or_damaged_installation(receiver
     active = approve(launcher, add, {ID: [None, VERSION]})
     assert active["active"]["other"] == original["active"]["other"]
     task = active["active"][ID]
-    start = blocks(Path(task["guide"]))[0]
+    guide = blocks(Path(task["guide"]))
+    start, connect = guide[0], guide[4]
+    # A stand-in for the SDK Python shows where and how the launch script starts the server.
+    python = home / "sdk python"
+    python.write_text('#!/bin/bash\nprintf "%s\\n" "$PWD" "$@"\n', encoding="utf-8")
+    python.chmod(0o700)
+    agent = home / "agent server"
+    run(home, start + connect, launcher, root, python, agent)
+    selection = ["--repo", "/srv/app", "--repository", "app", "--commit", "0" * 40]
+
+    def serve(error=None):
+        proc = subprocess.run([agent, *selection], cwd=home, env=dict(PATH=os.environ["PATH"], HOME=str(home)),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        if error:
+            assert proc.returncode and error in proc.stderr and not proc.stdout, proc
+        else:
+            assert proc.returncode == 0 and not proc.stderr, proc
+            assert proc.stdout.splitlines() == [task["path"], "-E", "-B", "-m", "commands.source_mcp", *selection]
+
+    serve()
     previous = approve(launcher, ["rollback", "--root", root], {ID: [VERSION, None]})
     assert previous["active"] == original["active"]
     assert Path(task["path"]).is_dir()
     run(home, start, launcher, root, error="Select source-search")
+    serve(error="Select source-search")
     invoke(*add, "--apply", preview["plan_sha256"], launcher=launcher, error="STALE_PLAN")
     approve(launcher, add, {ID: [None, VERSION]})
+    serve()
     incoming[0].rename(home / "second drive detached")
     module = Path(task["path"]) / "commands/source_search.py"
     data = module.read_bytes()
     module.write_bytes(data[:-1] + b"!")
     invoke("tasks", "--root", root, launcher=launcher, error="DAMAGED_STATE")
     run(home, start, launcher, root, error="Check installed files for source-search")
+    serve(error="Check installed files for source-search")

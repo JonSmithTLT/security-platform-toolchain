@@ -153,14 +153,39 @@ previous selection as a whole. Project data stays separate.
 Revision 2 adds `commands/source_mcp.py`. It is a read-only stdio MCP
 server with one tool, `search_source`, for one repository at one commit.
 Attach only clients allowed to see all searchable text at that commit.
-The server needs `mcp==1.28.1` and `jsonschema==4.26.0` in a separate
-CPython 3.11 environment. This component carries no wheels. Ask the
-sender for the SDK lock and wheels from the SPT guide
-`docs/tasks/source-agent.md` and install them offline as it shows. Set
-`py` to that environment's Python. Register the server in the client
-with the path printed by `source_dir` as its working directory and the
-same project values as above:
-`"$py" -E -B -m commands.source_mcp --repo "$project" --repository "$project_id" --commit "$revision"`.
+The server needs the MCP Python SDK in a separate CPython 3.11
+environment. This component carries no wheels. Ask the sender for the
+SDK from the SPT guide `docs/tasks/source-agent.md`, section “Send only
+the SDK to a component receiver”, and install it as that section shows.
+
+In the shell where you ran the first block, create a small launch
+script. It keeps the launcher, root and SDK paths, and runs `source_dir`
+on every start. So each client session checks the selected files again
+and runs the server of the active reader, also after `update` or
+`rollback`.
+
+```bash
+IFS= read -rp 'SDK Python path > ' py
+IFS= read -rp 'New launch script path > ' agent
+[[ $py == /* && $agent == /* && ! -e $agent ]]
+{
+    echo '#!/bin/bash'
+    echo 'set -euo pipefail'
+    printf 'launcher=%q root=%q py=%q\n' "$launcher" "$root" "$py"
+    declare -f source_dir
+    echo 'reader=$(source_dir)'
+    echo 'cd -- "$reader"'
+    echo 'exec "$py" -E -B -m commands.source_mcp "$@"'
+} > "$agent"
+chmod 700 "$agent"
+```
+
+Register the script as a **stdio** server in the client, with the actual
+project values from above as arguments:
+`--repo "$project" --repository "$project_id" --commit "$revision"`.
+The client must find `python3.11` on its `PATH`. If the check fails, the
+script prints the reason on standard error and the server does not start.
+A new component revision needs its own guide and a new script.
 
 ## Prepare the delivery on the sender
 
