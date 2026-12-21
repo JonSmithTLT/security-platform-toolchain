@@ -117,7 +117,8 @@ JAVA
 probe_sha=$(sha256sum "$work/scripts/BenignProbe.java" | awk '{print $1}')
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/analyze:/artifacts:rw,Z" \
     "$image" analyze /sample/temperature --output /artifacts > "$work/analyze.json"
-jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"' \
+jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"
+    and .result.program.analysis_timed_out == false' \
     "$work/analyze.json"
 for artifact in raw/analyzeHeadless.log normalized/ghidra-export.json reports/ghidra-export-summary.md \
     tool-result.json job-report.json artifact-manifest.json; do
