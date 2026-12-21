@@ -1,10 +1,10 @@
 # Export everything about a local program (experimental)
 
 `export-verbose` writes one JSON Lines record per function, data type,
-string and global of a local binary. It is meant for a pipeline that
-stores the raw records and builds its own search data from them, so it
-captures more than a model needs: decompiled C, disassembly, callers,
-callees, strings, constants, types and comments.
+string and global of a local binary. Each function record holds what
+Ghidra knows about it: decompiled C, disassembly, callers, callees,
+strings, constants, types and comments. Use it to keep a full copy of
+a program's analysis that other tools can read later without Ghidra.
 
 This is an **experimental, opt-in** command of the Ghidra reader image.
 Its format is `spt.ghidra-verbose/1-draft`. It is separate from the
@@ -42,7 +42,7 @@ pass `--scratch-dir` on a disk mount.
 | `--checkpoint-every` | 100 | Items between checkpoints. |
 | `--heartbeat-seconds` | 30 | Interval of `heartbeat.json` and progress lines. |
 | `--part-mib` | 64 | Start a new part file after this size. |
-| `--analysis-seconds` | 3600 | Ghidra auto-analysis limit, 10 to 86400. |
+| `--analysis-seconds` | 21600 (6 hours) | Ghidra auto-analysis limit, 10 to 86400. |
 | `--no-analysis` | off | Export without auto-analysis. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
@@ -95,6 +95,15 @@ reached and `limit_seconds`, and moves on. An item that fails gets
 broken function never stops the export. The manifest lists every
 timed-out and failed item.
 
+When only the decompiler fails, the record stays `complete` with
+`decompiled.c` set to null and the decompiler's message in
+`decompiled.error`. The manifest lists these in `decompile_errors`.
+
+If auto-analysis reaches `--analysis-seconds`, Ghidra stops analyzing
+and the export goes on with what it found. The manifest then has
+`program.analysis_timed_out` set to true. Raise the limit and start a
+new export if you need the full analysis.
+
 The total limit covers one run, including analysis. At the limit the
 reader finishes the current item, writes a checkpoint and exits with
 `TIME_LIMIT`. Run the same command with `--resume` to continue.
@@ -139,18 +148,19 @@ records as an uninterrupted run.
 Each run imports and analyzes the binary again. After analysis the
 script compares the list of items with the one in the checkpoint. If
 analysis found a different set, the resume stops with
-`CHECKPOINT_MISMATCH` and the files stay as they were. The time budget
-starts again with each run, but the per-item limit is part of the
-identity and cannot change.
+`CHECKPOINT_MISMATCH` and writes no records. The parts stay cut back to
+the checkpoint. The time budget starts again with each run, but the
+per-item limit is part of the identity and cannot change.
 
 ## Check a finished export
 
 `manifest.json` follows the [manifest schema](../../schemas/ghidra-verbose-manifest.schema.json).
-It records the program identity, tool versions, options, counts per kind
-and status, timed-out and failed items, every part with its size, record
-count and SHA-256, and each run. Before writing it, the reader checks
-every record against the record schema and the counts against the
-checkpoint. The following checks the parts again offline.
+It records the program identity, tool versions, the options of the last
+run, counts per kind and status, timed-out and failed items, decompiler
+failures, every part with its size, record count and SHA-256, and each
+run with its own options. Before writing it, the reader checks every
+record against the record schema and the counts against the checkpoint.
+The following checks the parts again offline.
 
 ```bash
 python3.11 - "$work/out/temperature" <<'PY'
@@ -169,12 +179,10 @@ PY
 
 ## Format changes
 
-Within `spt.ghidra-verbose/1-draft`, changes are additive: new fields
-may appear in records and the manifest. Ignore fields you do not know.
-Renaming or removing a field needs a new format version, and a resume
-refuses a checkpoint of another version. Store the raw records so you
-can run a new normalizer without exporting again. A field that was never
-exported still needs a new export.
+Within `spt.ghidra-verbose/1-draft`, records and the manifest may gain
+new fields. A reader of the format should skip fields it does not know.
+A renamed or removed field comes with a new format version, and resume
+refuses a checkpoint from another version.
 
 ## Errors
 
@@ -197,5 +205,5 @@ exported still needs a new export.
 - A resume repeats import and analysis. For a large program this adds
   the analysis time to each resume.
 - A record has no size cap. One very large function makes one large line.
-- `--stall-function` exists only to check the timeout path. An export
-  made with it records the option in the manifest.
+- `--stall-function` exists only to check the timeout path. Each run
+  entry in the manifest shows whether it was used.
