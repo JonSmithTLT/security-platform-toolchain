@@ -22,8 +22,9 @@ client. It advertises eight tools. The default `mcp` launch retains six.
    continuation rule below. A generated label such as `DAT_00101000`
    can describe a header, string or table. The presence of a label alone
    does not prove that the original source declared a global variable.
-4. Call `struct_layout` with A's handle and the exact C structure name.
-   Repeat on B. Compare the returned type paths, sizes and named fields.
+4. Call `struct_layout` with A's handle and the exact C structure or
+   union name. Repeat on B. Compare the returned type paths, sizes and
+   fields.
    Two files may define `Reading` differently. A valid result can have
    two 2-byte fields in A and two 8-byte fields in B. Never reuse a
    layout on the strength of the short name or byte size alone.
@@ -37,6 +38,8 @@ Both operations use the [same typed result](ghidra-server.md#keep-a-session-open
 as the default tools. Read `structuredContent`. The single text block
 encodes the same object for text-only clients. Replace `HANDLE_A` with
 the returned ID. Supply only the arguments shown for each operation.
+`struct_layout` also takes the optional `cursor` and `nested` described
+below.
 
 ### `defined_data`
 
@@ -79,22 +82,76 @@ nonpositive sizes and programs reported with multiple address spaces.
 ```
 
 Use a plain case-sensitive C identifier of up to 128 characters. The
-reader checks the type inventory first. A successful `structure` result
-has one row with `name`, `type_path`, `size`, `alignment` and a `fields`
-array. Cite the full source plus type path and field byte offset. Each
-named field has `name`, `type`, `offset` and `size`. Gaps are allowed.
-The output describes the provider's saved byte layout. It cannot
-establish source-level packing rules, bit widths, function-pointer
-targets or a runtime dispatch path. It does not expand nested types.
-An empty result means no matching name was returned by this lookup.
+reader searches the whole type inventory first, page by page. A
+successful `structure` result has one row with `name`, `type_path`,
+`size`, `alignment` and a `fields` array. Cite the full source plus type
+path and field byte offset. Each field has `name`, `type`, `offset` and
+`size`. Gaps are allowed. The output describes the provider's saved
+byte layout. It cannot establish source-level packing rules,
+function-pointer targets or a runtime dispatch path. An empty result
+means no matching name was returned by this lookup.
+
+A structure with at most 256 fields and only named, separate members
+gives the same reply as earlier readers. Other shapes add keys only
+where they apply:
+
+| Shape | What the field or record adds |
+|---|---|
+| Unnamed member | `name` is `field_0x<offset>` in lowercase hex, with `_1`, `_2` and so on when that name is taken. `unnamed` is `true`. The name is stable for the same saved layout. |
+| Members that start together or share bytes, such as bitfields or an overlay | Each has `view` with the `offset`, `size` and number of `members` of the shared byte range. `bit_offset` and `bit_size` are `null`: the bridge reports bytes, not bit positions. |
+| Zero-size member, such as `char data[]` | `size` is 0. |
+| Structure with no defined members | `fields` is empty. |
+| Union | `type_kind` is `"union"`, `alignment` is `null` and `fields` is empty. `unknown` lists `members` and `alignment` with the reason `not_reported_by_bridge`. The bridge lays out structures only. |
+
+A single bitfield that shares no byte with another member looks like an
+ordinary member. Ghidra's type label for it usually ends in `:width`, but
+the reader does not read bit positions from labels.
+
+#### More than 256 fields
+
+The reply then has a `page` object and the first 256 fields:
+
+```json
+{"offset":0,"returned":256,"total":3301,"next_cursor":"256.5f0c2d81a9e4b730"}
+```
+
+Call again with the same handle and name, plus `"cursor"` set to
+`page.next_cursor`. Stop when it is null. Join the `fields` arrays in
+order. The cursor is bound to the layout it came from. If that layout
+reads differently on the next call, the reply is the error
+`CURSOR_STALE`: start again without a cursor. A cursor past the end is
+`INVALID_ARGUMENT`. Each page reads the whole layout again from the
+provider.
+
+#### Nested structures
+
+By default the reader does not open member types. Add `"nested": true`
+to give each member whose type is a structure or union, or an array of
+one, a `nested` object:
+
+```json
+{"kind":"struct","type_path":"/cfg/Inner","children":2,
+ "next":{"tool":"struct_layout","arguments":{"program_id":"HANDLE_A","name":"Inner"}}}
+```
+
+`children` is the nested structure's field count. Make the `next` call
+to read it. A union has `children: null`. `kind` is `"ambiguous"` when
+more than one type has that name, and `"unknown"` when its name search
+is over the limit below. Both have `next: null`. Members whose type is
+a pointer, a bitfield, a typedef, an enum or a built-in type get no
+`nested` object. A typedef of a structure is not followed, because the
+bridge does not report its target. The reader looks up each member type
+once per handle, which adds calls to the first page that uses it.
 
 ## When to stop
 
 | Result | What to do |
 |---|---|
 | `AMBIGUOUS_TYPE` | More than one candidate has the same case-folded name. Inspect the categories in Ghidra. The upstream layout call cannot select a category. |
-| `TYPE_MATCH_LIMIT` | The name lookup returned more than 100 candidates. Do not select a partial match. |
-| `UNSUPPORTED_TYPE` or `UNSUPPORTED_LAYOUT` | Check exact case, structure kind and field count. The supported shape has 1–256 named, nonoverlapping fields. |
+| `TYPE_MATCH_LIMIT` | More than 10,000 type names or paths contain the requested name. Earlier readers stopped at 100. Do not select a partial match. |
+| `UNSUPPORTED_TYPE` | Check the exact case. Only a structure or a union can be read. A typedef, enum or other type is refused. |
+| `UNSUPPORTED_LAYOUT` | Earlier readers only, for an empty structure or one over 256 fields. This reader pages instead. |
+| `CURSOR_STALE` | The layout changed since the cursor was issued, or the cursor belongs to another type. Start again without a cursor. The session stays open. |
 | `DATA_BLOCK_LIMIT`, `partial` or `INCONSISTENT_RESULT` | Discard the incomplete scan. Check the original listing and reopen the saved revision in a fresh session. |
 | Other errors | Follow the [server recovery steps](ghidra-server.md). Never publish a partial result or substitute a different revision. |
 

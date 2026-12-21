@@ -55,15 +55,17 @@ program together with that server ID and repository. A folder name like
 | `functions` | `function` | Flat hexadecimal address, name, two boolean flags, nullable signature and nullable plate comment |
 | `close_program` | `closed_program` | Closed session handle |
 | `defined_data` (opt-in) | `defined_data` | Block, hexadecimal address, label, type and size in bytes |
-| `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and named fields with byte offsets, sizes and types |
+| `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and fields with names, byte offsets, sizes and types. Shared bytes, unnamed members, unions and nested members are marked as the [data guide](../tasks/ghidra-data.md#struct_layout) describes. |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
 the exact keys and types per operation. Successful `open_program`,
 `functions`, `defined_data` and `struct_layout` results include `source`.
-Only `functions` and `defined_data` have a non-null `page` on success,
-including an empty page. An empty `struct_layout` means this lookup did
-not return a matching name. A populated layout describes saved fields,
-without proving runtime targets or source-level packing.
+`functions` and `defined_data` have a non-null `page` on success,
+including an empty page. `struct_layout` has a non-null `page` only for
+a layout over 256 fields or a call with a `cursor`. It continues with
+`page.next_cursor`, not an offset. An empty `struct_layout` means this
+lookup did not return a matching name. A populated layout describes
+saved fields, without proving runtime targets or source-level packing.
 
 The scope of `functions` is the flat, address-sorted listing. The metadata
 count (`function_count`), listing count (`listed_function_count` on the
@@ -79,7 +81,7 @@ describes the limits of this selection.
 
 | Status | Consumer action |
 |---|---|
-| `ok` | Accept the validated rows. Follow `next_offset` on either paged route. |
+| `ok` | Accept the validated rows. Follow `next_offset` on either paged route, and `next_cursor` on a paged `struct_layout`. |
 | `empty` | Accept a complete zero-row result. An offset past the end says nothing about earlier pages. |
 | `partial` | Discard this read. Keep the last complete snapshot. |
 | `error` | Stop and handle `error.code`. Keep the last complete snapshot. |
