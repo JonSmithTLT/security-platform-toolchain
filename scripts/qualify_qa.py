@@ -1289,12 +1289,18 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
         "--heartbeat-file", "/hb/slow-sigterm.jsonl", "--heartbeat-interval", "0.5",
     ])
     sproc = subprocess.Popen(ssig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Wait until the session child has started fuzzing, not only until the job is running.
+    slow_log = ssig_out / "results/protocol-fuzzing/raw/boofuzz.log"
     deadline = time.monotonic() + 60.0
-    while time.monotonic() < deadline and sproc.poll() is None:
-        if any(b.get("state") == "running" for b in _heartbeats(hb_dir / "slow-sigterm.jsonl")):
-            break
+    fuzzing = False
+    while time.monotonic() < deadline and sproc.poll() is None and not fuzzing:
+        try:
+            fuzzing = "--- fuzzing from case" in slow_log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
         time.sleep(0.25)
-    time.sleep(4.0)  # the first case has sent its messages and is in its 20 s sleep
+    require(fuzzing, "slow SIGTERM: the session child never started fuzzing")
+    time.sleep(2.0)  # the first case has sent its messages and is in its 20 s sleep
     stop_sent = time.monotonic()
     subprocess.run([engine, "kill", "--signal", "TERM", sname], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

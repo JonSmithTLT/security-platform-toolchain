@@ -1195,6 +1195,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
       qa_tools.write_json(artifacts_dir / "job-report.json", report)
       qa_tools.emit_manifest(artifacts_dir, args.job_id)
     finally:
+        # The job log is closed: a later heartbeat failure must not try to log to it.
+        hb.writer.log_stream = None
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 
