@@ -16,7 +16,8 @@ jobs:
   report:
     name: Check pins and holds
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # About 15 upstream requests, each with a 20-second limit.
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -57,7 +58,7 @@ jobs:
           title='Version currency report'
           [[ $FINDINGS =~ ^[0-9]+$ ]] || { echo 'The report job gave no result.' >&2; exit 1; }
           body="$RUNNER_TEMP/version-currency.md"
-          printf '%s\n_Updated by [this run](%s)._\n' "$REPORT" "$RUN_URL" > "$body"
+          printf '%s\n\n_Updated by [this run](%s)._\n' "$REPORT" "$RUN_URL" > "$body"
           # Only an open issue with this exact title, opened by this workflow's token, is reused.
           number=$(gh issue list --state open --limit 20 \
             --search 'in:title "Version currency report" author:app/github-actions' \
