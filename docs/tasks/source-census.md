@@ -55,19 +55,20 @@ python3 source_census.py --root . --component src/net --output census.json
 
 `exclude` patterns match paths relative to the root. `submodules` adds to the paths in `.gitmodules`.
 
-In the [Rocky 8 image](native-ci.md), use [build mode](native-build.md), which
-mounts the project at its own path:
+In a build image with Python 3.10 or later, mount the project at its own path, so
+the paths in the compile database stay valid, and run the image's Python:
 
 ```bash
-docker run --rm --init --network=none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
-    -v "$HOME/source_census.py:/tmp/source_census.py:ro" "$image" \
-    build -- python3.11 /tmp/source_census.py --root . --component src/net > census.json
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
+    -v "$HOME/source_census.py:/tmp/source_census.py:ro" --entrypoint python3.11 "$image" \
+    /tmp/source_census.py --root . --component src/net > census.json
 ```
 
-In another build image, run the same census command with that image's Python 3.10
-or later. If the image has none, start a container from it that mounts the project
+The [Rocky 8 image](native-ci.md) has `python3.11`; use the name your image has.
+If the image has no such Python, start a container from it that mounts the project
 at the same path, and run the census on the host with only the compiler in the
-container: `--compiler 'docker exec -w {directory} NAME gcc'`.
+container: `--compiler 'docker exec -w {directory} NAME gcc'`. Leave out `-i`: the
+compiler needs no input.
 
 A run on a component of about 100,000 lines takes seconds. Progress lines on
 standard error give counts only; `--quiet` turns them off.
