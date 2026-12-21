@@ -1,8 +1,8 @@
 # Moving from v0.1.2 to 1.0
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
-scanner exit codes, and five images replaced by file jobs. A file job
-is a command that runs on ordinary files with CPython 3.11 and the
+scanner exit codes, TruffleHog's removal from `secrets`, and five images
+replaced by file jobs. A file job is a command that runs on ordinary files with CPython 3.11 and the
 reporting wheels. It needs no container.
 
 The guide grows as more changes land on `main`.
@@ -53,6 +53,16 @@ nothing to read. They exit 2 when they refuse to start, for example for
 an unknown flag or an output folder that exists. In v0.1.2,
 `run-result-normalizers`, `run-intel-ingest`, `run-rag-indexer` and
 `run-eval-runner` exited 0 even when the job failed.
+
+## Removed tools
+
+| Image | v0.1.2 | 1.0 |
+|---|---|---|
+| `secrets` | Ran Gitleaks and TruffleHog by default (`SECRETS_TOOLS=gitleaks,trufflehog`) | Runs Gitleaks only. A `SECRETS_TOOLS` value that names `trufflehog` is an unknown tool and exits 20 |
+
+To keep TruffleHog results, run TruffleHog outside SPT, save its JSONL as
+`raw/trufflehog.jsonl`, and convert it with `"${jobs[@]}" convert`. See
+[convert saved reports](docs/tasks/file-conversion.md).
 
 ## Retired images and their file jobs
 
