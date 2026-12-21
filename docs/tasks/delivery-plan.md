@@ -65,7 +65,7 @@ rollback. Never use a preview as an installation catalog.
   The saved client uses Python's SQLite module. It needs no FTS5 extension.
   `sender.image_recipes` is empty for file-only plans. For
   the reader follow the [isolated build procedure](ghidra-reader.md).
-* `comparison` lists the 32 literal Make names and their direct Make
+* `comparison` lists the 31 literal Make names and their direct Make
   prerequisites. It also lists the alternate recipes for Rocky Native, the
   reader and the [staged Python parent](offline-python-runtime.md), plus
   the external browser pinned in frontend qualification.

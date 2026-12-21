@@ -174,22 +174,16 @@ claiming that the test passed.
    a time. `SEARCH_BUSY` means the prior scan is still finishing.
 4. Cite repository, commit, path, blob and one-based line for each claim.
    For scope, limits and error recovery see the [reader guide](source-search.md).
-   When callers or test impact matter, check the [optional GitNexus
-   graph](gitnexus-reuse.md) against the same repository, commit, clean
-   worktree and saved generation. Use `context` with `repo`, `name` and
-   `file_path`, check both edge directions and verify the cited lines.
-   For a test plan, check the installed `impact` schema first. If it
-   advertises `includeTests`, set it to `true` and verify that upstream
-   results include a known test. Compare with a literal search of the
-   test directory even when the graph returns no tests. If the index
-   is stale or unavailable, report the literal evidence and the remaining
-   question. Keep suggested tests distinct from tests found and tests run.
+   When callers or test impact matter, search the names and reopen each
+   cited line. SPT has [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph),
+   so a text match does not prove a call. Search the test directory too.
+   Report the literal evidence and the remaining question. Keep suggested
+   tests distinct from tests found and tests run.
 
 For a repeatable check, give the operator the repository ID, exact commit,
-caller and callee names and paths, and a test path if present. The optional
-[call check](source-calls.md) in the SPT checkout can return static evidence
-and Git citations. Keep the operator's image and generation selections
-outside the agent session.
+caller and callee names and paths, and a test path if present. The operator
+can follow a function with `git log -L` and compare two commits with
+[`source-diff diff`](file-diff.md).
 
 ## Send only the SDK to a component receiver
 

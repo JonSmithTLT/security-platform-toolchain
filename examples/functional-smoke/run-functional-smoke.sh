@@ -122,7 +122,6 @@ covered:
   ghidra-base
   ghidra-mcp
   eval-runner
-  gitnexus
   semgrep
   corpus-tools
   symbolic
@@ -668,52 +667,6 @@ finalize_artifacts corpus-tools "${OUT_DIR}/corpus/artifacts"
 assert_contract corpus-tools "${OUT_DIR}/corpus/artifacts"
 assert_file "${OUT_DIR}/corpus/artifacts/results/corpus-tools/normalized/corpus-summary.json"
 assert_json_number_gt "${OUT_DIR}/corpus/artifacts/results/corpus-tools/normalized/corpus-summary.json" "data.get('output_file_count', 0)" 0
-
-log "GitNexus indexes a real git repo with offline Ladybug extensions"
-compgen -G "${DATA_DIR}/ladybug-extensions/*/*/fts/libfts.lbug_extension" >/dev/null || fail "missing LadybugDB fts extension under ${DATA_DIR}/ladybug-extensions"
-compgen -G "${DATA_DIR}/ladybug-extensions/*/*/vector/libvector.lbug_extension" >/dev/null || fail "missing LadybugDB vector extension under ${DATA_DIR}/ladybug-extensions"
-mkdir -p "${OUT_DIR}/gitnexus"
-docker run --rm --network none \
-    -e JOB_ID=functional-gitnexus \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e HOME=/tmp/spt-home \
-    -e GITNEXUS_MODE=analyze \
-    -e GITNEXUS_TARGET=/tmp/gitnexus-fixture-repo \
-    -e GITNEXUS_FIXTURE_REPO=1 \
-    -e GITNEXUS_REQUIRE_LADYBUG_EXTENSIONS=1 \
-    -e GITNEXUS_LADYBUG_EXTENSIONS_DIR=/data/ladybug-extensions \
-    -e GITNEXUS_OFFLINE=1 \
-    -e SPT_OFFLINE=1 \
-    -v "${DATA_DIR}/ladybug-extensions:/data/ladybug-extensions:ro" \
-    -v "${OUT_DIR}/gitnexus:/artifacts" \
-    "$(image gitnexus)"
-finalize_artifacts gitnexus "${OUT_DIR}/gitnexus"
-assert_file "${OUT_DIR}/gitnexus/results/gitnexus/raw/gitnexus-provenance.json"
-assert_file "${OUT_DIR}/gitnexus/results/gitnexus/raw/ladybug-extension-staging.txt"
-assert_file "${OUT_DIR}/gitnexus/results/gitnexus/raw/gitnexus-index-files.txt"
-if [[ ! -s "${OUT_DIR}/gitnexus/results/gitnexus/raw/gitnexus-index-files.txt" ]]; then
-    fail "GitNexus index artifact list is empty"
-fi
-assert_file "${OUT_DIR}/gitnexus/results/gitnexus/normalized/gitnexus-summary.json"
-if grep -Eiq "Failed to download extension|extension\.ladybugdb\.com|VECTOR extension load failed|FTS extension load failed" "${OUT_DIR}/gitnexus/logs/gitnexus.log"; then
-    fail "GitNexus attempted external Ladybug extension fetch during functional smoke"
-fi
-if grep -Eiq "passing --skip-git|skip.git" "${OUT_DIR}/gitnexus/logs/gitnexus.log"; then
-    fail "GitNexus did not exercise git metadata path during functional smoke"
-fi
-docker run --rm --network none \
-    -v "${OUT_DIR}/gitnexus/job-report.json:/check.json:ro" \
-    "$(image base)" \
-    python3 -c "import json; data=json.load(open('/check.json')); assert data['tool'] == 'gitnexus', data; assert data['gitnexus_version'], data; assert data['source_ref'] and data['source_ref'] != 'unknown', data; assert 'source_commit' in data, data; assert data['source_repo'] == 'https://github.com/abhigyanpatwari/GitNexus', data"
-assert_contract gitnexus "${OUT_DIR}/gitnexus"
-docker run --rm --network none \
-    -v "${OUT_DIR}/gitnexus/results/gitnexus/normalized/gitnexus-summary.json:/check.json:ro" \
-    "$(image base)" \
-    python3 -c "import json; data=json.load(open('/check.json')); assert data['exit_code'] == 0, data; assert data['source_repo'] == 'https://github.com/abhigyanpatwari/GitNexus', data; assert data['source_ref'] and data['source_ref'] != 'unknown', data; assert 'source_commit' in data, data; assert data['cli_entrypoint'], data; assert data['source_present'] is True, data; assert data['dependencies_present'] is True, data; assert data['ladybug_extensions_available'] is True, data; assert data['ladybug_extensions_required'] == 1, data; assert data['ladybug_classification'] == 'extension_load_success', data; assert data['index_present'] is True, data"
-docker run --rm --network none \
-    -v "${OUT_DIR}/gitnexus/results/gitnexus/raw/gitnexus-provenance.json:/check.json:ro" \
-    "$(image base)" \
-    python3 -c "import json; data=json.load(open('/check.json')); assert data['source_repo'] == 'https://github.com/abhigyanpatwari/GitNexus', data; assert data['source_ref'] and data['source_ref'] != 'unknown', data; assert 'source_commit' in data, data; assert data['package_name'] == 'gitnexus', data; assert data['package_version'], data; assert data['cli_entrypoint_exists'] is True, data; assert data['source_present'] is True, data; assert data['dependencies_present'] is True, data"
 
 log "Eval runner executes file-content eval"
 mkdir -p "${OUT_DIR}/eval-runner"

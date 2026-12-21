@@ -98,7 +98,7 @@ the immediate build receipt and checks real results and invalid cases.
 The workflow keeps the existing carrier comparison. The new job covers
 the core profile. The optional research and RAG libraries need separate
 [offline installation checks](tasks/wheel-components.md). The symbolic
-image remains unqualified. The GitNexus-only dispatch skips this job.
+image remains unqualified.
 
 Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
 x86-64 Docker host as a non-root user with the default BuildKit builder,
@@ -178,8 +178,8 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
 
 The nightly image run covers **Offline Python parent and six jobs** and
-**Offline document search and Git comparisons**. The GitNexus check stays
-manual. A failed QA or chain run keeps its evidence as on pull requests.
+**Offline document search and Git comparisons**. A failed QA or chain run
+keeps its evidence as on pull requests.
 
 GitHub limits scheduled runs:
 

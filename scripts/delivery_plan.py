@@ -15,7 +15,7 @@ MAKE_IMAGES = tuple("""
     schema-validator result-normalizers c-cpp-analysis coverage-tools harness-builder
     fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets
     image-scanner re-lightweight yara intel-ingest rag-indexer diff-impact
-    dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner gitnexus
+    dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner
     semgrep codeql corpus-tools symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"

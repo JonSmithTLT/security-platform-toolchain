@@ -94,7 +94,7 @@
       ]
     },
     "report-directory": {
-      "version": 1,
+      "version": 2,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
         "job-output": 2

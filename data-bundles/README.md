@@ -118,7 +118,6 @@ scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/REA
 | CISA KEV | Known exploited vulnerability catalog |
 | NVD/CVE | CVE records and CVSS data |
 | OSV | Open source vulnerability database |
-| LadybugDB extensions | Offline `fts`/`vector` extensions used by GitNexus |
 | EPSS | Exploit prediction scores |
 | GitHub Advisory DB | Ecosystem advisories |
 | YARA rules | File and malware triage rules |
@@ -147,10 +146,6 @@ sources can be overridden through environment variables.
 | `CODEQL_USE_DOCKER` | Use Docker for CodeQL pack downloads when available. Default: `auto`; set `0` to force local `codeql` |
 | `OSV_FETCH_MODE` | OSV DB fetch mode. Default: `direct`; set `scanner` to use local `osv-scanner` |
 | `OSV_ECOSYSTEMS` | Optional comma-separated OSV ecosystems to fetch, for example `PyPI,npm`. Names can contain spaces, such as `Rocky Linux`. Default: all ecosystems from OSV |
-| `LADYBUG_EXTENSION_VERSION` | Backward-compatible single LadybugDB extension version. Default: `v0.15.0` |
-| `LADYBUG_EXTENSION_VERSIONS` | Space-separated LadybugDB extension versions. Default: `v0.15.0` |
-| `LADYBUG_EXTENSION_PLATFORM` | LadybugDB extension platform. Default: `linux_amd64` |
-| `LADYBUG_EXTENSIONS` | LadybugDB extensions to fetch. Default: `fts vector` |
 | `VENDOR_ADVISORY_URLS` | Space-separated vendor advisory URLs to fetch |
 | `CISA_KEV_URL` | Override CISA KEV URL |
 | `CWE_URL` | Override CWE URL |
@@ -236,39 +231,6 @@ of the build context, and `data-check-freshness` skips hidden folders.
 On the offline side, import the folder with the image's `import-grype-db` and
 mount the result read-only. See
 [Check a build image for fixes offline](../docs/tasks/vulnerability-check.md).
-
-## GitNexus / LadybugDB Extensions
-
-GitNexus uses LadybugDB for local graph storage. Some GitNexus versions try to
-load the `fts` and `vector` extensions at runtime. In an air-gapped
-environment, those downloads fail unless the extensions are staged locally.
-
-`make data-fetch` stores them under:
-
-```text
-data-bundles/sources/ladybug-extensions/<version>/<platform>/<extension>/lib<extension>.lbug_extension
-```
-
-Mount them into GitNexus with:
-
-```bash
-docker run --rm --network none \
-  -e GITNEXUS_MODE=analyze \
-  -e GITNEXUS_TARGET=/workspace \
-  -e GITNEXUS_REQUIRE_LADYBUG_EXTENSIONS=1 \
-  -e GITNEXUS_LADYBUG_EXTENSIONS_DIR=/data/ladybug-extensions \
-  -e GITNEXUS_OFFLINE=1 \
-  -e SPT_OFFLINE=1 \
-  -v /opt/spt-data/sources/ladybug-extensions:/data/ladybug-extensions:ro \
-  -v "$PWD:/workspace" \
-  -v "$PWD/artifacts/gitnexus:/artifacts" \
-  "$REGISTRY/spt-gitnexus:$TAG"
-```
-
-The wrapper stages these extensions into a writable local cache before running
-GitNexus. The main `make functional-smoke` gate now verifies that GitNexus can
-index a real fixture git repo, load Ladybug extensions offline, emit index
-artifacts, and avoid external extension fetches.
 
 ## Rule Defaults
 

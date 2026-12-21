@@ -17,7 +17,7 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("network-fetch", re.compile(r"https?://", re.I)),
     ("network-dial", re.compile(r"dial\s+tcp|connect\(|connection\s+refused", re.I)),
     ("dns-lookup", re.compile(r"lookup\s+.+\s+no\s+such\s+host|temporary\s+failure\s+in\s+name\s+resolution", re.I)),
-    ("offline-egress", re.compile(r"failed\s+to\s+download\s+extension|extension\.ladybugdb\.com", re.I)),
+    ("offline-egress", re.compile(r"failed\s+to\s+download\s+extension", re.I)),
     ("timeout", re.compile(r"i/o timeout|timed\s+out|tls\s+handshake\s+timeout", re.I)),
     ("network-unreachable", re.compile(r"network\s+is\s+unreachable|enetunreach", re.I)),
 ]

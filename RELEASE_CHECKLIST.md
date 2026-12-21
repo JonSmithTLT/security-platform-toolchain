@@ -136,7 +136,6 @@ Expected result:
 - GitHub Advisory Database is present only when
   `INCLUDE_GITHUB_ADVISORY_DB=1` or `make data-fetch-full` is used.
 - YARA, Semgrep, and CodeQL data are present.
-- LadybugDB `fts` and `vector` extensions are present.
 
 ## 3. Build And Validate Images
 
@@ -151,8 +150,6 @@ Expected result:
 
 - `verify-offline` starts every image with `--network none`.
 - `functional-smoke` passes schema validation and fixture assertions.
-- GitNexus indexes a real fixture git repo, loads Ladybug extensions offline,
-  emits index evidence, and does not attempt `extension.ladybugdb.com`.
 - AFL++ and libFuzzer run real tiny fuzz campaigns.
 - honggfuzz is installed and reports `engine_status=experimental`.
 
