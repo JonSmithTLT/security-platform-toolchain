@@ -19,8 +19,8 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
     # A new opt-in capability advances the minor version even in the preview channel.
-    assert expected["previous"] == "0.2.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.3.0-dev.1"
+    assert expected["previous"] == "0.3.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.4.0-dev.1"
     assert expected["legacy_impact"] == "additive" and "opt in" in expected["reason"]
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"
@@ -64,6 +64,18 @@ def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
     assert manifest["contract"] == info["export"] == "spt.export/1-draft"
     assert manifest["profile"] == info["listing"] == "ghidra.listed-functions.v1"
     assert manifest["producer"] == {"id": "ghidra-reader", "version": "1.0.0+" + "b" * 64}
+
+
+def test_data_tools_declaration_matches_the_routes():
+    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["data_tools"]
+    assert info["default"] is False and info["enable"] == "mcp --with-data"
+    assert info["tools"] == list(routes.DATA_TOOLS)
+    layout = info["struct_layout"]
+    assert layout["max_fields"] == responses.FIELD_PAGE == 256
+    assert layout["continue_with"] == "next_cursor" and layout["stop_on"] is None
+    schema = routes.input_schema("struct_layout")
+    assert sorted(layout["optional_arguments"]) == sorted(set(schema["properties"]) - set(schema["required"]))
+    assert schema["required"] == ["program_id", "name"]
 
 
 def export_options():
