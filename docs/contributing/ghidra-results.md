@@ -134,7 +134,10 @@ does not include the two optional data routes.
 The session stays open after an error in one answered reply, if every
 open program still matches its pinned saved revision when the reader
 checks again. A timeout, a timeout status from upstream, a lost
-connection, an unknown failure or a failed recheck ends it. An input or
+connection, an unknown failure or a failed recheck ends it. So does any
+error from the upstream step that opens the project, opens a program or
+closes a program, because the reader cannot tell whether that change
+happened or will still happen. An input or
 handle error, such as `INVALID_ARGUMENT`, never ends it. Older readers
 send no `session` key. There, every code except the input and handle
 errors and the `struct_layout` refusals ended the session.

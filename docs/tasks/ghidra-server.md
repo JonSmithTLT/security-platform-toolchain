@@ -285,9 +285,11 @@ See [what an error says](../contributing/ghidra-results.md#what-an-error-says).
 
 After any uncertain upstream state the reader stops accepting new reads:
 a timeout, a lost connection, an unknown failure, a reply about another
-program, or a recheck that fails. After an error in one answered reply,
-the reader checks every open program against its pinned saved revision.
-If they all match, the session stays open (`error.session` is `open`).
+program, a recheck that fails, or any error from the upstream step that
+opens the project, opens a program or closes a program. After an error
+in any other answered reply, the reader checks every open program
+against its pinned saved revision. If they all match, the session stays
+open (`error.session` is `open`).
 `repositories` and `browse` cannot page. When upstream cuts their list
 short, they return the rows with status `truncated` and an unknown
 total. Never treat such a list as complete.

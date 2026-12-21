@@ -231,6 +231,32 @@ def test_failed_open_closes_the_unreturned_program_and_keeps_the_session():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("route", ["open_project", "open_program", "close_program"])
+def test_an_answered_error_from_a_route_that_changes_state_ends_the_session(route):
+    # The bridge can answer with an error when it cannot tell whether the
+    # project or program was opened or closed. A recheck right away would
+    # miss a change that lands later.
+    async def run():
+        station = Wired()
+        async with Reader(station, "example") as reader:
+            if route == "close_program":
+                handle = await open_saved_wired(reader, station)
+            station.faults[route] = lambda kw, r: {**r, "error": CANARY}
+            if route == "close_program":
+                result = await reader.dispatch("close_program", {"program_id": handle})
+            else:
+                result = await reader.dispatch("open_program", selector())
+            rejected(result)
+            assert result["error"] == {"code": "UPSTREAM_FAILED", "reason": "provider_error", "session": "ended"}
+            assert reader.stopped
+            del station.faults[route]
+            assert (await reader.dispatch("programs", {}))["error"] == {"code": "SESSION_ENDED", "session": "ended"}
+            if route == "close_program":
+                # Say upstream did not close it after all, so the cleanup on exit can.
+                station.opened.append(FIRST)
+    asyncio.run(run())
+
+
 def test_one_program_with_several_address_spaces_is_refused_softly():
     class Mixed(Station):
         closed = []
