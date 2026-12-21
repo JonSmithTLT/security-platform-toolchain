@@ -128,6 +128,8 @@ PY
             -v "${ROOT_DIR}/${image_dir}/sbom:/artifacts" \
             "${REGISTRY}/spt-sbom:${TAG}"
 
+    # Exit 20 means Grype did not scan, for example because its database is
+    # more than five days old. It is recorded as failed with that code.
     run_evidence "grype ${safe_image}" \
         docker run --rm "${docker_sock_args[@]}" \
             -e IMAGE_SCAN_TARGET="${image_ref}" \

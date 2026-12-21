@@ -1,15 +1,19 @@
 """Offline reader session checks with two synthetic saved programs."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from posixpath import basename, dirname
+from types import SimpleNamespace
 
 import pytest
 
+from commands.ghidra_reader import config, runtime, service, snapshot
 from commands.ghidra_reader.config import ReaderError
 from commands.ghidra_reader.session import Reader
 
 
 FIRST, SECOND, ALIAS = "/v2/compass", "/v2/gauge", "/v1/compass"
+TOP = "/beacon"
 ADDRESSES = ["001000", "001010", "001020"]
 
 
@@ -302,3 +306,128 @@ def test_reject_repetition_across_pages_and_noncanonical_paths():
             rejected(await reader.dispatch("functions", page(handle, 2)))
 
     asyncio.run(exercise())
+
+
+class Recorded(Station):
+    """Records each program close. Station.close_project empties opened, so opened cannot show it."""
+
+    def __init__(self):
+        super().__init__()
+        self.closed = []
+
+    def close_program(self, name, save):
+        self.closed.append((name, save))
+        return super().close_program(name, save)
+
+
+class Rooted(Recorded):
+    """One program at the repository root. The 7.1.0 folder listing doubles its leading slash."""
+
+    def __init__(self, single=TOP):
+        super().__init__()
+        self.single = single
+
+    def server_repository_file(self, repo, path):
+        if path != TOP:
+            return super().server_repository_file(repo, path)
+        return {"name": basename(TOP), "path": self.single, "type": "Program", "version": 4}
+
+    def server_repository_files(self, repo, path):
+        result = super().server_repository_files(repo, path)
+        if path == "/":
+            result["files"].append({**self.server_repository_file(repo, TOP), "path": "/" + TOP})
+            result["total_count"] += 1
+        return result
+
+    def list_project_files(self, folder):
+        result = super().list_project_files(folder)
+        if folder == "/":
+            result["files"].append({"path": TOP, "content_type": "Program", "is_versioned": True,
+                                    "is_checked_out": False, "is_checked_out_exclusive": False,
+                                    "version": 4, "latest_version": 4})
+        return result
+
+
+# Opening checks the single-file reply through the same adapter, in case it is doubled too.
+@pytest.mark.parametrize("single", [TOP, "/" + TOP])
+def test_root_child_listed_with_a_doubled_slash_opens_by_its_canonical_path(single):
+    async def exercise():
+        station = Rooted(single)
+        async with Reader(station, server="example") as reader:
+            root = await reader.dispatch("browse", {"repository": "Weather", "path": "/"})
+            assert root["status"] == "ok" and root["records"] == [
+                {"name": "beacon", "path": TOP, "kind": "program", "revision": 4},
+                {"name": "v1", "path": "/v1", "kind": "folder", "revision": None},
+                {"name": "v2", "path": "/v2", "kind": "folder", "revision": None},
+            ]
+            handle = await open_saved(reader, root["records"][0]["path"])
+            assert station.opened == [TOP]
+            result = await reader.dispatch("functions", page(handle))
+            assert result["status"] == "ok" and result["source"] == {"server": "example", **selector(TOP)}
+            assert [row["address"] for row in result["records"]] == ADDRESSES[:2]
+        assert station.closed == [(TOP, False)]
+
+    asyncio.run(exercise())
+
+
+def test_doubled_slash_is_accepted_only_for_a_root_child():
+    class Nested(Station):
+        def server_repository_files(self, repo, path):
+            result = super().server_repository_files(repo, path)
+            for row in result["files"]:
+                row["path"] = "/" + row["path"]
+            return result
+
+    async def exercise():
+        station = Nested()
+        async with Reader(station, server="example") as reader:
+            listing = await reader.dispatch("browse", {"repository": "Weather", "path": "/v2"})
+            rejected(listing)
+            assert listing["error"]["code"] == "INCONSISTENT_RESULT"
+
+    asyncio.run(exercise())
+
+
+class Segmented(Recorded):
+    """The bridge reports more than one address space for each open program."""
+
+    def list_open_programs(self):
+        result = super().list_open_programs()
+        for row in result["programs"]:
+            row["has_multiple_address_spaces"] = True
+        return result
+
+
+def test_multiple_address_spaces_close_the_program_without_exposing_it():
+    async def exercise():
+        station = Segmented()
+        async with Reader(station, server="example") as reader:
+            result = await reader.dispatch("open_program", selector())
+            rejected(result)
+            assert result["error"]["code"] == "UNSUPPORTED_ADDRESS_SPACE" and result["source"] is None
+            assert (await reader.dispatch("programs", {}))["error"]["code"] == "SESSION_ENDED"
+        # The program was opened upstream before the check. It is closed once, without saving.
+        assert station.closed == [(FIRST, False)]
+
+    asyncio.run(exercise())
+
+
+def test_multiple_address_spaces_stop_an_export_before_publication(tmp_path, monkeypatch):
+    station = Segmented()
+
+    @asynccontextmanager
+    async def connected(settings, home):
+        yield station
+
+    monkeypatch.setattr(config, "load", lambda: SimpleNamespace(id="example"))
+    monkeypatch.setattr(service.transport, "connected", connected)
+    monkeypatch.setattr(snapshot, "ROOT", tmp_path)
+    # Without the check, this export would publish. A missing build file must not hide that.
+    monkeypatch.setattr(runtime, "build_id", lambda: "a" * 64)
+    monkeypatch.setattr(service.logging, "disable", lambda level: None)
+    target = tmp_path / "attempt"
+    args = SimpleNamespace(task="export", output=target, repository="Weather", path=FIRST, revision=4)
+    with pytest.raises(ReaderError, match="^UNSUPPORTED_ADDRESS_SPACE$"):
+        service.execute(tmp_path, args)
+    assert station.closed == [(FIRST, False)]
+    assert not target.exists() and not list(tmp_path.iterdir())

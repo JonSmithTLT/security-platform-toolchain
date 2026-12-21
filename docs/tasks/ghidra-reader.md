@@ -27,6 +27,11 @@ with the candidate. It does not certify an old transferred archive.
 | [ghidra-mcp](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/Makefile#L12-L15) with 12.0.4 and MCP 5.5.0 | The initial profile selects 12.2, Temurin 25.0.5.1+2 and MCP 7.1.0. Use `mcp` for six typed, read-only operations. | Rediscover tools and update clients explicitly. No desktop or writing tools are forwarded. |
 | [ghidra-exporter](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-exporter/Dockerfile#L21-L25) for local batch jobs | `export` captures the listed functions of one saved server program. `describe` reads local import metadata. | Existing local script jobs and formats stay on the original exporter. |
 
+Two MCP 5.5.0 problems drove the move. In headless mode, its
+`open_program` and `list_project_files` tools needed a desktop, so the
+old image could not open a saved server program. It could also put an
+error inside a string result without setting `isError`. The reader uses 7.1.0 and a [strict decoder](../contributing/ghidra-results.md#decide-whether-the-data-can-be-used).
+
 ## Start with a transferred image
 
 The sender supplies an OCI archive, `reader.json`, `temperature.c`,

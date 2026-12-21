@@ -1,0 +1,6 @@
+# Read by both the mock generator and the test runner generator.
+:cmock:
+  :mock_prefix: mock_
+  :plugins:
+    - :ignore
+    - :expect_any_args

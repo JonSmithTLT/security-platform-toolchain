@@ -400,6 +400,9 @@ assert_contract osv-scanner "${OUT_DIR}/osv-scanner"
 
 log "Image scanner executes Grype offline"
 mkdir -p "${OUT_DIR}/image-scanner"
+# 0 means Grype scanned. 20 means it did not, for example because the baked
+# database is more than five days old; the job report gives the reason.
+set +e
 docker run --rm --network none \
     -e JOB_ID=functional-image-scanner \
     -e ARTIFACTS_DIR=/artifacts \
@@ -409,6 +412,15 @@ docker run --rm --network none \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/image-scanner:/artifacts" \
     "$(image image-scanner)"
+scanner_status=$?
+set -e
+if [[ "${scanner_status}" != 0 ]]; then
+    scanner_reason="$(docker run --rm --network none \
+        -v "${OUT_DIR}/image-scanner:/check:ro" \
+        "$(image base)" \
+        python3 -c "import json; print(json.load(open('/check/job-report.json')).get('reason', ''))" 2>/dev/null || true)"
+    fail "image-scanner exited ${scanner_status}; expected 0 (20 means Grype did not scan): ${scanner_reason:-no reason in the job report}"
+fi
 finalize_artifacts image-scanner "${OUT_DIR}/image-scanner"
 assert_contract image-scanner "${OUT_DIR}/image-scanner"
 assert_file "${OUT_DIR}/image-scanner/results/image-scanner/raw/grype.json"

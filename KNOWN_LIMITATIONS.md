@@ -40,8 +40,16 @@ as a polished production distribution.
 - `ghidra-exporter` supports mode-based wrappers for headless and MCP-scripted
   workflows, but slow/full binary analysis is not part of the default functional
   smoke.
-- `ghidra-mcp` smoke validates runtime and installed MCP metadata. It does not
-  validate a full analyst session against a production Ghidra server.
+- Superseded for saved-program reads: `ghidra-mcp` smoke validates runtime and
+  installed MCP metadata. It does not validate a full analyst session against a
+  production Ghidra server.
+  - The opt-in [Ghidra reader](docs/tasks/ghidra-reader.md) replaces it for
+    reading saved programs.
+  - The [reader qualification job](docs/ci.md#reader-qualification) loads the
+    image into an empty store and imports a local example. It opens no MCP
+    session and connects to no Ghidra Server.
+  - Offline tests use a simulated upstream, not a real Ghidra Server. Server
+    compatibility needs [separate acceptance](docs/contributing/ghidra-reader.md#acceptance-before-switching).
 - Ghidra version changes require rebuilding/tagging the affected Ghidra images.
 
 ## OSV Offline Matching
@@ -80,9 +88,9 @@ as a polished production distribution.
   anything was found. Run Grype directly with `--fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
 - Grype refuses a database built more than 120 hours ago, including the one
-  baked into the image. The image-scanner wrapper then exits 1 and writes no
-  job report. Offline runs need `GRYPE_DB_VALIDATE_AGE=false` and a check of
-  the date with `grype db status`.
+  baked into the image. The image-scanner wrapper then exits 20, did not scan,
+  with Grype's message in `reason`. Offline runs need a fresh database, or
+  `GRYPE_DB_VALIDATE_AGE=false` and a check of the date with `grype db status`.
 - Static libraries linked into your own files are invisible to Syft and Grype.
   Both report success with nothing found. Keep a
   [hand-kept list](docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)

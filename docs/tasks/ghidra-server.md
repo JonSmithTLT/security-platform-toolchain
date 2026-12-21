@@ -61,6 +61,10 @@ or `empty` for an empty listing. The image starts a private Java backend,
 discovers and checks the pinned MCP bridge and authenticates once per
 invocation. The bridge receives a local session token. The remote
 credential goes to the backend through its child environment.
+By default the upstream bridge loads tools lazily and lists only some
+of them at first. So the reader starts it with `--no-lazy` and checks
+that every tool it needs is listed with the expected inputs. A missing
+tool stops the read with `BRIDGE_INCOMPATIBLE`.
 
 ## Find and check the exact file
 
@@ -75,7 +79,9 @@ reported by your server. Quote paths that include spaces.
   --path /products/v1/temperature --revision 4 --offset 0 --limit 10
 ```
 
-Choose an entry with `kind` equal to `program`. Check `source.server`,
+Choose an entry with `kind` equal to `program` and use its `path`.
+Upstream 7.1.0 returns `//name` for a file at the repository root, and
+the reader rewrites it to `/name`. Check `source.server`,
 `repository`, `program_path` and `revision` on the returned function
 page. Compare a known saved `plate_comment`, name and address. If the
 annotation is later in the listing, repeat the read using `page.next_offset`.
@@ -115,9 +121,18 @@ saved data definitions and named C structure layouts.
 For a linked pair, open both programs in **one repository** with distinct
 filenames. Read the first, then the second, then the first again by handle.
 The reader serializes upstream calls and sends a full path every time.
-It never infers which program a caller meant. A program handle expires
-on close or disconnect. Start another reader for another repository or
+It never infers which program a caller meant. Upstream `switch_program`
+fails in headless mode, which keeps no current program, so every call
+names its program. A program handle expires on close or disconnect.
+Start another reader for another repository or
 for files with the same basename. End the session by closing stdin.
+
+Upstream `close_program` saves changes by default, and upstream
+`import_file` runs automatic analysis by default. The saved-program
+reader never calls `import_file` and does not rely on upstream defaults.
+It sends `save=false` on every close and `auto_analyze=false` on every
+open. It also requires the opened program to report read-only, with no
+automatic analysis run during the open.
 
 ## Follow a function listing without repeating a page
 
@@ -135,6 +150,9 @@ rows returns `INVALID_ARGUMENT` and no page.
 `page.offset` echoes the current request. Sending that value again
 replays the same page on an unchanged program. Use `page.next_offset`
 to advance. An exact multiple can end on a full page with a null continuation.
+A client once read the echoed offset as a row count. It requested the
+same page again and again until the backend failed. This is why SPT adds
+`next_offset` and checks every continuation.
 
 1. Check the [result status](../contributing/ghidra-results.md), selected
    source and revision. Require the requested offset and limit, a stable
@@ -210,6 +228,11 @@ For a hypothetical 14,027-row upstream listing, the second page happens to
 have both `offset=5000` and `count=5000`. The last has `offset=10000`
 and `count=4027`. Checking the echo against the limit cannot detect the
 end. An exact multiple can finish with a full page too.
+
+Upstream `find_functions` walks and sorts every function in the program
+on each call, then returns one page. Each call pays for the full walk
+and sort, whatever the page size. So walking a big program in small
+pages takes roughly quadratic time. Allow for this in deadlines.
 
 Upstream `get_functions` is a separate detail lookup. Its limit is 20
 addresses. A larger request can return `truncated=true` with both
