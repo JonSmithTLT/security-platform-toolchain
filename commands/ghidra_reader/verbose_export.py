@@ -541,15 +541,19 @@ def run(args) -> dict:
                         heartbeat_seconds=args.heartbeat_seconds, hard_deadline=hard_deadline)
             outcome = status.read_text(encoding="ascii").split() if status.is_file() else []
         state = outcome[0] if outcome else None
-        heartbeat(output, {"complete": "finished", "stopped": "stopped"}.get(state, "failed"),
-                  run_started, started)
+        if state == "complete":
+            # Checking a large export takes a while; say so rather than look finished.
+            heartbeat(output, "checking", run_started, started)
+            result = finalize(output, expected=expected, options=options, program=program)
+            heartbeat(output, "finished", run_started, started)
+            return result
+        heartbeat(output, "stopped" if state == "stopped" else "failed", run_started, started)
         if state == "mismatch":
             raise ExportError("CHECKPOINT_MISMATCH",
                               "the analyzed program differs from the checkpoint; start a new export")
         if state == "stopped":
             raise ExportError("TIME_LIMIT", "the run reached --total-seconds; rerun with --resume to continue")
-        require(state == "complete", "EXPORT_FAILED", "Ghidra did not finish the export; see logs/analyzeHeadless.log")
-        return finalize(output, expected=expected, options=options, program=program)
+        raise ExportError("EXPORT_FAILED", "Ghidra did not finish the export; see logs/analyzeHeadless.log")
 
 
 def execute(args) -> dict:

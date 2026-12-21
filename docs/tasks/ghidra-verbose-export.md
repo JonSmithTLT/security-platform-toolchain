@@ -103,12 +103,13 @@ reader finishes the current item, writes a checkpoint and exits with
 
 Every `--heartbeat-seconds` the reader rewrites `heartbeat.json` and
 prints the same JSON line to stderr. `phase` is `analysis` until the
-export starts, then `export`, and finally `finished`, `stopped` or
-`failed`. `progress` gives the items done and the totals per kind, and
-the current item with `elapsed_ms`. A slow item shows a growing
-`elapsed_ms` that stays under the item limit. If `progress.updated`
-stops changing while `updated` moves on, Ghidra is stuck. If `updated`
-stops too, the reader itself has stopped.
+export starts, then `export`, then `checking` while the reader checks
+every record, and finally `finished`, `stopped` or `failed`. `progress`
+gives the items done and the totals per kind, and the current item with
+`elapsed_ms`. A slow item shows a growing `elapsed_ms` that stays under
+the item limit. If `progress.updated` stops changing while `updated`
+moves on, Ghidra is stuck. If `updated` stops too, the reader itself
+has stopped.
 
 ## Stop and resume
 
@@ -185,7 +186,7 @@ exported still needs a new export.
 | `INVALID_CHECKPOINT` | Missing or changed checkpoint or part. Start a new export. |
 | `TIME_LIMIT` | The run reached `--total-seconds`. Resume. |
 | `STOPPED` | The run got a stop signal. Resume. |
-| `EXPORT_FAILED` | Ghidra ended without finishing. Check `logs/analyzeHeadless.log`, then resume. |
+| `EXPORT_FAILED` | Ghidra ended without finishing. Check `logs/analyzeHeadless.log`, then resume. Without a checkpoint, start again. |
 | `INVALID_EXPORT` | A part or record failed the final check. |
 | `EXPORT_BUSY` | Another run is using the directory. |
 
