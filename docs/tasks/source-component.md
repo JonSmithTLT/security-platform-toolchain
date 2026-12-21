@@ -1,4 +1,4 @@
-# Find a literal at one Git commit
+# Find text at one Git commit
 
 Choose `source-search` to answer “Which file contains this name, and
 what did that line say in this revision?” You need Linux x86-64, Bash,
@@ -36,7 +36,7 @@ reply = json.load(sys.stdin)
 if reply["status"] != "ok":
     raise SystemExit(reply["error"]["message"])
 task = reply["result"]["active"].get("source-search")
-if not task or task["version"] != 3:
+if not task or task["version"] != 4:
     raise SystemExit("Select source-search or open the guide for its active version.")
 print(task["path"])
 '
@@ -100,6 +100,28 @@ for revision in "$a" "$b"; do
 done
 ```
 
+Try the other search modes on the same file at both commits.
+[Search your own project](#search-your-own-project) explains each option.
+
+```bash
+modes=(--repo "$sample" --repository spt-meter --path src/meter.c)
+for revision in "$a" "$b"; do
+    find_text "${modes[@]}" --commit "$revision" --mode regex --query 'return [a-z]+_reading\(x\);'
+    find_text "${modes[@]}" --commit "$revision" --ignore-case --query METER_REPORT
+    find_text "${modes[@]}" --commit "$revision" --word --query meter
+    find_text "${modes[@]}" --commit "$revision" --query meterReport --query meter_report --query 'int x'
+done
+```
+
+Expect eight JSON answers, four for A and then the same four for B.
+
+| Search | Known answer |
+|---|---|
+| `--mode regex`, a POSIX extended pattern | Line 11. The text names `scale_reading` in A and `offset_reading` in B. |
+| `--ignore-case` | Line 10, `meter_report` in lower case. |
+| `--word` | Line 1 only, the comment. `meter_report` is one longer word. |
+| Three `--query` guesses | Lines 2, 6 and 10. Each row's `matched` lists `int x`, and line 10 also lists `meter_report`. |
+
 ## Search your own project
 
 Run the first block on each visit. You can skip the sample. Choose a
@@ -138,9 +160,24 @@ find_text "${request[@]}"
   `returned` to equal the row count and a nonterminal `next_offset` to
   advance by that count. Stop on repetition or a changed total. Bound
   retries and page count. Each request rescans the selection.
+- Append search options to `request` before running it:
+  - `--query` again, up to 8 distinct queries in all, to guess several
+    spellings at once, such as `--query rx_drop --query rxDrop --query
+    drop_count`. Each line appears once. Its `matched` field lists the
+    queries found on it, in request order.
+  - `--ignore-case` folds ASCII letters only.
+  - `--word` keeps matches whose neighbours are not ASCII letters, digits
+    or `_`.
+  - `--mode regex` reads each query as a POSIX extended regular expression,
+    as system Git's `git grep -E` does. It matches bytes with no locale,
+    so `.` is one byte. `\w` and `\b` are glibc extensions. `$` does not
+    match before the CR of a CRLF line.
+  - For a plain-language question with no known name, a semantic search
+    tool at your site can suggest names to check here.
 - On exit 1 from the reader, inspect `error.code`. For `COMMIT_UNAVAILABLE`
   check local history. For `SEARCH_LIMIT` narrow the path or query.
-  For `INVALID_CURSOR` restart from the first page.
+  For `INVALID_CURSOR` restart from the first page. For `INVALID_PATTERN`
+  fix the regular expression or drop `--mode regex`.
 
 To replace this task, verify the new catalog digest, run the retained
 launcher with `update` and the same root, and select `source-search`.
@@ -186,10 +223,11 @@ project values from above as arguments:
 The client must find `python3.11` on its `PATH`. If the check fails, the
 script prints the reason on standard error and the server does not start.
 A new component revision needs its own guide and a new script.
-Revision 3 changes only this guide, where the sender takes the sample
-from a new helper. The reader, the server and the sample bundle are the
-same bytes as in revision 2. After an update from revision 2, create
-the launch script again.
+Revision 4 adds the search modes to the reader and the server: regex,
+ignore case, whole words and query lists. The tool takes `mode`,
+`ignore_case`, `word` and a `query` list. A default request gets the same
+answer as before. The sample bundle is the same bytes as in revisions 2
+and 3. After an update, create the launch script again.
 
 ## Prepare the delivery on the sender
 
@@ -221,7 +259,7 @@ PY
 cat > "$src/components.json" <<'JSON'
 {
   "source-search": {
-    "version": 3, "title": "Find exact text and cite the Git commit, file and line",
+    "version": 4, "title": "Find exact text and cite the Git commit, file and line",
     "requires": {}, "guide": "docs/tasks/source-component.md"
   }
 }

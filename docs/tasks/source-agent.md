@@ -162,6 +162,16 @@ claiming that the test passed.
    case-sensitive UTF-8 literal up to 256 bytes. Optional `path` selects
    an exact file or directory such as `src/meter.c` or `src`. The default
    `limit` is 5 matching lines, with a range of 1–20.
+   - When unsure of a spelling, guess several in one call:
+     `{"query":["rx_drop","rxDrop","drop_count"],"ignore_case":true}`.
+     Each row's `matched` lists the guesses on that line.
+   - `"mode":"regex"` reads each query as a POSIX extended regular
+     expression, for example `{"query":"return [a-z]+_reading\\(x\\);","mode":"regex"}`.
+     `INVALID_PATTERN` means the pattern does not compile.
+   - `"word":true` keeps whole words only: `{"query":"meter","word":true}`.
+   - The [reader guide](source-search.md#choose-a-search-mode) gives the
+     dialect. For a plain-language question with no known name, your
+     site's own semantic search tool can suggest names to check here.
 2. Read `structuredContent` directly, or parse the single text block once.
    Check `isError` and `status` before reading `result`. Errors withhold
    records. `empty` is a successful miss. If `coverage.complete` is false,
