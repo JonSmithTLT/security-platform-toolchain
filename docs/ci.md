@@ -116,7 +116,8 @@ shared scripts or the schemas. Check **Secrets image build and offline scans**
 alongside the required SPT CI gate.
 
 The [script](../.github/ci/qualify-secrets.sh) builds the base and secrets
-images from the pull request's files. It then runs the image without network
+images from the pull request's files and checks that gitleaks is installed
+and TruffleHog is not. It then runs the image without network
 access, as the runner's user, with a read-only container and target, and
 checks the exit code and `job-report.json` of each case:
 
