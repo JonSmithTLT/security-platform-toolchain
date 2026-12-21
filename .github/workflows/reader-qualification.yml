@@ -31,6 +31,8 @@ on:
       - images/ghidra-mcp/Dockerfile.reader
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json
+      - schemas/ghidra-verbose-manifest.schema.json
+      - schemas/ghidra-verbose-record.schema.json
       - schemas/job-report.schema.json
       - schemas/spt-export.schema.json
       - schemas/tool-result.schema.json
@@ -47,6 +49,7 @@ on:
       - tests/test_reader_local_batch.py
       - tests/test_reader_local_mcp.py
       - tests/test_reader_profile.py
+      - tests/test_reader_verbose_export.py
 
 permissions: {}
 

@@ -19,8 +19,8 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
     # A new opt-in capability advances the minor version even in the preview channel.
-    assert expected["previous"] == "0.2.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.3.0-dev.1"
+    assert expected["previous"] == "0.3.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.4.0-dev.1"
     assert expected["legacy_impact"] == "additive" and "opt in" in expected["reason"]
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"
