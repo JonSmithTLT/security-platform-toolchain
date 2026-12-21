@@ -24,8 +24,9 @@ resume from.
    `0.4.0-dev.1` adds a fixed reason and a session marker to errors,
    an optional private backend log, and `asked_again` and `cut_lists`
    counts in the diagnostic report. It steps MCP results to
-   `spt.tool-result/2`, a breaking change for callers that check the
-   schema value. Exports and progress events keep their shape. Earlier
+   `spt.tool-result/2`, a breaking change for MCP callers; see the
+   [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results).
+   Exports and progress events keep their shape. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions
    and export producer versions. Require an approved image and its exact

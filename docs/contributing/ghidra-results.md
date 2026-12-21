@@ -150,8 +150,9 @@ closes a program, whether the call failed or its reply failed a check,
 because the reader cannot tell whether that change happened or will
 still happen. An input or
 handle error, such as `INVALID_ARGUMENT`, never ends it. Older readers
-send `spt.tool-result/1` and no `session` key. There, every code except the input and handle
-errors and the `struct_layout` refusals ended the session.
+send `spt.tool-result/1` and no `session` key. There, every code
+except the input and handle errors and the `struct_layout` refusals
+ended the session.
 
 ## How the reader checks upstream replies
 

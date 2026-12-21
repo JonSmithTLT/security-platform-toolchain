@@ -2,8 +2,9 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, five images
-replaced by file jobs, and the Ghidra reader's new result schema. A file job is a command that runs on ordinary
-files with CPython 3.11 and the reporting wheels. It needs no container.
+replaced by file jobs, and the Ghidra reader's new result schema. A
+file job is a command that runs on ordinary files with CPython 3.11
+and the reporting wheels. It needs no container.
 
 The guide grows as more changes land on `main`.
 
@@ -117,7 +118,7 @@ Reader candidate `0.4.0-dev.1` steps the MCP result schema from
 |---|---|---|
 | `schema` value | `spt.tool-result/1` | `spt.tool-result/2` |
 | `error` keys | `code` only | `code`, `session` (`open` or `ended`) and, on some errors, `reason`, a fixed sub-code |
-| Session after an error | Most errors ended it | Some errors keep it, for example an answered upstream error on a read route or a program with mixed address spaces |
+| Session after an error | Most errors ended it | Some errors keep it, for example an answered upstream error on a read route or a program with more than one address space |
 | `repositories` or `browse` list cut short upstream | An error | Status `truncated` with MCP `isError` false, the rows that came back and page `{"returned": N, "total": null, "truncated_by": "upstream"}` |
 | `defined_data` past 4,096 blocks | `DATA_BLOCK_LIMIT` | Pages through every block. `DATA_BLOCK_LIMIT` is no longer returned |
 | Local `analyze` | No timeout field | `analysis_timed_out` |
