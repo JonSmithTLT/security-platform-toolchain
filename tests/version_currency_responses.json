@@ -185,5 +185,7 @@
    "2.8.0": [{"yanked": false}]
   }
  },
- "https://registry.npmjs.org/playwright/latest": {"name": "playwright", "version": "1.66.1"}
+ "https://registry.npmjs.org/eslint/latest": {"name": "eslint", "version": "10.17.0"},
+ "https://registry.npmjs.org/playwright/latest": {"name": "playwright", "version": "1.66.1"},
+ "https://registry.npmjs.org/typescript/latest": {"name": "typescript", "version": "7.1.2"}
 }

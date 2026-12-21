@@ -34,6 +34,8 @@ PINNED = {
     "mcp (CI checks)": "1.30.0",
     "Playwright (frontend npm lock)": "1.59.1",
     "Playwright (browser image)": "1.59.1",
+    "TypeScript (frontend npm lock)": "5.9.3",
+    "ESLint (frontend npm lock)": "9.39.4",
     "Node (frontend toolchain)": "22",
 }
 
@@ -108,10 +110,14 @@ def test_report_on_recorded_answers():
         "mcp (CI checks)": vc.HELD,
         "Playwright (frontend npm lock)": vc.BEHIND,
         "Playwright (browser image)": vc.BEHIND,
+        "TypeScript (frontend npm lock)": vc.HELD,
+        "ESLint (frontend npm lock)": vc.HELD,
         "Node (frontend toolchain)": vc.BEHIND,
     }
     assert rows["Ghidra (legacy image)"]["newest"] == "12.2"
     assert rows["mcp (CI checks)"]["newest"] == "2.4.0"
+    assert "detail" not in rows["mcp (CI checks)"]
+    assert rows["TypeScript (frontend npm lock)"]["detail"] == "newer versions below 6 are not checked"
     assert rows["Node (frontend toolchain)"]["newest"] == "26.15.1"
     assert rows["AFL++ (QA native image)"]["newest"] == "v5.03c (dbaf11913c1b)"
     assert all(url.startswith("https://") for url in fetch.calls)
@@ -119,9 +125,42 @@ def test_report_on_recorded_answers():
     text, findings = vc.report(list(rows.values()), holds, DAY)
     assert findings == 7
     assert "- Node (frontend toolchain): behind" in text
-    assert "| mcp (Ghidra reader bridge) | `requirements/ghidra/cp311/bridge-7.1.0.lock` | 1.30.0 | 2.4.0 | " \
-           "held (`mcp-1`) |" in text
+    assert "| 1.30.0 | 2.4.0 | held (`mcp-1`) |" in text
     assert "(expired)" not in text
+
+
+def test_each_source_is_fetched_once(tmp_path, capsys):
+    pins = [{**MCP_PIN, "name": f"mcp {n}", "pattern": f"^mcp{n}==(\\S+)$"} for n in (1, 2)]
+    make_repo(tmp_path, {"bridge.lock": "mcp1==1.30.0\nmcp2==1.30.0\n"}, pins, [MCP_HOLD])
+    fetch = recorded()
+    code, out, _ = run(tmp_path, capsys, fetch)
+    assert code == 0
+    assert fetch.calls == ["https://pypi.org/pypi/mcp/json"]
+    assert out.count("| 1.30.0 | 2.4.0 | held (`mcp-1`) |") == 2
+
+
+def test_pin_above_its_hold_needs_attention(tmp_path, capsys):
+    make_repo(tmp_path, {"bridge.lock": "mcp==2.0.1\n"}, [MCP_PIN], [MCP_HOLD])
+    code, out, _ = run(tmp_path, capsys, recorded())
+    assert code == 0
+    assert "- mcp: above its hold (the hold caps it below 2). Pinned 2.0.1 in `bridge.lock`." in out
+
+
+@pytest.mark.parametrize("answer, status", [
+    ({"version": "7.0.0-beta"}, "behind"),
+    ({"name": "typescript", "dist-tags": {"latest": "5.9.3"}, "versions": {}}, "current"),
+    ({"name": "typescript", "dist-tags": {"latest": "7.1.2"}, "versions": {}}, "held"),
+])
+def test_npm_answers_with_a_hold(tmp_path, capsys, answer, status):
+    pin = {"name": "ts", "file": "lock", "pattern": "^typescript (\\S+)$",
+           "source": {"type": "npm", "package": "typescript"}, "hold": "ts-5"}
+    hold = {"id": "ts-5", "pin": "TypeScript 5", "where": "lock", "below": "6",
+            "reason": "Peer ranges stop at TypeScript 5.", "review_by": "2027-03-31"}
+    make_repo(tmp_path, {"lock": "typescript 5.9.3\n"}, [pin], [hold])
+    code, out, _ = run(tmp_path, capsys, recorded({"https://registry.npmjs.org/typescript/latest": answer}))
+    assert code == 0
+    assert f"| ts | `lock` | 5.9.3 | {answer.get('version') or answer['dist-tags']['latest']} | {status} (`ts-5`) |" \
+        in out
 
 
 def test_hold_reports_a_newer_release_below_its_ceiling(tmp_path, capsys):

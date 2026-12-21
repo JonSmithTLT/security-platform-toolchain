@@ -95,6 +95,20 @@
       "source": {"type": "npm", "package": "playwright"}
     },
     {
+      "name": "TypeScript (frontend npm lock)",
+      "file": "requirements/frontend/package-lock.json",
+      "pattern": "\"node_modules/typescript\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "npm", "package": "typescript"},
+      "hold": "typescript-5"
+    },
+    {
+      "name": "ESLint (frontend npm lock)",
+      "file": "requirements/frontend/package-lock.json",
+      "pattern": "\"node_modules/eslint\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "npm", "package": "eslint"},
+      "hold": "eslint-9"
+    },
+    {
       "name": "Node (frontend toolchain)",
       "file": "images/frontend-node-toolchain/Dockerfile",
       "pattern": "node:([0-9]+)-bookworm-slim@",

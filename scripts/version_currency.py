@@ -41,6 +41,7 @@ BEHIND = "behind"
 BEHIND_IN_HOLD = "behind within hold"
 UNCHECKED = "could not check"
 AHEAD = "newer than upstream"
+ABOVE_HOLD = "above its hold"
 
 
 class ConfigError(Exception):
@@ -159,7 +160,7 @@ def fetch_json(url):
         if token:
             request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=20) as response:
             body = response.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as error:
         raise UpstreamError(f"HTTP {error.code}") from None
@@ -228,6 +229,9 @@ def upstream(source, fetch, below=None):
         return result
     if kind == "npm":
         data = fetch(f"https://registry.npmjs.org/{source['package']}/latest")
+        # Some registry mirrors answer with the whole package document instead of the latest version.
+        if isinstance(data, dict) and "version" not in data and isinstance(data.get("dist-tags"), dict):
+            return {"newest": checked(data["dist-tags"].get("latest"))}
         return {"newest": checked(field(data, "version"))}
     if kind == "node-lts":
         data = fetch("https://nodejs.org/dist/index.json")
@@ -253,34 +257,41 @@ def compare(current, latest, major=False):
     return BEHIND if a < b else AHEAD
 
 
+def judge(current, found, below):
+    """Decide the status of one pin from its upstream answer and its hold's cap, if any."""
+    if "commit" in found:
+        return {"current": current[:12], "newest": f"{found['tag']} ({found['commit'][:12]})",
+                "status": CURRENT if found["commit"] == current else BEHIND}
+    result = {"newest": found["newest"]}
+    if found.get("major"):
+        result["detail"] = "newest LTS, compared by major version"
+    status = compare(current, found["newest"], found.get("major", False))
+    if below is not None:
+        cap, now, top = key(below), key(current), key(found["newest"])
+        if now is not None and now >= cap:
+            status = ABOVE_HOLD
+            result["detail"] = f"the hold caps it below {below}"
+        elif status == BEHIND and top is not None and top >= cap:
+            status = HELD
+            if "allowed" not in found:
+                result["detail"] = f"newer versions below {below} are not checked"
+            elif found["allowed"] is not None and compare(current, found["allowed"]) == BEHIND:
+                status = BEHIND_IN_HOLD
+                result["detail"] = f"newest below {below} is {found['allowed']}"
+    result["status"] = status
+    return result
+
+
 def check_pin(pin, holds, fetch):
     hold = holds.get(pin.get("hold"))
     below = str(hold["below"]) if hold and "below" in hold else None
     row = {"name": pin["name"], "file": pin["file"], "current": pin["current"], "hold": pin.get("hold")}
     try:
-        found = upstream(pin["source"], fetch, below)
+        return {**row, **judge(pin["current"], upstream(pin["source"], fetch, below), below)}
     except UpstreamError as error:
         return {**row, "status": UNCHECKED, "detail": str(error), "newest": None}
     except Exception:  # A malformed answer must not stop the other checks.
         return {**row, "status": UNCHECKED, "detail": "unexpected response", "newest": None}
-    row["newest"] = found["newest"]
-    if "commit" in found:
-        row["current"] = pin["current"][:12]
-        row["newest"] = f"{found['tag']} ({found['commit'][:12]})"
-        row["status"] = CURRENT if found["commit"] == pin["current"] else BEHIND
-        return row
-    status = compare(pin["current"], found["newest"], found.get("major", False))
-    if found.get("major"):
-        row["detail"] = "newest LTS, compared by major version"
-    if status == BEHIND and below is not None:
-        allowed = found.get("allowed")
-        if key(found["newest"]) >= key(below):
-            if allowed is None or compare(pin["current"], allowed) != BEHIND:
-                status = HELD
-            else:
-                status = BEHIND_IN_HOLD
-                row["detail"] = f"newest below {below} is {allowed}"
-    return {**row, "status": status}
 
 
 def cell(text):
@@ -333,7 +344,21 @@ def main(argv=None, fetch=fetch_json, today=None):
     except ConfigError as error:
         print(f"version_currency: {error}", file=sys.stderr)
         return 2
-    rows = [check_pin(pin, holds, fetch) for pin in pins]
+    answers = {}
+
+    def once(url):
+        """Fetch each URL once per run, failures included, since several pins share a source."""
+        if url not in answers:
+            try:
+                answers[url] = (True, fetch(url))
+            except UpstreamError as error:
+                answers[url] = (False, error)
+        ok, answer = answers[url]
+        if not ok:
+            raise answer
+        return json.loads(json.dumps(answer))
+
+    rows = [check_pin(pin, holds, once) for pin in pins]
     text, findings = report(rows, holds, today)
     sys.stdout.write(text)
     if args.summary:
