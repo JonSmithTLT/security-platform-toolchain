@@ -22,10 +22,9 @@ wheel. The source server needs the Python SDK without that bridge, Ghidra
 or Java. The [reader profile](../../commands/ghidra_reader/profile.py)
 specifies the two Linux wheel platforms below.
 
-The [`source-search` component](source-component.md#connect-an-agent)
-carries `commands/source_mcp.py` from revision 2, but no wheels. For a
-receiver with that component, skip the `git archive` line, list only
-`sdk.lock wheels/*.whl` in `SHA256SUMS`, and send the SDK alone.
+A receiver with the [`source-search` component](source-component.md#connect-an-agent)
+already has the server. For them, use
+[the SDK-only steps](#send-only-the-sdk-to-a-component-receiver) instead.
 
 ```bash
 set -euo pipefail
@@ -71,12 +70,11 @@ pip=("$py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir)
 "${pip[@]}" check
 ```
 
-Expect `pip check` to report no broken requirements. The tested interface
-targets `mcp==1.28.1` and `jsonschema==4.26.0`.
+Expect `pip check` to report no broken requirements. This guide installs
+`mcp==1.28.1` and `jsonschema==4.26.0`. SPT's CI runs the stdio test with
+`mcp==1.30.0` and `jsonschema==4.26.0`.
 Register this command as a **stdio** server in your client. Use the delivery
-root as the working directory, or with the component, the active reader
-directory that `source_dir` prints. Substitute actual values in argument
-arrays.
+root as the working directory. Substitute actual values in argument arrays.
 
 ```bash
 "$py" -E -B -m commands.source_mcp --repo "$repo" --repository spt-meter --commit "$b"
@@ -192,3 +190,64 @@ caller and callee names and paths, and a test path if present. The optional
 [call check](source-calls.md) in the SPT checkout can return static evidence
 and Git citations. Keep the operator's image and generation selections
 outside the agent session.
+
+## Send only the SDK to a component receiver
+
+The `source-search` component carries `commands/source_mcp.py` from
+revision 2, but no wheels. For a receiver with that component, the sender
+starts from a new, empty directory in the same SPT checkout on Linux
+x86-64 with CPython 3.11.
+
+```bash
+set -euo pipefail
+umask 077
+delivery=$(mktemp -d)
+lock=$(python3.11 -B -S - <<'PY'
+from commands.ghidra_reader import profile
+config = profile.load(profile.DEFAULT)
+profile.pins(config)
+print(profile.lock_path(config))
+PY
+)
+grep -v '^ghidra-mcp-bridge==' "$lock" > "$delivery/sdk.lock"
+mkdir "$delivery/wheels"
+python3.11 -I -m pip --isolated --disable-pip-version-check --no-cache-dir download \
+    --require-hashes --no-deps --only-binary=:all: \
+    --platform manylinux_2_28_x86_64 --platform manylinux_2_17_x86_64 \
+    -r "$delivery/sdk.lock" -d "$delivery/wheels"
+(
+    cd "$delivery"
+    test "$(grep -c '==' sdk.lock)" -eq 29
+    cmp <(cut -d: -f2 sdk.lock | LC_ALL=C sort) \
+        <(sha256sum wheels/*.whl | cut -d' ' -f1 | LC_ALL=C sort)
+    sha256sum sdk.lock wheels/*.whl > SHA256SUMS
+    sha256sum SHA256SUMS
+)
+echo "$delivery"
+```
+
+Transfer that directory into a fresh private folder and verify the digest
+of `SHA256SUMS` through a trusted channel. On the receiver, start in that
+folder. Choose a new absolute path for the environment, outside the
+installation and any project. Keep it as long as the agent uses it.
+
+```bash
+set -euo pipefail
+umask 077
+sha256sum --check SHA256SUMS
+wheels=(wheels/*.whl)
+test "${#wheels[@]}" -eq 29
+IFS= read -rp 'New SDK environment path > ' sdk
+[[ $sdk == /* && ! -e $sdk ]]
+python3.11 -I -m venv "$sdk"
+py="$sdk/bin/python"
+pip=("$py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir)
+"${pip[@]}" install --no-index --find-links "$PWD/wheels" --only-binary=:all: --require-hashes -r sdk.lock
+"${pip[@]}" check
+echo "$py"
+```
+
+Expect `pip check` to report no broken requirements. Enter the printed
+path in [Connect an agent](source-component.md#connect-an-agent). The
+stdio trial above needs the walkthrough's sample and delivery root, so
+use the component's own sample check instead.
