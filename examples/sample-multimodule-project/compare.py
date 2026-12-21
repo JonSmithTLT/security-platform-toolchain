@@ -326,7 +326,8 @@ def unknown_user(image, user):
     return [] if found.returncode == 2 else [f"exit code {found.returncode}, {found.stdout}"]
 
 
-# Controls. Each build must fail, and for the intended reason.
+# Controls. Each build must fail, and for the intended reason. The flags control builds and passes: only the content
+# check may fail it.
 
 def control_test(copy, image):
     copy.edit("bytes/test/test_bytes.c", "UINT8(45,", "UINT8(46,")
