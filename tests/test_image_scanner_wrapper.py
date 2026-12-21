@@ -285,9 +285,13 @@ def test_an_unknown_database_date_is_did_not_scan(scan, status, reason):
 
 
 def test_an_invalid_database_is_did_not_scan(scan):
-    proc, job, result, calls = scan(FAKE_DB_STATUS=scan.status(valid=False, error="checksum mismatch"))
+    when = built(4)
+    proc, job, result, calls = scan(FAKE_DB_STATUS=scan.status(built=when, valid=False, error="checksum mismatch"))
     assert proc.returncode == 20
     assert job["reason"] == "the vulnerability database is not valid: checksum mismatch"
+    # The date was readable, so the report still names the database.
+    smoke.expect(job, grype_db_built=when, grype_db_age_days=4, grype_db_checksum=DIGEST)
+    assert result["database"]["built"] == when
     assert len(calls) == 1
 
 
@@ -311,6 +315,8 @@ def test_a_build_date_in_the_future_is_did_not_scan(scan):
     ({"FAKE_REPORT": '{"matches": [{"vulnerability": '}, "grype wrote an unreadable report"),
     ({"FAKE_REPORT": "{}"}, "grype wrote an unreadable report"),
     ({"FAKE_REPORT": '{"matches": {}}'}, "grype wrote an unreadable report"),
+    ({"FAKE_REPORT": '{"matches": ["x"]}'}, "grype wrote an unreadable report"),
+    ({"FAKE_REPORT": '{"matches": [{"vulnerability": "x"}]}'}, "grype wrote an unreadable report"),
     ({"FAKE_RC": "2", "FAKE_REPORT": report(0)}, "disagrees with its report of 0 matches"),
 ])
 def test_grype_problems_are_did_not_scan(scan, env, reason):

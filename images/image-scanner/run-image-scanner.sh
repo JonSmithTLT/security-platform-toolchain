@@ -104,9 +104,6 @@ if [[ ! "${DB_BUILT}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(
     || [[ "${DB_BUILT}" == 0001-* ]] || ! BUILT_EPOCH=$(date -u -d "${DB_BUILT}" +%s 2> /dev/null); then
     not_scanned "the vulnerability database is missing or its build date cannot be read${DB_ERROR:+: ${DB_ERROR}}. Import a database as ${GUIDE} describes"
 fi
-if [[ "$(jq -r '.valid' "${DB_STATUS_OUT}")" != true ]]; then
-    not_scanned "the vulnerability database is not valid${DB_ERROR:+: ${DB_ERROR}}"
-fi
 
 NOW=$(date -u +%s)
 AGE_SECONDS=$(( NOW - BUILT_EPOCH ))
@@ -166,6 +163,9 @@ DB_FIELDS=(
 [[ -z "${DB_ARCHIVE_SHA256}" ]] || DB_FIELDS+=(--extra-string "grype_db_archive_sha256=${DB_ARCHIVE_SHA256}")
 
 log_info "  Database: built ${DB_BUILT}, ${AGE_DAYS} days ago, schema ${DB_SCHEMA:-unknown}"
+if [[ "$(jq -r '.valid' "${DB_STATUS_OUT}")" != true ]]; then
+    not_scanned "the vulnerability database is not valid${DB_ERROR:+: ${DB_ERROR}}"
+fi
 if [[ "${FRESHNESS}" == future ]]; then
     not_scanned "the vulnerability database build date ${DB_BUILT} is in the future. Check the clock of this machine"
 fi
@@ -228,15 +228,18 @@ if [[ -n "${REASON}" ]]; then
 fi
 
 # ── The result: counts by Grype's own severity, and how many have a fix ─────
-SEVERITIES=$(jq '
+if ! SEVERITIES=$(jq -e '
     def level: (.vulnerability.severity // "" | tostring | ascii_downcase)
         | if IN("critical", "high", "medium", "low", "negligible") then . else "unknown" end;
     def counts: reduce .[] as $m ({critical: 0, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0};
         .[$m | level] += 1);
     [.matches[]] as $all
     | {by_severity: ($all | counts),
-       fixable: ([$all[] | select((.vulnerability.fix.state // "") == "fixed")] | counts)}' "${RAW_OUT}")
-FIXABLE_COUNT=$(jq '.fixable | add' <<< "${SEVERITIES}")
+       fixable: ([$all[] | select((.vulnerability.fix.state // "") == "fixed")] | counts)}' "${RAW_OUT}" 2> /dev/null) \
+    || ! FIXABLE_COUNT=$(jq -e '.fixable | add' <<< "${SEVERITIES}" 2> /dev/null); then
+    [[ -z "${WARNING}" ]] || printf 'WARN %s\n' "${WARNING}" >> "${LOG_FILE}"
+    not_scanned "grype wrote an unreadable report: its matches have no readable severity (see logs/image-scanner.log)"
+fi
 
 jq -n --arg target "${IMAGE_SCAN_TARGET}" --argjson count "${FINDING_COUNT}" \
     --argjson severities "${SEVERITIES}" --argjson database "${DATABASE}" \
