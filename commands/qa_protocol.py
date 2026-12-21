@@ -996,20 +996,6 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             boofuzz_log = raw_dir / "boofuzz.log"
             db_path = boofuzz_out / DB_NAME
             progress_path = boofuzz_out / PROGRESS_NAME
-            campaign_cmd = _session_child_command(
-                campaign=campaign_script,
-                host=args.host,
-                port=port,
-                protocol=args.protocol,
-                mode=args.mode,
-                out_dir=boofuzz_out,
-                index_start=index_start,
-                max_cases=args.max_cases,
-                db_pass_cases=args.db_pass_cases,
-                log_max_bytes=args.log_max_bytes,
-                allow_non_loopback=args.allow_non_loopback,
-            )
-
             def _proto_hb(_elapsed: float) -> None:
                 c_count, f_count = 0, 0
                 if progress_path.is_file() and not progress_path.is_symlink():
@@ -1036,6 +1022,19 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 print(f"--- campaign already exhausted at case {index_start - 1}: nothing left to run ---",
                       file=log_stream, flush=True)
             else:
+                campaign_cmd = _session_child_command(
+                    campaign=campaign_script,
+                    host=args.host,
+                    port=port,
+                    protocol=args.protocol,
+                    mode=args.mode,
+                    out_dir=boofuzz_out,
+                    index_start=index_start,
+                    max_cases=args.max_cases,
+                    db_pass_cases=args.db_pass_cases,
+                    log_max_bytes=args.log_max_bytes,
+                    allow_non_loopback=args.allow_non_loopback,
+                )
                 hb.emit("running")
                 print(
                     f"--- run boofuzz ({args.protocol} {args.host}:{port}, resumed={resumed}, "

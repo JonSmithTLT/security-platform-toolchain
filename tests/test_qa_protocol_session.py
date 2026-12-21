@@ -597,7 +597,8 @@ def test_a_resume_of_an_exhausted_campaign_ends_as_completed(tmp_path, monkeypat
         assert "exhausted" in report["message"]
         assert camp["test_case_count"] == 0 and camp["exhausted"] is True and camp["resumed"] is True
         assert camp["index_start"] == 4 and camp["last_case_index"] == 3
-        assert len(fake_child.calls) == 1
+        # No session child ran: it would have written the results DB.
+        assert len(fake_child.calls) == 1 and camp["db_file"] == ""
         assert [b["state"] for b in beats] == ["starting", "completed"]
         assert beats[-1]["exhausted"] is True and beats[-1]["test_case_count"] == 0
         saved = json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))
