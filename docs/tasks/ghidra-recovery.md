@@ -165,7 +165,7 @@ The report excludes raw traffic and error text.
 | Observation | Next safe check |
 |---|---|
 | `mcp_tool_error` | The MCP error flag was set. Check tool availability, bridge version and service health. |
-| `provider_error`, `provider_status`, `provider_timeout` | The response signaled an error, a failure status or a timeout status. Correlate authorized provider records by time. A marker alone cannot establish which timer fired. |
+| `provider_error`, `provider_status`, `provider_timeout` | The response signaled an error, a failure status or a timeout status. Correlate authorized provider records by time. A marker alone cannot establish which timer fired. A status saying the reply was cut short is also `provider_status` here, while the tool result gives reason `upstream_truncated`. |
 | `connection_reset`, `connection_error`, `connection_failed` | Check connectivity and reconcile remote session state before a new read. |
 | `timeout_exception`, `timeout_unknown` | The timer origin is unknown. Check the observed layer and tool if present. |
 | `readiness_timeout`, `discovery_timeout`, `reader_call_timeout`, `capture_timeout` | Check `timeout_ms` against the reader's backend startup, tool discovery, individual call or whole-session deadline respectively. |

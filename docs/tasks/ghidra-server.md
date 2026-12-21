@@ -275,10 +275,10 @@ See [what an error says](../contributing/ghidra-results.md#what-an-error-says).
 | `error.reason` | What it means |
 |---|---|
 | `mcp_tool_error`, `invalid_envelope` | The bridge set the MCP error flag, or sent no valid flag. |
-| `provider_error`, `provider_status` | The reply held an error object or a failure status. |
+| `provider_error`, `provider_status` | The reply held an error object or a failure status. A status that says the reply was cut short gives `upstream_truncated` instead. |
 | `provider_timeout` | The reply said the work timed out. The session ends, because the work may still run. |
 | `nested_marker` | One row in the reply was marked as failed or cut short. |
-| `upstream_truncated`, `response_too_large` | Even one row or one address came back cut short or over 8 MiB. |
+| `upstream_truncated`, `response_too_large` | Even one row or one address came back cut short or over 8 MiB. The code is `UPSTREAM_FAILED` if upstream said so through its status, else `INCONSISTENT_RESULT`. |
 | `invalid_json`, `invalid_response`, `validation_failed` | The reply was not valid JSON, or failed the reader's checks. |
 | `timeout_exception` | The call timed out. The session ends, because the call may still run upstream. |
 | `connection_reset`, `connection_error`, `io_error`, `unexpected_exception` | The link to the bridge failed. The session ends. |

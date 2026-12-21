@@ -155,9 +155,12 @@ pieces](../../commands/ghidra_reader/rebatch.py): pages in pieces of 20
 rows or fewer, down to one row, and function batches in halves, down to
 one address. It checks the pieces against each other and returns the
 whole requested page. If one row or one address is still cut short, the
-call fails with `upstream_truncated` or `response_too_large` and the
-session stays open. A mark inside a row is a `nested_marker` and is not
-asked again.
+call fails with reason `upstream_truncated` (or `response_too_large`
+when it is over 8 MiB) and the session stays open. The code stays what
+it was before: `UPSTREAM_FAILED` when upstream said so through its
+status, `INCONSISTENT_RESULT` for the other marks and for a reply that
+is too large. A mark inside a row is a `nested_marker` and is not asked
+again.
 
 The [decoder cases](../../tests/test_ghidra_wire.py),
 [result examples](../../tests/test_ghidra_responses.py) and

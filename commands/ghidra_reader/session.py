@@ -29,7 +29,9 @@ def _classify(exc):
     if isinstance(exc, TimeoutError):
         return "TIMEOUT", diagnostics.reason(exc), False
     if isinstance(exc, wire.ProtocolError):
-        reason = diagnostics.reason(exc)
+        # A cut status and a cut flag keep their old codes but share one reason,
+        # so a caller can tell a cut reply from a failure.
+        reason = "upstream_truncated" if exc.cut else diagnostics.reason(exc)
         code = "UPSTREAM_FAILED" if str(exc) in ("UPSTREAM_ERROR", "TOOL_ERROR") else "INCONSISTENT_RESULT"
         # A provider timeout marker cannot tell whether the work stopped.
         return code, reason, reason != "provider_timeout"

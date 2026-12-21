@@ -109,7 +109,8 @@ async def open_saved_wired(reader, station):
 
 @pytest.mark.parametrize("fault,code,reason", [
     (lambda kw, r: {**r, "truncated": True}, "INCONSISTENT_RESULT", "upstream_truncated"),
-    (lambda kw, r: {**r, "status": "incomplete"}, "UPSTREAM_FAILED", "provider_status"),
+    # A cut status keeps its old code, but its reason says it was cut, not failed.
+    (lambda kw, r: {**r, "status": "incomplete"}, "UPSTREAM_FAILED", "upstream_truncated"),
     (lambda kw, r: (_ for _ in ()).throw(wire.ProtocolError("RESPONSE_TOO_LARGE")),
      "INCONSISTENT_RESULT", "response_too_large"),
 ])
