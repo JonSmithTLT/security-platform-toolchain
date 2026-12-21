@@ -104,11 +104,20 @@ def _decode_kind(exc):
     # name, upstream text, payload or request parameters belong in the report.
     if isinstance(exc, wire.ProtocolError):
         if exc.reason in ("provider_timeout", "provider_status", "mcp_tool_error", "invalid_envelope",
-                          "invalid_response", "nested_marker"):
+                          "invalid_response", "nested_marker", "upstream_truncated"):
             return exc.reason
-        return {"UPSTREAM_ERROR": "provider_error", "INVALID_JSON": "invalid_json"}.get(
-            str(exc), "invalid_response")
+        return {"UPSTREAM_ERROR": "provider_error", "INVALID_JSON": "invalid_json",
+                "RESPONSE_TOO_LARGE": "response_too_large"}.get(str(exc), "invalid_response")
     return _kind(exc)
+
+
+def reason(exc):
+    """Return a fixed sub-code for a reply. Never text taken from the exception."""
+    if isinstance(exc, (wire.ProtocolError, TimeoutError, ConnectionError, OSError)):
+        return _decode_kind(exc)
+    if isinstance(exc, (ValueError, KeyError, IndexError, TypeError, AttributeError, ReaderError)):
+        return "validation_failed"
+    return "unexpected_exception"
 
 
 class Attempt:
