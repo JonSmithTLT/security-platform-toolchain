@@ -467,27 +467,28 @@ def test_the_record_says_whether_it_holds_the_whole_layout():
         return r["records"][0]
 
     # Each forgery keeps a valid schema and consistent page boundaries, so only the new check refuses it.
-    for result, change in (
-        (first, lambda r: record(r).update(fields_complete=True)),
-        (first, lambda r: record(r).update(field_total=3300)),
-        (first, lambda r: record(r).update(field_total=256)),
-        (first, lambda r: record(r).update(field_total=None)),
-        (last, lambda r: record(r).update(fields_complete=True)),
-        (last, lambda r: record(r).update(field_total=229)),
-        (inner, lambda r: record(r).update(field_total=3)),
-        (inner, lambda r: record(r).update(field_total=None)),
-        (inner, lambda r: record(r).update(fields_complete=False)),
-        (union, lambda r: record(r).update(field_total=0)),
-        (union, lambda r: record(r).update(fields_complete=True)),
-        (union, lambda r: r.update(page={"offset": 0, "returned": 0, "total": 0, "next_cursor": None})),
+    counts, schema = "inconsistent field total", "invalid reader result"
+    for result, change, message in (
+        (first, lambda r: record(r).update(fields_complete=True), counts),
+        (first, lambda r: record(r).update(field_total=3300), counts),
+        (first, lambda r: record(r).update(field_total=256), counts),
+        (first, lambda r: record(r).update(field_total=None), counts),
+        (last, lambda r: record(r).update(fields_complete=True), counts),
+        (last, lambda r: record(r).update(field_total=229), counts),
+        (inner, lambda r: record(r).update(field_total=3), counts),
+        (inner, lambda r: record(r).update(field_total=None), counts),
+        (inner, lambda r: record(r).update(fields_complete=False), counts),
+        (union, lambda r: record(r).update(field_total=0), counts),
+        (union, lambda r: record(r).update(fields_complete=True), counts),
+        (union, lambda r: r.update(page={"offset": 0, "returned": 0, "total": 0, "next_cursor": None}), counts),
         # The schema refuses a record without the keys, or with the wrong types.
-        (inner, lambda r: record(r).pop("field_total")),
-        (inner, lambda r: record(r).pop("fields_complete")),
-        (inner, lambda r: record(r).update(field_total=True)),
-        (inner, lambda r: record(r).update(fields_complete=1)),
+        (inner, lambda r: record(r).pop("field_total"), schema),
+        (inner, lambda r: record(r).pop("fields_complete"), schema),
+        (inner, lambda r: record(r).update(field_total=True), schema),
+        (inner, lambda r: record(r).update(fields_complete=1), schema),
     ):
         responses.validate_result("struct_layout", result)
         bad = deepcopy(result)
         change(bad)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=message):
             responses.validate_result("struct_layout", bad)
