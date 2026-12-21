@@ -11,6 +11,7 @@ import json
 import os
 import signal
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -32,7 +33,12 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX signals and pr
 
 
 class FakeSession:
-    """Runs `plan` (one entry per case index: "ok", "fail", "term" or "down") like boofuzz's main loop."""
+    """Runs `plan` like boofuzz's main loop, one entry per case index.
+
+    "ok" and "fail" are cases; "term" is a case during which SIGTERM arrives; "down" is a target that no
+    longer accepts connections; "hang" is a case whose reply wait outlasts the stop request, and
+    "hang-sleep" a case whose sleep_time does.
+    """
 
     plan: list[str] = []
     last: FakeSession | None = None
@@ -64,27 +70,37 @@ class FakeSession:
                 if index < self._index_start:
                     continue
                 log.open_test_case(f"{index}: case", name=f"msg:{index}", index=index)
-                if step == "down":
-                    # The target is gone: boofuzz retries the connect until restart_timeout ends it.
-                    while True:
-                        self.connect_attempts += 1
-                        if self.connect_attempts == 1:
-                            os.kill(os.getpid(), signal.SIGTERM)
-                        if self.restart_timeout:
-                            break
-                        assert self.connect_attempts < 50, "stop did not end the connect retries"
+                try:
+                    if step == "down":
+                        # The target is gone: boofuzz retries the connect until restart_timeout ends it.
+                        while True:
+                            self.connect_attempts += 1
+                            if self.restart_timeout:
+                                break
+                            log.log_info(qa_protocol.DEFAULT_CONN_RETRY_TEXT + " Note: ...")
+                            if self.connect_attempts == 3:
+                                os.kill(os.getpid(), signal.SIGTERM)
+                            assert self.connect_attempts < 50, "stop did not end the connect retries"
+                        break
+                    log.log_send(b"data")
+                    if step in ("term", "hang", "hang-sleep"):
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    if step == "hang":
+                        time.sleep(30)  # a long receive timeout
+                    for callback in self.callbacks:
+                        callback(target=None, fuzz_data_logger=log, session=self)
+                    if step == "fail":
+                        log.log_fail("bad reply")
+                    if step == "hang-sleep":
+                        log.open_test_step("Sleep between tests.")
+                        time.sleep(30)  # a long sleep_time
+                finally:
                     log.close_test_case()
-                    break
-                log.log_send(b"data")
-                if step == "term":
-                    os.kill(os.getpid(), signal.SIGTERM)
-                for callback in self.callbacks:
-                    callback(target=None, fuzz_data_logger=log, session=self)
-                if step == "fail":
-                    log.log_fail("bad reply")
-                log.close_test_case()
                 if self._index_end is not None and self.total_mutant_index >= self._index_end:
                     break
+        except KeyboardInterrupt:
+            log.log_error("SIGINT received ... exiting")
+            raise
         finally:
             log.close_test()
 
@@ -217,9 +233,47 @@ def test_session_child_stops_while_the_target_is_down(tmp_path, fake_boofuzz):
     FakeSession.plan = ["ok", "ok", "down", "ok"]
     rc, summary, _ = _child(tmp_path, HOOK_SCRIPT)
     session = FakeSession.last
-    assert rc == 0 and summary["stopped_early"] is True
+    assert rc == 0 and summary["stopped_early"] is True and summary["forced_stop"] is False
     assert session.restart_timeout and session.restart_sleep_time == 0
     # The case that never reached the target is not counted, and a resume repeats it.
+    assert summary["test_case_count"] == 2 and summary["last_case_index"] == 2
+    assert summary["target_unreachable"] is True and summary["connect_retries"] == 3
+
+
+@pytest.mark.parametrize(
+    ("step", "cases", "last"),
+    [
+        # Cut short while waiting for the reply: the case does not count, and a resume repeats it.
+        ("hang", 2, 2),
+        # Cut short in sleep_time, after its checks: the case counts.
+        ("hang-sleep", 3, 3),
+    ],
+)
+def test_session_child_forces_a_stop_when_the_case_in_flight_is_slow(tmp_path, fake_boofuzz, monkeypatch,
+                                                                       step, cases, last):
+    monkeypatch.setattr(qa_protocol, "STOP_FORCE_SECONDS", 0.3)
+    before = signal.getsignal(signal.SIGALRM)
+    FakeSession.plan = ["ok", "ok", step] + ["ok"] * 5
+    started = time.monotonic()
+    rc, summary, _ = _child(tmp_path, HOOK_SCRIPT)
+    assert time.monotonic() - started < 5
+    assert rc == 0 and summary["status"] == "ok"
+    assert summary["stopped_early"] is True and summary["forced_stop"] is True
+    assert summary["test_case_count"] == cases and summary["last_case_index"] == last
+    # boofuzz's "SIGINT received" error line is SPT's own stop, not an error of the campaign.
+    assert summary["error_count"] == 0 and summary["target_unreachable"] is False
+    assert signal.getsignal(signal.SIGALRM) is before and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def test_session_child_keeps_its_stop_handling_when_the_script_replaces_it(tmp_path, fake_boofuzz):
+    FakeSession.plan = ["ok", "term"] + ["ok"] * 20
+    script = HOOK_SCRIPT + "\nimport signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + (
+        "def define_campaign(session, ctx):\n"
+        "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "    session.connect('first')\n"
+    )
+    rc, summary, _ = _child(tmp_path, script)
+    assert rc == 0 and summary["stopped_early"] is True
     assert summary["test_case_count"] == 2 and summary["last_case_index"] == 2
 
 
@@ -262,6 +316,9 @@ if behavior == "error":
     sys.exit(1)
 if behavior == "done":
     summary(3, False)
+    sys.exit(0)
+if behavior == "unreachable":
+    summary(3, True, target_unreachable=True, connect_retries=12)
     sys.exit(0)
 if behavior == "budget":
     def stop(_s, _f):
@@ -328,6 +385,45 @@ def test_a_child_that_ignores_the_budget_stop_is_an_error(tmp_path, monkeypatch,
     rc, report, camp, beats = _run(tmp_path, monkeypatch, ["--timeout", "1"])
     assert rc == 1 and report["error_code"] == "BOOFUZZ_STOP_TIMEOUT" and camp == {}
     assert beats[-1]["state"] == "error" and beats[-1]["error_code"] == "BOOFUZZ_STOP_TIMEOUT"
+
+
+def test_a_target_that_stopped_answering_is_reported(tmp_path, monkeypatch, fake_child):
+    fake_child.behavior = "unreachable"
+    rc, report, camp, beats = _run(tmp_path, monkeypatch, [])
+    assert rc == 0 and report["stop_reason"] == "completed"
+    assert camp["target_unreachable"] is True and camp["connect_retries"] == 12
+    assert beats[-1]["state"] == "completed" and beats[-1]["target_unreachable"] is True
+
+
+def test_a_used_artifacts_dir_still_ends_with_an_error_heartbeat(tmp_path, monkeypatch, fake_child):
+    monkeypatch.setenv("JOB_ID", "unit-proto-used")
+    art = tmp_path / "art"
+    art.mkdir()
+    (art / "old.txt").write_text("x", encoding="utf-8")
+    hb = tmp_path / "hb.jsonl"
+    rc = qa_protocol.main(["run", "--artifacts-dir", str(art), "--builtin-benign", "--heartbeat-file", str(hb)])
+    beats = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()]
+    assert rc == 1 and len(beats) == 1
+    assert beats[0]["state"] == "error" and "ARTIFACTS_DIR" in beats[0]["message"]
+
+
+def test_an_unexpected_error_still_ends_with_an_error_heartbeat(tmp_path, monkeypatch, fake_child):
+    def _broken(_path):
+        raise RuntimeError("summary reader broke")
+
+    monkeypatch.setattr(qa_protocol, "_read_summary", _broken)
+    monkeypatch.setenv("JOB_ID", "unit-proto-broken")
+    art = tmp_path / "art"
+    art.mkdir()
+    (tmp_path / "campaign.py").write_text("def define_campaign(s, c): pass\n", encoding="utf-8")
+    hb = tmp_path / "hb.jsonl"
+    with pytest.raises(RuntimeError):
+        qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py",
+                          "--heartbeat-file", str(hb)])
+    beats = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()]
+    states = [b["state"] for b in beats]
+    assert states[0] == "starting" and states[-1] == "error" and states.count("error") == 1
+    assert "summary reader broke" in beats[-1]["message"]
 
 
 def test_script_errors_reach_the_report_and_the_final_heartbeat(tmp_path, monkeypatch, fake_child):

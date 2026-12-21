@@ -51,9 +51,16 @@ TIMEOUT_LIMIT_SECONDS = 72 * 3600
 DEFAULT_LOG_MAX_BYTES = 16 * 1024 * 1024
 LOG_MAX_BYTES_RANGE = (64 * 1024, 1024 * 1024 * 1024)
 MAX_FAILING_IDS = 1000
-# At the end of the time budget the session child gets this long to finish its case in flight.
+# At the end of the time budget the session child gets this long to exit after SIGTERM.
 SESSION_STOP_GRACE_SECONDS = 10.0
+# After a stop request the case in flight may run this long; then the session child interrupts it.
+# It stays below the 5-second grace qa_tools.run_managed gives a cancelled child.
+STOP_FORCE_SECONDS = 3.0
 PROGRESS_INTERVAL_SECONDS = 1.0
+# boofuzz's own words, logged as info, each time it cannot connect to the target and retries.
+DEFAULT_CONN_RETRY_TEXT = "Cannot connect to target; retrying."
+# boofuzz logs this error when a KeyboardInterrupt (a forced stop) ends its main loop.
+BOOFUZZ_INTERRUPT_TEXT = "SIGINT received"
 
 # Session settings SPT uses unless the script's SESSION_OPTIONS changes them.
 DEFAULT_SESSION_SETTINGS: dict[str, Any] = {
@@ -269,6 +276,13 @@ class _CaseTracker:
         self.current_index: int | None = None
         self.current_name = ""
         self.current_sent = False
+        self.current_connect_retries = 0
+        self.connect_retries = 0
+        self.case_open = False
+        self.in_sleep_step = False
+        # Set when a forced stop interrupted the case in flight; that case then does not count.
+        self.interrupted_index: int | None = None
+        self.forced_stop = False
         self._current_failed = False
 
     def _line(self, kind: str, description: str) -> None:
@@ -293,16 +307,22 @@ class _CaseTracker:
         self.current_index = int(index)
         self.current_name = str(name)
         self.current_sent = False
+        self.current_connect_retries = 0
+        self.case_open = True
+        self.in_sleep_step = False
         self._current_failed = False
 
     def open_test_step(self, description: Any) -> None:
-        return
+        # boofuzz sleeps sleep_time in this step, after the case's messages and checks are done.
+        self.in_sleep_step = str(description).startswith("Sleep between tests")
 
     def log_check(self, description: Any) -> None:
         return
 
     def log_info(self, description: Any) -> None:
-        return
+        if str(description).startswith(DEFAULT_CONN_RETRY_TEXT):
+            self.connect_retries += 1
+            self.current_connect_retries += 1
 
     def log_pass(self, description: Any = "") -> None:
         return
@@ -322,21 +342,41 @@ class _CaseTracker:
         self._line("FAIL", description)
 
     def log_error(self, description: Any) -> None:
+        if self.forced_stop and str(description).startswith(BOOFUZZ_INTERRUPT_TEXT):
+            # SPT's own forced stop, not an error of the campaign.
+            print("boofuzz interrupted by the forced stop", file=self._stream, flush=True)
+            return
         self.errors += 1
         self._line("ERROR", description)
 
     def close_test_case(self) -> None:
+        self.case_open = False
         self.write_progress()
 
     def close_test(self) -> None:
         self.write_progress(force=True)
 
+    def force_stop(self) -> None:
+        """Record that a forced stop is interrupting boofuzz, and the case it cut short, if any."""
+        self.forced_stop = True
+        if self.case_open and not self.in_sleep_step and not self._current_failed:
+            self.interrupted_index = self.current_index
+
+    @property
+    def target_unreachable(self) -> bool:
+        """The last case never reached the target: boofuzz was still retrying to connect when the run ended."""
+        return self.current_index is not None and not self.current_sent and self.current_connect_retries > 0
+
     def finished_counts(self, session: Any) -> tuple[int, int]:
-        """(cases run, last case index). A final case stopped before it sent anything does not count."""
+        """(cases run, last case index).
+
+        A final case that sent nothing, or that a forced stop cut short before its checks ended, does not
+        count: a resume runs it again.
+        """
         cases = self.cases
         if self.current_index is None:
             return 0, self.index_start - 1
-        if self.current_sent:
+        if self.current_sent and self.interrupted_index != self.current_index:
             last = max(self.current_index, int(getattr(session, "total_mutant_index", 0) or 0))
         else:
             cases -= 1
@@ -431,22 +471,41 @@ def run_session_child(args: argparse.Namespace) -> int:
         "error_count": 0,
         "last_case_index": index_start - 1,
         "stopped_early": False,
+        "forced_stop": False,
         "exhausted": False,
+        "connect_retries": 0,
+        "target_unreachable": False,
         "log_truncated": False,
     }
-    stop = {"requested": False}
+    stop = {"requested": False, "forced": False}
     holder: dict[str, Any] = {}
+
+    def _force_stop(_signum: int = 0, _frame: Any = None) -> None:
+        # The case in flight outlived STOP_FORCE_SECONDS (a long sleep_time, receive timeout or restart
+        # sleep): interrupt it. boofuzz closes its DB in its own finally block.
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        stop["forced"] = True
+        if holder.get("tracker") is not None:
+            holder["tracker"].force_stop()
+        raise KeyboardInterrupt
 
     def _on_stop(_signum: int, _frame: Any) -> None:
         if stop["requested"]:
-            # A second signal: stop now. boofuzz closes its DB in its own finally block.
-            raise KeyboardInterrupt
+            _force_stop()  # a second signal: stop now
         stop["requested"] = True
         if "session" in holder:
             _request_session_stop(holder["session"], index_start)
+        signal.signal(signal.SIGALRM, _force_stop)
+        signal.setitimer(signal.ITIMER_REAL, STOP_FORCE_SECONDS)
 
-    prev_term = signal.signal(signal.SIGTERM, _on_stop)
-    prev_int = signal.signal(signal.SIGINT, _on_stop)
+    def _install_stop_handlers() -> None:
+        signal.signal(signal.SIGTERM, _on_stop)
+        signal.signal(signal.SIGINT, _on_stop)
+
+    prev_term = signal.getsignal(signal.SIGTERM)
+    prev_int = signal.getsignal(signal.SIGINT)
+    prev_alrm = signal.getsignal(signal.SIGALRM)
+    _install_stop_handlers()
     tracker: Any = None
     session: Any = None
     try:
@@ -472,6 +531,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                     raise CampaignError("CAMPAIGN_OPTION_INVALID",
                                         f"CONNECTION_OPTIONS[{key!r}] must be above 0 and at most {MAX_CONNECTION_TIMEOUT}")
             tracker = _make_case_logger(boofuzz.IFuzzLoggerBackend)(sys.stdout, out_dir / PROGRESS_NAME, index_start)
+            holder["tracker"] = tracker
             connection = boofuzz.TCPSocketConnection(
                 args.host, args.port, **{**DEFAULT_CONNECTION_SETTINGS, **connection_options}
             )
@@ -508,6 +568,10 @@ def run_session_child(args: argparse.Namespace) -> int:
                                     f"{CAMPAIGN_HOOK} failed: {type(exc).__name__}: {exc}") from exc
             finally:
                 del session.fuzz
+            # The script may have installed its own signal handlers: SPT's stop handling comes first.
+            _install_stop_handlers()
+            if stop["requested"]:
+                signal.signal(signal.SIGALRM, _force_stop)
             if not getattr(session, "edges", None):
                 raise CampaignError("CAMPAIGN_EMPTY",
                                     f"{CAMPAIGN_HOOK} added no messages: call session.connect(s_get(...))")
@@ -527,8 +591,10 @@ def run_session_child(args: argparse.Namespace) -> int:
             stop["requested"] = True
             summary.update(status="ok")
         finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
+            signal.signal(signal.SIGALRM, prev_alrm)
         if tracker is not None:
             cases, last_index = tracker.finished_counts(session)
             summary.update(
@@ -538,9 +604,12 @@ def run_session_child(args: argparse.Namespace) -> int:
                 failing_case_ids_truncated=tracker.failures > len(tracker.failing_ids),
                 error_count=tracker.errors,
                 last_case_index=last_index,
+                connect_retries=tracker.connect_retries,
+                target_unreachable=tracker.target_unreachable,
             )
             tracker.write_progress(force=True)
         summary["stopped_early"] = stop["requested"]
+        summary["forced_stop"] = stop["forced"]
         summary["exhausted"] = (
             summary["status"] == "ok"
             and not stop["requested"]
@@ -708,7 +777,48 @@ def _validate_run_args(args: argparse.Namespace) -> None:
         raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {args.heartbeat_file}")
 
 
+class _JobHeartbeat:
+    """The job's heartbeat lines, of which exactly one final line ends every exit path."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.writer = qa_tools.HeartbeatWriter(
+            args.heartbeat_file,
+            {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol},
+        )
+        self.started = time.monotonic()
+        self.resumed = False
+        self.final_sent = False
+
+    def emit(self, state: str, cases: int = 0, failures: int = 0, **extra: Any) -> None:
+        self.writer.emit(
+            state=state,
+            elapsed_seconds=round(time.monotonic() - self.started, 2),
+            test_case_count=cases,
+            failure_count=failures,
+            resumed=self.resumed,
+            **extra,
+        )
+
+    def final(self, state: str, cases: int = 0, failures: int = 0, **extra: Any) -> None:
+        if self.final_sent:
+            return
+        self.final_sent = True
+        self.emit(state, cases, failures, **extra)
+
+
 def _run_campaign(args: argparse.Namespace) -> int:
+    hb = _JobHeartbeat(args)
+    try:
+        return _run_campaign_body(args, hb)
+    except BaseException as exc:
+        # An error outside the job's own handling, such as a non-empty ARTIFACTS_DIR, still ends the
+        # heartbeat with an error line.
+        hb.final("error", error_code=str(getattr(exc, "code", "") or ""),
+                 message=f"{type(exc).__name__}: {exc}"[:300])
+        raise
+
+
+def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
     artifacts_dir = (
         args.artifacts_dir if args.artifacts_dir is not None else Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))
     ).resolve()
@@ -729,7 +839,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
     normalized_dir.mkdir(parents=True)
     report_dir.mkdir(parents=True)
 
-    started = time.monotonic()
+    started = hb.started
     report: dict[str, Any] = {
         "schema_version": qa_tools.SCHEMA_VERSION,
         "tool": "protocol-fuzzing",
@@ -769,22 +879,9 @@ def _run_campaign(args: argparse.Namespace) -> int:
         pcap_proc: subprocess.Popen[bytes] | None = None
         resumed = False
         # Every exit path ends with one final heartbeat line: its state is the stop reason, or "error".
-        heartbeat = qa_tools.HeartbeatWriter(
-            args.heartbeat_file,
-            {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol},
-            log_stream,
-        )
+        heartbeat = hb.writer
+        heartbeat.log_stream = log_stream
         final_hb: dict[str, Any] = {"state": "error", "test_case_count": 0, "failure_count": 0}
-
-        def _emit_hb(state_label: str, elapsed: float, cases: int = 0, failures: int = 0, **extra: Any) -> None:
-            heartbeat.emit(
-                state=state_label,
-                elapsed_seconds=elapsed,
-                test_case_count=cases,
-                failure_count=failures,
-                resumed=resumed,
-                **extra,
-            )
 
         try:
             _validate_run_args(args)
@@ -828,9 +925,9 @@ def _run_campaign(args: argparse.Namespace) -> int:
                         "(its case numbers would no longer mean the same messages)",
                     )
                 index_start = int(prev_state.get("last_case_index", 0)) + 1
-                resumed = True
+                resumed = hb.resumed = True
 
-            _emit_hb("starting", round(time.monotonic() - started, 2))
+            hb.emit("starting")
 
             port = args.port
             if port == 0:
@@ -893,7 +990,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 log_max_bytes=args.log_max_bytes,
             )
 
-            _emit_hb("running", round(time.monotonic() - started, 2))
+            hb.emit("running")
 
             def _proto_hb(_elapsed: float) -> None:
                 c_count, f_count = 0, 0
@@ -909,7 +1006,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
                         c_count, f_count, _ = _inspect_boofuzz_db(db_path)
                     except sqlite3.Error:
                         pass
-                _emit_hb("running", round(time.monotonic() - started, 2), cases=c_count, failures=f_count)
+                hb.emit("running", cases=c_count, failures=f_count)
 
             print(
                 f"--- run boofuzz ({args.protocol} {args.host}:{port}, resumed={resumed}, index_start={index_start}, "
@@ -968,12 +1065,15 @@ def _run_campaign(args: argparse.Namespace) -> int:
             stop_reason = "cancelled" if cancelled else "completed"
             duration = round(time.monotonic() - started, 3)
             last_case_index = max(index_start - 1, last_case_index)
+            # No liveness check yet: a target that stops accepting connections is only reported here.
+            target_unreachable = bool(summary_data.get("target_unreachable", False))
             final_hb = {
                 "state": stop_reason,
                 "test_case_count": test_case_count,
                 "failure_count": failure_count,
                 "budget_reached": budget_reached,
                 "last_case_index": last_case_index,
+                "target_unreachable": target_unreachable,
             }
             if state_file is not None:
                 qa_tools.write_json_atomic(
@@ -1013,6 +1113,9 @@ def _run_campaign(args: argparse.Namespace) -> int:
                 "cancelled": cancelled,
                 "budget_reached": budget_reached,
                 "exhausted": bool(summary_data.get("exhausted", False)),
+                "forced_stop": bool(summary_data.get("forced_stop", False)),
+                "connect_retries": int(summary_data.get("connect_retries", 0)),
+                "target_unreachable": target_unreachable,
                 "stop_reason": stop_reason,
                 "heartbeat_error": heartbeat.error,
                 "pcap_status": pcap_status,
@@ -1035,6 +1138,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
                     f"- Resumed: {resumed} (index_start={index_start}, last_case_index={last_case_index})",
                     f"- Test cases: {test_case_count}",
                     f"- Failures: {failure_count}",
+                    f"- Target unreachable at the end: {target_unreachable}",
                     f"- Pcap status: {pcap_status}",
                     f"- Duration: {duration}s of {args.timeout}s",
                     "",
@@ -1079,7 +1183,7 @@ def _run_campaign(args: argparse.Namespace) -> int:
         state_label = final_hb.pop("state")
         cases = final_hb.pop("test_case_count")
         failures = final_hb.pop("failure_count")
-        _emit_hb(state_label, round(time.monotonic() - started, 2), cases=cases, failures=failures, **final_hb)
+        hb.final(state_label, cases=cases, failures=failures, **final_hb)
         print(report.get("message", ""), file=log_stream, flush=True)
 
       # Keep the cancellation handlers installed until the report and manifest

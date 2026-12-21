@@ -4,10 +4,11 @@ The script only describes the protocol. qa-protocol builds the boofuzz Session (
 database, loggers, case limits, time budget and stop handling) and then calls define_campaign once.
 Do not create a Session, Target or connection here, and do not call session.fuzz().
 
-Run it against the stand-in server next to this file:
+Run it against the stand-in server next to this file. In the protocol image both are in
+/opt/spt/examples/qa/protocol (relative paths are taken from /workspace):
 
-    JOB_ID=demo qa_protocol.py run --campaign campaign_template.py \
-        --target-script stateful_target.py --max-cases 0 --timeout 60
+    JOB_ID=demo qa_protocol.py run --campaign /opt/spt/examples/qa/protocol/campaign_template.py \
+        --target-script /opt/spt/examples/qa/protocol/stateful_target.py --max-cases 0 --timeout 60
 
 The script is loaded from its own file: keep it in one file, with imports from boofuzz and the
 standard library only.
@@ -25,8 +26,8 @@ SESSION_OPTIONS = {
     "receive_data_after_fuzz": True,
 }
 
-# Optional. Socket timeouts in seconds (above 0, at most 30). A stop waits for the case in flight, so
-# keep them short: SPT gives the session 5 s after a cancellation and 10 s at the end of the budget.
+# Optional. Socket timeouts in seconds (above 0, at most 30). A stop waits up to 3 s for the case in
+# flight and then interrupts it, and an interrupted case is run again on resume: keep them short.
 CONNECTION_OPTIONS = {
     "send_timeout": 2.0,
     "recv_timeout": 2.0,
