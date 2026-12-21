@@ -2,8 +2,8 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, and five images
-replaced by file jobs. A file job is a command that runs on ordinary files with CPython 3.11 and the
-reporting wheels. It needs no container.
+replaced by file jobs. A file job is a command that runs on ordinary
+files with CPython 3.11 and the reporting wheels. It needs no container.
 
 The guide grows as more changes land on `main`.
 
