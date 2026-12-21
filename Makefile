@@ -6,7 +6,7 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base python-wheelhouse-py311 frontend-node-toolchain python-runtime schema-validator result-normalizers c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara intel-ingest rag-indexer diff-impact dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner gitnexus semgrep codeql corpus-tools symbolic
+IMAGES     := base python-wheelhouse-py311 frontend-node-toolchain python-runtime schema-validator c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara dependency-review ghidra-base ghidra-exporter ghidra-mcp gitnexus semgrep codeql corpus-tools symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 GHIDRA_VERSION ?= 12.0.4
@@ -168,9 +168,6 @@ base: ## Build spt-base
 schema-validator: python-runtime ## Build spt-schema-validator
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-schema-validator:$(TAG) -f images/schema-validator/Dockerfile .
 
-result-normalizers: python-runtime ## Build spt-result-normalizers
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-result-normalizers:$(TAG) -f images/result-normalizers/Dockerfile .
-
 c-cpp-analysis: base ## Build spt-c-cpp-analysis
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .
 
@@ -210,15 +207,6 @@ re-lightweight: base ## Build spt-re-lightweight
 yara: base ## Build spt-yara
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-yara:$(TAG) -f images/yara/Dockerfile .
 
-intel-ingest: python-runtime ## Build spt-intel-ingest
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-intel-ingest:$(TAG) -f images/intel-ingest/Dockerfile .
-
-rag-indexer: python-runtime ## Build spt-rag-indexer
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-rag-indexer:$(TAG) -f images/rag-indexer/Dockerfile .
-
-diff-impact: python-runtime ## Build spt-diff-impact
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-diff-impact:$(TAG) -f images/diff-impact/Dockerfile .
-
 dependency-review: base ## Build spt-dependency-review
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-dependency-review:$(TAG) -f images/dependency-review/Dockerfile .
 
@@ -230,9 +218,6 @@ ghidra-exporter: ghidra-base ## Build spt-ghidra-exporter
 
 ghidra-mcp: ghidra-base ## Build spt-ghidra-mcp
 	$(DOCKER_BUILD) --build-arg GHIDRA_BASE_IMAGE=$(REGISTRY)/spt-ghidra-base:$(TAG) --build-arg GHIDRA_VERSION=$(GHIDRA_VERSION) --build-arg GHIDRA_MCP_REPO=$(GHIDRA_MCP_REPO) --build-arg GHIDRA_MCP_REF=$(GHIDRA_MCP_REF) -t $(REGISTRY)/spt-ghidra-mcp:$(TAG) -f images/ghidra-mcp/Dockerfile .
-
-eval-runner: python-runtime ## Build spt-eval-runner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-eval-runner:$(TAG) -f images/eval-runner/Dockerfile .
 
 gitnexus: base ## Build spt-gitnexus (offline LadybugDB patch applied at build time)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-gitnexus:$(TAG) -f images/gitnexus/Dockerfile .
@@ -327,7 +312,7 @@ data-bundle-smoke: ## Verify data bundle integrity
 ## ── Python Wheelhouse (CPython 3.11 / linux_x86_64) ────────────────────────
 
 python-runtime-offline: ## Build only the staged Python parent from verified local inputs
-python-jobs-offline: ## Build the staged parent and six offline jobs under a fresh tag
+python-jobs-offline: ## Build the staged parent and its offline image job under a fresh tag
 python-runtime-offline python-jobs-offline:
 	@"$${VERIFY_PY:-python3.11}" -I -B scripts/build_python_runtime.py \
 	    --engine "$${OFFLINE_ENGINE:-docker}" --profile "$$WHEEL_PROFILE" \
