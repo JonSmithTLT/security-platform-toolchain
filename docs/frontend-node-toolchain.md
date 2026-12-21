@@ -1,14 +1,14 @@
 # Frontend Node Toolchain and Dependency Cache
 
-This lane builds a Node 22 frontend dependency/toolchain image for the Phase 9
-operational UI of the downstream web application. It is a transport artifact for air-gapped frontend
-development and CI, not a mandate that every downstream image install every
-package.
+This lane builds a Node 22 frontend dependency/toolchain image for the
+operational UI of the downstream web application. It is a transport artifact
+for air-gapped frontend development and CI, not a mandate that every downstream
+image install every package.
 
 ## Scope
 
 The package set is defined in `requirements/frontend/package.json` and follows
-the Phase 9 frontend stack:
+the downstream web application's frontend stack:
 
 - React, Vite, TypeScript, React Router
 - OpenAPI-generated types and typed fetch
@@ -22,7 +22,8 @@ the Phase 9 frontend stack:
 
 The first blessed validation path is npm because it maps cleanly to common
 Artifactory/internal npm registry setups. `pnpm` is included in the dependency
-pack, but Phase 9 should choose one primary install path before CI is finalized.
+pack, but the downstream project should choose one primary install path before
+its CI is finalized.
 
 ## Build
 

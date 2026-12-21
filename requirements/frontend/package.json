@@ -2,7 +2,7 @@
   "name": "@spt/frontend-dependency-pack",
   "version": "0.1.0",
   "private": true,
-  "description": "Air-gap candidate frontend dependency pack for the Phase 9 operational UI of the downstream web application.",
+  "description": "Air-gap candidate frontend dependency pack for the operational UI of the downstream web application.",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

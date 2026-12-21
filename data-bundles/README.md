@@ -125,7 +125,7 @@ scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/REA
 | Semgrep rules | SAST rules |
 | CodeQL packs | CodeQL queries/packs |
 | Vendor advisories | Product-specific vulnerability intelligence |
-| Frontend npm cache | Offline Node/React/Vite dependency cache for the Phase 9 UI |
+| Frontend npm cache | Offline Node/React/Vite dependency cache for the downstream web UI |
 
 Keep raw source metadata, dataset version, fetch date, checksum, and license
 notes with each dataset.

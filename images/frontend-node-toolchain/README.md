@@ -1,7 +1,7 @@
 # frontend-node-toolchain
 
-Node 22 frontend toolchain and npm dependency-cache artifact for the Phase 9
-operational UI of the downstream web application.
+Node 22 frontend toolchain and npm dependency-cache artifact for the operational
+UI of the downstream web application.
 
 This image is intended for connected-side build/promotion and air-gap transfer.
 It carries:
@@ -58,6 +58,6 @@ Resolve the difference on the connected side before transfer.
 - npm is the first blessed validation path because it maps cleanly to common
   internal npm/Artifactory setups.
 - `pnpm` is included in the dependency pack for future use, but the project
-  should bless one install path before Phase 9 CI is finalized.
+  should bless one install path before its CI is finalized.
 - Playwright package dependencies are included, but browser binaries still need
   a separate internal/offline cache strategy.
