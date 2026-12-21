@@ -86,7 +86,8 @@ The job report records:
 - `gitleaks_version`, `gitleaks_config` and `gitleaks_config_sha256`;
 - `source_gitleaksignore` and its entry count, when the folder has one.
 
-The image writes no `tool-result.json`. The result normalizer creates one from
+The image writes no `tool-result.json`. The
+[`convert` file job](../../docs/tasks/file-conversion.md) creates one from
 `raw/gitleaks.json`.
 
 ## What the scan trusts

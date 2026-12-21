@@ -220,7 +220,7 @@ failed job.
 The file jobs run inside the parent itself, from a read-only copy of
 their files in the checkout. See [file jobs](file-jobs.md).
 
-The seventh Make consumer, `symbolic`, installs more OS and Python packages
+The other Make consumer, `symbolic`, installs more OS and Python packages
 on a connected builder. It stays on its existing route. Its availability
 after a new build remains unqualified. A separate compatibility check
 requires a child built from this same staged parent with both receipts.

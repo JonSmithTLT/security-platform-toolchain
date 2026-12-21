@@ -191,6 +191,13 @@ def test_bad_line_fails_and_leaves_the_earlier_database(tmp_path, invalid):
     chunks = tmp_path / "invalid.jsonl"
     chunks.write_bytes(accepted.read_bytes().rstrip() + b"\n" + invalid + b"\n")
     assert not any(run("index", tmp_path / "retry", chunks, 0).iterdir())
+    # The file job refuses an existing folder, so run the worker itself over the earlier database.
+    worker = subprocess.run(
+        [sys.executable, "-I", "-B", str(ROOT / "images/rag-indexer/rag-indexer.py"), f"--input={chunks}",
+         "--sqlite-out", str(raw / "rag-index.sqlite"), "--manifest-out", str(raw / "rag-index-manifest.json")],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert worker.returncode == 1, worker.stderr
     assert before == {file.name: digest(file) for file in raw.iterdir()}
 
 
