@@ -129,8 +129,10 @@ An access key earns exact credit only when it names the field itself: the same s
 of an array of scalars, or the storage unit of a bitfield (up to 8 bytes, holding only
 bitfields). A key over a whole struct or several fields is coarse. Coarse matches are reported
 apart (`coarse`, `value_with_coarse`), never in `value`, and any coarse key keeps an export from
-a perfect score. A `[*]` loop counts as found only when the row says `"indexed": true` or names
-at least two of its elements; one plain element is reported as `pinned`.
+a perfect score. Precision is judged per key, so a row that adds a wrong field to a right one is
+a phantom. A `[*]` loop counts as found only when a row says `"indexed": true` or the function's
+rows name at least two of its elements; one plain element is reported as `pinned`. A read or
+addr row on expected noise is left out of precision.
 
 The report gives:
 

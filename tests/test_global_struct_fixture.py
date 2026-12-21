@@ -198,11 +198,12 @@ def test_tiny_scorer_checks_keys_status_and_pointer_names():
     oracle = tiny_oracle()
     good = score.reference_export(oracle, chunk_rows=2)
 
-    bad = copy.deepcopy(good)
-    bad[1]["rows"][0]["key"] = "deadbeef+0x99/3"
-    report = score.score(oracle, bad)
-    assert report["layout"]["key_mismatches"] == 1 and report["layout"]["covered"] == 6
-    assert report["perfect"] is False
+    for key in ("deadbeef+0x99/3", "00600ff0+0x10/4", None):
+        bad = copy.deepcopy(good)
+        bad[1]["rows"][0]["key"] = key
+        report = score.score(oracle, bad)
+        assert report["layout"]["key_mismatches"] == 1 and report["layout"]["covered"] == 6
+        assert report["perfect"] is False
 
     for change in ({"status": "timeout"}, {"global_accesses_status": "step_capped"}):
         bad = copy.deepcopy(good)
@@ -233,9 +234,20 @@ def test_tiny_scorer_noise_and_data_references():
     records.append({"function": "f_read", "keys": [label_key], "kind": "read", "method": "direct"})
     report = score.score(oracle, records)
     assert report["perfect"] and report["accesses"]["counts"]["expected_noise"] == 1
-    # The same row in another function is a phantom.
-    records[-1]["function"] = "f_bits"
-    assert score.score(oracle, records)["accesses"]["phantom_count"] == 1
+    # The same row in another function, or as a write, is a phantom.
+    for change in ({"function": "f_bits"}, {"kind": "write"}):
+        assert score.score(oracle, records[:-1] + [dict(records[-1], **change)])["accesses"]["phantom_count"] == 1
+
+
+def test_tiny_precision_is_judged_per_key():
+    oracle = tiny_oracle()
+    bad = score.reference_export(oracle, chunk_rows=2)
+    row = find_access(bad, "read", "+0x0/4")[2]
+    row["keys"] = row["keys"] + [oracle["globals"][0]["leaves"][5]["key"]]  # count, and label as well
+    report = score.score(oracle, bad)["accesses"]
+    assert report["recall"]["value"] == 1.0
+    assert (report["precision"]["hit"], report["precision"]["total"]) == (4, 5)
+    assert report["phantom"][0]["fields"] == ["g:" + oracle["globals"][0]["leaves"][5]["key"]]
 
 
 def test_tiny_untyped_headers():
@@ -502,6 +514,17 @@ def test_keys_that_name_no_field_score_low(built):
     assert recall["value_with_coarse"] > 0.8 and precision["value"] < 0.1
     assert report["accesses"]["counts"]["coarse_keys"] == len(seen) and report["perfect"] is False
 
+    # The same rows keyed on every field of the global, one exact key each: the stray keys are phantoms.
+    where = score.Oracle(oracle)
+    for rec in records:
+        if "keys" in rec:
+            name = where.instance_at(score.key_parts(rec["keys"][0])[0])[2]
+            rec["keys"] = [leaf["key"] for leaf in globs[name]["leaves"]]
+    report = score.score(oracle, records)
+    precision = report["accesses"]["precision"]
+    assert report["accesses"]["counts"]["coarse_keys"] == 0 and report["accesses"]["recall"]["value"] == 1.0
+    assert precision["hit"] == 0 and precision["value"] == 0.0 and report["perfect"] is False
+
 
 @needs_gcc
 def test_equivalent_exports_still_score_perfect(built):
@@ -517,9 +540,12 @@ def test_equivalent_exports_still_score_perfect(built):
     # An indexed loop reported as another element, still flagged indexed.
     rec, name, row = find_access(records, "read", by_path[("g_cfg", "rules[0].weight")]["key"])
     row.update(keys=[by_path[("g_cfg", "rules[77].weight")]["key"]], indexed=True)
-    # An indexed loop reported as two plain element accesses, without the flag.
+    # Indexed loops without the flag: one row naming two elements, and two rows naming one each.
+    rec, name, row = find_access(records, "read", by_path[("g_cfg", "net.peers[0].port")]["key"])
+    row.update(keys=[by_path[("g_cfg", "net.peers[%d].port" % i)]["key"] for i in (0, 1)], indexed=False)
     rec, name, row = find_access(records, "write", by_path[("g_cfg", "channels[0].level")]["key"])
-    row.update(keys=[by_path[("g_cfg", "channels[%d].level" % i)]["key"] for i in (0, 1)], indexed=False)
+    row["indexed"] = False
+    rec[name].append(dict(row, keys=[by_path[("g_cfg", "channels[1].level")]["key"]]))
     # An rmw reported as a read and a write.
     rec, name, row = find_access(records, "rmw", by_path[("g_cfg", "version")]["key"])
     rec[name].remove(row)

@@ -31,8 +31,8 @@ use the element class). Every view in a row must carry a path and a type class o
 Layout rules:
 - Fields are matched by physical position, never by name: offset, length and, for bitfields, the
   bit offset and width counted from the least significant bit of the first byte.
-- Each row's key must name the same global and span as the row; a missing or different key is
-  counted as a key mismatch.
+- Each row's key must be the global's own address plus the row's offset, length and bits; a
+  missing or different key is counted as a key mismatch.
 - An array of scalars is one leaf. One row per element is also accepted: it covers the leaf, the
   element values together give its value, and the row and header counts may count each element.
   Union views at the same position share one leaf.
@@ -54,11 +54,14 @@ reported apart, and an export with any coarse key is not perfect.
   rmw is a read plus a write, so a read and a write row together match rmw, and an rmw row matches a
   read or a write. An rmw row on a bitfield also matches a source-level write, since storing a
   bitfield reads its storage unit.
-- A loop over [*] matches only a row that says "indexed": true, or whose keys name at least two
-  elements of that loop. A single unflagged element is reported as pinned, not as a hit.
+- Precision is judged per key: a row is precise only if every key in it hits a field the function
+  accesses with a compatible kind. A row that lists a right field and a wrong one is a phantom.
+- A loop over [*] matches only a row that says "indexed": true, or rows of one kind in that
+  function that together name at least two elements of the loop. A single unflagged element is
+  reported as pinned, not as a hit.
 - The oracle lists expected noise: addresses inside a fixture global that a function's machine code
-  uses without accessing that field, for example a loop's end bound. A row that hits only such
-  fields is counted as noise and left out of precision.
+  uses without accessing that field, for example a loop's end bound. A read or addr row whose keys
+  hit only such fields is counted as noise and left out of precision.
 - Rows with no function are scored apart as data references. Kinds other than read, write, rmw and
   addr are counted but left out of precision.
 
@@ -399,7 +402,9 @@ def score_layout(oracle, headers, chunks):
                 continue
             bit_size = parse_int(row.get("bit_size"))
             bit_offset = parse_int(row.get("bit_offset")) if bit_size is not None else None
-            if key_parts(row.get("key")) != (base + offset, length, bit_offset, bit_size):
+            key = row.get("key")
+            if (key_parts(key) != (base + offset, length, bit_offset, bit_size)
+                    or int(KEY.match(key)[1], 16) != base):
                 layout["key_mismatches"] += 1
                 if len(layout["key_mismatch_examples"]) < 10:
                     layout["key_mismatch_examples"].append({"global": name, "key": row.get("key"),
@@ -550,14 +555,14 @@ def score_accesses(oracle, access_rows):
         kind = raw.get("kind")
         function = oracle.function_name(raw.get("function"))
         keys = raw.get("keys") or ([raw["key"]] if raw.get("key") else [])
-        targets = []
+        per_key = []  # the targets of each key that falls in a fixture global
         for key in keys:
             found = oracle.targets(key, kind)
             if found is None:
                 counts["unparsed_keys"] += 1
-            else:
-                targets += found
-                counts["coarse_keys"] += any(not exact for _, _, exact in found)
+            elif found:
+                per_key.append(found)
+        targets = [t for found in per_key for t in found]
         if not targets:
             counts["outside_fixture_globals"] += 1
             continue
@@ -568,13 +573,13 @@ def score_accesses(oracle, access_rows):
         if kind not in KINDS:
             counts["other_kinds"] += 1
             continue
-        rows.append((function, kind, str(raw.get("method") or "unknown"), raw.get("indexed") is True, targets))
+        counts["coarse_keys"] += sum(any(not exact for _, _, exact in found) for found in per_key)
+        rows.append((function, kind, str(raw.get("method") or "unknown"), raw.get("indexed") is True, targets,
+                     per_key))
 
     exact_have = defaultdict(set)   # (function, global, leaf id) -> kinds, from exact keys
     coarse_have = defaultdict(set)  # the same, from coarse keys
-    by_function = defaultdict(list)
-    for function, kind, _, _, targets in rows:
-        by_function[function].append((kind, targets))
+    for function, kind, _, _, targets, _ in rows:
         for glob, leaf_id, exact in targets:
             (exact_have if exact else coarse_have)[(function, glob, leaf_id)].add(kind)
 
@@ -583,14 +588,16 @@ def score_accesses(oracle, access_rows):
                    for leaf_id in row["ids"])
 
     def loop_hit(row):
-        # A row flagged indexed, or one naming at least two elements of this loop.
-        kinds = set()
-        for function, kind, _, flagged, targets in rows:
+        # A row flagged indexed, or rows of one kind that together name two elements of this loop.
+        kinds, spread = set(), defaultdict(set)
+        for function, kind, _, flagged, targets, _ in rows:
             if function != row["function"]:
                 continue
             inside = {leaf for glob, leaf, exact in targets if exact and glob == row["global"] and leaf in row["ids"]}
-            if inside and (flagged or len(inside) >= 2):
+            if inside and flagged:
                 kinds.add(kind)
+            spread[kind] |= inside
+        kinds |= {kind for kind, leaves in spread.items() if len(leaves) >= 2}
         return satisfied(row["kind"], kinds)
 
     fields = ("total", "hit", "pinned", "coarse")
@@ -620,25 +627,34 @@ def score_accesses(oracle, access_rows):
     pfields = ("total", "hit", "coarse")
     precision = dict(dict.fromkeys(pfields, 0), by_kind={}, by_method={})
     phantom = []
-    for function, kind, method, _, targets in rows:
-        outcome = None
-        for glob, leaf_id, exact in sorted(targets, key=lambda t: not t[2]):
-            leaf = oracle.leaves.get((glob, leaf_id)) or {}
-            known = oracle.kinds_at.get((function, glob, leaf_id), set())
-            if precise(kind, known, leaf.get("bit_size") is not None):
-                outcome = "hit" if exact else "coarse"
-                break
-        if outcome is None and all((function, glob, leaf_id) in oracle.noise for glob, leaf_id, _ in targets):
+    for function, kind, method, _, targets, per_key in rows:
+        # Every key must be right on its own: one good key does not cover a stray one.
+        verdicts, stray = [], set()
+        for found in per_key:
+            verdict = None
+            for glob, leaf_id, exact in sorted(found, key=lambda t: not t[2]):
+                leaf = oracle.leaves.get((glob, leaf_id)) or {}
+                known = oracle.kinds_at.get((function, glob, leaf_id), set())
+                if precise(kind, known, leaf.get("bit_size") is not None):
+                    verdict = "hit" if exact else "coarse"
+                    break
+            if verdict is None and kind in ("read", "addr") and all(
+                    (function, glob, leaf_id) in oracle.noise for glob, leaf_id, _ in found):
+                verdict = "noise"
+            if verdict is None:
+                stray |= {"%s:%s" % (g, l) for g, l, _ in found}
+            verdicts.append(verdict)
+        if all(v == "noise" for v in verdicts):
             counts["expected_noise"] += 1
             continue
+        outcome = None if stray else "coarse" if "coarse" in verdicts else "hit"
         for bucket in (precision, bucket_of(precision["by_kind"], kind, pfields),
                        bucket_of(precision["by_method"], method, pfields)):
             bucket["total"] += 1
             if outcome:
                 bucket[outcome] += 1
         if outcome is None and len(phantom) < 50:
-            phantom.append({"function": function, "kind": kind, "method": method,
-                            "fields": sorted({"%s:%s" % (g, l) for g, l, _ in targets})[:5]})
+            phantom.append({"function": function, "kind": kind, "method": method, "fields": sorted(stray)[:5]})
     finish(recall, fields)
     finish(precision, pfields)
 
