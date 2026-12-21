@@ -137,6 +137,24 @@ jq -e --arg sha "$probe_sha" \
     "$work/scripted.json"
 grep -q 'spt-benign-probe:temperature' "$work/scripted/raw/analyzeHeadless.log"
 
+echo "Checking the experimental verbose export and its per-function time limit"
+mkdir -m 700 "$work/verbose"
+verbose=("${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/verbose:/artifacts:rw,Z"
+    "$image" export-verbose /sample/temperature --kinds functions)
+if ! "${verbose[@]}" --output /artifacts/functions > "$work/verbose.json" 2> /dev/null; then
+    cat "$work/verbose.json" >&2 || true
+    tail -n 80 "$work/verbose/functions/logs/analyzeHeadless.log" >&2 || true
+    exit 1
+fi
+jq -e '.status == "ok" and .result.state == "complete" and .result.errors == 0
+    and .result.decompile_errors == 0 and .result.counts.function.total > 0
+    and .result.counts.function.complete == .result.counts.function.total' "$work/verbose.json"
+"${verbose[@]}" --output /artifacts/slow --function-seconds 2 --stall-function main \
+    > "$work/verbose-slow.json" 2> /dev/null
+jq -e '.status == "ok" and .result.timeouts == 1 and .result.counts.function.timed_out == 1' \
+    "$work/verbose-slow.json"
+jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
+
 rc=0
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
     -v "$work/escape:/artifacts:rw,Z" \
