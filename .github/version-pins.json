@@ -57,6 +57,13 @@
       "hold": "boofuzz-0.4"
     },
     {
+      "name": "boofuzz (legacy protocol image)",
+      "file": "images/protocol-fuzzing/Dockerfile",
+      "pattern": "boofuzz==(\\S+)",
+      "source": {"type": "pypi", "package": "boofuzz"},
+      "hold": "boofuzz-0.4"
+    },
+    {
       "name": "scapy (QA protocol image)",
       "file": "images/protocol-fuzzing/Dockerfile.rocky8",
       "pattern": "scapy==(\\S+)",
@@ -91,8 +98,9 @@
     {
       "name": "Playwright (browser image)",
       "file": ".github/ci/qualify-frontend.sh",
-      "pattern": "Playwright ([0-9.]+) Noble image",
-      "source": {"type": "npm", "package": "playwright"}
+      "pattern": "Playwright ([0-9.]+) Noble image\\.\\nruntime=mcr\\.microsoft\\.com/playwright@sha256:[0-9a-f]{64}$",
+      "source": {"type": "npm", "package": "playwright"},
+      "note": "read from the comment above the image digest; update both together"
     },
     {
       "name": "TypeScript (frontend npm lock)",

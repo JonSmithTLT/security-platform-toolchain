@@ -28,6 +28,7 @@ PINNED = {
     "Ghidra (legacy image)": "12.0.4",
     "GhidraMCP (legacy image)": "5.5.0",
     "boofuzz (QA protocol image)": "0.4.2",
+    "boofuzz (legacy protocol image)": "0.4.2",
     "scapy (QA protocol image)": "2.8.0",
     "scapy (legacy protocol image)": "2.5.0",
     "mcp (Ghidra reader bridge)": "1.30.0",
@@ -104,6 +105,7 @@ def test_report_on_recorded_answers():
         "Ghidra (legacy image)": vc.BEHIND,
         "GhidraMCP (legacy image)": vc.BEHIND,
         "boofuzz (QA protocol image)": vc.CURRENT,
+        "boofuzz (legacy protocol image)": vc.CURRENT,
         "scapy (QA protocol image)": vc.CURRENT,
         "scapy (legacy protocol image)": vc.BEHIND,
         "mcp (Ghidra reader bridge)": vc.HELD,
@@ -125,7 +127,20 @@ def test_report_on_recorded_answers():
     text, findings = vc.report(list(rows.values()), holds, DAY)
     assert findings == 7
     assert "- Node (frontend toolchain): behind" in text
-    assert "| 1.30.0 | 2.4.0 | held (`mcp-1`) |" in text
+    # Every row shows its notes, including the limits of rows that need no attention.
+    lock = "`requirements/frontend/package-lock.json`"
+    for line in (
+        "| mcp (CI checks) | `.github/ci/requirements.txt` | 1.30.0 | 2.4.0 | held (`mcp-1`) | - |",
+        f"| TypeScript (frontend npm lock) | {lock} | 5.9.3 | 7.1.2 | held (`typescript-5`) | "
+        "newer versions below 6 are not checked |",
+        f"| ESLint (frontend npm lock) | {lock} | 9.39.4 | 10.17.0 | held (`eslint-9`) | "
+        "newer versions below 10 are not checked |",
+        "| Node (frontend toolchain) | `images/frontend-node-toolchain/Dockerfile` | 22 | 26.15.1 | behind | "
+        "newest LTS, compared by major version |",
+        "| Playwright (browser image) | `.github/ci/qualify-frontend.sh` | 1.59.1 | 1.66.1 | behind | "
+        "read from the comment above the image digest; update both together |",
+    ):
+        assert f"\n{line}\n" in text
     assert "(expired)" not in text
 
 
@@ -147,9 +162,10 @@ def test_pin_above_its_hold_needs_attention(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("answer, status", [
-    ({"version": "7.0.0-beta"}, "behind"),
-    ({"name": "typescript", "dist-tags": {"latest": "5.9.3"}, "versions": {}}, "current"),
-    ({"name": "typescript", "dist-tags": {"latest": "7.1.2"}, "versions": {}}, "held"),
+    ({"version": "7.0.0-beta"}, "behind (`ts-5`) | - |"),
+    ({"name": "typescript", "dist-tags": {"latest": "5.9.3"}, "versions": {}}, "current (`ts-5`) | - |"),
+    ({"name": "typescript", "dist-tags": {"latest": "7.1.2"}, "versions": {}},
+     "held (`ts-5`) | newer versions below 6 are not checked |"),
 ])
 def test_npm_answers_with_a_hold(tmp_path, capsys, answer, status):
     pin = {"name": "ts", "file": "lock", "pattern": "^typescript (\\S+)$",
@@ -159,8 +175,8 @@ def test_npm_answers_with_a_hold(tmp_path, capsys, answer, status):
     make_repo(tmp_path, {"lock": "typescript 5.9.3\n"}, [pin], [hold])
     code, out, _ = run(tmp_path, capsys, recorded({"https://registry.npmjs.org/typescript/latest": answer}))
     assert code == 0
-    assert f"| ts | `lock` | 5.9.3 | {answer.get('version') or answer['dist-tags']['latest']} | {status} (`ts-5`) |" \
-        in out
+    newest = answer.get("version") or answer["dist-tags"]["latest"]
+    assert f"\n| ts | `lock` | 5.9.3 | {newest} | {status}\n" in out
 
 
 def test_hold_reports_a_newer_release_below_its_ceiling(tmp_path, capsys):
@@ -182,6 +198,33 @@ def test_expired_hold_needs_attention(tmp_path, capsys):
     delimiter = output.splitlines()[1].split("<<", 1)[1]
     assert output.endswith(f"\n{delimiter}\n")
     assert output.count(delimiter) == 2
+
+
+def test_hold_is_not_due_on_its_review_day(tmp_path, capsys):
+    make_repo(tmp_path, {"bridge.lock": "mcp==1.30.0\n"}, [MCP_PIN], [MCP_HOLD])
+    out_file = tmp_path / "out"
+    code, out, _ = run(tmp_path, capsys, recorded(), "--github-output", str(out_file), today="2027-01-31")
+    assert code == 0
+    assert "was due for review" not in out
+    assert "| 2027-01-31 |" in out and "(expired)" not in out
+    assert out_file.read_text(encoding="utf-8").startswith("findings=0\n")
+
+
+def test_hold_with_a_cap_keeps_a_legacy_pin_quiet(tmp_path, capsys):
+    pin = {"name": "scapy", "file": "Dockerfile", "pattern": "scapy==(\\S+)",
+           "source": {"type": "pypi", "package": "scapy"}, "hold": "scapy-legacy"}
+    hold = {"id": "scapy-legacy", "pin": "scapy 2.5.0", "where": "Dockerfile", "below": "2.5.1",
+            "reason": "The legacy image stays as it is.", "review_by": "2027-06-30"}
+    make_repo(tmp_path, {"Dockerfile": "RUN pip3 install scapy==2.5.0\n"}, [pin], [hold])
+    code, out, _ = run(tmp_path, capsys, recorded())
+    assert code == 0
+    assert "Nothing. Every tracked pin is current or held" in out
+    assert "\n| scapy | `Dockerfile` | 2.5.0 | 2.8.0 | held (`scapy-legacy`) | - |\n" in out
+    # Without the cap, the hold only records the reason, and the pin still needs attention.
+    make_repo(tmp_path, {}, [pin], [{k: v for k, v in hold.items() if k != "below"}])
+    code, out, _ = run(tmp_path, capsys, recorded())
+    assert code == 0
+    assert "- scapy: behind. Pinned 2.5.0 in `Dockerfile`. Upstream: 2.8.0." in out
 
 
 def test_nothing_to_report(tmp_path, capsys):
@@ -270,6 +313,15 @@ def test_table_cells_are_escaped(tmp_path, capsys):
     ({"hold": "nope"}, "unknown hold nope"),
     ({"source": {"type": "ftp"}}, "needs a source type"),
     ({"source": {"type": "github", "repo": "../x"}}, "owner/name"),
+    ({"source": {"type": ["github"]}}, "needs a source type"),
+    ({"source": {"type": "github", "repo": "o/r", "compare": "comit"}}, "source.compare can only be commit"),
+    ({"source": {"type": "github", "repo": "o/r", "tag": "(unclosed"}}, "bad source.tag"),
+    ({"source": {"type": "github", "repo": "o/r", "tag": "^v.+$"}}, "source.tag needs exactly one group"),
+    ({"source": {"type": "github", "repo": "o/r", "tag": 1}}, "bad source.tag"),
+    ({"source": {"type": "pypi", "package": "mcp", "compare": "commit"}}, "a pypi source takes only"),
+    ({"source": {"type": "pypi", "pakage": "mcp"}}, "a pypi source takes only"),
+    ({"source": {"type": "node-lts", "package": "node"}}, "a node-lts source takes only"),
+    ({"note": " "}, "empty note"),
     ({"extra": 1}, "unknown keys"),
 ])
 def test_config_errors_stop_the_report(tmp_path, capsys, change, message):

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Report pins that are behind upstream and version holds that are due for review.
 
-Read-only, standard library only. Each pin's version is read from the repository file that holds it,
-so this report cannot drift from the build inputs. The pins are listed in .github/version-pins.json and
-the deliberate holds in .github/version-holds.json. Upstream text never reaches the report: only values
-that pass a strict version or commit pattern are shown.
+Read-only, standard library only. Each pin's version is read from the repository file that holds it.
+Most pins are read from the build input itself. A pin read from a comment, such as the Playwright browser
+image, is only as current as that comment. The pins are listed in .github/version-pins.json and the
+deliberate holds in .github/version-holds.json. Upstream text never reaches the report: only values that
+pass a strict version or commit pattern are shown.
 """
 
 import argparse
@@ -30,8 +31,14 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 PACKAGE = re.compile(r"(?:@[a-z0-9][a-z0-9_.-]*/)?[A-Za-z0-9][A-Za-z0-9_.-]*")
 HOLD_KEYS = {"id", "pin", "where", "reason", "review_by", "below"}
-PIN_KEYS = {"name", "file", "pattern", "source", "hold"}
-SOURCES = {"github", "pypi", "npm", "node-lts"}
+PIN_KEYS = {"name", "file", "pattern", "source", "hold", "note"}
+# The keys each source type accepts.
+SOURCES = {
+    "github": {"type", "repo", "tag", "compare"},
+    "pypi": {"type", "package"},
+    "npm": {"type", "package"},
+    "node-lts": {"type"},
+}
 MAX_BYTES = 32 * 1024 * 1024
 
 # Statuses. Every one except CURRENT and HELD needs attention.
@@ -118,13 +125,26 @@ def load_pins(root, holds):
         if set(pin) - PIN_KEYS:
             raise ConfigError(f"pin {name} has unknown keys")
         source = pin["source"]
-        if not isinstance(source, dict) or source.get("type") not in SOURCES:
+        kind = source.get("type") if isinstance(source, dict) else None
+        if not isinstance(kind, str) or kind not in SOURCES:
             raise ConfigError(f"pin {name} needs a source type: {', '.join(sorted(SOURCES))}")
-        kind = source["type"]
+        if set(source) - SOURCES[kind]:
+            raise ConfigError(f"pin {name}: a {kind} source takes only {', '.join(sorted(SOURCES[kind]))}")
         if kind == "github" and not REPO.fullmatch(str(source.get("repo", ""))):
             raise ConfigError(f"pin {name} needs source.repo as owner/name")
         if kind in ("pypi", "npm") and not PACKAGE.fullmatch(str(source.get("package", ""))):
             raise ConfigError(f"pin {name} needs source.package")
+        if "compare" in source and source["compare"] != "commit":
+            raise ConfigError(f"pin {name}: source.compare can only be commit")
+        if "tag" in source:
+            try:
+                tag = re.compile(source["tag"])
+            except (re.error, TypeError):
+                raise ConfigError(f"pin {name} has a bad source.tag") from None
+            if tag.groups != 1:
+                raise ConfigError(f"pin {name}: source.tag needs exactly one group")
+        if "note" in pin and (not isinstance(pin["note"], str) or not pin["note"].strip()):
+            raise ConfigError(f"pin {name} has an empty note")
         if "hold" in pin and pin["hold"] not in holds:
             raise ConfigError(f"pin {name} names unknown hold {pin['hold']}")
         text = repo_file(root, pin["file"]).read_text(encoding="utf-8")
@@ -285,7 +305,8 @@ def judge(current, found, below):
 def check_pin(pin, holds, fetch):
     hold = holds.get(pin.get("hold"))
     below = str(hold["below"]) if hold and "below" in hold else None
-    row = {"name": pin["name"], "file": pin["file"], "current": pin["current"], "hold": pin.get("hold")}
+    row = {"name": pin["name"], "file": pin["file"], "current": pin["current"], "hold": pin.get("hold"),
+           "note": pin.get("note")}
     try:
         return {**row, **judge(pin["current"], upstream(pin["source"], fetch, below), below)}
     except UpstreamError as error:
@@ -317,11 +338,13 @@ def report(rows, holds, today):
                      f"{hold['review_by'].isoformat()}. Renew it with a reason, or lift it.")
     if attention or expired:
         lines.append("")
-    lines += ["## Pins", "", "| Pin | File | Pinned | Newest upstream | Status |", "|---|---|---|---|---|"]
+    lines += ["## Pins", "", "| Pin | File | Pinned | Newest upstream | Status | Notes |",
+              "|---|---|---|---|---|---|"]
     for row in rows:
         status = row["status"] + (f" (`{row['hold']}`)" if row.get("hold") else "")
+        notes = "; ".join(text for text in (row.get("detail"), row.get("note")) if text) or "-"
         lines.append(f"| {cell(row['name'])} | `{cell(row['file'])}` | {cell(row['current'])} | "
-                     f"{cell(row.get('newest') or '-')} | {cell(status)} |")
+                     f"{cell(row.get('newest') or '-')} | {cell(status)} | {cell(notes)} |")
     lines += ["", "## Holds", "", "| Hold | Pin | Where | Review by | Reason |", "|---|---|---|---|---|"]
     for hold in holds.values():
         due = hold["review_by"].isoformat() + (" (expired)" if hold["review_by"] < today else "")

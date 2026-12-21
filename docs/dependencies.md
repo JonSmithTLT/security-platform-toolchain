@@ -52,17 +52,28 @@ runs every Monday and by hand. It runs [`scripts/version_currency.py`](../script
   each with a reason and a review-by date, and flags any hold past that date;
 - writes the result to the job summary.
 
+Most pins are read from the build input itself. The Playwright browser image
+is read from the comment above its digest, so update both together.
+The Notes column of the report shows such limits for each pin.
+
 A hold with `below` caps the version: the report shows the pin as held
 when only versions at or above the cap are newer. For PyPI it still reports
-a newer version below the cap. A pin at or above its cap needs attention.
-An upstream answer that fails or looks wrong shows as "could not check".
+a newer version below the cap. For npm it does not check versions below the cap.
+Node is compared by major version only. A pin at or above its cap needs attention.
+A hold without `below` only records the reason: a pin that falls behind still
+needs attention. An upstream answer that fails or looks wrong shows as "could not check".
+
+To keep a pin back on purpose, such as one in a legacy image, give it a hold
+with a reason, a review-by date and `below` set to the first version it must
+not take. The issue then lists only real drift until the review date.
 
 The scheduled run on `main` keeps one open issue, titled
 "Version currency report", up to date. It closes the issue when nothing
 needs attention. Only that job can write issues. Nothing else gets write access.
 
 To add a pin, give its name, file, a pattern with one group that matches the
-file exactly once, and its upstream source. To hold a pin, add a hold with
+file exactly once, and its upstream source. Add a `note` if the report should
+show a limit of that pin. To hold a pin, add a hold with
 `pin`, `where`, `reason` and `review_by`, and name it in the pin's `hold`.
 When a hold expires, renew it with a new reason and date, or lift it.
 Run the report locally from the repository root (it needs network access):
