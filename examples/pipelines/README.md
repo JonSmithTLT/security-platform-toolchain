@@ -11,7 +11,7 @@ from the repository root with the reporting wheels installed.
 |---|---|---|
 | [Dependency triage](dependency-triage.yaml) | [Lookup, validate and inventory](../../docs/tasks/file-candidate-data.md#validate-a-handoff) | Input identity, approved index and date, candidate rows, manifest and inventory digest. |
 | [Release validation](release-validation.yaml) and [evidence review](release-evidence-review.yaml) | `report-directory` with `file-inventory` for transfers | Selected schemas, skipped JSON, integrity evidence and separately retained approval. |
-| [Export to search](re-export-rag.yaml) | `file-inventory` for the initial inventory only | Relative paths, file lengths, hashes and optional identification. Keep the original workflow for the other steps. |
+| [Export to search](re-export-rag.yaml) | `file-inventory` for the initial inventory, then `documents` for text | Relative paths, file lengths, hashes and optional identification. The pipeline no longer has an index step: export and index text with the [document file jobs](../../docs/tasks/file-documents.md). |
 
 ## Review an evidence directory
 

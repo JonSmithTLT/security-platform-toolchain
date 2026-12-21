@@ -44,22 +44,26 @@ def run(cases, out, *, code):
 
 
 @pytest.mark.parametrize("second,expected", [("sample", True), ("missing", False)])
-def test_file_assertion_verdict_and_rows_match_installed_image(tmp_path, installed, second, expected):
+def test_file_assertion_verdict_and_rows_match_the_worker(tmp_path, second, expected):
     target = tmp_path / "example text.txt"
     target.write_text("one sample\n", encoding="utf-8")
     items = [{"name": "relative", "file": target.name, "contains": "one"},
              {"file": str(target), "contains": second}]
     cases = tmp_path / "cases.jsonl"
     cases.write_text("\n".join(map(json.dumps, items)) + "\n", encoding="utf-8")
-    old, new = tmp_path / "image", tmp_path / "files"
-    installed("run-eval-runner", old, "sample", EVAL_CASES=str(cases))
+    old, new = tmp_path / "worker.json", tmp_path / "files"
+    worker = subprocess.run(
+        [sys.executable, "-I", "-B", ROOT / "images/eval-runner/eval-runner.py", "--cases", cases,
+         "--results-out", old], cwd=tmp_path, capture_output=True, timeout=20,
+    )
     report = run(cases, new, code=int(not expected))
-    original = read(old / "job-report.json")
-    for key in ("tool", "status", "pass_count", "fail_count"):
-        assert report[key] == original[key]
-    assert report["results"]["summary"] == original["results"]["summary"]
+    assert worker.returncode == report["exit_code"]
+    assert report["status"] == ("success" if expected else "failure")
+    high = int(not expected)
+    assert report["results"]["summary"] == dict(total=high, critical=0, high=high, medium=0, low=0, info=0)
     assert report["case_count"] == 2 and report["pass_count"] == 1 + expected
-    previous, current = read(old / RESULTS), read(new / RESULTS)
+    assert report["fail_count"] == high
+    previous, current = read(old), read(new / RESULTS)
     previous.pop("generated_at")
     current.pop("generated_at")
     assert current == previous

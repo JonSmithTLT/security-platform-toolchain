@@ -1,9 +1,11 @@
 """Run the shipped report programs on small files, without a container daemon."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,13 @@ from scripts import check_smoke_job as smoke
 
 
 ROOT = Path(__file__).resolve().parents[1]
+RUN = subprocess.run
+
+
+def file_job(job_id, *arguments):
+    """Produce a fixture with the file job the functional smoke runs."""
+    return RUN([sys.executable, "-I", "-B", ROOT / "scripts/file_jobs.py", *arguments],
+               env={**os.environ, "JOB_ID": job_id}, capture_output=True, text=True, timeout=20)
 
 
 @pytest.fixture
@@ -44,12 +53,12 @@ def evaluate(tmp_path, installed, monkeypatch):
         if phrase is not None:
             case = {"name": "advisory mentions CWE", "file": str(text), "contains": phrase}
             cases.write_text(json.dumps(case) + "\n", encoding="utf-8")
-        # The wrapper returns zero even when it reports a failed evaluation.
-        installed("run-eval-runner", root, job_id, EVAL_CASES=str(cases))
+        # A failed evaluation exits 1. Its report must still stop the smoke.
+        file_job(job_id, "eval", "--cases", str(cases), "--artifacts", str(root))
         report = root / "job-report.json"
         if edits:
             report.write_text(json.dumps({**smoke.read(report), **edits}), encoding="utf-8")
-        installed("emit-artifact-manifest", root, job_id)
+            installed("emit-artifact-manifest", root, job_id)
         return root, validation
 
     return produce
@@ -85,8 +94,10 @@ def test_invalid_or_failed_report_stops_smoke(evaluate, edits, reason):
 
 
 def test_no_evaluation_is_not_a_pass(evaluate):
+    # A missing case file is a failed job, not a zero-case pass.
     root, validation = evaluate(None)
-    with pytest.raises(ValueError, match="pass_count=1"):
+    assert smoke.read(root / "job-report.json")["case_count"] == 0
+    with pytest.raises(ValueError, match="status=success"):
         smoke.check("eval-runner", root, validation, "test-validator")
 
 
@@ -233,15 +244,16 @@ def test_triage_starts_with_empty_output(tmp_path, installed):
     assert result["source_location"] == "/workspace/demo.c:42:3"
 
 
-def test_normalizer_preserves_original_results(tmp_path, installed):
-    producer = tmp_path / "producer"
+def test_normalizer_preserves_original_results(tmp_path):
+    producer = tmp_path / "semgrep"
     shutil.copytree(ROOT / "examples/normalizer-fixtures/semgrep", producer)
     old = producer / "tool-result.json"
     old.write_text("original", encoding="utf-8")
     out = tmp_path / "normalizers"
     normalized = out / "results/semgrep/tool-result.json"
-    installed("run-result-normalizers", out, "functional-normalizers",
-              NORMALIZER_INPUT=str(producer / "raw/semgrep.json"), NORMALIZER_OUTPUT=str(normalized))
+    proc = file_job("functional-normalizers", "convert", "--input", str(producer / "raw/semgrep.json"),
+                    "--artifacts", str(out))
+    assert proc.returncode == 0, proc.stdout
     assert old.read_text(encoding="utf-8") == "original"
     assert smoke.read(normalized)["findings"]
     smoke.check_report(out / "job-report.json", "functional-normalizers", "result-normalizers", "success")
@@ -250,15 +262,18 @@ def test_normalizer_preserves_original_results(tmp_path, installed):
 def test_driver_checks_every_finalized_job_and_propagates_command_failures():
     script = (ROOT / "examples/functional-smoke/run-functional-smoke.sh").read_text(encoding="utf-8")
     jobs = re.findall(r"^finalize_artifacts (\S+) (.+)$", script, re.MULTILINE)
+    # File jobs write their own manifest into "${OUT_DIR}/<name>".
+    files = [(name, f'"${{OUT_DIR}}/{name}"') for name in re.findall(r"^file_job (\S+) ", script, re.MULTILINE)]
     checked = re.findall(r"^assert_contract (\S+) (.+)$", script, re.MULTILINE)
-    assert jobs and jobs == checked
+    assert jobs and files and not {n for n, _ in jobs} & {n for n, _ in files}
+    assert sorted(jobs + files) == sorted(checked)
     for name, _ in jobs:
         assert f"JOB_ID=functional-{name} " in script
+    assert '-e JOB_ID="functional-${name}"' in script and 'chmod -R a+rwX "${OUT_DIR}/${name}"' in script
     # Cleanup has a separate best-effort ownership repair. Producer commands must stop on error.
     commands = script.replace("\\\n", " ").splitlines()
     assert not any("||" in line for line in commands if line.startswith("docker run "))
-    assert '-v "${OUT_DIR}/semgrep:/incoming:ro"' in script
-    assert '-v "${OUT_DIR}/normalizers:/artifacts"' in script
+    assert 'file_job normalizers convert --input "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json"' in script
     assert "scripts/check_smoke_job.py" in script
     # The fixtures hold findings, so each scanner must give the findings code 10.
     for status in ("secrets_status", "osv_status", "scanner_status"):
