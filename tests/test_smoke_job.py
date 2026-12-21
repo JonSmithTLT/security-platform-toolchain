@@ -260,3 +260,6 @@ def test_driver_checks_every_finalized_job_and_propagates_command_failures():
     assert '-v "${OUT_DIR}/semgrep:/incoming:ro"' in script
     assert '-v "${OUT_DIR}/normalizers:/artifacts"' in script
     assert "scripts/check_smoke_job.py" in script
+    # The fixtures hold findings, so each scanner must give the findings code 10.
+    for status in ("secrets_status", "osv_status", "scanner_status"):
+        assert f'if [[ "${{{status}}}" != 10 ]]; then' in script
