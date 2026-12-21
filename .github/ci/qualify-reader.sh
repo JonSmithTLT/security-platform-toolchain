@@ -163,7 +163,7 @@ jq -e '.status == "ok" and .result.timeouts == 1 and .result.counts.function.tim
     "$work/verbose-slow.json"
 jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
 
-# Kill once during analysis and once while main is held after some checkpointed records. The
+# Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.
 verbose_kill() {
     docker kill "$killed" > /dev/null
@@ -180,8 +180,11 @@ verbose_wait() {
     exit 1
 }
 killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed)
-verbose_wait grep -q 'Processing input files' "$work/verbose/killed/logs/analyzeHeadless.log"
-verbose_kill
+# Ghidra creates the project as it starts and saves the program only after analysis.
+verbose_wait test -f "$work/verbose/killed/project/spt-verbose.gpr"
+docker stop "$killed" > /dev/null
+docker wait "$killed" > /dev/null 2>&1 || true
+jq -e '.phase == "stopped"' "$work/verbose/killed/heartbeat.json"
 jq -e '.state == "analysis" and .parts == [] and .analysis == null' "$work/verbose/killed/checkpoint.json"
 killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed --resume \
     --checkpoint-every 1 --stall-function main)

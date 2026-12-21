@@ -136,7 +136,8 @@ then one after every `--checkpoint-every` items and at the end of each
 kind. It flushes the part files first, so the checkpoint's sizes and
 digests always describe whole records. After a kill, a crash,
 `docker stop` or `TIME_LIMIT`, at any point, run the same command again
-with `--resume`:
+with `--resume`. If the directory is still empty, `--resume` starts the
+export from the beginning.
 
 ```bash
 "${local_run[@]}" -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
@@ -160,8 +161,10 @@ The first run imports and analyzes the binary and saves the result in
 `project/`. Every later run opens that saved program read-only and does
 not analyze again, so all records of one export come from one analysis,
 even a cut one. A stop during import and analysis leaves no records;
-the resume deletes the partial project and analyzes again. Once records
-exist, a resume without the saved project gives `INVALID_CHECKPOINT`.
+the resume deletes the partial project and analyzes again. The same
+happens if Ghidra cannot open the saved program before the first item.
+Once records exist, a resume without the saved project gives
+`INVALID_CHECKPOINT`.
 As a further check, the script compares the list of items, with each
 function's signature and body ranges, against the checkpoint. A
 difference stops the resume with `CHECKPOINT_MISMATCH` before any record
