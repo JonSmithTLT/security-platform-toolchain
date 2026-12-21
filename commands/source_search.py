@@ -129,6 +129,11 @@ def _scan(repo, request, offset, limit):
             coverage["searched"] += 1
             if request["mode"] == "regex":
                 wanted = found.get(name.encode(), {})
+                # A pattern that matches empty text also matches after a final
+                # newline in Git. That position is not a line of the file.
+                if not raw or raw.endswith(b"\n"):
+                    after = wanted.pop(raw.count(b"\n") + 1, None)
+                    check(after is None or after[0] == b"")
                 if not wanted:
                     continue
             elif not any(test(raw) for test in tests):

@@ -177,7 +177,9 @@ def grep(repo, commit, path, patterns, deadline, *, ignore_case=False, word=Fals
     scope = [path] if path is not None else []
     found = []
     with _view(repo, commit, deadline) as (directory, env):
-        for pattern in patterns:
+        for text in patterns:
+            # Send UTF-8 bytes whatever the caller's locale, as literal mode compares.
+            pattern = text.encode()
             # The empty tree holds no files, so Git only compiles the pattern here.
             # Each pattern follows -e, so a leading dash never becomes an option.
             _git(directory, env, [*options, "-e", pattern, EMPTY_TREE[len(commit)], "--"], 0, deadline,

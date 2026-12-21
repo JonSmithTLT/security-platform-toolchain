@@ -92,6 +92,10 @@ def test_modes_and_query_lists_through_the_handler(session):
     listed = call(server, dict(query=guesses, mode="regex"))["result"]
     assert [(r["line"], r["matched"]) for r in listed["records"]] == [
         (2, ["meter_report"]), (10, ["meter_report"]), (11, [r"scale_[a-z]+\(x\)"])]
+    # A pattern can match an empty line. Its empty text is still a valid answer.
+    blank = call(server, dict(query="^$", mode="regex", path="src/meter.c"))
+    output.validate(blank)
+    assert [(r["line"], r["text"]) for r in blank["result"]["records"]] == [(5, ""), (9, "")]
     bad = call(server, dict(query=["meter_report", "("], mode="regex"))
     output.validate(bad)
     assert bad == source_search._error("INVALID_PATTERN")

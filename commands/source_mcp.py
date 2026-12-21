@@ -56,7 +56,7 @@ def output_schema(repository, commit):
         graph={"const": "not_used"}, complete={"type": "boolean"})
     record = _object(**source, path=PATH, line=_count(source_git.MAX_BLOB, 1),
                      blob={"type": "string", "pattern": r"^[0-9a-f]{%d}(?![\s\S])" % len(commit)},
-                     text={"type": "string", "minLength": 1, "maxLength": source_search.MAX_LINE})
+                     text={"type": "string", "maxLength": source_search.MAX_LINE})
     # Only a query list adds `matched`, and only a set flag is echoed. Both stay optional.
     record["properties"]["matched"] = {"type": "array", "items": {"type": "string"}, "minItems": 1}
     maximum = source_search.MAX_MATCHES

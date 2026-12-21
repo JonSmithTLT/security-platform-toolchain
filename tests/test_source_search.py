@@ -282,6 +282,8 @@ def test_each_mode_on_the_sample_at_both_commits(meter):
                            text=f"    return {callee}(x);")
         # Literal mode treats the same characters as text.
         assert lookup(root, commit, query=r"[a-z]+_reading\(x\)", path="src/meter.c")["status"] == "empty"
+        blank = lookup(root, commit, query="^$", mode="regex", path="src/meter.c")["result"]["records"]
+        assert [(r["line"], r["text"]) for r in blank] == [(5, ""), (9, "")]
         assert rows(lookup(root, commit, query="^int [a-z_]+\\(int x\\)", mode="regex")) == [
             ("src/decoy.c", 2, None), ("src/meter.c", 2, None), ("src/meter.c", 6, None), ("src/meter.c", 10, None)]
         # Case and whole words, in both modes.
@@ -349,6 +351,10 @@ def test_special_text_paths_and_line_endings(meter):
     name = ":(glob) β\t*\n?"
     data = "preface\r\n\tA.*β A.*β  \r\nA.*β\nA.*β\nAxyβ\na.*β\r".encode()
     (root / name).write_bytes(data)
+    (root / "crlf.txt").write_bytes(b"ab\r\n\r\nbc\n")
+    (root / "blank").mkdir()
+    for file, content in (("empty", b""), ("newline", b"\n"), ("open", b"x\n\ny")):
+        (root / "blank" / file).write_bytes(content)
     sample.git(root, "add", "--all")
     sample.git(root, "commit", "-qm", "odd path")
     commit = sample.git(root, "rev-parse", "HEAD")
@@ -366,6 +372,14 @@ def test_special_text_paths_and_line_endings(meter):
     assert rows(lookup(root, commit, path=name, query="^preface.$", mode="regex")) == [(name, 1, None)]
     assert rows(lookup(root, commit, path=name, query="a.*β", ignore_case=True, word=True, limit=20)) == [
         (name, 2, None), (name, 3, None), (name, 4, None), (name, 6, None)]
+    # An empty CRLF line is a match with empty text.
+    blank = lookup(root, commit, path="crlf.txt", query="^.?$", mode="regex")
+    assert [(r["line"], r["text"]) for r in blank["result"]["records"]] == [(2, "")]
+    # Git also matches empty text after a final newline. That is not a line, so it is not a row.
+    every = [("blank/newline", 1), ("blank/open", 1), ("blank/open", 2), ("blank/open", 3)]
+    for query, expected in (("^$", [every[0], every[2]]), ("^", every), ("x*", every)):
+        blank = lookup(root, commit, path="blank", query=query, mode="regex")
+        assert [(r["path"], r["line"]) for r in blank["result"]["records"]] == expected, query
 
 
 def test_git_text_rules_never_widen_or_hide_coverage(meter):

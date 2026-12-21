@@ -115,6 +115,7 @@ without a checkout. Git runs with no locale, so matching is by bytes:
 - `\w`, `\b` and `\<` are GNU extensions. They work with glibc but are not
   POSIX.
 - `$` does not match before the CR of a CRLF line. Use `.?$` there.
+- A pattern such as `^$` matches empty lines. Their `text` is empty.
 - With `--word`, the characters on both sides of a match must not be
   letters, digits or `_`. A pattern that ends in `(` therefore rarely
   matches as a word.
