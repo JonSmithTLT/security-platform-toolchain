@@ -99,6 +99,54 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
+# Answers 40 connections (one OK line per request line), then exits: the target dies mid-campaign.
+DYING_TARGET = '''#!/usr/bin/env python3
+"""Benign loopback target that serves 40 connections and then exits."""
+import argparse
+import socket
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    args = parser.parse_args()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((args.host, args.port))
+    server.listen(16)
+    for _ in range(40):
+        conn, _peer = server.accept()
+        with conn:
+            conn.settimeout(2.0)
+            try:
+                while conn.recv(4096):
+                    conn.sendall(b"OK\\r\\n")
+            except OSError:
+                pass
+    server.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+NO_HOOK_CAMPAIGN = '''"""A campaign script without define_campaign: qa-protocol refuses it."""
+from boofuzz import s_initialize
+
+s_initialize("unused")
+'''
+
+IMAGE_PROTOCOL_EXAMPLES = "/opt/spt/examples/qa/protocol"
+
+
+def _heartbeats(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
 
 def verify_artifacts(out: Path, job_id: str) -> None:
     manifest = json.loads((out / "manifest.json").read_bytes())
@@ -1088,6 +1136,120 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         "test_case_count": psig_camp["test_case_count"],
         "stop_reason": psig_camp["stop_reason"],
     }
+
+    qualify_protocol_template(engine, image, work, out_root, summary)
+
+
+def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Path, summary: dict) -> None:
+    """The campaign template, run by SPT's own Session against the stateful stand-in server in the image."""
+    template = f"{IMAGE_PROTOCOL_EXAMPLES}/campaign_template.py"
+    stand_in = f"{IMAGE_PROTOCOL_EXAMPLES}/stateful_target.py"
+    hb_dir = work / "proto-template-hb"
+    hb_dir.mkdir(mode=0o700)
+    hb_mount = ["-v", f"{hb_dir}:/hb:rw,Z"]
+
+    # 18. With no case limit, the campaign runs to its time budget, which is its planned end.
+    bud_out, _bud_rep, _ = _run_case(
+        "protocol-template-budget",
+        engine,
+        image,
+        out_root,
+        hb_mount,
+        [
+            "run", "--campaign", template, "--target-script", stand_in, "--max-cases", "0", "--timeout", "12",
+            "--db-pass-cases", "50", "--heartbeat-file", "/hb/budget.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    bud = json.loads((bud_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(bud["stop_reason"] == "completed" and bud["budget_reached"] is True,
+            f"template budget run: stop_reason={bud['stop_reason']} budget_reached={bud.get('budget_reached')}")
+    require(bud["test_case_count"] > 0 and bud["failure_count"] >= 1,
+            f"template budget run: {bud['test_case_count']} cases, {bud['failure_count']} failures")
+    require(bud["db_file"] == "run-boofuzz.db", f"unexpected boofuzz DB {bud['db_file']!r}")
+    bud_hb = _heartbeats(hb_dir / "budget.jsonl")
+    require(bud_hb and bud_hb[0]["state"] == "starting", "template budget run: no starting heartbeat")
+    require(bud_hb[-1]["state"] == "completed" and bud_hb[-1].get("budget_reached") is True,
+            f"template budget run: final heartbeat {bud_hb[-1] if bud_hb else None}")
+    summary["protocol_template_budget"] = {
+        "test_case_count": bud["test_case_count"],
+        "failure_count": bud["failure_count"],
+        "last_case_index": bud["last_case_index"],
+        "duration_seconds": bud["duration_seconds"],
+    }
+
+    # 19. SIGTERM in the middle of the template campaign: SPT's session stops after the case in flight.
+    tsig_job = f"qa-protocol-template-sigterm-{uuid.uuid4().hex[:10]}"
+    tsig_out = out_root / "protocol-template-sigterm"
+    tsig_out.mkdir(mode=0o700)
+    tname = f"spt-ptsigterm-{uuid.uuid4().hex[:8]}"
+    print("Checking protocol-template-sigterm", flush=True)
+    tsig_cmd = _base_cmd(engine, image, [*hb_mount, "-v", f"{tsig_out}:/artifacts:rw,Z"], tsig_job)
+    tsig_cmd.insert(2, f"--name={tname}")
+    tsig_cmd.extend([
+        "run", "--campaign", template, "--target-script", stand_in, "--max-cases", "0", "--timeout", "300",
+        "--heartbeat-file", "/hb/sigterm.jsonl", "--heartbeat-interval", "0.5",
+    ])
+    tproc = subprocess.Popen(tsig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + 60.0
+    seen = 0
+    while time.monotonic() < deadline and tproc.poll() is None and seen < 20:
+        for beat in _heartbeats(hb_dir / "sigterm.jsonl"):
+            seen = max(seen, int(beat.get("test_case_count", 0)))
+        time.sleep(0.25)
+    require(seen >= 20, f"template SIGTERM case saw only {seen} cases before the stop")
+    subprocess.run([engine, "kill", "--signal", "TERM", tname], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _tout, terr = tproc.communicate(timeout=30)
+    require(tproc.returncode == 0,
+            f"protocol-template-sigterm exited {tproc.returncode}; stderr={terr.decode('utf-8', 'replace')[:400]}")
+    tsig = json.loads((tsig_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(tsig["stop_reason"] == "cancelled" and tsig["budget_reached"] is False,
+            f"template SIGTERM: stop_reason={tsig['stop_reason']}")
+    require(tsig["test_case_count"] >= seen, f"template SIGTERM: {tsig['test_case_count']} cases, saw {seen}")
+    tsum = json.loads((tsig_out / "results/protocol-fuzzing/raw/boofuzz-results/campaign-summary.json").read_bytes())
+    require(tsum["stopped_early"] is True and tsum["status"] == "ok", f"template SIGTERM summary: {tsum}")
+    require(_heartbeats(hb_dir / "sigterm.jsonl")[-1]["state"] == "cancelled", "template SIGTERM: no final heartbeat")
+    verify_artifacts(tsig_out, tsig_job)
+    summary["protocol_template_sigterm"] = {"test_case_count": tsig["test_case_count"]}
+
+    # 20. A target that dies mid-campaign: at the budget the session still stops in time.
+    ws = work / "proto-template-ws"
+    ws.mkdir(mode=0o700)
+    (ws / "dying_target.py").write_bytes(DYING_TARGET.encode("utf-8"))
+    (ws / "no_hook.py").write_bytes(NO_HOOK_CAMPAIGN.encode("utf-8"))
+    ws_mount = ["-v", f"{ws}:/workspace:ro,Z"]
+    die_out, _die_rep, _ = _run_case(
+        "protocol-template-dead-target",
+        engine,
+        image,
+        out_root,
+        ws_mount,
+        ["run", "--campaign", template, "--target-script", "dying_target.py", "--max-cases", "0", "--timeout", "10"],
+        expect_exit=0,
+    )
+    die = json.loads((die_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(die["stop_reason"] == "completed" and die["budget_reached"] is True and die["test_case_count"] > 0,
+            f"dead-target run: {die['stop_reason']}, {die['test_case_count']} cases")
+    require(die["duration_seconds"] < 10 + 8, f"dead-target run took {die['duration_seconds']}s")
+    summary["protocol_template_dead_target"] = {"test_case_count": die["test_case_count"],
+                                                "duration_seconds": die["duration_seconds"]}
+
+    # 21. A script without define_campaign is refused, with a final heartbeat that names the error.
+    _nh_out, nh_rep, _ = _run_case(
+        "protocol-no-hook",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        ["run", "--campaign", "no_hook.py", "--target-script", stand_in,
+         "--heartbeat-file", "/hb/nohook.jsonl"],
+        expect_exit=1,
+    )
+    require(nh_rep.get("error_code") == "CAMPAIGN_HOOK_MISSING", f"expected CAMPAIGN_HOOK_MISSING, got {nh_rep}")
+    nh_hb = _heartbeats(hb_dir / "nohook.jsonl")
+    require(nh_hb and nh_hb[-1]["state"] == "error" and nh_hb[-1].get("error_code") == "CAMPAIGN_HOOK_MISSING",
+            "no-hook run: final heartbeat does not name the error")
 
 
 def _make_writable_and_retry(_func, path, _exc_info) -> None:
