@@ -189,5 +189,6 @@ image's packages, with their module metadata, in a local `file://` repository, a
 - builds both again with network access, but with a package that the public mirrors have and the local repository
   lacks or excludes. Both builds must stop with `Unable to find a match`: the public mirrors were not used.
 
-Not tested: a real mirror over HTTPS with a CA file or a password, a push to and pull from a local registry, Podman,
-and SELinux in enforcing mode.
+By hand, rootful Podman 4.9 in a privileged container built the build image the same way, with `--network=none`, and
+gave the same package list. Not tested: a real mirror over HTTPS with a CA file or a password, a push to and pull from
+a local registry, rootless Podman, the project image with Podman, and SELinux in enforcing mode.
