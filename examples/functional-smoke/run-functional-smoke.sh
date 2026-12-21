@@ -400,9 +400,11 @@ assert_contract osv-scanner "${OUT_DIR}/osv-scanner"
 
 log "Image scanner executes Grype offline"
 mkdir -p "${OUT_DIR}/image-scanner"
-# 0 means Grype scanned. 20 means it did not, for example because the baked
-# database is more than 90 days old; the job report gives the reason. After
-# 35 days it still scans and the job report has a warning.
+# The fixture's requirements.txt pins requests 2.31.0, which has known
+# advisories, so it must give the findings code 10. 0 is a clean scan. 20 means
+# Grype did not scan, for example because the baked database is more than 90
+# days old; the job report gives the reason. After 35 days it still scans and
+# the job report has a warning.
 set +e
 docker run --rm --network none \
     -e JOB_ID=functional-image-scanner \
@@ -415,12 +417,12 @@ docker run --rm --network none \
     "$(image image-scanner)"
 scanner_status=$?
 set -e
-if [[ "${scanner_status}" != 0 ]]; then
+if [[ "${scanner_status}" != 10 ]]; then
     scanner_reason="$(docker run --rm --network none \
         -v "${OUT_DIR}/image-scanner:/check:ro" \
         "$(image base)" \
         python3 -c "import json; print(json.load(open('/check/job-report.json')).get('reason', ''))" 2>/dev/null || true)"
-    fail "image-scanner exited ${scanner_status}; expected 0 (20 means Grype did not scan): ${scanner_reason:-no reason in the job report}"
+    fail "image-scanner exited ${scanner_status}; expected 10 for the fixture's requests 2.31.0 (20 means Grype did not scan): ${scanner_reason:-no reason in the job report}"
 fi
 finalize_artifacts image-scanner "${OUT_DIR}/image-scanner"
 assert_contract image-scanner "${OUT_DIR}/image-scanner"

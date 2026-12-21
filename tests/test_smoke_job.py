@@ -188,6 +188,25 @@ def test_expected_failures_need_their_own_evidence(tmp_path):
         smoke.check_fixture("osv-scanner", tmp_path, osv)
     assert smoke.expected_exit_code("osv-scanner") == 10 and "osv-scanner" in smoke.EXPECTED_FAILURES
 
+    grype = tmp_path / "results/image-scanner/raw/grype.json"
+    grype.parent.mkdir(parents=True)
+    match = {"artifact": {"name": "requests", "version": "2.31.0"}, "vulnerability": {"id": "GHSA-9wx4-h78v-vm56"}}
+    grype.write_text(json.dumps({"matches": [match]}), encoding="utf-8")
+    (grype.parent.parent / "tool-result.json").write_text(json.dumps({"summary": {"total": 1}}), encoding="utf-8")
+    scanner = {"exit_code": 10, "finding_count": 1, "grype_db_freshness": "ok"}
+    smoke.check_fixture("image-scanner", tmp_path, scanner)
+    smoke.check_fixture("image-scanner", tmp_path, {**scanner, "grype_db_freshness": "warn"})
+    for changed in ({"exit_code": 0}, {"exit_code": 20}, {"finding_count": 2}):
+        with pytest.raises(ValueError, match="expected"):
+            smoke.check_fixture("image-scanner", tmp_path, {**scanner, **changed})
+    with pytest.raises(ValueError, match="usable database"):
+        smoke.check_fixture("image-scanner", tmp_path, {**scanner, "grype_db_freshness": "too_old"})
+    match["artifact"]["version"] = "2.32.4"
+    grype.write_text(json.dumps({"matches": [match]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="requests 2.31.0"):
+        smoke.check_fixture("image-scanner", tmp_path, scanner)
+    assert smoke.expected_exit_code("image-scanner") == 10 and "image-scanner" in smoke.EXPECTED_FAILURES
+
     result = tmp_path / "results/replay-runner/normalized/replay-result.json"
     result.parent.mkdir(parents=True)
     report = {"crashes_total": 1, "crashes_reproduced": 1}
