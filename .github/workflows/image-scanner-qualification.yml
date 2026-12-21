@@ -1,0 +1,36 @@
+name: Image scanner qualification
+
+on:
+  # Nightly on the default branch, staggered with the other qualifications. Times are UTC.
+  schedule:
+    - cron: '53 3 * * *' # 03:53
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .gitattributes
+      - .github/ci/qualify-image-scanner.sh
+      - .github/workflows/image-scanner-qualification.yml
+      - common/**
+      - images/base/**
+      - images/image-scanner/**
+      - schemas/**
+
+permissions: {}
+
+concurrency:
+  group: image-scanner-qualification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  image-scanner:
+    name: Image scanner build and offline scans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image and check clean, findings and did-not-scan results
+        run: bash .github/ci/qualify-image-scanner.sh
