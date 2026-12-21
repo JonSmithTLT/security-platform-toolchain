@@ -35,12 +35,14 @@ def expect(report, **fields):
 
 
 # These fixtures deliberately produce failed jobs.
-EXPECTED_FAILURES = ("secrets", "replay-runner", "osv-scanner")
+EXPECTED_FAILURES = ("secrets", "replay-runner", "osv-scanner", "image-scanner")
+# These wrappers exit 10 on findings, and their fixtures have findings.
+FINDINGS_EXIT = ("secrets", "osv-scanner", "image-scanner")
 
 
 def expected_exit_code(name):
-    # The secrets and osv-scanner wrappers exit 10 on findings. Every other fixture exits 0.
-    return 10 if name in ("secrets", "osv-scanner") else 0
+    # Every other fixture exits 0.
+    return 10 if name in FINDINGS_EXIT else 0
 
 
 def check_report(path, job_id, tool, status, exit_code=0):
@@ -70,6 +72,17 @@ def check_fixture(name, root, report):
         expect(finding, rule_id="SPT-SMOKE-0001", severity="high", location={"file": "requirements.txt"})
         expect(report, exit_code=10, osv_scanner_exit_code=1, package_count=1, affected_package_count=1,
                vulnerability_count=1, db_layout="osv-scanner", db_ecosystems="PyPI")
+    elif name == "image-scanner":
+        # The fixture's requirements.txt pins requests 2.31.0, which has known advisories.
+        matches = read(root / "results/image-scanner/raw/grype.json")["matches"]
+        require(isinstance(matches, list) and any(
+            match["artifact"]["name"] == "requests" and match["artifact"]["version"] == "2.31.0"
+            for match in matches
+        ), "missing the expected requests 2.31.0 match")
+        result = read(root / "results/image-scanner/tool-result.json")
+        expect(result["summary"], total=len(matches))
+        expect(report, exit_code=10, finding_count=len(matches))
+        require(report.get("grype_db_freshness") in ("ok", "warn"), "the job report does not name a usable database")
     elif name == "diff-impact":
         impact = read(root / "results/diff-impact/raw/impact.json")
         names = impact["changed_files"]

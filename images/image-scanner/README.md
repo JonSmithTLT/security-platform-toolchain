@@ -6,7 +6,8 @@ runtime. Before each scan it checks how old the database is.
 
 To check the build image for fixes every month, with a database carried
 separately, follow [Check a build image for fixes offline](../../docs/tasks/vulnerability-check.md).
-Run `grype` directly, as that guide does, when you need a pass or fail answer.
+The wrapper exits 10 on any match. Run `grype` directly, as that guide does,
+when only fixable or high rows should fail.
 
 ## Environment variables
 
@@ -50,9 +51,23 @@ gives the commands.
 
 | Code | Job report `status` | Meaning |
 |------|---------------------|---------|
-| `0` | `success` | Scanned. Matches, if any, are counted in `finding_count`. |
-| `0` | `failure` | Scanned, and a `GRYPE_FAIL_ON_SEVERITY` threshold was met. |
+| `0` | `success` | Scanned; no matches |
+| `10` | `failure` | Scanned; at least one match. `finding_count` says how many. |
 | `20` | `error` | Did not scan. `reason` says why. |
+
+The job report has the same code in `exit_code`. Gate on the exit code, as for
+the secrets and osv-scanner images.
+
+Every match counts, whatever its severity and whether it has a fix: a single
+`Negligible` row, or one with no fix yet, gives 10. To act only on some rows,
+read `results.summary` and `results.fixable`, or run Grype directly with
+`--only-fixed --fail-on high` as the
+[guide](../../docs/tasks/vulnerability-check.md#run-the-check) does.
+`GRYPE_FAIL_ON_SEVERITY` does not change the exit code or the status.
+
+A target in which Grype finds no packages also gives 0: an empty folder, or
+files with static libraries only. Grype reports no matches, and the wrapper
+cannot tell that from a clean scan.
 
 The image gives 20 when the database is too old, missing or has no readable
 date, when Grype fails, for example because the target cannot be read, and when
@@ -60,7 +75,8 @@ date, when Grype fails, for example because the target cannot be read, and when
 `reason` starts with the problem and quotes Grype's own error, cut to 300
 characters. The full output is in `logs/image-scanner.log`. On 20 there is no
 `finding_count` and no `raw/grype.json`, and `tool-result.json` has
-`"status": "error"` and the same `reason`.
+`"status": "error"` and the same `reason`. An unexpected stop of the wrapper
+also gives 20, never 0 or 10.
 
 Treat any other non-zero code, such as Docker's 125, as "did not scan".
 
@@ -77,6 +93,7 @@ Every job report names the database, once its date could be read, also on 20:
 | `grype_db_checksum` | `xxh64:31d98b27c9394067` | The checksum Grype recorded when it imported the database. The wrapper does not check it again. |
 | `grype_db_archive_sha256` | `62f8dd...` | The sha256 of the archive it came from, when known: for a database imported with `import-grype-db`, and for the baked one |
 | `warning` | | Only over the warning limit |
+| `exit_code` | `10` | The wrapper's exit code: 0, 10 or 20 |
 | `finding_count`, `fixable_count` | `976`, `0` | All matches, and those with a fix. Only when Grype scanned. |
 
 `results` (also in `results/image-scanner/tool-result.json`) holds the same
@@ -93,6 +110,32 @@ facts:
 `raw/grype-db-status.json`.
 
 ## Changes for callers
+
+### Exit 10 on findings
+
+This is a breaking change for anyone who runs the wrapper and reads its exit
+code.
+
+| | Before | Now |
+|---|---|---|
+| Scanned, no matches | 0, `success` | 0, `success` |
+| Scanned, matches | 0, `success` | 10, `failure` |
+| Matches over a `GRYPE_FAIL_ON_SEVERITY` threshold | 0, `failure` | 10, `failure` |
+| Did not scan | 20, `error` | 20, `error` |
+| `exit_code` in the job report | Only on 20 | Always |
+| The wrapper stops unexpectedly | Usually 1, no report | 20, `error`, a `reason` |
+
+Migration:
+
+- A caller that treats any non-zero code as a failure now fails when Grype
+  finds anything. Handle 10 and 20 separately: 10 is a result, 20 is not.
+  For example, `case $? in 0|10) ;; *) exit 1 ;; esac`.
+- A caller that read `status` or `finding_count` to find matches can read the
+  exit code instead. Both fields are still written.
+- Remove `GRYPE_FAIL_ON_SEVERITY` if you set it for the wrapper: it no longer
+  changes the result.
+
+### Database age check
 
 These changed with the database age check:
 
@@ -120,9 +163,11 @@ build date, and 1 on any problem.
 
 ## What to know before relying on it
 
-- **The wrapper is not a gate.** `run-image-scanner` exits 0 with findings and
-  reports `"status": "success"`. Read `finding_count` and `results.fixable`, or
-  run Grype directly with `--fail-on` as the guide does.
+- **Every match fails.** `run-image-scanner` exits 10 on any match, also on
+  rows with no fix and on `Negligible` rows. A build image nearly always has
+  such rows, so expect 10. For a pass or fail answer on fixable rows, read
+  `results.fixable`, or run Grype directly with `--only-fixed --fail-on` as the
+  guide does.
 - **Static libraries are not seen.** A library linked into your own files has
   no package record, and Grype prints `No vulnerabilities found`. Check a
   [hand-kept list](../../docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)

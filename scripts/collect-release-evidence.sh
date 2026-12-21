@@ -128,15 +128,29 @@ PY
             -v "${ROOT_DIR}/${image_dir}/sbom:/artifacts" \
             "${REGISTRY}/spt-sbom:${TAG}"
 
-    # Exit 20 means Grype did not scan, for example because its database is
-    # more than 90 days old. It is recorded as failed with that code. Each
-    # job report names the database's build date and age.
-    run_evidence "grype ${safe_image}" \
-        docker run --rm "${docker_sock_args[@]}" \
-            -e IMAGE_SCAN_TARGET="${image_ref}" \
-            -e ARTIFACTS_DIR=/artifacts \
-            -v "${ROOT_DIR}/${image_dir}/grype:/artifacts" \
-            "${REGISTRY}/spt-image-scanner:${TAG}"
+    # Exit 10 means Grype matched vulnerabilities, which are recorded as
+    # evidence. Exit 20 means Grype did not scan, for example because its
+    # database is more than 90 days old: that and any other code but 0 failed.
+    # Each job report names the database's build date and age.
+    grype_name="grype ${safe_image}"
+    grype_command="docker run spt-image-scanner on ${image_ref}"
+    printf '==> %s\n' "${grype_name}"
+    grype_status=0
+    docker run --rm "${docker_sock_args[@]}" \
+        -e IMAGE_SCAN_TARGET="${image_ref}" \
+        -e ARTIFACTS_DIR=/artifacts \
+        -v "${ROOT_DIR}/${image_dir}/grype:/artifacts" \
+        "${REGISTRY}/spt-image-scanner:${TAG}" || grype_status=$?
+    case "${grype_status}" in
+        0)  record_event "${grype_name}" "success" "${grype_command}" ;;
+        10) record_event "${grype_name}" "success" "${grype_command}" \
+                "exit_code=10: findings recorded in images/${safe_image}/grype/job-report.json" ;;
+        *)  record_event "${grype_name}" "failed" "${grype_command}" "exit_code=${grype_status}"
+            if [[ "${STRICT_RELEASE_EVIDENCE}" == "1" ]]; then
+                exit "${grype_status}"
+            fi
+            ;;
+    esac
 done
 
 # Scan a clean export of HEAD with the repository's own gitleaks policy. The

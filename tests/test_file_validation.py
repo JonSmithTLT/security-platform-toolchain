@@ -272,3 +272,29 @@ def test_osv_smoke_needs_the_findings_exit_code(tmp_path, installed, code, valid
     installed("emit-artifact-manifest", root, "functional-osv-scanner")
     summary = validate(root, tmp_path / "out", "--smoke", "osv-scanner", code=0 if valid else 1)
     assert bool(summary["contract_errors"]) is not valid
+
+
+def scanner_producer(root, code, status="failure", version="2.31.0"):
+    result = dict(schema_version="1.0.0", tool="image-scanner", findings=[],
+                  summary=dict(total=1, critical=0, high=0, medium=1, low=0, info=0))
+    producer(root, "functional-image-scanner", "image-scanner", primary=False, status=status, exit_code=code,
+             finding_count=1, fixable_count=1, grype_db_freshness="ok", results=result)
+    write(root / "results/image-scanner/tool-result.json", result)
+    write(root / "results/image-scanner/raw/grype.json",
+          {"matches": [{"artifact": {"name": "requests", "version": version},
+                        "vulnerability": {"id": "GHSA-9wx4-h78v-vm56", "severity": "Medium"}}]})
+
+
+@pytest.mark.parametrize("code,status,version,valid", [
+    (10, "failure", "2.31.0", True),
+    (0, "failure", "2.31.0", False),
+    (0, "success", "2.31.0", False),
+    (20, "failure", "2.31.0", False),
+    (10, "failure", "2.32.4", False),
+])
+def test_image_scanner_smoke_needs_the_findings_exit_code(tmp_path, installed, code, status, version, valid):
+    root = tmp_path / "incoming"
+    scanner_producer(root, code, status, version)
+    installed("emit-artifact-manifest", root, "functional-image-scanner")
+    summary = validate(root, tmp_path / "out", "--smoke", "image-scanner", code=0 if valid else 1)
+    assert bool(summary["contract_errors"]) is not valid

@@ -92,11 +92,13 @@ as a polished production distribution.
 
 - The sbom wrapper exits 0 even when Syft fails. Read `status` in
   `job-report.json`.
-- The image-scanner wrapper exits 0 with `"status": "success"` when Grype finds
-  vulnerabilities. The exit code does not tell whether anything was found:
-  read `finding_count` and `results.fixable`, or run Grype directly with
-  `--fail-on` as in
+- The image-scanner wrapper exits 10 on any Grype match, whatever its severity
+  and whether it has a fix. A build image nearly always gives 10. For an
+  answer on fixable rows only, read `results.fixable`, or run Grype directly
+  with `--only-fixed --fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
+- The image-scanner wrapper exits 0 when Grype finds no packages, for example
+  in an empty folder. It cannot tell that from a clean scan.
 - The Grype database must come across once a month. The image-scanner wrapper
   warns when it is over 35 days old and does not scan (exit 20) when it is over
   90 days old, including the database baked into the image. The warning is the
