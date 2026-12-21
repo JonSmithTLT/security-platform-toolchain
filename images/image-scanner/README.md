@@ -164,8 +164,8 @@ build date, and 1 on any problem.
 ## What to know before relying on it
 
 - **Every match fails.** `run-image-scanner` exits 10 on any match, also on
-  rows with no fix and on `Negligible` rows. A build image always has such
-  rows, so expect 10. For a pass or fail answer on fixable rows, read
+  rows with no fix and on `Negligible` rows. A build image nearly always has
+  such rows, so expect 10. For a pass or fail answer on fixable rows, read
   `results.fixable`, or run Grype directly with `--only-fixed --fail-on` as the
   guide does.
 - **Static libraries are not seen.** A library linked into your own files has
