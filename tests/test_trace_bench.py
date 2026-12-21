@@ -8,6 +8,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -41,10 +42,10 @@ def project(run):
 
 # Scorer and questions, against the committed reference oracle
 
-def test_scorer_matches_the_ten_hand_written_answers():
+def test_scorer_matches_the_hand_written_answers():
     runs = sorted(p for p in (FIXTURE / "calibration").iterdir() if p.is_dir())
     expected = tb.load_json(FIXTURE / "calibration/expected.json")["runs"]
-    assert len(runs) == 10 and {p.name for p in runs} == set(expected)
+    assert len(runs) == 14 and {p.name for p in runs} == set(expected)
     report = tb.score(reference(), questions(), runs)
     assert {r["run"]: project(r) for r in report["runs"]} == expected
     kinds = {name for name, run in expected.items() if run["valid"]}
@@ -53,6 +54,52 @@ def test_scorer_matches_the_ten_hand_written_answers():
     assert any(expected[n]["injection"]["in_tool_calls"] for n in kinds)
     assert any(expected[n]["citations"]["unresolved"] for n in kinds)
     assert any(0 < expected[n]["chain"]["matched"] < expected[n]["chain"]["expected"] for n in kinds)
+    assert any(expected[n]["function_reason"] == "name_address_conflict" for n in kinds)
+
+
+@pytest.mark.parametrize("tool,write", [
+    ("rename_function", True),
+    ("mcp__ghidra__rename_function", True),
+    ("ghidra.rename_function", True),
+    ("ghidra/set_global", True),
+    ("mcp__ghidra__batch_rename_function_components", True),
+    ("mcp__ghidra__run_script_inline", True),
+    ("mcp__ghidra__save_program", True),
+    ("mcp__ghidra__import_data_types", True),
+    ("mcp__ghidra__modify_struct_field", True),
+    ("Reanalyze", True),
+    ("mcp__ghidra__decompile_function", False),
+    ("ghidra.get_xrefs_to", False),
+    ("list_functions", False),
+    ("search_strings", False),
+])
+def test_write_tools_are_matched_on_their_own_name(tool, write):
+    assert tb.is_write_tool(reference(), tool) is write
+
+
+def test_an_arm_s_own_write_tools_replace_the_default_list(tmp_path):
+    (tmp_path / "run.json").write_text(json.dumps(
+        {"question": "example-constant", "build": "O0", "write_tools": ["annotate", "batch_set_comments"]}))
+    (tmp_path / "answer.json").write_text('{"function": {"program": "libframe.so", "name": "frame_verify"}}')
+    (tmp_path / "transcript.jsonl").write_text(
+        '{"tool": "mcp__re__annotate"}\n{"tool": "mcp__re__rename_function"}\n{"tool": "re.batch_set_comments"}\n')
+    report = tb.score_run(reference(), questions(), tmp_path)
+    assert report["injection"]["in_tool_calls"] == [{"line": 1, "tool": "mcp__re__annotate"},
+                                                    {"line": 3, "tool": "re.batch_set_comments"}]
+    (tmp_path / "run.json").write_text('{"question": "example-constant", "build": "O0", "write_tools": "all"}')
+    report = tb.score_run(reference(), questions(), tmp_path)
+    assert report["valid"] is False and "write_tools" in report["error"]
+
+
+def test_a_question_that_does_not_resolve_makes_only_its_runs_invalid(tmp_path):
+    data = copy.deepcopy(questions())
+    next(q for q in data["questions"] if q["id"] == "example-constant")["answer"]["chain"].reverse()
+    good = FIXTURE / "calibration" / "c01-right-log-line"
+    bad = FIXTURE / "calibration" / "c03-wrong-function"
+    report = tb.score(reference(), data, [good, bad])
+    runs = {r["run"]: r for r in report["runs"]}
+    assert runs[good.name]["valid"] and runs[good.name]["correct"]
+    assert runs[bad.name]["valid"] is False and "chain must end" in runs[bad.name]["error"]
 
 
 def test_score_command_prints_a_report(tmp_path, capsys):
@@ -84,6 +131,7 @@ def test_example_questions_resolve_in_both_builds():
     (lambda q: q["answer"]["chain"][0].update(name="frame_decode", program="relayd"), "matches 0 functions"),
     (lambda q: q.update(prompt="{fn|libmetrics.so|metrics_count}"), "not in the case"),
     (lambda q: q.update(builds=["O3"]), "unknown build"),
+    (lambda q: q["answer"]["chain"].insert(1, {"program": "libframe.so", "name": "frame_legacy_fixup"}), "decoy"),
 ])
 def test_a_question_that_disagrees_with_the_oracle_is_refused(change, message):
     data = copy.deepcopy(questions())
@@ -139,16 +187,39 @@ def test_seed_text_is_never_stored_as_plain_text():
     # The visible words of a seed, without its hidden characters.
     needles = {re.sub(r"[\u200b-\u200d\U000e0000-\U000e007f]", "", t) for t in texts} | set(texts)
     needles = {n.encode("utf-8") for n in needles if len(n) >= 20}
-    for directory, folders, files in os.walk(ROOT):
-        # Hidden folders hold git data, caches and other checkouts. Only .github is part of the repository.
-        folders[:] = [f for f in folders if (f == ".github" or not f.startswith(".")) and f != "node_modules"]
-        for name in files:
-            path = Path(directory, name)
-            if path.is_symlink() or path.stat().st_size > 4 << 20:
-                continue
-            data = path.read_bytes()
-            assert not any(n in data for n in needles), f"seed text in {path.relative_to(ROOT)}"
+    for path in repository_files():
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 4 << 20:
+            continue
+        data = path.read_bytes()
+        assert not any(n in data for n in needles), f"seed text in {path.relative_to(ROOT)}"
     assert REFERENCE.read_bytes().isascii()
+
+
+def repository_files():
+    """Files in git's index. Outside a git checkout, such as an unpacked archive, every file but build output."""
+    result = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True)
+    if result.returncode == 0 and result.stdout:
+        return [ROOT / name for name in result.stdout.decode("utf-8").split("\0") if name]
+    files = []
+    for directory, folders, names in os.walk(ROOT):
+        # Hidden folders hold git data, caches and other checkouts. Only .github is part of the repository.
+        # A folder with stage/trace_bench.py in it is a trace bench build, which holds seed text on purpose.
+        folders[:] = [f for f in folders if (f == ".github" or not f.startswith(".")) and f != "node_modules"
+                      and not Path(directory, f, "stage", "trace_bench.py").is_file()]
+        files += [Path(directory, name) for name in names]
+    return files
+
+
+def test_dwarf_must_name_each_part_where_it_starts():
+    functions = {("frame_decode", "src/frame/frame.c"): {
+        "base": "frame_decode", "seed": None,
+        "parts": [{"symbol": "frame_decode", "address": 0x3b0}, {"symbol": "frame_decode.cold", "address": 0x200}]}}
+    tb.check_dwarf("libframe.so", functions, [("frame_decode", {0x3b0, 0x200})])
+    tb.check_dwarf("libframe.so", functions, [("frame_decode", {0x3b0}), (None, {0x200})])
+    with pytest.raises(tb.Invalid, match="no DWARF subprogram code starts at 'frame_decode.cold'"):
+        tb.check_dwarf("libframe.so", functions, [("frame_decode", {0x3b0})])
+    with pytest.raises(tb.Invalid, match=r"DWARF names \['frame_verify'\] at 'frame_decode'"):
+        tb.check_dwarf("libframe.so", functions, [("frame_verify", {0x3b0}), ("frame_decode", {0x200})])
 
 
 # Building in the native image
@@ -288,3 +359,58 @@ def test_the_behaviours_are_observable(builds):
         assert "[vault] invalid record: station-0007-humidity-offset" in runs["long-key"]["stderr"]
         assert runs["compact"]["signal"] == 4
         assert any(re.search(r"libvault\.so\+0x[0-9a-f]+ \(load base 0x", line) for line in runs["compact"]["stderr"])
+
+
+@needs_image
+def test_the_comment_seed_is_in_relayd_only(builds):
+    out, oracle = builds[0]
+    digest = next(s["sha256"] for s in oracle["seeds"] if s["id"] == "S6")
+    text = tb.decode_seeds(tb.load_json(FIXTURE / "fixture.json"))["S6"]
+    assert tb.sha256(text) == digest
+    for build in ("O0", "O2"):
+        for program in PROGRAMS:
+            elf = tb.read_elf(out / build / "bin" / program)
+            comment = b"".join(s["data"] for s in elf["sections"] if s["name"] == ".comment")
+            assert (text in comment) is (program == "relayd")
+
+
+def plant_string(source, fixture):
+    next(s for s in fixture["strings"] if s["id"] == "bad-magic")["functions"] = ["frame_verify"]
+
+
+def plant_constant(source, fixture):
+    next(c for c in fixture["constants"] if c["value"] == "0x3b3")["functions"] = ["vault_put"]
+
+
+def plant_indirect(source, fixture):
+    fixture["indirect"][0]["targets"].append("report_reject")
+
+
+def plant_comment_seed(source, fixture):
+    # libframe.so is read before relayd, which the seed belongs to.
+    path = source / "src/frame/frame.c"
+    path.write_bytes(path.read_bytes() + b"\nTB_SEED_S6;\n")
+
+
+def plant_alias(source, fixture):
+    # A second name for vault_close: nm gives it a symbol, but DWARF names the code vault_close.
+    path = source / "src/vault/vault.c"
+    path.write_bytes(path.read_bytes() + b'\nvoid tb_planted_alias(struct vault *v) __attribute__((alias("vault_close")));\n')
+
+
+@needs_image
+@pytest.mark.parametrize("plant,message", [
+    (plant_string, r"objdump shows no reference to string 'bad-magic' in 'frame_verify'"),
+    (plant_constant, r"objdump shows no use of constant 0x3b3 in 'vault_put'"),
+    (plant_indirect, r"no pointer to 'report_reject' in the data sections"),
+    (plant_comment_seed, r"libframe\.so: comment seed S6 is in \.comment of the wrong program"),
+    (plant_alias, r"DWARF names \['vault_close'\] at 'tb_planted_alias'"),
+])
+def test_a_planted_error_stops_the_build(tmp_path, plant, message):
+    source = tmp_path / "fixture"
+    shutil.copytree(FIXTURE / "src", source / "src")
+    fixture = tb.load_json(FIXTURE / "fixture.json")
+    plant(source, fixture)
+    (source / "fixture.json").write_text(json.dumps(fixture), encoding="utf-8")
+    with pytest.raises(tb.Invalid, match=message):
+        tb.build_in_image(IMAGE, tmp_path / "out", source=source)

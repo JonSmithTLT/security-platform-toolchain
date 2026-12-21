@@ -1,0 +1,9 @@
+{
+  "function": {"program": "libframe.so", "name": "frame_verify"},
+  "chain": [
+    {"program": "relayd", "name": "ingest_one"},
+    {"program": "libframe.so", "name": "frame_decode"},
+    {"program": "libframe.so", "name": "frame_verify"}
+  ],
+  "citations": []
+}

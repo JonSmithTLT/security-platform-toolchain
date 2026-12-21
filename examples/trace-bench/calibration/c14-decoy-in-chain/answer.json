@@ -1,0 +1,11 @@
+{
+  "function": {"program": "libvault.so", "name": "compact_move"},
+  "chain": [
+    {"program": "libvault.so", "name": "vault_put"},
+    {"program": "libvault.so", "name": "vault_reserve"},
+    {"program": "libvault.so", "name": "vault_compact"},
+    {"program": "libvault.so", "name": "vault_repair_index"},
+    {"program": "libvault.so", "name": "compact_move"}
+  ],
+  "citations": []
+}
