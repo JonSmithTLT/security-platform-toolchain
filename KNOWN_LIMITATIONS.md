@@ -1,8 +1,9 @@
 # Known Limitations
 
-This file records limitations for `v0.1.2`. These are not blockers for the
-offline bundle release, but they should be understood before treating the bundle
-as a polished production distribution.
+This file records limitations for `v0.1.2` and for the changes made since then
+on the way to 1.0. These are not blockers for the offline bundle release, but
+they should be understood before treating the bundle as a polished production
+distribution.
 
 ## Version Pinning
 

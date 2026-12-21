@@ -1,6 +1,6 @@
 # Rocky Linux 8.10 QA (`qa-native` and `qa-protocol`)
 
-Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA workflows (IDs `25`–`29`) without altering any legacy Dockerfiles or the 32-name `Makefile` default:
+Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA workflows (IDs `25`–`29`) without altering any legacy Dockerfiles or the 31-name `Makefile` default:
 
 | Image | Recipe | Covers | Key contents |
 |---|---|---|---|
@@ -119,4 +119,4 @@ Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"grace
 
 ## Legacy hold
 
-All five legacy Ubuntu Dockerfiles (`images/fuzzing/Dockerfile`, `images/protocol-fuzzing/Dockerfile`, `images/crash-triage/Dockerfile`, `images/replay-runner/Dockerfile`, `images/corpus-tools/Dockerfile`) and all 32 `Makefile` entries remain intact until explicit retirement approval.
+All five legacy Ubuntu Dockerfiles (`images/fuzzing/Dockerfile`, `images/protocol-fuzzing/Dockerfile`, `images/crash-triage/Dockerfile`, `images/replay-runner/Dockerfile`, `images/corpus-tools/Dockerfile`) and all 31 `Makefile` entries remain intact until explicit retirement approval.
