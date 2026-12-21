@@ -177,6 +177,7 @@ def main(argv=None):
         return 2
     for finding in findings:
         print(finding)
+    sys.stdout.flush()
     if findings:
         print(f"{len(findings)} hidden or invalid characters. Remove them; see docs/architecture/repository.md.",
               file=sys.stderr)
