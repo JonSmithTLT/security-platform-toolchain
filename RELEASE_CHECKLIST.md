@@ -67,6 +67,9 @@ iteration.
 `make release-evidence` collects the self-scan dossier under
 `artifacts/release-evidence/$TAG/`: image SBOMs, Grype scans, repo secret/OSV
 scans, tool inventories, image sizes, checksums, and an artifact manifest.
+Grype findings in an image (exit 10) are recorded as evidence; review
+`images/spt-<image>/grype/job-report.json`. A Grype scan that did not run
+(exit 20), for example with a database over 90 days old, fails.
 The secret scan reads a clean export of `HEAD` with `.github/ci/gitleaks.toml`.
 Findings are recorded as evidence; review `repo/secrets/job-report.json` and
 the redacted report before sign-off. A scan that did not complete fails.

@@ -50,7 +50,7 @@ identity, and final deduplication belong in platform/importer contracts.
 
 ### Tier 2 — High-value capabilities, after release discipline is solid
 
-- [x] **Platform self-scanning release evidence** — `make release-evidence` collects SBOM per image, Grype scan per image, OSV scan (exit 0 clean, 10 findings, 20 did not scan), secret scan, image size table, tool inventory, checksums, artifact manifest, and a release evidence summary
+- [x] **Platform self-scanning release evidence** — `make release-evidence` collects SBOM per image, Grype scan per image and OSV scan (each exit 0 clean, 10 findings, 20 did not scan), secret scan, image size table, tool inventory, checksums, artifact manifest, and a release evidence summary
 - [x] **Image metadata contract** — require standard OCI labels for source
   repo/ref, tool versions, wheelhouse group, license hints, build timestamp,
   and SPT schema version; feeds inventory, release notes, and drift reports
