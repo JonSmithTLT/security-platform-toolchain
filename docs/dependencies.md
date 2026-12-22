@@ -82,6 +82,27 @@ Run the report locally from the repository root (it needs network access):
 python3 scripts/version_currency.py
 ```
 
+## Refresh the Python wheel locks
+
+[`scripts/lock_wheels.py`](../scripts/lock_wheels.py) resolves every `requirements/py3XX/*.in` group for
+CPython on Rocky Linux 8 (glibc 2.28, x86-64). It writes one lock per group and
+the ledger `requirements/py3XX-wheels.sha256`, which names one exact wheel and its
+SHA-256 for every pin. It installs nothing and accepts wheels only, so no package code runs.
+
+The script fixes the resolver version, the Python patch release and a cutoff date.
+The same inputs give the same bytes. To refresh, on a connected Linux x86-64 host with Python 3.11:
+
+1. Set `CUTOFF` to at least seven days ago. If a security fix is newer, name the
+   package, its own cutoff and the advisory in `LATER`. The lock records both.
+2. Run `make python-wheel-locks`. If a group fails, no file changes.
+3. Run `make python-wheel-locks-check`. It needs no network. It fails if an input,
+   a lock and the ledger no longer agree, for example after a hand edit.
+4. Read the lock diff for added packages and new majors. Check the pins for
+   advisories, then install each group offline on the target.
+
+Give a version cap in a `.in` file a comment with its reason. The resolver already
+passes over releases without a usable wheel, so a missing wheel is not a reason.
+
 ## Before merging
 
 1. Read the manifest and lock changes together. Check for unintended changes

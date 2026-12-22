@@ -115,7 +115,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
 	functional-smoke smoke-honggfuzz data-bundle-smoke offline-egress-audit \
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
     python-runtime python-runtime-offline python-jobs-offline \
-    python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
+    python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
     frontend-npm-fetch frontend-node-toolchain frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
 	data-fetch data-fetch-quick data-fetch-full data-fetch-grype-db data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
 	cve-index-smoke cve-api \
@@ -318,6 +318,12 @@ python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
 	    --build-arg WHEELHOUSE_IMAGE=$(WHEELHOUSE_IMAGE) \
 	    -t $(PYTHON_RUNTIME_IMAGE) \
 	    -f images/python-runtime/Dockerfile .
+
+python-wheel-locks: ## Resolve every Python wheel group for Rocky 8 and write the locks and checksums (requires internet)
+	@python3.11 -I -B scripts/lock_wheels.py
+
+python-wheel-locks-check: ## Check offline that the wheel inputs, locks and checksums agree
+	@python3.11 -I -B scripts/lock_wheels.py --check
 
 python-wheelhouse-fetch: ## Compile lock files and download CPython 3.11 wheels (requires internet + Docker)
 	@bash data-bundles/fetch/fetch-python-wheels.sh "$(DATA_DIR)"
