@@ -152,6 +152,9 @@ LIBFUZZER_FATAL_MARKERS = (
 )
 AFL_STOP_GRACE_SECONDS = 15.0
 
+# How many runtime errors fuzz-campaign.json lists. It counts them all.
+MAX_RUNTIME_ERRORS = 50
+
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
 
 # triage-log runs a reproduced crash once more under gdb for a debugger backtrace. qa-native ships gdb 17 from
@@ -721,6 +724,16 @@ def _fuzz_findings(engine: str, crashes: list[dict[str, Any]], report: dict[str,
             finding["severity"] = "medium"  # a busy machine can be the reason
         findings.append(finding)
     return findings
+
+
+def _runtime_errors(report: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+    """How many errors the log of a campaign reports that did not stop it, and the first ones."""
+    errors = [event for event in report["events"] if not event["fatal"] and event["same_place_as"] is None]
+    names = ("line", "tool", "crash_type", "kind", "top_frame", "source_location", "crash_key")
+    return (
+        len(errors) + report["events_omitted"] + report["errors_left_out"],
+        [{name: event[name] for name in names} for event in errors[:MAX_RUNTIME_ERRORS]],
+    )
 
 
 def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
@@ -1345,6 +1358,16 @@ def run_fuzz_native(
             file=log_stream,
             flush=True,
         )
+    runtime_error_count, runtime_errors = None, []
+    if engine_report is not None:
+        runtime_error_count, runtime_errors = _runtime_errors(engine_report)
+    if runtime_error_count:
+        print(
+            f"WARNING: runtime errors that did not stop the campaign: {runtime_error_count}. "
+            "See runtime_errors in fuzz-campaign.json.",
+            file=log_stream,
+            flush=True,
+        )
     if findings is not None:
         crashes = json.loads((normalized_dir / "crashes.json").read_text(encoding="utf-8"))["crashes"]
         findings.extend(_fuzz_findings(spec.name, crashes, engine_report))
@@ -1379,6 +1402,8 @@ def run_fuzz_native(
         "exec_count": exec_count,
         "crash_count": crash_count,
         "hang_count": hang_count,
+        "runtime_error_count": runtime_error_count,
+        "runtime_errors": runtime_errors,
         "seed_count_in": seed_count,
         "seed_count_out": corpus_out_count,
         "default_seed_used": default_seed_used,
@@ -1408,6 +1433,8 @@ def run_fuzz_native(
             f"- Executions: {exec_count}",
             f"- Crashes: {crash_count}",
             f"- Hangs: {hang_count}",
+            "- Runtime errors that did not stop the campaign: "
+            + ("not known, AFL++ does not keep the target's output" if runtime_error_count is None else str(runtime_error_count)),
             f"- Seeds in/out: {seed_count}/{corpus_out_count}",
             "",
         ]

@@ -22,6 +22,24 @@
     "exec_count": { "type": "integer", "minimum": 0 },
     "crash_count": { "type": "integer", "minimum": 0 },
     "hang_count": { "type": "integer", "minimum": 0 },
+    "runtime_error_count": { "type": ["integer", "null"], "minimum": 0, "description": "How many errors the target reported without stopping the campaign. UBSan reports each place once. Null if the engine does not keep the output of the target." },
+    "runtime_errors": {
+      "type": "array",
+      "description": "The first 50 of them.",
+      "items": {
+        "type": "object",
+        "required": ["line", "tool", "crash_type", "kind", "crash_key"],
+        "properties": {
+          "line": { "type": "integer", "minimum": 1, "description": "The line of the engine's log." },
+          "tool": { "type": "string", "minLength": 1 },
+          "crash_type": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "minLength": 1 },
+          "top_frame": { "type": "string" },
+          "source_location": { "type": "string" },
+          "crash_key": { "type": "object", "required": ["version", "value", "basis", "kind"], "description": "The crash key of the error. See crash_key in crash-triage.schema.json." }
+        }
+      }
+    },
     "planned_seconds": { "type": "integer", "minimum": 1, "description": "The time budget the campaign was given." },
     "engine_seconds": { "type": "number", "minimum": 0, "description": "How long the engine itself ran." },
     "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, without a cancellation, a run limit or libFuzzer's stop at its first finding." },

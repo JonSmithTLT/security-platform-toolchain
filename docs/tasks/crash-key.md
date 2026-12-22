@@ -125,6 +125,21 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
 - A job that ended with status `error` writes no SARIF file. Nor does `triage-log` for a log without a report. An empty
   SARIF file would say that nothing is wrong.
 
+## Errors that did not stop a campaign
+
+UBSan prints an error and lets the program go on, unless it is built with `-fno-sanitize-recover`. A libFuzzer campaign
+can then end without a crash while its log is full of errors. `fuzz-campaign.json` says so:
+
+- `runtime_error_count` is how many errors the whole log has. UBSan reports each place in the program once, so this
+  counts places, not how often they were reached.
+- `runtime_errors` lists the first 50 with their line, kind, source line and crash key. Each is also a `medium` finding.
+- `crash_count`, `stop_reason` and the exit code do not change: a campaign that ran its time is `completed` and exits 0.
+  The message of `job-report.json` gives the number of errors.
+- With AFL++ the count is `null`, which means "not known": AFL++ does not keep what the program prints. Replay its
+  corpus against a build with UBSan, or fuzz the same code with libFuzzer.
+
+To stop at the first such error, build the target with `-fno-sanitize-recover=undefined`.
+
 ## Where the crash came from
 
 `identity` lets you go back from a triage record to the job, the input and the binary:

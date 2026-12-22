@@ -262,6 +262,8 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
+                    if campaign["runtime_error_count"]:
+                        report["message"] += f"; runtime errors that did not stop it: {campaign['runtime_error_count']}"
                 elif args.command == "triage-log":
                     log_in = _resolve_input_path(args.log, workspace)
                     assert log_in is not None

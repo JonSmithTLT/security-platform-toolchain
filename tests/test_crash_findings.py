@@ -1,4 +1,4 @@
-"""Test the findings of the native crash jobs."""
+"""Test what the native crash jobs report: findings and runtime errors."""
 
 from __future__ import annotations
 
@@ -13,10 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import crash_report  # noqa: E402
 import qa_native  # noqa: E402
-from test_crash_report import LOGS, _under_gdb  # noqa: E402
+from test_crash_report import LOGS, REPORTS, _under_gdb  # noqa: E402
 from test_qa_protocol_findings import SARIF_SUBSET  # noqa: E402
-from test_qa_tools import _exe, _fake_libfuzzer, _load_schema  # noqa: E402
+from test_qa_tools import FAKE_AFL_RESUME, _exe, _fake_libfuzzer, _load_schema  # noqa: E402
 
 KEY = "sptCrashKey/v1"
 
@@ -71,6 +72,88 @@ def _cases(tmp_path: Path, *names: str) -> None:
 # ---------------------------------------------------------------------------
 # A campaign
 # ---------------------------------------------------------------------------
+
+
+def test_a_campaign_reports_errors_that_did_not_stop_it(tmp_path, job):
+    # More output follows than the 64 KiB at the end of the log, and two errors are of one place in the program.
+    errors = LOGS["clang-ubsan/o"] + LOGS["clang-ubsan/s"]
+    target = _fuzzer(tmp_path, "U", errors + b"#8 pulse corp: 1/1b\n" * 8192)
+    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
+    assert (code, campaign["stop_reason"], campaign["crash_count"], campaign["runtime_error_count"]) == (0, "completed", 0, 2)
+    assert [error["kind"] for error in campaign["runtime_errors"]] == ["integer-overflow", "bad-shift"]
+    assert campaign["runtime_errors"][0]["crash_key"] == REPORTS["clang-ubsan/o"]["crash_key"]
+    assert [(f["rule_id"], f["severity"]) for f in result["findings"]] == [
+        ("crash-integer-overflow", "medium"), ("crash-bad-shift", "medium")]
+    assert "; runtime errors that did not stop it: 2" in json.loads((out / "job-report.json").read_text(encoding="utf-8"))["message"]
+    assert "Runtime errors that did not stop the campaign: 2\n" in (
+        out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
+
+
+def test_a_campaign_lists_so_many_errors_and_counts_them_all(tmp_path, job):
+    line = b"/src/app/a.c:%d:2: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'\n"
+    target = _fuzzer(tmp_path, "U", b"".join(line % number for number in range(1, 301)))
+    _code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
+    assert (campaign["runtime_error_count"], len(campaign["runtime_errors"])) == (300, 50)
+    assert sum(finding["occurrences"] for finding in result["findings"]) == 300
+
+
+def test_a_campaign_reports_its_crash_and_the_errors_before_it(tmp_path, job):
+    log = LOGS["clang-ubsan/o"] + LOGS["fuzz/HOF"]
+    target = _fuzzer(tmp_path, "H", log, extra='printf HOF > "${prefix}crash-abc"; exit 77')
+    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
+    assert (code, campaign["stop_reason"], campaign["crash_count"], campaign["runtime_error_count"]) == (0, "crash_found", 1, 1)
+    crash, error = result["findings"]
+    (entry,) = _check("crashes.schema.json", _normalized(out, "crashes.json"))["crashes"]
+    assert entry["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    assert crash["partial_fingerprints"] == {KEY: entry["crash_key"]["value"]} and crash["severity"] == "high"
+    assert f"The input is evidence/crashes/{Path(entry['path']).name}." in crash["message"]
+    assert (error["rule_id"], error["severity"]) == ("crash-integer-overflow", "medium")
+
+
+@pytest.mark.parametrize("log, extra, errors, rules", [
+    # UBSan's report about the line of the crash is a part of the crash.
+    ("gcc-replay/DIV", 'printf A > "${prefix}crash-abc"; exit 77', 0, ["crash-arithmetic"]),
+    # The log has a harmless error only, and no report about the saved input.
+    ("clang-ubsan/o", 'printf A > "${prefix}crash-abc"; exit 77', 1, ["libfuzzer-crash", "crash-integer-overflow"]),
+])
+def test_a_campaign_tells_the_crash_from_the_other_errors(tmp_path, job, log, extra, errors, rules):
+    target = _fuzzer(tmp_path, "C", LOGS[log], extra=extra)
+    _code, out, result = job(
+        "fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    assert _normalized(out, "fuzz-campaign.json")["runtime_error_count"] == errors
+    assert [finding["rule_id"] for finding in result["findings"]] == rules
+    (entry,) = _normalized(out, "crashes.json")["crashes"]
+    assert (entry["crash_key"] is None) == (errors == 1)
+
+
+def test_a_campaign_counts_the_errors_in_the_part_of_its_log_that_is_not_read(tmp_path, monkeypatch, job):
+    monkeypatch.setattr(crash_report, "HEAD_BYTES", 4096)
+    monkeypatch.setattr(crash_report, "TAIL_BYTES", 4096)
+    noise = b"noise\n" * 2048
+    target = _fuzzer(tmp_path, "L", noise + LOGS["clang-ubsan/o"] + noise)
+    _code, out, _result = job(
+        "fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    campaign = _normalized(out, "fuzz-campaign.json")
+    assert (campaign["runtime_error_count"], campaign["runtime_errors"]) == (1, [])
+
+
+def test_an_afl_campaign_has_a_finding_for_each_saved_input_and_no_count_of_errors(tmp_path, monkeypatch, job):
+    hang = 'printf HANG > "$d/hangs/id:000000,src:000000"\nexit 0\n'
+    (tmp_path / "bin").mkdir()
+    _exe(tmp_path / "bin/afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", hang))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n").name
+    _code, out, result = job("fuzz-1", "fuzz", "--engine", "afl", "--target", target, "--timeout", "5", "--allow-default-seed")
+    campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
+    assert (campaign["runtime_error_count"], campaign["runtime_errors"]) == (None, [])
+    crashes = _check("crashes.schema.json", _normalized(out, "crashes.json"))["crashes"]
+    assert [entry["crash_key"] for entry in crashes] == [None, None]
+    assert [(f["rule_id"], f["severity"]) for f in result["findings"]] == [("afl-crash", "high"), ("afl-hang", "medium")]
+    assert [f["id"].rsplit("-", 1)[1] for f in result["findings"]] == [entry["sha256"][:16] for entry in crashes]
+    assert all("partial_fingerprints" not in finding for finding in result["findings"])
 
 
 def test_a_job_that_cannot_write_its_findings_does_not_start_the_engine(tmp_path, monkeypatch, job):
