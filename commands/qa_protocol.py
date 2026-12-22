@@ -16,6 +16,7 @@ import ipaddress
 import json
 import os
 import platform
+import re
 import runpy
 import shutil
 import signal
@@ -34,6 +35,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import qa_protocol_findings  # noqa: E402
+import qa_protocol_record  # noqa: E402
 import qa_tools  # noqa: E402
 
 BUILTIN_PROTOCOL_EXAMPLES = ROOT / "examples/qa/protocol"
@@ -51,6 +53,11 @@ SUMMARY_NAME = "campaign-summary.json"
 PROGRESS_NAME = "progress.json"
 # What the run command writes there for the session child on a resume: failures that earlier jobs reported.
 KNOWN_FAILURES_NAME = "known-failures.json"
+# What the run command tells the session child about the traffic records and the campaign state.
+RECORD_PLAN_NAME = "record-plan.json"
+# How SPT and boofuzz number the cases. Raise it when a change here gives a case number another message, such as
+# the way a campaign's messages are built: a resume with other numbers must be refused.
+CASE_NUMBERING = 1
 
 # Limits. A job may run for a weekend; --max-cases 0 means no case limit, only the time budget.
 MAX_CASES_LIMIT = 1_000_000_000
@@ -70,6 +77,11 @@ PROGRESS_INTERVAL_SECONDS = 1.0
 DEFAULT_CONN_RETRY_TEXT = "Cannot connect to target; retrying."
 # boofuzz logs this error when a KeyboardInterrupt (a forced stop) ends its main loop.
 BOOFUZZ_INTERRUPT_TEXT = "SIGINT received"
+# The fixed starts of boofuzz's own error texts. What follows them can quote the target.
+BOOFUZZ_ERROR_TEXTS = (
+    "SIGINT received", "Restarting the target failed", "Unexpected exception!",
+)
+BOOFUZZ_CALLBACK_ERROR = re.compile(r"A custom [A-Za-z0-9_.()]{1,100} callback function raised an uncought error\.")
 
 # Session settings SPT uses unless the script's SESSION_OPTIONS changes them.
 DEFAULT_SESSION_SETTINGS: dict[str, Any] = {
@@ -141,6 +153,14 @@ def _wait_for_tcp(host: str, port: int, timeout: float = 10.0) -> bool:
     return False
 
 
+def _port_answers(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.25):
+            return True
+    except OSError:
+        return False
+
+
 def _pkg_version(name: str) -> str:
     try:
         return importlib.metadata.version(name)
@@ -193,6 +213,16 @@ def _failures_from_db(db_path: Path, groups: qa_protocol_findings.FailureGroups)
     return cases
 
 
+def _failing_case(item: dict[str, Any]) -> dict[str, Any]:
+    case: dict[str, Any] = {"id": str(item.get("id", "")), "name": str(item.get("name", ""))}
+    if "evidence" in item:
+        error = qa_protocol_findings.evidence_error(item["evidence"])
+        if error:
+            raise ValueError(error)
+        case["evidence"] = item["evidence"]
+    return case
+
+
 def _summary_counts(data: dict[str, Any], index_start: int) -> dict[str, Any]:
     """The counts and checked failure groups of the session child's summary, or ValueError."""
     cases = int(data.get("test_case_count", 0))
@@ -203,11 +233,7 @@ def _summary_counts(data: dict[str, Any], index_start: int) -> dict[str, Any]:
         "failure_count": failures,
         "last_case_index": int(data.get("last_case_index", index_start + cases - 1)),
         "failing_case_ids": failing_ids,
-        "failing_cases": [
-            {"id": str(item.get("id", "")), "name": str(item.get("name", ""))}
-            for item in data.get("failing_cases", [])
-            if isinstance(item, dict)
-        ],
+        "failing_cases": [_failing_case(item) for item in data.get("failing_cases", []) if isinstance(item, dict)],
         "failure_groups": qa_protocol_findings.checked_groups(data.get("failure_groups"), failures),
     }
 
@@ -241,41 +267,75 @@ def _campaign_findings(counts: dict[str, Any], summary_data: dict[str, Any], pro
     return findings
 
 
-def _findings_after_an_error(
-    *, summary_data: dict[str, Any], db_path: Path, index_start: int, protocol: str, campaign: Path,
-    known: list[str], target: str,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """(counts, findings) of a job whose session failed or was killed: from its summary, else from the DB.
+def _no_counts(index_start: int, protocol: str) -> dict[str, Any]:
+    return {"test_case_count": 0, "failure_count": 0, "last_case_index": index_start - 1, "failing_case_ids": [],
+            "failing_cases": [], "failure_groups": qa_protocol_findings.FailureGroups(protocol).export()}
 
-    ValueError when neither can be read, so that the caller can say so and keep the job's own error.
+
+def _counts_without_summary(
+    state: qa_protocol_record.CampaignState, *, db_path: Path, index_start: int, protocol: str, campaign: Path,
+    known: list[str],
+) -> dict[str, Any]:
+    """The counts of a session child that wrote no usable summary: from the traffic records, else from the DB.
+
+    ValueError when neither can be read, so that the caller can say so.
     """
     reasons = []
-    for source in (SUMMARY_NAME, DB_NAME):
+    if state.block is not None:
         try:
-            if source == SUMMARY_NAME:
-                if not summary_data:
-                    raise ValueError("not written")
-                counts = _summary_counts(summary_data, index_start)
-            else:
-                if not db_path.is_file():
-                    raise ValueError("not written")
-                counts = _db_counts(db_path, index_start, protocol, campaign, known)
-            return counts, _campaign_findings(counts, summary_data, protocol, target)
-        except (AttributeError, TypeError, ValueError, OSError, sqlite3.Error, qa_tools.QAToolError) as exc:
-            reasons.append(f"{source}: {exc}")
+            return state.session_counts()
+        except ValueError as exc:
+            reasons.append(f"records: {exc}")
+    if not db_path.is_file():
+        if state.block is not None:
+            return _no_counts(index_start, protocol)  # the state says that the session never opened a case
+        reasons.append(f"{DB_NAME}: not written")
+    else:
+        try:
+            return _db_counts(db_path, index_start, protocol, campaign, known)
+        except (TypeError, ValueError, OSError, sqlite3.Error) as exc:
+            reasons.append(f"{DB_NAME}: {exc}")
     raise ValueError("; ".join(reasons))
 
 
-def _known_failures(state: dict[str, Any], state_file: Path) -> tuple[list[str], int]:
-    """(keys of the single-field failures that earlier jobs reported, how many the cap left out)."""
-    try:
-        known = qa_protocol_findings.checked_known_keys(state.get("known_failures", []))
-    except ValueError as exc:
-        raise qa_tools.QAToolError("STATE_CORRUPT", f"{state_file}: {exc}") from exc
-    dropped = state.get("known_failures_dropped", 0)
-    if not isinstance(dropped, int) or isinstance(dropped, bool) or dropped < 0:
-        raise qa_tools.QAToolError("STATE_CORRUPT", f"{state_file}: known_failures_dropped is not a count")
-    return known, dropped
+def _evidence_refs(counts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every reference to the records of a failing case: first the first case of each finding, then the others."""
+    groups = [group["example_cases"] for item in counts for group in item["failure_groups"]["groups"]]
+    cases = [
+        *(cases[0] for cases in groups if cases),
+        *(case for cases in groups for case in cases[1:]),
+        *(case for item in counts for case in item["failing_cases"]),
+    ]
+    return [case["evidence"] for case in cases if "evidence" in case]
+
+
+def _error_place(text: str) -> str:
+    """What may be shown of an error text: boofuzz's fixed words, the exception's class and where it was raised.
+
+    The message of an exception, and any other text, can quote what the target sent.
+    """
+    shown = next((start for start in BOOFUZZ_ERROR_TEXTS if text.startswith(start)), "")
+    callback = BOOFUZZ_CALLBACK_ERROR.match(text)
+    if callback is not None:
+        shown = callback[0]
+    head, marker, trace = text.partition("Traceback (most recent call last):\n")
+    place, name = "", ""
+    for line in trace.splitlines() if marker else []:
+        frame = re.match(r'  File "([^"]{1,1000})", line ([0-9]+)', line)
+        if frame is not None:
+            place = f"{Path(frame[1]).name}:{frame[2]}"
+        elif line and not line.startswith(" "):
+            found = re.match(r"[A-Za-z_][A-Za-z0-9_.]{0,199}(?=:|$)", line)
+            name = found[0] if found is not None else ""
+            break
+    where = " at ".join(filter(None, (name, place)))
+    return " ".join(filter(None, (shown or "error text withheld", f"({where})" if where else "")))
+
+
+def _raised_at(exc: BaseException) -> str:
+    """The class of an exception and the line that raised it, without its message."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    return type(exc).__name__ + (f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "")
 
 
 def _sarif_writer() -> dict[str, Any]:
@@ -390,8 +450,13 @@ class _CaseTracker:
     NAME_CHARS = 200
 
     def __init__(
-        self, stream: Any, progress_path: Path | None, index_start: int, groups: qa_protocol_findings.FailureGroups
+        self, stream: Any, progress_path: Path | None, index_start: int, groups: qa_protocol_findings.FailureGroups,
+        store: qa_protocol_record.CampaignStore | None = None,
     ) -> None:
+        # The traffic records and the campaign state, when the job keeps them.
+        self.store = store
+        # Set once boofuzz's Session exists.
+        self.session: Any = None
         # Every failure by kind and place: these become the job's findings.
         self.groups = groups
         # True while log_fail updates the counts. A forced stop waits for it, so that they stay in step.
@@ -406,7 +471,7 @@ class _CaseTracker:
         self.failing_ids: list[str] = []
         # The same failures with boofuzz's case name, which names the message and the mutated element.
         # After a crash-threshold skip the index can be off, so the name is the surer handle.
-        self.failing_cases: list[dict[str, str]] = []
+        self.failing_cases: list[dict[str, Any]] = []
         self.current_index: int | None = None
         self.current_name = ""
         self.current_sent = False
@@ -419,10 +484,54 @@ class _CaseTracker:
         self.interrupted_index: int | None = None
         self.forced_stop = False
         self._current_failed = False
+        # The last case that a resume need not run again, and whether the latest opened case is one of them.
+        self._done_index = index_start - 1
+        self._counted = True
+        self._approximate = False
 
-    def _line(self, kind: str, description: str) -> None:
-        text = " ".join(str(description).split())[: self.LINE_CHARS]
-        print(f"case {self.current_index} {kind}: {text} [{self.current_name}]", file=self._stream, flush=True)
+    def _line(self, kind: str, text: str, record: int) -> None:
+        # Never the text of the check or the error: it can quote what the target sent.
+        text = " ".join(text.split())[: self.LINE_CHARS]
+        where = f" (record {record})" if record else ""
+        print(f"case {self.current_index} {kind}: {text}{where} [{self.current_name}]", file=self._stream, flush=True)
+
+    @property
+    def busy(self) -> bool:
+        """True while a record or a count is half written. A forced stop waits for it."""
+        return self.counting or (self.store is not None and self.store.busy > 0)
+
+    def _stop_for_the_store(self) -> None:
+        if self.store is not None and self.store.stop and self.session is not None:
+            _request_session_stop(self.session, self.index_start)
+
+    def state_facts(self) -> dict[str, Any]:
+        """What a checkpoint says about this job's cases (see CampaignStore)."""
+        return {
+            "last_case_index": max(0, self._done_index),
+            "approximate": self._approximate,
+            "opened": self.cases,
+            "counted": self._counted,
+            "test_case_count": max(0, self.cases - (0 if self._counted else 1)),
+            "failure_count": self.failures,
+            "failure_groups": self.groups.export(),
+            "failing_cases": self.failing_cases,
+            "case_keys": self.groups.case_keys(self.cases),
+        }
+
+    def end_case(self) -> None:
+        """Close the case in the counts and the records. The next job starts after it only if it really ran."""
+        index = self.current_index or 0
+        interrupted = self.interrupted_index == index
+        self._counted = self.current_sent and not interrupted
+        # boofuzz moves its index before it closes a case when it skips the rest of an element.
+        reached = max(index, int(getattr(self.session, "total_mutant_index", 0) or 0))
+        self._approximate = self._approximate or (self._counted and reached > index)
+        self._done_index = max(self._done_index, reached if self._counted else index - 1)
+        self.case_open = False
+        if self.store is not None:
+            verdict = ("interrupted" if interrupted else "fail" if self._current_failed
+                       else "pass" if self.current_sent else "not_sent")
+            self.store.case_end(verdict, reached + 1 if self._counted else index, self._counted)
 
     def write_progress(self, *, force: bool = False) -> None:
         if self._progress_path is None:
@@ -433,11 +542,17 @@ class _CaseTracker:
         self._next_progress = now + PROGRESS_INTERVAL_SECONDS
         qa_tools.write_json_atomic(
             self._progress_path,
-            {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index},
+            {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
+             "last_case_index": max(0, self._done_index), **(self.store.progress() if self.store is not None else {})},
         )
 
     # IFuzzLoggerBackend
     def open_test_case(self, test_case_id: Any, name: Any, index: Any, *args: Any, **kwargs: Any) -> None:
+        if self.store is not None:
+            # First, so that a checkpoint made here still counts only the cases before this one.
+            # A script can have replaced the target's connection since the last case.
+            qa_protocol_record.wrap_target(self.session, self.store)
+            self.store.case_begin(int(index), str(name))
         self.cases += 1
         self.current_index = int(index)
         self.current_name = str(name)
@@ -446,6 +561,7 @@ class _CaseTracker:
         self.case_open = True
         self.in_sleep_step = False
         self._current_failed = False
+        self._counted = False
 
     def open_test_step(self, description: Any) -> None:
         # boofuzz sleeps sleep_time in this step, after the case's messages and checks are done.
@@ -458,6 +574,7 @@ class _CaseTracker:
         if str(description).startswith(DEFAULT_CONN_RETRY_TEXT):
             self.connect_retries += 1
             self.current_connect_retries += 1
+            self._stop_for_the_store()
 
     def log_pass(self, description: Any = "") -> None:
         return
@@ -471,18 +588,28 @@ class _CaseTracker:
 
     def log_fail(self, description: Any = "") -> None:
         self.counting = True
+        record = 0
         try:
+            evidence = self.store.fail(description) if self.store is not None else None
+            record = evidence["records"][1] if evidence is not None else 0
+            listed = False
             if not self._current_failed:
                 self._current_failed = True
                 self.failures += 1
                 if len(self.failing_ids) < MAX_FAILING_IDS and self.current_index is not None:
                     case_id = f"case-{self.current_index:04d}"
                     self.failing_ids.append(case_id)
-                    self.failing_cases.append({"id": case_id, "name": self.current_name[: self.NAME_CHARS]})
-            self.groups.add(description, self.cases, self.current_index or 0, self.current_name)
+                    self.failing_cases.append({"id": case_id, "name": self.current_name[: self.NAME_CHARS],
+                                               **({"evidence": evidence} if evidence is not None else {})})
+                    listed = True
+            # By position, and without the reference when there is none: it is not part of a failure's identity.
+            listed = bool(self.groups.add(description, self.cases, self.current_index or 0, self.current_name,
+                                          *([evidence] if evidence is not None else []))) or listed
+            if listed and self.store is not None:
+                self.store.keep_case()
         finally:
             self.counting = False
-        self._line("FAIL", description)
+        self._line("FAIL", self.groups.classify(description)[1], record)
 
     def log_error(self, description: Any) -> None:
         if self.forced_stop and str(description).startswith(BOOFUZZ_INTERRUPT_TEXT):
@@ -490,11 +617,13 @@ class _CaseTracker:
             print("boofuzz interrupted by the forced stop", file=self._stream, flush=True)
             return
         self.errors += 1
-        self._line("ERROR", description)
+        self._line("ERROR", _error_place(str(description)),
+                   self.store.log_error(description) if self.store is not None else 0)
 
     def close_test_case(self) -> None:
-        self.case_open = False
+        self.end_case()
         self.write_progress()
+        self._stop_for_the_store()
 
     def close_test(self) -> None:
         self.write_progress(force=True)
@@ -654,13 +783,14 @@ def run_session_child(args: argparse.Namespace) -> int:
     stop = {"requested": False, "forced": False}
     lost = {"connection": False}
     holder: dict[str, Any] = {}
+    store: qa_protocol_record.CampaignStore | None = None
 
     def _force_stop(_signum: int = 0, _frame: Any = None) -> None:
         # The case in flight outlived STOP_FORCE_SECONDS (a long sleep_time, receive timeout or restart
         # sleep): interrupt it. boofuzz closes its DB in its own finally block.
         signal.setitimer(signal.ITIMER_REAL, 0)
-        if holder.get("tracker") is not None and holder["tracker"].counting:
-            # A failure is being counted: interrupting it would leave the counts and the findings apart.
+        if (holder.get("tracker") is not None and holder["tracker"].busy) or (store is not None and store.busy):
+            # A failure is being counted or a record is being written: an interruption would leave half of it.
             signal.signal(signal.SIGALRM, _force_stop)
             signal.setitimer(signal.ITIMER_REAL, 0.02)
             return
@@ -687,6 +817,8 @@ def run_session_child(args: argparse.Namespace) -> int:
     prev_int = signal.getsignal(signal.SIGINT)
     prev_alrm = signal.getsignal(signal.SIGALRM)
     _install_stop_handlers()
+    if args.parent_pid:
+        qa_protocol_record.stop_with_parent(args.parent_pid)
     tracker: Any = None
     session: Any = None
     try:
@@ -727,8 +859,13 @@ def run_session_child(args: argparse.Namespace) -> int:
             groups = qa_protocol_findings.FailureGroups(
                 args.protocol, qa_protocol_findings.check_literals(args.campaign), known
             )
+            if args.record_plan is not None:
+                try:
+                    store = qa_protocol_record.store_from_plan(args.record_plan)
+                except qa_tools.QAToolError as exc:
+                    raise CampaignError(exc.code, str(exc)) from exc
             tracker = _make_case_logger(boofuzz.IFuzzLoggerBackend)(
-                sys.stdout, out_dir / PROGRESS_NAME, index_start, groups
+                sys.stdout, out_dir / PROGRESS_NAME, index_start, groups, store
             )
             holder["tracker"] = tracker
             connection = boofuzz.TCPSocketConnection(
@@ -748,7 +885,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 index_end=index_end,
             )
             session = boofuzz.Session(**settings)
-            holder["session"] = session
+            holder["session"] = tracker.session = session
             if stop["requested"]:
                 _request_session_stop(session, index_start)
 
@@ -775,6 +912,14 @@ def run_session_child(args: argparse.Namespace) -> int:
                 raise CampaignError("CAMPAIGN_EMPTY",
                                     f"{CAMPAIGN_HOOK} added no messages: call session.connect(s_get(...))")
             _watch_connection_failures(session, boofuzz, lost)
+            if store is not None and not stop["requested"]:
+                store.facts = tracker.state_facts
+                qa_protocol_record.label_traffic(session, store)
+                qa_protocol_record.wrap_target(session, store)
+                try:
+                    store.begin()
+                except qa_tools.QAToolError as exc:
+                    raise CampaignError(exc.code, str(exc)) from exc
             if not stop["requested"]:
                 print(f"--- fuzzing from case {index_start} to {index_end or 'the end'} ---", flush=True)
                 try:
@@ -782,8 +927,12 @@ def run_session_child(args: argparse.Namespace) -> int:
                 except KeyboardInterrupt:
                     stop["requested"] = True
                 except Exception as exc:  # noqa: BLE001 - reported in the summary
-                    traceback.print_exc()
-                    raise CampaignError("BOOFUZZ_ERROR", f"boofuzz stopped: {type(exc).__name__}: {exc}") from exc
+                    # Where it was raised, not its message: that can quote what the target sent.
+                    print("".join(traceback.format_tb(exc.__traceback__)), file=sys.stderr)
+                    record = store.log_error(f"{type(exc).__name__}: {exc}") if store is not None else 0
+                    raise CampaignError("BOOFUZZ_ERROR", f"boofuzz stopped: {_raised_at(exc)}"
+                                        + (f"; record {record} of the traffic records has its message" if record else "")
+                                        ) from exc
             summary.update(status="ok")
         except CampaignError as exc:
             summary.update(error_code=exc.code, message=str(exc))
@@ -795,6 +944,14 @@ def run_session_child(args: argparse.Namespace) -> int:
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
             signal.signal(signal.SIGALRM, prev_alrm)
+        if tracker is not None and tracker.case_open:
+            tracker.end_case()
+        if store is not None:
+            store.finish()
+            summary["recording"] = {
+                **store.counts, "connection_class": store.connection_class, "stopped": store.stop or store.full,
+                "campaign_stopped": bool(store.stop), "error": store.error, **store.progress(),
+            }
         if tracker is not None:
             cases, last_index = tracker.finished_counts(session)
             summary.update(
@@ -826,6 +983,7 @@ def run_session_child(args: argparse.Namespace) -> int:
             summary["status"] == "ok"
             and not stop["requested"]
             and not lost["connection"]
+            and not (store is not None and store.stop)
             and (index_end is None or reached < index_end)
         )
         summary["log_truncated"] = budget.truncated
@@ -851,6 +1009,8 @@ def _session_child_command(
     log_max_bytes: int,
     allow_non_loopback: bool,
     known_failures: Path | None = None,
+    record_plan: Path | None = None,
+    parent_pid: int = 0,
 ) -> list[str]:
     return [
         sys.executable, "-I", "-B", str(Path(__file__).resolve()), "session-child",
@@ -859,6 +1019,8 @@ def _session_child_command(
         "--max-cases", str(max_cases), "--db-pass-cases", str(db_pass_cases), "--log-max-bytes", str(log_max_bytes),
         *(["--allow-non-loopback"] if allow_non_loopback else []),
         *(["--known-failures", str(known_failures)] if known_failures is not None else []),
+        *(["--record-plan", str(record_plan)] if record_plan is not None else []),
+        *(["--parent-pid", str(parent_pid)] if parent_pid else []),
     ]
 
 
@@ -901,6 +1063,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--require-pcap", action="store_true", help="Fail if pcap capture is unavailable")
     run.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
     run.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
+    run.add_argument("--record", choices=["on", "off"], default="on",
+                     help="Record every message that is sent and received (default on)")
+    run.add_argument("--record-max-bytes", type=int, default=qa_protocol_record.DEFAULT_MAX_BYTES,
+                     help="Limit on the traffic records kept in --state-dir")
+    run.add_argument("--record-artifact-max-bytes", type=int, default=qa_protocol_record.DEFAULT_ARTIFACT_MAX_BYTES,
+                     help="Limit on the traffic records in this job's artifacts (raw/segments)")
     run.add_argument("--heartbeat-file", type=Path, default=None, help="Optional JSONL progress heartbeat file")
     run.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
     run.add_argument("--workspace", type=Path, default=None)
@@ -921,6 +1089,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES)
     child.add_argument("--allow-non-loopback", action="store_true")
     child.add_argument("--known-failures", type=Path, default=None)
+    child.add_argument("--record-plan", type=Path, default=None)
+    child.add_argument("--parent-pid", type=int, default=0)
+
+    records = subparsers.add_parser("records", help="List the traffic records of one .spr file as JSON lines",
+                                    allow_abbrev=False)
+    records.add_argument("--file", type=Path, required=True)
+    records.add_argument("--case", type=int, default=None, help="Only the records of this case number")
+    records.add_argument("--hex", action="store_true",
+                         help="Also print the bytes and texts. They hold whatever was exchanged, credentials included")
 
     args = parser.parse_args(argv)
     args.job_id = os.environ.get("JOB_ID", "").strip()
@@ -996,6 +1173,12 @@ def _validate_run_args(args: argparse.Namespace) -> None:
     low, high = LOG_MAX_BYTES_RANGE
     if not low <= args.log_max_bytes <= high:
         raise qa_tools.QAToolError("BAD_LOG_MAX_BYTES", f"--log-max-bytes must be between {low} and {high}")
+    for option, value, (low, high) in (
+        ("--record-max-bytes", args.record_max_bytes, qa_protocol_record.MAX_BYTES_RANGE),
+        ("--record-artifact-max-bytes", args.record_artifact_max_bytes, qa_protocol_record.ARTIFACT_MAX_BYTES_RANGE),
+    ):
+        if not low <= value <= high:
+            raise qa_tools.QAToolError("BAD_RECORD_LIMIT", f"{option} must be between {low} and {high}")
     if args.heartbeat_interval < 0.5:
         raise qa_tools.QAToolError("BAD_HEARTBEAT_INTERVAL", "--heartbeat-interval must be >= 0.5")
     if args.resume and args.state_dir is None:
@@ -1033,6 +1216,120 @@ class _JobHeartbeat:
             return
         self.final_sent = True
         self.emit(state, cases, failures, **extra)
+
+
+def _target_start(target_script: Path | None, port: int, *, was_open: bool = False, exited: bool = False,
+                  ready_at: str = "") -> dict[str, Any]:
+    """What a segment says about the start of its target. Clean only when SPT saw a new process take the port."""
+    reason = (qa_protocol_record.EXTERNAL if target_script is None else "port_already_open" if was_open
+              else "exited_before_ready" if exited else "started_by_spt")
+    return {
+        "state": "clean" if reason == "started_by_spt" else "unknown",
+        "reason": reason,
+        "port": port,
+        "at": qa_tools.utc_now(),
+        "target_sha256": qa_tools.hash_regular_file(target_script) if target_script is not None else "",
+        "probes": [{"purpose": "ready", "at": ready_at}] if ready_at else [],
+    }
+
+
+def _recording_record(state: qa_protocol_record.CampaignState, child: dict[str, Any], copied: dict[str, Any]) -> dict[str, Any]:
+    """The recording object of the campaign record: what was recorded, kept, dropped and copied."""
+    segments = state.doc["segments"]
+    latest = segments[-1] if segments else None
+    stopped = str(child.get("stopped", ""))
+    return {
+        "enabled": state.recording,
+        "format": qa_protocol_record.FORMAT,
+        "scope": "session-target",
+        "connection_class": str(child.get("connection_class", "")),
+        "segment": latest["id"] if latest is not None else 0,
+        "start": {name: latest["start"][name] for name in ("state", "reason")} if latest is not None else None,
+        "segments": len(segments),
+        **{name: int(child.get(name, 0)) for name in (
+            "records", "bytes", "records_lost", "messages_truncated", "sends_partial", "outcomes_unknown")},
+        "kept_bytes": qa_protocol_record.stored_bytes(state.doc),
+        "limit_bytes": state.max_bytes,
+        "artifact_limit_bytes": state.artifact_max_bytes,
+        **state.doc["retention"],
+        "stopped": stopped,
+        "record_limit_reached": stopped == "limit",
+        "campaign_stopped": bool(child.get("campaign_stopped", False)),
+        **copied,
+    }
+
+
+def _carried_over(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the campaign record says about earlier jobs whose failures this job reports."""
+    return [{
+        **{name: block[name] for name in ("job_id", "started_at", "reason", "test_case_count", "failure_count",
+                                          "torn_bytes", "damaged_records", "tail_uncertain")},
+        "finding_count": len(qa_protocol_findings.build_findings(block["failure_groups"], "")),
+        "failing_cases": block["failing_cases"],
+    } for block in blocks]
+
+
+def _close_state_after_an_error(
+    report: dict[str, Any], state: qa_protocol_record.CampaignState, counts: dict[str, Any] | None, known: list[str],
+    state_ended: bool,
+) -> None:
+    """Save the progress of a job that ended in an error. Its failures stay unreported: they have no SARIF file,
+    so the next job that ends well reports them again, marked as this job's."""
+    if not state.started or state_ended:
+        return
+    ran = counts is not None and (counts["test_case_count"] or counts["failure_count"])
+    try:
+        if state.stateful and state.fresh and not ran:
+            # Nothing happened: the campaign can start again, with a repaired script or target.
+            state.discard()
+            return
+        dropped = 0
+        if counts is not None:
+            known, dropped = qa_protocol_findings.merged_known_keys(known, counts["failure_groups"])
+        state.ended("error", counts, last_job_id=state.job_id, exhausted=False, known_failures=known,
+                    known_failures_dropped=state.doc["known_failures_dropped"] + dropped)
+    except (ValueError, OSError) as exc:
+        report["message"] += f"; the campaign state could not be saved ({exc})"
+
+
+def _report_after_an_error(
+    report: dict[str, Any], tool_result: dict[str, Any], final_hb: dict[str, Any],
+    state: qa_protocol_record.CampaignState, writer: dict[str, Any], *, args: argparse.Namespace,
+    summary_data: dict[str, Any], db_path: Path, index_start: int, campaign: Path, known: list[str], port: int,
+    state_ended: bool,
+) -> None:
+    """Report and save what the session of a job found before the error: from its summary, else its records or DB."""
+    counts, reasons = None, []
+    try:
+        if not summary_data:
+            raise ValueError("not written")
+        counts = _summary_counts(summary_data, index_start)
+    except (AttributeError, TypeError, ValueError) as exc:
+        reasons.append(f"{SUMMARY_NAME}: {exc}")
+        try:
+            counts = _counts_without_summary(state, db_path=db_path, index_start=index_start, protocol=args.protocol,
+                                             campaign=campaign, known=known)
+            if summary_data and not counts["test_case_count"]:
+                # There is a summary, so the session did run: finding no case elsewhere proves nothing.
+                counts = None
+                raise ValueError(f"no case in the records or {DB_NAME}")
+        except (ValueError, OSError) as error:
+            reasons.append(str(error))
+    _close_state_after_an_error(report, state, counts, known, state_ended)
+    if counts is None:
+        report["message"] += f"; failures found before this error could not be read ({'; '.join(reasons)})"
+        return
+    if tool_result["findings"]:
+        return
+    refs = _evidence_refs([counts])
+    if refs or (state.recording and state.doc["segments"]):
+        try:
+            state.export_evidence(refs)
+        except (ValueError, OSError) as exc:
+            report["message"] += f"; the traffic records could not be copied ({exc})"
+    findings = _campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}")
+    tool_result.update(summary=writer["summarize"](findings), findings=findings)
+    final_hb.update({key: counts[key] for key in ("test_case_count", "failure_count")})
 
 
 def _run_campaign(args: argparse.Namespace) -> int:
@@ -1114,6 +1411,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
         # Set once the session child is about to run: from then on, an error can leave failures behind.
         session_started = False
         summary_data: dict[str, Any] = {}
+        recorded: dict[str, Any] = {}
+        state: qa_protocol_record.CampaignState | None = None
+        state_ended = False
 
         try:
             _validate_run_args(args)
@@ -1121,15 +1421,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             writer = _sarif_writer()
 
             index_start = 1
-            prev_state: dict[str, Any] = {}
             known_failures: list[str] = []
-            known_dropped = 0
             # An earlier job of this campaign ran out of cases: a resume then has nothing left to run.
             already_exhausted = False
-            state_file = args.state_dir / "protocol-state.json" if args.state_dir is not None else None
-            if state_file is not None and state_file.is_symlink():
-                raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink state file: {state_file}")
-
             default_target = BUILTIN_PROTOCOL_EXAMPLES / "benign_tcp_target.py" if args.builtin_benign else None
             default_campaign = BUILTIN_PROTOCOL_EXAMPLES / "benign_boofuzz_campaign.py" if args.builtin_benign else None
             target_script = _resolve_script(args.target_script, workspace, default_target)
@@ -1138,42 +1432,44 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 raise qa_tools.QAToolError("SCRIPT_MISSING", "Provide --builtin-benign or --campaign")
             script_sha256 = qa_tools.hash_regular_file(campaign_script)
 
-            if state_file is not None and state_file.is_file():
-                try:
-                    loaded_state = json.loads(state_file.read_text(encoding="utf-8"))
-                except (ValueError, OSError) as exc:
-                    raise qa_tools.QAToolError("STATE_CORRUPT", f"Cannot parse {state_file}: {exc}") from exc
-                if not isinstance(loaded_state, dict):
-                    raise qa_tools.QAToolError("STATE_CORRUPT", f"Expected JSON object in {state_file}")
-                prev_state = loaded_state
-                if not args.resume:
-                    raise qa_tools.QAToolError(
-                        "STATE_EXISTS",
-                        f"{state_file} already holds a campaign; pass --resume to continue it or use an empty --state-dir",
-                    )
-                if prev_state.get("protocol") != args.protocol or prev_state.get("mode", args.mode) != args.mode:
-                    raise qa_tools.QAToolError(
-                        "RESUME_MISMATCH",
-                        "Existing protocol-state.json does not match requested --protocol and --mode",
-                    )
-                if prev_state.get("script_sha256", script_sha256) != script_sha256:
-                    raise qa_tools.QAToolError(
-                        "RESUME_MISMATCH",
-                        f"Campaign script {campaign_script.name} changed since the state was written "
-                        "(its case numbers would no longer mean the same messages)",
-                    )
-                known_failures, known_dropped = _known_failures(prev_state, state_file)
-                index_start = int(prev_state.get("last_case_index", 0)) + 1
-                resumed = hb.resumed = True
-                already_exhausted = prev_state.get("exhausted") is True
+            if not 0 <= args.port <= 65535:
+                raise qa_tools.QAToolError("BAD_PORT", f"Invalid TCP port: {args.port}")
+
+            # Everything that gives a case number its meaning, or the target its identity.
+            identity = {
+                "protocol": args.protocol, "mode": args.mode, "script_sha256": script_sha256,
+                "boofuzz_version": _pkg_version("boofuzz"), "python": platform.python_version(),
+                "transport": "tcp", "host": args.host, "port": args.port, "numbering": CASE_NUMBERING,
+            }
+            state = qa_protocol_record.CampaignState(
+                state_dir=args.state_dir.resolve() if args.state_dir is not None else None, work_dir=boofuzz_out,
+                artifact_dir=raw_dir / qa_protocol_record.SEGMENTS_NAME, recording=args.record == "on",
+                max_bytes=args.record_max_bytes, artifact_max_bytes=args.record_artifact_max_bytes, job_id=args.job_id,
+            )
+            state.acquire()
+            state.load(identity, resume=args.resume)
+            literals = qa_protocol_findings.check_literals(campaign_script)
+            state.recover(qa_protocol_findings.FailureGroups(args.protocol, literals, state.doc["known_failures"]))
+            known_failures = state.doc["known_failures"]
+            index_start = state.doc["last_case_index"] + 1
+            resumed = hb.resumed = not state.fresh
+            already_exhausted = state.doc["exhausted"]
+            for block in state.carried:
+                print(f"--- job {block['job_id']} did not report its result ({block['reason']}): this job reports its "
+                      f"{block['failure_count']} failing cases; torn bytes {block['torn_bytes']}, damaged records "
+                      f"{block['damaged_records']} ---", file=log_stream, flush=True)
+            if state.upgraded:
+                print("--- state of an SPT without traffic records: taken over; its jobs have no records ---",
+                      file=log_stream, flush=True)
 
             hb.emit("starting")
 
-            port = args.port
-            if port == 0:
-                port = _pick_free_port(args.host)
-            elif not (1 <= port <= 65535):
-                raise qa_tools.QAToolError("BAD_PORT", f"Invalid TCP port: {port}")
+            port = args.port if args.port else _pick_free_port(args.host)
+            if not already_exhausted:
+                state.check_room(external=target_script is None)
+                if state.active:
+                    state.begin()
+            target_start = _target_start(None, port)
 
             pcap_status = "disabled"
             pcap_path_str = ""
@@ -1183,6 +1479,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             target_log = raw_dir / "target.log"
             if target_script is not None and not already_exhausted:
                 target_env = qa_tools.clean_env(raw_dir)
+                was_open = _port_answers(args.host, port)
                 with target_log.open("wb") as target_fh:
                     target_proc = subprocess.Popen(
                         [sys.executable, "-I", "-B", str(target_script), "--host", args.host, "--port", str(port)],
@@ -1196,6 +1493,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         "TARGET_START_FAILED",
                         f"Protocol target failed to listen on {args.host}:{port}",
                     )
+                ready_at = qa_tools.utc_now()
+                target_start = _target_start(target_script, port, was_open=was_open,
+                                             exited=target_proc.poll() is not None, ready_at=ready_at)
 
             if (args.pcap or args.require_pcap) and not already_exhausted:
                 pcap_proc = _start_pcap(args.host, port, pcap_file, pcap_err)
@@ -1219,11 +1519,14 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             progress_path = boofuzz_out / PROGRESS_NAME
             def _proto_hb(_elapsed: float) -> None:
                 c_count, f_count = 0, 0
+                extra: dict[str, int] = {}
                 if progress_path.is_file() and not progress_path.is_symlink():
                     try:
                         progress = json.loads(progress_path.read_text(encoding="utf-8"))
                         c_count = int(progress.get("test_case_count", 0))
                         f_count = int(progress.get("failure_count", 0))
+                        extra = {name: int(progress[name]) for name in (
+                            "last_case_index", "segment", "record_bytes", "records_dropped") if name in progress}
                     except (ValueError, OSError):
                         pass
                 elif db_path.is_file() and not db_path.is_symlink():
@@ -1231,7 +1534,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         c_count, f_count, _ = _inspect_boofuzz_db(db_path)
                     except sqlite3.Error:
                         pass
-                hb.emit("running", cases=c_count, failures=f_count)
+                hb.emit("running", cases=c_count, failures=f_count, **extra)
 
             if already_exhausted:
                 # No target, no session: the job ends as completed with 0 cases and exhausted: true.
@@ -1247,6 +1550,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 known_path = boofuzz_out / KNOWN_FAILURES_NAME if known_failures else None
                 if known_path is not None:
                     qa_tools.write_json(known_path, known_failures)
+                plan_path = boofuzz_out / RECORD_PLAN_NAME if state.active else None
+                if plan_path is not None:
+                    state.plan(plan_path, target_start)
                 campaign_cmd = _session_child_command(
                     campaign=campaign_script,
                     host=args.host,
@@ -1260,6 +1566,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     log_max_bytes=args.log_max_bytes,
                     allow_non_loopback=args.allow_non_loopback,
                     known_failures=known_path,
+                    record_plan=plan_path,
+                    parent_pid=os.getpid(),
                 )
                 session_started = True
                 hb.emit("running")
@@ -1279,13 +1587,24 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     heartbeat_cb=heartbeat.guard(_proto_hb) if heartbeat.active else None,
                     heartbeat_interval=args.heartbeat_interval,
                     stop_grace_seconds=SESSION_STOP_GRACE_SECONDS,
+                    pass_fds=(state.lock_fd,) if state.lock_fd is not None else (),
                 )
                 qa_tools.echo_bounded(boofuzz_log, log_stream)
                 summary_data = _read_summary(boofuzz_out / SUMMARY_NAME)
+                recorded = summary_data.get("recording")
+                recorded = recorded if isinstance(recorded, dict) else {}
+                if plan_path is not None:
+                    plan_path.unlink(missing_ok=True)
+                    state.after_session(
+                        bool(recorded) and not recorded.get("error"),
+                        qa_protocol_findings.FailureGroups(args.protocol, literals, known_failures))
             if summary_data.get("error_code"):
                 raise qa_tools.QAToolError(
                     str(summary_data["error_code"]), str(summary_data.get("message") or "campaign script failed")
                 )
+            if recorded.get("error"):
+                raise qa_tools.QAToolError("RECORD_WRITE_FAILED", "The campaign stopped because its traffic records or "
+                                           f"its state could not be written: {recorded['error']}")
             if timed_out and sig == "SIGKILL":
                 raise qa_tools.QAToolError(
                     "BOOFUZZ_STOP_TIMEOUT",
@@ -1305,10 +1624,14 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 if summary_data:
                     counts = _summary_counts(summary_data, index_start)
                 else:
-                    # Cancelled before the child wrote its summary: count what the DB holds.
-                    counts = _db_counts(db_path, index_start, args.protocol, campaign_script, known_failures)
+                    # Cancelled before the child wrote its summary: count what the records or the DB hold.
+                    counts = _no_counts(index_start, args.protocol)
+                    if state.block is not None or db_path.is_file():
+                        counts = _counts_without_summary(
+                            state, db_path=db_path, index_start=index_start, protocol=args.protocol,
+                            campaign=campaign_script, known=known_failures)
             except (TypeError, ValueError) as exc:
-                source = SUMMARY_NAME if summary_data else DB_NAME
+                source = SUMMARY_NAME if summary_data else "what the session left"
                 raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{source} is malformed: {exc}") from exc
             test_case_count, failure_count = counts["test_case_count"], counts["failure_count"]
             failing_ids, failure_groups = counts["failing_case_ids"], counts["failure_groups"]
@@ -1326,8 +1649,28 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             last_case_index = max(index_start - 1, counts["last_case_index"])
             # No liveness check yet: a target that stops accepting connections is only reported here.
             target_unreachable = bool(summary_data.get("target_unreachable", False))
-            findings = _campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}")
+            known_failures, newly_dropped = qa_protocol_findings.merged_known_keys(known_failures, failure_groups)
+            known_dropped = state.doc["known_failures_dropped"] + newly_dropped
+            # Saved before the reports are written: a job that is killed there has not reported its failures.
+            state.ended(
+                stop_reason, counts, run_count=state.doc["run_count"] + 1, last_job_id=args.job_id,
+                # A later --resume of an exhausted campaign ends at once, as completed.
+                exhausted=exhausted,
+                # A later job counts its cases with several changed fields under these.
+                known_failures=known_failures, known_failures_dropped=known_dropped)
+            state_ended = True
+            refs = _evidence_refs([counts, *state.carried])
+            copied: dict[str, Any] = {}
+            if refs or (state.recording and state.doc["segments"]):
+                copied = state.export_evidence(
+                    refs, deadline=time.monotonic() + qa_protocol_record.CANCEL_COPY_SECONDS if cancelled else None)
+            findings = [
+                *_campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}"),
+                *qa_protocol_findings.carried_findings(state.carried, args.protocol),
+            ]
             tool_result.update(summary=writer["summarize"](findings), findings=findings)
+            recording = _recording_record(state, recorded, copied)
+            carried_over = _carried_over(state.carried)
             final_hb = {
                 "state": stop_reason,
                 "test_case_count": test_case_count,
@@ -1336,29 +1679,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "last_case_index": last_case_index,
                 "exhausted": exhausted,
                 "target_unreachable": target_unreachable,
+                "segment": recording["segment"],
+                "record_bytes": recording["kept_bytes"],
+                "records_dropped": recording["records_dropped"],
             }
-            known_failures, newly_dropped = qa_protocol_findings.merged_known_keys(known_failures, failure_groups)
-            known_dropped += newly_dropped
-            if state_file is not None:
-                qa_tools.write_json_atomic(
-                    state_file,
-                    {
-                        "schema_version": qa_tools.SCHEMA_VERSION,
-                        "protocol": args.protocol,
-                        "mode": args.mode,
-                        "script_sha256": script_sha256,
-                        "last_case_index": max(int(prev_state.get("last_case_index", 0)), last_case_index),
-                        "run_count": int(prev_state.get("run_count", 0)) + 1,
-                        "last_job_id": args.job_id,
-                        "last_stop_reason": stop_reason,
-                        # A later --resume of an exhausted campaign ends at once, as completed.
-                        "exhausted": exhausted,
-                        # A later job counts its cases with several changed fields under these.
-                        "known_failures": known_failures,
-                        "known_failures_dropped": known_dropped,
-                        "updated_at": qa_tools.utc_now(),
-                    },
-                )
             campaign_record: dict[str, Any] = {
                 "schema_version": qa_tools.SCHEMA_VERSION,
                 "protocol": args.protocol,
@@ -1381,6 +1705,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "finding_limit": qa_protocol_findings.MAX_FINDINGS,
                 "failed_checks_beyond_finding_limit": failure_groups["beyond_limit"],
                 "known_failures_dropped": known_dropped,
+                "carried_over": carried_over,
+                "unreported_dropped": state.doc["unreported_dropped"],
+                "recording": recording,
+                "case_numbers": state.doc["case_numbers"],
+                "state_upgraded": state.upgraded,
+                "state_lock": state.lock,
                 "sarif_file": SARIF_NAME,
                 "error_count": int(summary_data.get("error_count", 0)),
                 "index_start": index_start,
@@ -1416,6 +1746,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Case space exhausted: {exhausted}",
                     f"- Failing cases: {failure_count}",
                     f"- Findings: {len(findings)} (each is a lead, not a confirmed bug)",
+                    *(f"- Of these, from job {item['job_id']}, which did not report them ({item['reason']}): "
+                      f"{item['finding_count']} findings, {item['failure_count']} failing cases" for item in carried_over),
+                    f"- Traffic records: {recording['records']} written, {recording['records_dropped']} dropped by the "
+                    f"campaign so far, {recording['records_lost']} not written"
+                    + (f"; ended early ({recording['stopped']})" if recording["stopped"] else "")
+                    if state.recording else "- Traffic records: off",
                     f"- Target unreachable at the end: {target_unreachable}",
                     f"- Pcap status: {pcap_status}",
                     f"- Duration: {duration}s of {args.timeout}s",
@@ -1435,6 +1771,16 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 notes.append("no case left: the campaign is exhausted")
             if target_unreachable:
                 notes.append("target unreachable at the end: it stopped accepting connections")
+            if recording["stopped"]:
+                why = "the limit is reached" if recording["stopped"] == "limit" else "the disk is nearly full"
+                notes.append(f"no room for more traffic records ({why}): "
+                             + ("the campaign stopped early" if recording["campaign_stopped"] else
+                                "the campaign went on without them"))
+            if carried_over:
+                notes.append(f"{len(carried_over)} earlier job(s) did not report their results: this job also reports "
+                             f"their {sum(item['failure_count'] for item in carried_over)} failing cases")
+            if state.upgraded:
+                notes.append("state taken over from an SPT without traffic records")
             report.update(
                 status="success",
                 exit_code=0,
@@ -1460,18 +1806,15 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 except subprocess.TimeoutExpired:
                     target_proc.kill()
                     target_proc.wait(timeout=3)
-        if report["status"] != "success" and session_started and not tool_result["findings"]:
+        if report["status"] != "success" and state is not None:
             # The job ends in an error, but its session may have found failures first: report them too.
-            try:
-                counts, findings = _findings_after_an_error(
-                    summary_data=summary_data, db_path=db_path, index_start=index_start, protocol=args.protocol,
-                    campaign=campaign_script, known=known_failures, target=f"{args.host}:{port}",
-                )
-            except ValueError as exc:
-                report["message"] += f"; failures found before this error could not be read ({exc})"
+            if session_started:
+                _report_after_an_error(
+                    report, tool_result, final_hb, state, writer, args=args, summary_data=summary_data,
+                    db_path=db_path, index_start=index_start, campaign=campaign_script, known=known_failures,
+                    port=port, state_ended=state_ended)
             else:
-                tool_result.update(summary=writer["summarize"](findings), findings=findings)
-                final_hb.update({key: counts[key] for key in ("test_case_count", "failure_count")})
+                _close_state_after_an_error(report, state, None, known_failures, state_ended)
         if report["status"] != "success":
             final_hb = {
                 **final_hb,
@@ -1493,7 +1836,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
       qa_tools.write_json(results_dir / "tool-result.json", tool_result)
       qa_tools.write_json(artifacts_dir / "job-report.json", report)
       qa_tools.emit_manifest(artifacts_dir, args.job_id)
+      if state is not None and state_ended and report["status"] == "success":
+          state.reported()
     finally:
+        if state is not None:
+            state.release()
         # The job log is closed: a later heartbeat failure must not try to log to it.
         hb.writer.log_stream = None
         signal.signal(signal.SIGTERM, prev_sigterm)
@@ -1511,6 +1858,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "session-child":
         return run_session_child(args)
+    if args.command == "records":
+        try:
+            return qa_protocol_record.print_records(args.file, args.case, args.hex, sys.stdout)
+        except BrokenPipeError:
+            # The reader, such as head, has seen enough.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            return 0
+        except (ValueError, OSError) as exc:
+            print(f"qa-protocol: {exc}", file=sys.stderr)
+            return 1
     try:
         return _run_campaign(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:

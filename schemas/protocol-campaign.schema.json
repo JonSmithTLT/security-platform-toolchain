@@ -23,7 +23,11 @@
       "items": {
         "type": "object",
         "required": ["id", "name"],
-        "properties": { "id": { "type": "string" }, "name": { "type": "string" } }
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "evidence": { "$ref": "#/definitions/Evidence" }
+        }
       }
     },
     "failed_check_count": {
@@ -31,7 +35,7 @@
       "minimum": 0,
       "description": "Failed checks over all cases. A case that fails two checks counts twice, so this can be above failure_count."
     },
-    "finding_count": { "type": "integer", "minimum": 0, "description": "Findings in tool-result.json." },
+    "finding_count": { "type": "integer", "minimum": 0, "description": "Findings in tool-result.json, those of carried_over included." },
     "finding_limit": {
       "type": "integer",
       "minimum": 1,
@@ -49,6 +53,83 @@
     },
     "sarif_file": { "type": "string", "description": "The SARIF 2.1.0 form of the findings, next to this record. The file does not exist when the job ended in an error." },
     "script_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "case_numbers": {
+      "type": "string",
+      "enum": ["exact", "approximate"],
+      "description": "approximate once boofuzz skipped cases after repeated failures: a case number then need not be boofuzz's own."
+    },
+    "state_upgraded": { "type": "boolean", "description": "The state came from an SPT that kept no traffic records." },
+    "state_lock": {
+      "type": "string",
+      "enum": ["none", "held", "unavailable"],
+      "description": "none: no state directory. unavailable: its file system has no locks, so nothing keeps a second job out."
+    },
+    "carried_over": {
+      "type": "array",
+      "description": "Earlier jobs of the campaign that did not report their failures. This job reports them. Its own counts leave them out.",
+      "items": {
+        "type": "object",
+        "required": ["job_id", "reason", "test_case_count", "failure_count", "finding_count", "torn_bytes", "damaged_records", "tail_uncertain"],
+        "properties": {
+          "job_id": { "type": "string" },
+          "started_at": { "type": "string" },
+          "reason": { "type": "string", "enum": ["killed", "error"] },
+          "test_case_count": { "type": "integer", "minimum": 0 },
+          "failure_count": { "type": "integer", "minimum": 0 },
+          "finding_count": { "type": "integer", "minimum": 0 },
+          "torn_bytes": { "type": "integer", "minimum": 0, "description": "Bytes of a record that the end of the job cut short." },
+          "damaged_records": { "type": "integer", "minimum": 0 },
+          "tail_uncertain": { "type": "boolean", "description": "The job ended inside a case, so the target may have received more than the records say." },
+          "failing_cases": { "type": "array" }
+        }
+      }
+    },
+    "unreported_dropped": {
+      "type": "object",
+      "description": "Unreported jobs that the state left out at its limit of 50, and their failing cases.",
+      "properties": { "jobs": { "type": "integer", "minimum": 0 }, "failing_cases": { "type": "integer", "minimum": 0 } }
+    },
+    "recording": {
+      "type": "object",
+      "description": "The traffic records: what this job wrote, what the campaign keeps and dropped, and what was copied into this job's artifacts.",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "format": { "type": "integer", "minimum": 1 },
+        "scope": { "type": "string", "description": "session-target: what went through the connection of the session's target. Sockets that a script opens itself are not recorded." },
+        "connection_class": { "type": "string" },
+        "segment": { "type": "integer", "minimum": 0 },
+        "start": {
+          "type": ["object", "null"],
+          "properties": {
+            "state": { "type": "string", "enum": ["clean", "unknown"] },
+            "reason": { "type": "string", "enum": ["started_by_spt", "external_target", "port_already_open", "exited_before_ready"] }
+          }
+        },
+        "segments": { "type": "integer", "minimum": 0 },
+        "records": { "type": "integer", "minimum": 0, "description": "Records that this job wrote." },
+        "bytes": { "type": "integer", "minimum": 0, "description": "Bytes that this job wrote." },
+        "records_lost": { "type": "integer", "minimum": 0, "description": "Records of this job that were not written, for want of room or after an error." },
+        "messages_truncated": { "type": "integer", "minimum": 0 },
+        "sends_partial": { "type": "integer", "minimum": 0, "description": "Sends of which the system took only a part. The record holds that part." },
+        "outcomes_unknown": { "type": "integer", "minimum": 0, "description": "Calls whose outcome is not known, such as one that a stop interrupted." },
+        "kept_bytes": { "type": "integer", "minimum": 0 },
+        "limit_bytes": { "type": "integer", "minimum": 0 },
+        "artifact_limit_bytes": { "type": "integer", "minimum": 0 },
+        "segments_dropped": { "type": "integer", "minimum": 0 },
+        "parts_dropped": { "type": "integer", "minimum": 0 },
+        "records_dropped": { "type": "integer", "minimum": 0, "description": "Records that the campaign's retention rule dropped, over all its jobs." },
+        "bytes_dropped": { "type": "integer", "minimum": 0 },
+        "stopped": { "type": "string", "enum": ["", "limit", "free_space", "write_failed"], "description": "Why recording ended before the job did." },
+        "record_limit_reached": { "type": "boolean" },
+        "campaign_stopped": { "type": "boolean", "description": "The campaign ended early with it." },
+        "index_file": { "type": "string" },
+        "cases_file": { "type": "string" },
+        "copy_cut": { "type": "boolean", "description": "Copying was cut short because the job was being stopped." },
+        "failing_cases_without_records": { "type": "integer", "minimum": 0 },
+        "sequences_not_copied": { "type": "integer", "minimum": 0, "description": "Failing cases whose artifacts lack a part of what led to them. index.json says how far back they go." }
+      }
+    },
     "planned_seconds": { "type": "integer", "minimum": 1 },
     "max_cases": { "type": "integer", "minimum": 0 },
     "index_start": { "type": "integer", "minimum": 1 },
@@ -69,5 +150,25 @@
     "pcap_status": { "type": "string" },
     "pcap_path": { "type": "string" },
     "replay_command": { "type": "string" }
+  },
+  "definitions": {
+    "Evidence": {
+      "type": "object",
+      "description": "Where the traffic records of a failing case are. It never holds their bytes.",
+      "required": ["segment", "part", "offset", "records", "sequence_from", "sequence", "clean_start", "gaps"],
+      "properties": {
+        "segment": { "type": "integer", "minimum": 1, "description": "One start of the target to the next." },
+        "part": { "type": "integer", "minimum": 1, "description": "The part file that the case starts in, in the state directory." },
+        "offset": { "type": "integer", "minimum": 0, "description": "The byte offset of the case's first record in that part." },
+        "records": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2, "description": "The first and the last record of the case." },
+        "sequence_from": { "type": "integer", "minimum": 1, "description": "The first record that was kept of what led to the case." },
+        "sequence": { "type": "string", "enum": ["complete", "window", "case_only"], "description": "complete: every record since the segment started. window: the records just before the case. case_only: the case alone." },
+        "clean_start": { "type": "string", "enum": ["clean", "unknown"], "description": "clean only when SPT started the target process itself and saw it take the port." },
+        "gaps": { "type": "integer", "minimum": 0, "description": "Known gaps in the segment's records, such as the time between two jobs." },
+        "file": { "type": "string", "description": "The copy in this job's artifacts, below results/protocol-fuzzing. Empty when there is none." },
+        "file_sha256": { "type": "string" },
+        "file_omitted": { "type": "string", "enum": ["", "artifact_limit", "copy_cut", "missing", "damaged"], "description": "Why there is no copy." }
+      }
+    }
   }
 }
