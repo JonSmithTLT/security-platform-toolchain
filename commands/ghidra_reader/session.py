@@ -46,10 +46,6 @@ def _classify(exc):
     return "UPSTREAM_FAILED", diagnostics.reason(exc), False
 
 
-def _source(server, program):
-    return {"server": server, **{k: program[k] for k in ("repository", "program_path", "revision")}}
-
-
 async def _coverage(client, path, count):
     # Metadata, enumerated functions and imports have different scopes.
     # Establish each total independently before exposing a handle.
@@ -97,7 +93,9 @@ async def _rows(client, program, offset, limit):
 
 
 class Reader:
-    def __init__(self, upstream, server, *, with_data=False, research=False):
+    def __init__(self, upstream, server, *, with_data=False, research=False, project=None):
+        """Read programs of `server`, or of the local_project.Project given as `project`."""
+        self.place = project or saved.Server(server)
         self.research = research
         self.tools = routes.available(with_data, research)
         if research:
@@ -116,7 +114,6 @@ class Reader:
         # Re-asks smaller when upstream cuts a paged or batched reply short.
         self.client = rebatch.Smaller(upstream)
         self.server = server
-        self.project = None
         self.opened = {}
         self.boundary = {}
         self.lock = asyncio.Lock()
@@ -127,7 +124,7 @@ class Reader:
 
     async def __aexit__(self, *exc):
         self.stopped = True
-        if self.project is None:
+        if self.place.project is None or self.place.disposable:
             return
         try:
             failure = None
@@ -143,7 +140,7 @@ class Reader:
         finally:
             with diagnostics.validating():
                 closed = await self.client.call("close_project")
-                require(closed["closed"] == self.project, "CLOSE_FAILED")
+                require(closed["closed"] == self.place.project, "CLOSE_FAILED")
 
     @contextmanager
     def _changing(self):
@@ -160,34 +157,30 @@ class Reader:
             self.stopped = True
             raise
 
-    async def _open(self, repository, program_path, revision):
-        path = program_path
-        require(self.project in (None, repository), "OTHER_REPOSITORY")
+    async def _open(self, **selection):
+        path, place = selection["program_path"], self.place
+        place.same_project(selection)
         require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
                     for p in self.opened.values()), "DUPLICATE_NAME")
         require(len(self.opened) < (research_tools.PROGRAMS if self.research else 2), "PROGRAM_LIMIT")
-        await saved.visible(self.client, repository)
-        await saved.revision(self.client, repository, path, revision)
-        if self.project is None:
+        await place.find(self.client, selection)
+        if place.project is None:
             with self._changing():
-                project = await self.client.call("open_project", path=self.client.project_url(repository))
-                self.project = repository
-                require(project["project"] == project["repository"] == repository and project["shared"] is True,
-                        "PROGRAM_MISMATCH")
+                await place.open_project(self.client, selection)
         await saved.verify_open(self.client, self.opened.values())
-        await saved.working_copy(self.client, repository, path, revision)
+        await place.check(self.client, selection)
         with self._changing():
             data = await self.client.call("open_program", path=path, auto_analyze=False)
             require(data["path"] == path and data["name"] == basename(path), "PROGRAM_MISMATCH")
-            require(data["read_only"] is True and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
+            require(place.cannot_save(data) and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
             total = data["function_count"]
             require(type(total) is int and 0 <= total <= 2147483647)
         handle = secrets.token_hex(16)
-        program = dict(program_id=handle, repository=repository, program_path=path,
-                       revision=revision, function_count=total, read_only=True)
+        program = dict(program_id=handle, **place.program(selection, total))
         self.opened[handle] = program
         try:
             await saved.verify_open(self.client, self.opened.values())
+            await place.opened(self.upstream, program)
             if self.research:
                 self.tokens[handle] = await self._token(program)
             metadata = await self.client.call("get_metadata", program=path)
@@ -205,14 +198,14 @@ class Reader:
                 except Exception:
                     self.stopped = True
             raise
-        return response("open_program", [program], source=_source(self.server, program))
+        return response("open_program", [program], source=place.source(program))
 
     async def _token(self, program):
         """Read the token that moves if anything changes the open program in memory."""
         # Every call that read a program comes here. So a disk that was full for a default tool counts too.
         self.past.watch(self.upstream, self.opened)
         token = (await self.upstream.read("get_change_token", program=program["program_path"])).value
-        require(token.get("file_version", program["revision"]) == program["revision"], "REVISION_MISMATCH")
+        self.place.same_version(program, token)
         return token["token"]
 
     async def _unmoved(self, program):
@@ -220,7 +213,7 @@ class Reader:
 
     async def _confirm(self, program):
         """Check that one open program still matches its saved revision."""
-        await saved.confirm(self.client, program)
+        await self.place.confirm(self.client, program)
         if self.research:
             await self._unmoved(program)
 
@@ -240,7 +233,7 @@ class Reader:
         self.tokens.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
         # Not its token: a read of a closed program would open it again.
-        await saved.confirm(self.client, program)
+        await self.place.confirm(self.client, program)
         return response("close_program", [{"program_id": program_id}])
 
     async def _functions(self, program_id, offset, limit):
@@ -257,11 +250,11 @@ class Reader:
                     function_count=program["function_count"], import_count=program["import_count"])
         if rows:
             self.boundary[program_id] = (end, int(rows[-1]["address"], 16))
-        return response("functions", rows, source=_source(self.server, program), page=page)
+        return response("functions", rows, source=self.place.source(program), page=page)
 
     async def _data(self, tool, program_id, **arguments):
         program = self.opened[program_id]
-        source = _source(self.server, program)
+        source = self.place.source(program)
         await saved.verify_open(self.client, self.opened.values())
         if tool == "defined_data":
             result, boundary = await definitions.listing(
@@ -291,7 +284,7 @@ class Reader:
         """Run one research tool, with the identity checks around it for every program it touches."""
         require(self.opened, "UNKNOWN_PROGRAM")
         await saved.verify_open(self.client, self.opened.values())
-        call = research_tools.Call(self.upstream, self.server, self.opened, self.kept, self._unmoved,
+        call = research_tools.Call(self.upstream, self.place, self.opened, self.kept, self._unmoved,
                                    self.past, started, "cursor" in arguments)
         try:
             found = await research_tools.TOOLS[tool].run(call, **arguments)
@@ -315,12 +308,12 @@ class Reader:
             names, cut = await saved.repository_list(self.client)
             return response(tool, [{"repository": name} for name in names], truncated=cut is not None)
         if tool == "browse":
-            rows, cut = await saved.browse(self.client, **arguments)
+            rows, cut = await self.place.browse(self.client, **arguments)
             return response(tool, rows, truncated=cut is not None)
         if tool == "open_program":
             return await self._open(**arguments)
         if tool == "programs":
-            if self.project is not None:
+            if self.place.project is not None:
                 await saved.verify_open(self.client, self.opened.values())
                 for program in self.opened.values():
                     await self._confirm(program)
@@ -383,7 +376,7 @@ class Reader:
             self.lock.release()
 
     async def _recheck(self):
-        if self.project is None:
+        if self.place.project is None:
             return
         try:
             with diagnostics.validating():

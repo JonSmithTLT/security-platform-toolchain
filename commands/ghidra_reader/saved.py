@@ -104,6 +104,65 @@ async def confirm(client, program):
     await revision(client, *args)
 
 
+class Server:
+    """Says which program is open: one saved revision in a repository of a Ghidra Server.
+
+    local_project.Project has the same parts for a program of a local project. The session asks this object
+    for everything that differs between the two.
+    """
+
+    local = False
+    # The session closes what it opened on a server.
+    disposable = False
+
+    def __init__(self, name):
+        self.name = name
+        # The open project. It has the name of its repository.
+        self.project = None
+
+    def source(self, program):
+        return {"server": self.name, **{key: program[key] for key in ("repository", "program_path", "revision")}}
+
+    def program(self, selection, count):
+        """Return the record of a program that was just opened, without its handle."""
+        return dict(repository=selection["repository"], program_path=selection["program_path"],
+                    revision=selection["revision"], function_count=count, read_only=True)
+
+    def same_project(self, selection):
+        require(self.project in (None, selection["repository"]), "OTHER_REPOSITORY")
+
+    async def browse(self, client, **folder):
+        return await browse(client, **folder)
+
+    async def find(self, client, selection):
+        await visible(client, selection["repository"])
+        await revision(client, selection["repository"], selection["program_path"], selection["revision"])
+
+    async def open_project(self, client, selection):
+        repository = selection["repository"]
+        project = await client.call("open_project", path=client.project_url(repository))
+        self.project = repository
+        require(project["project"] == project["repository"] == repository and project["shared"] is True,
+                "PROGRAM_MISMATCH")
+
+    async def check(self, client, selection):
+        """Check the file of the project that open_program will open."""
+        await working_copy(client, selection["repository"], selection["program_path"], selection["revision"])
+
+    def cannot_save(self, reply):
+        """True if the reply of open_program shows that nothing can be saved over the program."""
+        return reply["read_only"] is True
+
+    async def opened(self, upstream, program):
+        """Read what else the record says about a program that was just opened."""
+
+    def same_version(self, program, token):
+        require(token.get("file_version", program["revision"]) == program["revision"], "REVISION_MISMATCH")
+
+    async def confirm(self, client, program):
+        await confirm(client, program)
+
+
 async def verify_open(client, programs):
     view = await client.call("list_open_programs")
     require(count(view["count"], len(programs)) and type(view["programs"]) is list

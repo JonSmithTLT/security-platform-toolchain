@@ -331,9 +331,10 @@ _OTHER_ID = re.compile(r"(global|string):[0-9a-f]{1,16}|data_type:/.*", re.IGNOR
 class Call:
     """The upstream reads of one tool call: the programs they touch and what they left out."""
 
-    def __init__(self, upstream, server, opened, kept, unmoved, past, started, paging=False):
+    def __init__(self, upstream, place, opened, kept, unmoved, past, started, paging=False):
         self.upstream = upstream
-        self.server = server
+        # The saved.Server of the session, or its local_project.Project.
+        self.place = place
         self.opened = opened
         self.kept = kept
         self.unmoved = unmoved
@@ -609,8 +610,7 @@ class Call:
 def response(name, call, query, *, rows, searched, more=None, **lists):
     """Build the checked result of one call. `answer` follows from the rows and from what is unknown."""
     unknown = list({json.dumps(gap, sort_keys=True): gap for gap in call.unknown}.values())
-    programs = [{"program": basename(program["program_path"]), "program_id": handle, "server": call.server,
-                 **{key: program[key] for key in ("repository", "program_path", "revision")}}
+    programs = [{"program": basename(program["program_path"]), "program_id": handle, **call.place.source(program)}
                 for handle, program in call.touched.items()]
     record = {"query": query, "basis": "live", "answer": "found" if rows else "unknown" if unknown else "none",
               "programs": programs}
