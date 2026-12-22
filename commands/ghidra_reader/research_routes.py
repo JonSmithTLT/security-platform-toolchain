@@ -5,12 +5,16 @@ argument shapes the reader may send. Its decoder names every key of the
 reply. A key nobody expects may be a new mark, so that reply is refused.
 
 Upstream often answers a cut or failed read as a success. A decoder reports
-such a part as a fact and a reason beside the value, and never as an empty
-answer. These cases leave no sign in the reply, so the caller must know them:
+each part that upstream marks, as a fact and a reason beside the value. These
+cases leave no sign in the reply, so the caller must know them:
 
 - get_xrefs_to with many addresses answers [] for one it cannot resolve;
-- an incomplete mnemonic or an unknown data type kind matches nothing;
-- a byte search skips the blocks it could not read.
+- an incomplete mnemonic matches nothing;
+- find_type_users answers no functions for a field it cannot find;
+- a byte search skips the blocks it could not read;
+- callers and callees of get_functions can be short or empty after an
+  exception in upstream;
+- P-code can stop early if upstream's exception had no message.
 """
 
 import hashlib
@@ -35,15 +39,18 @@ TYPE_KINDS = ("struct", "union", "enum", "typedef", "pointer", "array", "functio
 
 
 class Reply(NamedTuple):
+    # None if upstream refused the item asked for, or if its reply was too large.
     value: object
-    # What upstream left out: a fact, a reason and, for one item, its address.
+    # What is missing: a fact and a reason, and the address or the subject it is about.
     unknown: list
 
 
 class Route(NamedTuple):
-    schema: str
+    digest: str
     shapes: tuple
     decode: object
+    # What is missing if the whole reply is. Without it, a failed call always raises.
+    fact: str = None
 
 
 def _expect(condition, code="UNEXPECTED_REPLY"):
@@ -141,6 +148,7 @@ def _each(required, optional=None):
 
 
 def _gap(fact, reason, address=None):
+    """decode() adds the address or the name that was asked for. Addresses have the form 0x400d60."""
     return {"fact": fact, "reason": reason, **({} if address is None else {"address": address})}
 
 
@@ -179,7 +187,8 @@ def _page(arguments, reply, key, read, **extra):
 def _resolved(reply, asked):
     """Upstream also accepts an address inside a function. Refuse an answer about another entry."""
     found = _keys(reply["resolved_function"], _FUNCTION)
-    _expect(_hex(found["address"]) and _same(found["address"], asked), "IDENTITY_MISMATCH")
+    _expect(_hex(found["address"]) and _same(found["address"], asked)
+            and reply.get("address", found["address"]) == found["address"], "IDENTITY_MISMATCH")
     return found["name"]
 
 
@@ -191,6 +200,7 @@ def _unchanged(revision, **required):
     # Upstream adds file_version when Ghidra calls the open file versioned.
     _keys(revision, {**_REVISION, **required}, {"file_version": _positive})
     require(revision["unsaved_changes"] is False, "UNSAFE_WORKING_COPY")
+    _expect(revision["token"] == "{saved_time}:{epoch}:{modification_number}".format(**revision))
 
 
 # The get_functions fields the reader may ask for. A list field can be cut at a cap.
@@ -207,16 +217,23 @@ _LISTS = {
 }
 _COUNTED = {"callers": "caller_count", "callees": "callee_count"}
 FIELDS = frozenset({*_PLAIN, *_LISTS, "plate_comment", "decompiled_code"})
-_TIMED_OUT = _matches(r"Exception while decompiling \S+: process: timeout")
+_LATE = r"(?:Exception while decompiling \S+: process: timeout|timed out)"
+_TIMED_OUT = _matches(_LATE)
+# Upstream's marks on C that may be for another variant of the processor.
+_VARIANT = {"variant_ambiguous", "variant_enumeration_failed", "variant_notice"}
 # Upstream's own notes on a bundle. The reader checks them and does not pass them on.
 _NOTES = {"revision", "truncation", "decompiled_code_note", "decompile_failed", "decompile_error",
-          "plate_comment_issues"}
+          "plate_comment_issues", *_VARIANT}
 
 
 def _fields(value):
-    """The bulk shape cannot carry disassembly: upstream leaves it out without a word."""
+    """Refuse two fields that upstream answers wrongly without a word.
+
+    The bulk shape leaves disassembly out. Without a decompile, locals are other variables, often none.
+    """
     items = value.split(",") if type(value) is str else []
-    return set(items) <= FIELDS - {"disassembly"} and len(set(items)) == len(items)
+    return (set(items) <= FIELDS - {"disassembly"} and len(set(items)) == len(items)
+            and ("locals" not in items or "decompiled_code" in items))
 
 
 def _bundle(row, fields, unknown, address, **extra):
@@ -253,14 +270,18 @@ def _bundle(row, fields, unknown, address, **extra):
         value.setdefault("plate_comment", None)
     if "decompiled_code" in fields:
         # A failed decompile arrives as a success without C, and once in a while without the mark.
-        code = value.pop("decompiled_code", "")
-        failed = "decompile_failed" in row
-        _expect(not (code and failed))
+        code, done = value.pop("decompiled_code", ""), row["revision"]["decompiled"]
+        _expect(not code or done and "decompile_failed" not in row)
+        reason = "timed_out" if _TIMED_OUT(row.get("decompile_error")) else "decompile_failed"
         if code.strip():
             value["decompiled_code"] = code
         else:
-            slow = _TIMED_OUT(row.get("decompile_error"))
-            unknown.append(_gap("decompiled_code", "timed_out" if slow else "decompile_failed", address))
+            unknown.append(_gap("decompiled_code", reason, address))
+        if "locals" in fields and not done:
+            del value["locals"]
+            unknown.append(_gap("locals", reason, address))
+        if _VARIANT & row.keys():
+            unknown.append(_gap("variant", "not_reported_by_bridge", address))
     return value
 
 
@@ -273,7 +294,9 @@ def _functions(arguments, reply):
         _from(arguments, value.pop("program"))
         _resolved(value, asked)
         del value["resolved_function"]
-        _expect(_same(value["address"], asked), "IDENTITY_MISMATCH")
+        if not value["disassembly"]:
+            # An import placeholder has no instructions of its own.
+            unknown.append(_gap("disassembly", "not_reported_by_bridge"))
         return Reply(value, unknown)
     addresses = arguments["functions"].split(",")
     _body(arguments, reply, {"functions": _is_object, "count": _count, "requested": _count},
@@ -307,11 +330,9 @@ _OPERATION = {"mnemonic": _name, "opcode": _count, "seq": _is_object, "inputs": 
 
 
 def _pcode(arguments, reply):
-    asked = arguments["function"]
     _body(arguments, reply, {"name": _name, "address": _hex, "basic_blocks": _is_list,
                              "resolved_function": _is_object}, {"basic_blocks_error": _text})
-    _resolved(reply, asked)
-    _expect(_same(reply["address"], asked), "IDENTITY_MISMATCH")
+    _resolved(reply, arguments["function"])
     for block in _rows(reply["basic_blocks"], {"start": _is_object, "stop": _is_object, "pcodes": _is_list}):
         for end in ("start", "stop"):
             _keys(block[end], {"address": _hex}, _SPACE)
@@ -320,20 +341,24 @@ def _pcode(arguments, reply):
             _rows(operation["inputs"], _VARNODE)
             if "output" in operation:
                 _keys(operation["output"], _VARNODE)
-    unknown = [_gap("basic_blocks", "upstream_error", asked)] if "basic_blocks_error" in reply else []
-    return Reply({"name": reply["name"], "basic_blocks": reply["basic_blocks"]}, unknown)
+    # Some of the blocks would look like all of them, so none are passed on.
+    if "basic_blocks_error" in reply:
+        return Reply({"name": reply["name"]}, [_gap("basic_blocks", "upstream_error")])
+    if not any(block["pcodes"] for block in reply["basic_blocks"]):
+        return Reply({"name": reply["name"]}, [_gap("basic_blocks", "not_reported_by_bridge")])
+    return Reply({"name": reply["name"], "basic_blocks": reply["basic_blocks"]}, [])
 
 
 def _disassembly(arguments, reply):
-    asked = arguments["address"]
-    _body(arguments, reply, {"instructions": _is_list, "count": _count, "resolved_function": _is_object},
-          {"body_degenerate": _true, "bounded_by": _name, "warning": _text})
-    name = _resolved(reply, asked)
+    marks = {"body_degenerate": _true, "bounded_by": _name, "warning": _text}
+    _body(arguments, reply, {"instructions": _is_list, "count": _count, "resolved_function": _is_object}, marks)
+    name = _resolved(reply, arguments["address"])
     rows = _rows(reply["instructions"], {"address": _hex, "instruction": _name}, {"comment": _text})
     _expect(len(rows) == reply["count"], "COUNTER_MISMATCH")
     # The saved body is one address long. Upstream then guessed where the function ends.
-    unknown = [_gap("body", "not_reported_by_bridge", asked)] if "body_degenerate" in reply else []
-    return Reply({"name": name, "instructions": rows}, unknown)
+    unsure = not rows or marks.keys() & reply.keys()
+    return Reply({"name": name, "instructions": rows},
+                 [_gap("body", "not_reported_by_bridge")] if unsure else [])
 
 
 def _references(rows):
@@ -387,19 +412,28 @@ def _instructions(arguments, reply):
     # The bridge drops an empty argument, which would turn a function scope into the whole program.
     scope = "function:" + _resolved(reply, arguments["function"]) if scoped else "program"
     _expect(reply["scope"] == scope, "IDENTITY_MISMATCH")
-    for key, echo in (("mnemonic", "mnemonic_filter"), ("operand_pattern", "operand_filter")):
-        _expect(reply[echo].strip().casefold() == arguments.get(key, "").strip().casefold(), "IDENTITY_MISMATCH")
-    rows, unknown = [], []
+    mnemonic, operand = (arguments.get(key, "").strip().lower() for key in ("mnemonic", "operand_pattern"))
+    _expect(reply["mnemonic_filter"].strip().lower() == mnemonic
+            and reply["operand_filter"].strip().lower() == operand, "IDENTITY_MISMATCH")
+    rows, unknown, seen = [], [], set()
     for row in _rows(reply["matches"], _MATCH, {"function": _name}):
+        # Upstream compares the whole mnemonic and any part of the operands, both in any case.
+        _expect(mnemonic in ("", row["mnemonic"].lower()) and operand in row["operands"].lower(), "IDENTITY_MISMATCH")
         rows.append({**row, **_keys(row["address"], {"address": _hex}, _SPACE)})
+        seen.add((rows[-1].get("address_space"), rows[-1]["address"]))
         if len(row["bytes"]) != 2 * row["length"]:
             unknown.append(_gap("bytes", "lookup_failed", f"0x{int(row['address']['address'], 16):x}"))
+    _expect(len(seen) == len(rows), "DUPLICATE_ADDRESS")
     # Upstream sets the mark when it reaches the limit, also if nothing was left.
-    _expect(len(rows) == reply["match_count"] and reply["truncated"] == (len(rows) == arguments["limit"]),
-            "COUNTER_MISMATCH")
+    scanned = reply["instructions_scanned"]
+    _expect(len(rows) == reply["match_count"] <= min(arguments["limit"], scanned)
+            and reply["truncated"] == (len(rows) == arguments["limit"]), "COUNTER_MISMATCH")
     if reply["truncated"]:
         unknown.append(_gap("matches", "upstream_cap"))
-    return Reply({"matches": rows, "instructions_scanned": reply["instructions_scanned"]}, unknown)
+    if not scanned:
+        # As in an import placeholder. No instruction was looked at.
+        unknown.append(_gap("matches", "not_searched"))
+    return Reply({"matches": rows, "instructions_scanned": scanned}, unknown)
 
 
 def _byte_matches(arguments, reply):
@@ -538,68 +572,89 @@ ROUTES = {
         "cfeb325104b92e30dfd58147437c714c4cab8eefbd0177a9e684ff2d619e358d",
         ({"functions": _addresses(MAX_FUNCTIONS), "fields": _fields, "include_call_context": False,
           "include_disasm": False},
-         {"function": _address, "fields": "disassembly", "include_disasm": True}), _functions),
+         {"function": _address, "fields": "disassembly", "include_disasm": True}), _functions, "function"),
     "get_function_pcode": Route(
         "162ad0289d6f96ae8d881e551e9d784f98229e12f6d194a1e63ff7231f769729",
-        ({"function": _address, "granularity": "basic"},), _pcode),
+        ({"function": _address, "granularity": "basic"},), _pcode, "basic_blocks"),
     "disassemble_function": Route(
         "241a5dcffd0f5ab46f64e0dffa9f71666cb071ed7daa489810d32aefb9d1336d",
-        ({"address": _address},), _disassembly),
+        ({"address": _address},), _disassembly, "instructions"),
     "get_xrefs_to": Route(
         "fd5ac28a86e8bd934db0c209729560632813558bbcd681343450e3a19878e497",
-        ({"address": _address, **_OFFSETS}, {"addresses": _addresses(MAX_ADDRESSES)}), _xrefs_to),
+        ({"address": _address, **_OFFSETS}, {"addresses": _addresses(MAX_ADDRESSES)}), _xrefs_to, "references"),
     "get_xrefs_from": Route(
         "9504c3b37f7bf6f6417209d2d5c3d01035106cb1a8794f36e114accf84a5dfe6",
-        ({"address": _address, **_OFFSETS},), _xrefs_from),
+        ({"address": _address, **_OFFSETS},), _xrefs_from, "references"),
     "search_strings": Route(
         "25f0dba563b902701fea864ab5fb8bae7162d73a2c984022d4d0b389184a572c",
-        ({"search_term": ".*", "min_length": 1, **_OFFSETS},), _strings),
+        ({"search_term": ".*", "min_length": 1, **_OFFSETS},), _strings, "strings"),
     "search_instructions": Route(
         "1644c211713b4556022b07e8142fe8443bf4d7ca1bcaa964d9852e448969f636",
         (_PATTERN, {**_PATTERN, "function": _address},
-         {"mnemonic": _name, "function": _address, "limit": _PATTERN["limit"]}), _instructions),
+         {"mnemonic": _name, "function": _address, "limit": _PATTERN["limit"]}), _instructions, "matches"),
     "search_byte_patterns": Route(
         "a89fdd039f57682ab3604790bd54a2873987aec2865093bc05e2bef4bd69a830",
-        ({"pattern": _matches("(?:[0-9a-f]{2}|[?]{2})+")},), _byte_matches),
+        ({"pattern": _matches("(?:[0-9a-f]{2}|[?]{2})+")},), _byte_matches, "matches"),
     "list_program_items": Route(
         "43788e3993f17b523da76397769567d88fe55a0cb5778e5b51267af506549785",
-        ({"kind": _one_of(KINDS), **_OFFSETS},), _items),
+        ({"kind": _one_of(KINDS), **_OFFSETS},), _items, "items"),
     "find_type_users": Route(
         "0b047c23d60fe70db1faae6f7d107ec896494be5a4960cc346eb6d04e61179ee",
         ({"type_name": _name, "timeout_seconds": TYPE_USERS_SECONDS},
-         {"type_name": _name, "field": _name, "timeout_seconds": TYPE_USERS_SECONDS}), _type_users),
+         {"type_name": _name, "field": _name, "timeout_seconds": TYPE_USERS_SECONDS}), _type_users, "functions"),
     "find_functions": Route(
         "1082d7f605a74eb42491dea9ee922d315f9b3ef9222ee8993c73855d08662956",
-        ({**_OFFSETS, "sort_by": "address"},), _listed),
+        ({**_OFFSETS, "sort_by": "address"},), _listed, "functions"),
     "read_memory": Route(
         "92346583c8a91a51845e582d7a79f34f09ba6502e2c20fc0b1f05c5ed26520e0",
-        ({"address": _address, "length": _up_to(MAX_BYTES)},), _memory),
+        ({"address": _address, "length": _up_to(MAX_BYTES)},), _memory, "data"),
     "get_enum_values": Route(
         "597f4b2308afecb105c6711c8254e032a7040ade2ff588891177d7e3b5a1cf9d",
-        ({"enum_name": _name},), _enum),
+        ({"enum_name": _name},), _enum, "values"),
     "get_type_size": Route(
         "228e8fd7efb325c76286eca32ab091ced91f3954907bbacbbfa304221e93a712",
-        ({"type_name": _name},), _type_size),
+        ({"type_name": _name},), _type_size, "size"),
     "get_change_token": Route(
         "761c0001a379f970d99ddc312b843f90bec414b565321512951816f1d0ff026b", ({},), _change_token),
     "get_metadata": Route(
         "8865f7c28f7e05e26cb6aa9cd08976091516ae90f4f34d828b6740a11b2079cf", ({},), _metadata),
     "get_struct_layout": Route(
         "711aadb32bdc79d3ce480cafe6dcd9602da1204e3778679d90ebf203deb35e90",
-        ({"struct_name": _name},), _layout),
+        ({"struct_name": _name},), _layout, "fields"),
     "find_data_types": Route(
         "5a88ddf863cb906500d498f86b383c3ae1551c83e7f476493f6682bc0ffe7403",
-        (_OFFSETS, {"kind": _one_of(TYPE_KINDS), **_OFFSETS}), _types),
+        (_OFFSETS, {"kind": _one_of(TYPE_KINDS), **_OFFSETS}), _types, "data_types"),
+}
+
+
+# How upstream refuses the one item that a call asked for: its text, where a group holds the item, and
+# the reason. Any other failed call raises. After a full disk, for example, other answers may be short too.
+_NO_FUNCTION = (r"Function not found: '(.+)' \(no function at or containing that address, .+", "no_function_at_address")
+_NO_TYPE = (r"Data type not found: (.+)", "lookup_failed")
+_REFUSED = {
+    "get_functions": (_NO_FUNCTION,),
+    "disassemble_function": (_NO_FUNCTION,),
+    "search_instructions": (_NO_FUNCTION,),
+    "get_function_pcode": (_NO_FUNCTION, (rf"Decompilation failed for .+: {_LATE}", "timed_out"),
+                           (r"(?:Decompilation failed|No HighFunction available) for .+", "decompile_failed")),
+    # The same text comes for memory without saved bytes and for an address outside the program.
+    "read_memory": ((r"read memory failed: Unable to read bytes at .+:([0-9a-f]+)", "not_read"),),
+    "find_type_users": (_NO_TYPE,),
+    "get_type_size": (_NO_TYPE,),
+    "get_struct_layout": ((r"Structure not found: (.+)", "lookup_failed"),
+                          (r"Data type '(.+)' is not a structure", "lookup_failed")),
+    "get_enum_values": ((r"Enumeration not found: (.+)", "lookup_failed"),
+                        (r"Data type '(.+)' is not an enumeration", "lookup_failed")),
 }
 
 
 def pinned(tool):
     """True if an advertised route is still the read-only route this module was written for."""
-    schema = tool.inputSchema
+    schema, hints = tool.inputSchema, getattr(tool, "annotations", None)
     # A changed default changes the digest. dry_run is named because it hints at a write.
-    return (getattr(getattr(tool, "annotations", None), "readOnlyHint", None) is True
+    return (getattr(hints, "readOnlyHint", None) is True and getattr(hints, "destructiveHint", None) is False
             and "dry_run" not in schema.get("properties", {})
-            and hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() == ROUTES[tool.name].schema)
+            and hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() == ROUTES[tool.name].digest)
 
 
 def _fits(check, value):
@@ -614,6 +669,40 @@ def allowed(name, arguments):
         for shape in ROUTES[name].shapes)
 
 
+def _about(arguments):
+    """Return the one address and the name or pattern that a call asked for, if it has them."""
+    address = arguments.get("function", arguments.get("address"))
+    subject = next((arguments[key] for key in (
+        "type_name", "enum_name", "struct_name", "operand_pattern", "mnemonic", "pattern", "kind")
+        if key in arguments), None)
+    if "field" in arguments:
+        subject += "." + arguments["field"]
+    return {key: value for key, value in (("address", address), ("subject", subject)) if value is not None}
+
+
+def _refusal(name, arguments, text):
+    """Return the reason if upstream refused the item asked for, or None for every other failure."""
+    start = f"Error executing tool {name}: "
+    for pattern, reason in _REFUSED.get(name, ()):
+        match = re.fullmatch(re.escape(start) + pattern, text, re.DOTALL)
+        if match and (not match.groups() or match[1] in arguments.values()
+                      or name == "read_memory" and _same(match[1], arguments["address"])):
+            return reason
+    return None
+
+
 def decode(name, arguments, result):
     """Check one reply against its request. Return a Reply, or raise if it cannot be used at all."""
-    return ROUTES[name].decode(arguments, wire.decode_value(result))
+    route, about = ROUTES[name], _about(arguments)
+    try:
+        value = wire.decode_value(result)
+    except wire.ProtocolError as exc:
+        large = str(exc) == "RESPONSE_TOO_LARGE"
+        reason = "response_too_large" if large else _refusal(name, arguments, wire.error_text(result))
+        if route.fact is None or reason is None:
+            raise
+        reply = Reply(None, [_gap(route.fact, reason)])
+    else:
+        reply = route.decode(arguments, value)
+    # The gap's own address wins, such as the first byte that is missing.
+    return Reply(reply.value, [{**gap, **about, **gap} for gap in reply.unknown])

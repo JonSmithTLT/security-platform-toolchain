@@ -16,7 +16,7 @@ import pytest
 
 from commands.ghidra_reader import research_routes, transport, wire
 from commands.ghidra_reader.config import ReaderError
-from commands.ghidra_reader.research_routes import ROUTES
+from commands.ghidra_reader.research_routes import ROUTES, Reply
 
 
 SAMPLES = json.loads((Path(__file__).parent / "fixtures/reader-research-replies.json").read_bytes())
@@ -39,6 +39,13 @@ def decode(name, value=None, **arguments):
     row = SAMPLES[name]
     return research_routes.decode(row["route"], {**row["arguments"], **arguments},
                                   block(json.dumps(row["reply"] if value is None else value)))
+
+
+def failed(name, text):
+    """Decode a failed call. The bridge puts its own words before upstream's."""
+    row = SAMPLES[name]
+    return research_routes.decode(row["route"], row["arguments"],
+                                  block(f"Error executing tool {row['route']}: {text}", isError=True))
 
 
 def changed(name, **keys):
@@ -119,6 +126,13 @@ def test_a_bad_address_in_a_batch_loses_only_itself():
     assert unknown[0]["reason"] == "lookup_failed" and "canary" not in json.dumps([value, unknown])
 
 
+def test_a_function_in_another_address_space_is_not_the_one_asked_for():
+    value = reply("batch")
+    value["functions"]["0x400d60"].update(address_space="ov", address_full="ov::00400d60")
+    value, _ = decode("batch", value)
+    assert value["functions"] == {} and list(value["containing"]) == ["0x400d60", "0x400d69"]
+
+
 def test_a_dropped_batch_item_is_named():
     value = reply("batch")
     del value["functions"]["0x400d60"]
@@ -135,8 +149,9 @@ def test_a_dropped_batch_item_is_named():
 @pytest.mark.parametrize("change,reason", [
     ({"decompile_failed": True, "decompile_error": "Exception while decompiling 00400d60: process: timeout"},
      "timed_out"),
+    ({"decompile_failed": True, "decompile_error": "timed out"}, "timed_out"),
     ({"decompile_failed": True, "decompile_error": "Low-level Error: canary"}, "decompile_failed"),
-    # Upstream leaves out a null, so a decompile can fail without any mark.
+    # Upstream leaves out a null, so a decompile can give no C without any mark.
     ({}, "decompile_failed"), ({"decompiled_code": ""}, "decompile_failed"),
 ])
 def test_a_failed_decompile_never_looks_like_empty_c(change, reason):
@@ -144,15 +159,43 @@ def test_a_failed_decompile_never_looks_like_empty_c(change, reason):
     bundle = value["functions"][WHOLE]
     del bundle["decompiled_code"]
     bundle.update(change)
+    marked = "decompile_failed" in change
+    bundle["revision"]["decompiled"] = not marked
     found, unknown = decode("whole", value)
-    assert unknown == [{"fact": "decompiled_code", "reason": reason, "address": WHOLE}]
+    # Without a decompile, upstream lists other variables as the locals, or none.
+    assert unknown == [{"fact": fact, "reason": reason, "address": WHOLE}
+                       for fact in ("decompiled_code", *(["locals"] if marked else []))]
     # The other fields stay. The missing one is absent, not empty, and upstream's text is dropped.
     found = found["functions"][WHOLE]
     assert "decompiled_code" not in found and found["callers"] and "canary" not in json.dumps([found, unknown])
-    if change.get("decompile_failed"):
+    assert ("locals" in found) is not marked
+    if marked:
         bundle["decompiled_code"] = "int main(void);"
-        with pytest.raises(wire.ProtocolError):
-            decode("whole", value)
+        for done in (False, True):
+            bundle["revision"]["decompiled"] = done
+            with pytest.raises(wire.ProtocolError):
+                decode("whole", value)
+
+
+def test_c_without_a_finished_decompile_is_refused():
+    value = reply("whole")
+    value["functions"][WHOLE]["revision"]["decompiled"] = False
+    with pytest.raises(wire.ProtocolError):
+        decode("whole", value)
+
+
+@pytest.mark.parametrize("marks", [
+    {"variant_enumeration_failed": True},
+    {"variant_ambiguous": True, "variant_candidates": ["v8", "Cortex"], "variant_notice": "canary"}])
+def test_c_that_may_be_for_another_processor_variant_is_named(marks):
+    value = reply("small")
+    address, bundle = next(iter(value["functions"].items()))
+    bundle.update(marks)
+    found, unknown = decode("small", value)
+    assert unknown == [{"fact": "variant", "reason": "not_reported_by_bridge", "address": address}]
+    found = found["functions"][address]
+    assert found["decompiled_code"] and found["variant"] and "canary" not in json.dumps(found)
+    assert found.get("variant_candidates") == marks.get("variant_candidates")
 
 
 def test_cut_fields_are_named_and_counted():
@@ -200,14 +243,31 @@ def test_an_answer_about_the_containing_function_is_refused(name, argument):
         decode(name, **{argument: f"0x{start + 4:x}"})
 
 
-def test_partial_code_is_named():
-    for name, change, fact, reason in (
-            ("pcode", {"basic_blocks_error": "canary"}, "basic_blocks", "upstream_error"),
-            ("text", {"body_degenerate": True, "bounded_by": "next_function", "warning": "canary"}, "body",
-             "not_reported_by_bridge")):
-        value, unknown = decode(name, changed(name, **change))
-        assert [(gap["fact"], gap["reason"]) for gap in unknown] == [(fact, reason)]
-        assert "canary" not in json.dumps([value, unknown])
+def test_an_answer_with_two_different_entries_is_refused():
+    for name in ("disassembly", "pcode"):
+        with pytest.raises(wire.ProtocolError, match="IDENTITY_MISMATCH"):
+            decode(name, changed(name, address="004002f4"))
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"basic_blocks_error": "canary"}, "upstream_error"), ({"basic_blocks": []}, "not_reported_by_bridge")])
+def test_p_code_that_is_not_complete_is_left_out(change, reason):
+    value, unknown = decode("pcode", changed("pcode", **change))
+    # Some of the blocks would look like all of them.
+    assert value == {"name": "FUN_004002f0"}
+    assert unknown == [{"fact": "basic_blocks", "reason": reason, "address": "0x4002f0"}]
+
+
+def test_a_listing_that_is_empty_or_a_guess_says_so():
+    gap = {"fact": "body", "reason": "not_reported_by_bridge", "address": "0x4002f0"}
+    for change in ({"body_degenerate": True}, {"bounded_by": "next_function"}, {"warning": "canary"}):
+        value, unknown = decode("text", changed("text", **change))
+        assert len(value["instructions"]) == 2 and unknown == [gap]
+    # An import placeholder has no instructions. Both routes to them must say so.
+    assert decode("text", changed("text", instructions=[], count=0)).unknown == [gap]
+    value, unknown = decode("disassembly", changed("disassembly", disassembly=[]))
+    assert value["disassembly"] == [] and unknown == [{**gap, "fact": "disassembly"}]
+    assert decode("text").unknown == decode("disassembly").unknown == []
 
 
 # References.
@@ -235,11 +295,14 @@ def test_references_are_parsed_and_checked():
 def test_a_search_that_stopped_at_its_limit_says_so():
     value, unknown = decode("calls")
     assert len(value["matches"]) == 1 and value["matches"][0]["address"] == "00400cf3"
-    assert unknown == [{"fact": "matches", "reason": "upstream_cap"}]
-    with pytest.raises(wire.ProtocolError, match="COUNTER_MISMATCH"):
-        decode("calls", changed("calls", truncated=False))
+    assert unknown == [{"fact": "matches", "reason": "upstream_cap", "address": "0x400cd0", "subject": "CALL"}]
     value, unknown = decode("operands")
     assert value["matches"] and unknown == []
+    # A scope without instructions was not searched.
+    empty = changed("calls", matches=[], match_count=0, instructions_scanned=0, truncated=False)
+    assert decode("calls", empty).unknown == [
+        {"fact": "matches", "reason": "not_searched", "address": "0x400cd0", "subject": "CALL"}]
+    assert decode("calls", {**empty, "instructions_scanned": 9}).unknown == []
     # Upstream could not read the bytes of one instruction.
     broken = reply("operands")
     broken["matches"][0]["bytes"] = ""
@@ -253,6 +316,28 @@ def test_a_search_of_something_else_is_refused(change):
         decode("calls", changed("calls", **change))
 
 
+def test_matches_that_cannot_be_right_are_refused():
+    first, second = reply("operands")["matches"][:2]
+    good = changed("operands", matches=[first, second], match_count=2, instructions_scanned=2)
+    decode("operands", good)
+    for change, arguments, code in (
+            ({"truncated": True}, {}, "COUNTER_MISMATCH"), ({"match_count": 3}, {}, "COUNTER_MISMATCH"),
+            ({}, {"limit": 1}, "COUNTER_MISMATCH"), ({"instructions_scanned": 1}, {}, "COUNTER_MISMATCH"),
+            ({"matches": [first, first]}, {}, "DUPLICATE_ADDRESS"),
+            ({"matches": [first, {**second, "operands": "EAX, 0x2f"}]}, {}, "IDENTITY_MISMATCH")):
+        with pytest.raises(wire.ProtocolError, match=code):
+            decode("operands", {**good, **change}, **arguments)
+    # The same number in another address space is another place.
+    other = {**second, "address": {"address": first["address"]["address"], "address_full": "ov::" + first["address"][
+        "address"], "address_space": "ov"}}
+    assert len(decode("operands", {**good, "matches": [first, other]}).value["matches"]) == 2
+    # Upstream compares in any case, but always the whole mnemonic.
+    call, = reply("calls")["matches"]
+    decode("calls", changed("calls", matches=[{**call, "mnemonic": "call"}]))
+    with pytest.raises(wire.ProtocolError, match="IDENTITY_MISMATCH"):
+        decode("calls", changed("calls", matches=[{**call, "mnemonic": "CALLF"}]))
+
+
 def test_byte_matches_have_no_program_and_say_things_in_rows():
     assert decode("no_bytes") == ({"matches": []}, [])
     value, unknown = decode("bytes")
@@ -260,7 +345,8 @@ def test_byte_matches_have_no_program_and_say_things_in_rows():
     full = [{"address": f"{i:06x}"} for i in range(1000)]
     for rows in (full, [*full, {"note": "Limited to 1000 matches"}]):
         value, unknown = decode("bytes", rows)
-        assert len(value["matches"]) == 1000 and unknown == [{"fact": "matches", "reason": "upstream_cap"}]
+        assert len(value["matches"]) == 1000
+        assert unknown == [{"fact": "matches", "reason": "upstream_cap", "subject": "7d2840"}]
     for rows in ([], [*full[:3], {"note": "Limited to 1000 matches"}], [{"note": "something new"}],
                  [*full[:3], {"note": "No matches found"}], {"error": "canary"}):
         with pytest.raises(wire.ProtocolError):
@@ -278,10 +364,22 @@ def test_a_short_page_is_refused():
             decode(name, value)
         with pytest.raises(wire.ProtocolError, match="INCOMPLETE_PAGE"):
             decode(name, offset=7)
+        if "count" in value:
+            with pytest.raises(wire.ProtocolError, match="INCOMPLETE_PAGE"):
+                decode(name, changed(name, count=reply(name)["count"] + 1))
     value = reply("functions")
     value["functions"].reverse()
     with pytest.raises(wire.ProtocolError, match="ADDRESS_ORDER"):
         decode("functions", value)
+
+
+def test_a_page_of_another_kind_is_refused():
+    with pytest.raises(wire.ProtocolError):
+        decode("exports", changed("exports", kind="imports"))
+    value = reply("types")
+    value["data_types"][0]["kind"] = "union"
+    with pytest.raises(wire.ProtocolError):
+        decode("types", value)
 
 
 # Types.
@@ -291,7 +389,10 @@ def test_type_users_that_ran_out_of_time_are_not_all_users():
     assert unknown == [] and value["total"] == len(value["functions"]) > 1
     # Upstream sets the two marks apart: out of time, and still truncated false.
     late, unknown = decode("users", changed("users", timed_out=True))
-    assert late == value and unknown == [{"fact": "functions", "reason": "timed_out"}]
+    assert late == value and unknown == [{"fact": "functions", "reason": "timed_out", "subject": "relay_ctx"}]
+    # Two searches that were both cut must not look like one.
+    field = decode("field_users", changed("field_users", timed_out=True))
+    assert field.unknown == [{**unknown[0], "subject": "relay_ctx.rejected"}]
     # The order changes from call to call. The answer does not.
     rows = reply("users")["functions"]
     assert decode("users", changed("users", functions=rows[::-1])) == decode("users")
@@ -301,7 +402,9 @@ def test_type_users_that_ran_out_of_time_are_not_all_users():
     with pytest.raises(wire.ProtocolError):
         decode("users", {**missing, "timed_out": False})
     many = changed("users", truncated=True, total_functions=600)
-    assert decode("users", many).unknown == [{"fact": "functions", "reason": "upstream_cap"}]
+    assert decode("users", many).unknown == [{**unknown[0], "reason": "upstream_cap"}]
+    with pytest.raises(wire.ProtocolError, match="DUPLICATE_ADDRESS"):
+        decode("users", changed("users", functions=[*rows[1:], rows[1]]))
     for change in ({"truncated": True}, {"total_functions": 600}, {"timeout_seconds": 40}, {"type_name": "RELAY_CTX"}):
         with pytest.raises(wire.ProtocolError):
             decode("users", changed("users", **change))
@@ -315,6 +418,15 @@ def test_a_type_whose_name_differs_only_in_case_is_refused(name, argument):
     asked = SAMPLES[name]["arguments"][argument]
     with pytest.raises(wire.ProtocolError, match="IDENTITY_MISMATCH"):
         decode(name, **{argument: asked.swapcase()})
+
+
+def test_type_details_that_disagree_are_refused():
+    with pytest.raises(wire.ProtocolError, match="IDENTITY_MISMATCH"):
+        decode("type_size", changed("type_size", path="/DWARF/relayd.h/other"))
+    value = reply("enum")
+    value["values"][1]["hex"] = "0x2"
+    with pytest.raises(wire.ProtocolError):
+        decode("enum", value)
 
 
 # Memory, metadata and the token.
@@ -347,6 +459,94 @@ def test_the_token_of_a_versioned_file():
         decode("token", changed("token", unsaved_changes=True))
 
 
+@pytest.mark.parametrize("part", [{"modification_number": 9}, {"epoch": "0"}, {"saved_time": 1}, {"token": "x"}])
+def test_a_token_that_does_not_match_its_parts_is_refused(part):
+    with pytest.raises(wire.ProtocolError):
+        decode("token", changed("token", **part))
+
+
+# One item that upstream refuses.
+
+NO_FUNCTION = "Function not found: '{}' (no function at or containing that address, and no function has that name)"
+
+
+@pytest.mark.parametrize("name,text,gap", [
+    ("pcode", "Decompilation failed for canary: Exception while decompiling 004002f0: process: timeout",
+     {"fact": "basic_blocks", "reason": "timed_out", "address": "0x4002f0"}),
+    ("pcode", "Decompilation failed for canary: timed out",
+     {"fact": "basic_blocks", "reason": "timed_out", "address": "0x4002f0"}),
+    ("pcode", "Decompilation failed for canary: Low-level Error: Bad instruction\n at r0x004002f0",
+     {"fact": "basic_blocks", "reason": "decompile_failed", "address": "0x4002f0"}),
+    ("pcode", "No HighFunction available for canary",
+     {"fact": "basic_blocks", "reason": "decompile_failed", "address": "0x4002f0"}),
+    ("pcode", NO_FUNCTION.format("0x4002f0"),
+     {"fact": "basic_blocks", "reason": "no_function_at_address", "address": "0x4002f0"}),
+    ("disassembly", NO_FUNCTION.format("0x4002f0"),
+     {"fact": "function", "reason": "no_function_at_address", "address": "0x4002f0"}),
+    ("text", NO_FUNCTION.format("0x4002f0"),
+     {"fact": "instructions", "reason": "no_function_at_address", "address": "0x4002f0"}),
+    ("calls", NO_FUNCTION.format("0x400cd0"),
+     {"fact": "matches", "reason": "no_function_at_address", "address": "0x400cd0", "subject": "CALL"}),
+    ("memory", "read memory failed: Unable to read bytes at ram:00402b70",
+     {"fact": "data", "reason": "not_read", "address": "0x402b70"}),
+    ("field_users", "Data type not found: relay_ctx",
+     {"fact": "functions", "reason": "lookup_failed", "subject": "relay_ctx.rejected"}),
+    ("type_size", "Data type not found: relay_ctx",
+     {"fact": "size", "reason": "lookup_failed", "subject": "relay_ctx"}),
+    ("layout", "Structure not found: relay_ctx",
+     {"fact": "fields", "reason": "lookup_failed", "subject": "relay_ctx"}),
+    ("layout", "Data type 'relay_ctx' is not a structure",
+     {"fact": "fields", "reason": "lookup_failed", "subject": "relay_ctx"}),
+    ("enum", "Enumeration not found: Elf_SectionHeaderType",
+     {"fact": "values", "reason": "lookup_failed", "subject": "Elf_SectionHeaderType"}),
+    ("enum", "Data type 'Elf_SectionHeaderType' is not an enumeration",
+     {"fact": "values", "reason": "lookup_failed", "subject": "Elf_SectionHeaderType"}),
+])
+def test_an_item_that_upstream_refuses_is_a_gap_with_a_reason(name, text, gap):
+    assert failed(name, text) == Reply(None, [gap])
+
+
+@pytest.mark.parametrize("name,text", [
+    # Another item than the one asked for, and a refusal that belongs to another route.
+    ("pcode", NO_FUNCTION.format("0x4002f4")), ("memory", "read memory failed: Unable to read bytes at ram:00402b71"),
+    ("layout", "Structure not found: other"), ("memory", "Data type not found: relay_ctx"),
+    ("text", "Decompilation failed for main: timed out"),
+    # Failures that are not about one item.
+    ("operands", "search_instructions failed: java.io.IOException: No space left on device"),
+    ("functions", "Error in /find_functions: java.io.EOFException: Buffer index too large (8191 > 8189)"),
+    ("text", "Program not found: /relayd Available programs: canary"),
+    ("text", "Function name 'canary' is ambiguous: it matches 2 functions (00100380, 00100680)."),
+    ("pcode", "No complete response for GET /get_function_pcode: timed out. The request may still be running in "
+              "Ghidra and was not retried."),
+    ("token", NO_FUNCTION.format("0x4002f0")), ("pcode", "Decompilation failed for " + "a" * 10000), ("pcode", ""),
+])
+def test_every_other_failed_call_raises_without_its_text(name, text):
+    with pytest.raises(wire.ProtocolError, match="^TOOL_ERROR$") as failure:
+        failed(name, text)
+    assert failure.value.reason == "mcp_tool_error" and failure.value.value is None
+
+
+def test_a_refusal_counts_only_in_the_words_of_the_bridge():
+    row = SAMPLES["layout"]
+    for result in (block("Structure not found: relay_ctx", isError=True),
+                   block("Error executing tool get_type_size: Structure not found: relay_ctx", isError=True),
+                   block("", isError=True, content=[]), block("", isError=True, content=[SimpleNamespace(type="image")])):
+        with pytest.raises(wire.ProtocolError, match="TOOL_ERROR"):
+            research_routes.decode(row["route"], row["arguments"], result)
+
+
+def test_a_reply_that_is_too_large_is_a_gap():
+    large = block('"' + "a" * wire._MAX_BYTES + '"')
+    for name, gap in (("pcode", {"fact": "basic_blocks", "address": "0x4002f0"}),
+                      ("operands", {"fact": "matches", "subject": "0x2e"}),
+                      ("data_items", {"fact": "items", "subject": "data_items"}), ("batch", {"fact": "function"})):
+        row = SAMPLES[name]
+        assert research_routes.decode(row["route"], row["arguments"], large) == Reply(
+            None, [{**gap, "reason": "response_too_large"}])
+    # Every route says what is then missing, apart from the two that describe the program itself.
+    assert {name for name, route in ROUTES.items() if route.fact is None} == {"get_change_token", "get_metadata"}
+
+
 # The reply as a whole.
 
 @pytest.mark.parametrize("result,code", [
@@ -377,6 +577,9 @@ def test_a_reply_that_is_not_one_good_value_is_refused(result, code):
     ("get_functions", {"functions": ",".join(hex(i) for i in range(21)), "fields": "signature",
                        "include_call_context": False, "include_disasm": False}),
     ("get_functions", {"functions": "0x1", "fields": "signature", "include_call_context": 0, "include_disasm": False}),
+    # Without the decompiler's view, upstream lists other variables, and often none.
+    ("get_functions", {"functions": "0x1", "fields": "signature,locals", "include_call_context": False,
+                       "include_disasm": False}),
     # A name could be read as an address, as with add or dead.
     ("disassemble_function", {"address": "dead"}), ("get_function_pcode", {"function": "main", "granularity": "basic"}),
     ("get_function_pcode", {"function": "0x1", "granularity": "high"}),
@@ -423,10 +626,11 @@ def advertise(monkeypatch):
     for name in {**transport.ROUTES, **transport.DATA_ROUTES, **ROUTES}:
         schema = {"type": "object", "properties": {
             key: {"type": "string", "default": ""} for key in {**transport.ROUTES, **transport.DATA_ROUTES}.get(name, ())}}
-        tools[name] = SimpleNamespace(name=name, inputSchema=schema, annotations=SimpleNamespace(readOnlyHint=True))
+        tools[name] = SimpleNamespace(name=name, inputSchema=schema, annotations=SimpleNamespace(
+            readOnlyHint=True, destructiveHint=False))
         if name in ROUTES:
             digest = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
-            monkeypatch.setitem(ROUTES, name, ROUTES[name]._replace(schema=digest))
+            monkeypatch.setitem(ROUTES, name, ROUTES[name]._replace(digest=digest))
     return tools
 
 
@@ -436,31 +640,37 @@ def discover(tools, **options):
     asyncio.run(transport.Upstream(client, None, **options).discover())
 
 
-@pytest.mark.parametrize("fault", ["label", "no_annotations", "dry_run", "default", "missing", "unpinned"])
-def test_startup_stops_if_a_research_route_changed(fault, monkeypatch):
+@pytest.mark.parametrize("name", ROUTES)
+@pytest.mark.parametrize("fault", [
+    "label", "destructive", "no_annotations", "dry_run", "default", "missing", "unpinned"])
+def test_startup_stops_if_a_research_route_changed(name, fault, monkeypatch):
     tools = advertise(monkeypatch)
     discover(tools, research=True)
-    tool = tools["read_memory"]
+    tool = tools[name]
     if fault == "label":
         tool.annotations.readOnlyHint = False
+    elif fault == "destructive":
+        tool.annotations.destructiveHint = True
     elif fault == "no_annotations":
         tool.annotations = None
     elif fault == "dry_run":
         tool.inputSchema["properties"]["dry_run"] = {"type": "boolean", "default": True}
         digest = hashlib.sha256(json.dumps(tool.inputSchema, sort_keys=True).encode()).hexdigest()
         # Refused by name, so also after a careless update of the digest.
-        monkeypatch.setitem(ROUTES, "read_memory", ROUTES["read_memory"]._replace(schema=digest))
+        monkeypatch.setitem(ROUTES, name, ROUTES[name]._replace(digest=digest))
     elif fault == "default":
-        tool.inputSchema["properties"]["length"] = {"type": "integer", "default": 32}
+        tool.inputSchema["properties"]["looks_new"] = {"type": "integer", "default": 32}
     elif fault == "missing":
-        del tools["read_memory"]
+        del tools[name]
     else:
-        monkeypatch.undo()
+        monkeypatch.setitem(ROUTES, name, ROUTES[name]._replace(digest="0" * 64))
     with pytest.raises(ReaderError, match="BRIDGE_INCOMPATIBLE"):
         discover(tools, research=True)
-    # The default session does not use this route and starts as before.
-    discover(tools)
-    discover(tools, with_data=True)
+    # A default session that does not use this route starts as before.
+    if fault != "missing" or name not in transport.ROUTES:
+        discover(tools)
+    if fault != "missing" or name not in {**transport.ROUTES, **transport.DATA_ROUTES}:
+        discover(tools, with_data=True)
 
 
 def test_a_pinned_digest_is_the_one_of_the_recorded_schema():
@@ -468,7 +678,8 @@ def test_a_pinned_digest_is_the_one_of_the_recorded_schema():
             "use. Omit it only when exactly one program is open.")
     schema = {"type": "object", "title": "get_change_tokenArguments", "properties": {
         "program": {"type": "string", "title": "Program", "default": "", "description": text}}}
-    tool = SimpleNamespace(name="get_change_token", annotations=SimpleNamespace(readOnlyHint=True), inputSchema=schema)
+    tool = SimpleNamespace(name="get_change_token", inputSchema=schema,
+                           annotations=SimpleNamespace(readOnlyHint=True, destructiveHint=False))
     assert research_routes.pinned(tool)
     schema["properties"]["program"]["default"] = "/other"
     assert not research_routes.pinned(tool)
