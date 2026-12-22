@@ -238,6 +238,8 @@ def test_a_file_that_is_not_utf_8_is_named(folder, uv, name, capsys):
     "zeta @ https://example.invalid/zeta-3.0-py3-none-any.whl", "zeta@file:///zeta-3.0-py3-none-any.whl",
     "https://example.invalid/zeta-3.0-py3-none-any.whl", "git+https://example.invalid/zeta", "./zeta", "/zeta",
     "zeta \\", "zeta==${VERSION}", "\ufeffzeta", "# a comment\r--pre",
+    "zeta-3.0-py3-none-any.whl", "zeta-3.0.tar.gz", "zeta-3.0.tgz", "zeta.tar", "zeta.tar.bz2", "zeta.zip", "zeta.ZIP",
+    "zeta.zip[a]", "zeta.whl; python_version > '3'",
 ])
 def test_an_input_holds_only_package_names_and_limits(folder, uv, line):
     tool, calls = uv
@@ -252,6 +254,7 @@ def test_an_input_holds_only_package_names_and_limits(folder, uv, line):
 
 def test_an_input_can_hold_limits_extras_markers_and_comments(folder):
     text = ("# -r in a comment, https://example.invalid @ here\n\n  ruamel.yaml  # why\nfabric>=3.2.3\n"
+            "pdfminer.six\nzip\nzeta.zipper\nzeta-tar.gz-1\n"
             "Zeta_a[b, c-d] >= 1.0, != 1.2.*\nbeta==1!1.0+local.1\n"
             "tomli~=2.0; python_version >= '3.12' and (sys_platform == \"linux\")\n").encode()
     (folder / "omega.in").write_bytes(text)

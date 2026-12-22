@@ -46,9 +46,10 @@ PLATFORMS = [tag for minor in range(GLIBC, 4, -1)
              for tag in (f"manylinux_2_{minor}_x86_64", *ALIASES.get(minor, []))]
 GROUP = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 # A name, then optional extras, version limits and a marker. uv also obeys options, URLs and paths in an input,
-# and those could change the index or allow a source build.
-REQUIREMENT = re.compile(r"[a-z0-9][\w.-]*(\[[\w., -]+\])?\s*([<>=!~][\w.*+!<>=~, ]*)?(;[\w\s.,<>=!~()'\"]+)?",
-                         re.ASCII | re.IGNORECASE)
+# and those could change the index or allow a source build. uv reads a bare name such as zeta.zip as a path too.
+ARCHIVE = r"[\w.-]*\.(whl|zip|tar(\.\w+)?|t[gbxl]z2?)(?![\w.-])"
+REQUIREMENT = re.compile(rf"(?!{ARCHIVE})[a-z0-9][\w.-]*(\[[\w., -]+\])?\s*([<>=!~][\w.*+!<>=~, ]*)?"
+                         r"(;[\w\s.,<>=!~()'\"]+)?", re.ASCII | re.IGNORECASE)
 
 
 class Problem(Exception):

@@ -96,7 +96,9 @@ the images and components still use them. Do not run the new script without
 
 In a `.in` file, write one package name per line, with version limits if you need them.
 The script refuses options, URLs, paths and `@` references, because they could change
-the index or the kind of file it accepts. Give a version cap a comment with its reason.
+the index or the kind of file it accepts. It also refuses a name that ends like an
+archive, such as `.whl` or `.tar.gz`, because the resolver can read it as a path.
+Give a version cap a comment with its reason.
 The resolver already passes over releases without a usable wheel, so a missing wheel
 is not a reason.
 
