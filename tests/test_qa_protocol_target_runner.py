@@ -116,6 +116,16 @@ if args[0] == "_play":
 with (HOME / "calls.jsonl").open("a") as calls:
     calls.write(json.dumps(args) + "\n")
 key = " ".join(args[:2])
+if (HOME / "away.json").exists() and args[0] != "wait":  # {"first": the command that is the first to fail, "calls": how many do}
+    away = json.loads((HOME / "away.json").read_text())
+    if away["first"] in ("", args[0]):
+        if away["calls"] == 1:
+            (HOME / "away.json").unlink()
+        else:
+            (HOME / "away.json").write_text(json.dumps({"first": "", "calls": away["calls"] - 1}))
+        if args[1:2] == ["inspect"]:
+            print("[]")
+        fail("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
 for name, (code, text) in plan.get("fail", {}).items():
     if key.startswith(name):
         fail(text, code)
@@ -137,7 +147,7 @@ elif key == "volume ls":
 elif args[0] == "ps":
     key, equals, value = args[-1].removeprefix("label=").partition("=")
     labels = {p.name: json.loads((p / "facts.json").read_text())["Config"]["Labels"] for p in C.iterdir()}
-    print("\n".join(name for name, has in labels.items() if key in has and (not equals or has[key] == value)))
+    print("\n".join(name for name, has in labels.items() if "--filter" not in args or (key in has and (not equals or has[key] == value))))
 elif args[0] == "create":
     create(args[1:])
 elif args[0] == "start":
@@ -218,6 +228,10 @@ def until(state):
         assert time.monotonic() < deadline, client.state()
         time.sleep(0.005)
     return client.state()
+
+def lose_the_engine(first="", calls=0):
+    (HOME / "new").write_text(json.dumps({{"first": first, "calls": calls}}))
+    os.rename(HOME / "new", HOME / "away.json")
 
 def report():
     client.copy_evidence(OUT / "target")
@@ -512,12 +526,17 @@ report()
     assert bench.run(play) == 0 and bench.report()["starts"] == 1 and bench.left() == []
 
 
-def test_a_wait_that_breaks_is_not_an_end(bench):
-    play = '''
+@pytest.mark.parametrize("away", [False, True])
+def test_a_wait_that_breaks_is_not_an_end(bench, away):
+    play = f'''
 ask("reset", "first_start")
+if {away}:  # as when the engine restarts and the containers live on
+    lose_the_engine()
 (HOME / "break-waits").touch()
 time.sleep(0.5)
 (HOME / "break-waits").unlink()
+(HOME / "away.json").unlink(missing_ok=True)
+time.sleep(0.6)
 assert client.state()["state"] == "running"
 die(3)
 until("exited")
@@ -526,6 +545,40 @@ report()
 '''
     assert bench.run(play) == 0, (bench.home / "play.log").read_text()
     assert bench.report()["ends"] == {"target-died-exit-3": 1}
+
+
+def test_a_removal_that_the_engine_did_not_confirm_starts_no_target(bench):
+    play = '''
+ask("reset", "first_start")
+lose_the_engine("rm", 2)
+try:
+    ask("reset")
+except qa_tools.QAToolError as exc:
+    assert exc.code == "TARGET_RESET_FAILED" and "docker ps failed" in str(exc), exc
+    report()
+'''
+    assert bench.run(play) == 0, (bench.home / "play.log").read_text()
+    assert bench.report()["starts"] == 1 and bench.left() == []
+
+
+def test_without_the_engine_nothing_is_written_beside_a_fuzzer_that_may_live(bench, monkeypatch, capfd):
+    monkeypatch.setattr(qpt, "AWAY_SECONDS", 0.5)
+    play = '''
+ask("reset", "first_start")
+lose_the_engine()
+(HOME / "break-waits").touch()
+while not (HOME / "ended").exists():
+    time.sleep(0.01)
+report()
+'''
+    assert bench.run(play) == 1 and list(bench.out.iterdir()) == [] and (bench.private / "runner/starts.jsonl").is_file()
+    said = capfd.readouterr().err
+    assert "Cannot connect to the Docker daemon" in said and "are left" in said and str(bench.private) in said
+    (bench.home / "ended").touch()
+    deadline = time.monotonic() + 10
+    while not (bench.out / "manifest.json").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
 
 
 def test_a_stop_before_the_fuzzer_runs_starts_nothing_more(bench, monkeypatch):

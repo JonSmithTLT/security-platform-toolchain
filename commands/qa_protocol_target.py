@@ -44,8 +44,9 @@ import qa_tools  # noqa: E402
 
 LABEL = "spt.qa-target"
 ROLES = ("fuzzer", "target", "holder")  # in the order in which they are removed
-# Limits of the calls to the engine. One reset needs at most 240 seconds; the fuzzer waits 300.
+# Limits of the calls to the engine. The fuzzer waits 300 seconds for a whole reset, and ends the session after that.
 QUICK_SECONDS, REMOVE_SECONDS, START_SECONDS = 30, 60, 60
+AWAY_SECONDS = 60
 LOG_BYTES, LOG_LINES, MAX_LOGS = 256 << 10, 5000, 200
 STUCK_MARGIN_SECONDS = 15 * 60
 CANCEL_MARGIN_SECONDS = 30
@@ -78,9 +79,30 @@ def docker(*args: str, limit: float = QUICK_SECONDS, ok: bool = True) -> str:
     return done.stdout.decode("utf-8", "replace").strip()
 
 
-def inspect(*containers: str) -> list[dict[str, Any]]:
-    """The facts of those of the containers that still exist."""
-    return json.loads(docker("container", "inspect", *containers, ok=False) or "[]") if containers else []
+def wait_for_engine() -> None:
+    """EngineError unless the engine answers within a minute. Containers can outlive a restart of the engine."""
+    deadline = time.monotonic() + AWAY_SECONDS
+    while True:
+        try:
+            docker("version")
+            return
+        except EngineError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
+def exists(container: str) -> bool:
+    """Whether the engine has this container. EngineError when it does not answer: that does not mean gone."""
+    return container in docker("ps", "-aq", "--no-trunc").split()
+
+
+def facts_of(container: str) -> dict[str, Any] | None:
+    """The facts of a container, None when the engine says that it is gone."""
+    found = json.loads(docker("container", "inspect", container, ok=False) or "[]")
+    if not found and exists(container):
+        raise EngineError("DOCKER_FAILED", f"The engine gave no facts of the container {container[:12]}")
+    return found[0] if found else None
 
 
 def check_engine(allow_untested: bool) -> dict[str, Any]:
@@ -189,12 +211,13 @@ def output_end(container: str, path: Path) -> str:
 def remove(container: str, volumes: list[str] = []) -> None:  # noqa: B006 - never changed
     """Remove a container and its anonymous volumes, and make sure that they are gone. EngineError otherwise."""
     deadline = time.monotonic() + REMOVE_SECONDS
-    while inspect(container):
+    while True:
         docker("rm", "-f", "-v", container, limit=REMOVE_SECONDS, ok=False)
+        if not exists(container):
+            break
         if time.monotonic() >= deadline:
             raise EngineError("TARGET_RESET_FAILED", f"The engine does not remove the container {container[:12]}")
-        if inspect(container):
-            time.sleep(0.2)  # another command removes it already
+        time.sleep(0.2)  # another command removes it already
     if volumes and set(volumes) & set(docker("volume", "ls", "-q").split()):
         raise EngineError("TARGET_RESET_FAILED", "An anonymous volume of the last target is still there")
 
@@ -209,7 +232,7 @@ def cleanup(job: str = "") -> list[str]:
     while found:
         found, left = False, []
         ids = docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock").split()
-        everything = [(item["Config"]["Labels"], item) for item in inspect(*ids)]
+        everything = [(item["Config"]["Labels"], item) for item in map(facts_of, ids) if item is not None]
         for labels, facts in sorted(everything, key=lambda item: ROLES.index(item[0].get(f"{LABEL}.role", "holder"))):
             lock, owner = Path(labels[f"{LABEL}.lock"]), labels.get(f"{LABEL}.job", "")
             name = f"{facts['Name'].lstrip('/')} of job {owner}"
@@ -343,7 +366,7 @@ class Runner:
         """Create the next target, and refuse it unless it is what SPT asked for. It has not run yet."""
         labels = self.labels("target")
         self.ids["target"] = container = self.line.create(self.image_id, self.ids["holder"], labels, START_SECONDS)
-        facts, = inspect(container)
+        facts = json.loads(docker("container", "inspect", container))[0]
         wrong = check_target(facts, self.ids["holder"], self.image_id, labels, self.sockets)
         if wrong:
             raise qa_tools.QAToolError("TARGET_REFUSED", "The target container was not started: " + "; ".join(wrong))
@@ -374,7 +397,7 @@ class Runner:
                 "--mount", f"type=bind,source={source.resolve()},target={place}" + (",readonly" if mode == "ro" else ""))),
             self.args.fuzzer_image, *words, limit=START_SECONDS)
         self.ids["fuzzer"] = container
-        wrong = check_mounts(inspect(container)[0], self.sockets)
+        wrong = check_mounts(json.loads(docker("container", "inspect", container))[0], self.sockets)
         if wrong:
             raise qa_tools.QAToolError("FUZZER_REFUSED", "The fuzzer was not started: " + "; ".join(wrong))
         self.kill_at = time.monotonic() + self.fuzzer.timeout + self.args.target_ready_seconds + STUCK_MARGIN_SECONDS
@@ -385,27 +408,18 @@ class Runner:
 
     # ---- one target after the other ----
 
-    def _exit_facts(self) -> dict[str, Any] | None:
-        """How the target ended by itself, None while it runs."""
-        found = inspect(self.ids["target"])
-        if not found:
-            docker("version")  # EngineError when it is the engine that is gone
-            return {"exit_code": 137, "oom": False, "note": "the container was removed by something else"}
-        state = found[0]["State"]
-        if state["Running"]:
-            return None
-        return {"exit_code": state["ExitCode"], "oom": state["OOMKilled"], "ended_at": state["FinishedAt"],
-                **({"note": qa_protocol_findings.plain_text(state["Error"], 300)} if state.get("Error") else {})}
+    def _look(self) -> dict[str, Any]:
+        """The engine's word on the state of the target."""
+        found = facts_of(self.ids["target"])
+        return found["State"] if found is not None else {
+            "Running": False, "ExitCode": 137, "OOMKilled": False, "FinishedAt": "", "Error": "the container was removed by something else"}
 
-    def notice_exit(self) -> None:
-        """The wait for the target ended: say so to the fuzzer, which decides what follows."""
-        facts = self._exit_facts()
-        if facts is None:
-            self._watch("target")
-        else:
-            self._ended(facts, True)
-
-    def _ended(self, facts: dict[str, Any], by_itself: bool) -> None:
+    def _ended(self, state: dict[str, Any], by_itself: bool) -> None:
+        # When it still runs, its removal follows, which is a SIGKILL.
+        facts = {"exit_code": 137 if state["Running"] else state["ExitCode"], "oom": state["OOMKilled"],
+                 "ended_at": "" if state["Running"] else state["FinishedAt"]}
+        if state["Error"]:
+            facts["note"] = qa_protocol_findings.plain_text(state["Error"], 300)
         if by_itself:
             rule = qa_protocol_findings.end_rule(facts["exit_code"], facts["oom"])
             self.facts["ends"][rule] = self.facts["ends"].get(rule, 0) + 1
@@ -416,16 +430,15 @@ class Runner:
         if "target" not in self.ids:
             return
         if self.state["state"] == "running":
-            facts, by_itself = self._exit_facts(), True
-            if facts is None and stop:
+            state = self._look()
+            by_itself = not state["Running"]
+            if state["Running"] and stop:
                 seconds = self.args.target_stop_seconds
                 docker("stop", "-t", str(seconds), self.ids["target"], limit=seconds + QUICK_SECONDS)
-                facts = self._exit_facts()
+                state = self._look()
                 # After a stop these are normal; anything else is a crash on the way out.
-                by_itself = facts is not None and (facts["oom"] or facts["exit_code"] not in (0, 137, 128 + self.stop_signal))
-            if facts is None:
-                facts, by_itself = {"exit_code": 137, "oom": False}, False
-            self._ended(facts, by_itself)
+                by_itself = not state["Running"] and (state["OOMKilled"] or state["ExitCode"] not in (0, 137, 128 + self.stop_signal))
+            self._ended(state, by_itself)
         end, log = self.state["end"], ""
         if end is not None and end["start"] == self.state["start"]:
             if end["by_itself"] or stop:
@@ -445,6 +458,7 @@ class Runner:
     def answer(self, request: dict[str, Any]) -> None:
         began = time.monotonic()
         try:
+            wait_for_engine()
             self.end_target(stop=request["want"] == "stop")
             if request["want"] == "stop":
                 self.put(state="stopped", answered=request["n"])
@@ -475,16 +489,15 @@ class Runner:
                 self.killed, self.kill_at = True, time.monotonic() + REMOVE_SECONDS
                 docker("kill", self.ids["fuzzer"], ok=False)
             if self.state["state"] != "failed":
-                if self.waits["holder"].poll() is not None and not self._still_runs("holder"):
-                    self.fail("TARGET_NETWORK_GONE", "The container that owns the network ended, so no new target can join it")
-                    continue
-                if self.state["state"] == "running" and self.waits["target"].poll() is not None:
-                    try:
-                        self.notice_exit()
-                    except qa_tools.QAToolError as exc:
-                        self.fail(exc.code, str(exc))
                 try:
+                    if self.waits["holder"].poll() is not None and not self._still_runs("holder"):
+                        raise EngineError("TARGET_NETWORK_GONE", "The container that owns the network ended, so no new target can join it")
+                    if self.state["state"] == "running" and self.waits["target"].poll() is not None and not self._still_runs("target"):
+                        self._ended(self._look(), True)  # the fuzzer decides what follows
                     request = handshake.read_request(self.private / handshake.FUZZER_DIR / handshake.REQUEST_NAME)
+                except qa_tools.QAToolError as exc:
+                    self.fail(exc.code, str(exc))
+                    continue
                 except (ValueError, OSError) as exc:
                     self.fail("TARGET_REQUEST_INVALID", f"The fuzzer's request cannot be read: {exc}")
                     continue
@@ -495,8 +508,9 @@ class Runner:
 
     def _still_runs(self, role: str) -> bool:
         """A wait can end because the engine restarted. Then wait again, unless the container is really gone."""
-        found = inspect(self.ids[role])
-        if found and found[0]["State"]["Running"]:
+        wait_for_engine()
+        found = facts_of(self.ids[role])
+        if found is not None and found["State"]["Running"]:
             self._watch(role)
             return True
         return False
@@ -520,11 +534,29 @@ class Runner:
     def finish(self, error: qa_tools.QAToolError | None) -> int:
         """Remove what is left in order: fuzzer, target, holder. Returns the exit code of the job."""
         left, code, how, said = [], 1, "it was removed by something else", self.private / "fuzzer-output.txt"
-        found = inspect(self.ids["fuzzer"]) if "fuzzer" in self.waits else []
-        if found:
-            code = found[0]["State"]["ExitCode"]
-            how = "out of memory" if found[0]["State"]["OOMKilled"] else f"exit code {code}"
-            output_end(self.ids["fuzzer"], said)
+        # The fuzzer has not seen how this target ends.
+        unseen = "target" in self.ids
+        try:
+            wait_for_engine()
+            found = facts_of(self.ids["fuzzer"]) if "fuzzer" in self.waits else None
+            if found is not None:
+                code = found["State"]["ExitCode"]
+                how = "out of memory" if found["State"]["OOMKilled"] else f"exit code {code}"
+                output_end(self.ids["fuzzer"], said)
+            for role in ROLES:
+                try:
+                    if role == "target":
+                        self.end_target(stop=True)
+                    elif role in self.ids:
+                        remove(self.ids[role])
+                        del self.ids[role]
+                except (ValueError, OSError) as exc:
+                    left.append(f"{role}: {exc}")
+            # An engine call that was given up can still have made a container.
+            for container in docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock={self.dir / handshake.LOCK_NAME}").split():
+                remove(container)
+        except (ValueError, OSError) as exc:
+            left.append(str(exc))
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
         if error is None and not reported:
             if self.killed:
@@ -533,33 +565,17 @@ class Runner:
                 error = qa_tools.QAToolError("CANCELLED", "Stopped before the campaign began")
             else:
                 error = qa_tools.QAToolError("FUZZER_DIED", f"The fuzzer's container ended before it wrote its report ({how})")
-        # The fuzzer has not seen how this target ends.
-        unseen = reported and "target" in self.ids
-        for role in ROLES:
-            try:
-                if role == "target":
-                    self.end_target(stop=True)
-                elif role in self.ids:
-                    remove(self.ids[role])
-            except (ValueError, OSError) as exc:
-                left.append(f"{role}: {exc}")
-        try:
-            # An engine call that was given up can still have made a container.
-            for container in docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock={self.dir / handshake.LOCK_NAME}").split():
-                remove(container)
-        except (ValueError, OSError) as exc:
-            left.append(str(exc))
         # Only now: whoever started this command may not read what it prints, and no container should wait for that.
         if said.is_file():
             print(said.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
         if error is not None:
-            if reported:  # its findings count more than this error
+            if reported or "fuzzer" in self.ids:  # its findings count more than this error, and it can still write them
                 print(f"qa-protocol: {error}", file=sys.stderr)
             else:
                 self.report(error)
         if left:
             print(f"qa-protocol: containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes them", file=sys.stderr)
-        if left or unseen:
+        if left or (unseen and reported):
             print(f"qa-protocol: what is known of the target is in {self.private}", file=sys.stderr)
         else:
             shutil.rmtree(self.private)
