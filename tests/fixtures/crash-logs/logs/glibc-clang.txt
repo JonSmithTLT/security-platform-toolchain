@@ -1,0 +1,66 @@
+>>> need-name
+names_clang: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==233==ERROR: AddressSanitizer: ABRT on unknown address 0x03e8000000e9 (pc 0x7df7d2cfe56f bp 0x7df7d2e61358 sp 0x7fff48c48d30 T0)
+    #0 0x7df7d2cfe56f in raise ../sysdeps/unix/sysv/linux/raise.c:51:1
+    #1 0x7df7d2ce8ee4 in abort abort.c:79:7
+    #2 0x7df7d2ce8db8 in __assert_fail_base.cold.0 assert.c:94:3
+    #3 0x7df7d2cf6c65 in __assert_fail assert.c:103:3
+    #4 0x0000004eb261 in need(int) /src/app/names.cc:56:24
+    #5 0x0000004eb27e in need_name() /src/app/names.cc:57:23
+    #6 0x0000004ec0d1 in main /src/app/names.cc:97:28
+    #7 0x7df7d2cea5c4 in __libc_start_main ../csu/libc-start.c:302:16
+    #8 0x00000040084d in _start (/src/bin/names_clang+0x40084d) (BuildId: f91172c6b653040ec706066732f6f4a53493aa88)
+
+>>> need-size
+names_clang: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==246==ERROR: AddressSanitizer: ABRT on unknown address 0x03e8000000f6 (pc 0x79d1ecd1656f bp 0x79d1ece79358 sp 0x7fff639064b0 T0)
+    #0 0x79d1ecd1656f in raise ../sysdeps/unix/sysv/linux/raise.c:51:1
+    #1 0x79d1ecd00ee4 in abort abort.c:79:7
+    #2 0x79d1ecd00db8 in __assert_fail_base.cold.0 assert.c:94:3
+    #3 0x79d1ecd0ec65 in __assert_fail assert.c:103:3
+    #4 0x0000004eb261 in need(int) /src/app/names.cc:56:24
+    #5 0x0000004eb2a0 in need_size() /src/app/names.cc:58:23
+    #6 0x0000004ec0ca in main /src/app/names.cc:98:28
+    #7 0x79d1ecd025c4 in __libc_start_main ../csu/libc-start.c:302:16
+    #8 0x00000040084d in _start (/src/bin/names_clang+0x40084d) (BuildId: f91172c6b653040ec706066732f6f4a53493aa88)
+
+>>> in-thread
+names_clang: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==259==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000103 (pc 0x7e79a162d56f bp 0x7e79a1790358 sp 0x7e79a1266b10 T1)
+    #0 0x7e79a162d56f in raise ../sysdeps/unix/sysv/linux/raise.c:51:1
+    #1 0x7e79a1617ee4 in abort abort.c:79:7
+    #2 0x7e79a1617db8 in __assert_fail_base.cold.0 assert.c:94:3
+    #3 0x7e79a1625c65 in __assert_fail assert.c:103:3
+    #4 0x0000004eb261 in need(int) /src/app/names.cc:56:24
+    #5 0x7e79a264bb22  (/lib64/libstdc++.so.6+0xc2b22) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+    #6 0x0000004a21d6 in asan_thread_start(void*) asan_interceptors.cpp.o
+    #7 0x7e79a29261c9 in start_thread pthread_create.c:479:8
+    #8 0x7e79a16f47d2 in clone ../sysdeps/unix/sysv/linux/x86_64/clone.S:95
+
+>>> sort-keys
+=================================================================
+==274==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x7a9b65be0018 at pc 0x0000004eb11c bp 0x7ffedc72a3d0 sp 0x7ffedc72a3c8
+READ of size 4 at 0x7a9b65be0018 thread T0
+    #0 0x0000004eb11b in by_key(void const*, void const*) /src/app/names.cc:54:52
+    #1 0x000000476bec in qsort_r (/src/bin/names_clang+0x476bec) (BuildId: f91172c6b653040ec706066732f6f4a53493aa88)
+    #2 0x0000004eb1d9 in sort_keys() /src/app/names.cc:55:48
+    #3 0x0000004ec08b in main /src/app/names.cc:96:28
+    #4 0x7e7b668445c4 in __libc_start_main ../csu/libc-start.c:302:16
+    #5 0x00000040084d in _start (/src/bin/names_clang+0x40084d) (BuildId: f91172c6b653040ec706066732f6f4a53493aa88)
+
+0x7a9b65be0018 is located 0 bytes after 8-byte region [0x7a9b65be0010,0x7a9b65be0018)
+allocated by thread T0 here:
+    #0 0x0000004e7c3d in operator new[](unsigned long) (/src/bin/names_clang+0x4e7c3d) (BuildId: f91172c6b653040ec706066732f6f4a53493aa88)
+    #1 0x0000004eb0ed in by_key(void const*, void const*) /src/app/names.cc:54:53
+    #2 0x000000476bec in qsort_r (/src/bin/names_clang+0x476bec) (BuildId: f91172c6b653040ec706066732f6f4a53493aa88)
+    #3 0x0000004eb1d9 in sort_keys() /src/app/names.cc:55:48
+    #4 0x0000004ec08b in main /src/app/names.cc:96:28
+    #5 0x7e7b668445c4 in __libc_start_main ../csu/libc-start.c:302:16
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:54:52 in by_key(void const*, void const*)

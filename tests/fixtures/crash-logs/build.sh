@@ -45,8 +45,41 @@ keep() {
     echo "$build $name $(wc -l < "$out")"
 }
 
+# run_gdb BUILD CASE GDB_COMMAND PROGRAM...
+run_gdb() {
+    local build=$1 name=$2 print=$3
+    shift 3
+    keep "$build" "$name" gdb -nx -batch -ex 'set disable-randomization off' -ex run -ex "$print" --args "$@"
+}
+
 flags=(-g -O1 -fno-omit-frame-pointer)
 cd /src/app
+# names.cc and the C files it needs: names OUTPUT CC CXX FLAGS...
+names() {
+    local out=$1 cc=$2 cxx=$3
+    shift 3
+    mkdir -p "/tmp/$(basename "$out")"
+    for file in player wav gif; do "$cc" "$@" -c "$file.c" -o "/tmp/$(basename "$out")/$file.o"; done
+    "$cxx" -std=c++17 "$@" names.cc "/tmp/$(basename "$out")"/*.o -o "$out" -lpthread
+}
+
+# With glibc's debug information the frames of the C library have a source file. README.md says how to get the image
+# for this part.
+if rpm -q glibc-debuginfo > /dev/null; then
+    names /src/bin/names_plain gcc g++ -g -O1
+    names /src/bin/names_clang clang clang++ "${flags[@]}" -fsanitize=address -no-pie
+    names /src/bin/names_gcc gcc g++ "${flags[@]}" -fsanitize=address -no-pie
+    for name in need-name need-size close-in close-out in-thread; do
+        run_gdb glibc-gdb "$name" bt /src/bin/names_plain "$name"
+        keep glibc-valgrind "$name" valgrind /src/bin/names_plain "$name"
+    done
+    for name in need-name need-size in-thread sort-keys; do
+        keep glibc-clang "$name" "${replay[@]}" /src/bin/names_clang "$name"
+        keep glibc-gcc "$name" "${replay[@]}" /src/bin/names_gcc "$name"
+    done
+    exit
+fi
+
 g++ "${flags[@]}" -std=c++17 -fsanitize=address -fPIE -pie bugs.cc -o /src/bin/gcc_pie -lpthread
 g++ "${flags[@]}" -std=c++17 -fsanitize=address -no-pie bugs.cc -o /src/bin/gcc_fixed -lpthread
 g++ "${flags[@]}" -std=c++17 -fsanitize=address -static-libstdc++ -static-libgcc bugs.cc -o /src/bin/gcc_static -lpthread
@@ -150,11 +183,6 @@ keep campaign found "${fuzz[@]}" /src/bin/planted_fuzz -seed=1 -artifact_prefix=
 keep campaign-replay found "${replay[@]}" /src/bin/planted_fuzz /src/in/found/crash-*
 
 # gdb: a crash at two load addresses, abort(), and a crash in the third thread.
-run_gdb() {
-    local build=$1 name=$2 print=$3
-    shift 3
-    keep "$build" "$name" gdb -nx -batch -ex 'set disable-randomization off' -ex run -ex "$print" --args "$@"
-}
 gcc -g -O1 -fPIE -pie values.c -o /src/bin/values_plain
 keep valgrind n valgrind /src/bin/values_plain n
 run_gdb gdb-1 n bt /src/bin/values_plain n
@@ -162,6 +190,51 @@ run_gdb gdb-2 n bt /src/bin/values_plain n
 run_gdb gdb-1 c bt /src/bin/values_plain c
 run_gdb gdb-1 thread-null bt /src/bin/gcc_plain thread-null
 run_gdb gdb-threads thread-null 'thread apply all bt' /src/bin/gcc_plain thread-null
+
+# Names that two functions share, and library frames around a bug.
+names /src/bin/names_gcc gcc g++ "${flags[@]}" -fsanitize=address -no-pie
+names /src/bin/names_gcc_nog gcc g++ -O1 -fno-omit-frame-pointer -fsanitize=address -no-pie
+names /src/bin/names_gcc_o2 gcc g++ -g -O2 -fsanitize=address -no-pie
+names /src/bin/names_clang clang clang++ "${flags[@]}" -fsanitize=address -no-pie
+names /src/bin/names_clang_nog clang clang++ -O0 -fsanitize=address -no-pie
+names /src/bin/names_plain gcc g++ -g -O1
+names /src/bin/names_gcc_tsan gcc g++ "${flags[@]}" -fsanitize=thread -no-pie
+names /src/bin/names_clang_tsan clang clang++ -O1 -fno-omit-frame-pointer -fsanitize=thread -no-pie
+names /src/bin/names_gcc_cast gcc g++ "${flags[@]}" -fsanitize=float-cast-overflow -no-pie
+names /src/bin/names_clang_cast clang clang++ "${flags[@]}" -fsanitize=float-cast-overflow -no-pie
+gcc "${flags[@]}" -fsanitize=address -no-pie cnames.c -o /src/bin/cnames_gcc
+gcc -O1 -fsanitize=address -no-pie cnames.c -o /src/bin/cnames_gcc_nog
+for name in play-wav play-gif load-head load-body check-head check-body print-head print-body pack seal queue-head \
+    queue-body start-reader start-writer sort-recs sort-keys need-name need-size close-in close-out early item-near \
+    item-far; do
+    early=()
+    [[ $name == early ]] && early=(EARLY=1)
+    for build in gcc gcc_nog clang clang_nog; do
+        keep "names-${build//_/-}" "$name" "${replay[@]}" "${early[@]}" "/src/bin/names_$build" "$name"
+    done
+done
+for name in log-in log-out copy-list flush; do
+    keep names-gcc "$name" "${replay[@]}" /src/bin/cnames_gcc "$name"
+    keep names-gcc-nog "$name" "${replay[@]}" /src/bin/cnames_gcc_nog "$name"
+done
+for name in cast-nan cast-inf cast-big; do
+    keep names-gcc-ubsan "$name" "${replay[@]}" /src/bin/names_gcc_cast "$name"
+    keep names-clang-ubsan "$name" "${replay[@]}" /src/bin/names_clang_cast "$name"
+done
+for name in lose-name lose-page; do
+    keep names-gcc "$name" env ASAN_OPTIONS=detect_leaks=1 /src/bin/names_gcc "$name"
+    keep names-gcc-o2 "$name" env ASAN_OPTIONS=detect_leaks=1 /src/bin/names_gcc_o2 "$name"
+    keep names-gcc-o2-slow "$name" env ASAN_OPTIONS=detect_leaks=1:fast_unwind_on_malloc=0 /src/bin/names_gcc_o2 "$name"
+done
+for name in count-hits count-misses; do
+    keep names-gcc-tsan "$name" setarch x86_64 -R /src/bin/names_gcc_tsan "$name"
+    keep names-clang-tsan-nog "$name" /src/bin/names_clang_tsan "$name"
+done
+for name in sort-recs start-reader need-name need-size turn; do
+    keep names-valgrind "$name" valgrind /src/bin/names_plain "$name"
+done
+keep names-gcc turn "${replay[@]}" /src/bin/names_gcc turn
+for name in need-name need-size close-in close-out turn; do run_gdb names-gdb "$name" 'bt 40' /src/bin/names_plain "$name"; done
 
 # Colour codes.
 keep color leak-small env ASAN_OPTIONS=detect_leaks=1:color=always /src/bin/gcc_fixed leak-small

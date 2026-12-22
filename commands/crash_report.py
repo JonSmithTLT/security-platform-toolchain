@@ -91,6 +91,7 @@ TOOLS = {
 KINDS = tuple(
     (re.compile(pattern), kind)
     for pattern, kind in (
+        (r"^call to function ", "function-type"),  # first: the function's name follows
         (r"(?:heap|stack|global)-buffer-(?:over|under)flow|container-overflow|intra-object-overflow", "out-of-bounds"),
         (r"with insufficient space for an object", "out-of-bounds"),
         (r"use-after-", "use-after-free"),
@@ -102,28 +103,31 @@ KINDS = tuple(
         (r"^lock-order-inversion", "lock-order"),
         (r"memory leaks|lost in loss record|\) leaked in ", "memory-leak"),
         (r"^ABRT|SIGABRT", "abort"),
-        (r"^FPE|SIGFPE|division by zero", "arithmetic"),
+        (r"^FPE|SIGFPE|division by zero|^division of ", "arithmetic"),
         (r"^(?:SEGV|BUS)\b|SIGSEGV|SIGBUS", "bad-access"),
         (r"^(?:ILL|TRAP)\b|SIGILL|SIGTRAP", "illegal-instruction"),
         (r"^deadly signal", "deadly-signal"),
         (r"integer overflow|^negation of ", "integer-overflow"),
         (r"^shift exponent|^left shift of", "bad-shift"),
         (r"^index .* out of bounds", "index"),
-        (r"^applying .* offset|^pointer index expression", "pointer-overflow"),
+        (r"^applying .* offset|^pointer index expression|^(?:addition|subtraction) of unsigned offset", "pointer-overflow"),
+        (r"outside the range of representable values", "float-cast"),
         (r"null pointer", "null-pointer"),
         (r"misaligned address", "misaligned"),
         (r"^Invalid (?:read|write) of size|^Jump to the invalid address", "invalid-access"),
+        (r"^timeout after ", "timeout"),
     )
 )
 
 
 def kind_of(text: str) -> str:
     """The kind of failure in a tool's own words. Unknown words stay, without numbers and quoted names."""
+    text = re.sub(r"'[^']*'", " ", text)
     for pattern, kind in KINDS:
         if pattern.search(text):
             return kind
     text = re.split(r" on (?:unknown )?address|: | \(", text, maxsplit=1)[0].lower()
-    text = re.sub(r"'[^']*'|(?<![\w-])-?\d[\w.+-]*", " ", text)
+    text = re.sub(r"(?<![\w-])-?\d[\w.+-]*", " ", text)
     return re.sub(r"[^a-z]+", "-", text).strip("-")[:60].strip("-") or "unknown"
 
 
@@ -151,7 +155,7 @@ _TYPE_END = re.compile(r"(?: const)?[*&]*")
 _QUALIFIERS = re.compile(
     r"(?: ?\[(?:clone|abi:)[^\]]*\]| ?\(\.[\w.]+\)| const(?![\w$])| volatile(?![\w$])| noexcept(?![\w$])| ?&&?(?=[ :]|$))*"
 )
-_COPY_MARK = re.compile(r"\.(?:cold|part|isra|constprop|lto_priv|llvm|localalias)(?=\.|$)|@")
+_COPY_MARK = re.compile(r"\.(?:cold|part|isra|constprop|lto_priv|llvm|localalias|\d+)(?=\.|$)|@")
 _PLACE_START = re.compile(r"\.{0,2}/|<null>|\((?!anonymous )")
 _PLACE = re.compile(r"\.{0,2}/|<null>|[^\s()<>]+:\d")
 _IDENTIFIER = r"(?:~?[A-Za-z_$][\w$]*|\{(?:lambda|unnamed)\}|\x00)"
@@ -238,6 +242,8 @@ def read_name(text: str) -> tuple[str, str]:
         return "", text
 
     text = text.replace("\x00", " ")
+    if text.startswith("_GLOBAL__"):  # start-up code, named after a file or a function that it does not call
+        return "_GLOBAL__", text.partition(" ")[2].strip()
     if text.startswith("_Z"):  # a name that the tool could not decode; it can hold the number of a lambda
         name, _, rest = text.partition(" ")
         return finish(re.sub(r"\$_\d+", "$_", name), rest)
@@ -372,26 +378,28 @@ _RUNTIME_MODULE = re.compile(
     r"|^<unknown module>$"
 )
 _RUNTIME_PLACE = re.compile(
-    r"(?:^|/)(?:libsanitizer|compiler-rt|sanitizer_common|libstdc\+\+-v3|libgcc|sysdeps)/|^\.\./(?:nptl|csu)/"
-    r"|/include/c\+\+/|^/usr/include/(?:[\w-]+/)?bits/|^/usr/src/debug/(?:glibc|gcc)|(?:^|/)vg_replace_\w+\.c:"
+    r"(?:^|/)(?:libsanitizer|compiler-rt|sanitizer_common|libstdc\+\+-v3)/|^(?:\.\./)+(?:libgcc|sysdeps|nptl|csu)/"
+    r"|/include/c\+\+/(?:\d|v1/)|^/usr/include/(?:[\w-]+/)?bits/|^/usr/src/debug/(?:glibc|gcc)|(?:^|/)vg_replace_\w+\.c:"
+    # Valgrind prints a header of the C++ library without its folder.
+    r"|^(?:stl_\w+|std_\w+|predefined_ops|\w*_ptr(?:_base)?|\w*alloc(?:ator|_traits)|basic_\w+|char_traits|invoke|refwrap"
+    r"|hashtable(?:_policy)?|range_access|vector|deque|thread|functional|tuple|future)(?:\.h|\.tcc)?:\d"
 )
 # Names of runtime code. They count only in a frame without a source file: a project may have a function
-# of its own with such a name. glibc's own "__GI_" names count anywhere.
+# of its own with such a name.
 _RUNTIME_PREFIX = re.compile(
     r"_{0,3}(?:interceptor|asan|hwasan|ubsan|tsan|msan|lsan|sanitizer|interception)_"
-    r"|(?:__(?:asan|hwasan|ubsan|tsan|msan|lsan|sanitizer|interception|cxxabiv1|gnu_cxx)|fuzzer|std)::"
-    r"|_Unwind_|__gxx_personality_|__cxa_|__clang_call_terminate$|_*pthread_"
+    r"|(?:__(?:asan|hwasan|ubsan|tsan|msan|lsan|sanitizer|interception|cxxabiv1)|fuzzer)::"
+    r"|_Unwind_|__gxx_personality_|__cxa_|__clang_call_terminate$|_*pthread_|execute_native_thread_routine$"
+    r"|operator (?:new|delete)"
 )
-_LIBC_PREFIX = re.compile(r"^(?:_*interceptor_|__GI_+|__libc_|__isoc\d+_|_IO_|_+)+")
+_LIBC_PREFIX = re.compile(r"^(?:_*interceptor_|__libc_|__isoc\d+_|_IO_|__+)+")
 _LIBC_SUFFIX = re.compile(r"(?:_chk|_(?:sse|ssse|avx|evex|erms|unaligned)\w*)$")
 # clang links its sanitizers into the program, so there a call such as snprintf() or qsort() is a frame of the
 # program's own module. With GCC the same frame is in libasan or in libc.
 _LIBC_NAMES = frozenset(
     """
-    raise gsignal abort kill tgkill assert_fail assert_perror_fail assert_fail_base message fortify_fail
-    fortify_fail_abort stack_chk_fail chk_fail
-    malloc free cfree calloc realloc reallocarray memalign aligned_alloc posix_memalign valloc pvalloc int_malloc
-    int_free int_realloc malloc_printerr malloc_consolidate malloc_usable_size
+    raise gsignal abort kill tgkill exit
+    malloc free cfree calloc realloc reallocarray memalign aligned_alloc posix_memalign valloc pvalloc malloc_usable_size
     memcpy memmove mempcpy memset memcmp memchr memrchr memmem bcmp bcopy bzero wmemcpy wmemmove wmemset
     strcpy strncpy stpcpy stpncpy strcat strncat strlen strnlen strcmp strncmp strcasecmp strncasecmp strcoll strchr
     strchrnul strrchr strstr strcasestr strdup strndup strtok strtok_r strspn strcspn strpbrk strxfrm strlcpy strlcat
@@ -402,10 +410,26 @@ _LIBC_NAMES = frozenset(
     qsort qsort_r bsearch getenv realpath getcwd
     """.split()
 )
-_START_NAMES = {
-    "_start", "__libc_start_main", "__libc_start_main_impl", "__libc_start_call_main", "start_thread", "clone",
-    "__clone", "clone3", "__clone3", "__clone_internal",
-}
+# glibc's inner functions, whole: a project may have a function message() or chk_fail().
+_LIBC_INNER_NAMES = frozenset(
+    """
+    __assert_fail __assert_fail_base __assert_perror_fail __libc_message __fortify_fail __fortify_fail_abort __chk_fail
+    __stack_chk_fail malloc_printerr malloc_consolidate _int_malloc _int_free _int_realloc msort_with_tmp _quicksort
+    __run_exit_handlers call_init _dl_init _dl_fini
+    """.split()
+)
+# With glibc's debug information these frames have a source file too: "abort.c:79", "../sysdeps/unix/sysv/linux/raise.c:50".
+# Such a file counts only together with a name from the lists, because a project may have a file abort.c.
+_LIBC_PLACE = re.compile(r"(?:\.{1,2}/(?:[\w.-]+/)*)?([\w-]+)\.[chS]:\d")
+_LIBC_FILES = frozenset(
+    "assert libc_fatal fortify_fail stack_chk_fail chk_fail malloc msort qsort stdlib-bsearch exit dl-init dl-fini".split()
+)
+# What runs before main() or starts a thread. Below it there is no function of the program.
+_START_UP = re.compile(
+    r"(?:_start|__libc_start_\w+|__libc_csu_init|__clone\w*|_GLOBAL__|__static_initialization_and_destruction_\d+"
+    r"|__cxx_global_(?:var_init|array_dtor))$"
+)
+_THREAD_START = {"start_thread": "pthread_create", "clone": "clone", "clone3": "clone3"}
 _ENTRY_NAMES = {"main", "LLVMFuzzerTestOneInput"}
 _ABORT_NAMES = {"raise", "gsignal", "abort", "__GI_raise", "__GI_abort", "pthread_kill", "__pthread_kill_implementation"}
 # A sanitizer that ends the program after its own report, because of -fno-sanitize-recover.
@@ -416,19 +440,38 @@ def _has_source(frame: Frame) -> bool:
     return bool(frame.place) and not frame.place.endswith(".o")
 
 
+def _libc_file(frame: Frame) -> str:
+    """The name of a source file as glibc's debug information gives it, without its folder and its ending."""
+    file = _LIBC_PLACE.match(frame.place)
+    return file[1] if file else ""
+
+
 def _is_c_library(frame: Frame) -> bool:
-    if _LIBC_MODULE.search(frame.module):
+    if _LIBC_MODULE.search(frame.module) or frame.name.startswith("__GI_"):
         return True
-    if not frame.name or len(frame.name) > 80 or _has_source(frame):
+    if not frame.name or len(frame.name) > 80:
         return False
-    return _LIBC_SUFFIX.sub("", _LIBC_PREFIX.sub("", frame.name, count=1)) in _LIBC_NAMES
+    name = _LIBC_SUFFIX.sub("", _LIBC_PREFIX.sub("", frame.name, count=1))
+    if name not in _LIBC_NAMES and frame.name not in _LIBC_INNER_NAMES:
+        return False
+    return not _has_source(frame) or _libc_file(frame) in (name, *_LIBC_FILES)
 
 
 def _is_runtime(frame: Frame) -> bool:
-    if _RUNTIME_MODULE.search(frame.module) or _RUNTIME_PLACE.search(frame.place) or frame.name.startswith("__GI_"):
+    if _RUNTIME_MODULE.search(frame.module) or _RUNTIME_PLACE.search(frame.place):
         return True
-    return bool(frame.name) and not _has_source(frame) and (
-        _RUNTIME_PREFIX.match(frame.name) is not None or frame.name.startswith(("operator new", "operator delete"))
+    if frame.name.startswith(("std::", "__gnu_cxx::")):
+        # Without -g clang names the program's file for these, and Valgrind the header, both without a folder.
+        return re.search(r"/.*:\d", frame.place) is None
+    return not _has_source(frame) and _RUNTIME_PREFIX.match(frame.name) is not None
+
+
+def _is_start(frame: Frame) -> bool:
+    if _START_UP.match(frame.name):
+        return True
+    file = _THREAD_START.get(frame.name)
+    return file is not None and (
+        _libc_file(frame) == file or _LIBC_MODULE.search(frame.module) is not None or not (frame.place or frame.module)
     )
 
 
@@ -442,7 +485,7 @@ def _program_frames(stack: list[str], kind: str) -> Iterator[Frame]:
     found = False
     for line in stack[:MAX_FRAMES]:
         frame = read_frame(line[:MAX_LINE])
-        if frame.name in _START_NAMES and not _has_source(frame):
+        if _is_start(frame):
             return
         if frame.handler or _is_c_library(frame):
             if found and kind not in ("abort", "stack-exhaustion"):
@@ -486,12 +529,21 @@ def _module_name(path: str) -> str:
     return path.rsplit("/", 1)[-1]
 
 
-def _stack_key(kind: str, stacks: list[list[str]], wanted: int, binary: dict[str, str]) -> dict[str, Any]:
-    """The key of a report whose failure is described by `wanted` stacks: one, or two of a race."""
+# GCC gives a lambda no other name in its debug information.
+_LAMBDA = re.compile(r"(?:\{\w+\}(?:::)?)*(?:operator\(\))?")
+
+
+def _stack_key(kind: str, stacks: list[list[str]], wanted: int, binary: dict[str, str], weak: str) -> dict[str, Any]:
+    """The key of a report whose failure is described by `wanted` stacks: one, or two of a race.
+
+    weak says why the stack does not tell the failure's place. The key is then only a suggestion.
+    """
     sides: list[list[Frame]] = []
     for stack in stacks:
-        frames = list(_program_frames(stack, kind)) if kind == "stack-exhaustion" else []
-        if not frames:
+        frames = []
+        if kind == "stack-exhaustion":
+            frames = list(_program_frames(stack, kind))
+        else:
             seen: set[Any] = set()
             for frame in _program_frames(stack, kind):
                 token = frame.name or (frame.module, frame.offset)
@@ -503,7 +555,7 @@ def _stack_key(kind: str, stacks: list[list[str]], wanted: int, binary: dict[str
         if frames:
             sides.append(frames)
     if not sides:
-        return _key(kind, "none", [], reason="the crash stack holds only runtime code" if stacks else "the report has no crash stack")
+        return _key(kind, "none", [], reason="the crash stack holds only runtime and start-up code" if stacks else "the report has no crash stack")
     if any(not side[0].name and not (side[0].module and side[0].offset) for side in sides):
         return _key(kind, "none", [], reason="the first frame of the program has no readable name and no module offset")
 
@@ -511,14 +563,15 @@ def _stack_key(kind: str, stacks: list[list[str]], wanted: int, binary: dict[str
     builds: dict[str, str] = {}
 
     def token(frame: Frame) -> str:
-        module = _module_name(frame.module)
         if frame.name:
             return frame.name
         if not offsets or not frame.offset:
-            return f"in {module or '?'}"
-        known = frame.build_id or (binary.get("build", "") if module == binary.get("name") else "")
-        builds.setdefault(module, known)
-        return f"{module}+{frame.offset}"
+            return "in ?"
+        module = _module_name(frame.module)
+        build = frame.build_id or (binary.get("build", "") if module == binary.get("name") else "")
+        builds[frame.module] = build
+        # Not the file's name: a copy of the program can have another one.
+        return f"{build.split(':')[-1][:12] or module}+{frame.offset}"
 
     named: list[list[str]] = []
     for side in sides:
@@ -530,14 +583,18 @@ def _stack_key(kind: str, stacks: list[list[str]], wanted: int, binary: dict[str
         named.append(list(dict.fromkeys(names)))
     named.sort()
     hint = f"{kind} in {' and '.join(', '.join(names) for names in named)}"
+    if any(all(_LAMBDA.fullmatch(name) for name in names) for names in named):
+        weak = weak or "the only function is a lambda, and the log does not say where it is"
+    if weak:
+        return _key(kind, "none", [], suggestion=hint, reason=weak)
     if len(named) < wanted:
         return _key(kind, "partial", named, suggestion=hint, reason=f"only {len(named)} of {wanted} stacks can be read")
     if not offsets:
         return _key(kind, "functions", named)
-    missing = [module for module, build in builds.items() if not build]
+    missing = [_module_name(module) for module, build in builds.items() if not build]
     if missing:
         return _key(kind, "offsets", named, suggestion=hint, reason=f"the build of {', '.join(missing)} is not known")
-    return _key(kind, "offsets", named, build=",".join(builds.values()))
+    return _key(kind, "offsets", named, build=",".join(sorted(set(builds.values()))))
 
 
 # ---------------------------------------------------------------------------
@@ -590,8 +647,14 @@ class Event:
             return _key(kind, "none", [], reason="the log lists several threads and does not say which one failed")
         if self.place and not stacks:
             return _key(kind, "location", [], suggestion=f"{kind} at {self.place}", reason="UBSan printed no stack")
+        weak = ""
+        if kind == "timeout" or self.text.startswith("out-of-memory (used:"):
+            weak = "libFuzzer stopped the program, and the function that ran then can be another one next time"
+        elif self.tool == "signal" and not self.fatal:
+            weak = f"{self.text} is not a signal of a crash"
         pair = kind in ("data-race", "lock-order")
-        return _stack_key(kind, stacks if kind == "lock-order" else stacks[: 2 if pair else 1], 2 if pair else 1, binary)
+        stacks = stacks if kind == "lock-order" else stacks[: 2 if pair else 1]
+        return _stack_key(kind, stacks, 2 if pair else 1, binary, weak)
 
 
 def _crash_type(tool: str, text: str) -> str:
@@ -605,6 +668,8 @@ def _crash_type(tool: str, text: str) -> str:
         return "-".join(text.split("(")[0].split()).lower()[:80] or "libfuzzer-error"
     if tool == "valgrind":
         return {"Invalid read": "invalid-read", "Invalid write": "invalid-write"}.get(text[:13].strip(), "memcheck-error")
+    if tool != "ubsan":
+        text = re.split(r" on | \(", text, maxsplit=1)[0]  # an address or a process number follows
     fallback = {"ubsan": "undefined-behavior", "tsan": "data-race", "msan": "uninitialized-use"}
     return text.strip()[:80] or fallback.get(tool, f"{tool}-error")
 
@@ -1027,7 +1092,9 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     sanitizer, crash_type = _first_names(text, signal)
     use_valgrind = not reader.frames and (sanitizer == "valgrind" or any(e.tool == "valgrind" for e in reader.kept))
     frames = reader.valgrind_frames if use_valgrind else reader.frames
-    old_frames = frames[: first_valgrind_frames if use_valgrind else first_frames]
+    old_frames = reader.frames[:first_frames]
+    if not old_frames and sanitizer == "valgrind":
+        old_frames = reader.valgrind_frames[:first_valgrind_frames]
     hashes = crash_hashes(sanitizer, crash_type, old_frames)
 
     events, main = reader.kept, reader.fatal
@@ -1132,6 +1199,8 @@ def main(argv: list[str] | None = None) -> int:
             report.get("sanitizer"), report.get("crash_type", "unknown"), report.get("frames", []),
             report.get("top_frame", ""),
         )
+        # A report of this program has them already. They can come from other words than its crash_type.
+        result = {name: report.get(name, value) for name, value in result.items()}
     elif args.log is None:
         parser.error("name a log file")
     else:

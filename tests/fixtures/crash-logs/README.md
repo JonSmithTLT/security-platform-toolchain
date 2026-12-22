@@ -32,6 +32,16 @@ docker run --rm --network=none --security-opt seccomp=unconfined --user "$(id -u
   --entrypoint /bin/bash crash-logs /in/build.sh
 ```
 
+The files `logs/glibc-*.txt` show frames with glibc's debug information. For them, build a second image from the first
+and run the same command with it. The script then writes only these files.
+
+```dockerfile
+FROM crash-logs
+USER root
+RUN dnf -y update glibc && dnf -y --enablerepo='*debug*' install glibc-debuginfo
+USER 1001:1001
+```
+
 `seccomp=unconfined` is for gdb and for `setarch -R`, which GCC 8.5's ThreadSanitizer needs. New logs have new
 addresses and process numbers, so the checksum of the old hashes in the test file changes with them. The crash keys must
 not change.

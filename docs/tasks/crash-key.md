@@ -29,8 +29,8 @@ kind, top frame, source line and crash key.
 ## The crash key
 
 `crash_key` names the kind of failure and the first three functions of your program on the crash stack. It holds no
-address, path, line number or parameter. So it stays the same when the program is loaded at another address, is built
-in another folder, or is edited above the bug, and between a fuzzing campaign and its replay.
+address, path, file name, line number or parameter. So it stays the same when the program is loaded at another address,
+is built in another folder, or is edited above the bug, and between a fuzzing campaign and its replay.
 
 ```json
 {
@@ -49,7 +49,7 @@ in another folder, or is edited above the bug, and between a fuzzing campaign an
 | `offsets` | It gives only a file and an offset | set if the build is known. The key then holds only for that build |
 | `partial` | A race report lost one of its two stacks | `null` |
 | `location` | A UBSan report without a stack | `null` |
-| `none` | Nothing usable. `reason` says why | `null` |
+| `none` | Nothing usable, or a place that says nothing about the bug, as for a libFuzzer timeout. `reason` says why | `null` |
 
 A key without a value can have a `suggestion` for a person to look at.
 
@@ -69,8 +69,13 @@ One bug can get two keys when:
 
 - the program is built with another set of sanitizers, or one log is from Valgrind. A read through a null pointer is
   `bad-access` with ASan, `null-pointer` with UBSan alone and `invalid-access` with Valgrind;
+- one index is just past the end of an array in one run and far past it in another: `out-of-bounds` and `bad-access`;
+- the stack overflows and one log is from gdb. ASan says `stack-exhaustion`, gdb only `bad-access`. In a cycle of more
+  than three functions the key from gdb also depends on the function that ran last;
 - one log is from GCC 8 and one from clang, and the stack has a lambda, a nested template, or an exception that left a
   `noexcept` function;
+- GCC 8 builds the program once with `-g` and once without, and the stack has a lambda or a class in an anonymous
+  namespace;
 - a function was renamed, a new function was put between the bug and its callers, or a higher optimisation level removed
   a call;
 - a signal handler of the program calls `abort()`.
@@ -78,6 +83,13 @@ One bug can get two keys when:
 Two bugs can get one key when:
 
 - they are of one kind and in one function;
+- they are of one kind and in two functions with the same name, called by one function: `static` functions in two files,
+  functions in two plugins, overloads, specializations of one template or two `operator<<`;
+- they are in two lambdas that one function calls, such as the loop of a job queue, and GCC 8 built the program with
+  `-g`: it calls each lambda `operator()`. The same goes for `run()` of two classes in an anonymous namespace. Such a
+  lambda alone on the stack gives no key;
+- they are leaks through one function such as `xmalloc()` in a program built with `-O2`. LeakSanitizer's fast stack ends
+  there. Run the program with `ASAN_OPTIONS=fast_unwind_on_malloc=0` to get the callers;
 - they differ only above the third function;
 - both call `abort()` straight in `main`;
 - both are in one `qsort()` callback with two callers;
@@ -107,7 +119,8 @@ qa-native triage-log --log results/fuzzing/raw/libfuzzer.log --campaign . \
 ## The old hashes
 
 `stack_hash`, `dedup_hash` and `similarity_key` keep their names and rules. They hold addresses and paths, so they
-differ between two runs of one bug. Never compare them with a crash key.
+differ between two runs of one bug. Never compare them with a crash key. `hash-crash` of the `crash-triage` image prints
+the hashes that a record of `parse-*` or `triage-crash` already has. It computes them only for JSON without hashes.
 
 Their values change in these cases only:
 
@@ -121,4 +134,6 @@ These fields can name something else than before:
 - `sanitizer` and `crash_type` of a log with several reports describe the report that stopped the program. If UBSan
   stopped a GCC program, they name UBSan's report, not ASan's `ABRT`.
 - A LeakSanitizer report is `lsan`, not `asan` / `asan-error`.
+- `crash_type` of a ThreadSanitizer, MemorySanitizer or LeakSanitizer report is the name of the failure alone, such as
+  `data race` or `SEGV`. It has no process number and no address.
 - `similarity_key` keeps the old choice, so in these logs it can name another tool than `sanitizer`.
