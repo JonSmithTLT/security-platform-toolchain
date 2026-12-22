@@ -1,4 +1,4 @@
-"""One serialized reader session with at most two simultaneously open programs."""
+"""One serialized reader session with at most two open programs, or four in research mode."""
 
 import asyncio
 import secrets
@@ -95,7 +95,7 @@ async def _rows(client, program, offset, limit):
 class Reader:
     def __init__(self, upstream, server, *, with_data=False, research=False):
         self.research = research
-        self.tools = routes.available(with_data)
+        self.tools = routes.available(with_data, research)
         if research:
             # Written so that a research tool with the name of another tool is a TypeError.
             self.tools = dict(**self.tools, **{name: (tool.description, tool.inputs)
@@ -160,7 +160,7 @@ class Reader:
         require(self.project in (None, repository), "OTHER_REPOSITORY")
         require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
                     for p in self.opened.values()), "DUPLICATE_NAME")
-        require(len(self.opened) < 2, "PROGRAM_LIMIT")
+        require(len(self.opened) < (4 if self.research else 2), "PROGRAM_LIMIT")
         await saved.visible(self.client, repository)
         await saved.revision(self.client, repository, path, revision)
         if self.project is None:
