@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/qa-qualification.yml
       - .dockerignore
+      - commands/crash_report.py
       - commands/qa_native.py
       - commands/qa_protocol.py
       - commands/qa_protocol_findings.py
@@ -23,6 +24,7 @@ on:
       - images/result-normalizers/result-normalizers.py
       - scripts/check_runtime_mounts.py
       - scripts/qualify_qa.py
+      - tests/test_crash_report.py
       - tests/test_qa_tools.py
 
 permissions: {}

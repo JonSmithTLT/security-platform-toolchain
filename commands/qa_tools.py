@@ -24,7 +24,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -35,20 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_EMITTER = ROOT / "common/emit-artifact-manifest.py"
 
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
-FRAME_RE = re.compile(r"^\s*#\d+\s+")
-LOC_RE = re.compile(r"(\S+:\d+:\d+|\S+:\d+)")
-ASAN_ERR_RE = re.compile(r"ERROR: AddressSanitizer:\s*(?:attempting\s+)?([^\s]+)")
-LIBFUZZER_ERR_RE = re.compile(r"ERROR: libFuzzer:\s*([^\n(]+)")
-LIBFUZZER_ASAN_NOTE = "Combine libFuzzer with AddressSanitizer"
-UBSAN_ERR_RE = re.compile(r"runtime error:\s*([^\n]+)")
-TSAN_ERR_RE = re.compile(r"WARNING: ThreadSanitizer:\s*([^\n]+)")
-MSAN_ERR_RE = re.compile(r"WARNING: MemorySanitizer:\s*([^\n]+)")
-VALGRIND_LOC_RE = re.compile(r"^(?:==\d+==\s+)?(?:at|by)\s+0x[0-9a-fA-F]+:\s+(.+)$")
 LIBFUZZER_EXECS_RE = re.compile(r"stat::number_of_executed_units:\s*(\d+)")
 LIBFUZZER_PROGRESS_RE = re.compile(r"^#(\d+)\s", re.MULTILINE)
-SIGNAL_RE = re.compile(
-    r"\b(SIGSEGV|SIGABRT|SIGILL|SIGFPE|SIGBUS|SIGTRAP|SIGTERM|SIGKILL)\b"
-)
 CRASH_TEXT_MARKERS = (
     "ERROR: AddressSanitizer:",
     "ERROR: UndefinedBehaviorSanitizer:",
@@ -140,6 +127,11 @@ def get_engine_spec(engine: str) -> EngineSpec:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def file_time(path: Path) -> str:
+    """When a file was last written, in the form of utc_now()."""
+    return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
 
 
 # Replay and triage reproduction run a crashing input once, so ASan should report every deadly signal.
@@ -669,6 +661,7 @@ def _collect_crashes(
                 "sha256": digest,
                 "engine": engine,
                 "kind": kind,
+                "file_time": file_time(src),
                 "replay_command": replay_cmd,
             }
         )
@@ -832,6 +825,8 @@ def run_fuzz_native(
     job_id: str = "",
 ) -> tuple[dict[str, Any], str]:
     """Run a bounded offline native fuzzing campaign and emit normalized artifacts."""
+    import crash_report  # the qa-protocol image has this file but not that one
+
     spec = get_engine_spec(engine)
     if (target_path is None) == (build_source is None):
         raise QAToolError("BAD_ARGS", "Specify exactly one of --target or --build-source")
@@ -861,6 +856,7 @@ def run_fuzz_native(
     seeds_ev.mkdir(parents=True, exist_ok=True)
 
     started = time.monotonic()
+    started_at = utc_now()
     resumed = False
     cancelled = False
     prev_state: dict[str, Any] = {}
@@ -960,6 +956,7 @@ def run_fuzz_native(
             case_prefix = ""
 
         target_sha = hash_regular_file(binary)
+        target_build_id = crash_report.elf_build_id(binary)
         if prev_state:
             if prev_state.get("engine") != spec.name or prev_state.get("target_sha256") != target_sha:
                 raise QAToolError(
@@ -1248,6 +1245,7 @@ def run_fuzz_native(
                             dest_name = item.name
                         dst_sub.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(item, dst_sub / dest_name)
+                        os.utime(dst_sub / dest_name, ns=(st.st_atime_ns, st.st_mtime_ns))  # for file_time
                 # Stats an earlier job left behind are not this job's: copy them only if AFL++ rewrote them.
                 src_stats = src_default / "fuzzer_stats"
                 if src_stats.is_file() and not src_stats.is_symlink() and _file_identity(src_stats) != stats_before:
@@ -1320,10 +1318,13 @@ def run_fuzz_native(
         )
     campaign: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
+        "job_id": job_id,
+        "started_at": started_at,
         "engine": spec.name,
         "engine_status": spec.status,
         "target": target_label,
         "target_sha256": target_sha,
+        "target_build_id": target_build_id,
         "built_target": built_target.as_posix() if built_target is not None else None,
         "compiler": spec.compiler,
         "instrumentation": spec.instrumentation,
@@ -1375,126 +1376,10 @@ def run_fuzz_native(
 
 
 def parse_sanitizer_log(raw_bytes: bytes) -> dict[str, Any]:
-    """Deterministically parse sanitizer or Valgrind crash log bytes."""
-    if not raw_bytes or not raw_bytes.strip():
-        return {
-            "parse_status": "malformed",
-            "sanitizer": "unknown",
-            "crash_type": "empty-log",
-            "signal": "",
-            "frames": [],
-            "top_frame": "",
-            "source_location": "",
-            "limitations": ["Crash log is empty"],
-        }
-    if b"\x00" in raw_bytes:
-        return {
-            "parse_status": "malformed",
-            "sanitizer": "unknown",
-            "crash_type": "binary-or-corrupt-log",
-            "signal": "",
-            "frames": [],
-            "top_frame": "",
-            "source_location": "",
-            "limitations": ["Crash log contains null bytes and cannot be parsed as text"],
-        }
-    text = raw_bytes.decode("utf-8", errors="replace")
-    frames = [line.strip() for line in text.splitlines() if FRAME_RE.match(line)]
-    sig_match = SIGNAL_RE.search(text)
-    sig = sig_match.group(1) if sig_match else ""
+    """The reports in a sanitizer, libFuzzer, Valgrind or gdb log, its hashes and its crash key."""
+    import crash_report  # the qa-protocol image has this file but not that one
 
-    sanitizer = "unknown"
-    crash_type = "unknown"
-    parse_status = "unrecognized"
-    limitations: list[str] = []
-
-    # libFuzzer's crash note ("Combine libFuzzer with AddressSanitizer ...") is not an ASan report.
-    if "AddressSanitizer" in text.replace(LIBFUZZER_ASAN_NOTE, ""):
-        sanitizer = "asan"
-        parse_status = "parsed"
-        m = ASAN_ERR_RE.search(text)
-        if m:
-            crash_type = m.group(1)
-        else:
-            crash_type = "deadly-signal" if "AddressSanitizer:DEADLYSIGNAL" in text else "asan-error"
-        if crash_type == "free":
-            # "attempting free on address which was not malloc()-ed"
-            crash_type = "bad-free"
-    elif "UndefinedBehaviorSanitizer" in text or "runtime error:" in text:
-        sanitizer = "ubsan"
-        parse_status = "parsed"
-        m = UBSAN_ERR_RE.search(text)
-        crash_type = "undefined-behavior" if not m else m.group(1).strip()[:80]
-    elif "ThreadSanitizer" in text:
-        sanitizer = "tsan"
-        parse_status = "parsed"
-        m = TSAN_ERR_RE.search(text)
-        crash_type = "data-race" if not m else m.group(1).strip()[:80]
-    elif "MemorySanitizer" in text:
-        sanitizer = "msan"
-        parse_status = "parsed"
-        m = MSAN_ERR_RE.search(text)
-        crash_type = "uninitialized-use" if not m else m.group(1).strip()[:80]
-    elif (lf_m := LIBFUZZER_ERR_RE.search(text)) is not None:
-        # libFuzzer's own handler reported the crash (for example abort() without a sanitizer report).
-        sanitizer = "libfuzzer"
-        parse_status = "parsed"
-        crash_type = "-".join(lf_m.group(1).split()).lower()[:80] or "libfuzzer-error"
-    elif "Memcheck" in text or "Invalid read" in text or "Invalid write" in text:
-        sanitizer = "valgrind"
-        parse_status = "parsed"
-        if "Invalid read" in text:
-            crash_type = "invalid-read"
-        elif "Invalid write" in text:
-            crash_type = "invalid-write"
-        else:
-            crash_type = "memcheck-error"
-        if not frames:
-            frames = [
-                m.group(1).strip()
-                for line in text.splitlines()
-                if (m := VALGRIND_LOC_RE.match(line))
-            ]
-    elif sig:
-        sanitizer = "signal"
-        parse_status = "parsed"
-        crash_type = f"signal-{sig.lower()}"
-    else:
-        limitations.append("No known sanitizer or signal signature matched")
-
-    top_frame = frames[0] if frames else ""
-    source_location = ""
-    if top_frame:
-        loc_m = LOC_RE.search(top_frame)
-        if loc_m:
-            source_location = loc_m.group(1)
-    else:
-        limitations.append("No symbolized stack frames found")
-
-    return {
-        "parse_status": parse_status,
-        "sanitizer": sanitizer,
-        "crash_type": crash_type,
-        "signal": sig,
-        "frames": frames,
-        "top_frame": top_frame,
-        "source_location": source_location,
-        "limitations": limitations,
-    }
-
-
-def _compute_crash_hashes(parsed: dict[str, Any]) -> dict[str, str]:
-    frames = parsed.get("frames", [])
-    top_frame = parsed.get("top_frame", "")
-    basis = "\n".join(frames[:5]) or top_frame or parsed.get("crash_type", "unknown")
-    stack_hash = hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
-    dedup_basis = f"{parsed.get('sanitizer')}:{parsed.get('crash_type')}:{frames[0] if frames else ''}"
-    dedup_hash = hashlib.sha256(dedup_basis.encode("utf-8")).hexdigest()[:16]
-    return {
-        "stack_hash": stack_hash,
-        "dedup_hash": dedup_hash,
-        "similarity_key": dedup_basis,
-    }
+    return crash_report.parse_log(raw_bytes)
 
 
 def _attempt_reproduction(
@@ -1722,11 +1607,53 @@ def _debugger_backtrace(
     return result
 
 
+def _campaign_of(campaign_dir: Path, input_sha: str, binary_sha: str, limitations: list[str]) -> dict[str, Any]:
+    """The campaign and the crash file that a crash input came from, found by its SHA-256."""
+    folder = next(
+        (
+            folder
+            for folder in (campaign_dir / "results/fuzzing/normalized", campaign_dir / "normalized", campaign_dir)
+            if (folder / "fuzz-campaign.json").is_file()
+        ),
+        None,
+    )
+    if folder is None:
+        raise QAToolError("CAMPAIGN_MISSING", f"No fuzz-campaign.json of a fuzz job in: {campaign_dir}")
+    try:
+        campaign = json.loads((folder / "fuzz-campaign.json").read_text(encoding="utf-8"))
+        crashes = json.loads((folder / "crashes.json").read_text(encoding="utf-8"))["crashes"]
+        crash = next((item for item in crashes if input_sha and item["sha256"] == input_sha), None)
+        target_sha = str(campaign.get("target_sha256", ""))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise QAToolError("CAMPAIGN_INVALID", f"Cannot read the campaign in {folder}: {exc}") from exc
+    if crash is None:
+        limitations.append(
+            "The campaign saved no crash with the SHA-256 of this input"
+            if input_sha else "The campaign's crash is not known: name the crash input with --input"
+        )
+    target_match = "unknown"
+    if target_sha and binary_sha:
+        target_match = "match" if target_sha == binary_sha else "mismatch"
+    if target_match == "mismatch":
+        limitations.append("The binary is not the one that the campaign ran: their SHA-256 differ")
+    return {
+        "job_id": campaign.get("job_id", ""),
+        "started_at": campaign.get("started_at", ""),
+        "engine": campaign.get("engine", ""),
+        "target_sha256": target_sha,
+        "target_build_id": campaign.get("target_build_id", ""),
+        "target_match": target_match,
+        "crash": crash,
+    }
+
+
 def triage_crash_log(
     log_path: Path,
     *,
     binary_path: Path | None = None,
     crash_input_path: Path | None = None,
+    campaign_dir: Path | None = None,
+    job_id: str = "",
     repro_timeout: int = DEFAULT_TIMEOUT_SECONDS,
     require_repro: bool = False,
     gdb_backtrace: bool = True,
@@ -1740,27 +1667,20 @@ def triage_crash_log(
 
     A reproduced crash also runs once under gdb (see _debugger_backtrace) unless gdb_backtrace is False.
     cancel_event stops only the gdb run: the reproduction run does not take it.
+    campaign_dir is the output directory of the fuzz job that found the input.
     """
+    import crash_report  # the qa-protocol image has this file but not that one
+
     if log_path.is_symlink() or not log_path.is_file():
         raise QAToolError("LOG_MISSING", f"Crash log not found or symlink: {log_path}")
     raw_dir.mkdir(parents=True, exist_ok=True)
     normalized_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
 
-    with log_path.open("rb") as fh:
-        raw_bytes = fh.read(MAX_LOG_BYTES + 1)
-    truncated = len(raw_bytes) > MAX_LOG_BYTES
-    raw_bytes = raw_bytes[:MAX_LOG_BYTES]
+    raw_bytes, truncated = crash_report.read_log(log_path)
     (raw_dir / "crash.log").write_bytes(raw_bytes)
-
-    parsed = parse_sanitizer_log(raw_bytes)
-    if truncated:
-        parsed["limitations"].append(f"Crash log truncated at {MAX_LOG_BYTES} bytes")
-    hashes = _compute_crash_hashes(parsed)
-
-    binary_sha = ""
-    if binary_path is not None and binary_path.is_file() and not binary_path.is_symlink():
-        binary_sha = hash_regular_file(binary_path)
+    binary = crash_report.binary_identity(binary_path)
+    binary_sha = binary.get("sha256", "")
     input_sha = ""
     if crash_input_path is not None and crash_input_path.is_file() and not crash_input_path.is_symlink():
         input_sha = hash_regular_file(crash_input_path)
@@ -1795,6 +1715,14 @@ def triage_crash_log(
             binary_path, crash_input_path, raw_dir / "gdb.log", timeout=repro_timeout, cancel_event=cancel_event
         )
 
+    # SIGABRT: with -fno-sanitize-recover, UBSan ends the program and a clang log does not say so.
+    parsed = crash_report.parse_log(raw_bytes, binary=binary, stopped=repro["signal"] == "SIGABRT")
+    if truncated:
+        parsed["limitations"].append(truncated)
+    identity = crash_report.identity(parsed, binary, job_id=job_id, triaged_at=utc_now())
+    if campaign_dir is not None:
+        identity["campaign"] = _campaign_of(campaign_dir, input_sha, binary_sha, parsed["limitations"])
+
     if parsed["parse_status"] == "parsed" and parsed["top_frame"]:
         confidence = "high" if parsed["source_location"] else "medium"
     elif parsed["parse_status"] == "parsed":
@@ -1818,9 +1746,15 @@ def triage_crash_log(
         "top_frame": parsed["top_frame"],
         "frames": parsed["frames"],
         "source_location": parsed["source_location"],
-        "stack_hash": hashes["stack_hash"],
-        "dedup_hash": hashes["dedup_hash"],
-        "similarity_key": hashes["similarity_key"],
+        "stack_hash": parsed["stack_hash"],
+        "dedup_hash": parsed["dedup_hash"],
+        "similarity_key": parsed["similarity_key"],
+        "crash_key": parsed["crash_key"],
+        "events": parsed["events"],
+        "main_event": parsed["main_event"],
+        "events_total": parsed["events_total"],
+        "events_omitted": parsed["events_omitted"],
+        "identity": identity,
         "confidence": confidence,
         "limitations": parsed["limitations"],
     }
@@ -1836,8 +1770,10 @@ def triage_crash_log(
             "stack_hash": triage["stack_hash"],
             "dedup_hash": triage["dedup_hash"],
             "similarity_key": triage["similarity_key"],
+            "crash_key": triage["crash_key"],
         },
     )
+    key = triage["crash_key"]
     report_md = "\n".join(
         [
             "# Crash Triage",
@@ -1849,6 +1785,8 @@ def triage_crash_log(
             f"- Top frame: {triage['top_frame'] or 'none'}",
             f"- Stack hash: {triage['stack_hash']}",
             f"- Dedup hash: {triage['dedup_hash']}",
+            f"- Crash key: {key['value'] or 'none: ' + key['reason']}",
+            f"- Reports in the log: {triage['events_total']}",
             f"- Reproduction: {repro['status']} ({repro['detail']})",
             f"- Debugger: {debugger['status']} ({debugger['detail']})",
             f"- Debugger top frame: {debugger['top_frame'] or 'none'}",

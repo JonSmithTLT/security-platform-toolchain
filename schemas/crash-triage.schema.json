@@ -5,6 +5,41 @@
   "type": "object",
   "required": ["schema_version", "crash_type", "stack_hash", "dedup_hash"],
   "additionalProperties": true,
+  "definitions": {
+    "crash_key": {
+      "type": "object",
+      "description": "Names a crash by its kind of failure and the first functions of the program on the crash stack. Two keys can be compared only if both have a value and the same version, basis and build. Equal keys are a hint that the two crashes may be the same bug, never proof. Different keys are no proof of two bugs.",
+      "required": ["version", "value", "basis", "kind", "stacks", "build", "suggestion", "reason"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "value": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "basis": { "type": "string", "enum": ["functions", "offsets", "partial", "location", "none"] },
+        "kind": { "type": "string", "minLength": 1 },
+        "stacks": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+        "build": { "type": "string", "description": "Set only for the basis offsets: the build that the offsets belong to." },
+        "suggestion": { "type": "string", "description": "A hint for a person, when there is no value." },
+        "reason": { "type": "string", "description": "Why there is no value." }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["index", "line", "tool", "crash_type", "kind", "fatal", "crash_key"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "line": { "type": "integer", "minimum": 1, "description": "The line of raw/crash.log where the report starts." },
+        "tool": { "type": "string", "minLength": 1 },
+        "crash_type": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "fatal": { "type": "boolean" },
+        "top_frame": { "type": "string" },
+        "source_location": { "type": "string" },
+        "frame_start": { "type": "integer", "minimum": 0, "description": "The index in frames of the first frame of this report." },
+        "frame_count": { "type": "integer", "minimum": 0 },
+        "crash_key": { "$ref": "#/definitions/crash_key" },
+        "same_place_as": { "type": ["integer", "null"], "description": "The index of the fatal report, if this UBSan report is about the same source line." }
+      }
+    }
+  },
   "properties": {
     "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
     "crash_type": { "type": "string", "minLength": 1 },
@@ -37,6 +72,35 @@
     "stack_hash": { "type": "string", "minLength": 1 },
     "dedup_hash": { "type": "string", "minLength": 1 },
     "similarity_key": { "type": "string" },
+    "crash_key": { "$ref": "#/definitions/crash_key" },
+    "events": { "type": "array", "items": { "$ref": "#/definitions/event" }, "description": "The reports of the log, at most 200, always with the main one." },
+    "main_event": { "type": ["integer", "null"], "description": "The index of the report that the top-level fields describe: the first fatal one, else the first one." },
+    "events_total": { "type": "integer", "minimum": 0 },
+    "events_omitted": { "type": "integer", "minimum": 0 },
+    "identity": {
+      "type": "object",
+      "required": ["binary_sha256", "build_id", "build_id_source", "triage_job_id", "triaged_at", "campaign"],
+      "properties": {
+        "binary_sha256": { "type": "string" },
+        "build_id": { "type": "string" },
+        "build_id_source": { "type": "string", "enum": ["binary", "log", "none"] },
+        "triage_job_id": { "type": "string" },
+        "triaged_at": { "type": "string", "format": "date-time" },
+        "campaign": {
+          "type": ["object", "null"],
+          "required": ["job_id", "started_at", "target_sha256", "target_match", "crash"],
+          "properties": {
+            "job_id": { "type": "string" },
+            "started_at": { "type": "string" },
+            "engine": { "type": "string" },
+            "target_sha256": { "type": "string" },
+            "target_build_id": { "type": "string" },
+            "target_match": { "type": "string", "enum": ["match", "mismatch", "unknown"] },
+            "crash": { "type": ["object", "null"], "description": "The entry of the campaign's crashes.json with the SHA-256 of the input." }
+          }
+        }
+      }
+    },
     "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
     "limitations": { "type": "array", "items": { "type": "string" } }
   }

@@ -1,0 +1,119 @@
+# Compare two crashes
+
+`triage-log` of the [`qa-native` image](qa-rocky8.md) and the `crash-triage` image read a crash log and write
+`crash-triage.json`. This page describes four things in it: the reports of the log, the crash key, the origin of the
+crash and the old hashes. Both images use the same code, `commands/crash_report.py`. It also runs alone:
+
+```bash
+python3 commands/crash_report.py crash.log --binary ./app
+```
+
+## The reports of a log
+
+One log can hold several reports. `events` lists them in the order of the log. Each has its line, tool, crash type,
+kind, top frame, source line and crash key.
+
+- `main_event` is the number of the report that stopped the program, or of the first report if none did. `sanitizer`,
+  `crash_type`, `top_frame` and `source_location` describe it.
+- UBSan can stop the program at its own report. GCC's ASan or libFuzzer then prints a second report about the abort.
+  It is not a second bug and is not listed.
+- `same_place_as` marks a UBSan report that names the same line as the main report. A division by zero in a GCC build
+  with both sanitizers gives such a pair.
+- `events_total` counts all reports. At most 200 are listed, always with the main one.
+- A log over 16 MiB is read at both ends: the first 16 MiB and the last 1 MiB. `limitations` says so.
+
+## The crash key
+
+`crash_key` names the kind of failure and the first three functions of your program on the crash stack. It holds no
+address, path, line number or parameter. So it stays the same when the program is loaded at another address, is built
+in another folder, or is edited above the bug, and between a fuzzing campaign and its replay.
+
+```json
+{
+  "version": "sptCrashKey/v1",
+  "value": "45667b1ece9f2d9f51138686e4141b3f1f943477a136e4045fc9eeb45991839d",
+  "basis": "functions",
+  "kind": "out-of-bounds",
+  "stacks": [["deep::Msg::operator bool", "read_msg"]],
+  "build": "", "suggestion": "", "reason": ""
+}
+```
+
+| `basis` | When | `value` |
+| --- | --- | --- |
+| `functions` | The log names the function of your program that failed | set |
+| `offsets` | It gives only a file and an offset | set if the build is known. The key then holds only for that build |
+| `partial` | A race report lost one of its two stacks | `null` |
+| `location` | A UBSan report without a stack | `null` |
+| `none` | Nothing usable. `reason` says why | `null` |
+
+A key without a value can have a `suggestion` for a person to look at.
+
+### Compare two keys
+
+Two keys can be compared only if both have a `value`, and `version`, `basis` and `build` are the same in both.
+Everything else is "not comparable", which is not the same as different.
+
+- **Equal** is a hint that the two crashes may be the same bug. It is never proof.
+- **Different** is not proof of two bugs either.
+
+Before you close a crash as a duplicate, replay its input against the fix.
+
+### Known misses
+
+One bug can get two keys when:
+
+- the program is built with another set of sanitizers, or one log is from Valgrind. A read through a null pointer is
+  `bad-access` with ASan, `null-pointer` with UBSan alone and `invalid-access` with Valgrind;
+- one log is from GCC 8 and one from clang, and the stack has a lambda, a nested template, or an exception that left a
+  `noexcept` function;
+- a function was renamed, a new function was put between the bug and its callers, or a higher optimisation level removed
+  a call;
+- a signal handler of the program calls `abort()`.
+
+Two bugs can get one key when:
+
+- they are of one kind and in one function;
+- they differ only above the third function;
+- both call `abort()` straight in `main`;
+- both are in one `qsort()` callback with two callers;
+- both are an endless recursion through the same functions.
+
+Functions in an anonymous namespace are named without it, because GCC 8 does not print it.
+
+## Where the crash came from
+
+`identity` lets you go back from a triage record to the job, the input and the binary:
+
+- `binary_sha256` and `build_id` of the file given with `--binary`. `build_id_source` is `binary`, `log` or `none`: GCC
+  8.5's sanitizers do not print a build ID, so give the binary. If the log names another build than the binary,
+  `limitations` says so;
+- `triage_job_id` and `triaged_at`;
+- `campaign`, if you name the fuzzing job's output with `triage-log --campaign DIR`: its job, start time and target, and
+  the entry of `crashes.json` with the same input. `target_match` says whether it fuzzed the same binary.
+
+```bash
+qa-native triage-log --log results/fuzzing/raw/libfuzzer.log --campaign . \
+  --binary results/fuzzing/evidence/target/libfuzzer_target \
+  --input results/fuzzing/evidence/crashes/crash-...
+```
+
+`crashes.json` has a `file_time` for each crash: when the file was written, not when the bug was found.
+
+## The old hashes
+
+`stack_hash`, `dedup_hash` and `similarity_key` keep their names and rules. They hold addresses and paths, so they
+differ between two runs of one bug. Never compare them with a crash key.
+
+Their values change in these cases only:
+
+- **Logs with libFuzzer's status lines** (`#2	INITED cov: 5`). These lines counted as frames.
+- **The `crash-triage` image.** It kept no frames for UBSan, ThreadSanitizer, MemorySanitizer and Valgrind, and called a
+  double free `attempting`. It now uses the code of `triage-log`.
+
+These fields can name something else than before:
+
+- `sanitizer` and `crash_type` of a log with several reports describe the report that stopped the program. If UBSan
+  stopped a GCC program, they name UBSan's report, not ASan's `ABRT`.
+- A LeakSanitizer report is `lsan`, not `asan` / `asan-error`.
+- `similarity_key` keeps the old choice, so in these logs it can name another tool than `sanitizer`.

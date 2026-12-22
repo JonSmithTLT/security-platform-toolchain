@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -14,12 +15,14 @@ from itertools import combinations
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft7Validator
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import crash_report  # noqa: E402
+import qa_tools  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures/crash-logs/logs"
 
@@ -526,9 +529,143 @@ def test_build_id_of_an_elf_file(tmp_path):
     assert crash_report.binary_identity(tmp_path / "missing") == crash_report.binary_identity(None) == {}
 
 
+def _triage(tmp_path: Path, log: bytes, **kwargs) -> dict:
+    (tmp_path / "crash.txt").write_bytes(log)
+    out = tmp_path / f"out{len(list(tmp_path.glob('out*')))}"
+    with (tmp_path / "run.txt").open("w", encoding="utf-8") as stream:
+        triage, _status = qa_tools.triage_crash_log(
+            tmp_path / "crash.txt", raw_dir=out / "raw", normalized_dir=out / "norm", report_dir=out / "rep",
+            log_stream=stream, job_id="triage-1", **kwargs,
+        )
+    schema = json.loads((ROOT / "schemas/crash-triage.schema.json").read_text(encoding="utf-8"))
+    Draft7Validator(schema).validate(triage)
+    assert triage == json.loads((out / "norm/crash-triage.json").read_text(encoding="utf-8"))
+    assert json.loads((out / "norm/crash-signature.json").read_text(encoding="utf-8"))["crash_key"] == triage["crash_key"]
+    return triage
+
+
+def test_every_real_log_gives_a_valid_triage_record(tmp_path):
+    for name, log in LOGS.items():
+        triage = _triage(tmp_path, log)
+        assert triage["crash_key"] == REPORTS[name]["crash_key"], name
+        assert triage["identity"]["triage_job_id"] == "triage-1" and triage["identity"]["triaged_at"]
+    lost = re.sub(rb"(  Previous write .*\n)(?:    #.*\n)+", rb"\1", LOGS["clang-tsan/race-fast-slow"])
+    assert _triage(tmp_path, lost)["crash_key"]["basis"] == "partial"
+
+
+def test_a_shortened_log_is_marked(tmp_path, monkeypatch):
+    monkeypatch.setattr(crash_report, "HEAD_BYTES", 1000)
+    monkeypatch.setattr(crash_report, "TAIL_BYTES", 100)
+    triage = _triage(tmp_path, b"nothing to see here\n" * 100 + _asan("load /a.c:3"))
+    assert triage["crash_key"]["stacks"] == [["load"]]
+    assert len([text for text in triage["limitations"] if text.startswith("Crash log truncated")]) == 1
+    assert b"bytes left out" in next(tmp_path.glob("out*/raw/crash.log")).read_bytes()
+
+
+def test_the_build_comes_from_the_program_or_from_the_log(tmp_path):
+    # The program is the source for GCC 8.5, which prints no build ID.
+    program = _elf(tmp_path / "stripped", bytes(range(20)))
+    triage = _triage(tmp_path, LOGS["stripped-1/P"], binary_path=program)
+    assert triage["crash_key"]["value"] and triage["crash_key"]["build"] == bytes(range(20)).hex()
+    identity = triage["identity"]
+    assert (identity["build_id"], identity["build_id_source"]) == (bytes(range(20)).hex(), "binary")
+    assert identity["binary_sha256"] == triage["binary_sha256"] == hashlib.sha256(program.read_bytes()).hexdigest()
+
+    identity = _triage(tmp_path, LOGS["stripped-1/P"])["identity"]
+    assert (identity["binary_sha256"], identity["build_id"], identity["build_id_source"]) == ("", "", "none")
+
+    # clang prints it for every module: the program's, not libc's.
+    for name in ("stripped-clang/P", "clang-fixed/visit3", "clang-fixed/copy-name"):
+        in_log = re.search(rb"\(/src/bin/\w+\+0x\w+\) \(BuildId: (\w+)\)", LOGS[name])
+        assert in_log
+        identity = _triage(tmp_path, LOGS[name])["identity"]
+        assert (identity["build_id"], identity["build_id_source"]) == (in_log[1].decode(), "log")
+
+    # The log of another build says so.
+    program = _elf(tmp_path / "stripped_clang", bytes(range(20)))
+    triage = _triage(tmp_path, LOGS["stripped-clang/P"], binary_path=program)
+    assert triage["identity"]["build_id_source"] == "binary"
+    assert any("another build of stripped_clang" in text for text in triage["limitations"])
+    assert triage["crash_key"]["build"] == REPORTS["stripped-clang/P"]["crash_key"]["build"]
+
+
+def test_triage_names_the_campaign_that_found_the_input(tmp_path):
+    program, crash = _elf(tmp_path / "app", b"1" * 20), tmp_path / "crash-1"
+    crash.write_bytes(b"AA")
+    folder = tmp_path / "job/results/fuzzing/normalized"
+    folder.mkdir(parents=True)
+    entry = {"id": "libfuzzer-crash-1", "path": "/artifacts/x", "sha256": hashlib.sha256(b"AA").hexdigest(),
+             "file_time": "2026-01-02T03:04:05+00:00"}
+    campaign = {"job_id": "fuzz-1", "started_at": "2026-01-02T03:00:00+00:00", "engine": "libfuzzer",
+                "target_sha256": hashlib.sha256(program.read_bytes()).hexdigest(), "target_build_id": "31" * 20}
+    (folder / "crashes.json").write_text(json.dumps({"crashes": [{**entry, "sha256": "0"}, entry]}), encoding="utf-8")
+    (folder / "fuzz-campaign.json").write_text(json.dumps(campaign), encoding="utf-8")
+    log = _asan("load /a.c:3")
+
+    def found(**kwargs) -> tuple[dict, list[str]]:
+        triage = _triage(tmp_path, log, **kwargs)
+        return triage["identity"]["campaign"], triage["limitations"]
+
+    assert found()[0] is None
+    record, limitations = found(crash_input_path=crash, binary_path=program, campaign_dir=tmp_path / "job")
+    assert record == {**campaign, "target_match": "match", "crash": entry} and not limitations
+    assert found(crash_input_path=crash, campaign_dir=folder)[0]["target_match"] == "unknown"
+    # Another program: said, not hidden.
+    other = _elf(tmp_path / "other", b"2" * 20)
+    record, limitations = found(crash_input_path=crash, binary_path=other, campaign_dir=tmp_path / "job")
+    assert record["target_match"] == "mismatch" and record["crash"] == entry
+    assert limitations == ["The binary is not the one that the campaign ran: their SHA-256 differ"]
+    # Another input, and none.
+    crash.write_bytes(b"BB")
+    record, limitations = found(crash_input_path=crash, campaign_dir=tmp_path / "job")
+    assert record["crash"] is None and "no crash with the SHA-256" in limitations[0]
+    record, limitations = found(campaign_dir=tmp_path / "job")
+    assert record["crash"] is None and "--input" in limitations[0]
+    with pytest.raises(qa_tools.QAToolError) as error:
+        found(campaign_dir=tmp_path / "nowhere")
+    assert error.value.code == "CAMPAIGN_MISSING"
+    (folder / "crashes.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(qa_tools.QAToolError) as error:
+        found(campaign_dir=tmp_path / "job")
+    assert error.value.code == "CAMPAIGN_INVALID"
+
+
+def test_a_reproduced_abort_marks_the_last_report_as_the_fatal_one(tmp_path):
+    program, crash = tmp_path / "app", tmp_path / "crash-1"
+    program.write_text("#!/bin/sh\nkill -ABRT $$\n", encoding="utf-8")
+    program.chmod(0o755)
+    crash.write_bytes(b"AA")
+    log = b"/a.c:1:2: runtime error: index 4 out of bounds\n/a.c:3:4: runtime error: division by zero\n    #0 0x1 in two /a.c:3\n"
+    triage = _triage(tmp_path, log, binary_path=program, crash_input_path=crash, gdb_backtrace=False)
+    assert triage["reproduction"]["signal"] == "SIGABRT"
+    assert (triage["main_event"], triage["crash_type"]) == (1, "division by zero")
+    assert _triage(tmp_path, log)["main_event"] == 0
+
+
 # ---------------------------------------------------------------------------
 # Where the module is, and where it is not
 # ---------------------------------------------------------------------------
+
+
+def test_the_images_that_use_the_module_copy_it():
+    assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$",
+                     (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8"), re.M)
+
+
+def test_the_protocol_image_loads_its_files_without_the_module(tmp_path):
+    copied = re.findall(r"^COPY (commands/.*) /opt/spt/commands/$",
+                        (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8"), re.M)
+    names = copied[0].split()
+    assert "commands/qa_tools.py" in names and "commands/crash_report.py" not in names
+    for name in [*names, "images/result-normalizers/result-normalizers.py"]:
+        shutil.copy(ROOT / name, tmp_path)
+    code = (
+        "import sys, runpy; sys.path.insert(0, sys.argv[1]); import qa_tools\n"
+        "runpy.run_path(sys.argv[1] + '/result-normalizers.py', run_name='loaded')\n"
+        "assert 'crash_report' not in sys.modules\n"
+    )
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
 
 
 def test_command_line(tmp_path):
