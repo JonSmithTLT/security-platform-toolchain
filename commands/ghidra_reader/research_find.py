@@ -187,12 +187,15 @@ def _matching(query, mode):
     return lambda name: any(test(text.casefold(), wanted) for text in {name, escape(name)})
 
 
-async def _matches(call, handle, query, mode):
+async def _shown(call, handle):
+    """Return the functions and the imports of one program with the names that Ghidra shows, or None."""
+    functions = await call.functions(handle)
+    return functions and (functions.rows, await _listed(call, handle, "imports") or [])
+
+
+async def _matches(call, handle, functions, imports, query, mode):
     """Return the rows of the functions and of the imports that match, and how much was searched."""
-    label, functions = await call.program(handle), await call.functions(handle)
-    if functions is None:
-        return None
-    imports, exports = await _listed(call, handle, "imports") or [], await _listed(call, handle, "exports") or []
+    label, exports = await call.program(handle), await _listed(call, handle, "exports") or []
     blocks, matching = await call.blocks(handle), _matching(query, mode)
     # A function can have more names than its own one. A C++ linker name holds the types of all arguments,
     # so read would match each Thread in them. It counts only if the query is one.
@@ -205,7 +208,7 @@ async def _matches(call, handle, query, mode):
         if (linker or not name.startswith("_Z")) and matching(name):
             others[address].add(name)
     rows = []
-    for item in functions.rows + imports:
+    for item in functions + imports:
         external, aliases = "xref_count" not in item, sorted(others.get(item["address"], ()))
         own = matching(item["name"])
         if not own and not aliases:
@@ -218,7 +221,7 @@ async def _matches(call, handle, query, mode):
             shown["references"] = item["xref_count"]
         rows.append(({**shown, **({"is_external": True} if external else {"is_thunk": True} if item["is_thunk"] else {})},
                      item))
-    return rows, {"functions": len(functions.rows), "imports": len(imports), "exports": len(exports)}
+    return rows, {"functions": len(functions), "imports": len(imports), "exports": len(exports)}
 
 
 def _key(shown):
@@ -228,9 +231,12 @@ def _key(shown):
 async def _find_function(call, *, program_ids, query="", mode="contains", sort="address", detail="brief", cursor=None):
     labels = {handle: await call.program(handle) for handle in program_ids}
     found, facts = {}, _FACTS[detail]
-    # The shortest list first, so that a long one takes no time from the others.
-    for handle in sorted(program_ids, key=lambda handle: call.opened[handle]["listed_function_count"]):
-        found[handle] = await call.attempt(handle, _matches, query, mode) or (
+    # The shortest list first, so that a long one takes no time from the others. The exports come last,
+    # because they only add other names.
+    handles = sorted(program_ids, key=lambda handle: call.opened[handle]["listed_function_count"])
+    lists = {handle: await call.attempt(handle, _shown) for handle in handles}
+    for handle in handles:
+        found[handle] = lists[handle] and await call.attempt(handle, _matches, *lists[handle], query, mode) or (
             [], dict.fromkeys(("functions", "imports", "exports"), 0))
     origin, order, searched = {}, [], []
     for number, (handle, label) in enumerate(labels.items()):

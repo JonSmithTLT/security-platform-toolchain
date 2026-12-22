@@ -238,7 +238,8 @@ the reader checks every open program, as after any answered error. An
 error that leaves the session in doubt, such as a timeout, still ends the
 call. A program whose list takes too long has `time_budget` instead. The
 tools read the shortest list first, so a long one takes no time from the
-others.
+others. `find_function` reads the exports of all programs last, because
+they only add other names.
 
 A call with a cursor only pages through what an earlier call found. When
 a search is not finished, the last page leads to the call without a

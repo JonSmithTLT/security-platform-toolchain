@@ -118,7 +118,7 @@ class Shelf(Bench):
         try:
             return await super().read(route, **kw)
         finally:
-            self.now += self.slow.get((kw["program"], route), 0)
+            self.now += sum(self.slow.get((kw["program"], key), 0) for key in (route, kw.get("kind")))
 
     def answer(self, program, route):
         return self.broken.get((program, route))
@@ -454,6 +454,19 @@ def test_a_function_is_found_by_its_other_names_too(mode, query, expected, monke
     running(work, shelf(monkeypatch, lib_so=ALIASED))
 
 
+def test_other_names_take_no_time_from_the_functions(monkeypatch):
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        lab.slow["/v2/short", "exports"] = 21
+        first, last = await pages(reader, "find_function", program_ids=list(handles.values()), query="_fn")
+        assert names(first) == [("short", "a_fn"), ("lib.so", "real_fn")] and first["answer"] == "found"
+        assert first["unknown"] == [
+            {"fact": "items", "reason": "time_budget", "program": "lib.so", "subject": "exports"}]
+        assert names(last) == [("short", "a_fn"), *(("lib.so", name) for name in ("real_fn", "ver_old", "ver_new"))]
+        assert last["unknown"] == []
+    running(work, shelf(monkeypatch, short=made([function("a_fn", 0x101000)]), lib_so=ALIASED))
+
+
 def test_matches_are_sorted_by_address_or_by_references_across_programs(monkeypatch):
     async def work(reader, lab):
         handles = await opened(reader, lab)
@@ -607,7 +620,10 @@ def test_a_slow_program_leaves_the_answer_of_the_others_and_a_next_call(monkeypa
         first, *_, last = await pages(reader, "find_function", program_ids=list(handles.values()), query="run")
         # The shorter list was read first, although it is named last.
         assert names(first) == [("blue", "run")]
-        assert first["unknown"] == [{"fact": "functions", "reason": "time_budget", "program": "green"}]
+        assert first["unknown"] == [
+            {"fact": "functions", "reason": "time_budget", "program": "green"},
+            # The other names come after all functions.
+            {"fact": "items", "reason": "time_budget", "program": "blue", "subject": "exports"}]
         assert first["more"]["total"] is None and "cursor" not in first["more"]["next"]["arguments"]
         assert len(last["rows"]) == 5 and last["unknown"] == []
     running(work, shelf(monkeypatch, green=GREEN, blue=BLUE))
