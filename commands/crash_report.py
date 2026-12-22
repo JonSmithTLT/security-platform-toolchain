@@ -1,6 +1,7 @@
-"""Read a crash log: its reports, the hashes SPT always had, and a crash key.
+"""Read a crash log: its reports, the hashes SPT always had, a crash key, and findings.
 
-Used by commands/qa_tools.py (triage-log) and by the crash-triage image. It reads what AddressSanitizer,
+Used by commands/qa_tools.py (fuzz, triage-log and replay), by the conversion of saved reports
+(images/result-normalizers) and by the crash-triage image. It reads what AddressSanitizer,
 UBSan, ThreadSanitizer, MemorySanitizer, LeakSanitizer, libFuzzer, Valgrind and gdb print.
 
 A log can hold several reports. Each becomes an event with its own crash key. The key names the kind of
@@ -42,6 +43,8 @@ MAX_FRAMES = 256
 MAX_STACKS = 512
 KEY_FUNCTIONS = 3
 KEY_CYCLE_FUNCTIONS = 8
+MAX_FINDINGS = 200
+MAX_MESSAGE = 1000
 
 # ---------------------------------------------------------------------------
 # Lines of a log
@@ -964,6 +967,26 @@ def read_log(path: Path) -> tuple[bytes, str]:
     return data, f"Crash log truncated: {size} bytes, only the first {HEAD_BYTES} and the last {TAIL_BYTES} were read"
 
 
+def read_report(path: Path, *, binary: dict[str, str] | None = None, stopped: bool = False) -> dict[str, Any]:
+    """parse_log() for the output of a run, where the program can print null bytes too.
+
+    errors_left_out counts the errors in the part of a very long log that is not read.
+    """
+    raw, limitation = read_log(path)
+    report = parse_log(raw.replace(b"\x00", b"?"), binary=binary, stopped=stopped)
+    report["errors_left_out"] = 0
+    if limitation:
+        report["limitations"].append(limitation)
+        cut = re.match(rb"\n\.\.\. \[(\d+) bytes left out\]", raw[HEAD_BYTES:HEAD_BYTES + 64])
+        left = int(cut[1]) if cut else 0
+        with path.open("rb") as fh:
+            fh.seek(HEAD_BYTES)
+            while left > 0 and (line := fh.readline(min(left, MAX_LINE))):
+                left -= len(line)
+                report["errors_left_out"] += b": runtime error: " in line or b"WARNING: ThreadSanitizer: " in line
+    return report
+
+
 def binary_identity(path: Path | None) -> dict[str, str]:
     """The name, SHA-256 and GNU build ID of a program, and the build to use in a key. Empty without a file."""
     if path is None or path.is_symlink() or not path.is_file():
@@ -1220,6 +1243,141 @@ def _record(
         "crash_key": key,
         "same_place_as": same_place,
     }
+
+
+# ---------------------------------------------------------------------------
+# Findings
+# ---------------------------------------------------------------------------
+
+TOOL_NAMES = {short: name for name, short in TOOLS.items()} | {"valgrind": "Valgrind", "signal": "gdb"}
+BEYOND_LIMIT_RULE = "crashes-beyond-finding-limit"
+
+
+def _plain(text: str, limit: int) -> str:
+    """One line of printable characters. A cut is marked."""
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+    return text if len(text) <= limit else f"{text[:limit]}..."
+
+
+def _finding(name: str, kind: str, severity: str, message: str, source: str) -> dict[str, Any]:
+    kind = _plain(kind, 60) or "unknown"
+    return {
+        "id": f"crash-{name[:16]}",
+        "title": f"Program error: {kind}",
+        "severity": severity,
+        "rule_id": f"crash-{re.sub(r'[^a-z0-9]+', '-', kind.lower()).strip('-') or 'unknown'}",
+        "message": _plain(message, MAX_MESSAGE),
+        "occurrences": 1,
+        "raw_source": source,
+    }
+
+
+def crash_without_report(source: str, kind: str, message: str) -> dict[str, Any]:
+    """The finding of a crash that no report of a log is about. source names the input."""
+    return _finding(hashlib.sha256(f"{source}|{kind}".encode()).hexdigest(), kind, "high", message, source)
+
+
+def _place(report: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    """The file and line of the program's first frame on the crash stack. Empty if the log does not name them."""
+    stack = report["frames"][event["frame_start"]: event["frame_start"] + event["frame_count"]]
+    end = next((number for number, line in enumerate(stack) if number and FRAME_ZERO_RE.match(line)), len(stack))
+    place = next((frame.place for frame in _program_frames(stack[:end], event["kind"])), "")
+    if not place and event["tool"] == "ubsan":
+        place = event["source_location"]
+    match = re.fullmatch(r"(.+?):(\d{1,9})(?::(\d{1,9}))?", place)
+    if match is None:
+        return {}
+    location: dict[str, Any] = {"file": match[1]}
+    if int(match[2]):
+        location["line_start"] = int(match[2])
+        if match[3]:
+            location["col_start"] = int(match[3])
+    return location
+
+
+def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_input: str = "") -> list[dict[str, Any]]:
+    """A finding for each report of a log. A UBSan report about the line of the fatal one is part of that crash.
+
+    source names the log or the input, for reports without a key. log and saved_input are files to open: the log, and
+    the input of the fatal report.
+    """
+    findings = []
+    for event in report["events"]:
+        if event["same_place_as"] is not None:
+            continue
+        key, place = event["crash_key"], _place(report, event)
+        text = f"{TOOL_NAMES.get(event['tool'], event['tool'])} reported {event['crash_type']}"
+        if key["stacks"]:
+            text += f" in {' and '.join(', '.join(stack) for stack in key['stacks'])}"
+        if place:
+            text += f" at {place['file']}:{place.get('line_start', '?')}"
+        text += "." if event["fatal"] else ". The log does not show that this ended the program."
+        if key["value"] is None:
+            text += f" It has no crash key: {key['reason']}."
+            if key["suggestion"] and not key["stacks"]:
+                text += f" Suggestion: {key['suggestion']}."
+        if log:
+            text += f" See line {event['line']} of {log}."
+        if saved_input and event["index"] == report["main_event"]:
+            text += f" The input is {saved_input}."
+        name = key["value"] or hashlib.sha256(f"{source}|{event['index']}".encode()).hexdigest()
+        finding = _finding(name, event["kind"], "high" if event["fatal"] else "medium", text, source)
+        if place:
+            finding["location"] = place
+        functions = [name for stack in key["stacks"] for name in stack if name != "in ?" and "+0x" not in name]
+        if functions:
+            finding["logical_locations"] = [
+                {"name": name.rsplit("::", 1)[-1], "fully_qualified_name": name, "kind": "function"}
+                for name in dict.fromkeys(functions)
+            ]
+        if key["value"]:
+            finding["partial_fingerprints"] = {key["version"]: key["value"]}
+        findings.append({**finding, "raw": event})
+    if report["events_omitted"]:
+        severity = "high" if all(event["fatal"] for event in report["events"]) else "medium"
+        findings.append(_beyond_limit(report["events_omitted"], severity, source))
+    return findings
+
+
+def _beyond_limit(count: int, severity: str, source: str) -> dict[str, Any]:
+    message = f"{count} more reports are only counted here. The raw logs hold them all."
+    return {**_finding("", "", severity, message, source), "id": BEYOND_LIMIT_RULE, "rule_id": BEYOND_LIMIT_RULE,
+            "title": "More crash reports than are listed as findings", "occurrences": count}
+
+
+def join_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Findings with one crash key become one that counts them. raw_sources names their sources, if there are several."""
+    joined: list[dict[str, Any]] = []
+    by_key: dict[str, tuple[dict[str, Any], dict[str, None]]] = {}
+    for finding in findings:
+        value = (finding.get("partial_fingerprints") or {}).get(KEY_VERSION)
+        source = finding.get("raw_source", "")
+        if value is None or value not in by_key:
+            finding = dict(finding)
+            joined.append(finding)
+            if value is not None:
+                by_key[value] = finding, {source: None}
+            continue
+        first, sources = by_key[value]
+        first["occurrences"] = first.get("occurrences", 1) + finding.get("occurrences", 1)
+        if finding["severity"] == "high":
+            first["severity"] = "high"
+        sources[source] = None
+        if len(sources) > 1:
+            first["raw_sources"] = list(sources)
+    return joined
+
+
+def job_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The findings of one job or log: joined, crashes first, at most MAX_FINDINGS and one that counts the rest."""
+    joined = sorted(join_findings(findings), key=lambda item: item["severity"] != "high")
+    listed = [item for item in joined if item["rule_id"] != BEYOND_LIMIT_RULE]
+    rest = listed[MAX_FINDINGS:] + [item for item in joined if item["rule_id"] == BEYOND_LIMIT_RULE]
+    if not rest:
+        return listed
+    severity = "high" if any(item["severity"] == "high" for item in rest) else "medium"
+    count = sum(item["occurrences"] for item in rest)
+    return [*listed[:MAX_FINDINGS], _beyond_limit(count, severity, rest[0]["raw_source"])]
 
 
 def main(argv: list[str] | None = None) -> int:

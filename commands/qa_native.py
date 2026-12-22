@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import platform
+import runpy
 import shutil
 import signal
 import subprocess
@@ -23,8 +24,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import crash_report  # noqa: E402
 import qa_tools  # noqa: E402
 
+# The SARIF writer that the report conversion job uses too.
+SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
 BUILTIN_NATIVE_EXAMPLES = ROOT / "examples/qa/native"
 RPM_LIST = ROOT / "qa-native-rpms.txt"
 AFL_VERSION = ROOT / "afl-version.txt"
@@ -153,6 +157,13 @@ def _doctor_info() -> dict[str, Any]:
     }
 
 
+def _sarif_writer() -> dict[str, Any]:
+    """The shared result writer: tool_result_to_sarif and summarize."""
+    if not SARIF_WRITER.is_file():
+        raise qa_tools.QAToolError("SARIF_WRITER_MISSING", f"The SARIF writer is not installed: {SARIF_WRITER}")
+    return runpy.run_path(str(SARIF_WRITER))
+
+
 def _run_job(args: argparse.Namespace) -> int:
     artifacts_dir = (
         args.artifacts_dir if args.artifacts_dir is not None else Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))
@@ -203,6 +214,7 @@ def _run_job(args: argparse.Namespace) -> int:
         "summary": {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
         "findings": [],
     }
+    findings: list[dict[str, Any]] = []
     log_path = logs_dir / f"{tool_name}.log"
     cancel_event = threading.Event()
     prev_sigterm = signal.getsignal(signal.SIGTERM)
@@ -216,6 +228,7 @@ def _run_job(args: argparse.Namespace) -> int:
     try:
         with log_path.open("x", encoding="utf-8") as log_stream:
             try:
+                writer = _sarif_writer() if args.command != "fixtures" else None
                 if args.command == "fuzz":
                     target = _resolve_input_path(args.target, workspace)
                     build_src = _resolve_input_path(args.build_source, workspace)
@@ -239,14 +252,13 @@ def _run_job(args: argparse.Namespace) -> int:
                         heartbeat_file=args.heartbeat_file,
                         heartbeat_interval=args.heartbeat_interval,
                         job_id=args.job_id,
+                        findings=findings,
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
                     report["cancelled"] = bool(campaign.get("cancelled", False))
                     report["stop_reason"] = campaign["stop_reason"]
-                    crashes = int(campaign["crash_count"])
                     tool_result["target"] = campaign["target"]
-                    tool_result["summary"].update(total=crashes, high=crashes)
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
@@ -269,6 +281,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         normalized_dir=normalized_dir,
                         report_dir=report_dir,
                         log_stream=log_stream,
+                        findings=findings,
                     )
                     report["triage"] = triage
                     tool_result["target"] = log_in.name
@@ -289,14 +302,13 @@ def _run_job(args: argparse.Namespace) -> int:
                         normalized_dir=normalized_dir,
                         report_dir=report_dir,
                         log_stream=log_stream,
+                        findings=findings,
                     )
                     report["replay"] = {
                         k: replay_res.get(k)
                         for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count", "environment_error_count")
                     }
-                    reproduced = int(replay_res.get("reproduced_count", 0))
                     tool_result["target"] = target.name
-                    tool_result["summary"].update(total=reproduced, high=reproduced)
                     report["status"] = status
                     if status == "success":
                         report["exit_code"] = 0
@@ -328,6 +340,14 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fixtures {args.mode} completed"
+                if writer is not None:
+                    tool_result["findings"] = crash_report.job_findings(findings)
+                    tool_result["summary"] = writer["summarize"](tool_result["findings"])
+                    # An empty SARIF file says that nothing is wrong. A crash log without a finding was not understood.
+                    if report["status"] != "error" and (findings or args.command != "triage-log"):
+                        qa_tools.write_json_atomic(
+                            normalized_dir / f"{tool_name}.sarif", writer["tool_result_to_sarif"](tool_result)
+                        )
             except qa_tools.UnsupportedEngineError as exc:
                 report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
             except qa_tools.QAToolError as exc:

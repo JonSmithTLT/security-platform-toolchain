@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -24,6 +25,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import crash_report  # noqa: E402
 import qa_tools  # noqa: E402
+from test_qa_protocol_findings import SARIF_SUBSET  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures/crash-logs/logs"
 
@@ -1000,15 +1002,137 @@ def test_a_signal_that_the_log_explains_leaves_the_key(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Findings
+# ---------------------------------------------------------------------------
+
+WRITER = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
+
+
+def _findings(*names: str) -> list[dict]:
+    """The findings of one job with these logs."""
+    return crash_report.job_findings([
+        finding for name in names for finding in crash_report.log_findings(REPORTS[name], name, log="raw/crash.log")
+    ])
+
+
+def _check_result(findings: list[dict]) -> list[dict]:
+    """The SARIF results of findings, after both files were checked."""
+    result = WRITER["tool_result"]("crash-triage", "app", findings)
+    Draft7Validator(json.loads((ROOT / "schemas/tool-result.schema.json").read_text(encoding="utf-8"))).validate(result)
+    sarif = WRITER["tool_result_to_sarif"](result)
+    Draft7Validator(SARIF_SUBSET).validate(sarif)
+    return sarif["runs"][0]["results"]
+
+
+def test_two_logs_of_one_bug_are_one_finding():
+    # libFuzzer's log of a clang build, and the replay of a GCC build.
+    finding, = _findings("fuzz/HOF", "gcc-replay/HOF")
+    value = REPORTS["fuzz/HOF"]["crash_key"]["value"]
+    assert (finding["id"], finding["rule_id"], finding["severity"]) == (f"crash-{value[:16]}", "crash-out-of-bounds", "high")
+    assert (finding["occurrences"], finding["raw_sources"]) == (2, ["fuzz/HOF", "gcc-replay/HOF"])
+    assert [place["fully_qualified_name"] for place in finding["logical_locations"]] == [
+        "spt_heap_overflow", "spt_campaign_one_input"]
+    assert finding["location"]["file"].endswith("campaign_bugs.h") and finding["location"]["line_start"] == 48
+    result, = _check_result([finding])
+    assert result["partialFingerprints"] == {"sptCrashKey/v1": value} and result["occurrenceCount"] == 2
+    # Another bug stays apart, and has no list of sources.
+    assert ["raw_sources" in item for item in _findings("fuzz/HOF", "gcc-replay/HOF", "fuzz/UAF")] == [True, False]
+
+
+@pytest.mark.parametrize("name, rule, severity, functions", [
+    ("gcc-tsan/race-fast-slow", "crash-data-race", "medium", ["add_fast", "fast", "add_slow", "slow"]),
+    ("clang-msan/uninit", "crash-uninitialized", "high", None),
+    ("clang-ubsan/o", "crash-integer-overflow", "medium", ["add"]),
+    ("valgrind/visit3", "crash-invalid-access", "medium", ["visit"]),
+    # One division by zero, which UBSan reports before ASan.
+    ("gcc-replay/DIV", "crash-arithmetic", "high", ["spt_divide_by_zero", "spt_campaign_one_input"]),
+])
+def test_one_log_of_each_tool_is_one_finding(name, rule, severity, functions):
+    finding, = _findings(name)
+    assert (finding["rule_id"], finding["severity"], finding["occurrences"]) == (rule, severity, 1)
+    if functions:
+        assert [place["name"] for place in finding["logical_locations"]] == functions
+    assert ("does not show that this ended the program" in finding["message"]) == (severity == "medium")
+
+
+def test_reports_without_a_key_stay_apart():
+    findings = _findings("gcc-nostack/first", "gcc-nostack/second", "gcc-nostack/third")
+    assert len(findings) == len({finding["id"] for finding in findings}) == 3
+    for finding in findings:
+        assert "partial_fingerprints" not in finding and "logical_locations" not in finding
+        assert "It has no crash key: UBSan printed no stack. Suggestion: " in finding["message"]
+        assert finding["location"]["line_start"]
+    assert all("partialFingerprints" not in result for result in _check_result(findings))
+
+
+def test_every_real_log_gives_valid_findings():
+    names = [name for name, report in REPORTS.items() if report["events"]]
+    for name in names:
+        assert _check_result(_findings(name)), name
+    # Logs with one key are one finding, and every other report has its own.
+    findings = crash_report.join_findings([f for name in names for f in crash_report.log_findings(REPORTS[name], name)])
+    keys = [f["partial_fingerprints"]["sptCrashKey/v1"] for f in findings if "partial_fingerprints" in f]
+    reports = [event for name in names for event in REPORTS[name]["events"] if event["same_place_as"] is None]
+    assert len(set(keys)) == len(keys) == len({event["crash_key"]["value"] for event in reports} - {None})
+    assert sum(f["occurrences"] for f in findings) == len(reports)
+    assert len(findings) - len(keys) == sum(event["crash_key"]["value"] is None for event in reports)
+
+
+def test_one_job_lists_so_many_findings_and_counts_the_rest():
+    noise = b"".join(b"/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n" % line for line in range(1, 1001))
+    report = crash_report.parse_log(noise + LOGS["fuzz/HOF"])
+    findings = crash_report.job_findings(crash_report.log_findings(report, "a.log") + crash_report.log_findings(REPORTS["fuzz/UAF"], "b.log"))
+    assert len(findings) == crash_report.MAX_FINDINGS + 1
+    assert [f["rule_id"] for f in findings[:3]] == ["crash-out-of-bounds", "crash-use-after-free", "crash-integer-overflow"]
+    assert (findings[-1]["rule_id"], findings[-1]["severity"]) == (crash_report.BEYOND_LIMIT_RULE, "medium")
+    assert sum(f["occurrences"] for f in findings) == 1002
+    assert len({f["id"] for f in findings}) == len(findings)
+    _check_result(findings)
+
+
+def test_a_finding_holds_one_line_of_printable_text():
+    log = LOGS["gcc-ubsan-only/o"].replace(b"signed integer", b"signed\x07\xe2\x80\xae integer" + b"x" * 5000)
+    finding, = crash_report.log_findings(crash_report.parse_log(log), "a.log")
+    assert finding["message"].isprintable()
+    assert len(crash_report.crash_without_report("a", "unknown", "x" * 5000)["message"]) == crash_report.MAX_MESSAGE + 3
+
+
+def test_a_joined_finding_is_as_severe_as_its_worst_report():
+    # UBSan let the program go on in one run and stopped it in the other.
+    went_on = crash_report.log_findings(REPORTS["gcc-ubsan-only/o"], "a.log")
+    stopped = crash_report.log_findings(crash_report.parse_log(LOGS["gcc-ubsan-only/o"], stopped=True), "a.log")
+    finding, = crash_report.job_findings(went_on + stopped)
+    assert (finding["severity"], finding["occurrences"]) == ("high", 2) and "raw_sources" not in finding
+
+
+def test_the_output_of_a_run_is_read_whole(tmp_path, monkeypatch):
+    log = tmp_path / "run.log"
+    error = b"/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n"
+    log.write_bytes(b"input: \x00\x01\n" + LOGS["fuzz/HOF"])
+    report = crash_report.read_report(log)
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"] and report["errors_left_out"] == 0
+    # Of a very long log the middle is not read, but its errors are counted.
+    monkeypatch.setattr(crash_report, "HEAD_BYTES", 4096)
+    monkeypatch.setattr(crash_report, "TAIL_BYTES", 8192)
+    race = b"WARNING: ThreadSanitizer: data race (pid=1)\n"
+    log.write_bytes(error % 1 + b"noise\n" * 4096 + error % 2 + race + error % 3 + b"noise\n" * 4096 + LOGS["fuzz/HOF"])
+    report = crash_report.read_report(log)
+    assert [event["kind"] for event in report["events"]] == ["integer-overflow", "out-of-bounds"]
+    assert report["errors_left_out"] == 3 and "Crash log truncated" in report["limitations"][-1]
+
+
+# ---------------------------------------------------------------------------
 # Where the module is, and where it is not
 # ---------------------------------------------------------------------------
 
 
 def test_the_images_that_use_the_module_copy_it():
-    assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$",
-                     (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8"), re.M)
+    native = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
+    assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$", native, re.M)
+    assert "\nCOPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/\n" in native
     assert "COPY commands/crash_report.py /usr/local/lib/spt/crash_report.py" in (
         ROOT / "images/crash-triage/Dockerfile").read_text(encoding="utf-8")
+
 
 
 def test_the_protocol_image_loads_its_files_without_the_module(tmp_path):
@@ -1041,11 +1165,6 @@ def test_command_line(tmp_path):
     report = run(str(log))
     assert report == REPORTS["gcc-ubsan/oP"]
     assert run(str(log), "--job-id", "t1")["identity"]["triage_job_id"] == "t1"
-    fields = {name: report[name] for name in ("sanitizer", "crash_type", "frames", "top_frame")}
-    fields.update(sanitizer="asan", crash_type="heap-buffer-overflow")
-    assert run("--hash", json.dumps(fields)) == {
-        name: report[name] for name in ("stack_hash", "dedup_hash", "similarity_key")
-    }
 
 
 @pytest.mark.parametrize("name", ["gcc-ubsan/oP", "clang-tsan/race-fast-slow", "gcc-replay/DFR", "valgrind/visit3", "gcc-pie/nested-bug"])

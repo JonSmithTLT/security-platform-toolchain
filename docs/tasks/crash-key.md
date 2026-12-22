@@ -2,7 +2,10 @@
 
 `triage-log` of the [`qa-native` image](qa-rocky8.md) and the `crash-triage` image read a crash log and write
 `crash-triage.json`. This page describes four things in it: the reports of the log, the crash key, the origin of the
-crash and the old hashes. Both images use the same code, `commands/crash_report.py`. It also runs alone:
+crash and the old hashes. The `fuzz` and `replay` jobs, the `replay-runner` image and the
+[conversion of saved reports](file-conversion.md) read logs in the same way. This page also describes the findings of
+these jobs, the errors that did not stop a campaign, and how a replay is compared with an earlier job. All of them use
+the same code, `commands/crash_report.py`. It also runs alone:
 
 ```bash
 python3 commands/crash_report.py crash.log --binary ./app
@@ -104,6 +107,24 @@ Two bugs can get one key when:
 
 Functions in an anonymous namespace are named without it, because GCC 8 does not print it.
 
+## Findings
+
+`fuzz`, `triage-log` and `replay` list what they found in `tool-result.json`, and in SARIF 2.1.0 in
+`normalized/fuzzing.sarif`, `normalized/crash-triage.sarif` or `normalized/replay-runner.sarif`.
+
+- Each report of a log is a finding. Reports with the same crash key are one finding, and `occurrences` counts them.
+  `raw_sources` names their logs or inputs, if there are several.
+- A report without a key is always its own finding. A suggestion is only in the message.
+- `rule_id` is `crash-` and the kind, such as `crash-out-of-bounds`. `logical_locations` has the functions.
+  `partial_fingerprints` has the key as `sptCrashKey/v1`. The findings of `qa-protocol` have another fingerprint,
+  `sptProtocolFailure/v1`. Never compare the two.
+- `severity` is `high` if the report stopped the program and `medium` if not.
+- An input that AFL++ saved, or a crash that printed no report, is a finding too. It has no fingerprint. A hang that
+  AFL++ saved is `medium`, because a busy machine can be the reason.
+- One job lists at most 200 findings, the crashes first. One more finding then counts the rest.
+- A job that ended with status `error` writes no SARIF file. Nor does `triage-log` for a log without a report. An empty
+  SARIF file would say that nothing is wrong.
+
 ## Where the crash came from
 
 `identity` lets you go back from a triage record to the job, the input and the binary:
@@ -121,7 +142,8 @@ qa-native triage-log --log results/fuzzing/raw/libfuzzer.log --campaign . \
   --input results/fuzzing/evidence/crashes/crash-...
 ```
 
-`crashes.json` has a `file_time` for each crash: when the file was written, not when the bug was found.
+`crashes.json` has a `file_time` for each crash: when the file was written, not when the bug was found. `crash_key` is
+the key of the crash that ended a libFuzzer campaign. It is `null` for the inputs that AFL++ saved.
 
 ## The old hashes
 
