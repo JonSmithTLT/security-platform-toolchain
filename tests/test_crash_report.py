@@ -1184,20 +1184,19 @@ def test_a_line_that_is_cut_is_no_other_error(tmp_path, monkeypatch):
 @pytest.mark.parametrize("name", ["clang-ubsan/o", "gcc-tsan/race-fast-slow"])
 def test_a_whole_report_in_the_first_part_does_not_wait_for_the_search(tmp_path, monkeypatch, name):
     _small_parts(monkeypatch)
-    monkeypatch.setattr(crash_report, "HEAD_BYTES", len(LOGS[name]) + 100)
+    monkeypatch.setattr(crash_report, "HEAD_BYTES", len(LOGS[name]) + 200)
     monkeypatch.setattr(crash_report, "SEARCH_SECONDS", -1)
-    (tmp_path / "run.log").write_bytes(LOGS[name] + b"noise\n" * 5000)
+    (tmp_path / "run.log").write_bytes(b"noise\n" * 9 + LOGS[name] + b"noise\n" * 5000)
     report = crash_report.read_report(tmp_path / "run.log")
     assert report["crash_key"] == REPORTS[name]["crash_key"] and not report["searched"]
 
 
 def test_the_old_hashes_of_a_very_long_log_come_from_its_first_part(tmp_path, monkeypatch):
     _small_parts(monkeypatch)
-    first = _overflow(5) + b"noise\n" * 640
-    log = first + _overflow(7, function="scale") * 8 + b"noise\n" * 3000
-    (tmp_path / "run.log").write_bytes(log)
+    first, error = b"noise\n" * 633, LOGS["clang-ubsan/o"]  # which begins in the first part and ends after it
+    (tmp_path / "run.log").write_bytes(first + error + b"noise\n" * 3000)
     report = crash_report.read_report(tmp_path / "run.log")
-    assert report["events_distinct"] == 2 and len(first) < 4096 < len(first) + 200
+    assert report["events_distinct"] == 1 and report["frames"] and len(first) < 4096 < len(first) + error.index(b"SUMMARY")
     assert report["stack_hash"] == crash_report.parse_log(first)["stack_hash"]
 
 
@@ -1284,7 +1283,7 @@ def test_reports_of_one_error_are_counted_on_the_first():
 
 
 def test_the_crash_handler_of_a_repeated_crash_is_no_error():
-    crash = b"==1==ERROR: libFuzzer: deadly signal\n    #0 0x1 in load /a.c:3\n\n"
+    crash = b"==1==ERROR: libFuzzer: deadly signal\n    #0 0x1 in load /a.c:3\n\nSUMMARY: libFuzzer: deadly signal\n"
     handler = b"WARNING: ThreadSanitizer: signal-unsafe call inside of a signal (pid=1)\n    #0 0x1 in malloc\n\n"
     report = crash_report.parse_log(crash + LOGS["gcc-tsan/race-fast-slow"] + crash + handler)
     assert [(event["tool"], event["occurrences"]) for event in report["events"]] == [("libfuzzer", 2), ("tsan", 1)]
