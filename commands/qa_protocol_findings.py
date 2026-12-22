@@ -7,7 +7,7 @@ of several jobs can be compared by fingerprint.
 
 A check's text may quote what the target sent, so it never goes into a finding as it is. Only the fixed
 words of the campaign script do: the longest string literal of a log_fail(...) or BoofuzzFailure(...)
-call that the text starts with. The full text stays in the raw log and the boofuzz database.
+call that the text starts with. The full text stays in the traffic records and the boofuzz database.
 """
 
 from __future__ import annotations
@@ -46,6 +46,13 @@ BOOFUZZ_FAILURES = (
 # The calls whose text becomes a failure: a check's log_fail, and a BoofuzzFailure raised in a message
 # callback (session.connect). boofuzz logs one raised in a post-test-case callback as an error instead.
 FAILURE_CALLS = {"log_fail", "BoofuzzFailure"}
+
+# How much of the traffic before a failing case is kept: every record since the target's start, the records
+# just before the case, or only the case.
+SEQUENCE_LEVELS = ("complete", "window", "case_only")
+START_STATES = ("clean", "unknown")
+# Why a finding of an earlier job is reported by a later one, and the end of its ID.
+CARRIED_REASONS = {"killed": "from-killed-job", "error": "from-failed-job"}
 
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
 _RULE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -164,54 +171,78 @@ class FailureGroups:
         self._protocol = protocol
         self._literals = literals
         self._known = frozenset(known)
-        self._groups: dict[tuple[str, str, tuple[str, ...]], dict[str, Any]] = {}
+        # By fingerprint, so that groups read back from the campaign state continue with the same keys.
+        self._groups: dict[str, dict[str, Any]] = {}
         self._case: Any = None
-        self._case_keys: set[tuple[str, str, tuple[str, ...]]] = set()
+        self._case_keys: set[str] = set()
         self.failed_checks = 0
         self.beyond_limit = 0
 
-    def _key(self, rule_id: str, path: str, fields: tuple[str, ...]) -> tuple[str, str, tuple[str, ...]]:
+    def classify(self, description: Any) -> tuple[str, str]:
+        return classify(str(description), self._literals)
+
+    def case_keys(self, case: Any) -> list[str]:
+        """The keys that this case already counted."""
+        return sorted(self._case_keys) if case == self._case else []
+
+    def restore(self, exported: dict[str, Any], case: Any = None, case_keys: Iterable[str] = ()) -> None:
+        """Continue from checked groups of an earlier export, and from the keys its latest case had counted."""
+        self._groups = {group["key"]: group for group in exported["groups"]}
+        self.failed_checks, self.beyond_limit = exported["failed_checks"], exported["beyond_limit"]
+        self._case, self._case_keys = case, set(case_keys)
+
+    def _key(self, rule_id: str, path: str, fields: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+        """(the group's fingerprint, its fields)."""
         # After every single field, boofuzz changes several fields at once. Such a case belongs to the
         # finding of one of its fields when that field alone already failed the same check, in this job or
         # in an earlier one: a resumed job no longer runs the cases with a single field.
         for field in fields:
-            single = (rule_id, path, (field,))
-            if single in self._groups or (self._known and fingerprint(self._protocol, *single) in self._known):
-                return single
-        return rule_id, path, fields
+            single = fingerprint(self._protocol, rule_id, path, (field,))
+            if single in self._groups or single in self._known:
+                return single, (field,)
+        return fingerprint(self._protocol, rule_id, path, fields), fields
 
-    def add(self, description: Any, case: Any, index: int, name: str) -> None:
-        """Count one failed check of a case. A check that fails twice in one case counts once."""
-        rule_id, check = classify(str(description), self._literals)
+    def add(self, description: Any, case: Any, index: int, name: str, evidence: dict[str, Any] | None = None) -> bool:
+        """Count one failed check of a case, and say whether the case became an example of its group.
+
+        A check that fails twice in one case counts once.
+
+        evidence says where the case's traffic records are. It is kept with an example case and is never
+        part of the key.
+        """
+        rule_id, check = self.classify(description)
         path, fields = parse_case_name(name)
-        key = self._key(rule_id, path, fields)
+        key, key_fields = self._key(rule_id, path, fields)
         if case != self._case:
             self._case, self._case_keys = case, set()
         if key in self._case_keys:
-            return
+            return False
         self._case_keys.add(key)
         self.failed_checks += 1
         group = self._groups.get(key)
         if group is None:
             if len(self._groups) >= MAX_FINDINGS:
                 self.beyond_limit += 1
-                return
+                return False
             group = self._groups[key] = {
-                "key": fingerprint(self._protocol, *key),
+                "key": key,
                 "rule_id": rule_id,
                 "check": check,
                 "message_path": plain_text(path, NAME_CHARS),
-                "fields": [plain_text(field, NAME_CHARS) for field in key[2]],
+                "fields": [plain_text(field, NAME_CHARS) for field in key_fields],
                 "occurrences": 0,
                 "cases_with_other_fields": 0,
                 "example_cases": [],
             }
         group["occurrences"] += 1
-        group["cases_with_other_fields"] += len(fields) > len(key[2])
-        if len(group["example_cases"]) < MAX_EXAMPLE_CASES:
-            group["example_cases"].append(
-                {"id": f"case-{index:04d}", "index": index, "name": plain_text(name, NAME_CHARS)}
-            )
+        group["cases_with_other_fields"] += len(fields) > len(key_fields)
+        if len(group["example_cases"]) >= MAX_EXAMPLE_CASES:
+            return False
+        example = {"id": f"case-{index:04d}", "index": index, "name": plain_text(name, NAME_CHARS)}
+        if evidence is not None:
+            example["evidence"] = evidence
+        group["example_cases"].append(example)
+        return True
 
     def export(self) -> dict[str, Any]:
         return {
@@ -240,6 +271,25 @@ def _is_count(value: Any, low: int = 0) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= low
 
 
+def evidence_error(value: Any) -> str:
+    """What is wrong with a reference to a case's traffic records, or an empty string."""
+    if not isinstance(value, dict):
+        return "an evidence reference is not an object"
+    records = value.get("records")
+    if not (isinstance(records, list) and len(records) == 2 and all(_is_count(item, 1) for item in records)
+            and records[0] <= records[1]):
+        return "an evidence reference has no record range"
+    if not all(_is_count(value.get(name), low) for name, low in (("segment", 1), ("part", 1), ("offset", 0), ("gaps", 0))):
+        return "an evidence reference does not say where its records are"
+    if not _is_count(value.get("sequence_from"), 1) or value["sequence_from"] > records[0]:
+        return "an evidence reference has no start of its sequence"
+    if value.get("sequence") not in SEQUENCE_LEVELS or value.get("clean_start") not in START_STATES:
+        return "an evidence reference does not say how much of its sequence is kept"
+    if not all(isinstance(value.get(name, ""), str) for name in ("file", "file_sha256", "file_omitted")):
+        return "an evidence reference has a malformed file"
+    return ""
+
+
 def _group_error(group: Any, failure_count: int) -> str:
     if not isinstance(group, dict):
         return "a group is not an object"
@@ -263,6 +313,9 @@ def _group_error(group: Any, failure_count: int) -> str:
         if not (isinstance(case, dict) and isinstance(case.get("id"), str) and isinstance(case.get("name"), str)
                 and _is_count(case.get("index"))):
             return "an example case is malformed"
+        error = evidence_error(case["evidence"]) if "evidence" in case else ""
+        if error:
+            return error
     return ""
 
 
@@ -308,6 +361,18 @@ def _cases(count: int) -> str:
     return "1 case" if count == 1 else f"{count} cases"
 
 
+def _where_the_bytes_are(evidence: dict[str, Any] | None) -> str:
+    if evidence is None:
+        return ("The check's full text and the bytes sent and received are in raw/boofuzz-results/run-boofuzz.db; "
+                "they are left out here because they can hold target data.")
+    place = f"(segment {evidence['segment']}, records {evidence['records'][0]} to {evidence['records'][1]})"
+    if evidence.get("file"):
+        return (f"The first case's bytes sent and received, and the check's full text, are in {evidence['file']} "
+                f"{place}; they are left out here because they can hold target data.")
+    return (f"The first case's records {place} are not in this job's artifacts "
+            f"({evidence.get('file_omitted') or 'not copied'}); raw/segments/index.json says more.")
+
+
 def _group_finding(group: dict[str, Any]) -> dict[str, Any]:
     count, path, fields = group["occurrences"], group["message_path"], group["fields"]
     first = group["example_cases"][0]
@@ -328,8 +393,7 @@ def _group_finding(group: dict[str, Any]) -> dict[str, Any]:
                     else f"{_cases(count)} failed {UNNAMED_CHECK} in the campaign script. Several different checks "
                     "can be behind this finding.")
         + f" {where}. First case: {first['id']} {first['name']}. This is a lead, not a confirmed bug: the "
-        "failure was not replayed. The check's full text and the bytes sent and received are in "
-        "raw/boofuzz-results/run-boofuzz.db; they are left out here because they can hold target data.",
+        f"failure was not replayed. {_where_the_bytes_are(first.get('evidence'))}",
         "occurrences": count,
         "cases_with_other_fields": group["cases_with_other_fields"],
         "check": group["check"],
@@ -340,6 +404,8 @@ def _group_finding(group: dict[str, Any]) -> dict[str, Any]:
         "example_cases_omitted": count - len(group["example_cases"]),
         "partial_fingerprints": {FINGERPRINT_NAME: group["key"]},
     }
+    if "evidence" in first:
+        finding["evidence"] = first["evidence"]
     places = _logical_locations(path, fields)
     if places:
         finding["logical_locations"] = places
@@ -363,6 +429,26 @@ def build_findings(groups: dict[str, Any], protocol: str) -> list[dict[str, Any]
             "occurrences": groups["beyond_limit"],
             "partial_fingerprints": {FINGERPRINT_NAME: fingerprint(protocol, BEYOND_LIMIT_RULE)},
         })
+    return findings
+
+
+def carried_findings(blocks: list[dict[str, Any]], protocol: str) -> list[dict[str, Any]]:
+    """The findings of earlier jobs that could not report them: blocks of job_id, reason and failure_groups.
+
+    The ID says so, and the fingerprint stays the same.
+    """
+    findings: list[dict[str, Any]] = []
+    seen: dict[str, int] = {}
+    for block in blocks:
+        reason, job_id = block["reason"], plain_text(block["job_id"], NAME_CHARS)
+        why = "was killed before it could report this" if reason == "killed" else "ended in an error"
+        for finding in build_findings(block["failure_groups"], protocol):
+            name = f"{finding['id']}-{CARRIED_REASONS[reason]}"
+            seen[name] = seen.get(name, 0) + 1
+            finding["id"] = name if seen[name] == 1 else f"{name}-{seen[name]}"
+            finding["message"] = f"Found by the earlier job {job_id}, which {why}. {finding['message']}"
+            finding["carried_from"] = {"job_id": job_id, "reason": reason}
+            findings.append(finding)
     return findings
 
 

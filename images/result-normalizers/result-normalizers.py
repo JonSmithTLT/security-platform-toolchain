@@ -153,6 +153,12 @@ def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
             sarif_result["occurrenceCount"] = finding["occurrences"]
         if finding.get("partial_fingerprints"):
             sarif_result["partialFingerprints"] = dict(finding["partial_fingerprints"])
+        # Where the raw records of the finding are, and the earlier job that found it when that one could not
+        # report it. Only a reference to records: other evidence of a tool can hold target data.
+        if isinstance(finding.get("evidence"), dict) and "records" in finding["evidence"]:
+            sarif_result["properties"]["evidence"] = finding["evidence"]
+        if finding.get("carried_from"):
+            sarif_result["properties"]["carried_from"] = finding["carried_from"]
 
         sarif_results.append(sarif_result)
 

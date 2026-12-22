@@ -116,6 +116,24 @@
           "description": "Values that stay the same for the same problem from one run to the next, by name.",
           "additionalProperties": { "type": "string" }
         },
+        "evidence": {
+          "type": "object",
+          "description": "Where the tool's raw records of this finding are. It never holds what they hold.",
+          "properties": {
+            "file": { "type": "string", "description": "A file of the job's artifacts, below the tool's results directory. Empty when there is none." },
+            "file_sha256": { "type": "string" },
+            "records": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }
+          }
+        },
+        "carried_from": {
+          "type": "object",
+          "description": "The earlier job that found this but could not report it.",
+          "required": ["job_id", "reason"],
+          "properties": {
+            "job_id": { "type": "string" },
+            "reason": { "type": "string", "enum": ["killed", "error"] }
+          }
+        },
         "raw": {
           "description": "Verbatim finding object from the native tool output.",
           "type": "object"
