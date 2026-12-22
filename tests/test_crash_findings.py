@@ -246,7 +246,7 @@ def test_triage_reports_a_crash_that_the_log_does_not_explain(tmp_path, monkeypa
     _code, _out, result = job(
         "triage-1", "triage-log", "--log", "crash.txt", "--binary", "app", "--input", f"cases/{log.replace('/', '-')}")
     assert [finding["rule_id"] for finding in result["findings"]] == rules
-    assert ("gdb stopped it in " in result["findings"][0]["message"]) == (len(rules) == 2)
+    assert (" gdb stopped it in need." in result["findings"][0]["message"]) == (len(rules) == 2)
 
 
 def test_a_fault_in_the_program_does_not_cost_a_job_its_report(tmp_path, monkeypatch, job):
@@ -335,8 +335,53 @@ def test_a_replay_compares_only_what_ended_in_a_crash(tmp_path, job):
     assert found["gcc-replay-HOF"] == ("still_repro", "same", "")
     assert found["slow"] == ("environment_error", "not_comparable", "the run gave nothing to compare: timeout")
     assert found["quiet"][:2] == ("still_repro", "not_comparable")
-    assert [finding["rule_id"] for finding in result["findings"]] == ["crash-out-of-bounds", "crash-unknown"]
+    assert [finding["rule_id"] for finding in result["findings"]] == ["crash-out-of-bounds", "crash-unknown", "replay-timeout"]
     assert "The run on quiet counts as a crash" in result["findings"][1]["message"]
+
+
+def test_an_input_that_did_not_run_to_its_end_is_a_finding(tmp_path, job):
+    _cases(tmp_path)
+    for name in ("a", "b"):
+        (tmp_path / "cases" / name).write_bytes(name.encode())
+    (tmp_path / "cases/fine").write_bytes(b"fine")
+    _exe(tmp_path / "app", '#!/bin/sh\ncase "$1" in *fine) exit 0;; esac\nexec sleep 9\n')
+    code, out, result = job("slow", "replay", "--target", "app", "--cases", "cases", "--timeout", "1")
+    first, second = result["findings"]
+    assert code != 0 and first["id"] != second["id"]
+    (sarif,) = out.glob("results/replay-runner/normalized/replay-runner.sarif")
+    assert len(json.loads(sarif.read_text(encoding="utf-8"))["runs"][0]["results"]) == 2
+    assert {(f["rule_id"], f["severity"]) for f in result["findings"]} == {("replay-timeout", "medium")}
+    assert "raw/case-0001.stderr.log" in first["message"] and (
+        tmp_path / "slow/results/replay-runner/raw/case-0001.stderr.log").exists()
+    _exe(tmp_path / "app", "#!/absent/interpreter\n")
+    code, _out, result = job("broken", "replay", "--target", "app", "--cases", "cases")
+    assert code != 0 and [f["rule_id"] for f in result["findings"]] == ["replay-not-run"] * 3
+
+
+def test_a_hang_in_the_baseline_is_no_crash_to_compare_with(tmp_path, job):
+    _cases(tmp_path)
+    (tmp_path / "cases/slow").write_bytes(b"slow")
+    _exe(tmp_path / "app", "#!/bin/sh\nexec sleep 9\n")
+    (tmp_path / "crashes.json").write_text(json.dumps({"crashes": [
+        {"id": "h", "path": "h", "kind": "hang", "crash_key": None, "sha256": qa_tools.hash_regular_file(tmp_path / "cases/slow")},
+    ]}), encoding="utf-8")
+    _code, out, _result = job(
+        "first", "replay", "--target", "app", "--cases", "cases", "--timeout", "1", "--baseline", "crashes.json")
+    (path,) = out.glob("results/*/normalized/replay-result.json")
+    _code, again, _result = job("second", "replay", "--target", "app", "--cases", "cases", "--timeout", "1",
+                                "--baseline", str(path.relative_to(tmp_path)))
+    for folder in (out, again):
+        (row,) = _normalized(folder, "replay-result.json")["results"]
+        assert (row["status"], row["comparison"]) == ("environment_error", "no_baseline")
+
+
+def test_a_replay_whose_log_has_an_empty_frame_line_ends_with_a_report(tmp_path, job):
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"/src/app/a.c:3:4: runtime error: division by zero\n#0 \n")
+    code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
+    (row,) = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))["results"]
+    assert (code, row["status"], [report["kind"] for report in row["reports"]]) == (1, "still_repro", ["arithmetic"])
+    assert "crash-arithmetic" in [finding["rule_id"] for finding in result["findings"]]
 
 
 def test_a_replayed_log_that_cannot_be_read_costs_no_other_case(tmp_path, monkeypatch, job):
@@ -350,6 +395,40 @@ def test_a_replayed_log_that_cannot_be_read_costs_no_other_case(tmp_path, monkey
     assert [finding["severity"] for finding in result["findings"]] == ["high", "high"]
     assert "WARNING: gcc-replay-HOF: case-0001.stderr.log could not be read" in "".join(
         path.read_text(encoding="utf-8") for path in out.glob("logs/*"))
+
+
+UBSAN_ERROR = "/src/app/a.c:%d:4: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'\n    #0 0x1 in %s /src/app/a.c:%d:4\n\n"
+
+
+@pytest.mark.parametrize("before, now, comparison, why", [
+    # No report ends these runs. The first error is in every run.
+    ("start read", "start read", "same", ""),
+    ("start read", "start write", "changed", "it was integer-overflow in read and is now integer-overflow in write"),
+    ("start read", "start", "changed", "gone: integer-overflow in read"),
+    ("start", "start read", "changed", "new: integer-overflow in read"),
+])
+@pytest.mark.parametrize("source", ["replay", "triage-log"])
+def test_a_replay_that_no_report_ended_compares_all_its_errors(tmp_path, monkeypatch, job, source, before, now, comparison, why):
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", ())
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"one")
+
+    def build(names: str) -> bytes:
+        log = "".join(UBSAN_ERROR % (line, name, line) for line, name in enumerate(names.split(), 1)).encode()
+        (tmp_path / "log.txt").write_bytes(log)
+        _exe(tmp_path / "app", f'#!/bin/sh\ncat "{tmp_path}/log.txt" >&2\n')
+        return log
+
+    build(before)
+    if source == "replay":
+        job("first", "replay", "--target", "app", "--cases", "cases")
+    else:
+        job("first", "triage-log", "--log", "log.txt", "--binary", "app", "--input", "cases/one")
+    (path,) = [path for name in ("replay-result.json", "crash-triage.json") for path in (tmp_path / "first").glob(f"results/*/normalized/{name}")]
+    build(now)
+    _code, out, _result = job("second", "replay", "--target", "app", "--cases", "cases", "--baseline", str(path.relative_to(tmp_path)))
+    (row,) = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))["results"]
+    assert (row["comparison"], row["matched_prior_crash"]) == (comparison, comparison == "same") and why in row["comparison_reason"]
 
 
 def test_an_input_that_did_not_crash_before_has_no_baseline(tmp_path, job):
@@ -419,6 +498,8 @@ def test_each_job_leaves_a_baseline_for_the_next(tmp_path, monkeypatch, job, kin
     ('{"crashes": [{"id": "a", "path": "a", "sha256": "short"}]}', "BASELINE_INVALID"),
     # A triage job without an input cannot name the crash.
     ('{"input_sha256": "", "crash_key": null}', "BASELINE_INVALID"),
+    ('{"results": [{"input_sha256": "%s", "status": "still_repro", "reports": [{"fatal": true}]}]}' % ("0" * 64), "BASELINE_INVALID"),
+    ('{"input_sha256": "%s", "events": 5}' % ("0" * 64), "BASELINE_INVALID"),
 ])
 def test_an_unreadable_baseline_stops_the_replay(tmp_path, job, content, code):
     _cases(tmp_path, "gcc-replay/HOF")
@@ -440,6 +521,7 @@ def test_a_harmless_report_does_not_name_a_replayed_crash(tmp_path, monkeypatch,
     assert row["crash_key"]["value"] is None and row["comparison"] == "not_comparable"
     assert [(f["rule_id"], f["severity"]) for f in result["findings"]] == [("crash-abort", "high"), ("crash-integer-overflow", "medium")]
     assert "SIGABRT" in result["findings"][0]["message"] and "partial_fingerprints" not in result["findings"][0]
+    assert result["findings"][0]["message"].endswith(" gdb stopped it in need.")
 
 
 def test_ubsan_that_stops_a_replayed_program_names_the_crash(tmp_path, monkeypatch, job):

@@ -36,6 +36,20 @@
           "stdout": { "type": "string" },
           "stderr": { "type": "string" },
           "crash_key": { "type": ["object", "null"], "required": ["version", "value", "basis", "kind"], "description": "The crash key of this run, or null if it did not crash. See crash_key in crash-triage.schema.json." },
+          "reports": {
+            "type": "array",
+            "description": "The errors that this run reported, each once. A later replay compares them if no report ended the program.",
+            "items": {
+              "type": "object",
+              "required": ["fatal", "crash_key"],
+              "properties": {
+                "fatal": { "type": "boolean", "description": "Whether the program ended at this report." },
+                "occurrences": { "type": "integer", "minimum": 1 },
+                "crash_key": { "type": "object", "required": ["version", "value", "basis", "kind"] }
+              }
+            }
+          },
+          "reports_omitted": { "type": "integer", "minimum": 0, "description": "How many reports of this run are not in reports." },
           "comparison": {
             "type": "string",
             "enum": ["same", "changed", "not_comparable", "not_reproduced", "no_baseline"],

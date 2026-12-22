@@ -1252,6 +1252,12 @@ def _location(frame: str) -> str:
     return match[1] if match else ""
 
 
+def program_function(frames: list[str]) -> str:
+    """The program's first function on gdb's stack of a crash, else the function on top. "" if neither has a name."""
+    named = [frame.name for frame in _program_frames(frames, "abort") if frame.name]
+    return next(iter(named), read_frame(frames[0]).name if frames else "")
+
+
 def sanitizer_ended(frames: list[str]) -> bool:
     """Whether gdb's stack of an abort shows that a sanitizer ended the program after its own report."""
     return any(_SANITIZER_END.search(line) for line in frames)
@@ -1439,6 +1445,43 @@ def listed_report(event: dict[str, Any]) -> dict[str, Any]:
     return {name: event[name] for name in names}
 
 
+def compare_runs(earlier: dict[str, Any], now: dict[str, Any]) -> tuple[str, str]:
+    """("same", "changed" or "not_comparable", why) for two runs of one input that crashed.
+
+    A run has its crash_key, the reports in its log and reports_omitted. Without reports only the crash that ended it is
+    known. If no report ended a run, crash_key is the one of its first report. That can be a harmless error which every
+    run prints, so all reports are compared then.
+    """
+    found = compare_crashes(earlier["crash_key"], now["crash_key"])
+    if any(not (run["crash_key"] or {}).get("value") for run in (earlier, now)):
+        return found
+    reports = [run.get("reports") or [{"fatal": True, "crash_key": run["crash_key"]}] for run in (earlier, now)]
+    ended = [any(report["fatal"] for report in side) for side in reports]
+    if all(ended):
+        return found
+    before, after = ({report["crash_key"].get("value"): report["crash_key"] for report in side} for side in reports)
+    for run, keys, where in ((earlier, before, "the baseline"), (now, after, "this run")):
+        if None in keys:
+            return "not_comparable", f"{where} has a report without a crash key: {keys[None].get('reason') or 'no reason given'}"
+        if run.get("reports_omitted"):
+            return "not_comparable", f"{where} has more reports than are listed"
+    gone = [key for value, key in before.items() if value not in after]
+    new = [key for value, key in after.items() if value not in before]
+    if not gone and not new:
+        return "same", ""
+    if (ended[0] and not gone) or (ended[1] and not new):
+        return "not_comparable", "one run ended at a report that the other has too, so what would follow it is not known"
+    for old in gone:
+        for key in new:
+            found = compare_crashes(old, key)
+            if found[0] == "not_comparable":
+                return found
+    if len(gone) == len(new) == 1:
+        return found
+    parts = [f"{word}: {', '.join(map(_crash_name, some))}" for word, some in (("gone", gone), ("new", new)) if some]
+    return "changed", _plain("; ".join(parts), MAX_MESSAGE)
+
+
 def compare_crashes(earlier: dict[str, Any] | None, now: dict[str, Any]) -> tuple[str, str]:
     """("same", "changed" or "not_comparable", why) for two crashes of one input, by their crash keys."""
     if earlier is None:
@@ -1484,7 +1527,7 @@ def _finding(name: str, kind: str, severity: str, message: str, source: str) -> 
 
 def crash_without_report(source: str, kind: str, message: str) -> dict[str, Any]:
     """The finding of a crash that no report of a log is about. source names the input."""
-    return _finding(hashlib.sha256(f"{source}|{kind}".encode()).hexdigest(), kind, "high", message, source)
+    return _finding(hashlib.sha256(f"{source}|{kind}|{message}".encode()).hexdigest(), kind, "high", message, source)
 
 
 def _place(report: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
@@ -1530,7 +1573,8 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
             text += f" See line {event['line']} of {log}."
         if saved_input and event["index"] == report["main_event"]:
             text += f" The input is {saved_input}."
-        name = key["value"] or hashlib.sha256(f"{source}|{event['index']}".encode()).hexdigest()
+        words = "|".join((source, str(event["index"]), event["kind"], event["source_location"], event["crash_type"]))
+        name = key["value"] or hashlib.sha256(words.encode()).hexdigest()
         finding = _finding(name, event["kind"], "high" if event["fatal"] else "medium", text, source)
         finding["occurrences"] = event["occurrences"]
         if place:

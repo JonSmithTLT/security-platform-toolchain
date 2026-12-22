@@ -1320,6 +1320,74 @@ def test_the_words_of_ubsan_count_without_a_stack(text):
 
 
 # ---------------------------------------------------------------------------
+# Two runs of one input
+# ---------------------------------------------------------------------------
+
+
+def _run(*logs: bytes, omitted: int = 0) -> dict:
+    report = crash_report.parse_log(b"".join(logs))
+    return {"crash_key": report["crash_key"], "reports": [crash_report.listed_report(event) for event in report["events"]],
+            "reports_omitted": omitted}
+
+
+FIRST, SECOND, THIRD = _overflow(5), _overflow(7, function="scale"), _overflow(9, function="index")
+
+
+@pytest.mark.parametrize("earlier, now, expected, why", [
+    ((FIRST,), (FIRST,), "same", ""),
+    ((FIRST, SECOND), (SECOND, FIRST, FIRST), "same", ""),
+    # Every run prints the first error. The second one is what counts.
+    ((FIRST, SECOND), (FIRST, THIRD), "changed", "it was integer-overflow in scale and is now integer-overflow in index"),
+    ((FIRST, SECOND), (FIRST,), "changed", "gone: integer-overflow in scale"),
+    ((FIRST,), (FIRST, SECOND, THIRD), "changed", "new: integer-overflow in scale, integer-overflow in index"),
+    # A report ended both programs: the others do not matter.
+    ((FIRST, _asan("load /a.c:3")), (SECOND, _asan("load /a.c:3")), "same", ""),
+    ((FIRST, _asan("load /a.c:3")), (FIRST, _asan("save /a.c:3")), "changed", "it was out-of-bounds in load"),
+    # A report ended one of them.
+    ((FIRST, _asan("load /a.c:3")), (FIRST,), "changed", "gone: out-of-bounds in load"),
+    ((FIRST,), (FIRST, _asan("load /a.c:3")), "changed", "new: out-of-bounds in load"),
+    ((FIRST, _overflow(3)[:-1].split(b"\n")[0] + b"\n"), (FIRST,), "not_comparable", "the baseline has a report without a crash key"),
+    ((FIRST,), (FIRST, _overflow(3).split(b"\n")[0] + b"\n"), "not_comparable", "this run has a report without a crash key"),
+])
+def test_compare_runs(earlier, now, expected, why):
+    comparison, reason = crash_report.compare_runs(_run(*earlier), _run(*now))
+    assert comparison == expected and why in reason
+
+
+def test_runs_that_do_not_say_enough_are_not_comparable():
+    comparison, reason = crash_report.compare_runs(_run(FIRST), _run(FIRST, omitted=1))
+    assert comparison == "not_comparable" and "more reports than are listed" in reason
+    # The new build goes on after the report that ended the old one.
+    ended = _run(FIRST)
+    ended["reports"][0]["fatal"] = True
+    for pair in ((ended, _run(FIRST, SECOND)), (_run(FIRST, SECOND), ended)):
+        comparison, reason = crash_report.compare_runs(*pair)
+        assert comparison == "not_comparable" and "what would follow it is not known" in reason
+    # An older baseline has only the key of the crash that ended the program.
+    assert crash_report.compare_runs({"crash_key": _run(FIRST)["crash_key"]}, ended)[0] == "same"
+    assert crash_report.compare_runs({"crash_key": None}, ended)[0] == "not_comparable"
+
+
+# ---------------------------------------------------------------------------
+# Names and places of findings
+# ---------------------------------------------------------------------------
+
+
+def test_the_id_of_a_finding_without_a_key_names_the_error():
+    def ids(*texts: str) -> set[str]:
+        return {
+            finding["id"] for text in texts
+            for finding in crash_report.log_findings(crash_report.parse_log(text.encode()), "case-1")}
+
+    one = "/src/app/a.c:3:4: runtime error: division by zero\n"
+    assert len(ids(one, one)) == 1
+    assert len(ids(one, one.replace("a.c:3", "a.c:4"), one.replace("division by zero", "left shift of negative value -1"))) == 3
+    one = crash_report.crash_without_report("case-1", "abort", "a")
+    assert one["id"] == crash_report.crash_without_report("case-1", "abort", "a")["id"]
+    assert one["id"] != crash_report.crash_without_report("case-1", "abort", "b")["id"]
+
+
+# ---------------------------------------------------------------------------
 # Where the module is, and where it is not
 # ---------------------------------------------------------------------------
 

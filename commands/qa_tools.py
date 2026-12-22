@@ -1737,13 +1737,14 @@ def _campaign_of(campaign_dir: Path, input_sha: str, binary_sha: str, limitation
     }
 
 
-def _signal_finding(input_name: str, signal_name: str, top_frame: str = "") -> dict[str, Any]:
-    """The finding of a run that a signal ended, without a report about it."""
+def _signal_finding(input_name: str, signal_name: str, frames: list[str]) -> dict[str, Any]:
+    """The finding of a run that a signal ended, without a report about it. frames is gdb's stack, if there is one."""
     import crash_report
 
     message = f"The program ended with {signal_name} on the input {input_name}, and no report of the log is known to be about it."
-    if top_frame:
-        message += f" gdb stopped it in {top_frame}."
+    function = crash_report.program_function(frames)
+    if function:
+        message += f" gdb stopped it in {function}."
     return crash_report.crash_without_report(input_name, crash_report.kind_of(signal_name), message)
 
 
@@ -1911,7 +1912,7 @@ def triage_crash_log(
     if findings is not None:
         findings.extend(crash_report.log_findings(parsed, log_path.name, log="raw/crash.log"))
         if repro["signal"] and (not explained or not parsed["events"]):
-            findings.append(_signal_finding(crash_input_path.name, repro["signal"], debugger["top_frame"]))
+            findings.append(_signal_finding(crash_input_path.name, repro["signal"], debugger["frames"]))
 
     if require_repro and repro["status"] != "reproduced":
         return triage, "failure"
@@ -1928,23 +1929,28 @@ def triage_crash_log(
 COMPARISONS = ("same", "changed", "not_comparable", "not_reproduced", "no_baseline")
 
 
-def _read_baseline(path: Path) -> dict[str, list[dict[str, Any] | None]]:
-    """The crash keys of an earlier job by the SHA-256 of the input. A crash without a key counts as None."""
+def _read_baseline(path: Path) -> dict[str, list[dict[str, Any]]]:
+    """The crashes of an earlier job by the SHA-256 of the input, for crash_report.compare_runs()."""
     if path.is_symlink() or not path.is_file():
         raise QAToolError("BASELINE_MISSING", f"Baseline not found or symlink: {path}")
-    earlier: dict[str, list[dict[str, Any] | None]] = {}
+    earlier: dict[str, list[dict[str, Any]]] = {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if "crashes" in data:
-            rows = [(row["sha256"], row.get("crash_key")) for row in data["crashes"]]
+            rows = [(row["sha256"], row) for row in data["crashes"] if row.get("kind") != "hang"]
         elif "results" in data:
-            rows = [(row["input_sha256"], row.get("crash_key")) for row in data["results"] if row["status"] == "still_repro"]
+            rows = [(row["input_sha256"], row) for row in data["results"] if row["status"] == "still_repro"]
         else:
-            rows = [(data["input_sha256"], data.get("crash_key"))]
-        for input_sha, key in rows:
-            if not re.fullmatch(r"[0-9a-f]{64}", input_sha) or not (key is None or isinstance(key["kind"], str)):
+            reports = [event for event in data.get("events", []) if event.get("same_place_as") is None]
+            rows = [(data["input_sha256"], {**data, "reports": reports, "reports_omitted": data.get("events_omitted")})]
+        for input_sha, row in rows:
+            key = row.get("crash_key")
+            reports = [{"fatal": report["fatal"], "crash_key": report["crash_key"]} for report in row.get("reports") or []]
+            run = {"crash_key": key, "reports": reports, "reports_omitted": row.get("reports_omitted")}
+            keys = [report["crash_key"] for report in reports] + ([] if key is None else [key])
+            if not re.fullmatch(r"[0-9a-f]{64}", input_sha) or not all(isinstance(key["kind"], str) for key in keys):
                 raise ValueError("a crash has no input SHA-256 or an unreadable crash key")
-            earlier.setdefault(input_sha, []).append(key)
+            earlier.setdefault(input_sha, []).append(run)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise QAToolError(
             "BASELINE_INVALID",
@@ -1953,20 +1959,18 @@ def _read_baseline(path: Path) -> dict[str, list[dict[str, Any] | None]]:
     return earlier
 
 
-def _compare_case(
-    earlier: list[dict[str, Any] | None], status: str, reason: str, key: dict[str, Any] | None
-) -> dict[str, Any]:
-    """How a replayed case compares with the crashes of the same input in the baseline."""
+def _compare_case(earlier: list[dict[str, Any]], status: str, reason: str, crash: dict[str, Any]) -> dict[str, Any]:
+    """How a replayed case compares with the crashes of the same input in the baseline. crash is empty without a crash."""
     import crash_report
 
     if not earlier:
         found = "no_baseline", ""
     elif status == "fixed":
         found = "not_reproduced", "the program did not crash this time, which is no proof that the bug is fixed"
-    elif key is None:
+    elif not crash:
         found = "not_comparable", f"the run gave nothing to compare: {reason}"
     else:
-        found = min((crash_report.compare_crashes(old, key) for old in earlier), key=lambda item: COMPARISONS.index(item[0]))
+        found = min((crash_report.compare_runs(old, crash) for old in earlier), key=lambda item: COMPARISONS.index(item[0]))
     return {
         "comparison": found[0],
         "comparison_reason": found[1],
@@ -1977,8 +1981,8 @@ def _compare_case(
 
 def _replayed_crash(
     target: Path, case: Path, sig: str, program: dict[str, str], out_log: Path, err_log: Path, *, timeout: int
-) -> tuple[dict[str, Any], bool]:
-    """(the reports in the output of a crashed case, whether they explain the signal)."""
+) -> tuple[dict[str, Any], bool, list[str]]:
+    """(the reports in the output of a crashed case, whether they explain the signal, gdb's stack if gdb ran)."""
     import crash_report
 
     log = err_log
@@ -1988,12 +1992,25 @@ def _replayed_crash(
         if printed["events"]:
             log, report = out_log, printed
     explained = crash_report.check_signal(report, sig)
+    frames: list[str] = []
     if not explained and sig == "SIGABRT":
         # UBSan can have ended the program at its own report. The log does not say so, but the stack under gdb does.
         debugger = _debugger_backtrace(target, case, err_log.with_suffix(".gdb.log"), timeout=timeout)
-        if crash_report.sanitizer_ended(debugger["frames"]):
+        frames = debugger["frames"]
+        if crash_report.sanitizer_ended(frames):
             report, explained = crash_report.read_report(log, binary=program, stopped=True), True
-    return report, explained and bool(report["events"])
+    return report, explained and bool(report["events"]), frames
+
+
+def _case_not_finished(name: str, input_sha: str, kind: str, message: str) -> dict[str, Any]:
+    """The finding of a case that did not run to its end: kind is "timeout" or "not-run"."""
+    import crash_report
+
+    finding = crash_report.crash_without_report(name, kind, message)
+    title = "A replayed input did not finish in time" if kind == "timeout" else "A replayed input could not be run"
+    # "medium", because a busy machine can be the reason
+    return {**finding, "id": f"replay-{kind}-{input_sha[:16]}", "rule_id": f"replay-{kind}", "title": title,
+            "severity": "medium"}
 
 
 def replay_cases(
@@ -2099,12 +2116,16 @@ def replay_cases(
                     "stdout": "",
                     "stderr": str(exc),
                     "crash_key": None,
-                    **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", None),
+                    **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", {}),
                     "status": "environment_error",
                     "outcome_reason": "execution_error",
                 }
                 results.append(entry)
                 raw_results.append({"case": rel_name, "status": entry["status"], "reason": "execution_error"})
+                if findings is not None:
+                    findings.append(_case_not_finished(
+                        rel_name, input_sha, "not-run", f"The program could not be run on the input {rel_name}: {exc}"
+                    ))
                 continue
 
             stdout_text = read_bounded_text(out_log)
@@ -2124,24 +2145,36 @@ def replay_cases(
                 case_status = "fixed"
                 reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
 
-            crash_key = None
+            compared: dict[str, Any] = {}
+            if timed_out and findings is not None:
+                findings.append(_case_not_finished(
+                    rel_name, input_sha, "timeout",
+                    f"The run on the input {rel_name} did not finish in {timeout_seconds} seconds. "
+                    f"Its output is in raw/{out_log.name} and raw/{err_log.name}.",
+                ))
             if case_status == "still_repro":
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
-                crash, explained = _replayed_crash(
+                crash, explained, frames = _replayed_crash(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds
                 )
                 if crash["limitation"]:
                     print(f"WARNING: {rel_name}: {crash['limitation']}", file=log_stream, flush=True)
-                crash_key = crash["crash_key"]
+                compared = {
+                    "crash_key": crash["crash_key"],
+                    "reports": [crash_report.listed_report(event) for event in crash["events"] if event["same_place_as"] is None],
+                    "reports_omitted": crash["events_omitted"],
+                }
                 if findings is not None:
                     findings.extend(crash_report.log_findings(crash, rel_name, log=f"raw/{crash['log']}", saved_input=rel_name))
                     if not explained and sig:
-                        findings.append(_signal_finding(rel_name, sig))
+                        findings.append(_signal_finding(rel_name, sig, frames))
                     elif not crash["events"]:
-                        findings.append(crash_report.crash_without_report(
+                        finding = crash_report.crash_without_report(
                             rel_name, "unknown", f"The run on {rel_name} counts as a crash ({reason}), but no report was read."
-                        ))
-            comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, crash_key)
+                        )
+                        # With exit code 0 only a word in the output looked like a crash.
+                        findings.append(finding if rc else {**finding, "severity": "medium"})
+            comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, compared)
 
             print(
                 f"replay [{idx}/{len(cases)}] {rel_name}: status={case_status} exit={rc} "
@@ -2159,7 +2192,8 @@ def replay_cases(
                 "timeout": timed_out,
                 "stdout": stdout_text,
                 "stderr": stderr_text,
-                "crash_key": crash_key,
+                "crash_key": None,
+                **compared,
                 **comparison,
                 "status": case_status,
                 "outcome_reason": reason,
