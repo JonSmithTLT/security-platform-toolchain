@@ -129,7 +129,8 @@ distribution.
 - A crash key is a hint, never proof. One bug can get two keys, and two bugs
   can get one. The known cases are listed in
   [Compare two crashes](docs/tasks/crash-key.md#known-misses).
-- `file_jobs.py convert` and the replay job do not use crash keys.
+- The replay job uses no crash keys.
+- The conversion of Valgrind text reports uses no crash keys.
 
 ## CI Scope
 

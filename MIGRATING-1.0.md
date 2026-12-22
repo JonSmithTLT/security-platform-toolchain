@@ -104,6 +104,19 @@ What changes for each:
 - **eval.** A case file with no cases now fails the job. See
   [check a saved file](docs/tasks/file-evaluation.md).
 
+Sanitizer logs convert differently from v0.1.2:
+
+- UBSan errors and the `WARNING:` reports of ThreadSanitizer and
+  MemorySanitizer are now findings. They were left out.
+- `rule_id` is `crash-` and the kind of failure, such as
+  `crash-use-after-free`. It was always `sanitizer-error`. The finding IDs
+  are new too.
+- `location` is the source line that the log names. It was the line of the
+  log, which is now `line` in `raw`.
+- Errors that did not stop the program are `medium`. All were `high`.
+- Reports with the same crash key are one finding, and `occurrences` counts
+  them. See [compare two crashes](docs/tasks/crash-key.md#findings).
+
 The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.

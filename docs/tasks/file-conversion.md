@@ -47,6 +47,14 @@ across reports or even within one report. Keep every occurrence. For a
 fixed input set, use `raw_source` with the finding's position in that
 source. Deduplicating solely by ID can lose evidence.
 
+Crashes are the exception. Sanitizer reports with the same
+[crash key](crash-key.md) are one finding, in one report and in the
+aggregate. `occurrences` counts them. In the aggregate `raw_sources` lists
+the reports they came from, if there are several, and `raw_source` is the
+first. So `finding_count` can be lower than the sum of `findings` in
+`raw/normalization-summary.json`. Each report keeps its own
+`tool-result.json`. A crash without a key is never joined.
+
 ## Select the right format
 
 Use `--format` for a single file with an unusual name. Its default
@@ -69,6 +77,15 @@ unreadable branch or a symbolic link there fails the batch.
 | `valgrind-xml` | `*valgrind*.xml` |
 | `valgrind-text` | `*valgrind*.log`, `*valgrind*.txt` |
 | `afl-crash` | `afl-out/*/crashes/id*` records filename and size only |
+
+`sanitizer` reads the reports of AddressSanitizer, LeakSanitizer,
+MemorySanitizer, ThreadSanitizer, UBSan and libFuzzer, also those that
+start with `WARNING:` or `runtime error:`. A finding has the kind of
+failure as its rule, such as `crash-use-after-free`, the first functions of
+your program, and the source line if the log names it. It is `high` if
+the report stopped the program and `medium` if not. A log with more than 200
+findings gets one more that counts the rest. `valgrind-text` lists the
+lines with a memory error or a leak, without crash keys.
 
 Use UTF-8 for JSON, JSONL, sanitizer and Valgrind text reports. The
 file command rejects undecodable text and records a conversion error.
