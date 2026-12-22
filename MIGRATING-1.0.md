@@ -143,7 +143,7 @@ the `report-directory` file job is revision 2.
 |---|---|---|
 | Wheelhouse image | `spt-python-wheelhouse-py311`, CPython 3.11 wheels under `/wheelhouse/py311` | `spt-python-wheelhouse-py312`, CPython 3.12 wheels under `/wheelhouse/py312`. Compiled 3.11 wheels do not install on 3.12, or the reverse |
 | `python-runtime` image | CPython 3.11 | CPython 3.12 |
-| `orjson` in the wheelhouse | In `api-future-fastapi`, `large-artifact-compression` and `security-parsers` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
+| `orjson` in the wheelhouse | In `api-future-fastapi`. Later builds from `main` also had it in `large-artifact-compression` and `security-parsers` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
 
 **Later rows go here.** Add a row when another part of `main` moves to
 Python 3.12, and not before.

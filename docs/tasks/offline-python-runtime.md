@@ -227,8 +227,8 @@ requires a child built from this same staged parent with both receipts.
 For that child only, replace `--defer-symbolic` with `--symbolic ID`
 using its full local ID without the `sha256:` prefix. This checks imports
 and the missing-input diagnostic only. The original parent has no receipts.
-The check refuses the image from `make symbolic`, because that image uses
-CPython 3.12.
+The check refuses the image from `make symbolic`. That image does not come
+from this staged parent, and it uses CPython 3.12.
 
 ## Recovery and extraction
 
