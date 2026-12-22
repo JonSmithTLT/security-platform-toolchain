@@ -58,6 +58,8 @@ POLL_SECONDS = 0.02
 # Where the engine and containerd listen, next to the address that the CLI uses.
 ENGINE_SOCKETS = ("/var/run/docker.sock", "/run/containerd/containerd.sock", "/run/docker/containerd/containerd.sock",
                   "/run/podman/podman.sock")
+# It leads to the files of every process of the host, so to the sockets too.
+PROC = "/proc"
 # With one of these a target can change the network or the host, which outlive it.
 FAR_REACHING = {"ALL", "NET_ADMIN", "SYS_ADMIN"}
 
@@ -149,30 +151,46 @@ def core_dumps() -> dict[str, str]:
     return {"core_pattern": pattern, "goes_to": "host_program" if pattern.startswith("|") else "container_file"}
 
 
-def _reaches(source: str, sockets: tuple[str, ...]) -> bool:
-    """Whether this path is one of the sockets or a directory above one, with symlinks resolved."""
-    place = os.path.realpath(source)
-    return any(os.path.commonpath([place, os.path.realpath(socket)]) == place for socket in sockets)
+def _overlap(place: str, others: tuple[str, ...]) -> bool:
+    """Whether place is one of the others, or is in one, or has one in it."""
+    return any(os.path.commonpath([place, other]) in (place, other) for other in map(os.path.realpath, others))
 
 
-def check_mounts(facts: dict[str, Any], sockets: tuple[str, ...]) -> list[str]:
-    """What is wrong with the mounts of a created container: each is a way to the engine."""
+def check_mounts(facts: dict[str, Any], sockets: tuple[str, ...], own: tuple[str, ...] = ()) -> list[str]:
+    """What is wrong with the mounts of a created container. own: what it must not write to.
+
+    This finds mistakes. It is no boundary for a program that wants to get out: capabilities, devices and other sockets
+    of the host can be ways too.
+    """
     wrong = []
     for mount in facts["Mounts"]:
-        sources = [mount.get("Source", "")] if mount["Type"] == "bind" else []
+        source = mount.get("Source", "") if mount["Type"] == "bind" else ""
         if mount["Type"] == "volume":
             volume = json.loads(docker("volume", "inspect", mount["Name"]))[0]
-            sources.append((volume.get("Options") or {}).get("device", ""))
-        if any(source.startswith("/") and _reaches(source, sockets) for source in sources):
-            wrong.append(f"the mount at {mount['Destination']} reaches the engine's socket")
+            source = (volume.get("Options") or {}).get("device", "")
+        if not source.startswith("/"):
+            continue
+        here = f"the mount at {mount['Destination']}"
+        try:
+            place = os.path.realpath(source, strict=True)
+        except FileNotFoundError:
+            place = os.path.realpath(source)
+        except OSError as exc:  # the engine follows it as root
+            wrong.append(f"{here} leads where this user cannot look ({exc.strerror})")
+            continue
+        if _overlap(place, (*sockets, PROC)):
+            wrong.append(f"{here} reaches the engine's socket or the host's {PROC}")
+        elif mount["RW"] and _overlap(place, own):
+            wrong.append(f"{here} lets it write to the directories of this job: mount it read-only, or put the job elsewhere")
     return wrong
 
 
-def check_target(facts: dict[str, Any], holder: str, image_id: str, labels: dict[str, str], sockets: tuple[str, ...]) -> list[str]:
+def check_target(facts: dict[str, Any], holder: str, image_id: str, labels: dict[str, str], sockets: tuple[str, ...],
+                 own: tuple[str, ...] = ()) -> list[str]:
     """What is wrong with a created target. The created container counts, whatever its options looked like."""
     host, config = facts["HostConfig"], facts["Config"]
     health = (config.get("Healthcheck") or {}).get("Test") or ["NONE"]
-    return check_mounts(facts, sockets) + [f"its {name} is not what SPT asked for" for name, right in (
+    return check_mounts(facts, sockets, own) + [f"its {name} is not what SPT asked for" for name, right in (
         ("network", host["NetworkMode"] == f"container:{holder}"), ("PID namespace", not host["PidMode"]),
         ("user namespace", not host["UsernsMode"]), ("IPC namespace", not host["IpcMode"].startswith(("host", "container"))),
         ("restart policy", host["RestartPolicy"]["Name"] in ("", "no")), ("automatic removal", not host["AutoRemove"]),
@@ -196,13 +214,16 @@ def anonymous_volumes(facts: dict[str, Any]) -> list[str]:
 
 def kept_data(facts: dict[str, Any]) -> list[str]:
     """What this target can hand on to the next one, by its place in the container. Nothing: each start is clean."""
-    anonymous = anonymous_volumes(facts)
-    capabilities = {name.upper().removeprefix("CAP_") for name in facts["HostConfig"].get("CapAdd") or []}
+    anonymous, host = anonymous_volumes(facts), facts["HostConfig"]
+    capabilities = {name.upper().removeprefix("CAP_") for name in host.get("CapAdd") or []}
     return sorted([
         *(f"{mount['Type']} at {mount['Destination']}" for mount in facts["Mounts"]
           if mount["Type"] != "tmpfs" and mount["RW"] and mount.get("Name") not in anonymous),
-        *(f"device {device['PathInContainer']}" for device in facts["HostConfig"].get("Devices") or []),
+        *(f"device {device['PathInContainer']}" for device in host.get("Devices") or []),
+        *(f"devices {rule}" for rule in host.get("DeviceCgroupRules") or []),
         *(f"capability {name}" for name in capabilities & FAR_REACHING),
+        # With --security-opt systempaths=unconfined it can write there: settings of the network, which the holder keeps.
+        *([] if host.get("ReadonlyPaths") else ["/proc/sys"]),
     ])
 
 
@@ -413,7 +434,8 @@ class Runner:
         labels = self.labels("target")
         self.ids["target"] = container = self.line.create(self.image_id, self.ids["holder"], labels, START_SECONDS)
         facts = json.loads(docker("container", "inspect", container))[0]
-        wrong = check_target(facts, self.ids["holder"], self.image_id, labels, self.sockets)
+        own = (self.artifacts, self.private, *([self.args.state_dir] if self.args.state_dir is not None else []))
+        wrong = check_target(facts, self.ids["holder"], self.image_id, labels, self.sockets, tuple(map(str, own)))
         if wrong:
             raise qa_tools.QAToolError("TARGET_REFUSED", "The target container was not started: " + "; ".join(wrong))
         self.volumes = anonymous_volumes(facts)
@@ -439,8 +461,9 @@ class Runner:
         container = docker(
             "create", *self._own("fuzzer"), "--init", "--network", f"container:{self.ids['holder']}", "--user", f"{os.getuid()}:{os.getgid()}",
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "-e", f"JOB_ID={self.fuzzer.job_id}",
-            *(word for source, place, mode in mounts for word in (
-                "--mount", f"type=bind,source={source.resolve()},target={place}" + (",readonly" if mode == "ro" else ""))),
+            # The engine reads this as CSV, and a path can have a comma.
+            *(word for source, place, mode in mounts for word in ("--mount", ",".join(
+                ['"' + f"source={source.resolve()}".replace('"', '""') + '"', "type=bind", f"target={place}", *(["readonly"] if mode == "ro" else [])]))),
             self.args.fuzzer_image, *words, limit=START_SECONDS)
         self.ids["fuzzer"] = container
         wrong = check_mounts(json.loads(docker("container", "inspect", container))[0], self.sockets)

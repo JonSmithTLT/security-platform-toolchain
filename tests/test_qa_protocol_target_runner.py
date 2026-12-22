@@ -6,6 +6,7 @@ as the fuzzer's container, which speaks to the host command with SPT's own clien
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import shutil
@@ -34,7 +35,7 @@ FUZZER, APP, APP_ID = "spt/qa-protocol:1", "example/app:1", "sha256:" + "a" * 64
 VOLUME = "f" * 64
 
 DOCKER = r'''
-import json, os, re, secrets, signal, subprocess, sys, time
+import csv, json, os, re, secrets, signal, subprocess, sys, time
 from pathlib import Path
 COMMANDS, HOME = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, COMMANDS)
@@ -79,7 +80,7 @@ def make(options, image, command):
                 mounts[-1].update(Type="volume", Name=parts[0], Source="/volumes/" + parts[0])
                 (V / parts[0]).touch()
         elif name == "mount":
-            fields = dict((part + "=").split("=")[:2] for part in value.split(","))
+            fields = {part.partition("=")[0]: part.partition("=")[2] for part in next(csv.reader([value]))}
             mounts.append({"Type": "bind", "Source": fields["source"], "Destination": fields["target"], "RW": "readonly" not in fields})
         else:
             made[name] = value
@@ -88,7 +89,8 @@ def make(options, image, command):
              "Config": {"Labels": labels, "Env": [v for n, v in options if n == "env"], "Healthcheck": {"Test": ["NONE"]}},
              "HostConfig": {"NetworkMode": made.get("network", ""), "PidMode": "", "UsernsMode": "", "IpcMode": "private",
                             "RestartPolicy": {"Name": made.get("restart", "no")}, "AutoRemove": False, "Init": "init" in made,
-                            "Privileged": False, "VolumesFrom": None, "CapAdd": None, "Devices": None, "Binds": binds}}
+                            "Privileged": False, "VolumesFrom": None, "CapAdd": None, "Devices": None, "Binds": binds,
+                            "ReadonlyPaths": ["/proc/sys"]}}
     if labels.get("spt.qa-target.role") == "target":
         found = merged(found, plan.get("target", {}))
     (C / ident).mkdir()
@@ -383,12 +385,20 @@ def test_what_the_three_containers_are_made_of(bench, tmp_path):
     assert fuzzer[fuzzer.index(FUZZER) + 1:] == [
         "run", "--target-container", "/target", "--port", "9000", "--resume", "--max-cases", "7",
         "--state-dir", "/state", "--heartbeat-file", "/heartbeat.jsonl"]
-    assert f"type=bind,source={bench.private}/runner,target=/target/runner,readonly" in fuzzer
+    assert f'"source={bench.private}/runner",type=bind,target=/target/runner,readonly' in fuzzer
     assert {"--init", "--cap-drop", "--read-only", f"{os.getuid()}:{os.getgid()}"} <= set(fuzzer[:fuzzer.index(FUZZER)])
     # The fuzzer, then the target, then the holder.
     roles = {ident: role for role, ident in (("fuzzer", bench.calls("logs")[-1][-1]),)}
     removed = [call[-1] for call in bench.calls("rm")]
     assert removed.index(next(iter(roles))) == len(removed) - 2
+
+
+def test_a_path_with_commas_and_quotes_is_mounted_as_it_is(bench, tmp_path):
+    state = tmp_path / 'my "state",readonly'
+    state.mkdir()
+    assert bench.run(GO_ON, "--state-dir", str(state)) == 0
+    mount, = [call[at + 1] for call in bench.calls("create") for at, word in enumerate(call) if word == "--mount" and "/state" in call[at + 1][-8:]]
+    assert next(csv.reader([mount])) == [f"source={state}", "type=bind", "target=/state"]
 
 
 def test_the_end_of_a_target_during_its_stop(bench):
@@ -833,23 +843,52 @@ def test_every_way_to_the_socket_is_found(bench, tmp_path):
 
     def wrong(kind, source):
         name = {"Name": source} if kind == "volume" else {}
-        return qpt.check_mounts({"Mounts": [{"Type": kind, "Source": source, "Destination": "/x", **name}]}, sockets)
+        return qpt.check_mounts({"Mounts": [{"Type": kind, "Source": source, "Destination": "/x", "RW": True, **name}]}, sockets)
 
-    for source in (place / "docker.sock", place, tmp_path, "/", tmp_path / "link", tmp_path / "other"):
+    for source in (place / "docker.sock", place, tmp_path, "/", tmp_path / "link", tmp_path / "other", "/proc", "/proc/1/root", "/proc/../proc"):
         assert wrong("bind", str(source)), source
     assert wrong("volume", "named")
-    assert not wrong("volume", "plain") and not wrong("bind", str(place / "near")) and not wrong("bind", "/usr")
+    for source in (place / "near", "/usr", tmp_path / "missing", tmp_path / "missing/x"):
+        assert not wrong("bind", str(source)), source
+    assert not wrong("volume", "plain")
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root can look everywhere")
+def test_a_path_that_only_the_engine_can_follow_is_refused(bench, tmp_path):
+    (tmp_path / "closed").mkdir()
+    (tmp_path / "closed/run").symlink_to("/run")
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    bench.save(volumes={"named": {"device": str(tmp_path / "closed/run"), "o": "bind"}})
+    (tmp_path / "closed").chmod(0)
+    try:
+        for mount in ({"Type": "bind", "Source": str(tmp_path / "closed/run")}, {"Type": "volume", "Name": "named"},
+                      {"Type": "bind", "Source": str(tmp_path / "loop")}):
+            found = qpt.check_mounts({"Mounts": [{**mount, "Destination": "/x", "RW": False}]}, qpt.ENGINE_SOCKETS)
+            assert len(found) == 1 and "the mount at /x leads where this user cannot look" in found[0], mount
+    finally:
+        (tmp_path / "closed").chmod(0o700)
+
+
+def test_a_target_cannot_write_to_the_directories_of_its_job(bench, tmp_path):
+    (tmp_path / "state").mkdir()
+    for source, mode, code in ((tmp_path, "", 1), (tmp_path / "job", "", 1), (tmp_path / "job.target", "", 1), (tmp_path / "state", "", 1),
+                               (tmp_path, ":ro", 0)):
+        line = ["docker", "run", "-v", f"{source}:/x{mode}", APP]
+        assert bench.run(GO_ON, "--state-dir", str(tmp_path / "state"), line=line) == code, (source, mode)
+        assert not code or (bench.report()["error_code"], "the mount at /x lets it write" in bench.report()["message"]) == ("TARGET_REFUSED", True)
+        subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
 
 
 def test_what_can_outlive_a_target():
     def kept(*mounts, **host):
-        return qpt.kept_data({"Mounts": list(mounts), "HostConfig": {"Binds": ["db:/db"], **host}})
+        return qpt.kept_data({"Mounts": list(mounts), "HostConfig": {"Binds": ["db:/db"], "ReadonlyPaths": ["/proc/sys"], **host}})
 
     assert kept({"Type": "bind", "Destination": "/etc/app", "RW": False}, {"Type": "tmpfs", "Destination": "/t", "RW": True},
                 {"Type": "volume", "Name": VOLUME, "Destination": "/scratch", "RW": True}, CapAdd=["SYS_PTRACE"]) == []
     assert kept({"Type": "bind", "Destination": "/data", "RW": True}, {"Type": "volume", "Name": "db", "Destination": "/db", "RW": True},
-                Devices=[{"PathInContainer": "/dev/sdx"}], CapAdd=["CAP_NET_ADMIN", "all"]) == [
-        "bind at /data", "capability ALL", "capability NET_ADMIN", "device /dev/sdx", "volume at /db"]
+                Devices=[{"PathInContainer": "/dev/sdx"}], CapAdd=["CAP_NET_ADMIN", "all"], DeviceCgroupRules=["c 1:3 rwm"]) == [
+        "bind at /data", "capability ALL", "capability NET_ADMIN", "device /dev/sdx", "devices c 1:3 rwm", "volume at /db"]
+    assert kept(ReadonlyPaths=[]) == kept(ReadonlyPaths=None) == ["/proc/sys"]
     # Compose names its volumes in another place.
     volumes = [{"Type": "volume", "Name": name, "Destination": f"/{name[0]}", "RW": True} for name in (VOLUME, "db")]
     assert kept(*volumes, Binds=None, Mounts=[{"Type": "volume", "Source": "db", "Target": "/d"}, {"Type": "volume", "Target": "/f"}]) == ["volume at /d"]
