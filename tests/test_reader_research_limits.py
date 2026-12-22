@@ -1325,7 +1325,10 @@ def test_the_research_tool_list_stays_small():
     tools = [tool for tool in service.listing(Reader(None, "example", research=True)) if tool["name"] not in routes.TOOLS]
     assert [tool["name"] for tool in tools] == ["struct_layout", *research.TOOLS]
     assert all(tool.keys() == {"name", "description", "inputSchema", "outputSchema"} for tool in tools)
-    assert len(json.dumps(tools, separators=(",", ":"))) / 3 < 6000
+    layout, *own = [len(json.dumps(tool, separators=(",", ":"))) / 3 for tool in tools]
+    assert layout + sum(own) < 6000
+    # struct_layout takes 1,800 of that. With this share for each research tool there is room for 13 of them.
+    assert sum(own) < 100 + 315 * len(own), "make the research tools smaller, or the last ones will not fit"
 
 
 class Types(Bench, Catalog):

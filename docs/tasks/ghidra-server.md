@@ -262,7 +262,8 @@ version has none of those tools yet.** These things change for you:
 - **Java gets 2048 MB of memory**, not 768. Set another size from 512 to
   32768 with `--heap-mb`. That option also works without `--research`.
 - **Give `/tmp` 1 GB.** When it is full, Ghidra can leave out matches
-  without a word.
+  without a word, also after there is room again. If an answer says
+  `short_scan`, make room, then close the program and open it again.
 - **Startup is stricter.** The bridge must offer the 18 upstream reads
   that these tools will use. Each must be marked read-only and not
   destructive, and have the exact input schema this reader was written
@@ -309,7 +310,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `BRIDGE_GAVE_UP` | Only for research tools. The bridge stopped waiting for Ghidra twice, so the session has ended. Restart the client. |
 | `UNSUPPORTED_ADDRESS_SPACE` | The program uses more than one address space, which this reader does not read. The reader closed it without saving. Other handles stay open. |
 | `INCONSISTENT_RESULT` | The requested listing could not be verified. Preserve the previous complete result. Check `error.reason`. |
-| `UPSTREAM_FAILED` | Upstream reported a failure. Discard the read and check `error.reason`. If `error.session` is `open`, the other handles still work. |
+| `UPSTREAM_FAILED` | Upstream reported a failure. Discard the read and check `error.reason`. If `error.session` is `open`, the other handles still work. If `/tmp` was full, make room, then close the program and open it again. |
 | `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
 
 Every error returned by a tool call carries `error.session` and, where

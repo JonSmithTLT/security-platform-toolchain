@@ -224,7 +224,19 @@ never `none`.
 
 A call with a cursor only pages through what an earlier call found. When
 a search is not finished, the last page leads to the call without a
-cursor, and that call goes on with the search.
+cursor, and that call goes on with the search. It shows all rows again
+from the first one. Until then each page says in `unknown` what is still
+open. The cursor also depends on that. So a tool that forgets to say it
+answers `CURSOR_STALE`, never a false end of the list.
+
+A tool may read more for the rows of one page, such as a signature, also
+in a call with a cursor. It does that in `Call.finish()`. The page then
+ends before the first row that there is no time or no room for. If that
+is the first row of the page, the rows come without the addition, and
+`more.next` is the same call again. A row for which the bridge gave up
+stays without the addition, and `unknown` names its address. The reader
+does not try it again by itself, because a second give-up ends the
+session.
 
 A decoder names every key of a reply and refuses any other. Upstream
 often answers a cut or failed read as a success, for example a
@@ -249,11 +261,11 @@ start, and each answer says what was left out.
 
 | Limit | What the caller sees |
 |---|---|
-| No upstream read starts later than 20 seconds after the call arrived, or 10 seconds for `find_type_users` | `time_budget` in `unknown`, and `more.next` goes on with the work |
+| No upstream read starts later than 20 seconds after the call arrived, or 10 seconds for `find_type_users` | `time_budget` in `unknown`, and `more.next` goes on with the work. A page with a cursor says the same while a search is still open |
 | Calls run one at a time. A research call waits 5 seconds for its turn | The error `BUSY`. Nothing was read and the session stays open. Ask again |
-| The bridge stops waiting for a read, but the work may still run in Ghidra | `bridge_gave_up`. The same read then answers `backend_busy` until 60 seconds after it started. Other reads go on |
+| The bridge stops waiting for a read, but the work may still run in Ghidra | `bridge_gave_up`. The same read then answers `backend_busy` until 60 seconds after it started. Other reads go on. If a search is still open, `more.next` goes on with it later |
 | The bridge gives up a second time | The error `BRIDGE_GAVE_UP`. The session has ended |
-| One page holds at most 24 KiB of rows, but always one row | `more` |
+| One page holds at most 24 KiB of rows, with all that the tool adds to them, but always one row | `more` |
 | A byte search copies each memory block whole. One block is larger than an eighth of the Java memory | `block_too_large`. A larger `--heap-mb` helps |
 
 The identity checks before and after a call are not part of the time
@@ -262,14 +274,23 @@ before.
 
 ### When a search may be short
 
-Upstream can leave out matches without a mark when its disk is full. The
-reader adds `short_scan` to `unknown` in two cases. The matches that
-came back are still in the answer.
+Ghidra keeps parts of an open program in `/tmp`. When that is full, it
+cannot save them, and **its copy of the program stays damaged after there
+is room again.** Most later reads then fail. But a search through the
+whole program can leave out matches without a mark. The reader adds
+`short_scan` to `unknown` in two cases. The matches that came back are
+still in the answer.
 
-- Less than 100 MB was free in `/tmp` before or after a search through
-  the whole program.
+- Less than 100 MB was free in `/tmp` at some time since the program was
+  opened. The reader looks before and after each research read, and after
+  each other call that reads a program. Every later search through the
+  whole program then has the mark.
 - An instruction search through the whole program read fewer
   instructions than the largest such search on this open program.
+
+**To repair it, make room in `/tmp`, then close the program and open it
+again.** The reader cannot see a disk that was full and had room again
+within one read.
 
 **The first full search cannot be checked by its count.** If a later one
 reads more, the earlier answers were short. The reader then compares
@@ -278,16 +299,26 @@ with the new number. A search that stopped at its limit is not compared.
 ### Blocks, names and ids
 
 - **Only loaded blocks count.** A block is loaded if Ghidra marks it
-  readable. `EXTERNAL`, where Ghidra keeps a placeholder for each
-  import, is not. A tool that leaves blocks out names them in
+  readable. The block `EXTERNAL`, where Ghidra keeps a placeholder for
+  each import, is not. A tool that leaves blocks out names them in
   `searched`.
+- **A program can have its own block called `EXTERNAL`,** and it counts
+  like any other. Ghidra's has no bytes and comes last. Only if a program
+  has imports but no such block from Ghidra, its own last one is left out
+  when it has no bytes.
 - **A function can be given as an id, as `0x401000` or `401000`, or by
   its exact name.** The reader looks it up in its own list of the
   program's functions. It never sends a name upstream, where `add` could
-  also be an address.
+  also be an address. The id of a global, a string or a type gives
+  `INVALID_ARGUMENT`.
 - **An ambiguous text gives all candidates** and `ambiguous_name`. The
   reader never picks one. A text such as `add` can be the name of one
   function and the address of another.
+- **A name with its class is only a hint.** C shows `Level::reset`, but
+  the function list mostly has only `reset`. So all functions called
+  `reset` are candidates, even if there is only one.
+- **The name of an import gives `external_library`.** Its code is in
+  another file.
 - **A call can say which name it expects.** If the function has another
   name, the error is `NAME_MISMATCH`.
 - **Ids are** `function:<entry>`, `global:<address>`,
@@ -308,9 +339,13 @@ in hexadecimal. Those are control characters, invisible characters and
 characters that change the direction of the text. A space, a tab and a
 line feed stay as they are. Each row, gap or list item with such a
 character has `"untrusted_text": true`. **A row without that mark is
-still text from the program.** To get the original text, replace each `\u{...}` by its
-character. If the program itself holds the text `\u{`, its backslash is
-written as `\u{5c}`.
+still text from the program.** To get the original text, replace each
+`\u{...}` by its character. If the program itself holds the text `\u{`,
+its backslash is written as `\u{5c}`.
+
+Only the file name of a program stays as it is, in `program` and in every
+other key of a row that ends in `program`. It comes from the server, not
+from the program, and must be the same everywhere in the answer.
 
 The default tools, `defined_data` and `struct_layout` send text as it is.
 
