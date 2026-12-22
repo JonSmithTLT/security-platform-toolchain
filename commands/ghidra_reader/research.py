@@ -51,7 +51,7 @@ REST_SECONDS = 60
 MIN_FREE = 100 * 1024 * 1024
 FUNCTION_PAGE = 20000
 BLOCK_PAGE = 1000
-# Ghidra keeps a placeholder for each import in this block. It is marked readable, but holds nothing.
+# Ghidra keeps a placeholder for each import in a block of this name. A program can use the name too.
 EXTERNAL = "EXTERNAL"
 CURSOR = {"type": "string", "pattern": _CURSOR}
 _TOP = ("schema", "tool", "kind", "status", "source", "records", "page", "error")
@@ -223,24 +223,37 @@ def _within(row, ranges):
     return any(start <= address <= end for start, end in ranges)
 
 
-class Blocks:
-    """The memory blocks of one program. Only a loaded block is part of the running program."""
+def _by_name(blocks):
+    ranges = {}
+    for block in blocks:
+        ranges.setdefault(block["name"], []).extend(_ranges([block]))
+    return ranges
 
-    def __init__(self, rows):
-        self.rows, self.loaded, self.dropped = rows, [], []
-        for block in rows:
-            if block["readable"] and block["name"] != EXTERNAL:
-                self.loaded.append(block)
-            else:
-                # A tool that leaves these blocks out names them in `searched`.
-                self.dropped.append(block["name"])
-        self.names = {block["name"] for block in self.loaded}
+
+class Blocks:
+    """The memory blocks of one program. Only a loaded block is part of the running program.
+
+    Two blocks can have the same name. The block of the import placeholders is marked readable, but it has
+    no bytes, and Ghidra puts it after all blocks of the program. A program without imports has none.
+    """
+
+    def __init__(self, rows, imports):
+        """`imports` is the number of imports of the program."""
+        empty = [block for block in rows if block["name"] == EXTERNAL and not block["initialized"]] if imports else []
+        placeholder = max(empty, key=lambda block: int(block["start"], 16), default=None)
+        self.rows = rows
+        self.loaded = [block for block in rows if block["readable"] and block is not placeholder]
+        left_out = [block for block in rows if not block["readable"] or block is placeholder]
+        # A tool that leaves these blocks out names them in `searched`.
+        self.dropped = [block["name"] for block in left_out]
+        self.placeholder = _ranges([placeholder] if placeholder else [])
         self.ranges = _ranges(self.loaded)
+        self.named, self.dropped_named = _by_name(self.loaded), _by_name(left_out)
 
     def holds(self, row):
         """True if a row from upstream lies in a loaded block."""
         if "block" in row:
-            return row["block"] in self.names
+            return _within(row, self.named.get(row["block"], ()))
         if "address_space" in row:
             # A block outside the default space gives that space its name.
             return row["address_space"] not in self.dropped
@@ -253,7 +266,29 @@ class Blocks:
         its own space, and so can one of two loaded blocks that share an address.
         """
         address = int(row["address"], 16)
-        return self.holds(row) and sum(start <= address <= end for start, end in self.ranges) == 1
+        return (self.holds(row) and not _within(row, self.dropped_named.get(row["block"], ()))
+                and sum(start <= address <= end for start, end in self.ranges) == 1)
+
+
+class Functions:
+    """The functions of one program in address order. The placeholders of imports are left out."""
+
+    def __init__(self, rows, blocks):
+        self.rows, self.dropped = [], []
+        for row in rows:
+            space = row.get("address_space")
+            if space == EXTERNAL or space is None and _within(row, blocks.placeholder):
+                # A tool that leaves these names out says so in `searched`.
+                self.dropped.append(row["name"])
+            else:
+                self.rows.append(row)
+        # By address in the default space, and by name. A name from an earlier answer is escaped.
+        self.entries = {int(row["address"], 16): row for row in self.rows if "address_space" not in row}
+        self.names = {}
+        for row in self.rows:
+            for name in {row["name"], escape(row["name"])}:
+                self.names.setdefault(name, []).append(row)
+        self.imports = {text for name in self.dropped for text in (name, escape(name))}
 
 
 class Past:
@@ -280,6 +315,8 @@ class Past:
 
 # An id or an address, and without a prefix perhaps a name such as add or dead.
 _PLACE = re.compile(r"(function:|0x)?([0-9a-f]{1,16})", re.IGNORECASE)
+# The ids of other kinds. string::append is a name.
+_OTHER_ID = re.compile(r"(global|string):[0-9a-f]{1,16}|data_type:/.*", re.IGNORECASE | re.DOTALL)
 
 
 class Call:
@@ -430,14 +467,11 @@ class Call:
             rows = (await self.all_rows(handle, "list_program_items", BLOCK_PAGE, kind="segments")).value
             if rows is None:
                 return None
-            kept["blocks"] = Blocks(rows)
+            kept["blocks"] = Blocks(rows, self.opened[handle]["import_count"])
         return kept["blocks"]
 
     async def functions(self, handle):
-        """Return all functions in address order, without the placeholders of imports.
-
-        None means that the list is not whole yet. `unknown` then says why.
-        """
+        """Return the Functions of one program, or None if the list is not whole yet. `unknown` then says why."""
         kept = self.cache(handle)
         if "functions" not in kept:
             blocks = await self.blocks(handle)
@@ -449,37 +483,48 @@ class Call:
             entries = [int(row["address"], 16) for row in rows if "address_space" not in row]
             require(len(rows) == self.opened[handle]["listed_function_count"] and entries == sorted(set(entries)),
                     "INCONSISTENT_RESULT")
-            imports = _ranges(block for block in blocks.rows if block["name"] == EXTERNAL)
-            kept["functions"] = [row for row in rows if row.get("address_space") != EXTERNAL
-                                 and ("address_space" in row or not _within(row, imports))]
+            kept["functions"] = Functions(rows, blocks)
         return kept["functions"]
 
     async def resolve(self, handle, text, expect_name=None):
-        """Return the functions that an id, an address or an exact name stands for.
+        """Return the one function that an id, an address or an exact name stands for, and the candidates.
 
-        One row is the answer. Several are the candidates for an ambiguous text: show them and pick none.
-        An empty list means that there is no such function, and None that the function list is not whole.
+        The function is a row, or None. Only without it there can be candidates, for a text that does not say
+        which one it means. Show them and never use one as the answer, also if it is the only one. If both
+        are empty and `unknown` has no gap for it, there is no such function.
+        C names a function with its classes and namespaces, but its row mostly has only the last part. So for
+        A::run the functions called run are candidates.
         Only the reader's own list is searched. Never send the text upstream, where add is also an address.
         """
-        label, rows = await self.program(handle), await self.functions(handle)
-        if rows is None:
-            return None
-        place = _PLACE.fullmatch(text)
-        prefix, entry = (place[1], int(place[2], 16)) if place else (None, None)
-        # A name from an earlier answer is escaped.
-        found = [row for row in rows if "address_space" not in row and int(row["address"], 16) == entry
-                 or not prefix and text in (row["name"], escape(row["name"]))]
-        if len(found) > 1:
-            self.miss("function", "ambiguous_name", subject=text, program=label)
-        elif found and "address_space" in found[0]:
+        require(not _OTHER_ID.fullmatch(text), "INVALID_ARGUMENT")
+        label, functions = await self.program(handle), await self.functions(handle)
+        if functions is None:
+            return None, []
+        match = _PLACE.fullmatch(text)
+        prefix, entry = (match[1], int(match[2], 16)) if match else (None, None)
+        found = [] if prefix else list(functions.names.get(text, ()))
+        if entry in functions.entries and functions.entries[entry] not in found:
+            found.append(functions.entries[entry])
+        if len(found) == 1 and "address_space" in found[0]:
             self.miss("function", "ambiguous_space", subject=found[0]["address_full"], program=label)
-            return []
-        elif found:
+            return None, []
+        if len(found) == 1:
             name = found[0]["name"]
             require(expect_name in (None, name, escape(name)), "NAME_MISMATCH")
-        elif place:
+            return found[0], []
+        texts = [text]
+        if not found and not prefix:
+            parts = text.split("::")
+            texts = ["::".join(parts[start:]) for start in range(len(parts))]
+            found = [row for name in texts for row in functions.names.get(name, ())]
+        if found:
+            self.miss("function", "ambiguous_name", subject=text, program=label)
+        elif not functions.imports.isdisjoint(texts):
+            # Only a placeholder has this name, so the code is in another library.
+            self.miss("function", "external_library", subject=text, program=label)
+        elif match:
             self.miss("function", "no_function_at_address", address=f"0x{entry:x}", program=label)
-        return found
+        return None, sorted(found, key=lambda row: int(row["address"], 16))
 
     async def finish(self, name, query, rows, size, add):
         """Page the rows like page(), with what `await add(row)` returns in place of each row of the page.
@@ -512,9 +557,11 @@ class Call:
 
         An address outside the default space gives no id, and `unknown` says so. Ask only for rows of the page,
         in finish().
-        A row of data_items needs blocks() first. The export calls a data item with text string, not global.
+        A row of data_items gets an id only after blocks(). The export calls a data item with text string, not
+        global.
         """
-        if "address_space" in row or "block" in row and not self.cache(handle)["blocks"].default_space(row):
+        blocks = self.cache(handle).get("blocks")
+        if "address_space" in row or "block" in row and not (blocks and blocks.default_space(row)):
             self.miss("id", "ambiguous_space", subject=row.get("address_full") or f"{row['block']}::{row['address']}",
                       program=basename(self.opened[handle]["program_path"]))
             return {}

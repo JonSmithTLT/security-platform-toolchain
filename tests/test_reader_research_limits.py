@@ -60,6 +60,11 @@ class Bench(Lab):
         self.scans = []
         self.matches = 1
 
+    def list_program_items(self, **kw):
+        # The count of imports, which open_program reads.
+        return {**super().list_program_items(**kw), "items": [{"name": "read", "address": "EXTERNAL:00000001"}],
+                "count": 1, "total": 1}
+
     def clock(self):
         return self.now
 
@@ -283,7 +288,7 @@ async def numbers(call, handle, label):
 
 async def functions(call, handle, label):
     return [{"program": label, "address": row["address"], "text": row["name"]}
-            for row in await call.functions(handle) or []]
+            for row in getattr(await call.functions(handle), "rows", [])]
 
 
 def following(sample, find, add=None):  # noqa: F811
@@ -847,7 +852,8 @@ def test_only_loaded_blocks_count_and_the_others_are_named(bench, sample, monkey
         rows = [{"program": label, "address": row["address"], "text": text} for row in (
             {"address": "00001000"}, {"address": "00001fff"}, {"address": "00000fff"}, {"address": "00002000"},
             {"address": "00003000", **elsewhere(".debug_str", 0x3000)}, {"address": "00000010", **elsewhere("bank1", 16)},
-            {"address": "07000008"}, {"address": "00001234", "block": ".debug_str"}, {"address": "00000000", "block": ".data"})
+            {"address": "07000008"}, {"address": "00001234", "block": ".debug_str"},
+            {"address": "00003040", "block": ".data"}, {"address": "00001234", "block": ".data"})
             if found.holds(row)]
         return {"rows": rows, "searched": [{"program": label, "blocks": [item["name"] for item in found.loaded],
                                             "blocks_left_out": found.dropped}]}
@@ -860,7 +866,7 @@ def test_only_loaded_blocks_count_and_the_others_are_named(bench, sample, monkey
                                                                  blocks_left_out=names)))
         record, = (await ask(reader, [handle]))["records"]
         # An address in another space is kept if its space is not one that was left out.
-        assert [row["address"] for row in record["rows"]] == ["00001000", "00001fff", "00000010", "00000000"]
+        assert [row["address"] for row in record["rows"]] == ["00001000", "00001fff", "00000010", "00003040"]
         assert record["searched"] == [{"program": "compass", "blocks": [".text", ".data", ".bss"], "blocks_left_out": [
             "EXTERNAL", r".debug\u{200b}", ".debug_str"], "untrusted_text": True}]
         assert reads(lab) == ["list_program_items"] * 3
@@ -871,15 +877,15 @@ def test_only_loaded_blocks_count_and_the_others_are_named(bench, sample, monkey
 
 def resolving(sample, expect=None):  # noqa: F811
     async def run(call, handle, text):
-        found = await call.resolve(handle, text, expect)
-        if found is None:
-            return []
-        if len(found) == 1:
-            place = "0x" + found[0]["address"].lstrip("0")
+        found, candidates = await call.resolve(handle, text, expect)
+        if found is not None:
+            assert candidates == []
+            place = research.place(found["address"])
             assert (await call.read(handle, "disassemble_function", address=place)).value is not None
-        return [{"address": row["address"], "text": row["name"], **call.identity(handle, "function", row)}
-                for row in found]
-    using(sample, run, rows=research.row(["address", "text"], address=TEXT, text=TEXT, id=TEXT))
+        return [{"address": row["address"], "text": row["name"], "sure": row is found,
+                 **call.identity(handle, "function", row)} for row in candidates or [found] if row]
+    using(sample, run, rows=research.row(["address", "text", "sure"], address=TEXT, text=TEXT, id=TEXT,
+                                         sure={"type": "boolean"}))
 
 
 @pytest.mark.parametrize("text,addresses,gaps", [
@@ -896,15 +902,25 @@ def resolving(sample, expect=None):  # noqa: F811
     ("bank", [], ["ambiguous_space"]), ("0x4000", [], ["no_function_at_address"]),
     ("0x1001", [], ["no_function_at_address"]), ("0x7000008", [], ["no_function_at_address"]),
     # With a prefix it is an address, even if a function has that text as its name.
-    ("0x1010", ["00001010"], []), ("outside", [], []),
-    ("no_such", [], []), ("Main", [], []), ("mai", [], []), ("global:00001000", [], []), ("", [], []),
+    ("0x1010", ["00001010"], []),
+    # Only the placeholder of an import has the name, so the code is in another library.
+    ("outside", [], ["external_library"]), ("puts", [], ["external_library"]), ("std::puts", [], ["external_library"]),
+    ("feed", [], ["external_library"]), ("0xfeed", [], ["no_function_at_address"]),
+    # C also prints the class. The rows do not have it, so even one function of the last name is a candidate.
+    ("Level::main", ["00001000"], ["ambiguous_name"]), ("a::Level::add", ["00001010"], ["ambiguous_name"]),
+    ("Box<a::Level>::copy", ["00002000", "00002010", "00004000"], ["ambiguous_name", "ambiguous_space"]),
+    ("a::Level::reset", ["00007000"], ["ambiguous_name"]), ("Level::reset", ["00007000"], []),
+    ("Level::no_such", [], []), ("main::", [], []),
+    ("no_such", [], []), ("Main", [], []), ("mai", [], []), ("string::append", [], []), ("", [], []),
     # A name from an earlier answer comes back as that answer showed it.
     ("evil\u202e", ["00005000"], []), (r"evil\u{202e}", ["00005000"], [])])
 def test_an_input_names_one_function_or_its_candidates(text, addresses, gaps, bench, sample, monkeypatch):  # noqa: F811
     monkeypatch.setattr(research, "FUNCTION_PAGE", 3)
     bench.rows[3:3] = [function("copy", 0x2000), function("copy", 0x2010), function("evil\u202e", 0x5000),
-                       function("0x1010", 0x6000), function("sum", 0xdead), function("dead", 0xf000)]
-    bench.rows += [function("copy", 0x4000, **elsewhere("bank1", 0x4000)),
+                       function("0x1010", 0x6000), function("Level::reset", 0x7000), function("sum", 0xdead),
+                       function("dead", 0xf000)]
+    bench.rows += [function("puts", 0x7000010), function("feed", 0x7000018),
+                   function("copy", 0x4000, **elsewhere("bank1", 0x4000)),
                    function("bank", 0x4010, **elsewhere("bank1", 0x4010)),
                    function("outside", 0x20, **elsewhere("EXTERNAL", 0x20))]
 
@@ -920,13 +936,43 @@ def test_an_input_names_one_function_or_its_candidates(text, addresses, gaps, be
             # The copy in the other space has no id.
             assert row.get("id") == (None if row["address"] == "00004000" else "function:" + row["address"])
             assert ("untrusted_text" in row) is ("evil" in text)
-        # Upstream gets addresses only, and the list is read once.
+            # A tool may read only a function that the text surely stands for.
+            assert row["sure"] is (not gaps)
+        # Upstream gets addresses only. The list is read once, and no lookup walks through it.
+        reader.kept[handle]["functions"].rows = None
         await ask(reader, [handle], "main")
-        assert reads(lab)[:6] == ["list_program_items"] + ["find_functions"] * 5
-        assert reads(lab).count("find_functions") == 5
+        assert reads(lab)[:7] == ["list_program_items"] + ["find_functions"] * 6
+        assert reads(lab).count("find_functions") == 6
         assert all(re.fullmatch("0x[0-9a-f]+", kw["address"]) for route, kw in lab.sent
                    if route == "disassemble_function")
         assert text.startswith("0x") or text not in [value for _, kw in lab.sent for value in kw.values()]
+    running(work, bench)
+
+
+@pytest.mark.parametrize("text", ["global:00001000", "string:00001000", "data_type:/relay.h/relay_ctx"])
+def test_an_id_of_another_kind_is_refused(text, bench, sample):  # noqa: F811
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        resolving(sample)
+        assert (await ask(reader, [handle], text))["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+        assert (await ask(reader, [handle], "main"))["records"][0]["answer"] == "found"
+    running(work, bench)
+
+
+def test_code_in_a_block_with_the_name_of_the_placeholder_is_found(bench, sample):  # noqa: F811
+    async def work(reader, lab):
+        for number, block_ in enumerate(lab.blocks[:3]):
+            if block_["name"] != ".data":
+                lab.blocks[number] = {**block_, "name": "EXTERNAL"}
+        handle = await opened(reader, lab)
+        resolving(sample)
+        # The function `read` of the program stays apart from the placeholder of that name.
+        for text, address in (("main", "00001000"), ("read", "00001020")):
+            record, = (await ask(reader, [handle], text))["records"]
+            assert [row["address"] for row in record["rows"]] == [address] and record["unknown"] == []
+        found = reader.kept[handle]
+        assert [item["start"] for item in found["blocks"].loaded] == ["00001000", "00003000", "00003100"]
+        assert found["blocks"].dropped == ["EXTERNAL", ".debug_str"] and found["functions"].dropped == ["read"]
     running(work, bench)
 
 
@@ -1008,7 +1054,7 @@ def test_the_other_ids(kind, row, identity):
 
 
 def one_program(blocks):
-    return research.Call(None, "example", {"h": {"program_path": FIRST}}, {"h": {"blocks": research.Blocks(blocks)}},
+    return research.Call(None, "example", {"h": {"program_path": FIRST}}, {"h": {"blocks": research.Blocks(blocks, 1)}},
                          None, research.Past(), 0)
 
 
@@ -1017,15 +1063,38 @@ def one_program(blocks):
     # An address of .data too, but in the space of a block that is not loaded.
     (".debug_str", "00003010", False),
     # Two loaded blocks share these addresses, so one of them is in another space.
-    (".data", "00003080", False), ("bank1", "00003080", False), ("bank1", "00003100", True)])
+    (".data", "00003080", False), ("bank1", "00003080", False), ("bank1", "00003100", True),
+    # Another block of the same name is not loaded.
+    (".note", "00009000", False), (".note", "00009100", True), (".note", "00000010", False),
+    # The address is not in the block that the row names.
+    (".data", "00003110", False), ("gone", "00003000", False)])
 def test_a_data_item_has_an_id_only_if_its_space_is_sure(name, address, known):
     """Upstream drops the space of a data item, so .debug_str::00000010 arrives as 00000010."""
-    call = one_program([block(".data", 0x3000, 0x100), block("bank1", 0x3080, 0x100), block("EXTERNAL", 0x7000000, 0x100),
-                        block(".debug_str", 0, 0x5000, readable=False)])
+    call = one_program([block(".data", 0x3000, 0x100), block("bank1", 0x3080, 0x100), block(".note", 0x9000, 0x200),
+                        block("EXTERNAL", 0x7000000, 0x100, initialized=False),
+                        block(".debug_str", 0, 0x5000, readable=False), block(".note", 0x9000, 0x100, readable=False)])
     row = {"block": name, "address": address, "label": "x", "type": "int", "size": 4}
     assert call.identity("h", "global", row) == ({"id": "global:" + address} if known else {})
     assert call.unknown == ([] if known else [{"fact": "id", "reason": "ambiguous_space", "program": "compass",
                                                "subject": f"{name}::{address}"}])
+
+
+def test_a_data_item_gets_no_id_before_the_blocks_are_known():
+    call = one_program([])
+    call.kept["h"].clear()
+    assert call.identity("h", "global", {"block": ".data", "address": "00003000"}) == {}
+    assert [gap["reason"] for gap in call.unknown] == ["ambiguous_space"]
+
+
+@pytest.mark.parametrize("imports,last,held", [
+    (5, False, [True, True, False]), (0, False, [True] * 3), (5, True, [True, False, True])])
+def test_a_program_cannot_hide_data_behind_the_name_of_the_placeholder(imports, last, held):
+    """Each row is a data item in a block called EXTERNAL. Only the last one without bytes can be Ghidra's."""
+    found = research.Blocks([block("EXTERNAL", 0x3000, 0x100), block("EXTERNAL", 0x7000, 0x28, initialized=last),
+                             block("EXTERNAL", 0x5000, 0x100, initialized=False)], imports)
+    rows = [{"block": "EXTERNAL", "address": address} for address in ("00003010", "00005010", "00007010")]
+    assert [found.holds(row) for row in rows] == held
+    assert found.dropped == ["EXTERNAL"] * held.count(False)
 
 
 # Text from the program.
