@@ -344,6 +344,15 @@ def test_names_lose_hidden_characters_but_keep_their_own_fingerprint():
     assert hidden["fields"] == plain["fields"] == ["set.va lue"] and hidden["key"] != plain["key"]
 
 
+def test_a_cut_name_says_how_much_is_missing():
+    field = "set." + "f" * 300
+    group, = _groups((1, f"set:[{field}:0]", "no reply"))["groups"]
+    assert group["fields"] == [f"{field[:qpf.NAME_CHARS]}... [104 more characters]"]
+    long_check = "slow " * 40 + "reply"
+    rule_id, check = qpf.classify(long_check, (long_check,))
+    assert check.endswith("... [85 more characters]") and rule_id.startswith("check-slow-slow") and "more" not in rule_id
+
+
 def test_the_shared_writer_adds_nothing_to_other_tools_results():
     finding = {"id": "1", "title": "t", "severity": "high", "rule_id": "r", "message": "m",
                "location": {"file": "a.c", "line_start": 3}}

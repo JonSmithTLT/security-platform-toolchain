@@ -47,9 +47,9 @@ _RULE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
 def plain_text(value: Any, limit: int) -> str:
-    """One line of printable characters: no control, bidi or zero-width characters."""
-    text = "".join(ch if ch.isprintable() else " " for ch in str(value))
-    return " ".join(text.split())[:limit]
+    """One line of printable characters: no control, bidi or zero-width characters. A cut is marked."""
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(value)).split())
+    return text if len(text) <= limit else f"{text[:limit]}... [{len(text) - limit} more characters]"
 
 
 def check_literals(script: Path) -> tuple[str, ...]:
