@@ -54,6 +54,7 @@ on:
       - tests/conftest.py
       - tests/test_build_python_runtime.py
       - tests/test_fetch_wheel_inputs.py
+      - tests/test_fetch_wheelhouse.py
       - tests/test_python_runtime.py
       - tests/test_qualify_python_runtime.py
       - tests/test_wheel_delivery.py
