@@ -206,11 +206,15 @@ results have the same shape, but another `source`:
 | `binary_sha256` | The hash of the file that was imported, as Ghidra stored it, or `null` |
 
 There is no `server`, no `repository` and no `revision`, and no key takes
-their place under the same name. So a local answer never passes the schema
-of a server answer. The records that name a program differ in the same way.
+their place under the same name. So a local answer about a program never
+passes the strict schema of a server answer. An answer about no program,
+such as an error or an empty list, looks the same in both modes. The short
+schema that `tools/list` shows for a research tool is the same too. The
+records that name a program differ in the same way as `source`.
 `open_program` and `programs` also have `analyzed`, and no `read_only`,
 because Ghidra opens its copy for writing. A row of `browse` has only
-`name`, `path` and `kind`. Everything else is the same in both modes.
+`name`, `path` and `kind`, and its answer does not name the project.
+Everything else is the same in both modes.
 
 **One object holds the difference.** The session asks it how a program is
 found, identified and checked. For a server that is
@@ -234,6 +238,13 @@ and Ghidra connects to that server while it opens the project. So the reader
 looks at the files itself, before Ghidra does. The copy also gets fixed
 properties and no `projectState`, because a saved window can connect too.
 
+**The program files** are all files in the folders of `NAME.rep`. The reader
+compares their size, their times and their inode. It leaves out what Ghidra
+writes for itself: the folder `user`, its index of the files, and the `.ps`
+files that come and go while a program is open. The version alone is not
+enough, because upstream lists a file that is checked out with the same
+version after a save.
+
 Upstream saves a flag into a program that was never analyzed, when it opens
 it for the first time. So the reader remembers the state of a file after it
 is open, not before. Only the open of such a program may change a file.
@@ -242,13 +253,6 @@ Ghidra converts a program of an older version in memory when it opens it.
 Then the program is not what was saved, so the reader closes it. It also
 closes a program whose file was renamed, because upstream names a program in
 its replies by the name in the program.
-
-**The program files** are all files in the folders of `NAME.rep`. The reader
-compares their size, their times and their inode. It leaves out what Ghidra
-writes for itself: the folder `user`, its index of the files, and the `.ps`
-files that come and go while a program is open. The version alone is not
-enough, because upstream lists a file that is checked out with the same
-version after a save.
 
 ## The research record
 

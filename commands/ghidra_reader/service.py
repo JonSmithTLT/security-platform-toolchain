@@ -31,8 +31,8 @@ RESEARCH = (" Experimental research mode is on. Up to four programs can be open.
             "program and open it again.")
 LOCAL = ("This server reads its own copy of one local Ghidra project, as it was when this session started. Find a "
          "program with browse, starting at /, and use open_program with its path. Before you use a crash trace, compare "
-         "binary_sha256 with the file that crashed, if you can. If analyzed is false, Ghidra never analyzed the program, "
-         "so most functions and types are missing. "
+         "binary_sha256 with the file that crashed, if you can. If analyzed is false, Ghidra did not finish an "
+         "analysis of the program, so functions and types can be missing. "
          "Keep program handles in this session. Check status before reading records.")
 RESEARCH_HEAP_MB = 2048
 

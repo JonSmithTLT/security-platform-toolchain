@@ -117,7 +117,7 @@ mode](ghidra-server.md#research-mode), and gives the same tools:
 ### Make the project
 
 `DIR` must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
-Use a project that Ghidra already made, or let this image make one:
+Use a project that Ghidra 12.2 saved, or let this image make one:
 
 ```bash
 mkdir -m 700 project out
@@ -132,8 +132,19 @@ podman run --rm --pull=never --network=none --read-only \
 ```
 
 In the Ghidra desktop, make a **Non-Shared Project**, import the program,
-let Ghidra analyze it, save it and close the project. One project can hold
-several programs, for example a program and its libraries.
+let Ghidra analyze it, save it and close the project.
+
+- **Several programs in one project,** for example a program and its
+  libraries: run `analyze` again for each file, with the same project and
+  `--project-name`.
+- **Several projects in one folder:** the reader refuses them. Copy
+  `NAME.gpr` and `NAME.rep` of one project into a new folder, and use that.
+- **A large program:** `analyze` stops the analysis after 300 seconds. If
+  its result says `"analysis_timed_out": true`, functions and types can be
+  missing. Make the project again in an empty folder, with a larger
+  `--timeout-seconds`.
+- **A project of an older Ghidra:** open each program in Ghidra 12.2, let
+  Ghidra convert it, and save it. Or make the project again with `analyze`.
 
 ### Start the session
 
@@ -198,8 +209,9 @@ to four programs of the project.
 - **`project_sha256`** is the hash of all saved files of the project. Two
   answers with the same hash are about the same saved state. A change of
   any program in the project changes it.
-- **`analyzed: false`** means that Ghidra never analyzed the program. You
-  can read it, but most functions and types are missing. Analyze it in
+- **`analyzed: false`** means that Ghidra never analyzed the program, or
+  that the analysis did not finish. You can read it, but functions and
+  types can be missing, and the other answers do not say so. Analyze it in
   Ghidra, save it, and start the session again.
 
 A session reads the project as it was at the start. After you save

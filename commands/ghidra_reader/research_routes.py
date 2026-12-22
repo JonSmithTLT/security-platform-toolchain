@@ -568,14 +568,14 @@ _SHA256 = _matches("[0-9a-f]{64}")
 
 
 def _program_options(arguments, reply):
-    """Keep two of the options: whether Ghidra analyzed the program, and the hash of the file it was imported from."""
+    """Keep two of the options: if Ghidra finished an analysis, and the hash of the file that was imported."""
     _body(arguments, reply, {"group": _name, "count": _count, "options": _each(
         {**dict.fromkeys(("name", "type", "value", "default_value"), _text),
          "is_default": _flag, "registered": _flag}, {"description": _text})})
     _expect(reply["group"] == arguments["group"] and reply["count"] == len(reply["options"]))
     values = {row["name"]: row["value"] for row in reply["options"]}
     digest = values.get("Executable SHA256")
-    # For Ghidra too, a program without the flag was never analyzed.
+    # Only an analysis that finished sets the flag to true.
     return Reply({"binary_sha256": digest if _SHA256(digest) else None,
                   "analyzed": values.get("Analyzed") == "true"}, [])
 
