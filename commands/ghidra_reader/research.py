@@ -102,10 +102,11 @@ def validate(name, arguments):
 def output_schema():
     """Return the one small schema advertised for every research tool. Each strict reply satisfies it.
 
-    A client gets a copy with every tool, so it holds only what a reader needs first.
+    A client gets a copy with every tool, so it holds only what a reader needs first. strict_schema() also
+    says which keys are always there.
     """
-    record = {"type": "object", "required": list(_KEYS), "properties": {"answer": _ANSWER}}
-    return deepcopy({"type": "object", "required": list(_TOP), "properties": {
+    record = {"type": "object", "properties": {"answer": _ANSWER}}
+    return deepcopy({"type": "object", "required": ["status", "records"], "properties": {
         "schema": {"const": "spt.tool-result/2"}, "status": {"enum": ["ok", "error"]},
         "records": {"type": "array", "items": record}}})
 

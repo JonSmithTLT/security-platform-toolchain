@@ -12,7 +12,7 @@ from posixpath import basename
 from .config import require
 from .research import CURSOR, LATER, PAGE_BYTES, PROGRAMS, Tool, escape, page, place, row
 from .research_routes import MAX_FUNCTIONS, ROUTES, missing
-from .responses import _NULL, _NUMBER, _POSITIVE, _TEXT, _object, _optional
+from .responses import _NUMBER, _POSITIVE, _TEXT, _object, _optional
 from .routes import HANDLE
 
 
@@ -23,6 +23,9 @@ MATCHES = 50
 CALLS = 5000
 # A part that the compiler split off a function, such as parse.part.0 or parse.cold.
 _PART = re.compile(r"(.+)\.(?:cold|part|isra|constprop)(?:\.[0-9]+)?", re.DOTALL)
+_HEX = re.compile("(0x)?[0-9a-fA-F]{1,16}")
+# A system maps a file in whole pages of at least this size.
+_MAP_PAGE = 0x1000
 
 
 def _asked(cursor, **arguments):
@@ -240,30 +243,65 @@ async def _find_function(call, *, program_ids, query, mode="contains", sort="add
     return {"rows": shown, "searched": searched, "more": more}
 
 
+def _subject(number, frame):
+    return f"frame {number}" + (f" {frame['module']}" if "module" in frame else "")
+
+
+def _read(call, number, frame):
+    """Return the frame with its two numbers. A text that is not one, such as (nil), is in `unknown`."""
+    frame = dict(frame)
+    for key in ("offset", "address"):
+        text = frame.pop(key, None)
+        if text is not None and _HEX.fullmatch(text):
+            frame[key] = int(text, 16)
+        elif text is not None:
+            call.miss(key, "not_searched", subject=f"{_subject(number, frame)} {text}")
+    return frame
+
+
+def _block(blocks, address):
+    """Return the loaded block that holds this address, or an empty one."""
+    return next((block for block, (start, end) in zip(blocks.loaded, blocks.ranges) if start <= address <= end), {})
+
+
 def _placed(frame, load_base, ground):
     """Return the address of a frame in one program, or the reason why it is not known."""
     facts, blocks = ground
     image = int(facts["base_address"], 16)
     # Ghidra puts a file without an address of its own here. Any other base comes from the file.
     fixed = image != (0x100000 if facts["address_size_bits"] == 64 else 0x10000)
-    places = set()
-    if "offset" in frame:
-        offset = int(frame["offset"], 16)
-        # For a program with a fixed address, some traces print the whole address as the offset.
-        places.update({image + offset, offset} if fixed else {image + offset})
-    if "address" in frame:
-        address = int(frame["address"], 16)
-        if load_base is not None:
-            places.add(address - load_base + image)
-        elif fixed:
-            places.add(address)
+    if load_base is not None and (load_base - image) % _MAP_PAGE:
+        # No file starts there. It can be the start of .text, which debuggers also show.
+        load_base = None
     # A return address can be the first one after a block.
     before = 0 if frame.get("kind") == "fault" else 1
-    counts = {address: max(blocks.loaded_at(address), blocks.loaded_at(address - before)) for address in places}
-    loaded = [address for address, count in counts.items() if count]
-    if len(loaded) == 1:
-        return loaded[0] if counts[loaded[0]] == 1 else "ambiguous_space"
-    return "outside_program" if not loaded and (load_base is not None or "offset" in frame) else "needs_load_base"
+
+    def loaded(address):
+        return max(blocks.loaded_at(address), blocks.loaded_at(address - before))
+
+    places = []
+    if "address" in frame:
+        if load_base is not None:
+            places = [frame["address"] - load_base + image]
+        elif fixed and loaded(frame["address"]):
+            places = [frame["address"]]
+    if "offset" in frame:
+        # For a program with a fixed address, some traces print the whole address as the offset.
+        readings = [image + frame["offset"], *([frame["offset"]] if fixed and image else [])]
+        if places and places[0] not in readings:
+            # The two do not fit together, so one of them or the load base is wrong.
+            return "needs_load_base"
+        places = places or readings
+    found = [address for address in places if loaded(address)]
+    if len(found) > 1:
+        found = [address for address in found if any(
+            _block(blocks, at).get("executable") for at in (address, address - before))] or found
+    if len(found) > 1 and load_base is not None:
+        # An offset counts from there.
+        found = found[:1]
+    if len(found) == 1:
+        return found[0] if loaded(found[0]) == 1 else "ambiguous_space"
+    return "outside_program" if not found and (load_base is not None or "offset" in frame) else "needs_load_base"
 
 
 def _find_module(frame, modules, grounds):
@@ -273,6 +311,11 @@ def _find_module(frame, modules, grounds):
     named = basename(frame["module"]) if "module" in frame else None
     if named is not None and named not in modules:
         return None, "library_not_open"
+    if named is None and len(modules) > 1:
+        # An offset counts from the start of its file. Without the name it could be any file.
+        frame = {key: value for key, value in frame.items() if key != "offset"}
+        if "address" not in frame:
+            return None, "ambiguous_name"
     options = {(handle, "not_read" if grounds[handle] is None else _placed(frame, load_base, grounds[handle]))
                for name, (handle, load_base) in modules.items() if named in (None, name)}
     hits = [option for option in options if type(option[1]) is int]
@@ -323,43 +366,51 @@ def _named(call, handle, facts):
     return {**call.identity(handle, "function", facts), "name": facts["name"]}
 
 
-async def _frame(call, handle, number, frame, address, found, facts):
+async def _frame(call, handle, number, frame, found, ground):
     """Return the row of one frame, or None. `unknown` then says why."""
-    label, subject, kind = await call.program(handle), f"frame {number}", frame.get("kind")
+    label, address, asked = await call.program(handle), frame["address"], frame.get("kind")
+    subject, kind, site = _subject(number, frame), asked, {}
     here, before = found.get(address), found.get(address - 1)
-    site = {}
-    if kind != "fault" and type(before) is dict:
-        if not facts["language"].startswith("x86:"):
-            # Only this processor's call instructions are known here.
-            call.miss("call", "not_searched", program=label)
-        else:
-            after, reason = await call.attempt(handle, _calls, place(before["address"])) or ({}, "upstream_error")
-            if address in after:
-                kind, site = "return", {"call": after[address]}
-            elif reason is not None:
-                call.miss("call", reason, subject=subject, program=label)
-            elif kind == "return":
-                site = {"call": None}
-            else:
-                kind = "fault"
-    elif kind is None and before in (None, "no_function_at_address"):
+    nothing = (None, "no_function_at_address")
+    if asked == "fault":
+        before = None
+    elif before in nothing:
         # No function holds the byte before, so no call ends here.
         kind = "fault"
-    returns = kind == "return" or kind is None and number > 0
-    chosen, other = (before, here) if returns else (here, before)
-    if "kind" not in frame and type(chosen) is not dict:
-        chosen, other = other, None
+    elif type(before) is dict and not ground[0]["language"].startswith("x86:"):
+        # Only this processor's call instructions are known here.
+        call.miss("call", "not_searched", program=label)
+    elif type(before) is dict:
+        after, reason = await call.attempt(handle, _calls, place(before["address"])) or ({}, "upstream_error")
+        # A sanitizer prints the last byte of the call. No instruction starts there, so nothing failed there.
+        end = next((end for end in (address, address + 1) if end in after), None)
+        if end is not None:
+            site = {"call": after[end]}
+            # The innermost frame can also have failed right after this call came back.
+            kind = asked if number == 0 and end == address and here not in nothing else "return"
+        elif reason is None:
+            kind = "fault"
+        else:
+            call.miss("call", reason, subject=subject, program=label)
+    # Without a kind the first frame is a fault, unless there is no function at all.
+    chosen, other = (before, here) if kind == "return" or kind is None and (number > 0 or here in nothing) else (
+        here, before)
     if type(chosen) is not dict:
         call.miss("function", chosen or "no_function_at_address", subject=subject, program=label,
                   address=f"0x{address:x}")
         return None
-    offset = address - int(chosen["address"], 16)
+    for fact, reason in (("call", before), ("other", other)):
+        if type(reason) is str and reason not in nothing:
+            call.miss(fact, reason, subject=subject, program=label)
+    entry = int(chosen["address"], 16)
+    stub = _block(ground[1], entry).get("name", "").startswith(".plt")
     parent = await call.attempt(handle, _parent, chosen["name"]) if _PART.fullmatch(chosen["name"]) else None
-    return {"program": label, "frame": number, **_named(call, handle, chosen), "offset": f"{offset:#x}",
-            "address": f"{address:08x}", **({} if kind is None else {"kind": kind}),
-            "signature": chosen["signature"], **site, **({} if parent is None else {"part_of": parent}),
+    return {"program": label, "frame": number, **_named(call, handle, chosen), "function_offset": f"{address - entry:#x}",
+            "address": f"{address:08x}", **({"is_linker_stub": True} if stub else {}),
+            **({} if kind is None else {"kind": kind}), "signature": chosen["signature"], **site,
+            **({} if parent is None else {"part_of": parent}),
             **({"other": _named(call, handle, other)} if type(other) is dict and other["address"] != chosen["address"]
-               and "kind" not in frame else {})}
+               else {})}
 
 
 async def _at_address(call, *, frames, modules, detail="standard", cursor=None):
@@ -372,22 +423,22 @@ async def _at_address(call, *, frames, modules, detail="standard", cursor=None):
         if handle not in grounds:
             grounds[handle] = await call.attempt(handle, _ground)
     for number, frame in enumerate(frames):
+        frame = _read(call, number, frame)
         handle, address = _find_module(frame, names, grounds)
         if type(address) is int:
-            placed[handle].append((number, frame, address))
+            placed[handle].append((number, {**frame, "address": address}))
             continue
         where = {} if handle is None else {"program": await call.program(handle)}
-        call.miss("function", address, subject=f"frame {number}" + (f" {frame['module']}" if "module" in frame else ""),
-                  **where)
+        call.miss("function", address, subject=_subject(number, frame), **where)
     rows, searched = [], []
     for handle, ground in grounds.items():
         label, mine = await call.program(handle), placed[handle]
         # The place before a return address belongs to the call. The place itself can be the next function.
-        places = sorted({where for _, frame, address in mine for where, kind in ((address, "return"), (address - 1, "fault"))
-                         if frame.get("kind") != kind and ground[1].loaded_at(where) == 1})
+        places = sorted({where for _, frame in mine for where in (
+            frame["address"], frame["address"] - (frame.get("kind") != "fault")) if ground[1].loaded_at(where) == 1})
         found = await call.attempt(handle, _look_up, [f"0x{where:x}" for where in places]) if places else {}
         found = {where: "upstream_error" if found is None else found[f"0x{where:x}"] for where in places}
-        done = [await _frame(call, handle, *one, found, ground[0]) for one in mine]
+        done = [await _frame(call, handle, *one, found, ground) for one in mine]
         done = [item for item in done if item is not None]
         left_out = {"signature": len(done), "call": sum("call" in item for item in done)} if detail == "brief" else {}
         for item in done:
@@ -406,14 +457,11 @@ def _text(description):
     return {"type": "string", "maxLength": 1000, "description": description}
 
 
-def _hex(description):
-    return {"type": "string", "pattern": "^(0x)?[0-9a-fA-F]{1,16}$", "description": description}
-
-
 def _detail(default):
     return {"enum": ["brief", "standard", "full"], "default": default}
 
 
+_MARK = {"const": True}
 _COUNTS = {"type": "object", "additionalProperties": _POSITIVE}
 _OTHER = _optional(["name"], id=_TEXT, name=_TEXT)
 TOOLS = {
@@ -448,22 +496,25 @@ TOOLS = {
         row(["functions", "imports", "matches"], functions=_NUMBER, imports=_NUMBER, matches=_NUMBER,
             left_out=_COUNTS), {}, _find_function),
     "at_address": Tool(
-        "Find the functions of a crash or stack trace. Copy each frame from the trace, innermost first: module "
-        "and offset if it has them, else address. A frame that cannot be placed is in unknown with its reason. "
-        "brief gives function and offset, standard adds signature and the call before each return address.",
+        "Find the functions of a crash or stack trace. Copy each frame from the trace, innermost first: module, "
+        "offset and address, as far as it has them. Frames count from 0. One that cannot be placed is in unknown "
+        "with its reason. brief gives function and offset, standard adds signature and the call before each return "
+        "address.",
         "frame", {
             "frames": {"type": "array", "minItems": 1, "maxItems": 64, "items": _optional(
-                [], module=_text("A name from modules"), offset=_hex("0x11e0 in libx.so+0x11e0"),
-                address=_hex("Address in the process"),
+                [], module=_text("A name from modules"),
+                offset=_text("0x11e0 in libx.so+0x11e0, not 0x4a in libx.so(name+0x4a)"),
+                address=_text("Address in the process"),
                 kind={"enum": ["fault", "return"], "description":
-                      "fault: this code was running, as in frame 0. return: any other frame. Omit if unsure"})},
+                      "Omit it: the code decides. fault: the instruction that failed. Below a signal handler that "
+                      "is not frame 0"})},
             "modules": {"type": "array", "minItems": 1, "maxItems": 8, "items": _optional(
-                ["name", "program_id"], name=_text("As in the trace"), program_id=HANDLE,
-                load_base=_hex("Lowest address of this file in /proc/PID/maps"))},
+                ["name", "program_id"], name=_text("As in the trace, each name once"), program_id=HANDLE,
+                load_base={**_text("Lowest address of this file in /proc/PID/maps"), "pattern": f"^{_HEX.pattern}$"})},
             "detail": _detail("standard"), "cursor": CURSOR}, ("detail", "cursor"),
-        row(["frame", "name", "offset", "address"], frame=_NUMBER, id=_TEXT, name=_TEXT, offset=_TEXT, address=_TEXT,
-            kind={"enum": ["fault", "return"]}, signature=_TEXT,
-            call={"anyOf": [_NULL, _object(address=_TEXT, instruction=_TEXT)]},
+        row(["frame", "name", "function_offset", "address"], frame=_NUMBER, id=_TEXT, name=_TEXT, function_offset=_TEXT,
+            address=_TEXT, is_linker_stub=_MARK, kind={"enum": ["fault", "return"]}, signature=_TEXT,
+            call=_object(address=_TEXT, instruction=_TEXT),
             part_of=_optional(["name", "method"], id=_TEXT, name=_TEXT, method={"const": "name_suffix"}), other=_OTHER),
         row(["frames", "found"], frames=_NUMBER, found=_NUMBER, image_base=_TEXT, left_out=_COUNTS), {}, _at_address),
 }

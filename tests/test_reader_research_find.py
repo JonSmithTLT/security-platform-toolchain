@@ -38,6 +38,10 @@ def recorded(name):
                            types=replies.get("data_types"), details=replies["details"].get, calls=replies["calls"].get)
 
 
+def code(name, start, size):
+    return {**block(name, start, size), "executable": True}
+
+
 def made(functions=(), *, base=0x100000, size=0x100, imports=(), exports=(), segments=None, calls=None,
          language="x86:LE:64:default", bits=64):
     """One made program. Each function has `size` bytes. `calls` has the addresses of 5-byte calls by entry."""
@@ -203,6 +207,11 @@ def test_the_tools_say_how_to_choose_and_fill_them():
         assert all(level in tools[name]["description"] for level in LEVELS[:2])
     frame = tools["at_address"]["inputSchema"]["properties"]["frames"]
     assert frame["maxItems"] == 64 and set(frame["items"]["properties"]) == {"module", "offset", "address", "kind"}
+    text = {key: value["description"] for key, value in frame["items"]["properties"].items()}
+    # A wrong hint must not be the natural reading: below a signal handler the fault is not frame 0.
+    assert text["kind"].startswith("Omit it") and "Below a signal handler that is not frame 0" in text["kind"]
+    assert "not 0x4a in libx.so(name+0x4a)" in text["offset"]
+    assert "each name once" in tools["at_address"]["inputSchema"]["properties"]["modules"]["items"]["properties"]["name"]["description"]
 
 
 def test_the_written_defaults_are_the_used_ones(monkeypatch):
@@ -339,6 +348,16 @@ def test_exact_follows_the_case_and_the_other_modes_do_not(mode, query, expected
         # Upstream never sees the text, so it cannot read it as an address or a pattern.
         assert query not in json.dumps([kw for route, kw in lab.sent])
     running(work, shelf(monkeypatch, green=GREEN, blue=BLUE))
+
+
+ALIASED = made(
+    [function("real_fn", 0x101000), function("ver_old", 0x101100), function("ver_new", 0x101200),
+     function("arena_run", 0x101300), function("helper", 0x101400)],
+    imports=["puts", ("grow", "_ZN5Arena4growEP6Thread")], exports=[
+        ("real_fn", 0x101000), ("alias_fn", 0x101000), ("ver_fn", 0x101100), ("ver_fn@V1", 0x101100), ("ver_fn", 0x101200),
+        ("ver_fn@@V2", 0x101200), ("arena_run", 0x101300), ("_ZN5Arena3runEP6Thread", 0x101300), ("run", 0x101300),
+        # Data, and the name of a version.
+        ("alias_table", 0x103000), ("V2", 0)])
 
 
 def test_matches_are_sorted_by_address_or_by_references_across_programs(monkeypatch):
@@ -597,10 +616,12 @@ def test_a_real_trace_gives_the_functions_that_addr2line_names(form, monkeypatch
             number: name.removesuffix(".cold") for number, name in ADDR2LINE.items()}
         assert [row["frame"] for row in record["rows"]] == sorted(rows)
         # The frame below the signal handler is where the fault was. A call ends at each of the others.
-        assert {number for number, row in rows.items() if row["kind"] == "fault"} == {2}
-        assert rows[2]["offset"] == "-0x530" and "call" not in rows[2]
+        assert {number: row.get("kind") for number, row in rows.items()} == {
+            **dict.fromkeys(rows, "return"), 0: None, 2: "fault"}
+        assert rows[2]["function_offset"] == "-0x530" and "call" not in rows[2] and "call" in rows[0]
         assert rows[3]["call"] == {"address": "0010180d", "instruction": "CALL 0x00101710"}
-        assert rows[3]["id"] == "function:001017b0" and rows[3]["offset"] == "0x62" and rows[3]["address"] == "00101812"
+        assert rows[3]["id"] == "function:001017b0" and rows[3]["function_offset"] == "0x62"
+        assert rows[3]["address"] == "00101812"
         libc = [f"frame {number}" + (" libc.so.6" if form != "no module" else "") for number in (1, 10, 11)]
         reason = "outside_program" if form == "no module" else "library_not_open"
         assert record["unknown"] == [{"fact": "function", "reason": reason, "subject": subject} for subject in libc]
@@ -610,11 +631,25 @@ def test_a_real_trace_gives_the_functions_that_addr2line_names(form, monkeypatch
         assert all(a.items() <= b.items() and not a.keys() & {"signature", "call"}
                    for a, b in zip(brief["rows"], record["rows"], strict=True))
         assert [item["left_out"] for item in brief["searched"]] == [{"signature": 6, "call": 6}, {"signature": 4, "call": 3}]
+        # A caller that takes only frame 0 for the fault gets the same functions, also the one that failed.
+        for number, frame in enumerate(frames):
+            frame["kind"] = "return" if number else "fault"
+        hinted = await ask(reader, "at_address", frames=frames, modules=modules)
+        assert hinted["rows"][1:] == record["rows"][1:] and hinted["unknown"] == record["unknown"]
+        assert hinted["rows"][0]["name"] == "crash_report" and hinted["rows"][0]["kind"] == "fault"
     running(work, shelf(monkeypatch, relayd=recorded("relayd"), libvault_so=recorded("libvault.so")))
 
 
 MOVED = made([function("run", 0x101000), function("stop", 0x101100)], calls={0x101000: [0x101010, 0x1010fb]})
 FIXED = made([function("main", 0x401000)], base=0x400000, calls={0x401000: [0x401010]})
+# Two programs with a fixed address that are larger than that address: one by its data, one by its code.
+WIDE = made([function("main", 0x401000)], base=0x400000, calls={0x401000: [0x401010]}, segments=[
+    code(".text", 0x401000, 0x1000), block(".bss", 0x404000, 0x1000000, initialized=False)])
+LARGE = made([function("main", 0x401000), function("late", 0x801000)], base=0x400000, segments=[
+    code(".text", 0x401000, 0x900000)], calls={0x401000: [0x401010], 0x801000: [0x801010]})
+# A program that starts at address 0.
+RAW = made([function("main", 0x1000)], base=0, segments=[block("ram", 0, 0x10000)], calls={0x1000: [0x1010]})
+PLACED = {"moved": MOVED, "fixed": FIXED, "wide": WIDE, "large": LARGE, "raw": RAW}
 
 
 @pytest.mark.parametrize("program, module, frame, expected", [
@@ -631,8 +666,33 @@ FIXED = made([function("main", 0x401000)], base=0x400000, calls={0x401000: [0x40
     # Some traces give the whole address of such a program as its offset.
     ("fixed", {}, {"offset": "0x1015"}, "00401015"),
     ("fixed", {}, {"offset": "0x401015"}, "00401015"),
-    # The two do not agree, and both are in the program.
+    ("raw", {}, {"offset": "0x1015"}, "00001015"),
+    # The two do not fit together, also if only one of them is in the program.
     ("fixed", {"load_base": "0x400000"}, {"address": "0x401015", "offset": "0x1020"}, "needs_load_base"),
+    ("fixed", {}, {"address": "0x401015", "offset": "0x20"}, "needs_load_base"),
+    ("moved", {"load_base": "0x7f0000000000"}, {"address": "0x7f0000001015", "offset": "0x90000"}, "needs_load_base"),
+    ("moved", {"load_base": "0x7e0000000000"}, {"address": "0x7f0000001015", "offset": "0x1015"}, "needs_load_base"),
+    # Without a load base only the offset says something about a program that can be anywhere.
+    ("moved", {}, {"address": "0x7f0000001015", "offset": "0x1015"}, "00101015"),
+    # A whole address as the offset, and the data also reaches the other reading. A frame is in code.
+    ("wide", {}, {"offset": "0x401015"}, "00401015"),
+    ("wide", {"load_base": "0x400000"}, {"offset": "0x401015"}, "00401015"),
+    ("wide", {"load_base": "0"}, {"offset": "0x401015"}, "00401015"),
+    ("wide", {}, {"offset": "0x401015", "address": "0x401015"}, "00401015"),
+    # Both readings are code. The address decides, and then the load base.
+    ("large", {}, {"offset": "0x401015"}, "needs_load_base"),
+    ("large", {"load_base": "0x400000"}, {"offset": "0x401015"}, "00801015"),
+    ("large", {}, {"offset": "0x401015", "address": "0x801015"}, "00801015"),
+    ("large", {}, {"offset": "0x401015", "address": "0x401015"}, "00401015"),
+    ("large", {"load_base": "0x400000"}, {"offset": "0x401015", "address": "0x801015"}, "00801015"),
+    ("large", {}, {"address": "0x801015"}, "00801015"),
+    # A file starts at a page. This is the start of .text, or a slip.
+    ("moved", {"load_base": "0x7f0000001300"}, {"address": "0x7f0000001015"}, "needs_load_base"),
+    ("moved", {"load_base": "0x7f0000000010"}, {"address": "0x7f0000001015", "kind": "fault"}, "needs_load_base"),
+    ("moved", {"load_base": "0x7f0000001320"}, {"address": "0x7f0000001015", "offset": "0x1015"}, "00101015"),
+    ("fixed", {"load_base": "0x401320"}, {"address": "0x401015"}, "00401015"),
+    # The system can move a library with an address of its own. Then only the offset is of use.
+    ("fixed", {}, {"address": "0x7f0000001015", "offset": "0x1015"}, "00401015"),
     ("fixed", {}, {}, "not_searched"),
     ("fixed", {}, {"module": "libc.so.6", "offset": "0x1015"}, "library_not_open"),
     ("fixed", {}, {"module": "/opt/app/fixed", "offset": "0x1015"}, "00401015"),
@@ -643,43 +703,176 @@ def test_where_a_frame_lies_or_why_that_is_not_known(program, module, frame, exp
         record = await ask(reader, "at_address", frames=[frame, {"module": program, "offset": "0x1010"}],
                            modules=[{"name": program, "program_id": handles[program], **module}])
         # The good frame is always there.
-        assert record["rows"][-1]["frame"] == 1 and record["rows"][-1]["offset"] == "0x10"
+        assert record["rows"][-1]["frame"] == 1 and record["rows"][-1]["function_offset"] == "0x10"
         if expected.endswith("1015"):
             assert record["rows"][0]["address"] == expected and record["unknown"] == []
-            assert record["rows"][0]["kind"] == "return" and record["rows"][0]["call"]["address"] == expected[:-1] + "0"
+            assert record["rows"][0]["call"]["address"] == expected[:-1] + "0"
         else:
             gap, = record["unknown"]
-            assert gap["reason"] == expected and gap["subject"].startswith("frame 0") and gap["fact"] == "function"
-    running(work, shelf(monkeypatch, moved=MOVED, fixed=FIXED))
+            assert gap["reason"] == expected and gap["fact"] == "function"
+            assert gap["subject"] == "frame 0" + (f" {frame['module']}" if "module" in frame else "")
+    running(work, shelf(monkeypatch, **{"moved": MOVED, "fixed": FIXED, program: PLACED[program]}))
 
 
-@pytest.mark.parametrize("frame, expected", [
+@pytest.mark.parametrize("number, frame, expected", [
     # A call that never returns can be the last instruction. The address after it is the next function.
-    ({}, {"name": "run", "kind": "return", "offset": "0x100", "other": "stop", "call": "001010fb"}),
-    ({"kind": "return"}, {"name": "run", "kind": "return", "offset": "0x100", "call": "001010fb"}),
-    ({"kind": "fault"}, {"name": "stop", "kind": "fault", "offset": "0x0"}),
-    # No call ends here, so the code at this address was running.
-    ({"offset": "0x1200"}, {"name": "last", "kind": "fault", "offset": "0x0", "other": "stop"}),
-    ({"offset": "0x1250"}, {"name": "last", "kind": "fault", "offset": "0x50"}),
-    # The caller says that a call returned here, but there is none. The file or the load base may be wrong.
-    ({"offset": "0x1250", "kind": "return"}, {"name": "last", "kind": "return", "offset": "0x50", "call": None}),
+    (1, {}, {"name": "run", "kind": "return", "function_offset": "0x100", "other": "stop", "call": "001010fb"}),
+    (1, {"kind": "return"}, {"name": "run", "kind": "return", "function_offset": "0x100", "other": "stop", "call": "001010fb"}),
+    (1, {"kind": "fault"}, {"name": "stop", "kind": "fault", "function_offset": "0x0"}),
+    # The innermost frame is where the code stopped. That a call ends there does not say that it is a return address.
+    (0, {}, {"name": "stop", "function_offset": "0x0", "other": "run", "call": "001010fb"}),
+    (0, {"kind": "return"}, {"name": "run", "kind": "return", "function_offset": "0x100", "other": "stop", "call": "001010fb"}),
+    (0, {"kind": "fault"}, {"name": "stop", "kind": "fault", "function_offset": "0x0"}),
+    # Only padding is after this call, and that does not run.
+    (0, {"offset": "0x1500"}, {"name": "far", "kind": "return", "function_offset": "0x100", "call": "001014fb"}),
+    # A sanitizer prints the return address less one. That is inside the call, so nothing failed there.
+    *((number, {"offset": "0x10ff", **hint}, {
+        "name": "run", "kind": "return", "function_offset": "0xff", "call": "001010fb"})
+      for number in (0, 1) for hint in ({}, {"kind": "return"})),
+    # No call ends here, so the code at this address was running, also if the caller says that a call came back.
+    *((1, {"offset": "0x1200", **hint}, {"name": "last", "kind": "fault", "function_offset": "0x0", "other": "stop"})
+      for hint in ({}, {"kind": "return"})),
+    *((number, {"offset": "0x1250", **hint}, {"name": "last", "kind": "fault", "function_offset": "0x50"})
+      for number in (0, 1) for hint in ({}, {"kind": "return"})),
+    # Nothing is before this function.
+    *((1, {"offset": "0x1400", **hint}, {"name": "far", "kind": "fault", "function_offset": "0x0"})
+      for hint in ({}, {"kind": "return"})),
 ])
-def test_a_return_address_belongs_to_the_call_before_it(frame, expected, monkeypatch):
-    program = made([function("run", 0x101000), function("stop", 0x101100), function("last", 0x101200)],
-                   calls={0x101000: [0x1010fb]})
+def test_a_return_address_belongs_to_the_call_before_it(number, frame, expected, monkeypatch):
+    program = made([function("run", 0x101000), function("stop", 0x101100), function("last", 0x101200),
+                    function("far", 0x101400)], calls={0x101000: [0x1010fb], 0x101400: [0x1014fb]})
 
     async def work(reader, lab):
         handles = await opened(reader, lab)
-        # It is not frame 0, so without a call before it only the evidence can tell.
-        record = await ask(reader, "at_address", frames=[{"offset": "0x1010"}, {"offset": "0x1100", **frame}],
+        record = await ask(reader, "at_address", frames=[{"offset": "0x1010"}] * number + [{"offset": "0x1100", **frame}],
                            modules=[{"name": "app", "program_id": handles["app"]}])
-        row = record["rows"][1]
-        shown = {key: row[key] for key in ("name", "kind", "offset")}
+        row = record["rows"][number]
+        shown = {key: row[key] for key in ("name", "kind", "function_offset") if key in row}
         if "call" in row:
-            shown["call"] = row["call"] and row["call"]["address"]
+            shown["call"] = row["call"]["address"]
         if "other" in row:
             shown["other"] = row["other"]["name"]
         assert shown == expected and record["unknown"] == []
+    running(work, shelf(monkeypatch, app=program))
+
+
+def test_padding_after_a_function_is_not_that_function(monkeypatch):
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        for kind in ({}, {"kind": "return"}, {"kind": "fault"}):
+            record = await ask(reader, "at_address", frames=[{"offset": "0x1100", **kind}] * 2,
+                               modules=[{"name": "app", "program_id": handles["app"]}])
+            assert record["rows"] == [] and reasons({"records": [record]}) == [("function", "no_function_at_address")] * 2
+    running(work, shelf(monkeypatch, app=made([function("run", 0x101000)], calls={0x101000: [0x101010]})))
+
+
+def test_a_second_reading_that_is_late_is_a_gap(monkeypatch):
+    program = made([function("run", 0x101000), function("stop", 0x101100)], calls={0x101000: [0x1010fb]})
+
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        modules = [{"name": name, "program_id": handles[name]} for name in ("moved", "app")]
+        # This looks up the address itself, and the next call has no time left for the byte before it.
+        await ask(reader, "at_address", modules=modules[1:], frames=[{"offset": "0x1100", "kind": "fault"}])
+        lab.slow["/v2/moved", "get_metadata"] = 21
+        first, last = await pages(reader, "at_address", modules=modules, frames=[{"module": "app", "offset": "0x1100"}])
+        assert [row["name"] for record in (first, last) for row in record["rows"]] == ["stop", "stop"]
+        gaps = [gap for gap in first["unknown"] if gap.get("program") == "app"]
+        assert gaps == [{"fact": fact, "reason": "time_budget", "subject": "frame 0 app", "program": "app"}
+                        for fact in ("call", "other")]
+        assert last["rows"][0]["other"]["name"] == "run" and last["unknown"] == []
+    running(work, shelf(monkeypatch, app=program, moved=MOVED))
+
+
+def test_a_frame_that_cannot_be_read_loses_only_itself(monkeypatch):
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        modules = [{"name": "app", "program_id": handles["app"], "load_base": "0x7f0000000000"}]
+        record = await ask(reader, "at_address", modules=modules, frames=[
+            {"offset": "0x1015"}, {"address": "(nil)", "module": "app"}, {"offset": "run+0x15", "address": "0x7f0000001015"},
+            {"offset": "0x10_15"}, {"offset": "-0x15"}, {"address": "0x" + "f" * 17}, {"offset": ""}, {"offset": "0X1015"},
+            {"address": "7F0000001015"}])
+        assert [(row["frame"], row["address"]) for row in record["rows"]] == [
+            (0, "00101015"), (2, "00101015"), (8, "00101015")]
+        nothing = {"fact": "function", "reason": "not_searched"}
+        assert record["unknown"][:3] == [
+            {"fact": "address", "reason": "not_searched", "subject": "frame 1 app (nil)"}, {**nothing, "subject": "frame 1 app"},
+            {"fact": "offset", "reason": "not_searched", "subject": "frame 2 run+0x15"}]
+        # Each frame is a row or a gap of its own.
+        assert [gap["subject"] for gap in record["unknown"] if gap["fact"] == "function"] == [
+            "frame 1 app", *(f"frame {number}" for number in (3, 4, 5, 6, 7))]
+    running(work, shelf(monkeypatch, app=MOVED))
+
+
+def test_an_offset_without_a_module_could_be_in_any_of_them(monkeypatch):
+    """The other program is shorter, so only one of them has a function there."""
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        modules = [{"name": name, "program_id": handle} for name, handle in handles.items()]
+        modules[0]["load_base"] = "0x7f0000000000"
+        record = await ask(reader, "at_address", modules=modules, frames=[
+            {"offset": "0x1015"}, {"offset": "0x1015", "module": "moved"}, {"offset": "0x1015", "address": "0x7f0000001015"},
+            {"offset": "0x1015", "address": "0x7a0000001015"}])
+        assert [(row["frame"], row["program"]) for row in record["rows"]] == [(1, "moved"), (2, "moved")]
+        assert record["unknown"] == [{"fact": "function", "reason": "ambiguous_name", "subject": "frame 0"},
+                                     {"fact": "function", "reason": "needs_load_base", "subject": "frame 3"}]
+        # With one module there is no doubt.
+        record = await ask(reader, "at_address", modules=modules[:1], frames=[{"offset": "0x1015"}])
+        assert len(record["rows"]) == 1 and record["unknown"] == []
+    running(work, shelf(monkeypatch, moved=MOVED, short=made(segments=[block(".text", 0x101000, 0x10)])))
+
+
+@pytest.mark.parametrize("bases, reason", [
+    # The reason that a caller can do something about comes first.
+    ({"gate": "0x400000", "moved": None, "far": "0x10000000"}, "ambiguous_space"),
+    ({"moved": None, "far": "0x10000000"}, "needs_load_base"),
+    ({"far": "0x20000000"}, "outside_program"),
+    ({"moved": None, "far": "0x10000000", "broken": "0x10000000"}, "not_read"),
+])
+def test_a_frame_that_no_module_has_says_why_in_one_order(bases, reason, monkeypatch):
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        lab.broken["/v2/broken", "segments"] = BROKEN
+        modules = [{"name": name, "program_id": handles[name], **({"load_base": base} if base else {})}
+                   for name, base in bases.items()]
+        for order in (modules, modules[::-1]):
+            record = await ask(reader, "at_address", frames=[{"address": "0x10000004"}], modules=order)
+            assert record["rows"] == [] and record["unknown"][-1]["reason"] == reason
+    gone = {"moved": MOVED, "far": MOVED, "gate": recorded("gate"), "broken": MOVED}
+    running(work, shelf(monkeypatch, **{name: gone[name] for name in bases}))
+
+
+def test_a_frame_in_a_linker_stub_is_not_the_function_itself(monkeypatch):
+    program = made([function("raise", 0x101000, is_thunk=True), function("run", 0x102000)], segments=[
+        code(".plt.sec", 0x101000, 0x100), code(".text", 0x102000, 0x100)])
+
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        for level in LEVELS:
+            record = await ask(reader, "at_address", frames=[{"offset": "0x1004"}, {"offset": "0x2004"}], detail=level,
+                               modules=[{"name": "app", "program_id": handles["app"]}])
+            assert [(row["name"], row.get("is_linker_stub")) for row in record["rows"]] == [("raise", True), ("run", None)]
+    running(work, shelf(monkeypatch, app=program))
+
+
+def test_a_place_that_was_not_looked_up_yet_is_a_gap_of_its_frame(monkeypatch):
+    """One read has twenty places. The first frame needs one, and each other one needs two."""
+    starts = [0x101000 + 0x100 * number for number in range(11)]
+    program = made([function(f"step_{number}", start) for number, start in enumerate(starts)],
+                   calls={start: [start + 0xfb] for start in starts})
+
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        lab.slow["/v2/app", "get_functions"] = 21
+        frames = [{"offset": "0x1050", "kind": "fault"}, *({"offset": hex(start - 0x100000)} for start in starts[1:])]
+        first, _, last = await pages(
+            reader, "at_address", modules=[{"name": "app", "program_id": handles["app"]}], frames=frames)
+        for record in (first, last):
+            assert [row["name"] for row in record["rows"]] == ["step_0", *(f"step_{number}" for number in range(10))]
+        assert [row.get("other", {}).get("name") for row in first["rows"]] == [
+            None, *(f"step_{number}" for number in range(1, 10)), None]
+        assert {"fact": "other", "reason": "time_budget", "subject": "frame 10", "program": "app"} in first["unknown"]
+        assert last["rows"][10]["other"]["name"] == "step_10" and last["unknown"] == []
     running(work, shelf(monkeypatch, app=program))
 
 
@@ -694,6 +887,9 @@ def test_another_processor_has_no_call_check_and_the_position_decides(monkeypatc
         assert not any(row.keys() & {"kind", "call"} for row in record["rows"])
         assert record["unknown"] == [{"fact": "call", "reason": "not_searched", "program": "app"}]
         assert sent(lab, "search_instructions") == []
+        # The place after the last function can only be a return address.
+        record = await ask(reader, "at_address", frames=[{"address": "0x76001200"}], modules=modules)
+        assert names(record) == [("app", "stop")] and record["rows"][0]["function_offset"] == "0x100"
         # A program of 32 bits without an address of its own has another place in Ghidra.
         modules[0].pop("load_base")
         record = await ask(reader, "at_address", frames=[{"address": "0x11004"}], modules=modules)
@@ -709,13 +905,13 @@ def test_a_return_address_can_be_the_first_one_after_a_block(monkeypatch):
         record = await ask(reader, "at_address", modules=[{"name": "app", "program_id": handles["app"]}],
                            frames=[{"offset": "0x2000"}, {"offset": "0x2000", "kind": "fault"}])
         row, = record["rows"]
-        assert (row["name"], row["offset"], row["kind"], row["call"]["address"]) == ("stop", "0x100", "return", "00101ffb")
+        assert (row["name"], row["function_offset"], row["call"]["address"]) == ("stop", "0x100", "00101ffb")
         assert record["unknown"] == [
             {"fact": "function", "reason": "outside_program", "subject": "frame 1", "program": "app"}]
     running(work, shelf(monkeypatch, app=program))
 
 
-def test_a_given_kind_shows_no_other_reading(monkeypatch):
+def test_only_a_given_fault_shows_no_other_reading(monkeypatch):
     program = made([function("run", 0x101000), function("stop", 0x101100)], calls={0x101000: [0x1010fb]})
 
     async def work(reader, lab):
@@ -724,7 +920,7 @@ def test_a_given_kind_shows_no_other_reading(monkeypatch):
         record = await ask(reader, "at_address", modules=[{"name": "app", "program_id": handles["app"]}], frames=[
             {"offset": "0x1100", **kind} for kind in ({}, {"kind": "return"}, {"kind": "fault"})])
         assert [(row["name"], row.get("other", {}).get("name")) for row in record["rows"]] == [
-            ("run", "stop"), ("run", None), ("stop", None)]
+            ("stop", "run"), ("run", "stop"), ("stop", None)]
     running(work, shelf(monkeypatch, app=program))
 
 
@@ -764,7 +960,8 @@ def test_a_program_that_fails_loses_only_its_own_frames(monkeypatch):
         assert [row["name"] for row in record["rows"]] == ["main"]
         assert record["unknown"] == [
             {"fact": "program", "reason": "upstream_error", "program": "moved"},
-            {"fact": "function", "reason": "upstream_error", "subject": "frame 0", "program": "moved", "address": "0x101015"}]
+            {"fact": "function", "reason": "upstream_error", "subject": "frame 0 moved", "program": "moved",
+             "address": "0x101015"}]
         # Without its image base and segments no frame of the program has a place.
         lab.broken = {("/v2/moved", "segments"): BROKEN}
         await reader.dispatch("close_program", {"program_id": handles["moved"]})

@@ -364,34 +364,52 @@ program once in `modules`, with the name that the trace uses.
 | `libvault.so+0x11e0`, or `./libvault.so(+0x11e0)` | `module` and `offset` | Nothing |
 | `0x7c82f007c1e0`, from a library or a position-independent program | `address`, and `module` if the trace has it | `load_base` in `modules` |
 | `0x401136`, from a program with a fixed address | `address` | Nothing |
+| `#1 0x7c82f007c1df in f (/lib/libvault.so+0x11df)`, from AddressSanitizer | `module`, `offset` and `address` | Nothing |
 | An address that Ghidra shows | `address` | `load_base`: the `image_base` of `program_info` |
 
-**`load_base` is the lowest address of the file in `/proc/PID/maps`** or in
-the list of libraries of a core dump. The base in a kernel log line such
-as `libvault.so[7c82f007c000+1000]` can be that of the code segment only,
-which is higher. In `./libvault.so(vault_put+0x4a)` the offset counts from
-the function, not from the file. Do not give it as `offset`.
+**If the trace has both the offset and the address, give both.** For a
+program with a fixed address, some traces print the whole address as the
+offset. The address then decides. If the two do not fit together, the
+frame gets `needs_load_base`.
+
+**`load_base` is the lowest address of the file in `/proc/PID/maps`.** For
+a core dump, `info proc mappings` in gdb shows the same. Do not take it
+from `info sharedlibrary`, which shows where the code starts. The base in
+a kernel log line such as `libvault.so[7c82f007c000+1000]` can also be
+that of the code only. A base that is not at the start of a page is not
+used.
+
+In `./libvault.so(vault_put+0x4a)` the offset counts from the function,
+not from the file. Do not give it as `offset`.
 
 ```json
 {"program": "libvault.so", "frame": 3, "id": "function:001017b0", "name": "vault_compact",
- "offset": "0x62", "address": "00101812", "kind": "return", "signature": "undefined vault_compact(void)",
+ "function_offset": "0x62", "address": "00101812", "kind": "return", "signature": "undefined vault_compact(void)",
  "call": {"address": "0010180d", "instruction": "CALL 0x00101710"}}
 ```
 
+- **`frame`** counts from 0 in the list that you sent.
 - **`kind` says how the address was read.** Apart from the innermost
   frame, a trace holds return addresses, the place after a call. The tool
   looks up the byte before it, so a call at the end of a function does not
-  name the next function. `call` is the call that ends there. It confirms
-  the frame.
+  name the next function. `call` is the call that ends there. It shows
+  that the address can be a return address, not that this call was made.
+- **Leave `kind` out of your frames.** The tool then decides from the
+  code. A frame that you call `return` but where no call ends becomes
+  `fault`.
 - **`fault` in a later frame** means that no call ends there. That is
   normal for the frame that a signal handler interrupted. Otherwise the
   load base or the file is probably wrong.
-- **`call` is `null`** when you gave `kind` as `return` but no call ends
-  there. Check the load base and the file too.
-- **`other`** is the function that the other reading would give. It is
-  there only if the two differ and you left `kind` out.
-- **`offset` can be negative.** The compiler moved a part of the function,
-  such as `parse.cold`, and Ghidra counts it as the same function.
+- **The first frame has no `kind`** if a call ends there. Its code can have
+  failed right after the call, or it can be a return address.
+- **`other`** is the function that the other reading gives, if the two
+  differ. Look at it for the frame below a signal handler. If you know that
+  this frame failed, give it `kind` `fault`.
+- **`function_offset` counts from the start of the function.** It can be
+  negative. The compiler moved a part of the function, such as
+  `parse.cold`, and Ghidra counts it as the same function.
+- **`is_linker_stub`** means that the address is in the stub that jumps to
+  the named function, not in that function.
 - **`part_of`** names the whole function for a part with a name of its own,
   such as `parse.part.0`. It goes by the name only.
 - The call check works for x86 programs. For others `unknown` says
@@ -402,13 +420,13 @@ other frames stay:
 
 | `reason` | What to do |
 |---|---|
-| `needs_load_base` | Give `load_base` for that module, or an `offset` |
+| `needs_load_base` | Give `load_base` for that module, or an `offset`. If you gave them, check them: the base is not at the start of a page, or the offset and the address do not fit together. For a large program with a fixed address give the `address` |
 | `library_not_open` | The module is not in `modules`. Open it if you need it |
 | `outside_program` | The address is not in the program. Check the load base and that it is the same build |
 | `no_function_at_address` | The address is in the program, but Ghidra has no function there |
-| `ambiguous_name` | Two of the programs have this address. Give `module` |
+| `ambiguous_name` | Two of the programs have this address, or the frame has only an `offset` and there are several modules. Give `module` |
 | `ambiguous_space` | Two overlays share this address |
-| `not_searched` | The frame has no `offset` and no `address` |
+| `not_searched` | The frame has no `offset` and no `address`, or its text is not a hexadecimal number, such as `(nil)`. `unknown` shows the text |
 | `not_read`, `upstream_error` | The program could not be read. `unknown` also has a gap for the program |
 
 **The open program must be the file that crashed.** Another build has
