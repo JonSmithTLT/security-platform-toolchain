@@ -10,8 +10,9 @@ calls the Docker CLI and is the only one that does: the fuzzer asks it for a new
 (qa_protocol_handshake.py), and neither container gets the engine's socket.
 
 A target starts only when the fuzzer asks. Before a container is removed, its exit state and the end of its output are
-kept. Every container has labels that name its job and the lock of the command that made it. Only containers with these
-labels are ever removed, each with its anonymous volumes. Images, named volumes and bind mounts are never touched.
+kept. Every container has a name of SPT's own, and labels that name its job and the lock of the command that made it.
+Only containers with both are ever removed, each with its anonymous volumes. Images, named volumes and bind mounts are
+never touched.
 """
 
 from __future__ import annotations
@@ -227,6 +228,20 @@ def remove(container: str, volumes: list[str]) -> None:
         docker("volume", "rm", *left)
 
 
+def own_containers(lock: str = "", token: str = "[0-9a-f]{8}") -> list[tuple[str, dict[str, Any]]]:
+    """(role, facts) of the containers that SPT made, in the order in which they are removed.
+
+    The label is not enough: a copy that somebody made of a target with docker commit has it too. The name tells.
+    """
+    found = []
+    for container in docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock" + (f"={lock}" if lock else "")).split():
+        facts = facts_of(container)
+        name = re.fullmatch(f"/spt-qa-{token}-({'|'.join(ROLES)})", facts["Name"]) if facts is not None else None
+        if facts is not None and name is not None:
+            found.append((name[1], facts))
+    return sorted(found, key=lambda item: ROLES.index(item[0]))
+
+
 def cleanup(job: str = "") -> list[str]:
     """Remove the containers of commands that are gone. Returns a line for each one that is left alone.
 
@@ -236,9 +251,8 @@ def cleanup(job: str = "") -> list[str]:
     found = True
     while found:
         found, left = False, []
-        ids = docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock").split()
-        everything = [(item["Config"]["Labels"], item) for item in map(facts_of, ids) if item is not None]
-        for labels, facts in sorted(everything, key=lambda item: ROLES.index(item[0].get(f"{LABEL}.role", "holder"))):
+        for role, facts in own_containers():
+            labels = facts["Config"]["Labels"]
             lock, owner = Path(labels[f"{LABEL}.lock"]), labels.get(f"{LABEL}.job", "")
             name = f"{facts['Name'].lstrip('/')} of job {owner}"
             try:
@@ -255,7 +269,6 @@ def cleanup(job: str = "") -> list[str]:
                 continue
             try:
                 if lock.is_file():
-                    role = labels.get(f"{LABEL}.role", "")
                     output_end(facts["Id"], lock.parent / f"log-left-{role}.txt")
                     _add_line(lock.parent / handshake.STARTS_NAME, event="removed_after_a_kill", role=role,
                               was_running=facts["State"]["Running"], exit_code=facts["State"]["ExitCode"], oom=facts["State"]["OOMKilled"])
@@ -558,8 +571,8 @@ class Runner:
                 except (ValueError, OSError) as exc:
                     left.append(f"{role}: {exc}")
             # An engine call that was given up can still have made a container.
-            for container in docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock={self.dir / handshake.LOCK_NAME}").split():
-                remove(container, [])
+            for _role, facts in own_containers(str(self.dir / handshake.LOCK_NAME), self.token):
+                remove(facts["Id"], anonymous_volumes(facts))
         except (ValueError, OSError) as exc:
             left.append(str(exc))
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))

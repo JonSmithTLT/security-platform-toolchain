@@ -811,6 +811,11 @@ def test_the_identity_has_options_and_environment_but_not_the_holder(bench):
 # ---- what a killed command left ----
 
 
+OWN = {"dead": "spt-qa-dead0000-", "live": "spt-qa-11110000-", "lost": "spt-qa-10570000-"}
+USERS = ["users-copy", "users-image", "users-own"]
+LIVE = [OWN["live"] + role for role in ("fuzzer", "holder", "target")]
+
+
 def _dead_and_live(bench):
     dirs = {}
     for name in ("dead", "live"):
@@ -822,31 +827,47 @@ def _dead_and_live(bench):
         else:
             bench.lock = fd
         for role in ("holder", "target", "fuzzer"):
-            bench.make(f"{name}-{role}", role, dirs[name] / "lock")
-    bench.make("lost-target", "target", bench.base / "gone/runner/lock", job="lost")
+            bench.make(OWN[name] + role, role, dirs[name] / "lock")
+    bench.make(OWN["lost"] + "target", "target", bench.base / "gone/runner/lock", job="lost")
     bench.make("users-own", "", "", labelled=False)
+    # What docker commit makes of a target has its labels. An image can have any label.
+    bench.make("users-copy", "target", dirs["dead"] / "lock")
+    bench.make("users-image", "sidecar", dirs["dead"] / "lock")
     return dirs
 
 
 def test_cleanup_removes_only_what_a_dead_command_left(bench, capfd):
     dirs = _dead_and_live(bench)
     assert qpt.main(["cleanup"]) == 1  # something is left that it does not dare to remove
-    assert bench.left() == ["live-fuzzer", "live-holder", "live-target", "lost-target", "users-own"]
+    assert bench.left() == [OWN["lost"] + "target", *LIVE, *USERS]
     out = capfd.readouterr().out
-    assert "lost-target" in out and "cleanup --job lost" in out and "users-own" not in out
+    assert OWN["lost"] + "target" in out and "cleanup --job lost" in out and "users-" not in out
     assert [event["role"] for event in bench.events(dirs["dead"])] == ["fuzzer", "target", "holder"]
     assert (dirs["dead"] / "log-left-target.txt").read_text() == "output\n" and [path.name for path in dirs["live"].iterdir()] == ["lock"]
-    assert qpt.main(["cleanup", "--job", "other"]) == 1 and "lost-target" in bench.left()
+    assert qpt.main(["cleanup", "--job", "other"]) == 1 and OWN["lost"] + "target" in bench.left()
     assert qpt.main(["cleanup", "--job", "lost"]) == 0
-    assert bench.left() == ["live-fuzzer", "live-holder", "live-target", "users-own"]
+    assert bench.left() == [*LIVE, *USERS]
     os.close(bench.lock)
 
 
 def test_a_new_job_cleans_up_first_and_leaves_a_live_one_alone(bench):
     _dead_and_live(bench)
     assert bench.run(GO_ON) == 0
-    assert bench.left() == ["live-fuzzer", "live-holder", "live-target", "lost-target", "users-own"]
+    assert bench.left() == [OWN["lost"] + "target", *LIVE, *USERS]
     os.close(bench.lock)
+
+
+def test_a_copy_of_the_target_is_not_removed_at_the_end_of_the_job(bench):
+    play = '''
+import subprocess
+ask("reset", "first_start")
+labels = json.loads((target() / "facts.json").read_text())["Config"]["Labels"]
+words = [word for name, value in labels.items() for word in ("--label", f"{name}={value}")]
+subprocess.run(["docker", "create", "--name", "users-copy", *words, "copy:1"], check=True)
+ask("stop", "session_ended")
+report()
+'''
+    assert bench.run(play) == 0 and bench.left() == ["users-copy"]
 
 
 def test_a_container_that_cannot_be_removed_does_not_stop_the_others(bench, monkeypatch, capfd):
@@ -855,7 +876,8 @@ def test_a_container_that_cannot_be_removed_does_not_stop_the_others(bench, monk
     os.close(bench.lock)
     bench.save(stuck=["target"])
     assert qpt.main(["cleanup"]) == 1
-    assert bench.left() == ["dead-target", "live-target", "lost-target", "users-own"] and "does not remove" in capfd.readouterr().out
+    assert bench.left() == [OWN["lost"] + "target", OWN["live"] + "target", OWN["dead"] + "target", *USERS]
+    assert "does not remove" in capfd.readouterr().out
 
 
 def test_a_command_that_is_killed_is_cleaned_up_after(bench):
