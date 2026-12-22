@@ -1402,6 +1402,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
+    state: qa_protocol_record.CampaignState | None = None
     try:
       with log_path.open("x", encoding="utf-8") as log_stream:
         target_proc: subprocess.Popen[bytes] | None = None
@@ -1415,7 +1416,6 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
         session_started = False
         summary_data: dict[str, Any] = {}
         recorded: dict[str, Any] = {}
-        state: qa_protocol_record.CampaignState | None = None
         state_ended = False
 
         try:
@@ -1438,10 +1438,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if not 0 <= args.port <= 65535:
                 raise qa_tools.QAToolError("BAD_PORT", f"Invalid TCP port: {args.port}")
 
-            # Everything that gives a case number its meaning, or the target its identity.
+            # Everything that gives a case number its meaning, or the target its identity. Python without its patch
+            # level: a rebuilt image must be able to go on with a campaign.
             identity = {
                 "protocol": args.protocol, "mode": args.mode, "script_sha256": script_sha256,
-                "boofuzz_version": _pkg_version("boofuzz"), "python": platform.python_version(),
+                "boofuzz_version": _pkg_version("boofuzz"), "python": ".".join(platform.python_version_tuple()[:2]),
                 "transport": "tcp", "host": args.host, "port": args.port, "numbering": CASE_NUMBERING,
             }
             state = qa_protocol_record.CampaignState(

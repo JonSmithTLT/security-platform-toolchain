@@ -39,7 +39,7 @@ import qa_tools  # noqa: E402
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX files, locks and signals")
 
 IDENTITY = {
-    "protocol": "kv", "mode": "fault", "script_sha256": "ab" * 32, "boofuzz_version": "0.4.2", "python": "3.11.0",
+    "protocol": "kv", "mode": "fault", "script_sha256": "ab" * 32, "boofuzz_version": "0.4.2", "python": "3.11",
     "transport": "tcp", "host": "127.0.0.1", "port": 0, "numbering": 1,
 }
 LITERALS = ("bad reply: ", "no reply")
@@ -1205,6 +1205,68 @@ def test_a_file_system_without_locks_is_said_not_hidden(tmp_path, monkeypatch):
     job = Job(tmp_path, "a")
     assert job.state.lock == "unavailable" and job.state.lock_fd is None
     job.kill()
+
+
+def _directory_sync(monkeypatch, code):
+    """fsync of a directory answers with this error."""
+    real = os.fsync
+
+    def _fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(code, os.strerror(code))
+        real(fd)
+
+    monkeypatch.setattr(qpr.os, "fsync", _fsync)
+
+
+@pytest.mark.parametrize("code", [errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS])
+def test_a_file_system_that_cannot_sync_a_directory_is_good_enough(tmp_path, monkeypatch, code):
+    _directory_sync(monkeypatch, code)
+    job = Job(tmp_path, "a")
+    job.case(["no reply"])
+    counts, _copied = job.end()
+    assert job.store.error == "" and counts["failing_cases"][0]["evidence"]["file"]
+    assert saved(tmp_path)["last_stop_reason"] == "completed"
+
+
+def test_a_state_that_was_written_but_not_synced_is_still_closed(tmp_path, monkeypatch):
+    job = Job(tmp_path, "a")
+    job.case()
+    job.end()
+    with monkeypatch.context() as patch:
+        _directory_sync(patch, errno.EIO)
+        with pytest.raises(OSError, match="Input/output error"):
+            Job(tmp_path, "b")
+    # The file is in place and says that a job runs: the next one would call it killed.
+    assert saved(tmp_path)["last_stop_reason"] == "running"
+    state = qpr.CampaignState(state_dir=tmp_path / "state", work_dir=tmp_path, artifact_dir=tmp_path / "x", recording=True,
+                              max_bytes=1 << 30, artifact_max_bytes=1 << 30, job_id="c")
+    state.load(IDENTITY, resume=True)
+    state.recover(qpf.FailureGroups("kv", LITERALS))
+    with monkeypatch.context() as patch:
+        _directory_sync(patch, errno.EIO)
+        with pytest.raises(OSError, match="Input/output error"):
+            state.begin()
+    qa_protocol._close_state_after_an_error({"message": ""}, state, None, [], False)
+    assert saved(tmp_path)["last_stop_reason"] == "error" and saved(tmp_path)["job"] is None
+
+
+def test_a_late_error_marks_only_the_job_that_had_it(tmp_path):
+    for _ in range(2):
+        # A job that runs again under its old ID.
+        job = Job(tmp_path, "same")
+        job.case(["no reply"])
+        if job.state.carried:
+            break
+        job.kill()
+        (tmp_path / "out-same").rename(tmp_path / "out-first")
+    job.store.finish()
+    job.state.after_session(True, qpf.FailureGroups("kv", LITERALS))
+    job.state.ended("completed", json.loads(json.dumps(job.summary())))
+    job.state.failed_late()
+    job.state.release()
+    assert [(block["job_id"], block["reason"]) for block in saved(tmp_path)["unreported"]] == [
+        ("same", "killed"), ("same", "error")]
 
 
 # --------------------------------------------------------------------------------------------------

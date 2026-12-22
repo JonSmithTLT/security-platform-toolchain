@@ -102,6 +102,8 @@ _SEGMENT_DIR_RE = re.compile(r"seg-([0-9]{6,})")
 _PART_FILE_RE = re.compile(r"part-([0-9]{6,})\.spr")
 _STATE_TMP_RE = re.compile(re.escape(f".{STATE_NAME}.") + r"[A-Za-z0-9_]+\.tmp")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+# What a file system answers to a call that it does not have.
+_NOT_SUPPORTED = {errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EINVAL)}
 
 
 # --------------------------------------------------------------------------------------------------
@@ -320,9 +322,14 @@ def part_path(segments_dir: Path, segment: int, part: int) -> Path:
 
 
 def _sync_dir(path: Path) -> None:
+    """Make new and replaced names in a directory last, where its file system can do that."""
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
         os.fsync(fd)
+    except OSError as exc:
+        # Some network and FUSE file systems have no fsync for a directory. The files themselves are synced.
+        if exc.errno not in _NOT_SUPPORTED:
+            raise
     finally:
         os.close(fd)
 
@@ -1620,6 +1627,8 @@ class CampaignState:
         # Jobs whose failures this one reports for them, and this job's own block once it is known.
         self.carried: list[dict[str, Any]] = []
         self.block: dict[str, Any] | None = None
+        # What ended() added to the unreported jobs.
+        self._unreported: dict[str, Any] | None = None
         self.started = False
 
     # ---- before the campaign ----
@@ -1647,8 +1656,7 @@ class CampaignState:
                 raise qa_tools.QAToolError(
                     "STATE_BUSY", f"Another job, or the session of a job that was killed, still uses {self._lock_file.parent}"
                 ) from exc
-            if exc.errno not in (errno.ENOLCK, errno.ENOSYS, errno.EINVAL, getattr(errno, "ENOTSUP", errno.EINVAL),
-                                 errno.EOPNOTSUPP):
+            if exc.errno != errno.ENOLCK and exc.errno not in _NOT_SUPPORTED:
                 raise
             self.lock = "unavailable"
         else:
@@ -1820,8 +1828,9 @@ class CampaignState:
             checkpoint={"segment": at, "part": latest["next_part"] - 1 if latest is not None else 0,
                         "bytes": parts[-1]["bytes"] if parts and parts[-1]["n"] == latest["next_part"] - 1 else 0,
                         "seq": latest["last_record"] if latest is not None else 0, "case": None})
-        replace_json(self.state_file, self.doc)
+        # Before the write: it can put the file in place and then fail, and this job must then end what it says.
         self.started = True
+        replace_json(self.state_file, self.doc)
 
     def plan(self, path: Path, start: dict[str, Any]) -> None:
         """What the session child needs to write the records and the state."""
@@ -1879,7 +1888,8 @@ class CampaignState:
                      **{name: counts[name] for name in ("test_case_count", "failure_count", "failure_groups", "failing_cases")}}
             block["reason"] = "error" if stop_reason == "error" else "killed"
             block["failing_cases"] = block["failing_cases"][:MAX_FAILING_CASES]
-            doc["unreported"] = [*self.carried, *([block] if block["test_case_count"] or block["failure_count"] else [])]
+            self._unreported = block if block["test_case_count"] or block["failure_count"] else None
+            doc["unreported"] = [*self.carried, *([block] if self._unreported is not None else [])]
         else:
             doc["unreported"] = list(self.carried)
         while len(doc["unreported"]) > MAX_UNREPORTED_JOBS:
@@ -1903,9 +1913,8 @@ class CampaignState:
 
     def failed_late(self) -> None:
         """This job ended in an error after its session was saved as ended well: it did not report its failures."""
-        for block in self.doc["unreported"]:
-            if block["job_id"] == self.job_id:
-                block["reason"] = "error"
+        if self._unreported is not None:
+            self._unreported["reason"] = "error"
         self.doc["last_stop_reason"] = "error"
         self._save()
 

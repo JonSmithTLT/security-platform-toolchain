@@ -885,6 +885,31 @@ def test_a_used_artifacts_dir_still_ends_with_an_error_heartbeat(tmp_path, monke
     assert beats[0]["state"] == "error" and "ARTIFACTS_DIR" in beats[0]["message"]
 
 
+def test_an_error_before_the_job_log_opens_is_the_one_that_is_shown(tmp_path, monkeypatch, fake_child, capsys):
+    real = Path.open
+
+    def _open(self, *args, **kwargs):
+        if self.name == "protocol-fuzzing.log":
+            raise OSError(28, "No space left on device")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _open)
+    monkeypatch.setenv("JOB_ID", "unit-proto-full")
+    art = tmp_path / "art"
+    art.mkdir()
+    assert qa_protocol.main(["run", "--artifacts-dir", str(art), "--builtin-benign"]) == 1
+    assert "No space left on device" in capsys.readouterr().err
+
+
+def test_a_new_patch_level_of_python_does_not_refuse_a_resume(tmp_path, monkeypatch, fake_child):
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    for version, rc in ((("3", "11", "4"), 0), (("3", "11", "9"), 0), (("3", "12", "0"), 1)):
+        monkeypatch.setattr(qa_protocol.platform, "python_version_tuple", lambda version=version: version)
+        assert _run(tmp_path, monkeypatch, flags)[0] == rc
+
+
 def test_an_unexpected_error_still_ends_with_an_error_heartbeat(tmp_path, monkeypatch, fake_child):
     def _broken(_path):
         raise RuntimeError("summary reader broke")
