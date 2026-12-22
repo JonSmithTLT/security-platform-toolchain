@@ -13,7 +13,7 @@ the result. Do not attempt to extract rows from diagnostic text.
 
 ```json
 {
-  "schema": "spt.tool-result/1",
+  "schema": "spt.tool-result/2",
   "tool": "functions",
   "kind": "function",
   "status": "ok",
@@ -58,7 +58,17 @@ program together with that server ID and repository. A folder name like
 | `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and named fields with byte offsets, sizes and types |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
-the exact keys and types per operation. Successful `open_program`,
+the exact keys and types per operation. Reader candidate `0.5.0-dev.1`
+steps the `schema` value from `spt.tool-result/1` to
+`spt.tool-result/2`. It added `reason` and `session` to `error`, the
+`truncated` status for `repositories` and `browse` with MCP `isError`
+false, and errors that keep the session. A caller written for `/1` can
+misread these results, so it must accept `/2` on purpose. Check `status`
+as well as `isError`, and read `session` to know whether to reopen.
+Take each tool's `outputSchema` from `tools/list` in every session
+instead of keeping a copy. The
+[migration guide](../../MIGRATING-1.0.md#ghidra-reader-results) lists
+what changed. Successful `open_program`,
 `functions`, `defined_data` and `struct_layout` results include `source`.
 Only `functions` and `defined_data` have a non-null `page` on success,
 including an empty page. An empty `struct_layout` means this lookup did
@@ -81,6 +91,7 @@ describes the limits of this selection.
 |---|---|
 | `ok` | Accept the validated rows. Follow `next_offset` on either paged route. |
 | `empty` | Accept a complete zero-row result. An offset past the end says nothing about earlier pages. |
+| `truncated` | Only `repositories` and `browse`, which cannot page. Upstream cut the list short. The rows are real, but the list is not complete and its total is unknown. Never treat it as complete. |
 | `partial` | Discard this read. Keep the last complete snapshot. |
 | `error` | Stop and handle `error.code`. Keep the last complete snapshot. |
 
@@ -94,11 +105,56 @@ echoes the request. Follow only `next_offset`. A non-null value must equal
 the requested offset plus the row count and advance. Only JSON null ends
 the scan. Require the exact promised total at the end.
 
+A `truncated` result has this page and no error:
+
+```json
+{"returned": 2, "total": null, "truncated_by": "upstream"}
+```
+
 Function addresses must increase numerically across pages. For defined
 data, check increasing numeric addresses **within each block** across the
 page chain. Different blocks may reuse an address. Cite the source, block
 and address together. The [saved function export](../tasks/ghidra-export.md)
 does not include the two optional data routes.
+
+## What an error says
+
+`error.code` keeps its meaning. An error returned by a tool call adds
+`session`, and can add `reason`:
+
+- `session` is `open` when later calls in the same session still work,
+  and `ended` when every later call gets `SESSION_ENDED`. Every error
+  from a tool call has it, including the `struct_layout` refusals
+  (`TYPE_MATCH_LIMIT`, `AMBIGUOUS_TYPE`, `UNSUPPORTED_TYPE`,
+  `UNSUPPORTED_LAYOUT`), which are always `open`. A CLI error line
+  for a reader that failed before or outside a call, such as
+  `CONFIG_INVALID` or `BACKEND_FAILED`, has no `session` key: there is
+  no session to keep.
+- `reason` is a fixed sub-code from the list in the
+  [schema factory](../../commands/ghidra_reader/responses.py), such as
+  `mcp_tool_error`, `provider_error`, `provider_status`,
+  `provider_timeout`, `upstream_truncated`, `response_too_large`,
+  `invalid_json`, `validation_failed`, `connection_reset` or
+  `timeout_exception`. It never holds upstream, Java or bridge text.
+
+```json
+{"code": "UPSTREAM_FAILED", "reason": "mcp_tool_error", "session": "open"}
+```
+
+The session stays open after an error in one answered reply, if every
+open program still matches its pinned saved revision when the reader
+checks again. A timeout, a timeout status from upstream, a lost
+connection, an unknown failure or a failed recheck ends it. So does any
+error from the upstream step that opens the project, opens a program or
+closes a program, whether the call failed or its reply failed a check,
+because the reader cannot tell whether that change happened or will
+still happen. An input or
+handle error, such as `INVALID_ARGUMENT`, never ends it. Older readers
+send `spt.tool-result/1` and no `session` key. There, every code
+except the input and handle errors and the `struct_layout` refusals
+ended the session.
+
+## How the reader checks upstream replies
 
 The [upstream decoder](../../commands/ghidra_reader/wire.py) accepts
 one logical object up to 8 MiB. It rejects conflicting representations,
@@ -106,5 +162,21 @@ recursive string encodings, duplicate JSON keys, per-row errors, wrong
 types, short pages, unexpected detail keys and mismatched entry points.
 It is strict because an older bridge could report an error inside a
 string result while `isError` stayed false.
-The [decoder cases](../../tests/test_ghidra_wire.py) and
-[result examples](../../tests/test_ghidra_responses.py) run offline.
+
+When upstream marks a whole reply as cut short (`truncated`,
+`truncation`, or a `partial`, `incomplete` or `truncated` status), or a
+reply is over 8 MiB, the [reader asks again in smaller
+pieces](../../commands/ghidra_reader/rebatch.py): pages in pieces of 20
+rows or fewer, down to one row, and function batches in halves, down to
+one address. It checks the pieces against each other and returns the
+whole requested page. If one row or one address is still cut short, the
+call fails with reason `upstream_truncated` (or `response_too_large`
+when it is over 8 MiB) and the session stays open. The code stays what
+it was before: `UPSTREAM_FAILED` when upstream said so through its
+status, `INCONSISTENT_RESULT` for the other marks and for a reply that
+is too large. A mark inside a row is a `nested_marker` and is not asked
+again.
+
+The [decoder cases](../../tests/test_ghidra_wire.py),
+[result examples](../../tests/test_ghidra_responses.py) and
+[error cases](../../tests/test_reader_errors.py) run offline.

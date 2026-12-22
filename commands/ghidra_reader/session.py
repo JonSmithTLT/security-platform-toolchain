@@ -2,11 +2,43 @@
 
 import asyncio
 import secrets
+from contextlib import contextmanager
 from posixpath import basename
 
-from . import definitions, diagnostics, routes, saved, wire
+from . import definitions, diagnostics, rebatch, routes, saved, wire
 from .config import ReaderError, require
 from .responses import response
+
+
+# Input or handle errors. Nothing upstream changed, so the session goes on.
+_SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
+         "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "SESSION_ENDED"}
+# Errors in one answered reply. The session goes on if a recheck of every
+# open program passes afterwards.
+_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE"}
+
+
+def _classify(exc):
+    """Return the public code, a fixed reason and whether upstream answered the call.
+
+    Timeouts, lost connections and unknown exceptions leave upstream state
+    unknown, so they end the session.
+    """
+    if isinstance(exc, ReaderError):
+        code = str(exc)
+        return code, "validation_failed" if code == "INCONSISTENT_RESULT" else None, code in _ITEM
+    if isinstance(exc, TimeoutError):
+        return "TIMEOUT", diagnostics.reason(exc), False
+    if isinstance(exc, wire.ProtocolError):
+        # A cut status and a cut flag keep their old codes but share one reason,
+        # so a caller can tell a cut reply from a failure.
+        reason = "upstream_truncated" if exc.cut else diagnostics.reason(exc)
+        code = "UPSTREAM_FAILED" if str(exc) in ("UPSTREAM_ERROR", "TOOL_ERROR") else "INCONSISTENT_RESULT"
+        # A provider timeout marker cannot tell whether the work stopped.
+        return code, reason, reason != "provider_timeout"
+    if isinstance(exc, (ValueError, KeyError, IndexError, TypeError, AttributeError)):
+        return "INCONSISTENT_RESULT", "validation_failed", True
+    return "UPSTREAM_FAILED", diagnostics.reason(exc), False
 
 
 def _source(server, program):
@@ -63,7 +95,8 @@ class Reader:
     def __init__(self, upstream, server, *, with_data=False):
         self.tools = routes.available(with_data)
         self.data_boundary = {}
-        self.client = upstream
+        # Re-asks smaller when upstream cuts a paged or batched reply short.
+        self.client = rebatch.Smaller(upstream)
         self.server = server
         self.project = None
         self.opened = {}
@@ -94,43 +127,72 @@ class Reader:
                 closed = await self.client.call("close_project")
                 require(closed["closed"] == self.project, "CLOSE_FAILED")
 
+    @contextmanager
+    def _changing(self):
+        """Wrap a call that changes upstream state, and the checks on its reply.
+
+        That is open_project, open_program or close_program. After any error
+        there, even an answered one or a reply that fails a check, the reader
+        cannot tell whether the change happened or will still happen, so the
+        session ends.
+        """
+        try:
+            yield
+        except BaseException:
+            self.stopped = True
+            raise
+
     async def _open(self, repository, program_path, revision):
         path = program_path
         require(self.project in (None, repository), "OTHER_REPOSITORY")
         require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
                     for p in self.opened.values()), "DUPLICATE_NAME")
         require(len(self.opened) < 2, "PROGRAM_LIMIT")
-        require(repository in await saved.repositories(self.client), "REPOSITORY_NOT_FOUND")
+        await saved.visible(self.client, repository)
         await saved.revision(self.client, repository, path, revision)
         if self.project is None:
-            project = await self.client.call("open_project", path=self.client.project_url(repository))
-            self.project = repository
-            require(project["project"] == project["repository"] == repository and project["shared"] is True,
-                    "PROGRAM_MISMATCH")
+            with self._changing():
+                project = await self.client.call("open_project", path=self.client.project_url(repository))
+                self.project = repository
+                require(project["project"] == project["repository"] == repository and project["shared"] is True,
+                        "PROGRAM_MISMATCH")
         await saved.verify_open(self.client, self.opened.values())
         await saved.working_copy(self.client, repository, path, revision)
-        data = await self.client.call("open_program", path=path, auto_analyze=False)
-        require(data["path"] == path and data["name"] == basename(path), "PROGRAM_MISMATCH")
-        require(data["read_only"] is True and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
-        total = data["function_count"]
-        require(type(total) is int and 0 <= total <= 2147483647)
+        with self._changing():
+            data = await self.client.call("open_program", path=path, auto_analyze=False)
+            require(data["path"] == path and data["name"] == basename(path), "PROGRAM_MISMATCH")
+            require(data["read_only"] is True and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
+            total = data["function_count"]
+            require(type(total) is int and 0 <= total <= 2147483647)
         handle = secrets.token_hex(16)
         program = dict(program_id=handle, repository=repository, program_path=path,
                        revision=revision, function_count=total, read_only=True)
         self.opened[handle] = program
-        await saved.verify_open(self.client, self.opened.values())
-        metadata = await self.client.call("get_metadata", program=path)
-        require(metadata["program_name"] == basename(path) and saved.count(metadata["function_count"], total),
-                "PROGRAM_MISMATCH")
-        program.update(await _coverage(self.client, path, total))
-        await saved.confirm(self.client, program)
+        try:
+            await saved.verify_open(self.client, self.opened.values())
+            metadata = await self.client.call("get_metadata", program=path)
+            require(metadata["program_name"] == basename(path)
+                    and saved.count(metadata["function_count"], total), "PROGRAM_MISMATCH")
+            program.update(await _coverage(self.client, path, total))
+            await saved.confirm(self.client, program)
+        except Exception as exc:
+            # The caller never got this handle. After an answered error, close
+            # the program without saving so the session can go on without it.
+            if _classify(exc)[2]:
+                try:
+                    with diagnostics.validating():
+                        await self._close(handle)
+                except Exception:
+                    self.stopped = True
+            raise
         return response("open_program", [program], source=_source(self.server, program))
 
     async def _close(self, program_id):
         program = self.opened[program_id]
-        closed = await self.client.call("close_program", name=program["program_path"], save=False)
-        require(saved.count(closed["closed_count"], 1)
-                and closed.get("name", program["program_path"]) == program["program_path"], "CLOSE_FAILED")
+        with self._changing():
+            closed = await self.client.call("close_program", name=program["program_path"], save=False)
+            require(saved.count(closed["closed_count"], 1)
+                    and closed.get("name", program["program_path"]) == program["program_path"], "CLOSE_FAILED")
         del self.opened[program_id]
         self.boundary.pop(program_id, None)
         self.data_boundary.pop(program_id, None)
@@ -168,16 +230,18 @@ class Reader:
             except ReaderError as exc:
                 if str(exc) not in {"TYPE_MATCH_LIMIT", "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT"}:
                     raise
-                result = response(tool, source=source, error=str(exc))
+                result = response(tool, source=source, error=str(exc), session="open")
         await saved.confirm(self.client, program)
         await saved.verify_open(self.client, self.opened.values())
         return result
 
     async def _invoke(self, tool, arguments):
         if tool == "repositories":
-            return response(tool, [{"repository": name} for name in await saved.repositories(self.client)])
+            names, cut = await saved.repository_list(self.client)
+            return response(tool, [{"repository": name} for name in names], truncated=cut is not None)
         if tool == "browse":
-            return response(tool, await saved.browse(self.client, **arguments))
+            rows, cut = await saved.browse(self.client, **arguments)
+            return response(tool, rows, truncated=cut is not None)
         if tool == "open_program":
             return await self._open(**arguments)
         if tool == "programs":
@@ -205,21 +269,35 @@ class Reader:
                 with diagnostics.validating():
                     return await self._invoke(tool, arguments)
             except ReaderError as exc:
-                code = str(exc)
-                if code in {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
-                            "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "SESSION_ENDED"}:
-                    return response(tool, error=code)
+                if str(exc) in _SOFT:
+                    return response(tool, error=str(exc), session="ended" if self.stopped else "open")
+                failure = exc
             except asyncio.CancelledError:
                 self.stopped = True
                 raise
-            except TimeoutError:
-                code = "TIMEOUT"
-            except wire.ProtocolError as exc:
-                code = "UPSTREAM_FAILED" if str(exc) in ("UPSTREAM_ERROR", "TOOL_ERROR") else "INCONSISTENT_RESULT"
-            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-                code = "INCONSISTENT_RESULT"
-            except Exception:
-                code = "UPSTREAM_FAILED"
-            # A cancelled or ambiguous read may have changed upstream session state.
+            except Exception as exc:
+                failure = exc
+            code, reason, answered = _classify(failure)
+            # A cancelled or ambiguous read may have changed upstream session
+            # state. So may an answered one, unless every open program still
+            # matches its pinned saved revision.
+            if answered and not self.stopped:
+                await self._recheck()
+            else:
+                self.stopped = True
+            return response(tool, error=code, reason=reason, session="ended" if self.stopped else "open",
+                            partial=tool in ("functions", "defined_data"))
+
+    async def _recheck(self):
+        if self.project is None:
+            return
+        try:
+            with diagnostics.validating():
+                await saved.verify_open(self.client, self.opened.values())
+                for program in self.opened.values():
+                    await saved.confirm(self.client, program)
+        except asyncio.CancelledError:
             self.stopped = True
-            return response(tool, error=code, partial=tool in ("functions", "defined_data"))
+            raise
+        except Exception:
+            self.stopped = True

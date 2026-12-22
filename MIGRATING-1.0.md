@@ -2,9 +2,10 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, five images
-replaced by file jobs, and GitNexus's removal with no replacement. A file
-job is a command that runs on ordinary files with CPython 3.11 and the
-reporting wheels. It needs no container.
+replaced by file jobs, GitNexus's removal with no replacement, and the
+Ghidra reader's new result schema. A file job is a command that runs on
+ordinary files with CPython 3.11 and the reporting wheels. It needs no
+container.
 
 The guide grows as more changes land on `main`.
 
@@ -135,3 +136,33 @@ and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 4 and
 the `report-directory` file job is revision 2.
+
+## Ghidra reader results
+
+Reader candidate `0.5.0-dev.1` steps the MCP result schema from
+`spt.tool-result/1` to `spt.tool-result/2`. Earlier readers still return
+`/1`. See [structured results](docs/contributing/ghidra-results.md).
+
+| Change | Before `0.5.0-dev.1` | From `0.5.0-dev.1` |
+|---|---|---|
+| `schema` value | `spt.tool-result/1` | `spt.tool-result/2` |
+| `error` keys | `code` only | `code`, `session` (`open` or `ended`) and, on some errors, `reason`, a fixed sub-code |
+| Session after an error | Most errors ended it | Some errors keep it, for example an answered upstream error on a read route or a program with more than one address space |
+| `repositories` or `browse` list cut short upstream | An error | Status `truncated` with MCP `isError` false, the rows that came back and page `{"returned": N, "total": null, "truncated_by": "upstream"}` |
+| `defined_data` past 4,096 blocks | `DATA_BLOCK_LIMIT` | Pages through every block. `DATA_BLOCK_LIMIT` is no longer returned |
+| Local `analyze` | No timeout field | `analysis_timed_out` |
+
+**Later rows go here.** Add a row when a reader change on `main` changes
+these results.
+
+What a caller must do:
+
+- **Accept `/2`.** A caller that only accepts `spt.tool-result/1` stops
+  working.
+- **Check `status`, not only `isError`.** A `truncated` list is not
+  complete. Never treat it as complete.
+- **Read `session`.** Reopen programs only when it is `ended`.
+- **Take `outputSchema` from `tools/list` in every session.** A kept copy
+  of an older schema rejects the new keys and status.
+
+To roll back, go back to the previous reader delivery. It returns `/1`.

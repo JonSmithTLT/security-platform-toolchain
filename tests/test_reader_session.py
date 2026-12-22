@@ -239,17 +239,29 @@ def test_require_pinned_saved_read_only_revision(fault):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("fault", ["count", "wrong_program", "wrong_detail", "identity"])
-def test_incomplete_or_misdirected_page_returns_no_rows(fault):
+# A bad reply about the same program keeps the session once the program
+# rechecks. A reply naming another program ends it.
+@pytest.mark.parametrize("fault,session", [
+    ("count", "open"), ("wrong_program", "ended"), ("wrong_detail", "ended"), ("identity", "open"),
+])
+def test_incomplete_or_misdirected_page_returns_no_rows(fault, session):
     async def exercise():
         station = Station()
         async with Reader(station, server="example") as reader:
             handle = await open_saved(reader, FIRST)
             station.queries.clear()
             station.fault = fault
-            rejected(await reader.dispatch("functions", page(handle)))
+            result = await reader.dispatch("functions", page(handle))
+            rejected(result)
+            assert result["error"]["session"] == session and reader.stopped is (session == "ended")
             assert station.queries
-            assert (await reader.dispatch("programs", {}))["error"]["code"] == "SESSION_ENDED"
+            station.fault = None
+            after = await reader.dispatch("programs", {})
+            if session == "ended":
+                assert after["error"] == {"code": "SESSION_ENDED", "session": "ended"}
+            else:
+                assert after["status"] == "ok"
+                assert (await reader.dispatch("functions", page(handle)))["status"] == "ok"
 
     asyncio.run(exercise())
 
@@ -404,8 +416,11 @@ def test_multiple_address_spaces_close_the_program_without_exposing_it():
         async with Reader(station, server="example") as reader:
             result = await reader.dispatch("open_program", selector())
             rejected(result)
-            assert result["error"]["code"] == "UNSUPPORTED_ADDRESS_SPACE" and result["source"] is None
-            assert (await reader.dispatch("programs", {}))["error"]["code"] == "SESSION_ENDED"
+            assert result["error"] == {"code": "UNSUPPORTED_ADDRESS_SPACE", "session": "open"}
+            assert result["source"] is None
+            # A soft refusal: the session goes on without the program.
+            assert (await reader.dispatch("programs", {}))["status"] == "empty"
+            assert station.closed == [(FIRST, False)] and not station.opened
         # The program was opened upstream before the check. It is closed once, without saving.
         assert station.closed == [(FIRST, False)]
 

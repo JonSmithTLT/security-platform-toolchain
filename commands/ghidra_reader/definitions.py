@@ -1,10 +1,11 @@
 """Optional reads of saved listing entries and unambiguous C structure layouts."""
 
+import hashlib
 from posixpath import basename
 
 from . import saved
 from .config import require
-from .responses import advance_blocks, response
+from .responses import response
 
 
 def _page(reply, key, path, offset, limit):
@@ -18,7 +19,12 @@ def _page(reply, key, path, offset, limit):
 
 
 async def listing(client, source, previous, offset, limit):
-    """Validate one bounded page. Keep only a high-water mark per block for consecutive reads."""
+    """Validate one bounded page against the address cursors from the previous page.
+
+    Each block keeps one cursor: the highest address read in it. A cursor is
+    keyed by a fixed-size digest of the block name, so a chain can cross any
+    number of blocks. A chain that restarts at another offset starts afresh.
+    """
     path = source["program_path"]
     page = await client.call("list_program_items", program=path, kind="data_items", offset=offset, limit=limit)
     rows, total = _page(page, "items", path, offset, limit)
@@ -30,10 +36,25 @@ async def listing(client, source, previous, offset, limit):
         "offset": offset, "limit": limit, "returned": len(rows), "total": total,
         "next_offset": end if end < total else None,
     })
-    high = previous[2] if previous is not None and previous[1] == offset else {}
-    high = advance_blocks(high, rows)
-    require(len(high) <= 4096, "DATA_BLOCK_LIMIT")
-    return result, (total, end, high)
+    # Update the cursors in place, so a page costs only its own rows. If the
+    # page fails, put back the few cursors it touched.
+    cursors = previous[2] if previous is not None and previous[1] == offset else {}
+    undo = {}
+    try:
+        for row in rows:
+            key = hashlib.blake2b(row["block"].encode("utf-8", "surrogatepass"), digest_size=16).digest()
+            address = int(row["address"], 16)
+            require(address > cursors.get(key, -1))
+            undo.setdefault(key, cursors.get(key))
+            cursors[key] = address
+    except BaseException:
+        for key, address in undo.items():
+            if address is None:
+                del cursors[key]
+            else:
+                cursors[key] = address
+        raise
+    return result, (total, end, cursors)
 
 
 async def layout(client, source, name):

@@ -7,12 +7,23 @@ import re
 _MAX_BYTES = 8 * 1024 * 1024
 
 
+_CUT_STATUS = {"partial", "incomplete", "truncated"}
+_CUT_KEYS = ("truncated", "truncation")
+
+
 class ProtocolError(ValueError):
     """The response cannot be used as evidence. Messages contain only fixed codes."""
 
-    def __init__(self, *args, reason=None):
+    def __init__(self, *args, reason=None, value=None):
         super().__init__(*args)
         self.reason = reason
+        # Set only for a reply that is valid apart from a top-level mark saying it
+        # was cut short. The value has the marks removed. It is never complete.
+        self.value = value
+
+    @property
+    def cut(self):
+        return self.value is not None
 
 
 def _unique_object(pairs):
@@ -48,8 +59,9 @@ def _check_tree(value, *, nested=False):
         try:
             _check_object(value)
         except ProtocolError as exc:
-            if nested and str(exc) == "UPSTREAM_ERROR":
-                raise ProtocolError("UPSTREAM_ERROR", reason="nested_marker") from None
+            # A mark inside a row cannot be fixed by asking for fewer rows.
+            if nested and str(exc) in ("UPSTREAM_ERROR", "TRUNCATED_RESULT"):
+                raise ProtocolError(str(exc), reason="nested_marker") from None
             raise
         for key, item in value.items():
             if type(key) is not str:
@@ -68,19 +80,44 @@ def _bounded(text):
     return text
 
 
+def _top_cut(obj):
+    """Return the error for a reply marked at its top level as cut short, else None."""
+    status = obj.get("status", "")
+    if type(status) is str and status.strip().casefold() in _CUT_STATUS:
+        # Same code and reason as before. Only the attached value is new.
+        return ProtocolError("UPSTREAM_ERROR", reason="provider_status")
+    if obj.get("truncated", False) is not False or obj.get("truncation"):
+        return ProtocolError("TRUNCATED_RESULT", reason="upstream_truncated")
+    return None
+
+
 def _canonical(obj):
+    """Return the canonical text, a top-level cut error or None, and the checked body."""
     if type(obj) is not dict:
         raise ProtocolError("EXPECTED_OBJECT")
     if obj.keys() == {"result"} and type(obj["result"]) is str:
         raise ProtocolError("STRING_WRAPPER")
-    _check_tree(obj)
-    return _bounded(json.dumps(
+    cut = _top_cut(obj)
+    body = obj
+    if cut is not None:
+        body = {key: value for key, value in obj.items() if key not in _CUT_KEYS}
+        if cut.reason == "provider_status":
+            del body["status"]
+    # Any other mark, at the top or in a row, wins over the cut.
+    _check_tree(body)
+    text = _bounded(json.dumps(
         obj, sort_keys=True, allow_nan=False, ensure_ascii=False, separators=(",", ":")
     ))
+    return text, cut, body
 
 
 def decode_result(result) -> dict:
-    """Accept one object, with at most one equivalent legacy text block."""
+    """Accept one object, with at most one equivalent legacy text block.
+
+    A reply marked at its top level as cut short raises a ProtocolError
+    whose value holds the rest of the reply. Callers that cannot use part
+    of a reply let it propagate, as before.
+    """
     flag = getattr(result, "isError", None)
     if flag is not False:
         raise ProtocolError("TOOL_ERROR", reason="mcp_tool_error" if flag is True else "invalid_envelope")
@@ -91,24 +128,27 @@ def decode_result(result) -> dict:
 
     try:
         if not blocks:
-            _canonical(structured)
-            return structured
-        block = blocks[0]
-        text = getattr(block, "text", None)
-        if getattr(block, "type", None) != "text" or type(text) is not str:
-            raise ProtocolError("INVALID_CONTENT")
-        decoded = json.loads(_bounded(text), object_pairs_hook=_unique_object)
-        representation = _canonical(decoded)
-        if structured is None:
-            return decoded
-        # Ordinary Python equality equates 1, 1.0 and True.
-        if _canonical(structured) != representation:
-            raise ProtocolError("CONFLICTING_CONTENT")
-        return structured
+            _, cut, body = _canonical(structured)
+        else:
+            block = blocks[0]
+            text = getattr(block, "text", None)
+            if getattr(block, "type", None) != "text" or type(text) is not str:
+                raise ProtocolError("INVALID_CONTENT")
+            decoded = json.loads(_bounded(text), object_pairs_hook=_unique_object)
+            representation, cut, body = _canonical(decoded)
+            if structured is not None:
+                # Ordinary Python equality equates 1, 1.0 and True.
+                other, cut, body = _canonical(structured)
+                if other != representation:
+                    raise ProtocolError("CONFLICTING_CONTENT")
     except ProtocolError:
         raise
     except (ValueError, TypeError, OverflowError, RecursionError):
         raise ProtocolError("INVALID_JSON") from None
+    if cut is not None:
+        cut.value = body
+        raise cut
+    return body
 
 
 def _check_counts(response, **expected):
