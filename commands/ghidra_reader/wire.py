@@ -151,6 +151,40 @@ def decode_result(result) -> dict:
     return body
 
 
+def _finite(_):
+    raise ProtocolError("INVALID_JSON")
+
+
+def decode_value(result):
+    """Return the JSON value of one reply, for a caller that checks every key itself.
+
+    The value can be a list, and it can hold errors inside rows and marks
+    that say it was cut short. The research decoders name each of those. A
+    mark that says the whole call failed is refused here, as above. The
+    pinned bridge sends one text block and no structured content.
+    """
+    flag = getattr(result, "isError", None)
+    if flag is not False:
+        raise ProtocolError("TOOL_ERROR", reason="mcp_tool_error" if flag is True else "invalid_envelope")
+    blocks = getattr(result, "content", None)
+    if type(blocks) is not list or len(blocks) != 1 or getattr(result, "structuredContent", None) is not None:
+        raise ProtocolError("INVALID_CONTENT")
+    text = getattr(blocks[0], "text", None)
+    if getattr(blocks[0], "type", None) != "text" or type(text) is not str:
+        raise ProtocolError("INVALID_CONTENT")
+    try:
+        value = json.loads(_bounded(text), object_pairs_hook=_unique_object, parse_constant=_finite)
+        # An escaped lone surrogate parses, but no client could be sent it.
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except ProtocolError:
+        raise
+    except (ValueError, RecursionError):
+        raise ProtocolError("INVALID_JSON") from None
+    if type(value) is dict:
+        _check_object({key: item for key, item in value.items() if key not in _CUT_KEYS})
+    return value
+
+
 def _check_counts(response, **expected):
     _check_object(response)
     for field, count in expected.items():
