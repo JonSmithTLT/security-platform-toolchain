@@ -16,7 +16,7 @@ _SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM
          "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "SESSION_ENDED"}
 # Errors in one answered reply. The session goes on if a recheck of every
 # open program passes afterwards.
-_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", "CURSOR_STALE"}
+_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", *research_tools.REFUSALS}
 
 
 def _classify(exc):
@@ -97,13 +97,16 @@ class Reader:
         self.research = research
         self.tools = routes.available(with_data)
         if research:
-            self.tools = {**self.tools, **{name: (tool.description, tool.inputs)
-                                           for name, tool in research_tools.TOOLS.items()}}
+            # Written so that a research tool with the name of another tool is a TypeError.
+            self.tools = dict(**self.tools, **{name: (tool.description, tool.inputs)
+                                               for name, tool in research_tools.TOOLS.items()})
         # The change token of each open program, read only with research on.
         self.tokens = {}
         self.data_boundary = {}
         # Nested type lookups per handle. A handle reads one saved revision.
         self.types = {}
+        # What the research tools keep, per handle.
+        self.kept = {}
         self.upstream = upstream
         # Re-asks smaller when upstream cuts a paged or batched reply short.
         self.client = rebatch.Smaller(upstream)
@@ -224,6 +227,7 @@ class Reader:
         self.boundary.pop(program_id, None)
         self.data_boundary.pop(program_id, None)
         self.types.pop(program_id, None)
+        self.kept.pop(program_id, None)
         self.tokens.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
         # Not its token: a read of a closed program would open it again.
@@ -278,12 +282,21 @@ class Reader:
         """Run one research tool, with the identity checks around it for every program it touches."""
         require(self.opened, "UNKNOWN_PROGRAM")
         await saved.verify_open(self.client, self.opened.values())
-        call = research_tools.Call(self.upstream, self.server, self.opened, self._unmoved)
-        found = await research_tools.TOOLS[tool].run(call, **arguments)
+        call = research_tools.Call(self.upstream, self.server, self.opened, self.kept, self._unmoved)
+        try:
+            found = await research_tools.TOOLS[tool].run(call, **arguments)
+        except ReaderError as exc:
+            # Dispatch checks nothing after an input error, and the tool may have read before it.
+            if str(exc) in _SOFT:
+                await self._settled(call)
+            raise
+        await self._settled(call)
+        return research_tools.response(tool, call, arguments, **found)
+
+    async def _settled(self, call):
         for program in call.touched.values():
             await self._confirm(program)
         await saved.verify_open(self.client, self.opened.values())
-        return research_tools.response(tool, call, arguments, **found)
 
     async def _invoke(self, tool, arguments):
         if tool == "repositories":
@@ -339,8 +352,10 @@ class Reader:
             # matches its pinned saved revision.
             if answered and not self.stopped:
                 await self._recheck()
-                # A kept type search may hold the reply that failed. Ask again next time.
-                self.types.clear()
+                if code not in research_tools.REFUSALS:
+                    # What was kept may hold the reply that failed. Ask again next time.
+                    self.types.clear()
+                    self.kept.clear()
             else:
                 self.stopped = True
             cut = {"partial": True} if tool in ("functions", "defined_data") else {}

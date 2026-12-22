@@ -24,9 +24,11 @@ DEFAULT = "4d60a869bdef80c28f5c798270712cf75f639331a9775e8305899e10958f15e8"
 TEXT = {"type": "string"}
 
 
-def block(value):
-    return SimpleNamespace(isError=False, structuredContent=None,
-                           content=[SimpleNamespace(type="text", text=json.dumps(value))])
+def block(route, value):
+    """A reply, or a failed call if the value is upstream's text."""
+    failed = type(value) is str
+    text = f"Error executing tool {route}: {value}" if failed else json.dumps(value)
+    return SimpleNamespace(isError=failed, structuredContent=None, content=[SimpleNamespace(type="text", text=text)])
 
 
 class Lab(Station):
@@ -48,7 +50,7 @@ class Lab(Station):
     async def read(self, route, /, **kw):
         assert research_routes.allowed(route, kw) and kw["program"] in self.opened
         self.events.append((route, kw["program"]))
-        return research_routes.decode(route, kw, block(getattr(self, "answer_" + route)(**kw)))
+        return research_routes.decode(route, kw, block(route, getattr(self, "answer_" + route)(**kw)))
 
     def answer_get_change_token(self, program):
         epoch = self.tokens.get(program, "a1")
@@ -65,6 +67,14 @@ class Lab(Station):
         data = [0] * (length - self.short)
         return {"program": basename(program), "address": address[2:], "length": len(data), "data": data,
                 "hex": bytes(data).hex()}
+
+    def answer_disassemble_function(self, program, address):
+        if address == "0x2002":
+            return (f"Function not found: '{address}' (no function at or containing that address, "
+                    "and no function has that name)")
+        entry = {"name": "north", "address": address[2:]}
+        return {"program": basename(program), "resolved_function": entry, "count": 1,
+                "instructions": [{"address": address[2:], "instruction": "RET"}]}
 
 
 async def find(call, *, program_ids, text, cursor=None):
@@ -87,6 +97,12 @@ SAMPLE = research.Tool(
      "cursor": research.CURSOR}, ("cursor",),
     research.row(["address", "text"], address=TEXT, text=TEXT),
     research.row(["strings"], strings={"type": "integer"}), {}, find)
+
+
+# The reply when a finished record breaks a rule.
+WITHHELD = {"schema": "spt.tool-result/2", "tool": "find_sample", "kind": "sample", "status": "error", "source": None,
+            "records": [], "page": None,
+            "error": {"code": "INCONSISTENT_RESULT", "reason": "validation_failed", "session": "open"}}
 
 
 @pytest.fixture
@@ -164,6 +180,13 @@ def test_a_research_tool_is_unknown_without_the_flag(sample):
     asyncio.run(run())
 
 
+def test_a_research_tool_cannot_replace_another_tool(monkeypatch):
+    assert research.TOOLS.keys().isdisjoint(routes.available(True))
+    monkeypatch.setitem(research.TOOLS, "functions", SAMPLE)
+    with pytest.raises(TypeError, match="functions"):
+        Reader(None, "example", research=True)
+
+
 # The change token.
 
 def test_without_the_flag_no_research_route_is_read():
@@ -216,6 +239,8 @@ def test_a_read_is_checked_before_and_after(sample):
         assert (await ask(reader, [handle]))["status"] == "ok"
         reads = [event[0] for event in lab.events if type(event) is tuple]
         assert reads == ["get_change_token", "search_strings", "read_memory", "get_change_token"]
+        # The list of open programs is checked before the first read and after the last one.
+        assert lab.events[0] == lab.events[-1] == "list_open_programs"
         # A move in the middle of the call is seen after it, and no row is returned.
         original = lab.answer_search_strings
 
@@ -226,6 +251,20 @@ def test_a_read_is_checked_before_and_after(sample):
         lab.answer_search_strings = moving
         result = await ask(reader, [handle])
         assert result["records"] == [] and result["error"] == {"code": "UNSAFE_WORKING_COPY", "session": "ended"}
+    running(work)
+
+
+def test_a_call_that_is_refused_after_a_read_is_checked_too(sample):
+    async def work(reader, lab):
+        handle = await open_saved(reader, FIRST)
+        original = lab.answer_search_strings
+
+        def moving(**kw):
+            lab.tokens[FIRST] = "c3"
+            return original(**kw)
+
+        lab.answer_search_strings = moving
+        assert (await ask(reader, [handle, "gone"]))["error"] == {"code": "UNSAFE_WORKING_COPY", "session": "ended"}
     running(work)
 
 
@@ -316,8 +355,10 @@ def test_more_is_a_call_that_works_until_the_rows_change(sample):
 def test_bad_input_and_unknown_handles_keep_the_session(sample):
     async def work(reader, lab):
         assert (await ask(reader, ["gone"]))["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}
+        assert lab.events == []
         handle = await open_saved(reader, FIRST)
         assert (await ask(reader, [handle, "gone"]))["error"]["code"] == "UNKNOWN_PROGRAM"
+        assert (await ask(reader, [handle]))["status"] == "ok"
         for arguments in ({}, {"program_ids": [handle]}, {"program_ids": [handle], "text": 1},
                           {"program_ids": [handle], "text": "x", "cursor": "1"},
                           {"program_ids": [handle], "text": "x", "limit": 1}):
@@ -331,46 +372,122 @@ def test_bad_input_and_unknown_handles_keep_the_session(sample):
     lambda found: found["rows"][0].pop("text"),
     lambda found: found["rows"][0].update(extra=1),
     lambda found: found["rows"][0].update(program="gauge"),
+    lambda found: found["rows"][0].update(to_program="gauge"),
+    lambda found: found["possible"].append({"program": "gauge"}),
     lambda found: found["searched"].clear(),
     lambda found: found["searched"].append(found["searched"][0]),
     lambda found: found.update(unknown=[]),
-    lambda found: found.update(possible=[]),
+    lambda found: found.update(certain=[]),
+    lambda found: found.pop("possible"),
     lambda found: found.update(more={"total": 2, "returned": 2, "next": {
+        "tool": "find_sample", "arguments": {"program_ids": ["x"], "text": "x"}}}),
+    lambda found: found.update(more={"total": 2, "returned": 0, "next": {
         "tool": "find_sample", "arguments": {"program_ids": ["x"], "text": "x"}}}),
     lambda found: found.update(more={"total": None, "returned": 2, "next": {
         "tool": "find_sample", "arguments": {"program_ids": ["x"], "text": "x"}}}),
     lambda found: found.update(more={"total": 9, "returned": 2, "next": {"tool": "functions", "arguments": {}}}),
 ])
 def test_a_record_that_breaks_a_rule_is_withheld(fault, sample):
+    tool = SAMPLE._replace(rows=research.row(["address", "text"], address=TEXT, text=TEXT, to_program=TEXT),
+                           lists={"possible": research.row([])})
+
+    async def whole(call, **arguments):
+        return {**await find(call, **arguments), "possible": []}
+
     async def broken(call, **arguments):
-        found = await find(call, **arguments)
+        found = await whole(call, **arguments)
         fault(found)
         return found
 
     async def work(reader, lab):
         handle = await open_saved(reader, FIRST)
-        sample(SAMPLE._replace(run=broken))
-        result = await ask(reader, [handle])
-        assert result["records"] == [] and result["error"] == {
-            "code": "INCONSISTENT_RESULT", "reason": "validation_failed", "session": "open"}
-        sample()
+        sample(tool._replace(run=broken))
+        assert await ask(reader, [handle]) == WITHHELD
+        sample(tool._replace(run=whole))
         assert (await ask(reader, [handle]))["status"] == "ok"
     running(work)
 
 
-def test_unfinished_work_needs_a_reason_and_can_have_no_total(sample):
-    async def unfinished(call, **arguments):
-        found = await find(call, **arguments)
-        call.miss("strings", "time_budget", program=found["rows"][0]["program"])
-        more = {"total": None, "returned": 2, "next": {"tool": "find_sample", "arguments": arguments}}
-        return {**found, "more": more}
+@pytest.mark.parametrize("gap,good", [
+    ({}, True), ({"address": "0x2000", "subject": "level"}, True), ({"program": "compass"}, True),
+    ({"program": "gauge"}, False), ({"address": "002000"}, False), ({"subject": ""}, False)])
+def test_a_gap_names_a_listed_program_and_an_address_in_one_form(gap, good, sample):
+    async def missing(call, **arguments):
+        call.miss("target", "indirect_target", **gap)
+        return await find(call, **arguments)
 
     async def work(reader, lab):
         handle = await open_saved(reader, FIRST)
-        sample(SAMPLE._replace(run=unfinished))
+        sample(SAMPLE._replace(run=missing))
+        result = await ask(reader, [handle])
+        assert (result == WITHHELD) is not good
+        assert not good or result["records"][0]["unknown"] == [{"fact": "target", "reason": "indirect_target", **gap}]
+    running(work)
+
+
+def test_a_record_about_no_program_is_withheld(sample):
+    async def nothing(call, **arguments):
+        return {"rows": [], "searched": []}
+
+    async def work(reader, lab):
+        handle = await open_saved(reader, FIRST)
+        sample(SAMPLE._replace(run=nothing))
+        assert await ask(reader, [handle]) == WITHHELD
+    running(work)
+
+
+def test_unfinished_work_goes_on_after_the_last_page(sample):
+    async def steps(call, *, program_ids, text, cursor=None):
+        """Read one more function per call, and none on a call with a cursor."""
+        handle, = program_ids
+        label = await call.program(handle)
+        rows = call.cache(handle).setdefault(text, [])
+        if cursor is None and len(rows) < 6:
+            place = f"0x{0x3000 + len(rows):x}"
+            await call.read(handle, "disassemble_function", address=place)
+            rows += [{"program": label, "address": place, "text": str(number)} for number in range(3)]
+        unfinished = len(rows) < 6
+        if unfinished:
+            call.miss("functions", "time_budget", program=label)
+        query = {"program_ids": program_ids, "text": text, **({} if cursor is None else {"cursor": cursor})}
+        shown, more = research.page("find_sample", query, rows, 2, unfinished)
+        return {"rows": shown, "searched": [{"program": label, "strings": 0}], "more": more}
+
+    async def work(reader, lab):
+        handle = await open_saved(reader, FIRST)
+        sample(SAMPLE._replace(run=steps))
+        arguments, seen = {"program_ids": [handle], "text": "x"}, []
+        while arguments is not None:
+            result = await reader.dispatch("find_sample", arguments)
+            record, = result["records"]
+            more = record.get("more", {"total": "end", "returned": 0, "next": {"arguments": None}})
+            # While there is no total, the record says that something is open.
+            assert (more["total"] is None) is bool(record["unknown"])
+            seen.append((len(record["rows"]), more["total"], "cursor" in (more["next"]["arguments"] or {})))
+            first = arguments = more["next"]["arguments"]
+            if len(seen) == 1:
+                old = first
+        # After the last page of a part, the call without a cursor does the next part.
+        assert seen == [(2, None, True), (1, None, False), (2, 6, True), (2, 6, True), (2, "end", False)]
+        assert (await reader.dispatch("find_sample", old))["error"]["code"] == "CURSOR_STALE"
+    running(work)
+
+
+def test_one_row_can_be_longer_than_a_page(sample):
+    async def lines(call, *, program_ids, text, cursor=None):
+        label = await call.program(program_ids[0])
+        query = {"program_ids": program_ids, "text": text, **({} if cursor is None else {"cursor": cursor})}
+        shown, more = research.page("find_sample", query, [f"line {number}" for number in range(3000)], 400)
+        return {"rows": [{"program": label, "address": "0x2000", "text": "\n".join(shown)}],
+                "searched": [{"program": label, "strings": 0}], "more": more}
+
+    async def work(reader, lab):
+        handle = await open_saved(reader, FIRST)
+        sample(SAMPLE._replace(run=lines))
         record, = (await ask(reader, [handle]))["records"]
-        assert record["more"]["total"] is None
-        assert record["unknown"] == [{"fact": "strings", "reason": "time_budget", "program": "compass"}]
+        assert len(record["rows"]) == 1 and record["more"]["total"] == 3000 and record["more"]["returned"] == 400
+        record, = (await ask(reader, [handle], cursor=record["more"]["next"]["arguments"]["cursor"]))["records"]
+        assert record["rows"][0]["text"].startswith("line 400\n")
     running(work)
 
 
@@ -397,6 +514,96 @@ def test_a_tool_has_its_own_lists_and_a_gap_it_filled_is_removed(sample):
     running(work)
 
 
+def test_a_filled_list_of_the_tool_is_never_none(sample):
+    async def counted(call, **arguments):
+        return {**await find(call, **arguments), "possible": [{"program": "compass"}]}
+
+    async def work(reader, lab):
+        handle = await open_saved(reader, FIRST)
+        sample(SAMPLE._replace(run=counted, lists={"possible": research.row([])}))
+        assert await ask(reader, [handle], "west") == WITHHELD
+        # With a gap that says what the list leaves open, or with rows, it is fine.
+        lab.short = True
+        assert (await ask(reader, [handle], "west"))["records"][0]["answer"] == "unknown"
+        assert (await ask(reader, [handle]))["records"][0]["answer"] == "found"
+    running(work)
+
+
+def test_an_item_that_upstream_refuses_does_not_lose_the_others(sample):
+    async def names(call, *, program_ids, text):
+        label, rows = await call.program(program_ids[0]), []
+        for address in ("0x2001", "0x2002", "0x2003"):
+            found = await call.read(program_ids[0], "disassemble_function", address=address)
+            if found.value is None:
+                assert [gap["reason"] for gap in found.unknown] == ["no_function_at_address"]
+                continue
+            rows.append({"program": label, "address": address, "text": found.value["name"]})
+        return {"rows": rows, "searched": [{"program": label, "strings": 0}]}
+
+    async def work(reader, lab):
+        handle = await open_saved(reader, FIRST)
+        sample(SAMPLE._replace(run=names))
+        record, = (await ask(reader, [handle]))["records"]
+        assert [row["address"] for row in record["rows"]] == ["0x2001", "0x2003"]
+        assert record["unknown"] == [{"fact": "instructions", "reason": "no_function_at_address",
+                                      "address": "0x2002", "program": "compass"}]
+        # Any other failed call still fails as a whole.
+        lab.answer_disassemble_function = lambda **kw: "java.io.IOException: No space left on device"
+        assert (await ask(reader, [handle]))["error"] == {
+            "code": "UPSTREAM_FAILED", "reason": "mcp_tool_error", "session": "open"}
+    running(work)
+
+
+def test_a_refusal_of_a_tool_keeps_the_session_and_what_was_kept(sample):
+    async def refusing(call, *, program_ids, text):
+        await call.read(program_ids[0], "search_strings", search_term=".*", min_length=1, offset=0, limit=9)
+        call.cache(program_ids[0])["seen"] = True
+        raise ReaderError(text)
+
+    async def work(reader, lab):
+        handle = await open_saved(reader, FIRST)
+        sample(SAMPLE._replace(run=refusing))
+        for code in ("CURSOR_STALE", "NAME_MISMATCH"):
+            lab.events.clear()
+            assert (await ask(reader, [handle], code))["error"] == {"code": code, "session": "open"}
+            # The tool had read something, so every program is checked again.
+            assert lab.events[-1] == ("get_change_token", FIRST) and reader.kept == {handle: {"seen": True}}
+        # Any other code ends the session.
+        assert (await ask(reader, [handle], "SOMETHING_NEW"))["error"] == {"code": "SOMETHING_NEW", "session": "ended"}
+    running(work)
+
+
+def test_what_a_tool_keeps_belongs_to_one_handle_and_goes_with_it(sample):
+    async def counting(call, *, program_ids, text):
+        rows, searched = [], []
+        for handle in program_ids:
+            label, kept = await call.program(handle), call.cache(handle)
+            kept["calls"] = kept.get("calls", 0) + 1
+            if text == "fail":
+                raise ValueError
+            searched.append({"program": label, "strings": kept["calls"]})
+        return {"rows": rows, "searched": searched}
+
+    async def work(reader, lab):
+        first, second = await open_saved(reader, FIRST), await open_saved(reader, SECOND)
+        sample(SAMPLE._replace(run=counting))
+
+        async def calls(*handles, text="x"):
+            result = await ask(reader, list(handles), text)
+            return [item["strings"] for record in result["records"] for item in record["searched"]]
+
+        assert [await calls(first), await calls(first, second), await calls(second)] == [[1], [2, 1], [2]]
+        await reader.dispatch("close_program", {"program_id": second})
+        assert list(reader.kept) == [first]
+        assert await calls(first) == [3]
+        # What was kept may be what broke this call.
+        assert await calls(first, text="fail") == [] and reader.kept == {}
+        assert await calls(first) == [1]
+        with pytest.raises(ReaderError, match="UNKNOWN_PROGRAM"):
+            research.Call(lab, "example", reader.opened, reader.kept, None).cache("gone")
+    running(work)
+
+
 def test_a_refused_reply_keeps_the_session_and_a_wrong_program_ends_it(sample):
     async def work(reader, lab):
         handle = await open_saved(reader, FIRST)
@@ -413,7 +620,8 @@ def test_the_schemas_are_strict_draft_7_and_the_advertised_one_is_small(sample):
     Draft7Validator.check_schema(research.output_schema())
     Draft7Validator.check_schema(research.strict_schema("find_sample"))
     Draft7Validator.check_schema(research.input_schema("find_sample"))
-    assert len(json.dumps(research.output_schema())) < 2500
+    # A client gets one copy with each tool, on every request.
+    assert len(json.dumps(research.output_schema(), separators=(",", ":"))) < 450
     assert len(set(research.REASONS)) == len(research.REASONS)
     # The fixed reasons of the default tools are part of their schemas and stay as they are.
     assert not set(research.REASONS) & set(responses.REASONS) - {"response_too_large"}
