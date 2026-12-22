@@ -59,6 +59,8 @@ MESSAGE_BYTES = 16 << 20
 COMPRESS_FROM_BYTES = 256
 WINDOW_BYTES = 256 << 20
 FREE_FLOOR_BYTES = 256 << 20
+# The least that recording leaves free next to a job's own reports, when it has no state directory.
+ARTIFACT_FREE_FLOOR_BYTES = 16 << 20
 CHECKPOINT_SECONDS = 5.0
 FAILURE_CHECKPOINT_SECONDS = 1.0
 FOLD_SECONDS = 10.0
@@ -375,10 +377,16 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _free_space(path: Path) -> tuple[int, int]:
-    """(free bytes, the floor): the floor is 256 MiB, or a twentieth of a small file system."""
+def _free_space(path: Path, least: int = 0) -> tuple[int, int]:
+    """(free bytes, the floor): the floor is 256 MiB, or a twentieth of a small file system, but not below least."""
     info = os.statvfs(path)
-    return info.f_bavail * info.f_frsize, min(FREE_FLOOR_BYTES, info.f_blocks * info.f_frsize // 20)
+    return info.f_bavail * info.f_frsize, min(FREE_FLOOR_BYTES, max(least, info.f_blocks * info.f_frsize // 20))
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -914,7 +922,7 @@ class CampaignStore:
     def _check_free_space(self) -> None:
         if not self.recording or self.stop or self.full:
             return
-        free, floor = _free_space(self._segments_dir)
+        free, floor = _free_space(self._segments_dir, 0 if self.required else ARTIFACT_FREE_FLOOR_BYTES)
         gone: list[tuple[int, int]] = []
         while free < floor:
             sizes = stored_bytes(self.doc)
@@ -1930,85 +1938,132 @@ class CampaignState:
 
     # ---- evidence ----
 
-    def export_evidence(self, refs: list[dict[str, Any]], *, deadline: float | None = None) -> dict[str, Any]:
+    def export_evidence(self, refs: list[dict[str, Any]], *, deadline: float | None = None,
+                        reserve: int = 0) -> dict[str, Any]:
         """Copy the records of failing cases into the job's artifacts, first the cases, then what led to them.
 
         refs are references in order of importance. Each gets the file that holds its records, or the reason why
-        there is none. Returns what the campaign record says about it.
+        there is none. The copies leave reserve bytes of the disk to the reports: a job must not lose its results
+        to them, so a disk that fills up ends the copying and is no error. Returns what the campaign record says.
         """
-        return _EvidenceCopier(self, deadline).run(refs)
+        return _EvidenceCopier(self, deadline, reserve).run(refs)
 
 
 class _EvidenceCopier:
-    def __init__(self, state: CampaignState, deadline: float | None) -> None:
+    def __init__(self, state: CampaignState, deadline: float | None, reserve: int) -> None:
         self._state = state
         self._deadline = deadline
         self._dest = state.artifact_dir
-        self._budget = state.artifact_max_bytes
-        self.cut = False
         self._segments = {segment["id"]: segment for segment in state.doc["segments"]}
+        # Why copying ended before its time: "stopped", "no_space" or "copy_failed".
+        self._cut = ""
+        # The bytes that may still be copied, why no more than that, and whether that left out anything for
+        # want of space on the disk.
+        self._budget, self._over = state.artifact_max_bytes, "artifact_limit"
+        self._too_full = False
         if not state.stateful:
             self._budget -= stored_bytes(state.doc)
+        room = _free_space(self._dest.parent)[0] - reserve
+        if room < self._budget:
+            self._budget, self._over = max(0, room), "no_space"
 
-    def _late(self) -> bool:
+    def _ended(self) -> bool:
         if self._deadline is not None and time.monotonic() >= self._deadline:
-            self.cut = True
-        return self.cut
+            self._cut = self._cut or "stopped"
+        return bool(self._cut)
+
+    def _why(self) -> str:
+        """What a reference says when its case was not copied because copying had ended."""
+        return "copy_cut" if self._cut == "stopped" else self._cut
+
+    def _failed(self, exc: OSError) -> None:
+        self._cut = self._cut or ("no_space" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "copy_failed")
+
+    def _no_budget(self) -> str:
+        self._too_full = self._too_full or self._over == "no_space"
+        return self._over
 
     def run(self, refs: list[dict[str, Any]]) -> dict[str, Any]:
-        _own_dir(self._dest)
         cases: dict[tuple[int, int], list[dict[str, Any]]] = {}
         for ref in refs:
             cases.setdefault((ref["segment"], ref["records"][0]), []).append(ref)
-        digest, size, header = hashlib.sha256(), 0, (0, 0)
-        cases_path = self._dest / CASES_NAME
-        if cases:
-            fd = os.open(cases_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
-            with os.fdopen(fd, "wb") as out:
-                for same in cases.values():
-                    reason, chunks, after = self._case_bytes(same[0], header)
-                    if not reason and sum(map(len, chunks)) > self._budget:
-                        reason = "artifact_limit"
-                    for ref in same:
-                        ref.update(file="" if reason else f"raw/segments/{CASES_NAME}", file_omitted=reason)
-                    if reason:
-                        continue
-                    header = after
-                    for chunk in chunks:
-                        out.write(chunk)
-                        digest.update(chunk)
-                        size += len(chunk)
-                        self._budget -= len(chunk)
-            for same in cases.values():
-                for ref in same:
-                    ref["file_sha256"] = "" if ref["file_omitted"] else digest.hexdigest()
-        files = [{"file": CASES_NAME, "bytes": size, "sha256": digest.hexdigest()}] if size else []
-        if cases and not size:
-            cases_path.unlink()
+        try:
+            _own_dir(self._dest)
+        except OSError as exc:
+            self._failed(exc)
+        files = self._copy_cases(list(cases.values()))
         copied: dict[tuple[int, int], dict[str, Any]] = {}
-        failures = []
-        for same in cases.values():
-            failures.append(self._sequence(same[0], copied))
-        files += copied.values()
+        failures = [self._sequence(same[0], copied) for same in cases.values()]
+        cut = self._cut or ("no_space" if self._too_full else "")
+        result = {
+            "index_file": f"raw/segments/{INDEX_NAME}", "cases_file": f"raw/segments/{CASES_NAME}" if files else "",
+            "copy_cut": bool(cut), "copy_cut_reason": cut,
+            "failing_cases_without_records": sum(1 for item in failures if item["omitted"]),
+            "sequences_not_copied": sum(1 for item in failures if item["copied_from"] != item["sequence_from"]),
+        }
         doc = self._state.doc
         index = {
             "schema_version": qa_tools.SCHEMA_VERSION, "format": FORMAT, "job_id": self._state.job_id,
             "source": "state-directory" if self._state.stateful else "job",
-            "files": files, "failures": failures, "copy_cut": self.cut,
+            "files": [*files, *copied.values()], "failures": failures, "copy_cut": bool(cut), "copy_cut_reason": cut,
             "artifact_limit_bytes": self._state.artifact_max_bytes, "state_limit_bytes": self._state.max_bytes,
             "retention": doc["retention"], "unreported_dropped": doc["unreported_dropped"], "segments": doc["segments"],
         }
-        qa_tools.write_json(self._dest / INDEX_NAME, index)
-        return {
-            "index_file": f"raw/segments/{INDEX_NAME}", "cases_file": f"raw/segments/{CASES_NAME}" if size else "",
-            "copy_cut": self.cut, "failing_cases_without_records": sum(1 for item in failures if item["omitted"]),
-            "sequences_not_copied": sum(1 for item in failures if item["copied_from"] != item["sequence_from"]),
-        }
+        try:
+            qa_tools.write_json(self._dest / INDEX_NAME, index)
+        except OSError as exc:
+            self._failed(exc)
+            (self._dest / INDEX_NAME).unlink(missing_ok=True)
+            result.update(index_file="", copy_cut=True, copy_cut_reason=self._cut)
+        return result
+
+    def _copy_cases(self, cases: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        """Write cases.spr, and into every reference where its case is or why it is not there."""
+        path, fd = self._dest / CASES_NAME, -1
+        digest, size, header = hashlib.sha256(), 0, (0, 0)
+        if cases and not self._cut:
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+            except OSError as exc:
+                self._failed(exc)
+        try:
+            for same in cases:
+                reason, chunks, after = self._case_bytes(same[0], header)
+                if not reason and sum(map(len, chunks)) > self._budget:
+                    reason = self._no_budget()
+                if not reason:
+                    try:
+                        for chunk in chunks:
+                            _write_all(fd, chunk)
+                    except OSError as exc:
+                        self._failed(exc)
+                        reason = self._why()
+                        os.ftruncate(fd, size)  # a case is there as a whole or not at all
+                        os.lseek(fd, size, os.SEEK_SET)
+                for ref in same:
+                    ref.update(file="" if reason else f"raw/segments/{CASES_NAME}", file_omitted=reason)
+                if reason:
+                    continue
+                header = after
+                for chunk in chunks:
+                    digest.update(chunk)
+                    size += len(chunk)
+                    self._budget -= len(chunk)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        for same in cases:
+            for ref in same:
+                ref["file_sha256"] = "" if ref["file_omitted"] else digest.hexdigest()
+        if not size:
+            path.unlink(missing_ok=True)
+            return []
+        return [{"file": CASES_NAME, "bytes": size, "sha256": digest.hexdigest()}]
 
     def _case_bytes(self, ref: dict[str, Any], header: tuple[int, int]) -> tuple[str, list[bytes], tuple[int, int]]:
         """(why not, the case's frames, the part they come from). A part's header goes before its first frames."""
-        if self._late():
-            return "copy_cut", [], header
+        if self._ended():
+            return self._why(), [], header
         segment = self._segments.get(ref["segment"])
         numbers = [part["n"] for part in segment["parts"] if part["n"] >= ref["part"]] if segment is not None else []
         if ref["part"] not in numbers:
@@ -2037,7 +2092,7 @@ class _EvidenceCopier:
                     size += frame.size
                     reached = frame.seq
                     if size > self._budget:
-                        return "artifact_limit", [], header
+                        return self._no_budget(), [], header
                 if reached >= last:
                     return "", chunks, header
                 start = 0
@@ -2067,23 +2122,29 @@ class _EvidenceCopier:
         relative = f"seg-{segment:06d}/part-{number:06d}.spr"
         if not self._state.stateful:
             return {"file": relative, "segment": segment, "part": number, "bytes": part["bytes"], "sha256": part["sha256"]}
-        if part["bytes"] > self._budget or self._late():
+        if self._ended():
+            return None
+        if part["bytes"] > self._budget:
+            self._no_budget()
             return None
         target = part_path(self._dest, segment, number)
-        _own_dir(target.parent)
         digest, size = hashlib.sha256(), 0
         try:
-            with os.fdopen(open_regular(source), "rb") as src, \
-                    os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600), "wb") as out:
-                for chunk in iter(lambda: src.read(1 << 20), b""):
-                    if self._late():
-                        break
-                    out.write(chunk)
-                    digest.update(chunk)
-                    size += len(chunk)
-        except OSError:
-            self.cut = True
-        if self.cut:
+            _own_dir(target.parent)
+            with os.fdopen(open_regular(source), "rb") as src:
+                out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+                try:
+                    for chunk in iter(lambda: src.read(1 << 20), b""):
+                        if self._ended():
+                            break
+                        _write_all(out, chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+                finally:
+                    os.close(out)
+        except OSError as exc:
+            self._failed(exc)
+        if self._cut:
             target.unlink(missing_ok=True)
             return None
         self._budget -= size

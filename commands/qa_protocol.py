@@ -309,6 +309,11 @@ def _evidence_refs(counts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [case["evidence"] for case in cases if "evidence" in case]
 
 
+def _report_reserve(counts: list[dict[str, Any]]) -> int:
+    """About what the reports need that are written after the traffic records: each list is in several of them."""
+    return (1 << 20) + 8 * len(json.dumps(counts))
+
+
 def _error_place(text: str) -> str:
     """What may be shown of an error text: boofuzz's fixed words, the exception's class and where it was raised.
 
@@ -1327,7 +1332,7 @@ def _report_after_an_error(
     refs = _evidence_refs([counts])
     if refs or (state.recording and state.doc["segments"]):
         try:
-            state.export_evidence(refs)
+            state.export_evidence(refs, reserve=_report_reserve([counts]))
         except (ValueError, OSError) as exc:
             report["message"] += f"; the traffic records could not be copied ({exc})"
     findings = _campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}")
@@ -1667,7 +1672,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             copied: dict[str, Any] = {}
             if refs or (state.recording and state.doc["segments"]):
                 copied = state.export_evidence(
-                    refs, deadline=time.monotonic() + qa_protocol_record.CANCEL_COPY_SECONDS if cancelled else None)
+                    refs, deadline=time.monotonic() + qa_protocol_record.CANCEL_COPY_SECONDS if cancelled else None,
+                    reserve=_report_reserve([counts, *state.carried]))
             findings = [
                 *_campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}"),
                 *qa_protocol_findings.carried_findings(state.carried, args.protocol),
@@ -1780,6 +1786,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 notes.append(f"no room for more traffic records ({why}): "
                              + ("the campaign stopped early" if recording["campaign_stopped"] else
                                 "the campaign went on without them"))
+            if recording.get("copy_cut_reason") in ("no_space", "copy_failed"):
+                notes.append("some traffic records of failing cases are not in the artifacts: "
+                             + ("the disk is nearly full" if recording["copy_cut_reason"] == "no_space" else
+                                "they could not be written"))
             if carried_over:
                 notes.append(f"{len(carried_over)} earlier job(s) did not report their results: this job also reports "
                              f"their {sum(item['failure_count'] for item in carried_over)} failing cases")

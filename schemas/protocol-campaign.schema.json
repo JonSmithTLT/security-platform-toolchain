@@ -123,9 +123,14 @@
         "stopped": { "type": "string", "enum": ["", "limit", "free_space", "write_failed"], "description": "Why recording ended before the job did." },
         "record_limit_reached": { "type": "boolean" },
         "campaign_stopped": { "type": "boolean", "description": "The campaign ended early with it." },
-        "index_file": { "type": "string" },
-        "cases_file": { "type": "string" },
-        "copy_cut": { "type": "boolean", "description": "Copying was cut short because the job was being stopped." },
+        "index_file": { "type": "string", "description": "Empty when it could not be written." },
+        "cases_file": { "type": "string", "description": "Empty when no case was copied." },
+        "copy_cut": { "type": "boolean", "description": "Some records were not copied, for the reason in copy_cut_reason. Those that artifact_limit_bytes left out do not count here." },
+        "copy_cut_reason": {
+          "type": "string",
+          "enum": ["", "stopped", "no_space", "copy_failed"],
+          "description": "stopped: the job was being stopped. no_space: the disk of the artifacts is nearly full, and what is left is kept for the reports. copy_failed: another error while copying."
+        },
         "failing_cases_without_records": { "type": "integer", "minimum": 0 },
         "sequences_not_copied": { "type": "integer", "minimum": 0, "description": "Failing cases whose artifacts lack a part of what led to them. index.json says how far back they go." }
       }
@@ -167,7 +172,7 @@
         "gaps": { "type": "integer", "minimum": 0, "description": "Known gaps in the segment's records, such as the time between two jobs." },
         "file": { "type": "string", "description": "The copy in this job's artifacts, below results/protocol-fuzzing. Empty when there is none." },
         "file_sha256": { "type": "string" },
-        "file_omitted": { "type": "string", "enum": ["", "artifact_limit", "copy_cut", "missing", "damaged"], "description": "Why there is no copy." }
+        "file_omitted": { "type": "string", "enum": ["", "artifact_limit", "no_space", "copy_cut", "copy_failed", "missing", "damaged"], "description": "Why there is no copy: the limit of the copies, no space on the disk of the artifacts, the job was being stopped, another error, or the records are gone or damaged." }
       }
     }
   }

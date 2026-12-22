@@ -963,7 +963,7 @@ def test_low_disk_space_drops_what_may_go_and_then_stops(tmp_path, small, monkey
     monkeypatch.setattr(qpr, "CHECKPOINT_SECONDS", 0.0)
     disk = [40_000]
     monkeypatch.setattr(
-        qpr, "_free_space", lambda _path: (disk[0] - sum(path.stat().st_size for path in parts(tmp_path)), 5000))
+        qpr, "_free_space", lambda _path, _least=0: (disk[0] - sum(path.stat().st_size for path in parts(tmp_path)), 5000))
     job = Job(tmp_path, "a", **small)
     for _ in range(30):
         job.case()
@@ -985,6 +985,8 @@ def test_the_free_space_floor_fits_a_small_file_system(tmp_path, monkeypatch):
         info = types.SimpleNamespace(f_bavail=7, f_frsize=1, f_blocks=blocks)
         monkeypatch.setattr(qpr.os, "statvfs", lambda _path, info=info: info)
         assert qpr._free_space(tmp_path) == (7, floor)
+    # Next to a job's own reports there is always this much left.
+    assert qpr._free_space(tmp_path, qpr.ARTIFACT_FREE_FLOOR_BYTES) == (7, 16 << 20)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1325,6 +1327,78 @@ def test_a_case_that_cannot_be_copied_says_why(tmp_path):
     assert qpf.evidence_error(finding["evidence"]) == ""
 
 
+def _full_disk(monkeypatch, name, room):
+    """The disk takes room more bytes for files of this name, and then no more."""
+    real, left = os.write, [room]
+
+    def _write(fd, data):
+        if not os.readlink(f"/proc/self/fd/{fd}").endswith(name):
+            return real(fd, data)
+        if not left[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        count = real(fd, bytes(data)[:left[0]])
+        left[0] -= count
+        return count
+
+    monkeypatch.setattr(qpr.os, "write", _write)
+
+
+def test_a_full_disk_while_copying_keeps_whole_cases_and_is_no_error(tmp_path, monkeypatch):
+    job = Job(tmp_path, "a")
+    for _ in range(6):
+        job.case(["no reply"], data=os.urandom(1000))
+    _full_disk(monkeypatch, "out-a/segments/cases.spr", 5000)
+    counts, copied = job.end()
+    monkeypatch.undo()
+    root = tmp_path / "out-a/segments"
+    evidence = [case["evidence"] for case in counts["failing_cases"]]
+    assert [item["file_omitted"] for item in evidence] == [""] * 3 + ["no_space"] * 3
+    found, report = frames(root / "cases.spr")
+    assert (report.torn_bytes, report.damaged_records) == (0, 0) and found[-1].seq == evidence[2]["records"][1]
+    assert {item["file_sha256"] for item in evidence[:3]} == {hashlib.sha256((root / "cases.spr").read_bytes()).hexdigest()}
+    index = json.loads((root / "index.json").read_text())
+    assert (copied["copy_cut"], copied["copy_cut_reason"], index["copy_cut_reason"]) == (True, "no_space", "no_space")
+    assert copied["failing_cases_without_records"] == 3
+    # The campaign keeps them: the state has every record.
+    assert len(_traffic(tmp_path, qpr.SEND)) == 6 and saved(tmp_path)["last_stop_reason"] == "completed"
+
+
+def test_a_full_disk_leaves_no_half_copied_part_and_no_half_written_index(tmp_path, monkeypatch):
+    job = Job(tmp_path, "a")
+    job.case(["no reply"])
+
+    def _no_index(path, _data):
+        path.write_text("{")
+        raise OSError(errno.EIO, "Input/output error")
+
+    _full_disk(monkeypatch, "out-a/segments/seg-000001/part-000001.spr", 200)
+    monkeypatch.setattr(qpr.qa_tools, "write_json", _no_index)
+    counts, copied = job.end()
+    monkeypatch.undo()
+    assert (copied["index_file"], copied["copy_cut_reason"], copied["sequences_not_copied"]) == ("", "no_space", 1)
+    assert [path.name for path in (tmp_path / "out-a/segments").rglob("*") if path.is_file()] == ["cases.spr"]
+    assert counts["failing_cases"][0]["evidence"]["file"]
+
+
+def test_the_copies_leave_room_for_the_reports(tmp_path, monkeypatch):
+    job = Job(tmp_path, "a")
+    for _ in range(3):
+        job.case(["no reply"], data=os.urandom(1000))
+    job.store.finish()
+    job.state.after_session(True, qpf.FailureGroups("kv", LITERALS))
+    counts = json.loads(json.dumps(job.summary()))
+    info = types.SimpleNamespace(f_bavail=100_000, f_frsize=1, f_blocks=1 << 30)
+    monkeypatch.setattr(qpr.os, "statvfs", lambda _path: info)
+    copied = job.state.export_evidence(qa_protocol._evidence_refs([counts]), reserve=97_000)
+    monkeypatch.undo()
+    job.state.release()
+    assert [case["evidence"]["file_omitted"] for case in counts["failing_cases"]] == ["", "no_space", "no_space"]
+    assert sum(path.stat().st_size for path in (tmp_path / "out-a/segments").rglob("*.spr")) <= 3000
+    assert (copied["copy_cut_reason"], copied["sequences_not_copied"], bool(copied["index_file"])) == ("no_space", 3, True)
+    small, large = (qa_protocol._report_reserve([{"failing_cases": [{"id": "x"}] * n}]) for n in (0, 1000))
+    assert small >= 1 << 20 and large - small >= 8 * 1000 * len('{"id": "x"}')
+
+
 def test_copying_ends_at_the_deadline(tmp_path):
     job = Job(tmp_path, "a")
     job.case(["no reply"])
@@ -1333,7 +1407,8 @@ def test_copying_ends_at_the_deadline(tmp_path):
     counts = json.loads(json.dumps(job.summary()))
     copied = job.state.export_evidence(qa_protocol._evidence_refs([counts]), deadline=time.monotonic() - 1)
     job.state.release()
-    assert copied["copy_cut"] is True and counts["failing_cases"][0]["evidence"]["file_omitted"] == "copy_cut"
+    assert (copied["copy_cut"], copied["copy_cut_reason"]) == (True, "stopped")
+    assert counts["failing_cases"][0]["evidence"]["file_omitted"] == "copy_cut"
 
 
 def test_a_damaged_case_is_not_passed_off_as_whole(tmp_path):
