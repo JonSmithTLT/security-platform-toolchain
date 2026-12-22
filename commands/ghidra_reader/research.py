@@ -80,7 +80,7 @@ class Tool(NamedTuple):
     run: object
 
 
-# Later changes add the tools.
+# The session adds the tools of research_find.
 TOOLS = {}
 
 

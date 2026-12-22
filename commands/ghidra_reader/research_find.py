@@ -1,0 +1,469 @@
+"""The research tools that find things: program_info, find_function and at_address.
+
+A detail level changes how much is shown, never a fact, its key or its id. `searched` counts what a level
+leaves out, under left_out. Several programs can be in one answer. Every row then names its program, and a
+program whose replies cannot be used is a gap in `unknown`, see Call.attempt().
+"""
+
+import re
+from collections import Counter, defaultdict
+from posixpath import basename
+
+from .config import require
+from .research import CURSOR, LATER, PAGE_BYTES, PROGRAMS, Tool, escape, page, place, row
+from .research_routes import MAX_FUNCTIONS, ROUTES, missing
+from .responses import _NULL, _NUMBER, _POSITIVE, _TEXT, _object, _optional
+from .routes import HANDLE
+
+
+LIST_PAGE = 20000
+# The most rows of find_function on one page.
+MATCHES = 50
+# The most call instructions read from one function.
+CALLS = 5000
+# A part that the compiler split off a function, such as parse.part.0 or parse.cold.
+_PART = re.compile(r"(.+)\.(?:cold|part|isra|constprop)(?:\.[0-9]+)?", re.DOTALL)
+
+
+def _asked(cursor, **arguments):
+    """Return the query that the next call repeats, with every default written out."""
+    return arguments if cursor is None else {**arguments, "cursor": cursor}
+
+
+async def _listed(call, handle, kind):
+    """Return all imports or all exports of one program, or None. `unknown` then says why."""
+    kept = call.cache(handle)
+    if kind not in kept:
+        rows = (await call.all_rows(handle, "list_program_items", LIST_PAGE, kind=kind)).value
+        if rows is None:
+            return None
+        kept[kind] = rows
+    return kept[kind]
+
+
+async def _ground(call, handle):
+    """Return the metadata and the Blocks of one program, or None. `unknown` then says why."""
+    kept = call.cache(handle)
+    if "metadata" not in kept:
+        if not call.may_start("get_metadata", program=await call.program(handle)):
+            return None
+        facts = (await call.read(handle, "get_metadata")).value
+        if facts is None:
+            return None
+        kept["metadata"] = facts
+    blocks = await call.blocks(handle)
+    return None if blocks is None else (kept["metadata"], blocks)
+
+
+async def _exports(call, handle):
+    """Return the addresses by the name that the linker uses, and the Blocks, or None."""
+    exports, blocks = await _listed(call, handle, "exports"), await call.blocks(handle)
+    if exports is None or blocks is None:
+        return None
+    # Upstream lists a C++ function by its linker name, such as _ZNSi4readEPcl, and again as read.
+    # An import of the C function read is not this one.
+    mangled = {item["address"] for item in exports if item["name"].startswith("_Z")}
+    names = defaultdict(set)
+    for item in exports:
+        if item["name"].startswith("_Z") or item["address"] not in mangled:
+            names[item["name"]].add(int(item["address"], 16))
+    return names, blocks
+
+
+async def _program_info(call, *, program_id, detail="standard", cursor=None):
+    label, program = await call.program(program_id), call.opened[program_id]
+    ground, imports = await _ground(call, program_id), await _listed(call, program_id, "imports")
+    info = {"program": label}
+    if ground is not None:
+        info.update(image_base=ground[0]["base_address"], language=ground[0]["language"],
+                    compiler=ground[0]["compiler"])
+    info.update({key: program[key] for key in ("function_count", "listed_function_count", "import_count")},
+                limits={"open_programs": PROGRAMS, "call_seconds": ROUTES["get_metadata"].starts,
+                        "page_bytes": PAGE_BYTES, "heap_mb": call.upstream.heap_mb})
+    segments = [] if ground is None else [
+        {"name": block["name"], "start": block["start"], "end": block["end"], "size": block["size"],
+         "access": "".join(flag[0] if block[flag] else "-" for flag in ("readable", "writable", "executable")
+                           ).replace("e", "x"),
+         **({} if block["initialized"] else {"initialized": False})} for block in ground[1].loaded]
+    links, linked, searched = [], Counter(), []
+    for other in call.opened:
+        if other == program_id:
+            continue
+        name, exported = await call.program(other), await call.attempt(other, _exports)
+        names, blocks = exported or ({}, None)
+        searched.append({"program": name, "exports": len(names)})
+        for item in imports or ():
+            places = names.get(item.get("original_imported_name", item["name"]), ())
+            if not places:
+                continue
+            linked[item["address"]] += 1
+            link = {"program": label, "name": item["name"], "to_program": name}
+            if len(places) == 1 and blocks.loaded_at(*places) == 1:
+                link["to_address"] = f"{min(places):08x}"
+            else:
+                call.miss("to_address", "ambiguous_space", subject=item["name"], program=name)
+            links.append(link)
+    for item in imports or ():
+        if linked[item["address"]] > 1:
+            call.miss("imports", "ambiguous_name", subject=item["name"], program=label)
+    rest = [{"program": label, "name": item["name"]} for item in imports or () if not linked[item["address"]]]
+    if rest:
+        call.miss("imports", "library_not_open", program=label)
+    levels = {"brief": [], "standard": segments + links, "full": segments + links + rest}
+    lines = levels[detail]
+    shown, more = page("program_info", _asked(cursor, program_id=program_id, detail=detail), lines,
+                       max(1, len(lines)), call.unfinished)
+    if detail != "brief":
+        info["segments"] = [line for line in shown if "access" in line]
+    left_out = {"segments": 0 if "segments" in info else len(segments),
+                "imports": {"brief": len(links) + len(rest), "standard": len(rest), "full": 0}[detail]}
+    searched.insert(0, {"program": label, "imports": len(imports or ()), "imports_found": len(linked),
+                        "not_loaded": [] if ground is None else ground[1].dropped, **_left_out(left_out)})
+    return {"rows": [info], "searched": searched, "more": more,
+            "imports": [line for line in shown if "access" not in line]}
+
+
+def _left_out(counts):
+    """Say what the detail level leaves out, or nothing."""
+    counts = {fact: count for fact, count in counts.items() if count}
+    return {"left_out": counts} if counts else {}
+
+
+async def _look_up(call, handle, places, ahead=False):
+    """Return the function at or around each place, or the reason why it is not known.
+
+    With `ahead` only the first place is needed now. The others are the next ones that the page will need.
+    """
+    kept, late = call.cache(handle).setdefault("around", {}), {}
+    while (wanted := [address for address in places if address not in kept and address not in late]) and (
+            not ahead or places[0] in wanted):
+        batch, before = wanted[:MAX_FUNCTIONS], len(call.unknown)
+        # A call with a cursor starts no new work, apart from what the rows of its page need.
+        reply = missing("get_functions", {}, "time_budget") if call.paging and not ahead else await call.read(
+            handle, "get_functions", functions=",".join(batch), fields="signature,plate_comment",
+            include_call_context=False, include_disasm=False)
+        # The caller says again what is missing, for the row or the frame that it is about.
+        del call.unknown[before:]
+        reasons = {gap.get("address"): gap["reason"] for gap in reply.unknown}
+        for address in batch:
+            facts = reply.value and (reply.value["functions"].get(address) or reply.value["containing"].get(address))
+            reason = None
+            if facts is None:
+                reason = reasons.get(address) or reasons.get(None, "lookup_failed")
+            elif "address_space" in facts:
+                reason = "ambiguous_space"
+            (late if reason in LATER else kept)[address] = reason or facts
+    return {address: kept.get(address) or late.get(address) for address in places}
+
+
+def _matching(query, mode):
+    """Return the test for one name. An earlier answer may have shown the name escaped."""
+    if mode == "exact":
+        return lambda name: query in (name, escape(name))
+    wanted = query.casefold()
+    test = str.startswith if mode == "prefix" else str.__contains__
+    return lambda name: any(test(text.casefold(), wanted) for text in {name, escape(name)})
+
+
+async def _matches(call, handle, matching):
+    """Return the rows of the functions and of the imports that match, and how many of each were searched."""
+    label, functions = await call.program(handle), await call.functions(handle)
+    if functions is None:
+        return None
+    imports = await _listed(call, handle, "imports") or []
+    rows = [({"program": label, "name": item["name"], "address": item.get("address_full", item["address"]),
+              "references": item["xref_count"], **({"is_thunk": True} if item["is_thunk"] else {})}, item)
+            for item in functions.rows if matching(item["name"])]
+    rows += [({"program": label, "name": item["name"], "address": item["address"], "is_external": True}, item)
+             for item in imports if matching(item["name"])]
+    return rows, len(functions.rows), len(imports)
+
+
+async def _find_function(call, *, program_ids, query, mode="contains", sort="address", detail="brief", cursor=None):
+    labels = {handle: await call.program(handle) for handle in program_ids}
+    found, matching = {}, _matching(query, mode)
+    # The shortest list first, so that a long one takes no time from the others.
+    for handle in sorted(program_ids, key=lambda handle: call.opened[handle]["listed_function_count"]):
+        found[handle] = await call.attempt(handle, _matches, matching) or ([], 0, 0)
+    origin, order, searched = {}, [], []
+    for number, (handle, label) in enumerate(labels.items()):
+        rows, functions, imports = found[handle]
+        own = [item for _, item in rows if "xref_count" in item]
+        left_out = {"signature": len(own) if detail == "brief" else 0,
+                    **dict.fromkeys(("plate_comment", "tags"), len(own) if detail != "full" else 0)}
+        searched.append({"program": label, "functions": functions, "imports": imports, "matches": len(rows),
+                         **_left_out(left_out)})
+        for shown, item in rows:
+            origin[label, shown["address"]] = handle, item
+            # An import has no count of its own, so it comes last in both orders.
+            key = (number, "is_external" in shown, int(item["address"].rpartition(":")[2], 16))
+            order.append(((-shown.get("references", -1), *key) if sort == "references" else key, shown))
+    order.sort(key=lambda pair: pair[0])
+    rows = [shown for _, shown in order]
+    if "::" in query:
+        # Upstream gives a function's own name only, so a search for A::run cannot tell.
+        call.miss("namespace", "not_reported_by_bridge", subject=query)
+    # The entries in the order of the rows, to read the facts of the next rows together.
+    entries = defaultdict(list)
+    for shown in rows:
+        handle, item = origin[shown["program"], shown["address"]]
+        if "xref_count" in item and "address_space" not in item:
+            entries[handle].append(place(item["address"]))
+    position = {handle: {entry: at for at, entry in enumerate(places)} for handle, places in entries.items()}
+
+    async def add(shown):
+        label = shown.pop("program")
+        handle, item = origin[label, shown["address"]]
+        known = call.identity(handle, "function", item)
+        if known:
+            del shown["address"]
+        if detail != "brief" and "is_external" in shown:
+            call.miss("signature", "external_library", program=label)
+        elif detail != "brief":
+            facts = "ambiguous_space"
+            if known:
+                at = position[handle][place(item["address"])]
+                ahead = entries[handle][at:at + MAX_FUNCTIONS]
+                facts = (await call.attempt(handle, _look_up, ahead, True) or {}).get(ahead[0], "upstream_error")
+            if type(facts) is str:
+                call.miss("signature", facts, program=label, subject=known.get("id", shown.get("address")))
+            else:
+                shown["signature"] = facts["signature"]
+                if detail == "full":
+                    shown["plate_comment"] = facts["plate_comment"]
+            if detail == "full":
+                shown["tags"] = item["tags"]
+        return {"program": label, **known, **shown}
+
+    asked = _asked(cursor, program_ids=program_ids, query=query, mode=mode, sort=sort, detail=detail)
+    shown, more = await call.finish("find_function", asked, rows, MATCHES, add)
+    return {"rows": shown, "searched": searched, "more": more}
+
+
+def _placed(frame, load_base, ground):
+    """Return the address of a frame in one program, or the reason why it is not known."""
+    facts, blocks = ground
+    image = int(facts["base_address"], 16)
+    # Ghidra puts a file without an address of its own here. Any other base comes from the file.
+    fixed = image != (0x100000 if facts["address_size_bits"] == 64 else 0x10000)
+    places = set()
+    if "offset" in frame:
+        offset = int(frame["offset"], 16)
+        # For a program with a fixed address, some traces print the whole address as the offset.
+        places.update({image + offset, offset} if fixed else {image + offset})
+    if "address" in frame:
+        address = int(frame["address"], 16)
+        if load_base is not None:
+            places.add(address - load_base + image)
+        elif fixed:
+            places.add(address)
+    # A return address can be the first one after a block.
+    before = 0 if frame.get("kind") == "fault" else 1
+    counts = {address: max(blocks.loaded_at(address), blocks.loaded_at(address - before)) for address in places}
+    loaded = [address for address, count in counts.items() if count]
+    if len(loaded) == 1:
+        return loaded[0] if counts[loaded[0]] == 1 else "ambiguous_space"
+    return "outside_program" if not loaded and (load_base is not None or "offset" in frame) else "needs_load_base"
+
+
+def _find_module(frame, modules, grounds):
+    """Return the handle and the address of one frame, or the handle if it is known and the reason."""
+    if not frame.keys() & {"address", "offset"}:
+        return None, "not_searched"
+    named = basename(frame["module"]) if "module" in frame else None
+    if named is not None and named not in modules:
+        return None, "library_not_open"
+    options = {(handle, "not_read" if grounds[handle] is None else _placed(frame, load_base, grounds[handle]))
+               for name, (handle, load_base) in modules.items() if named in (None, name)}
+    hits = [option for option in options if type(option[1]) is int]
+    if hits:
+        # Without a module name, two programs can have this address.
+        return hits[0] if len(hits) == 1 else (None, "ambiguous_name")
+    handles, reasons = ({option[part] for option in options} for part in (0, 1))
+    return handles.pop() if len(handles) == 1 else None, next(
+        reason for reason in ("ambiguous_space", "not_read", "needs_load_base", "outside_program") if reason in reasons)
+
+
+async def _calls(call, handle, entry):
+    """Return the call instructions of one function by the address after each, and why one may be missing."""
+    kept = call.cache(handle).setdefault("calls", {})
+    if entry in kept:
+        return kept[entry]
+    before = len(call.unknown)
+    reply = missing("search_instructions", {}, "time_budget") if call.paging else await call.read(
+        handle, "search_instructions", mnemonic="CALL", function=entry, limit=CALLS)
+    del call.unknown[before:]
+    after = {} if reply.value is None else {
+        int(item["address"], 16) + item["length"]:
+            {"address": item["address"], "instruction": f"{item['mnemonic']} {item['operands']}".strip()}
+        for item in reply.value["matches"] if "address_space" not in item}
+    found = after, next((gap["reason"] for gap in reply.unknown if gap["fact"] == "matches"), None)
+    if found[1] not in LATER:
+        kept[entry] = found
+    return found
+
+
+async def _parent(call, handle, name):
+    """Return the function that the compiler split this part off, or None."""
+    functions = await call.functions(handle)
+    if functions is None:
+        return None
+    while match := _PART.fullmatch(name):
+        name = match[1]
+        found = [item for item in functions.names.get(name, ()) if not item["is_thunk"]]
+        if len(found) > 1:
+            call.miss("part_of", "ambiguous_name", subject=name, program=await call.program(handle))
+        if found:
+            return None if len(found) > 1 else {
+                **call.identity(handle, "function", found[0]), "name": found[0]["name"], "method": "name_suffix"}
+    return None
+
+
+def _named(call, handle, facts):
+    return {**call.identity(handle, "function", facts), "name": facts["name"]}
+
+
+async def _frame(call, handle, number, frame, address, found, facts):
+    """Return the row of one frame, or None. `unknown` then says why."""
+    label, subject, kind = await call.program(handle), f"frame {number}", frame.get("kind")
+    here, before = found.get(address), found.get(address - 1)
+    site = {}
+    if kind != "fault" and type(before) is dict:
+        if not facts["language"].startswith("x86:"):
+            # Only this processor's call instructions are known here.
+            call.miss("call", "not_searched", program=label)
+        else:
+            after, reason = await call.attempt(handle, _calls, place(before["address"])) or ({}, "upstream_error")
+            if address in after:
+                kind, site = "return", {"call": after[address]}
+            elif reason is not None:
+                call.miss("call", reason, subject=subject, program=label)
+            elif kind == "return":
+                site = {"call": None}
+            else:
+                kind = "fault"
+    elif kind is None and before in (None, "no_function_at_address"):
+        # No function holds the byte before, so no call ends here.
+        kind = "fault"
+    returns = kind == "return" or kind is None and number > 0
+    chosen, other = (before, here) if returns else (here, before)
+    if "kind" not in frame and type(chosen) is not dict:
+        chosen, other = other, None
+    if type(chosen) is not dict:
+        call.miss("function", chosen or "no_function_at_address", subject=subject, program=label,
+                  address=f"0x{address:x}")
+        return None
+    offset = address - int(chosen["address"], 16)
+    parent = await call.attempt(handle, _parent, chosen["name"]) if _PART.fullmatch(chosen["name"]) else None
+    return {"program": label, "frame": number, **_named(call, handle, chosen), "offset": f"{offset:#x}",
+            "address": f"{address:08x}", **({} if kind is None else {"kind": kind}),
+            "signature": chosen["signature"], **site, **({} if parent is None else {"part_of": parent}),
+            **({"other": _named(call, handle, other)} if type(other) is dict and other["address"] != chosen["address"]
+               and "kind" not in frame else {})}
+
+
+async def _at_address(call, *, frames, modules, detail="standard", cursor=None):
+    require(len({basename(module["name"]) for module in modules}) == len(modules), "INVALID_ARGUMENT")
+    names, grounds, placed = {}, {}, defaultdict(list)
+    for module in modules:
+        handle, load_base = module["program_id"], module.get("load_base")
+        await call.program(handle)
+        names[basename(module["name"])] = handle, None if load_base is None else int(load_base, 16)
+        if handle not in grounds:
+            grounds[handle] = await call.attempt(handle, _ground)
+    for number, frame in enumerate(frames):
+        handle, address = _find_module(frame, names, grounds)
+        if type(address) is int:
+            placed[handle].append((number, frame, address))
+            continue
+        where = {} if handle is None else {"program": await call.program(handle)}
+        call.miss("function", address, subject=f"frame {number}" + (f" {frame['module']}" if "module" in frame else ""),
+                  **where)
+    rows, searched = [], []
+    for handle, ground in grounds.items():
+        label, mine = await call.program(handle), placed[handle]
+        # The place before a return address belongs to the call. The place itself can be the next function.
+        places = sorted({where for _, frame, address in mine for where, kind in ((address, "return"), (address - 1, "fault"))
+                         if frame.get("kind") != kind and ground[1].loaded_at(where) == 1})
+        found = await call.attempt(handle, _look_up, [f"0x{where:x}" for where in places]) if places else {}
+        found = {where: "upstream_error" if found is None else found[f"0x{where:x}"] for where in places}
+        done = [await _frame(call, handle, *one, found, ground[0]) for one in mine]
+        done = [item for item in done if item is not None]
+        left_out = {"signature": len(done), "call": sum("call" in item for item in done)} if detail == "brief" else {}
+        for item in done:
+            for fact in left_out:
+                item.pop(fact, None)
+        rows += done
+        searched.append({"program": label, "frames": len(mine), "found": len(done),
+                         **({} if ground is None else {"image_base": ground[0]["base_address"]}), **_left_out(left_out)})
+    rows.sort(key=lambda item: item["frame"])
+    asked = _asked(cursor, frames=frames, modules=modules, detail=detail)
+    shown, more = page("at_address", asked, rows, len(frames), call.unfinished)
+    return {"rows": shown, "searched": searched, "more": more}
+
+
+def _text(description):
+    return {"type": "string", "maxLength": 1000, "description": description}
+
+
+def _hex(description):
+    return {"type": "string", "pattern": "^(0x)?[0-9a-fA-F]{1,16}$", "description": description}
+
+
+def _detail(default):
+    return {"enum": ["brief", "standard", "full"], "default": default}
+
+
+_COUNTS = {"type": "object", "additionalProperties": _POSITIVE}
+_OTHER = _optional(["name"], id=_TEXT, name=_TEXT)
+TOOLS = {
+    "program_info": Tool(
+        "Describe one open program: image base, processor, segments, counts, session limits, and which imports "
+        "the other open programs define. brief has base, counts and limits, standard adds segments and found "
+        "imports, full adds the other imports.",
+        "program", {"program_id": HANDLE, "detail": _detail("standard"), "cursor": CURSOR}, ("detail", "cursor"),
+        row(["function_count", "listed_function_count", "import_count", "limits"], image_base=_TEXT, language=_TEXT,
+            compiler=_TEXT, function_count=_NUMBER, listed_function_count=_NUMBER, import_count=_NUMBER,
+            limits=_object(**dict.fromkeys(("open_programs", "call_seconds", "page_bytes", "heap_mb"), _POSITIVE)),
+            segments={"type": "array", "items": _optional(
+                ["name", "start", "end", "size", "access"], name=_TEXT, start=_TEXT, end=_TEXT, size=_POSITIVE,
+                access={"type": "string", "pattern": "^[r-][w-][x-]$"}, initialized={"const": False})}),
+        row([], imports=_NUMBER, imports_found=_NUMBER, exports=_NUMBER, not_loaded={"type": "array", "items": _TEXT},
+            left_out=_COUNTS),
+        {"imports": row(["name"], name=_TEXT, to_program=_TEXT, to_address=_TEXT)}, _program_info),
+    "find_function": Tool(
+        "Find functions by name in open programs. contains and prefix ignore case, exact does not. "
+        "A name has no class or namespace: search run, not A::run. brief gives id, name and reference count, "
+        "standard adds the signature, full adds comment and tags. is_external marks an import, whose code is in "
+        "another library.",
+        "function", {
+            "program_ids": {"type": "array", "items": HANDLE, "minItems": 1, "maxItems": PROGRAMS, "uniqueItems": True},
+            "query": {**_text("Name or part of it, not a pattern"), "minLength": 1},
+            "mode": {"enum": ["contains", "prefix", "exact"], "default": "contains"},
+            "sort": {"enum": ["address", "references"], "default": "address", "description": "references: most used first"},
+            "detail": _detail("brief"), "cursor": CURSOR}, ("mode", "sort", "detail", "cursor"),
+        row(["name"], id=_TEXT, address=_TEXT, name=_TEXT, references=_NUMBER, is_thunk={"const": True},
+            is_external={"const": True}, signature=_TEXT, plate_comment={"type": ["string", "null"]},
+            tags={"type": "array", "items": {"type": "string"}}),
+        row(["functions", "imports", "matches"], functions=_NUMBER, imports=_NUMBER, matches=_NUMBER,
+            left_out=_COUNTS), {}, _find_function),
+    "at_address": Tool(
+        "Find the functions of a crash or stack trace. Copy each frame from the trace, innermost first: module "
+        "and offset if it has them, else address. A frame that cannot be placed is in unknown with its reason. "
+        "brief gives function and offset, standard adds signature and the call before each return address.",
+        "frame", {
+            "frames": {"type": "array", "minItems": 1, "maxItems": 64, "items": _optional(
+                [], module=_text("A name from modules"), offset=_hex("0x11e0 in libx.so+0x11e0"),
+                address=_hex("Address in the process"),
+                kind={"enum": ["fault", "return"], "description":
+                      "fault: this code was running, as in frame 0. return: any other frame. Omit if unsure"})},
+            "modules": {"type": "array", "minItems": 1, "maxItems": 8, "items": _optional(
+                ["name", "program_id"], name=_text("As in the trace"), program_id=HANDLE,
+                load_base=_hex("Lowest address of this file in /proc/PID/maps"))},
+            "detail": _detail("standard"), "cursor": CURSOR}, ("detail", "cursor"),
+        row(["frame", "name", "offset", "address"], frame=_NUMBER, id=_TEXT, name=_TEXT, offset=_TEXT, address=_TEXT,
+            kind={"enum": ["fault", "return"]}, signature=_TEXT,
+            call={"anyOf": [_NULL, _object(address=_TEXT, instruction=_TEXT)]},
+            part_of=_optional(["name", "method"], id=_TEXT, name=_TEXT, method={"const": "name_suffix"}), other=_OTHER),
+        row(["frames", "found"], frames=_NUMBER, found=_NUMBER, image_base=_TEXT, left_out=_COUNTS), {}, _at_address),
+}

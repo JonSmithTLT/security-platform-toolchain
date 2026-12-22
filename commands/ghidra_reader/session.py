@@ -7,6 +7,7 @@ from posixpath import basename
 
 from . import definitions, diagnostics, rebatch, routes, saved, wire
 from . import research as research_tools
+from . import research_find
 from .config import ReaderError, require
 from .responses import response
 
@@ -19,6 +20,7 @@ _SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM
 _ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", *research_tools.REFUSALS}
 # How long a research call waits for the call before it. A default tool waits as long as it takes.
 LOCK_SECONDS = 5
+research_tools.TOOLS.update(research_find.TOOLS)
 
 
 def _classify(exc):
