@@ -157,7 +157,7 @@ def test_a_later_cutoff_for_a_security_fix_is_passed_on_and_recorded(folder, uv,
 
 
 @pytest.mark.parametrize(("name", "old", "new", "message"), [
-    ("alpha.in", "beta<2", "beta<3", "alpha.lock is out of date"),
+    ("alpha.in", "beta<2", "beta<3", "py312/alpha.lock is out of date"),
     ("alpha.lock", "CPython 3.12.16", "CPython 3.12.1", "alpha.lock is out of date"),
     ("alpha.lock", "zeta==3.0", "zeta==3.1", "differ for alpha/zeta"),
     ("alpha.lock", "zeta==3.0", "zeta>=3.0", "expected name==version"),
@@ -168,7 +168,7 @@ def test_a_later_cutoff_for_a_security_fix_is_passed_on_and_recorded(folder, uv,
     ("ledger", f"{digest('beta-1.5-py3-none-any.whl')}  omega/beta-1.5-py3-none-any.whl\n", "", "differ for omega/beta"),
     ("ledger", f"{digest('beta-1.5-py3-none-any.whl')}  omega/", "0  omega/", "expected SHA-256"),
     ("ledger", "  omega/beta-1.5", "  aaa/beta-1.5", "not sorted"),
-    ("ledger", digest(RELEASES["zeta"][1][0]), "0" * 64, "alpha.lock does not match its rows"),
+    ("ledger", digest(RELEASES["zeta"][1][0]), "0" * 64, "py312/alpha.lock does not match its rows"),
     ("ledger", *RELEASES["zeta"][1][:2], "alpha.lock does not match its rows"),
     ("alpha.lock", "Ledger rows SHA-256: ", "Ledger rows SHA-256: 0", "alpha.lock does not match its rows"),
 ])
@@ -228,7 +228,8 @@ def test_a_file_that_is_not_utf_8_is_named(folder, uv, name, capsys):
     locks.lock_folder(uv[0], "3.12", folder)
     path = folder / name if name.startswith("alpha") else locks.ledger_path(folder)
     path.write_bytes(path.read_bytes() + b"# \xff\n")
-    assert locks.main(["--requirements", str(folder.parent), "--check"]) == 1
+    assert locks.main(["--requirements", str(folder.parent), "--python", "3.12", "--check"]) == 1
+    name = f"py312/{name}" if name.startswith("alpha") else name
     assert f"lock_wheels: {name} is not UTF-8" in capsys.readouterr().err
 
 
@@ -247,7 +248,7 @@ def test_an_input_holds_only_package_names_and_limits(folder, uv, line):
     (folder / "omega.in").write_bytes(f"beta\n{line}\n".encode())
     calls.clear()
     for run in (lambda: locks.lock_folder(tool, "3.12", folder), lambda: locks.check("3.12", folder)):
-        with pytest.raises(locks.Problem, match="omega.in: expected a package name"):
+        with pytest.raises(locks.Problem, match="py312/omega.in: expected a package name"):
             run()
     assert not calls
 
@@ -295,18 +296,32 @@ def test_check_command_needs_no_network_and_reports_missing_and_stray_files(fold
 
     monkeypatch.setattr(subprocess, "run", offline)
     monkeypatch.setattr(locks.urllib.request, "urlopen", offline)
-    command = ["--requirements", str(folder.parent), "--check"]
+    command = ["--requirements", str(folder.parent), "--python", "3.12", "--check"]
     assert locks.main(command) == 0
     assert capsys.readouterr().out == "py312: inputs, locks and ledger agree\n"
     (folder / "omega.in").unlink()
     assert locks.main(command) == 1
-    assert "omega.lock has no omega.in" in capsys.readouterr().err
+    assert "py312/omega.lock has no omega.in" in capsys.readouterr().err
     (folder / "omega.lock").unlink()
     (folder / "alpha.lock").unlink()
     assert locks.main(command) == 1
-    assert "alpha.lock is missing" in capsys.readouterr().err
-    assert locks.main([*command, "--python", "3.11"]) == 1
+    assert "py312/alpha.lock is missing" in capsys.readouterr().err
+    assert locks.main(["--requirements", str(folder.parent), "--python", "3.11", "--check"]) == 1
     assert "no .in files" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("options", [[], ["--check"]])
+def test_the_python_version_must_be_named(folder, uv, monkeypatch, options, capsys):
+    """Without this, one command would also replace the locks of the other folder."""
+    tool, calls = uv
+    locks.lock_folder(tool, "3.12", folder)
+    calls.clear()
+    monkeypatch.setattr(locks, "install_uv", lambda _: tool)
+    monkeypatch.setattr(locks.sys, "platform", "linux")
+    monkeypatch.setattr(locks.platform, "machine", lambda: "x86_64")
+    with pytest.raises(SystemExit) as error:
+        locks.main(["--requirements", str(folder.parent), *options])
+    assert error.value.code == 2 and "--python" in capsys.readouterr().err and not calls
 
 
 def test_a_changed_resolver_download_is_refused(tmp_path, monkeypatch):

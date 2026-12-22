@@ -91,8 +91,8 @@ SHA-256 for every pin. It installs nothing and accepts wheels only, so no packag
 
 Both `make` targets below use `requirements/py312` only. No image or component uses
 those locks yet. The locks in `requirements/py311` come from an older script, and
-the images and components still use them. Do not run the new script without
-`--python 3.12`: it would rewrite them too.
+the images and components still use them. The new script needs `--python`. Do not
+give it `3.11`: `--check` would always fail there, and a run would replace those locks.
 
 In a `.in` file, write one package name per line, with version limits if you need them.
 The script refuses options, URLs, paths and `@` references, because they could change

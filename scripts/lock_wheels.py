@@ -52,6 +52,10 @@ REQUIREMENT = re.compile(rf"(?!{ARCHIVE})[a-z0-9][\w.-]*(\[[\w., -]+\])?\s*([<>=
                          r"(;[\w\s.,<>=!~()'\"]+)?", re.ASCII | re.IGNORECASE)
 
 
+# The make target covers one Python version only, so a message must not name it.
+REFRESH = 'See "Refresh the Python wheel locks" in docs/dependencies.md.'
+
+
 class Problem(Exception):
     """An input, the resolver or a committed file is wrong."""
 
@@ -142,16 +146,18 @@ def rows_line(rows):
 
 def sources(folder):
     """The input of each group as LF bytes, so that a Windows checkout gives the same result."""
+    # Name the folder in each message: py311 and py312 hold the same file names.
     groups = {path.stem: path.read_bytes().replace(b"\r\n", b"\n") for path in sorted(folder.glob("*.in"))}
     require(groups, f"no .in files in {folder}")
     for group, source in groups.items():
-        require(re.fullmatch(GROUP, group), f"{group}.in: use lowercase letters, digits and single hyphens in the name")
-        for line in decode(source, f"{group}.in").splitlines():
+        label = f"{folder.name}/{group}.in"
+        require(re.fullmatch(GROUP, group), f"{label}: use lowercase letters, digits and single hyphens in the name")
+        for line in decode(source, label).splitlines():
             line = re.sub(r"(^|\s)#.*", "", line).strip()
             require(not line or REQUIREMENT.fullmatch(line),
-                    f"{group}.in: expected a package name with optional version limits, found {line!r}")
+                    f"{label}: expected a package name with optional version limits, found {line!r}")
     for path in folder.glob("*.lock"):
-        require(path.stem in groups, f"{path.name} has no {path.stem}.in. Remove the lock.")
+        require(path.stem in groups, f"{folder.name}/{path.name} has no {path.stem}.in. Remove the lock.")
     return groups
 
 
@@ -234,7 +240,7 @@ def lock_folder(uv, python, folder):
 
 
 def committed(path):
-    require(path.is_file(), f"{path.name} is missing. Run make python-wheel-locks.")
+    require(path.is_file(), f"{path.parent.name}/{path.name} is missing. {REFRESH}")
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
@@ -243,12 +249,13 @@ def check(python, folder, read=committed):
     tags = target_tags(python)
     pins, recorded = {}, {}
     for group, source in sources(folder).items():
-        text = only_lf(decode(read(folder / f"{group}.lock"), f"{group}.lock"), f"{group}.lock")
+        label = f"{folder.name}/{group}.lock"
+        text = only_lf(decode(read(folder / f"{group}.lock"), label), label)
         expected = header(python, group, source)
         require(text.startswith(expected),
-                f"{group}.lock is out of date with {group}.in or the settings. Run make python-wheel-locks.")
+                f"{label} is out of date with {group}.in or the settings. {REFRESH}")
         recorded[group] = text[len(expected):].partition("\n")[0] + "\n"
-        pins.update({(group, name): version for name, version in read_pins(text, f"{group}.lock").items()})
+        pins.update({(group, name): version for name, version in read_pins(text, label).items()})
     ledger = ledger_path(folder)
     rows = only_lf(decode(read(ledger), ledger.name), ledger.name).splitlines()
     seen = {}
@@ -264,21 +271,18 @@ def check(python, folder, read=committed):
     require(not different, f"{ledger.name} and the locks differ for {', '.join(different)}")
     for group, line in recorded.items():
         require(line == rows_line(f"{row}\n" for row in rows if row[66:].startswith(f"{group}/")),
-                f"{group}.lock does not match its rows in {ledger.name}. Run make python-wheel-locks.")
+                f"{folder.name}/{group}.lock does not match its rows in {ledger.name}. {REFRESH}")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--python", choices=PYTHONS, action="append",
-                        help="lock only this Python version (default: every requirements/py3XX folder)")
+    parser.add_argument("--python", choices=PYTHONS, action="append", required=True,
+                        help="Python version of the requirements/py3XX folder; repeat it for a second folder")
     parser.add_argument("--requirements", type=Path, default=REQUIREMENTS, help="folder that holds the py3XX folders")
     parser.add_argument("--check", action="store_true", help="check the committed files offline and write nothing")
     args = parser.parse_args(argv)
-    folders = {python: args.requirements / f"py{python.replace('.', '')}" for python in args.python or PYTHONS}
-    if not args.python:
-        folders = {python: folder for python, folder in folders.items() if folder.is_dir()}
+    folders = {python: args.requirements / f"py{python.replace('.', '')}" for python in args.python}
     try:
-        require(folders, f"no py3XX folder in {args.requirements}")
         if args.check:
             for python, folder in folders.items():
                 check(python, folder)
