@@ -16,11 +16,15 @@ import ast
 import hashlib
 import json
 import re
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-# Caps of one job. Past MAX_FINDINGS, further kinds of failure are counted in one extra finding.
+# Caps of one job. Past MAX_FINDINGS, further failures of other kinds or in other places are counted in one
+# extra finding.
 MAX_FINDINGS = 200
+# How many single-field failures of earlier jobs the campaign state keeps for a resume.
+MAX_KNOWN_KEYS = 1000
 MAX_EXAMPLE_CASES = 10
 NAME_CHARS = 200
 CHECK_CHARS = 120
@@ -39,11 +43,14 @@ BOOFUZZ_FAILURES = (
     ("Cannot connect to target", "boofuzz-connect-failed", "boofuzz could not connect to the target"),
     ("Nothing received from target", "boofuzz-no-reply", "the target sent no reply"),
 )
-# The calls whose text becomes a failure: a check's log_fail, and an exception raised in a callback.
+# The calls whose text becomes a failure: a check's log_fail, and a BoofuzzFailure raised in a message
+# callback (session.connect). boofuzz logs one raised in a post-test-case callback as an error instead.
 FAILURE_CALLS = {"log_fail", "BoofuzzFailure"}
 
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
 _RULE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# One changed field of a case name and its mutation number. A field name may itself hold ", " or ":".
+_CASE_FIELD_RE = re.compile(r"(.+?):[0-9]+(?:, (?=.)|\Z)", re.DOTALL)
 
 
 def plain_text(value: Any, limit: int) -> str:
@@ -52,33 +59,55 @@ def plain_text(value: Any, limit: int) -> str:
     return text if len(text) <= limit else f"{text[:limit]}... [{len(text) - limit} more characters]"
 
 
+def _own_literals(node: ast.expr) -> Iterator[str]:
+    """The string literals that are part of a text itself, not of a lookup or call that computes a value."""
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, str):
+            yield node.value
+    elif isinstance(node, ast.JoinedStr):
+        for value in node.values:
+            if isinstance(value, ast.Constant):
+                yield str(value.value)
+    elif isinstance(node, ast.BinOp):
+        yield from _own_literals(node.left)
+        if isinstance(node.op, ast.Add):
+            yield from _own_literals(node.right)
+    elif isinstance(node, ast.IfExp):
+        yield from _own_literals(node.body)
+        yield from _own_literals(node.orelse)
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        yield from _own_literals(node.func.value)
+
+
 def check_literals(script: Path) -> tuple[str, ...]:
-    """The string literals inside the script's failure calls, longest first.
+    """The string literals of the texts in the script's failure calls, longest first.
 
     Empty for a script that does not parse: its checks are then reported as unnamed.
     """
     found: set[str] = set()
     try:
         tree = ast.parse(script.read_bytes())
-    except (SyntaxError, ValueError):
-        return ()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-        if name not in FAILURE_CALLS:
-            continue
-        for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
-            for part in ast.walk(argument):
-                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if name not in FAILURE_CALLS:
+                continue
+            for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
+                for text in _own_literals(argument):
                     # The part before a "%s" or "{}" is fixed too.
-                    found.update((part.value, re.split(r"[%{]", part.value, maxsplit=1)[0]))
+                    found.update((text, re.split(r"[%{]", text, maxsplit=1)[0]))
+    except (SyntaxError, ValueError, RecursionError):
+        return ()
     return tuple(sorted(filter(_check_name, found), key=lambda text: (-len(text), text)))
 
 
 def _check_name(literal: str) -> str:
-    """The words of a literal, without the punctuation that leads to a value. Empty when there are none."""
-    name = plain_text(literal, CHECK_CHARS).rstrip(" :=,;-([{<'\"`")
+    """The words of a literal, without the punctuation that leads to a value. Empty when there are none.
+
+    A trailing "=" or "<" stays: it can be a comparison, and "size <" is not the check "size >".
+    """
+    name = plain_text(literal, CHECK_CHARS).rstrip(" :,;-([{'\"`")
     return name if len(name) >= 3 and any(ch.isalpha() for ch in name) else ""
 
 
@@ -91,7 +120,9 @@ def classify(description: str, literals: tuple[str, ...]) -> tuple[str, str]:
         if description.startswith(literal):
             check = _check_name(literal)
             slug = re.sub(r"[^a-z0-9]+", "-", check.lower()).strip("-")
-            if not slug or not check.isascii() or len(slug) > RULE_SLUG_CHARS or len(literal) > CHECK_CHARS:
+            # A slug that lost more than spaces and case gets a digest: "status != 200" is not "status == 200".
+            plain = check.isascii() and re.fullmatch(r"[a-z0-9 ]+", check.lower()) is not None
+            if not plain or len(slug) > RULE_SLUG_CHARS or len(literal) > CHECK_CHARS:
                 digest = hashlib.sha256(literal.encode("utf-8", "surrogatepass")).hexdigest()[:8]
                 slug = f"{slug[:RULE_SLUG_CHARS]}-{digest}".replace("--", "-").strip("-")
             return f"check-{slug}", check
@@ -106,13 +137,14 @@ def parse_case_name(name: str) -> tuple[str, tuple[str, ...]]:
     path, bracket, rest = name.partition(":[")
     if not path or not bracket or not rest.endswith("]"):
         return "", ()
-    fields = set()
-    for item in rest[:-1].split(", "):
-        field, _, index = item.rpartition(":")
-        if not field or not index.isdigit():
+    body, fields, at = rest[:-1], set(), 0
+    while at < len(body):
+        item = _CASE_FIELD_RE.match(body, at)
+        if item is None:
             return "", ()
-        fields.add(field)
-    return path, tuple(sorted(fields))
+        fields.add(item[1])
+        at = item.end()
+    return (path, tuple(sorted(fields))) if fields else ("", ())
 
 
 def fingerprint(protocol: str, rule_id: str, message_path: str = "", fields: tuple[str, ...] = ()) -> str:
@@ -121,11 +153,15 @@ def fingerprint(protocol: str, rule_id: str, message_path: str = "", fields: tup
 
 
 class FailureGroups:
-    """Counts failed checks by kind and place, with bounded memory."""
+    """Counts failed checks by kind and place, with bounded memory.
 
-    def __init__(self, protocol: str, literals: tuple[str, ...] = ()) -> None:
+    known holds the keys of single fields that already failed a check in earlier jobs of the campaign.
+    """
+
+    def __init__(self, protocol: str, literals: tuple[str, ...] = (), known: Iterable[str] = ()) -> None:
         self._protocol = protocol
         self._literals = literals
+        self._known = frozenset(known)
         self._groups: dict[tuple[str, str, tuple[str, ...]], dict[str, Any]] = {}
         self._case: Any = None
         self._case_keys: set[tuple[str, str, tuple[str, ...]]] = set()
@@ -134,10 +170,12 @@ class FailureGroups:
 
     def _key(self, rule_id: str, path: str, fields: tuple[str, ...]) -> tuple[str, str, tuple[str, ...]]:
         # After every single field, boofuzz changes several fields at once. Such a case belongs to the
-        # finding of one of its fields when that field alone already failed the same check.
+        # finding of one of its fields when that field alone already failed the same check, in this job or
+        # in an earlier one: a resumed job no longer runs the cases with a single field.
         for field in fields:
-            if (rule_id, path, (field,)) in self._groups:
-                return rule_id, path, (field,)
+            single = (rule_id, path, (field,))
+            if single in self._groups or (self._known and fingerprint(self._protocol, *single) in self._known):
+                return single
         return rule_id, path, fields
 
     def add(self, description: Any, case: Any, index: int, name: str) -> None:
@@ -179,6 +217,21 @@ class FailureGroups:
             "beyond_limit": self.beyond_limit,
             "groups": list(self._groups.values()),
         }
+
+
+def checked_known_keys(value: Any) -> list[str]:
+    """The single-field keys that a state file or a file for the session child holds, or ValueError."""
+    if not isinstance(value, list) or len(value) > MAX_KNOWN_KEYS:
+        raise ValueError(f"the known failures are not a list of at most {MAX_KNOWN_KEYS} keys")
+    if not all(isinstance(key, str) and _KEY_RE.fullmatch(key) for key in value):
+        raise ValueError("a known failure is not a key")
+    return value
+
+
+def merged_known_keys(known: list[str], groups: dict[str, Any]) -> tuple[list[str], int]:
+    """(the known keys and those of this job's single-field groups, how many the cap left out)."""
+    merged = list(dict.fromkeys([*known, *(g["key"] for g in groups["groups"] if len(g["fields"]) == 1)]))
+    return merged[:MAX_KNOWN_KEYS], max(0, len(merged) - MAX_KNOWN_KEYS)
 
 
 def _is_count(value: Any, low: int = 0) -> bool:
@@ -238,11 +291,14 @@ def _logical_locations(path: str, fields: list[str]) -> list[dict[str, str]]:
     message = path.rsplit("->", 1)[-1]
     places = [{"name": message, "fully_qualified_name": path, "kind": "message"}]
     for field in fields:
-        places.append({
+        place = {
             "name": field.removeprefix(f"{message}.") or field,
             "fully_qualified_name": f"{path}:{field}",
             "kind": "field",
-        })
+        }
+        # Two long names can be the same once they are cut, and SARIF wants each place once.
+        if place not in places:
+            places.append(place)
     return places
 
 
@@ -267,7 +323,8 @@ def _group_finding(group: dict[str, Any]) -> dict[str, Any]:
         "confidence": "low",
         "rule_id": group["rule_id"],
         "message": (f'{_cases(count)} failed the check "{group["check"]}".' if named
-                    else f"{_cases(count)} failed {UNNAMED_CHECK} in the campaign script.")
+                    else f"{_cases(count)} failed {UNNAMED_CHECK} in the campaign script. Several different checks "
+                    "can be behind this finding.")
         + f" {where}. First case: {first['id']} {first['name']}. This is a lead, not a confirmed bug: the "
         "failure was not replayed. The check's full text and the bytes sent and received are in "
         "raw/boofuzz-results/run-boofuzz.db; they are left out here because they can hold target data.",
@@ -293,12 +350,13 @@ def build_findings(groups: dict[str, Any], protocol: str) -> list[dict[str, Any]
     if groups["beyond_limit"]:
         findings.append({
             "id": BEYOND_LIMIT_RULE,
-            "title": "More kinds of failure than one job lists",
+            "title": "More failures than one job lists as findings",
             "severity": "high",
             "confidence": "low",
             "rule_id": BEYOND_LIMIT_RULE,
-            "message": f"This job lists {MAX_FINDINGS} kinds of failure. {groups['beyond_limit']} more failed checks, "
-            "of other kinds or in other fields, are only counted here. raw/boofuzz-results/run-boofuzz.db holds them "
+            "message": f"This job lists {MAX_FINDINGS} findings, one for each kind of failure in one place. "
+            f"{groups['beyond_limit']} more failed checks, of other kinds or in other places, are only counted here. "
+            "raw/boofuzz-results/run-boofuzz.db holds them "
             "all. Each is a lead, not a confirmed bug.",
             "occurrences": groups["beyond_limit"],
             "partial_fingerprints": {FINGERPRINT_NAME: fingerprint(protocol, BEYOND_LIMIT_RULE)},
@@ -306,7 +364,14 @@ def build_findings(groups: dict[str, Any], protocol: str) -> list[dict[str, Any]
     return findings
 
 
-def unreachable_finding(protocol: str, target: str, connect_retries: int) -> dict[str, Any]:
+def unreachable_finding(protocol: str, target: str, connect_retries: int, last_case: Any = None) -> dict[str, Any]:
+    """last_case is the last case that sent data to the target: {"index", "name"}, or None when unknown."""
+    named = {}
+    sent = "Which case was the last to send data is not known."
+    if isinstance(last_case, dict) and _is_count(last_case.get("index")):
+        index, name = last_case["index"], plain_text(last_case.get("name", ""), NAME_CHARS)
+        named = {"last_case": {"id": f"case-{index:04d}", "index": index, "name": name}}
+        sent = f"The last case that sent data was case-{index:04d} {name}; an earlier one may be the cause."
     return {
         "id": UNREACHABLE_RULE,
         "title": "The target stopped accepting connections",
@@ -314,8 +379,9 @@ def unreachable_finding(protocol: str, target: str, connect_retries: int) -> dic
         "confidence": "medium",
         "rule_id": UNREACHABLE_RULE,
         "message": f"boofuzz could not connect to {target} when the run ended ({connect_retries} failed connects). "
-        "The target may have crashed or hung; raw/target.log holds its output when SPT started it. This is a "
-        "lead, not a confirmed bug.",
+        f"The target may have crashed or hung. {sent} raw/target.log holds the target's output when SPT started "
+        "it. This is a lead, not a confirmed bug.",
         "occurrences": 1,
+        **named,
         "partial_fingerprints": {FINGERPRINT_NAME: fingerprint(protocol, UNREACHABLE_RULE)},
     }

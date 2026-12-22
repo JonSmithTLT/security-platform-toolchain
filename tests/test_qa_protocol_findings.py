@@ -84,9 +84,9 @@ SARIF_SUBSET = {
 }
 
 
-def _groups(*failures, protocol="kv", literals=("no reply", "internal error reply: ")):
+def _groups(*failures, protocol="kv", literals=("no reply", "internal error reply: "), known=()):
     """The checked export after failures given as (case index, case name, text)."""
-    groups = qpf.FailureGroups(protocol, literals)
+    groups = qpf.FailureGroups(protocol, literals, known)
     for index, name, text in failures:
         groups.add(text, index, index, name)
     return qpf.checked_groups(json.loads(json.dumps(groups.export())), len({f[0] for f in failures}))
@@ -123,6 +123,49 @@ def test_the_literals_of_the_failure_calls_name_the_checks(tmp_path):
         "wrong code 500": ("check-wrong-code", "wrong code"),
         "login refused": ("check-login-refused", "login refused"),
     }
+
+
+def test_only_the_text_itself_names_a_check(tmp_path):
+    # A string that is an argument or a key of something that computes a value is not part of the text.
+    script = tmp_path / "campaign.py"
+    script.write_text(
+        'log.log_fail(reply.replace("inner-one", "").strip())\n'
+        'log.log_fail(lookup("inner-two"))\n'
+        'log.log_fail(table["inner-three"])\n'
+        'log.log_fail(f"bad {table[\'inner-four\']} here")\n'
+        'log.log_fail("wrong size %d" % sizes["inner-five"])\n'
+        'log.log_fail("wrong code {}".format(codes["inner-six"]))\n'
+        'log.log_fail(("too slow" if slow else "too fast") + str("inner-seven"))\n',
+        encoding="utf-8",
+    )
+    literals = qpf.check_literals(script)
+    assert not [text for text in literals if "inner" in text]
+    assert {"bad ", "wrong size ", "wrong code ", "too slow", "too fast"} <= set(literals)
+    assert qpf.classify("inner-one returned", literals) == (qpf.UNNAMED_RULE, qpf.UNNAMED_CHECK)
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        ("status != 200", "status == 200"),
+        ("reply length < limit", "reply length > limit"),
+        ("size < ", "size > "),
+        ("size < ", "size: "),
+        ("size = ", "size "),
+        ("no-reply", "no reply"),
+    ],
+)
+def test_checks_that_differ_only_in_punctuation_stay_apart(pair):
+    literals = tuple(sorted(pair, key=lambda text: (-len(text), text)))
+    named = [qpf.classify(f"{text}7", literals) for text in pair]
+    assert len({rule for rule, _ in named}) == len({check for _, check in named}) == 2
+    assert all(qpf._RULE_RE.fullmatch(rule) for rule, _ in named)
+    assert len(_groups(*((1, "set:[set.value:0]", f"{text}7") for text in pair), literals=literals)["groups"]) == 2
+
+
+def test_plain_names_have_no_digest():
+    for text, rule in (("No reply", "check-no-reply"), ("internal error reply: ", "check-internal-error-reply")):
+        assert qpf.classify(text, (text,))[0] == rule
 
 
 def test_a_script_that_does_not_parse_names_no_check(tmp_path):
@@ -164,6 +207,10 @@ def test_the_longest_literal_wins_and_long_or_foreign_names_stay_distinct():
         ("set->get:[get.key:0]", ("set->get", ("get.key",))),
         ("set:[set.b:0, set.a:1]", ("set", ("set.a", "set.b"))),
         ("set:[set.odd:name:7]", ("set", ("set.odd:name",))),
+        ("login, admin:[login, admin.user, name:0]", ("login, admin", ("login, admin.user, name",))),
+        ("a, b:[a, b.x, y:0, a, b.z:12]", ("a, b", ("a, b.x, y", "a, b.z"))),
+        ("set:[set.a:0, ]", ("", ())),
+        ("set:[set.a:0, set.b]", ("", ())),
         ("set", ("", ())),
         ("set:[]", ("", ())),
         ("set:[set.key]", ("", ())),
@@ -212,6 +259,30 @@ def test_a_case_with_several_changed_fields_joins_the_finding_of_one_field():
         (["set.value"], 2, 1), (["set.a", "set.b"], 2, 0)]
     message = qpf.build_findings(data, "kv")[0]["message"]
     assert "2 cases failed" in message and "(1 case changed other fields too)" in message
+
+
+def test_a_later_job_counts_several_changed_fields_under_the_field_an_earlier_job_reported():
+    first = _groups((1, "set:[set.value:0]", "no reply"), (2, "set:[set.a:0, set.b:0]", "no reply"))
+    known, dropped = qpf.merged_known_keys([], first)
+    # Only the single field is known; the pair is not a place of its own for a later job.
+    assert known == [first["groups"][0]["key"]] and dropped == 0
+    later = _groups((900, "set:[set.key:0, set.value:0]", "no reply"), (901, "set:[set.key:1, set.value:0]", "no reply"),
+                    (902, "set:[set.key:0, set.value:0]", "internal error reply: x"), known=known)
+    assert [(g["fields"], g["occurrences"], g["cases_with_other_fields"]) for g in later["groups"]] == [
+        (["set.value"], 2, 2), (["set.key", "set.value"], 1, 0)]
+    assert later["groups"][0]["key"] == first["groups"][0]["key"]
+    assert qpf.merged_known_keys(known, later) == (known, 0)
+
+
+def test_the_known_failures_are_bounded_and_the_rest_counted(monkeypatch):
+    monkeypatch.setattr(qpf, "MAX_KNOWN_KEYS", 3)
+    first = _groups(*((i, f"set:[set.f{i}:0]", "no reply") for i in range(5)))
+    known, dropped = qpf.merged_known_keys(["ab" * 32], first)
+    assert known == ["ab" * 32, *(g["key"] for g in first["groups"][:2])] and dropped == 3
+    assert qpf.checked_known_keys(known) == known
+    for bad in (None, {}, "x", [*known, "cd" * 32], ["short"], [7]):
+        with pytest.raises(ValueError):
+            qpf.checked_known_keys(bad)
 
 
 def test_a_case_counts_once_per_check_and_in_every_check_it_fails():
@@ -330,6 +401,29 @@ def test_findings_fit_the_result_contract_and_sarif_and_hold_no_payload(monkeypa
     ]}]
     for text in (json.dumps(result), json.dumps(sarif)):
         assert "hunter2" not in text and "ERR INTERNAL" not in text
+
+
+def test_an_unnamed_finding_says_that_several_checks_can_be_behind_it():
+    finding, = qpf.build_findings(_groups((1, "set:[set.value:0]", "hunter2")), "kv")
+    assert finding["rule_id"] == qpf.UNNAMED_RULE and "Several different checks can be behind" in finding["message"]
+
+
+def test_the_unreachable_finding_names_the_last_case_that_sent_data():
+    case = {"index": 12, "name": "set:[set.va\u202elue:3]"}
+    finding = qpf.unreachable_finding("kv", "127.0.0.1:9100", 5, case)
+    assert finding["last_case"] == {"id": "case-0012", "index": 12, "name": "set:[set.va lue:3]"}
+    assert "sent data was case-0012 set:[set.va lue:3]" in finding["message"]
+    for unknown in (None, {}, {"index": "12", "name": "x"}):
+        other = qpf.unreachable_finding("kv", "127.0.0.1:9100", 5, unknown)
+        assert "last_case" not in other and "is not known" in other["message"]
+        assert other["partial_fingerprints"] == finding["partial_fingerprints"]
+
+
+def test_a_place_is_listed_once_when_two_cut_names_are_the_same():
+    long = "set." + "f" * 300
+    finding, = qpf.build_findings(_groups((1, f"set:[{long}a:0, {long}b:0]", "no reply")), "kv")
+    assert len(finding["fields"]) == 2 and [p["kind"] for p in finding["logical_locations"]] == ["message", "field"]
+    assert list(Draft7Validator(SARIF_SUBSET).iter_errors(_sarif([finding]))) == []
 
 
 def test_a_rule_has_one_title_for_every_field():
