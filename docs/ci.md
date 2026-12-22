@@ -27,10 +27,14 @@ verifies the launcher and catalog, installs from parts, sets the media
 aside and checks the loaded image configuration, build fingerprint,
 versions and runtime identity. It tests private mounts under two different
 users and imports a locally compiled example with networking disabled.
+There is no Ghidra Server in this job. So the research tools run on a
+[local project](tasks/ghidra-local.md#read-a-local-project-with-an-agent)
+made from that example, and their answers are compared with `nm`,
+`objdump` and the verbose export.
 The job publishes no images or artifacts.
 
 On a disposable Linux x86-64 Docker host with CPython 3.11, pip, jq,
-a C compiler and internet access, run `bash .github/ci/qualify-reader.sh`
+a C compiler with binutils and internet access, run `bash .github/ci/qualify-reader.sh`
 as a non-root user. This one-daemon variant rechecks the existing image
 and leaves local images on the builder. Use the hosted workflow to prove
 a fresh load. Server compatibility and site-specific UID mappings require

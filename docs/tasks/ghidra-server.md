@@ -6,6 +6,8 @@ annotation saved in that program. Use the shell for individual reads or the
 stdio MCP server to keep two programs open while you work.
 Use [export](ghidra-export.md) to capture the complete listing in one
 session with a verified manifest, without a loop of CLI page requests.
+Without a server, an agent can [read a local
+project](ghidra-local.md#read-a-local-project-with-an-agent).
 
 The pilot targets Linux x86-64, Ghidra 12.2 on both sides, a read-only
 username and password, and an explicit trust certificate. It reads
