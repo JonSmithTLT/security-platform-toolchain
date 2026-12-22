@@ -145,7 +145,9 @@ v0.1.2 had no Rocky 8 images. For them, "Before" is an earlier build from
 | Subject | Before | 1.0 |
 |---|---|---|
 | Project images built on `native-rocky8` | Call `python3.11` | Call `python3.12` |
-| Type of `.md` files in the `manifest.json` that `qa-native` writes | `application/octet-stream` | `text/markdown` |
+| Type of `.md` and `.markdown` files in the `manifest.json` that `qa-native` writes | `application/octet-stream` | `text/markdown` |
+| Type of `.rst` files in that `manifest.json` | `application/octet-stream` | `text/x-rst` |
+| Type of `.js` and `.mjs` files in that `manifest.json` | `application/javascript` | `text/javascript` |
 
 **Later rows go here.** Add a row when another part of `main` moves to
 Python 3.12, and not before.
@@ -154,8 +156,11 @@ Python 3.12, and not before.
 [project image](docs/tasks/native-build.md#make-a-project-image), and in
 scripts that run inside one of these images:
 
-- **Change the command name.** Build mode ends with exit 127 when the
-  command is not found.
+- **Change the command name.** The build of an unchanged project image
+  stops with `python3.11: command not found`. Build mode ends with exit
+  127 when it cannot find its command. A shell script without `set -e`
+  prints `python3.11: command not found` and goes on, so it can still end
+  with exit 0.
 - **Create tool environments again** with `python3.12 -m venv`. Get
   compiled wheels for CPython 3.12: a `cp311-cp311` wheel does not
   install.
