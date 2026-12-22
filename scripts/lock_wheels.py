@@ -27,6 +27,7 @@ from zipfile import ZipFile
 
 REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements"
 # The Python releases of Rocky Linux 8. The patch level decides Requires-Python and version markers.
+# Give "pip download --python-version" the same full version. A bare 3.11 means 3.11.0, which some pins refuse.
 PYTHONS = {"3.11": "3.11.13", "3.12": "3.12.16"}
 # Leave at least seven days between a release and its use. Later uploads do not exist for the resolver.
 CUTOFF = "2026-12-14T00:00:00Z"
@@ -38,6 +39,7 @@ UV_URL = ("https://files.pythonhosted.org/packages/3c/02/3b4eb5ec9e7fa1dc7d195a0
 UV_SHA256 = "58264a947daa2a6da71cd7d63542c0cb3369e70aec905fa13d936d7c67c93b28"
 GLIBC = 28
 # Best first, in the order of pip on the target. pip compares tags literally, so name every version and alias.
+# "pip download --platform" accepts the same tags but ranks manylinux2010 and manylinux1 right after manylinux2014.
 ALIASES = {17: ["manylinux2014_x86_64"], 12: ["manylinux2010_x86_64"], 5: ["manylinux1_x86_64"]}
 PLATFORMS = [tag for minor in range(GLIBC, 4, -1)
              for tag in (f"manylinux_2_{minor}_x86_64", *ALIASES.get(minor, []))]
