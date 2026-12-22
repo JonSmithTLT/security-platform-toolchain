@@ -611,7 +611,7 @@ def test_what_a_tool_keeps_belongs_to_one_handle_and_goes_with_it(sample):
         assert await calls(first, text="fail") == [] and reader.kept == {}
         assert await calls(first) == [1]
         with pytest.raises(ReaderError, match="UNKNOWN_PROGRAM"):
-            research.Call(lab, "example", reader.opened, reader.kept, None).cache("gone")
+            research.Call(lab, "example", reader.opened, reader.kept, None, reader.past, 0).cache("gone")
     running(work)
 
 

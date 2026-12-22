@@ -17,6 +17,8 @@ _SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM
 # Errors in one answered reply. The session goes on if a recheck of every
 # open program passes afterwards.
 _ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", *research_tools.REFUSALS}
+# How long a research call waits for the call before it. A default tool waits as long as it takes.
+LOCK_SECONDS = 5
 
 
 def _classify(exc):
@@ -107,6 +109,7 @@ class Reader:
         self.types = {}
         # What the research tools keep, per handle.
         self.kept = {}
+        self.past = research_tools.Past()
         self.upstream = upstream
         # Re-asks smaller when upstream cuts a paged or batched reply short.
         self.client = rebatch.Smaller(upstream)
@@ -228,6 +231,7 @@ class Reader:
         self.data_boundary.pop(program_id, None)
         self.types.pop(program_id, None)
         self.kept.pop(program_id, None)
+        self.past.scans.pop(program_id, None)
         self.tokens.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
         # Not its token: a read of a closed program would open it again.
@@ -278,11 +282,12 @@ class Reader:
         await saved.verify_open(self.client, self.opened.values())
         return result
 
-    async def _investigate(self, tool, arguments):
+    async def _investigate(self, tool, arguments, started):
         """Run one research tool, with the identity checks around it for every program it touches."""
         require(self.opened, "UNKNOWN_PROGRAM")
         await saved.verify_open(self.client, self.opened.values())
-        call = research_tools.Call(self.upstream, self.server, self.opened, self.kept, self._unmoved)
+        call = research_tools.Call(self.upstream, self.server, self.opened, self.kept, self._unmoved,
+                                   self.past, started)
         try:
             found = await research_tools.TOOLS[tool].run(call, **arguments)
         except ReaderError as exc:
@@ -298,7 +303,7 @@ class Reader:
             await self._confirm(program)
         await saved.verify_open(self.client, self.opened.values())
 
-    async def _invoke(self, tool, arguments):
+    async def _invoke(self, tool, arguments, started):
         if tool == "repositories":
             names, cut = await saved.repository_list(self.client)
             return response(tool, [{"repository": name} for name in names], truncated=cut is not None)
@@ -314,7 +319,7 @@ class Reader:
                     await self._confirm(program)
             return response(tool, list(self.opened.values()))
         if self.is_research(tool):
-            return await self._investigate(tool, arguments)
+            return await self._investigate(tool, arguments, started)
         require(arguments["program_id"] in self.opened, "UNKNOWN_PROGRAM")
         if tool == "functions":
             return await self._functions(**arguments)
@@ -330,13 +335,20 @@ class Reader:
         """Accept only advertised operations. Serialize access even with concurrent MCP requests."""
         if tool not in self.tools:
             raise ReaderError("UNKNOWN_TOOL")
-        owner, failed = (research_tools, research_tools.failure) if self.is_research(tool) else (routes, response)
-        async with self.lock:
+        started, investigates = research_tools.clock(), self.is_research(tool)
+        owner, failed = (research_tools, research_tools.failure) if investigates else (routes, response)
+        try:
+            async with asyncio.timeout(LOCK_SECONDS if investigates else None):
+                await self.lock.acquire()
+        except TimeoutError:
+            # Nothing was read, and a recheck would disturb the call that runs.
+            return failed(tool, error="BUSY", session="ended" if self.stopped else "open")
+        try:
             try:
                 require(not self.stopped, "SESSION_ENDED")
                 owner.validate(tool, arguments)
                 with diagnostics.validating():
-                    return await self._invoke(tool, arguments)
+                    return await self._invoke(tool, arguments, started)
             except ReaderError as exc:
                 if str(exc) in _SOFT:
                     return failed(tool, error=str(exc), session="ended" if self.stopped else "open")
@@ -360,6 +372,8 @@ class Reader:
                 self.stopped = True
             cut = {"partial": True} if tool in ("functions", "defined_data") else {}
             return failed(tool, error=code, reason=reason, session="ended" if self.stopped else "open", **cut)
+        finally:
+            self.lock.release()
 
     async def _recheck(self):
         if self.project is None:

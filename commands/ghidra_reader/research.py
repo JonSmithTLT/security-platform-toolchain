@@ -4,16 +4,21 @@ Every tool answers with one record. Its `answer` is none only if nothing
 matched and nothing was skipped. What was skipped is always in `unknown`.
 Status ok means that the record is valid, not that a list is complete.
 Addresses in `unknown` have the form 0x400d60.
+
+Names, strings, comments and C come from the program and can be written to
+mislead. response() shows the hidden characters in them, see escape().
 """
 
 import hashlib
 import json
+import re
+import time
 from copy import deepcopy
 from posixpath import basename
 from typing import NamedTuple
 
 from .config import require
-from .research_routes import Reply
+from .research_routes import ROUTES, Reply, missing, whole
 from .responses import _CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _SOURCE, _TEXT, _object, _optional, _Validator
 
 
@@ -35,13 +40,25 @@ REASONS = (
 )
 # The codes with which a tool may refuse a call after it has read something. The session goes on.
 REFUSALS = frozenset({"CURSOR_STALE", "NAME_MISMATCH"})
+clock = time.monotonic
+# The most that the rows of one page take as JSON. One row can be larger.
+PAGE_BYTES = 24 * 1024
+# After the bridge gave up on a route, the route rests until this long after that call started.
+REST_SECONDS = 60
+# With less room than this in its temporary folder, upstream can leave out matches.
+MIN_FREE = 100 * 1024 * 1024
+FUNCTION_PAGE = 20000
+BLOCK_PAGE = 1000
+# Ghidra keeps a placeholder for each import in this block. It is marked readable, but holds nothing.
+EXTERNAL = "EXTERNAL"
 CURSOR = {"type": "string", "pattern": _CURSOR}
 _TOP = ("schema", "tool", "kind", "status", "source", "records", "page", "error")
 _KEYS = ("query", "basis", "answer", "programs", "rows", "searched", "unknown")
 _ANSWER = {"enum": ["found", "none", "unknown"]}
 _LISTED = _object(program=_TEXT, program_id=_TEXT, **_SOURCE["properties"])
+_MARKED = {"const": True}
 _UNKNOWN = _optional(["fact", "reason"], fact=_TEXT, reason={"enum": list(REASONS)}, program=_TEXT, subject=_TEXT,
-                     address={"type": "string", "pattern": r"^0x[0-9a-f]{1,16}(?![\s\S])"})
+                     address={"type": "string", "pattern": r"^0x[0-9a-f]{1,16}(?![\s\S])"}, untrusted_text=_MARKED)
 
 
 class Tool(NamedTuple):
@@ -63,8 +80,8 @@ TOOLS = {}
 
 
 def row(required, **properties):
-    """Return the schema of one row. Every row names its program."""
-    return _optional(["program", *required], program=_TEXT, **properties)
+    """Return the schema of one row. Every row names its program. response() sets untrusted_text."""
+    return _optional(["program", *required], program=_TEXT, untrusted_text=_MARKED, **properties)
 
 
 def input_schema(name):
@@ -111,9 +128,45 @@ def strict_schema(name):
     return deepcopy(schema)
 
 
+# Characters that print as nothing, although Python calls them printable: fillers and variation selectors.
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+                    "\U000e0100-\U000e01ef]")
+
+
+def escape(text):
+    """Write each hidden character of a program's text as \\u{202e}, and leave all other text as it is.
+
+    That is each control, invisible or direction-changing character, and each blank other than a space, a
+    tab and a line feed. A backslash that the program itself put before u{ becomes \\u{5c}. So replacing
+    every \\u{...} by its character gives the program's text again.
+    """
+    text = text.replace("\\u{", "\\u{5c}u{")
+    if text.isprintable() and not _BLANK.search(text):
+        return text
+    return "".join(char if char in "\t\n" or char.isprintable() and not _BLANK.match(char) else f"\\u{{{ord(char):x}}}"
+                   for char in text)
+
+
+def _shown(value):
+    """Escape a value and everything in it, apart from program labels. A row that changed is marked."""
+    if type(value) is str:
+        return escape(value)
+    if type(value) is list:
+        return [_shown(item) for item in value]
+    if type(value) is dict:
+        return {key: item if key.endswith("program") else _shown(item) for key, item in value.items()}
+    return value
+
+
+def _marked(row):
+    shown = _shown(row)
+    return shown if shown == row else {**shown, "untrusted_text": True}
+
+
 def page(name, query, rows, size, unfinished=False):
     """Cut sorted rows to one page. Return it and the `more` that reaches the rest, or None at the end.
 
+    A page has at most `size` rows and PAGE_BYTES, but always one row.
     The cursor is tied to the query and to all rows, so a changed list refuses it. So a call with a
     cursor starts no new work: it pages through the rows that an earlier call kept in Call.cache().
     While work is `unfinished` there is no total, and after the last page `next` is the query without
@@ -127,7 +180,12 @@ def page(name, query, rows, size, unfinished=False):
         offset, _, check = cursor.partition(".")
         start = int(offset)
         require(check == stamp and 0 < start < len(rows), "CURSOR_STALE")
-    shown = rows[start:start + size]
+    shown, room = [], PAGE_BYTES
+    for item in rows[start:start + size]:
+        room -= len(json.dumps(_marked(item), separators=(",", ":"))) + 1
+        if shown and room < 0:
+            break
+        shown.append(item)
     end = start + len(shown)
     if end < len(rows):
         query["cursor"] = f"{end}.{stamp}"
@@ -137,15 +195,77 @@ def page(name, query, rows, size, unfinished=False):
                    "next": {"tool": name, "arguments": query}}
 
 
+def _ranges(blocks):
+    return [(int(block["start"], 16), int(block["end"], 16)) for block in blocks]
+
+
+def _within(row, ranges):
+    address = int(row["address"], 16)
+    return any(start <= address <= end for start, end in ranges)
+
+
+class Blocks:
+    """The memory blocks of one program. Only a loaded block is part of the running program."""
+
+    def __init__(self, rows):
+        self.rows, self.loaded, self.dropped = rows, [], []
+        for block in rows:
+            if block["readable"] and block["name"] != EXTERNAL:
+                self.loaded.append(block)
+            else:
+                # A tool that leaves these blocks out names them in `searched`.
+                self.dropped.append(block["name"])
+        self.names = {block["name"] for block in self.loaded}
+        self.ranges = _ranges(self.loaded)
+
+    def holds(self, row):
+        """True if a row from upstream lies in a loaded block."""
+        if "block" in row:
+            return row["block"] in self.names
+        if "address_space" in row:
+            # A block outside the default space gives that space its name.
+            return row["address_space"] not in self.dropped
+        return _within(row, self.ranges)
+
+    def default_space(self, row):
+        """True if the address of a data_items row surely lies in the default space.
+
+        Upstream gives such a row its block, but drops the address space. A block that is not loaded can have
+        its own space, and so can one of two loaded blocks that share an address.
+        """
+        address = int(row["address"], 16)
+        return self.holds(row) and sum(start <= address <= end for start, end in self.ranges) == 1
+
+
+class Past:
+    """What one session remembers about upstream from one research call to the next."""
+
+    def __init__(self):
+        # The routes that the bridge gave up on, each with the time until which it rests.
+        self.rests = {}
+        self.gave_up = 0
+        # The most instructions that one search through the whole program has read, per handle.
+        self.scans = {}
+
+
+# An id or an address, and without a prefix perhaps a name such as add or dead.
+_PLACE = re.compile(r"(function:|0x)?([0-9a-f]{1,16})", re.IGNORECASE)
+
+
 class Call:
     """The upstream reads of one tool call: the programs they touch and what they left out."""
 
-    def __init__(self, upstream, server, opened, kept, unmoved):
+    def __init__(self, upstream, server, opened, kept, unmoved, past, started):
         self.upstream = upstream
         self.server = server
         self.opened = opened
         self.kept = kept
         self.unmoved = unmoved
+        self.past = past
+        # When the tool call arrived, by clock().
+        self.started = started
+        # True once a read was left out for lack of time. page() must then know it.
+        self.unfinished = False
         self.touched = {}
         self.unknown = []
 
@@ -162,6 +282,9 @@ class Call:
         """Return the dict in which the tools keep facts about one open program until it is closed.
 
         Keep what a read left out with its value. Each later answer from it must say so again.
+        With the matches of a search through the whole program, keep its instructions_scanned.
+        They are short if past.scans[handle] is larger by now. The keys "blocks" and "functions" and the
+        names of routes are taken.
         """
         require(handle in self.opened, "UNKNOWN_PROGRAM")
         return self.kept.setdefault(handle, {})
@@ -175,16 +298,146 @@ class Call:
         self.unknown.append(gap)
         return gap
 
+    def _late(self, route):
+        late = clock() - self.started >= ROUTES[route].starts
+        self.unfinished = self.unfinished or late
+        return late
+
+    def may_start(self, route, **where):
+        """True while this route may still start. If not, `unknown` says that what it gives is still open.
+
+        The tool then stops and passes call.unfinished to page(), which gives the call that goes on.
+        read() applies the same limit, so a tool needs to ask only where it can stop early, as in a loop.
+        """
+        if self._late(route):
+            self.miss(ROUTES[route].fact, "time_budget", **where)
+            return False
+        return True
+
     async def read(self, handle, route, /, **arguments):
         """Read one route from one program. What the reply left out goes into `unknown` by itself.
 
         The value is None if upstream refused this one item, for example a function it could not decompile.
         A tool that then learns the fact in another way removes that gap again.
+        It is also None if the call was not made: too late, on a route that rests, or for too large a block.
         """
         label = await self.program(handle)
-        path = self.opened[handle]["program_path"]
-        reply = await self.upstream.read(route, program=path, **arguments)
+        reply = await self._ask(handle, route, arguments)
         return Reply(reply.value, [self.miss(**gap, program=label) for gap in reply.unknown])
+
+    async def _ask(self, handle, route, arguments):
+        if route == "search_byte_patterns":
+            # Upstream copies each whole block into its heap, also those that are not loaded.
+            blocks = await self.blocks(handle)
+            if blocks is None:
+                return missing(route, arguments, "not_searched")
+            if any(block["initialized"] and 8 * block["size"] > self.upstream.heap_mb << 20 for block in blocks.rows):
+                return missing(route, arguments, "block_too_large")
+        if self._late(route):
+            return missing(route, arguments, "time_budget")
+        start = clock()
+        if start < self.past.rests.get(route, start):
+            return missing(route, arguments, "backend_busy")
+        searching = whole(route, arguments)
+        low = searching and self.upstream.free() < MIN_FREE
+        reply = await self.upstream.read(route, program=self.opened[handle]["program_path"], **arguments)
+        reasons = {gap["reason"] for gap in reply.unknown}
+        if "bridge_gave_up" in reasons:
+            self.past.rests[route] = start + REST_SECONDS
+            self.past.gave_up += 1
+            # Upstream has few workers, and nothing shows when one is free again.
+            require(self.past.gave_up < 2, "BRIDGE_GAVE_UP")
+        if not searching or reply.value is None:
+            return reply
+        short = low or self.upstream.free() < MIN_FREE
+        if route == "search_instructions" and "upstream_cap" not in reasons:
+            # A full scan reads every instruction, so its count never changes.
+            scanned, most = reply.value["instructions_scanned"], self.past.scans.get(handle, 0)
+            self.past.scans[handle] = max(scanned, most)
+            short = short or scanned < most
+        return Reply(reply.value, reply.unknown + (missing(route, arguments, "short_scan").unknown if short else []))
+
+    async def _list(self, handle, route, size, **arguments):
+        """Return every row of one upstream list, or None if a page is missing. The next call then goes on."""
+        kept = self.cache(handle).setdefault(route, {"rows": [], "total": None})
+        rows = kept["rows"]
+        while kept["total"] is None or len(rows) < kept["total"]:
+            value = (await self.read(handle, route, offset=len(rows), limit=size, **arguments)).value
+            if value is None:
+                return None
+            require(kept["total"] in (None, value["total"]), "INCONSISTENT_RESULT")
+            kept["total"] = value["total"]
+            rows += value["rows"]
+        del self.cache(handle)[route]
+        return rows
+
+    async def blocks(self, handle):
+        """Return the Blocks of one program, or None if they are not known. `unknown` then says why."""
+        kept = self.cache(handle)
+        if "blocks" not in kept:
+            rows = await self._list(handle, "list_program_items", BLOCK_PAGE, kind="segments")
+            if rows is None:
+                return None
+            kept["blocks"] = Blocks(rows)
+        return kept["blocks"]
+
+    async def functions(self, handle):
+        """Return all functions in address order, without the placeholders of imports.
+
+        None means that the list is not whole yet. `unknown` then says why.
+        """
+        kept = self.cache(handle)
+        if "functions" not in kept:
+            blocks = await self.blocks(handle)
+            rows = blocks and await self._list(handle, "find_functions", FUNCTION_PAGE, sort_by="address")
+            if rows is None:
+                return None
+            entries = [int(row["address"], 16) for row in rows if "address_space" not in row]
+            require(len(rows) == self.opened[handle]["listed_function_count"] and entries == sorted(set(entries)),
+                    "INCONSISTENT_RESULT")
+            imports = _ranges(block for block in blocks.rows if block["name"] == EXTERNAL)
+            kept["functions"] = [row for row in rows if row.get("address_space") != EXTERNAL
+                                 and ("address_space" in row or not _within(row, imports))]
+        return kept["functions"]
+
+    async def resolve(self, handle, text, expect_name=None):
+        """Return the functions that an id, an address or an exact name stands for.
+
+        One row is the answer. Several are the candidates for an ambiguous text: show them and pick none.
+        An empty list means that there is no such function, and None that the function list is not whole.
+        Only the reader's own list is searched. Never send the text upstream, where add is also an address.
+        """
+        label, rows = await self.program(handle), await self.functions(handle)
+        if rows is None:
+            return None
+        place = _PLACE.fullmatch(text)
+        prefix, entry = (place[1], int(place[2], 16)) if place else (None, None)
+        # A name from an earlier answer is escaped.
+        found = [row for row in rows if "address_space" not in row and int(row["address"], 16) == entry
+                 or not prefix and text in (row["name"], escape(row["name"]))]
+        if len(found) > 1:
+            self.miss("function", "ambiguous_name", subject=text, program=label)
+        elif found and "address_space" in found[0]:
+            self.miss("function", "ambiguous_space", subject=found[0]["address_full"], program=label)
+            return []
+        elif found:
+            name = found[0]["name"]
+            require(expect_name in (None, name, escape(name)), "NAME_MISMATCH")
+        elif place:
+            self.miss("function", "no_function_at_address", address=f"0x{entry:x}", program=label)
+        return found
+
+    def identity(self, handle, kind, row):
+        """Return {"id": ...} for a function, global, string or data_type row, as the verbose export names it.
+
+        An address outside the default space gives no id, and `unknown` says so. Ask only for rows of the page.
+        A row of data_items needs blocks() first. The export calls a data item with text string, not global.
+        """
+        if "address_space" in row or "block" in row and not self.cache(handle)["blocks"].default_space(row):
+            self.miss("id", "ambiguous_space", subject=row.get("address_full") or f"{row['block']}::{row['address']}",
+                      program=basename(self.opened[handle]["program_path"]))
+            return {}
+        return {"id": f"{kind}:{row['path' if kind == 'data_type' else 'address']}"}
 
 
 def response(name, call, query, *, rows, searched, more=None, **lists):
@@ -194,10 +447,11 @@ def response(name, call, query, *, rows, searched, more=None, **lists):
                  **{key: program[key] for key in ("repository", "program_path", "revision")}}
                 for handle, program in call.touched.items()]
     record = {"query": query, "basis": "live", "answer": "found" if rows else "unknown" if unknown else "none",
-              "programs": programs, "rows": rows, "searched": searched, "unknown": unknown}
-    if not record.keys().isdisjoint(lists):
+              "programs": programs}
+    shared = {"rows": rows, "searched": searched, "unknown": unknown}
+    if not (record.keys() | shared.keys()).isdisjoint(lists):
         raise ValueError("a tool cannot replace a shared key")
-    record.update(lists)
+    record.update({key: [_marked(item) for item in items] for key, items in {**shared, **lists}.items()})
     if more is not None:
         record["more"] = more
     source = {key: programs[0][key] for key in _SOURCE["properties"]} if len(programs) == 1 else None
@@ -227,6 +481,8 @@ def validate_result(name, result):
     own, unknown, more = TOOLS[name].lists, record["unknown"], record.get("more")
     if record["answer"] == "none" and any(record[key] for key in own):
         raise ValueError("a list of the tool is not empty, so something was found or is not known")
+    if any(gap["reason"] == "time_budget" for gap in unknown) and (more is None or more["total"] is not None):
+        raise ValueError("the time ran out, but no next call goes on with the work")
     labels = [program["program"] for program in record["programs"]]
     # Any key that ends in program names one, such as the other end of a call.
     named = {value for key in ("rows", "unknown", *own) for item in record[key]
