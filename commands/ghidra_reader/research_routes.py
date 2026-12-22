@@ -674,7 +674,7 @@ def allowed(name, arguments):
         for shape in ROUTES[name].shapes)
 
 
-def _about(arguments):
+def about(arguments):
     """Return the one address and the name or pattern that a call asked for, if it has them."""
     address = arguments.get("function", arguments.get("address"))
     subject = next((arguments[key] for key in (
@@ -700,7 +700,7 @@ def _refusal(name, arguments, text):
 
 def missing(name, arguments, reason):
     """Return the Reply of a call that gave nothing, or that was not made."""
-    return Reply(None, [{**_gap(ROUTES[name].fact, reason), **_about(arguments)}])
+    return Reply(None, [{**_gap(ROUTES[name].fact, reason), **about(arguments)}])
 
 
 def whole(name, arguments):
@@ -720,6 +720,6 @@ def decode(name, arguments, result):
         if route.fact is None or reason is None:
             raise
         return missing(name, arguments, reason)
-    reply, about = route.decode(arguments, value), _about(arguments)
+    reply, asked = route.decode(arguments, value), about(arguments)
     # The gap's own address wins, such as the first byte that is missing.
-    return Reply(reply.value, [{**gap, **about, **gap} for gap in reply.unknown])
+    return Reply(reply.value, [{**gap, **asked, **gap} for gap in reply.unknown])

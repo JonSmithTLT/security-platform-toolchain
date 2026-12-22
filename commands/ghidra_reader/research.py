@@ -18,7 +18,7 @@ from posixpath import basename
 from typing import NamedTuple
 
 from .config import require
-from .research_routes import ROUTES, Reply, missing, whole
+from .research_routes import ROUTES, Reply, about, missing, whole
 from .responses import _CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _SOURCE, _TEXT, _object, _optional, _Validator
 
 
@@ -40,6 +40,8 @@ REASONS = (
 )
 # The codes with which a tool may refuse a call after it has read something. The session goes on.
 REFUSALS = frozenset({"CURSOR_STALE", "NAME_MISMATCH"})
+# The reasons for work that a later call can still do.
+LATER = frozenset({"time_budget", "lookup_budget", "bridge_gave_up", "backend_busy"})
 clock = time.monotonic
 # The most that the rows of one page take as JSON. One row can be larger.
 PAGE_BYTES = 24 * 1024
@@ -148,33 +150,42 @@ def escape(text):
 
 
 def _shown(value):
-    """Escape a value and everything in it, apart from program labels. A row that changed is marked."""
+    """Escape a value and everything in it."""
     if type(value) is str:
         return escape(value)
     if type(value) is list:
         return [_shown(item) for item in value]
     if type(value) is dict:
-        return {key: item if key.endswith("program") else _shown(item) for key, item in value.items()}
+        return {key: _shown(item) for key, item in value.items()}
     return value
 
 
 def _marked(row):
-    shown = _shown(row)
+    """Escape a row, apart from its program labels. A row that changed is marked. A tool can also page plain lines."""
+    if type(row) is not dict:
+        return _shown(row)
+    shown = {key: item if key.endswith("program") else _shown(item) for key, item in row.items()}
     return shown if shown == row else {**shown, "untrusted_text": True}
+
+
+def _bytes(row):
+    return len(json.dumps(_marked(row), separators=(",", ":"))) + 1
 
 
 def page(name, query, rows, size, unfinished=False):
     """Cut sorted rows to one page. Return it and the `more` that reaches the rest, or None at the end.
 
     A page has at most `size` rows and PAGE_BYTES, but always one row.
-    The cursor is tied to the query and to all rows, so a changed list refuses it. So a call with a
-    cursor starts no new work: it pages through the rows that an earlier call kept in Call.cache().
+    The cursor is tied to the query, to all rows and to `unfinished`, so a changed list refuses it. So a
+    call with a cursor starts no new work: it pages through the rows that an earlier call kept in
+    Call.cache(). A call that forgets to say that work is still open is refused too.
     While work is `unfinished` there is no total, and after the last page `next` is the query without
     a cursor. That call goes on with the work. `unknown` must say what is still open.
+    A tool that adds ids or more facts to the rows of the page uses Call.finish() in place of page().
     """
     query = dict(query)
     cursor = query.pop("cursor", None)
-    stamp = hashlib.sha256(json.dumps([name, query, rows], sort_keys=True).encode()).hexdigest()[:16]
+    stamp = hashlib.sha256(json.dumps([name, query, rows, unfinished], sort_keys=True).encode()).hexdigest()[:16]
     start = 0
     if cursor is not None:
         offset, _, check = cursor.partition(".")
@@ -182,7 +193,7 @@ def page(name, query, rows, size, unfinished=False):
         require(check == stamp and 0 < start < len(rows), "CURSOR_STALE")
     shown, room = [], PAGE_BYTES
     for item in rows[start:start + size]:
-        room -= len(json.dumps(_marked(item), separators=(",", ":"))) + 1
+        room -= _bytes(item)
         if shown and room < 0:
             break
         shown.append(item)
@@ -193,6 +204,14 @@ def page(name, query, rows, size, unfinished=False):
         return shown, None
     return shown, {"total": None if unfinished else len(rows), "returned": len(shown),
                    "next": {"tool": name, "arguments": query}}
+
+
+def place(address):
+    """Return the address of a row in the form that the routes and `unknown` take, such as 0x401000.
+
+    Not for a row with an address_space: in the default space that is another address.
+    """
+    return f"0x{int(address, 16):x}"
 
 
 def _ranges(blocks):
@@ -255,7 +274,7 @@ _PLACE = re.compile(r"(function:|0x)?([0-9a-f]{1,16})", re.IGNORECASE)
 class Call:
     """The upstream reads of one tool call: the programs they touch and what they left out."""
 
-    def __init__(self, upstream, server, opened, kept, unmoved, past, started):
+    def __init__(self, upstream, server, opened, kept, unmoved, past, started, paging=False):
         self.upstream = upstream
         self.server = server
         self.opened = opened
@@ -264,8 +283,8 @@ class Call:
         self.past = past
         # When the tool call arrived, by clock().
         self.started = started
-        # True once a read was left out for lack of time. page() must then know it.
-        self.unfinished = False
+        # True for a call with a cursor. It shows what an earlier call kept.
+        self.paging = paging
         self.touched = {}
         self.unknown = []
 
@@ -282,9 +301,9 @@ class Call:
         """Return the dict in which the tools keep facts about one open program until it is closed.
 
         Keep what a read left out with its value. Each later answer from it must say so again.
+        Do not keep a read that gave nothing for a reason in LATER, so that a later call does it.
         With the matches of a search through the whole program, keep its instructions_scanned.
-        They are short if past.scans[handle] is larger by now. The keys "blocks" and "functions" and the
-        names of routes are taken.
+        They are short if past.scans[handle] is larger by now. The keys "blocks" and "functions" are taken.
         """
         require(handle in self.opened, "UNKNOWN_PROGRAM")
         return self.kept.setdefault(handle, {})
@@ -298,21 +317,28 @@ class Call:
         self.unknown.append(gap)
         return gap
 
-    def _late(self, route):
-        late = clock() - self.started >= ROUTES[route].starts
-        self.unfinished = self.unfinished or late
-        return late
+    @property
+    def unfinished(self):
+        """True while `unknown` names work that a later call can still do. page() must know it."""
+        return any(gap["reason"] in LATER for gap in self.unknown)
+
+    def _stopped(self, route):
+        """Return why this route may not start now, or None."""
+        if clock() - self.started >= ROUTES[route].starts:
+            return "time_budget"
+        return "backend_busy" if clock() < self.past.rests.get(route, 0) else None
 
     def may_start(self, route, **where):
-        """True while this route may still start. If not, `unknown` says that what it gives is still open.
+        """True while new work may start on this route. If not, `unknown` says that what it gives is still open.
 
-        The tool then stops and passes call.unfinished to page(), which gives the call that goes on.
-        read() applies the same limit, so a tool needs to ask only where it can stop early, as in a loop.
+        A tool asks before each piece of work that is not in cache() yet. If the answer is False, it stops
+        and passes call.unfinished to page(), which gives the call that goes on. A call with a cursor starts
+        no new work, so there the answer is always False.
         """
-        if self._late(route):
-            self.miss(ROUTES[route].fact, "time_budget", **where)
-            return False
-        return True
+        reason = self._stopped(route) or ("time_budget" if self.paging else None)
+        if reason is not None:
+            self.miss(ROUTES[route].fact, reason, **where)
+        return reason is None
 
     async def read(self, handle, route, /, **arguments):
         """Read one route from one program. What the reply left out goes into `unknown` by itself.
@@ -333,11 +359,10 @@ class Call:
                 return missing(route, arguments, "not_searched")
             if any(block["initialized"] and 8 * block["size"] > self.upstream.heap_mb << 20 for block in blocks.rows):
                 return missing(route, arguments, "block_too_large")
-        if self._late(route):
-            return missing(route, arguments, "time_budget")
+        reason = self._stopped(route)
+        if reason is not None:
+            return missing(route, arguments, reason)
         start = clock()
-        if start < self.past.rests.get(route, start):
-            return missing(route, arguments, "backend_busy")
         searching = whole(route, arguments)
         low = searching and self.upstream.free() < MIN_FREE
         reply = await self.upstream.read(route, program=self.opened[handle]["program_path"], **arguments)
@@ -357,25 +382,39 @@ class Call:
             short = short or scanned < most
         return Reply(reply.value, reply.unknown + (missing(route, arguments, "short_scan").unknown if short else []))
 
-    async def _list(self, handle, route, size, **arguments):
-        """Return every row of one upstream list, or None if a page is missing. The next call then goes on."""
-        kept = self.cache(handle).setdefault(route, {"rows": [], "total": None})
+    async def all_rows(self, handle, route, size, /, **arguments):
+        """Read a whole upstream list, `size` rows at a time. Return a Reply as read() does.
+
+        The value is None while a page is missing. The next call then goes on after the last page.
+        Once the list is whole it is no longer kept here, so keep what you need of it in cache().
+        """
+        label = await self.program(handle)
+        key = (route, *sorted(arguments.items()))
+        kept = self.cache(handle).setdefault(key, {"rows": [], "total": None, "size": size})
         rows = kept["rows"]
         while kept["total"] is None or len(rows) < kept["total"]:
-            value = (await self.read(handle, route, offset=len(rows), limit=size, **arguments)).value
-            if value is None:
-                return None
-            require(kept["total"] in (None, value["total"]), "INCONSISTENT_RESULT")
-            kept["total"] = value["total"]
-            rows += value["rows"]
-        del self.cache(handle)[route]
-        return rows
+            if not self.may_start(route, program=label, **about(arguments)):
+                return Reply(None, self.unknown[-1:])
+            reply = await self.read(handle, route, offset=len(rows), limit=kept["size"], **arguments)
+            if reply.value is None:
+                if kept["size"] == 1 or reply.unknown[0]["reason"] != "response_too_large":
+                    return reply
+                # Some programs have very long names. Fewer rows may fit into one reply.
+                self.unknown.remove(reply.unknown[0])
+                kept["size"] //= 2
+                continue
+            require(kept["total"] in (None, reply.value["total"]), "INCONSISTENT_RESULT")
+            kept["total"] = reply.value["total"]
+            rows += reply.value["rows"]
+        del self.cache(handle)[key]
+        # Only short_scan can come with rows. It stays until the program is closed, so the last page has it too.
+        return Reply(rows, reply.unknown)
 
     async def blocks(self, handle):
         """Return the Blocks of one program, or None if they are not known. `unknown` then says why."""
         kept = self.cache(handle)
         if "blocks" not in kept:
-            rows = await self._list(handle, "list_program_items", BLOCK_PAGE, kind="segments")
+            rows = (await self.all_rows(handle, "list_program_items", BLOCK_PAGE, kind="segments")).value
             if rows is None:
                 return None
             kept["blocks"] = Blocks(rows)
@@ -389,7 +428,9 @@ class Call:
         kept = self.cache(handle)
         if "functions" not in kept:
             blocks = await self.blocks(handle)
-            rows = blocks and await self._list(handle, "find_functions", FUNCTION_PAGE, sort_by="address")
+            if blocks is None:
+                return None
+            rows = (await self.all_rows(handle, "find_functions", FUNCTION_PAGE, sort_by="address")).value
             if rows is None:
                 return None
             entries = [int(row["address"], 16) for row in rows if "address_space" not in row]
@@ -427,10 +468,37 @@ class Call:
             self.miss("function", "no_function_at_address", address=f"0x{entry:x}", program=label)
         return found
 
+    async def finish(self, name, query, rows, size, add):
+        """Page the rows like page(), with what `await add(row)` returns in place of each row of the page.
+
+        `add` can read what only the rows of the page need, such as a signature, also in a call with a cursor.
+        The page ends before a row that there was no time or no room for, and the next page begins with it.
+        If that is the first row, all rows stay as they are, `unknown` says why, and `next` is the same call.
+        A row for which the bridge gave up is not tried again, because a second give-up ends the session.
+        """
+        unfinished = self.unfinished
+        shown, more = page(name, query, rows, size, unfinished)
+        done, room = [], PAGE_BYTES
+        for item in shown:
+            before = len(self.unknown)
+            item = await add(deepcopy(item))
+            # A read that the bridge gave up on was made. The next read on that route finds it at rest.
+            stopped = any(gap["reason"] in LATER - {"bridge_gave_up"} for gap in self.unknown[before:])
+            if stopped and not done:
+                return shown, {"total": None, "returned": len(shown), "next": {"tool": name, "arguments": dict(query)}}
+            room -= _bytes(item)
+            if stopped or done and room < 0:
+                # The next page has this row, and says what is not known about it.
+                del self.unknown[before:]
+                return done, page(name, query, rows, len(done), unfinished)[1]
+            done.append(item)
+        return done, more
+
     def identity(self, handle, kind, row):
         """Return {"id": ...} for a function, global, string or data_type row, as the verbose export names it.
 
-        An address outside the default space gives no id, and `unknown` says so. Ask only for rows of the page.
+        An address outside the default space gives no id, and `unknown` says so. Ask only for rows of the page,
+        in finish().
         A row of data_items needs blocks() first. The export calls a data item with text string, not global.
         """
         if "address_space" in row or "block" in row and not self.cache(handle)["blocks"].default_space(row):

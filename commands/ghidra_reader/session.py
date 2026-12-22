@@ -287,7 +287,7 @@ class Reader:
         require(self.opened, "UNKNOWN_PROGRAM")
         await saved.verify_open(self.client, self.opened.values())
         call = research_tools.Call(self.upstream, self.server, self.opened, self.kept, self._unmoved,
-                                   self.past, started)
+                                   self.past, started, "cursor" in arguments)
         try:
             found = await research_tools.TOOLS[tool].run(call, **arguments)
         except ReaderError as exc:

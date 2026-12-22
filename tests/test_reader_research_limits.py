@@ -262,6 +262,291 @@ def test_a_tool_that_runs_out_of_time_must_give_the_next_call(bench, sample):  #
     running(work, bench)
 
 
+# Several calls for one answer.
+
+FORMS = ("0x2e", "0x2", "eax")
+
+
+async def numbers(call, handle, label):
+    """Search for three forms of a number. What an earlier call found is kept."""
+    kept = call.cache(handle)
+    for form in FORMS:
+        if form not in kept:
+            if not call.may_start("search_instructions", program=label, subject=form):
+                break
+            found = await call.read(handle, "search_instructions", operand_pattern=form, limit=1000)
+            if found.value is not None:
+                kept[form] = [{"program": label, "address": row["address"], "text": form}
+                              for row in found.value["matches"]]
+    return [row for form in FORMS for row in kept.get(form, [])]
+
+
+async def functions(call, handle, label):
+    return [{"program": label, "address": row["address"], "text": row["name"]}
+            for row in await call.functions(handle) or []]
+
+
+def following(sample, find, add=None):  # noqa: F811
+    """Install a tool that pages what `find` gives. `add` adds more to each row of the page."""
+    async def tool(call, *, program_ids, text, cursor=None):
+        rows, searched = [], []
+        for handle in program_ids:
+            label = await call.program(handle)
+            rows += await find(call, handle, label)
+            searched.append({"program": label, "strings": 0})
+        query = {"program_ids": program_ids, "text": text, **({} if cursor is None else {"cursor": cursor})}
+        if add is None:
+            shown, more = research.page("find_sample", query, rows, 100, call.unfinished)
+        else:
+            shown, more = await call.finish("find_sample", query, rows, 100, lambda row: add(call, handle, row))
+        return {"rows": shown, "searched": searched, "more": more}
+    sample(SAMPLE._replace(run=tool, rows=research.row(["address", "text"], address=TEXT, text=TEXT, name=TEXT)))
+
+
+async def follow(reader, handles, before=lambda number: None):
+    """Follow `next` to the end. Return for each call if it had a cursor, its rows, its total and its reasons."""
+    arguments, calls, rows = {"program_ids": handles, "text": "north"}, [], []
+    while arguments is not None:
+        before(len(calls))
+        result = await reader.dispatch("find_sample", arguments)
+        assert result["status"] == "ok" and len(calls) < 12, (result, calls)
+        record, = result["records"]
+        more = record.get("more", {"total": "end", "next": {"arguments": None}})
+        calls.append(("cursor" in arguments, len(record["rows"]), more["total"],
+                      [gap["reason"] for gap in record["unknown"]]))
+        rows.append(record["rows"])
+        arguments = more["next"]["arguments"]
+    return calls, rows
+
+
+@pytest.mark.parametrize("find,route,seconds,programs,expected", [
+    (numbers, "search_instructions", 12, 1, [
+        (False, 100, None, ["time_budget"]), (True, 40, None, ["time_budget"]),
+        (False, 100, 210, []), (True, 100, 210, []), (True, 10, "end", [])]),
+    # The second program is not read at all before the third call.
+    (functions, "find_functions", 21, 2, [
+        (False, 100, None, ["time_budget"]), (True, 50, None, ["time_budget"]),
+        (False, 100, 300, []), (True, 100, 300, []), (True, 100, "end", [])])])
+def test_unfinished_work_of_more_than_one_page_is_reached_by_next(find, route, seconds, programs, expected, bench,
+                                                                  sample):  # noqa: F811
+    bench.takes[route], bench.matches, bench.scans = seconds, 70, [500] * 3
+    bench.rows = [function(f"f{number}", 0x1000 + 4 * number) for number in range(150)]
+
+    async def work(reader, lab):
+        handles = [await opened(reader, lab, path) for path in FLEET[:programs]]
+        following(sample, find)
+        lab.sent.clear()
+        calls, rows = await follow(reader, handles)
+        assert calls == expected
+        # The last three pages hold every row once. Nothing was read twice.
+        whole = [(row["program"], row["address"], row["text"]) for page in rows[2:] for row in page]
+        assert len(whole) == len(set(whole)) == expected[2][2]
+        assert reads(lab).count(route) == {numbers: 3, functions: 2}[find]
+    running(work, bench)
+
+
+def test_a_route_that_rests_leaves_work_for_a_later_call(bench, sample):  # noqa: F811
+    bench.matches, bench.scans, original = 150, [500] * 3, bench.answer_search_instructions
+    bench.answer_search_instructions = lambda operand_pattern, **kw: (
+        GAVE_UP if operand_pattern == "0x2" and bench.now < 60 else original(operand_pattern=operand_pattern, **kw))
+
+    def before(number):
+        # The third call comes after the rest.
+        bench.now = 61 if number > 1 else 1
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        following(sample, numbers)
+        calls, rows = await follow(reader, [handle], before)
+        assert calls == [(False, 100, None, ["bridge_gave_up", "backend_busy"]), (True, 50, None, ["backend_busy"]),
+                         (False, 100, 450, [])] + [(True, 100, 450, [])] * 3 + [(True, 50, "end", [])]
+    running(work, bench)
+
+
+@pytest.mark.parametrize("reason", research.REASONS)
+def test_some_reasons_mean_that_a_later_call_goes_on(reason):
+    call = one_program([])
+    call.miss("matches", reason)
+    assert call.unfinished is (reason in ("time_budget", "lookup_budget", "bridge_gave_up", "backend_busy"))
+
+
+def test_a_loop_over_a_route_that_rests_stops_at_once(bench, sample):  # noqa: F811
+    async def loop(call, handle, text):
+        for number in range(200):
+            if not call.may_start("disassemble_function"):
+                break
+            await call.read(handle, "disassemble_function", address=f"0x{0x3000 + number:x}")
+        return []
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        using(sample, loop)
+        lab.answer_disassemble_function = lambda **kw: GAVE_UP
+        result = await ask(reader, [handle])
+        assert reasons(result) == [("instructions", "bridge_gave_up"), ("instructions", "backend_busy")]
+        assert result["records"][0]["more"]["total"] is None
+    running(work, bench)
+
+
+def test_a_tool_that_forgets_open_work_gets_no_end(bench, sample):  # noqa: F811
+    bench.takes["search_instructions"], bench.matches, bench.scans = 12, 70, [500] * 3
+
+    async def forgetful(call, handle, label):
+        if not call.paging:
+            return await numbers(call, handle, label)
+        return [row for form in FORMS for row in call.cache(handle).get(form, [])]
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        following(sample, forgetful)
+        record, = (await ask(reader, [handle]))["records"]
+        # Without this, the 40 rows left would look like the end, although one form was never searched.
+        result = await reader.dispatch("find_sample", record["more"]["next"]["arguments"])
+        assert result["error"] == {"code": "CURSOR_STALE", "session": "open"} and "eax" not in reader.kept[handle]
+    running(work, bench)
+
+
+async def named(call, handle, row):
+    code = await call.read(handle, "disassemble_function", address=research.place(row["address"]))
+    # finish() decides if a row without it is shown.
+    return row if code.value is None else {**row, "name": code.value["name"]}
+
+
+@pytest.mark.parametrize("fault,expected", [
+    # The searches take all the time. The next call names seven rows in 20 seconds, and `more` has the others.
+    ("slow", [(False, 8, None, ["time_budget"] * 2), (False, 3, 12, []), (True, 7, 12, []), (True, 2, "end", [])]),
+    # The same on a page with a cursor, while a search is still open.
+    ("busy", [(False, 7, None, ["bridge_gave_up", "backend_busy"]), (True, 5, None, ["backend_busy"]),
+              (False, 7, 36, [])] + [(True, 7, 36, [])] * 4 + [(True, 1, "end", [])])])
+def test_a_page_ends_with_the_last_row_that_there_was_time_for(fault, expected, bench, sample):  # noqa: F811
+    bench.takes["disassemble_function"], bench.scans, original = 3, [500] * 3, bench.answer_search_instructions
+    if fault == "slow":
+        bench.takes["search_instructions"], bench.matches = 12, 4
+    else:
+        bench.matches = 12
+        bench.answer_search_instructions = lambda operand_pattern, **kw: (
+            GAVE_UP if operand_pattern == "0x2" and bench.now < 60 else original(operand_pattern=operand_pattern, **kw))
+
+    def before(number):
+        if fault == "busy" and number == 2:
+            bench.now = 100
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        following(sample, numbers, named)
+        calls, rows = await follow(reader, [handle], before)
+        assert calls == expected
+        last = max(number for number, call in enumerate(calls) if not call[0])
+        whole = [(row["address"], row["text"], row["name"]) for page in rows[last:] for row in page]
+        assert len(whole) == len(set(whole)) == expected[last][2]
+        assert fault == "busy" or not any("name" in row for row in rows[0])
+    running(work, bench)
+
+
+def test_a_page_ends_with_the_row_for_which_the_bridge_gave_up(bench, sample):  # noqa: F811
+    bench.matches, bench.scans, original = 4, [500] * 3, bench.answer_disassemble_function
+    bench.answer_disassemble_function = lambda program, address: (
+        GAVE_UP if address == "0x1008" and bench.now < 60 else original(program=program, address=address))
+
+    def before(number):
+        bench.now = 61 if number > 1 else 1
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        following(sample, numbers, named)
+        calls, rows = await follow(reader, [handle], before)
+        # The route rests during the second call. So it shows the rows as they are, and `next` is the same call.
+        assert calls == [(False, 3, 12, ["bridge_gave_up"]), (True, 9, None, ["backend_busy"]), (True, 9, "end", [])]
+        assert [["name" in row for row in page] for page in rows] == [[True, True, False], [False] * 9, [True] * 9]
+        assert [row["address"] for row in rows[1]] == [row["address"] for row in rows[2]]
+    running(work, bench)
+
+
+def test_a_row_that_waits_for_the_next_page_takes_its_gaps_with_it():
+    call, rows = one_program([]), [{"program": "compass", "text": "x" * 1000} for _ in range(30)]
+
+    async def add(row):
+        call.miss("id", "ambiguous_space", subject=str(len(call.unknown)))
+        row["text"] += "y" * 200
+        return row
+
+    first, more = asyncio.run(call.finish("find_sample", {}, rows, 100, add))
+    assert len(first) == len(call.unknown) == more["returned"] == 19 and more["total"] == 30
+    # What `add` does to its row does not change the kept rows.
+    assert {len(row["text"]) for row in rows} == {1000}
+    rest, more = asyncio.run(call.finish("find_sample", more["next"]["arguments"], rows, 100, add))
+    assert len(rest) == 11 and more is None and len(call.unknown) == 30
+
+
+def test_a_page_stays_under_24_kib_with_what_a_tool_adds_to_its_rows(bench, sample):  # noqa: F811
+    bench.matches, bench.scans = 70, [500] * 3
+    bench.answer_disassemble_function = lambda program, address: {
+        "program": basename(program), "resolved_function": {"name": "n" * 300, "address": address[2:]}, "count": 1,
+        "instructions": [{"address": address[2:], "instruction": "RET"}]}
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        following(sample, numbers, named)
+        calls, rows = await follow(reader, [handle])
+        sizes = [len(json.dumps(page, separators=(",", ":"))) for page in rows]
+        assert max(sizes) <= research.PAGE_BYTES + 1 < sizes[0] * 1.05 and sum(map(len, rows)) == 210
+        assert calls[0] == (False, 66, 210, []) and all(len(row["name"]) == 300 for page in rows for row in page)
+    running(work, bench)
+
+
+def paged_items(lab, **kinds):
+    def answer(program, kind, offset, limit):
+        return lab.paged("items", kinds.get(kind, lab.blocks), program, offset, limit, kind=kind)
+    lab.answer_list_program_items = answer
+
+
+def test_two_lists_of_one_route_are_not_mixed(bench, sample):  # noqa: F811
+    async def listed(call, handle, text):
+        found = await call.all_rows(handle, "list_program_items", 2, kind=text)
+        return [{"address": row["address"], "text": row["name"]} for row in found.value or []]
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        using(sample, listed)
+        paged_items(lab, **{kind: [{"name": f"{kind}{number}", "address": f"{number:08x}"} for number in range(5)]
+                            for kind in ("imports", "exports")})
+        lab.takes["list_program_items"] = 11
+        record, = (await ask(reader, [handle], "imports"))["records"]
+        assert record["rows"] == [] and record["unknown"] == [
+            {"fact": "items", "reason": "time_budget", "program": "compass", "subject": "imports"}]
+        lab.takes.clear()
+        for kind in ("exports", "imports"):
+            record, = (await ask(reader, [handle], kind))["records"]
+            assert [row["text"] for row in record["rows"]] == [f"{kind}{number}" for number in range(5)]
+        offsets = [(kw["kind"], kw["offset"]) for route, kw in lab.sent if route == "list_program_items"]
+        assert offsets == [("imports", 0), ("imports", 2), *(("exports", number) for number in (0, 2, 4)), ("imports", 4)]
+        # Only a list that is not whole yet is kept here.
+        assert reader.kept[handle] == {}
+    running(work, bench)
+
+
+@pytest.mark.parametrize("fits,limits,answer", [(3, [8, 4, 2, 2], "found"), (0, [8, 4, 2, 1], "unknown")])
+def test_a_list_is_read_in_smaller_pages_if_one_is_too_large(fits, limits, answer, bench, sample,
+                                                             monkeypatch):  # noqa: F811
+    monkeypatch.setattr(research, "FUNCTION_PAGE", 8)
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        resolving(sample)
+        original = lab.read
+
+        async def large(route, /, **kw):
+            reply = await original(route, **kw)
+            return reply if route != "find_functions" or kw["limit"] <= fits else research.missing(
+                route, kw, "response_too_large")
+        lab.read = large
+        result = await ask(reader, [handle], "main")
+        assert result["records"][0]["answer"] == answer
+        assert reasons(result) == ([] if fits else [("functions", "response_too_large")])
+        assert [kw["limit"] for route, kw in lab.sent if route == "find_functions"] == limits
+    running(work, bench)
+
+
 # One call at a time.
 
 def test_a_research_call_that_waits_too_long_is_busy_and_reads_nothing(bench, sample, monkeypatch):  # noqa: F811
@@ -731,6 +1016,29 @@ def test_a_program_label_stays_as_it_is():
     """It is a file name on the server, and every row must name its program in the same way."""
     row = {"program": "com\u200bpass", "callee_program": "gau\u200bge", "name": "main"}
     assert research._marked(row) == row
+    # Only a key of the row itself holds a label.
+    assert research._marked({**row, "lines": [{"subprogram": "\u202e"}]}) == {
+        **row, "lines": [{"subprogram": r"\u{202e}"}], "untrusted_text": True}
+
+
+def test_hidden_text_in_a_line_does_not_stop_the_paging_of_lines(bench, sample):  # noqa: F811
+    async def lines(call, *, program_ids, text, cursor=None):
+        label = await call.program(program_ids[0])
+        query = {"program_ids": program_ids, "text": text, **({} if cursor is None else {"cursor": cursor})}
+        shown, more = research.page("find_sample", query, ["int level;", f'puts("{text}");', "}"], 2)
+        return {"rows": [{"program": label, "address": "0x1000", "text": "\n".join(shown)}],
+                "searched": [{"program": label, "strings": 0}], "more": more}
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        sample(SAMPLE._replace(run=lines))
+        record, = (await ask(reader, [handle], "\u202e"))["records"]
+        assert record["rows"] == [{"program": "compass", "address": "0x1000", "untrusted_text": True,
+                                   "text": 'int level;\nputs("\\u{202e}");'}]
+        assert record["more"]["total"] == 3 and record["more"]["returned"] == 2
+        # A line counts with its hidden characters written out.
+        assert len(research.page("find_sample", {}, ["\u202e" * 1000] * 9, 9)[0]) == 2
+    running(work, bench)
 
 
 def test_the_default_tools_send_text_as_before():
