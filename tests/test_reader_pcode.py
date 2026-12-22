@@ -560,6 +560,47 @@ def test_a_call_can_change_a_place():
                                        (("result", 0x100500, 0x100404), 0, True)]
 
 
+@pytest.mark.parametrize("value, last, certain", [
+    ("CALL ram:100200:8", "RETURN const:0:8", [True]),
+    # The value is what the global already holds, so nothing is written.
+    ("COPY ram:302064:8", "RETURN const:0:8", []),
+    # The register holds both the new value and, later, a copy of the global.
+    ("CALL ram:100200:8", "reg:0:8 = COPY ram:302064:8", [False]),
+])
+def test_a_write_to_a_global_in_a_join(value, last, certain):
+    """if (test) global = value; Ghidra leaves out the write itself."""
+    result = read(f"""
+        block 100400 100404
+        100404 CBRANCH ram:100410:8 reg:206:1
+        block 100406 10040b
+        100406 reg:0:8 = {value}
+        block 100410 100420
+        100410 ram:302064:8 = MULTIEQUAL ram:302064:8 reg:0:8
+        100420 {last}""")
+    assert [row for row in result.accesses if row.kind == "write"] == [
+        Access(0x100410, GLOBAL, 0x302064, 8, "write", False, sure) for sure in certain]
+    assert result.addresses == [
+        Address(0x100410, "stored", None, None, ("result", 0x100200, 0x100406), 0, False, True) for _ in certain]
+
+
+@pytest.mark.parametrize("value, rows, addresses", [
+    ("COPY reg:38:8", [(GLOBAL, 0x302064, True)], [(P0, 0, True)]),
+    ("COPY const:1:8", [(GLOBAL, 0x302064, True)], []),
+    ("COPY ram:302064:8", [], []),
+    ("COPY ram:302070:8", [(GLOBAL, 0x302064, True)], [(("loaded", (GLOBAL, 0x302070)), 0, True)]),
+])
+def test_a_write_to_a_global_in_a_call(value, rows, addresses):
+    result = read(f"""
+        block 100400 100420
+        100400 reg:18:8 = {value}
+        100404 CALL ram:100200:8
+        100404 ram:302064:8 = INDIRECT reg:18:8 const:1:4
+        100404 ram:302098:4 = INDIRECT ram:302098:4 const:1:4
+        100420 RETURN const:0:8""", 1)
+    assert places(row for row in result.accesses if row.kind == "write") == rows
+    assert places(result.addresses) == addresses and {row.site for row in result.addresses} <= {0x100404}
+
+
 def test_memory_has_only_its_last_value():
     result = read("""
         block 100400 100420

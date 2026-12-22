@@ -27,6 +27,7 @@ from .wire import ProtocolError
 #   ("result", callee, site)    what this call returned; callee is None for an indirect call
 #   ("stack",)                  this function's own frame
 #   ("unknown",)                offset is None, and certain is always False
+# site: the instruction. Ghidra can put a write to a global into a later call or join, which then is the site.
 # varying: a loop or an index adds to offset. A constant inside a 4-byte index is not seen.
 # certain: False when the reply allows another reading. True does not mean that the access always
 # happens: a pointer to one of two fields gives two certain rows.
@@ -286,7 +287,7 @@ class _Readings:
         self.variable = {}                  # value -> another value of the same variable
         self.inputs = defaultdict(dict)     # block -> {join: its different inputs}
         for k, op in enumerate(ops):
-            if op.name == "MULTIEQUAL" and op.output and _tracked(op.output):
+            if op.name == "MULTIEQUAL" and op.output and op.output.size == 8:
                 self.inputs[op.block][k] = dict.fromkeys(op.inputs)
         self._walk()
         for joins in self.inputs.values():
@@ -700,6 +701,31 @@ class _Values:
         return found
 
 
+def _writes(op, makers, work):
+    """What a join or a call shows that has a global as its result: {True} for a write, {False} for none, or both.
+
+    Ghidra can leave out the write itself. The new value then comes in from another place. A value that is only
+    a copy of the global is no write.
+    """
+    found, seen, place = set(), set(), op.output[:3]
+    nodes = [node for node in op.inputs[:1 if op.name == "INDIRECT" else None] if node[:3] != place]
+    while nodes:
+        node = nodes.pop()
+        if node.space == "ram":
+            found.add(node[:3] != place)
+        elif node[:3] not in seen:
+            seen.add(node[:3])
+            for made in makers.get(node[:3], ()) or (None,):
+                work.spend()
+                if made and made.name in ("COPY", "CAST", "INDIRECT"):
+                    nodes.append(made.inputs[0])
+                elif made and made.name == "MULTIEQUAL":
+                    nodes.extend(made.inputs)
+                else:
+                    found.add(True)
+    return found
+
+
 def _callee(op):
     return op.inputs[0].offset if op.name == "CALL" and op.inputs[0].space == "ram" else None
 
@@ -718,7 +744,10 @@ def read(reply, memory, parameters=len(_ARGUMENTS)):
     work = _Work()
     ops, blocks = _parse(reply)
     values = _Values(ops, blocks, memory, parameters, work)
-    accesses, addresses = [], []
+    accesses, addresses, makers = [], [], defaultdict(list)
+    for op in ops:
+        if op.output:
+            makers[op.output[:3]].append(op)
 
     def access(op, places, width, kind):
         accesses.extend(Access(op.site, p.base, p.offset, width, kind, p.varying, p.certain and p.base != _UNKNOWN)
@@ -729,6 +758,14 @@ def read(reply, memory, parameters=len(_ARGUMENTS)):
 
     for k, op in enumerate(ops):
         name, output = op.name, op.output
+        if name in ("MULTIEQUAL", "INDIRECT") and output and output.space == "ram":
+            shown = _writes(op, makers, work)
+            if True in shown:
+                access(op, [_Place(_GLOBAL, output.offset, False, len(shown) == 1)], output.size, "write")
+                if output.size == 8:
+                    places = values.read(k, 0) if name == "INDIRECT" else values.make(k)
+                    itself = "loaded", (_GLOBAL, output.offset)
+                    address(op, "stored", values.addresses([p for p in places if p.base != itself]))
         if name in ("MULTIEQUAL", "INDIRECT") or name == "COPY" and output and op.inputs[0][:3] == output[:3]:
             continue        # Ghidra's bookkeeping. The program does nothing here.
         for node in op.inputs[name in ("CALL", "BRANCH", "CBRANCH"):]:
