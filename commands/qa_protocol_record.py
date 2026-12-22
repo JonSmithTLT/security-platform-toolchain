@@ -1950,6 +1950,9 @@ class _Recovery:
             if not opens:
                 job["target_lost"] = None
                 return
+            if lost is not None:
+                # The checkpoint also counts the failed connects that no record has yet.
+                opens = max(opens, lost["connect_retries"])
         elif lost is None or "evidence" in (named or {}):
             return  # the records after the checkpoint do not say more than it does
         else:
@@ -2581,6 +2584,10 @@ class _EvidenceCopier:
         segment = self._segments.get(ref["segment"])
         entry = {name: ref[name] for name in ("segment", "records", "sequence", "sequence_from", "clean_start", "gaps")}
         entry.update(omitted=ref.get("file_omitted", ""), copied_from=0)
+        if ref["sequence"] == "case_only" and not entry["omitted"]:
+            # Nothing else is left of what led to it, and the case is in cases.spr.
+            entry["copied_from"] = ref["sequence_from"]
+            return entry
         parts = [] if segment is None else [
             part for part in segment["parts"] if part["last"] >= ref["sequence_from"] and part["first"] <= ref["records"][1]]
         for part in reversed(parts):

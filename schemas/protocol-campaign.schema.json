@@ -135,7 +135,7 @@
           "description": "stopped: the job was being stopped. no_space: the disk of the artifacts is nearly full, and what is left is kept for the reports. copy_failed: another error while copying."
         },
         "failing_cases_without_records": { "type": "integer", "minimum": 0 },
-        "sequences_not_copied": { "type": "integer", "minimum": 0, "description": "Failing cases whose artifacts lack a part of what led to them. index.json says how far back they go." }
+        "sequences_not_copied": { "type": "integer", "minimum": 0, "description": "Failing cases whose artifacts lack a part of what the campaign still has of what led to them. index.json says how far back they go." }
       }
     },
     "planned_seconds": { "type": "integer", "minimum": 1 },

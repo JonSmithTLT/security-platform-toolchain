@@ -870,6 +870,19 @@ def test_a_kill_at_any_record_after_the_target_died_keeps_the_finding(tmp_path, 
     assert seen == {3, 4}
 
 
+def test_a_killed_job_counts_the_failed_connects_that_its_checkpoint_knows(tmp_path):
+    job = Job(tmp_path, "a")
+    job.case()
+    job.dead(500)
+    job.store._checkpoint()
+    job.kill()
+    # The records only have the first one so far.
+    assert [frame.info()["repeated"] for frame in _traffic(tmp_path, qpr.OPEN_FAILED)] == [1]
+    later = Job(tmp_path, "b", run=False)
+    later.state.release()
+    assert later.state.carried[0]["target_lost"]["connect_retries"] == 500
+
+
 def test_a_job_without_records_still_says_that_its_target_died(tmp_path):
     job = Job(tmp_path, "a", recording=False)
     job.case()
@@ -1083,6 +1096,9 @@ def test_failures_far_apart_neither_fill_the_limit_nor_cost_a_new_finding_its_le
     assert (job.store.stop, job.store.error, counts["test_case_count"]) == ("", "", 500)
     doc = _fits(tmp_path, 32_000)
     assert doc["retention"]["records_dropped"] > 2000 and copied["failing_cases_without_records"] == 0
+    # A case whose lead-up is gone from the state too is not one that was left out of the copies.
+    assert "case_only" in {case["evidence"]["sequence"] for case in counts["failing_cases"]}
+    assert copied["sequences_not_copied"] == 0
     # Every failing case is there, and a new one also has what led to it, late in the campaign.
     assert all(case["evidence"]["file"] for case in counts["failing_cases"]) and len(counts["failing_cases"]) == 13
     evidence = {case["id"]: case["evidence"] for case in newest["job"]["failing_cases"]}["case-0480"]
