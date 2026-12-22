@@ -49,7 +49,8 @@ Keep every input and result below `work`, and give absolute paths. The `z`
 changes the SELinux label of both folders, so use a folder of its own for
 `work`. With rootless Podman, use `podman` and `--userns=keep-id` in place
 of `docker` and `--user`. `inventory --inspect` does not work in the image,
-because it has no `file` or `strings`.
+because it has no `file` or `strings`. To make a snapshot for `candidates`
+there, replace the last item with `"$PWD/scripts/candidate_data.py"`.
 
 ## Exit codes
 
@@ -137,7 +138,7 @@ What changes for each:
   complete job, and `--expect-job-id` and `--expect-tool` are required.
   - An empty folder, a missing path or an unknown file name now fails.
     The image passed them with no files checked.
-  - A repeated key in a JSON file and a link in the input now fail.
+  - A repeated key in a JSON file and a symbolic link in the input now fail.
   - The report gives one error for each file, as a JSON path and a rule.
     The image listed every error and quoted the value.
   - For a folder, `validations[].path` and the `location.file` of a finding
