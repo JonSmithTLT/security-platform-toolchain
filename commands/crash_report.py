@@ -1246,11 +1246,37 @@ def _record(
 
 
 # ---------------------------------------------------------------------------
-# Findings
+# Findings, and a crash compared with an earlier one
 # ---------------------------------------------------------------------------
 
 TOOL_NAMES = {short: name for name, short in TOOLS.items()} | {"valgrind": "Valgrind", "signal": "gdb"}
 BEYOND_LIMIT_RULE = "crashes-beyond-finding-limit"
+# Of the other kinds, one tool's words can stand for a failure that another tool names exactly.
+CLEAR_KINDS = {kind for _, kind in KINDS} - {"invalid-access", "deadly-signal"}
+
+
+def compare_crashes(earlier: dict[str, Any] | None, now: dict[str, Any]) -> tuple[str, str]:
+    """("same", "changed" or "not_comparable", why) for two crashes of one input, by their crash keys."""
+    if earlier is None:
+        return "not_comparable", "the baseline has no crash key for this input"
+    found = compare_keys(earlier, now)
+    if found == "equal":
+        return "same", ""
+    if found == "different":
+        kinds = {earlier.get("kind"), now.get("kind")}
+        if earlier.get("stacks") == now.get("stacks") and not kinds <= CLEAR_KINDS:
+            return "not_comparable", "the functions are the same, and one log does not say exactly what failed"
+        return "changed", f"it was {_crash_name(earlier)} and is now {_crash_name(now)}"
+    for key, where in ((earlier, "the baseline"), (now, "this run")):
+        if not key.get("value"):
+            return "not_comparable", f"{where} has no crash key for this input: {key.get('reason') or 'no reason given'}"
+    return "not_comparable", "the two crash keys have another version, basis or build"
+
+
+def _crash_name(key: dict[str, Any]) -> str:
+    """"out-of-bounds in read_msg, load", from a crash key."""
+    stacks = " and ".join(", ".join(stack) for stack in key.get("stacks", []))
+    return f"{key.get('kind')} in {stacks}" if stacks else str(key.get("kind"))
 
 
 def _plain(text: str, limit: int) -> str:

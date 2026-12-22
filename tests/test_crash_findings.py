@@ -1,4 +1,4 @@
-"""Test what the native crash jobs report: findings and runtime errors."""
+"""Test what the native crash jobs report: findings, runtime errors, and crashes compared with an earlier job."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import crash_report  # noqa: E402
 import qa_native  # noqa: E402
+import qa_tools  # noqa: E402
 from test_crash_report import LOGS, REPORTS, _under_gdb  # noqa: E402
 from test_qa_protocol_findings import SARIF_SUBSET  # noqa: E402
 from test_qa_tools import FAKE_AFL_RESUME, _exe, _fake_libfuzzer, _load_schema  # noqa: E402
@@ -199,8 +200,91 @@ def test_a_log_that_was_not_understood_gives_no_sarif(tmp_path, job):
 
 
 # ---------------------------------------------------------------------------
-# A replay
+# A replay, and an earlier job to compare it with
 # ---------------------------------------------------------------------------
+
+
+def _baseline(tmp_path: Path, keys: dict[str, str | None]) -> None:
+    """A crashes.json that has, for the case with one log, the crash key of another log."""
+    (tmp_path / "crashes.json").write_text(json.dumps({"schema_version": "1.0.0", "crashes": [
+        {"id": case, "path": case, "sha256": qa_tools.hash_regular_file(tmp_path / "cases" / case.replace("/", "-")),
+         "crash_key": name and REPORTS[name]["crash_key"]}
+        for case, name in keys.items()
+    ]}), encoding="utf-8")
+
+
+def test_a_replay_compares_each_crash_with_the_earlier_one(tmp_path, job):
+    _cases(tmp_path, "gcc-replay/DFR", "gcc-replay/HOF", "gcc-replay/NUL", "gcc-replay/UAF", "gcc-replay/ABR", "valgrind/visit3")
+    (tmp_path / "cases/fine").write_bytes(b"fine\n")
+    _baseline(tmp_path, {
+        "gcc-replay/HOF": "fuzz/HOF",  # the same bug in another build
+        "gcc-replay/UAF": "fuzz/HOF",  # another bug
+        "gcc-replay/NUL": None,  # a crash without a key
+        "valgrind/visit3": "gcc-fixed/visit3",  # Valgrind does not say what is wrong with the access
+    })
+    data = json.loads((tmp_path / "crashes.json").read_text(encoding="utf-8"))
+    data["crashes"].append({"id": "f", "path": "f", "sha256": qa_tools.hash_regular_file(tmp_path / "cases/fine"),
+                            "crash_key": REPORTS["fuzz/HOF"]["crash_key"]})
+    (tmp_path / "crashes.json").write_text(json.dumps(data), encoding="utf-8")
+    code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases", "--baseline", "crashes.json")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    rows = {row["input"]: row for row in replay["results"]}
+    assert {name: row["comparison"] for name, row in rows.items()} == {
+        "gcc-replay-HOF": "same", "gcc-replay-UAF": "changed", "gcc-replay-NUL": "not_comparable",
+        "valgrind-visit3": "not_comparable", "fine": "not_reproduced", "gcc-replay-ABR": "no_baseline",
+        "gcc-replay-DFR": "no_baseline",
+    }
+    assert [name for name, row in rows.items() if row["matched_prior_crash"]] == ["gcc-replay-HOF"]
+    assert [name for name, row in rows.items() if row["signature_changed"]] == ["gcc-replay-UAF"]
+    assert rows["gcc-replay-UAF"]["comparison_reason"].startswith("it was out-of-bounds in spt_heap_overflow")
+    assert "no proof that the bug is fixed" in rows["fine"]["comparison_reason"]
+    # The old words keep their meaning, and so does the exit code.
+    assert code == 1 and {row["status"] for name, row in rows.items() if name != "fine"} == {"still_repro"}
+    assert rows["fine"]["status"] == "fixed"
+    assert replay["comparison_counts"] == {
+        "same": 1, "changed": 1, "not_comparable": 2, "not_reproduced": 1, "no_baseline": 2}
+    assert (replay["baseline"]["file"], replay["baseline"]["input_count"]) == ("crashes.json", 5)
+    assert len(result["findings"]) == 6
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert "against the baseline: 1 same, 1 changed" in report["message"]
+    assert report["replay"]["comparison_counts"] == replay["comparison_counts"]
+
+
+def test_a_replay_compares_only_what_ended_in_a_crash(tmp_path, job):
+    # One input is in the baseline twice. One run does not end, and one ends without a report.
+    _cases(tmp_path, "gcc-replay/HOF")
+    _exe(tmp_path / "app", '#!/bin/sh\ncat "$1"\ncase "$1" in *slow) sleep 9;; *quiet) echo "Segmentation fault"; exit 1;; esac\nkill -ABRT $$\n')
+    for name in ("slow", "quiet"):
+        (tmp_path / "cases" / name).write_bytes(name.encode())
+    rows = [("gcc-replay-HOF", "fuzz/UAF"), ("gcc-replay-HOF", "fuzz/HOF"), ("slow", "fuzz/HOF"), ("quiet", "fuzz/HOF")]
+    (tmp_path / "crashes.json").write_text(json.dumps({"crashes": [
+        {"sha256": qa_tools.hash_regular_file(tmp_path / "cases" / case), "crash_key": REPORTS[name]["crash_key"]}
+        for case, name in rows
+    ]}), encoding="utf-8")
+    _code, out, result = job(
+        "replay-1", "replay", "--target", "app", "--cases", "cases", "--timeout", "2", "--baseline", "crashes.json")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    found = {row["input"]: (row["status"], row["comparison"], row["comparison_reason"]) for row in replay["results"]}
+    # The log is on standard output here.
+    assert found["gcc-replay-HOF"] == ("still_repro", "same", "")
+    assert found["slow"] == ("environment_error", "not_comparable", "the run gave nothing to compare: timeout")
+    assert found["quiet"][:2] == ("still_repro", "not_comparable")
+    assert [finding["rule_id"] for finding in result["findings"]] == ["crash-out-of-bounds", "crash-unknown"]
+    assert "The run on quiet counts as a crash" in result["findings"][1]["message"]
+
+
+def test_an_input_that_did_not_crash_before_has_no_baseline(tmp_path, job):
+    _cases(tmp_path, "gcc-replay/HOF")
+    good = (tmp_path / "app").read_text(encoding="utf-8")
+    _exe(tmp_path / "app", "#!/bin/sh\nexit 0\n")
+    code, out, _result = job("first", "replay", "--target", "app", "--cases", "cases")
+    assert code == 0
+    _exe(tmp_path / "app", good)
+    (path,) = out.glob("results/*/normalized/replay-result.json")
+    _code, out, _result = job(
+        "second", "replay", "--target", "app", "--cases", "cases", "--baseline", str(path.relative_to(tmp_path)))
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    assert (row["status"], row["comparison"]) == ("still_repro", "no_baseline")
 
 
 def test_a_replay_without_cases_leaves_no_empty_sarif(tmp_path, job):
@@ -209,8 +293,82 @@ def test_a_replay_without_cases_leaves_no_empty_sarif(tmp_path, job):
     assert code == 2 and result["status"] == "error" and not list(out.rglob("*.sarif"))
 
 
+def test_a_replay_without_a_baseline_says_so(tmp_path, job):
+    _cases(tmp_path, "gcc-replay/HOF", "gcc-replay/total")
+    code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    assert code == 1 and replay["baseline"] is None
+    assert {(row["comparison"], row["matched_prior_crash"], row["signature_changed"]) for row in replay["results"]} == {
+        ("no_baseline", False, False)}
+    assert replay["results"][0]["crash_key"] == REPORTS["gcc-replay/HOF"]["crash_key"]
+    assert "Compared with the baseline: none given" in (
+        out / "results/replay-runner/reports/replay-summary.md").read_text(encoding="utf-8")
+
+
 def test_two_inputs_of_one_bug_are_one_finding(tmp_path, job):
     _cases(tmp_path, "gcc-replay/HOF", "fuzz/HOF")
     _code, _out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
     (finding,) = result["findings"]
     assert (finding["occurrences"], finding["raw_sources"]) == (2, ["fuzz-HOF", "gcc-replay-HOF"])
+
+
+@pytest.mark.parametrize("kind", ["crashes.json", "replay-result.json", "crash-triage.json"])
+def test_each_job_leaves_a_baseline_for_the_next(tmp_path, monkeypatch, job, kind):
+    monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", ())
+    _cases(tmp_path, "gcc-replay/HOF")
+    log = LOGS["gcc-replay/HOF"]
+    if kind == "crashes.json":
+        target = _fuzzer(tmp_path, "H", log, extra=f'cat "{tmp_path}/H.txt" > "${{prefix}}crash-abc"; exit 77')
+        job("first", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    elif kind == "replay-result.json":
+        job("first", "replay", "--target", "app", "--cases", "cases")
+    else:
+        (tmp_path / "crash.txt").write_bytes(log)
+        job("first", "triage-log", "--log", "crash.txt", "--binary", "app", "--input", "cases/gcc-replay-HOF")
+    (path,) = (tmp_path / "first").glob(f"results/*/normalized/{kind}")
+    _code, out, _result = job(
+        "second", "replay", "--target", "app", "--cases", "cases", "--baseline", str(path.relative_to(tmp_path)))
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    assert (row["comparison"], row["matched_prior_crash"]) == ("same", True)
+
+
+@pytest.mark.parametrize("content, code", [
+    (None, "BASELINE_MISSING"),
+    ("not JSON", "BASELINE_INVALID"),
+    ("[]", "BASELINE_INVALID"),
+    ("{}", "BASELINE_INVALID"),
+    ('{"crashes": [{"id": "a", "path": "a", "sha256": "short"}]}', "BASELINE_INVALID"),
+    # A triage job without an input cannot name the crash.
+    ('{"input_sha256": "", "crash_key": null}', "BASELINE_INVALID"),
+])
+def test_an_unreadable_baseline_stops_the_replay(tmp_path, job, content, code):
+    _cases(tmp_path, "gcc-replay/HOF")
+    if content is not None:
+        (tmp_path / "old.json").write_text(content, encoding="utf-8")
+    exit_code, out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases", "--baseline", "old.json")
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert (exit_code, report["status"], report["error_code"]) == (1, "error", code)
+    assert not list(out.rglob("*.sarif")) and not list(out.glob("results/*/raw/*.log"))
+
+
+def test_a_harmless_report_does_not_name_a_replayed_crash(tmp_path, monkeypatch, job):
+    # UBSan prints an error and the program goes on. Then another bug calls abort().
+    _cases(tmp_path, "gcc-ubsan-only/o")
+    _under_gdb(monkeypatch, "names-gdb/need-name")
+    _baseline(tmp_path, {"gcc-ubsan-only/o": "gcc-ubsan-only/o"})
+    _code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases", "--baseline", "crashes.json")
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    assert row["crash_key"]["value"] is None and row["comparison"] == "not_comparable"
+    assert [(f["rule_id"], f["severity"]) for f in result["findings"]] == [("crash-abort", "high"), ("crash-integer-overflow", "medium")]
+    assert "SIGABRT" in result["findings"][0]["message"] and "partial_fingerprints" not in result["findings"][0]
+
+
+def test_ubsan_that_stops_a_replayed_program_names_the_crash(tmp_path, monkeypatch, job):
+    _cases(tmp_path, "gcc-ubsan-only/o")
+    _under_gdb(monkeypatch, "gdb-stop/total")
+    _baseline(tmp_path, {"gcc-ubsan-only/o": "gcc-ubsan-only/o"})
+    _code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases", "--baseline", "crashes.json")
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    assert row["comparison"] == "same"
+    (finding,) = result["findings"]
+    assert (finding["rule_id"], finding["severity"]) == ("crash-integer-overflow", "high")

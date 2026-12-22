@@ -90,6 +90,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
     replay.add_argument("--timeout", type=int, default=15, help="Per-case timeout in seconds")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
+    replay.add_argument(
+        "--baseline", type=Path, default=None,
+        help="crashes.json, crash-triage.json or replay-result.json of an earlier job, to compare each crash with",
+    )
     replay.add_argument("--workspace", type=Path, default=None)
     replay.add_argument("--artifacts-dir", type=Path, default=None)
 
@@ -299,6 +303,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         cases,
                         timeout_seconds=args.timeout,
                         use_valgrind=args.valgrind,
+                        baseline_path=_resolve_input_path(args.baseline, workspace),
                         raw_dir=raw_dir,
                         evidence_dir=evidence_dir,
                         normalized_dir=normalized_dir,
@@ -308,7 +313,8 @@ def _run_job(args: argparse.Namespace) -> int:
                     )
                     report["replay"] = {
                         k: replay_res.get(k)
-                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count", "environment_error_count")
+                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count",
+                                  "environment_error_count", "baseline", "comparison_counts")
                     }
                     tool_result["target"] = target.name
                     report["status"] = status
@@ -319,6 +325,9 @@ def _run_job(args: argparse.Namespace) -> int:
                     else:
                         report["exit_code"] = 2
                     report["message"] = f"replay {replay_res['status']}"
+                    if replay_res.get("baseline"):
+                        compared = ", ".join(f"{n} {name}" for name, n in replay_res["comparison_counts"].items() if n)
+                        report["message"] += f"; against the baseline: {compared}"
                 elif args.command == "fixtures":
                     inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
                     input_dirs = [p for p in inputs if p is not None]

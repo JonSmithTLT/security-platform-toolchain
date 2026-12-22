@@ -1909,6 +1909,56 @@ def triage_crash_log(
 # ---------------------------------------------------------------------------
 
 
+COMPARISONS = ("same", "changed", "not_comparable", "not_reproduced", "no_baseline")
+
+
+def _read_baseline(path: Path) -> dict[str, list[dict[str, Any] | None]]:
+    """The crash keys of an earlier job by the SHA-256 of the input. A crash without a key counts as None."""
+    if path.is_symlink() or not path.is_file():
+        raise QAToolError("BASELINE_MISSING", f"Baseline not found or symlink: {path}")
+    earlier: dict[str, list[dict[str, Any] | None]] = {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if "crashes" in data:
+            rows = [(row["sha256"], row.get("crash_key")) for row in data["crashes"]]
+        elif "results" in data:
+            rows = [(row["input_sha256"], row.get("crash_key")) for row in data["results"] if row["status"] == "still_repro"]
+        else:
+            rows = [(data["input_sha256"], data.get("crash_key"))]
+        for input_sha, key in rows:
+            if not re.fullmatch(r"[0-9a-f]{64}", input_sha) or not (key is None or isinstance(key["kind"], str)):
+                raise ValueError("a crash has no input SHA-256 or an unreadable crash key")
+            earlier.setdefault(input_sha, []).append(key)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise QAToolError(
+            "BASELINE_INVALID",
+            f"{path} is not a crashes.json, a replay-result.json or a crash-triage.json that names its input: {exc}",
+        ) from exc
+    return earlier
+
+
+def _compare_case(
+    earlier: list[dict[str, Any] | None], status: str, reason: str, key: dict[str, Any] | None
+) -> dict[str, Any]:
+    """How a replayed case compares with the crashes of the same input in the baseline."""
+    import crash_report
+
+    if not earlier:
+        found = "no_baseline", ""
+    elif status == "fixed":
+        found = "not_reproduced", "the program did not crash this time, which is no proof that the bug is fixed"
+    elif key is None:
+        found = "not_comparable", f"the run gave nothing to compare: {reason}"
+    else:
+        found = min((crash_report.compare_crashes(old, key) for old in earlier), key=lambda item: COMPARISONS.index(item[0]))
+    return {
+        "comparison": found[0],
+        "comparison_reason": found[1],
+        "matched_prior_crash": found[0] == "same",
+        "signature_changed": found[0] == "changed",
+    }
+
+
 def _replayed_crash(
     target: Path, case: Path, sig: str, program: dict[str, str], out_log: Path, err_log: Path, *, timeout: int
 ) -> tuple[dict[str, Any], Path, bool]:
@@ -1936,6 +1986,7 @@ def replay_cases(
     *,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     use_valgrind: bool = False,
+    baseline_path: Path | None = None,
     raw_dir: Path,
     evidence_dir: Path,
     normalized_dir: Path,
@@ -1945,7 +1996,8 @@ def replay_cases(
 ) -> tuple[dict[str, Any], str]:
     """Replay each regular file in cases_dir against target_path with 1:1 records.
 
-    findings, if given, gets the findings of the crashes.
+    baseline_path is a crashes.json, crash-triage.json or replay-result.json of an earlier job: a crash is then
+    compared with the earlier one of the same input. findings, if given, gets the findings of the crashes.
     """
     import crash_report  # the qa-protocol image has this file but not that one
 
@@ -1961,6 +2013,7 @@ def replay_cases(
     normalized_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
 
+    earlier = _read_baseline(baseline_path) if baseline_path is not None else {}
     cases = collect_regular_files(cases_dir, reject_symlinks=True)
     if not cases:
         empty_result: dict[str, Any] = {
@@ -2029,8 +2082,8 @@ def replay_cases(
                     "timeout": False,
                     "stdout": "",
                     "stderr": str(exc),
-                    "matched_prior_crash": False,
-                    "signature_changed": False,
+                    "crash_key": None,
+                    **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", None),
                     "status": "environment_error",
                     "outcome_reason": "execution_error",
                 }
@@ -2055,11 +2108,13 @@ def replay_cases(
                 case_status = "fixed"
                 reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
 
+            crash_key = None
             if case_status == "still_repro":
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
                 crash, log, explained = _replayed_crash(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds
                 )
+                crash_key = crash["crash_key"]
                 if findings is not None:
                     findings.extend(crash_report.log_findings(crash, rel_name, log=f"raw/{log.name}", saved_input=rel_name))
                     if not explained and sig:
@@ -2068,10 +2123,11 @@ def replay_cases(
                         findings.append(crash_report.crash_without_report(
                             rel_name, "unknown", f"The run on {rel_name} counts as a crash ({reason}), but no report was read."
                         ))
+            comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, crash_key)
 
             print(
                 f"replay [{idx}/{len(cases)}] {rel_name}: status={case_status} exit={rc} "
-                f"timeout={timed_out} reason={reason}",
+                f"timeout={timed_out} reason={reason} comparison={comparison['comparison']}",
                 file=log_stream,
                 flush=True,
             )
@@ -2085,8 +2141,8 @@ def replay_cases(
                 "timeout": timed_out,
                 "stdout": stdout_text,
                 "stderr": stderr_text,
-                "matched_prior_crash": case_status == "still_repro",
-                "signature_changed": False,
+                "crash_key": crash_key,
+                **comparison,
                 "status": case_status,
                 "outcome_reason": reason,
             }
@@ -2120,6 +2176,7 @@ def replay_cases(
     timeout_count = sum(1 for item in results if item["timeout"])
     fixed_count = sum(1 for item in results if item["status"] == "fixed")
     env_error_count = sum(1 for item in results if item["status"] == "environment_error")
+    comparison_counts = {name: sum(1 for item in results if item["comparison"] == name) for name in COMPARISONS}
 
     replay_result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -2129,6 +2186,10 @@ def replay_cases(
         "reproduced_count": reproduced_count,
         "timeout_count": timeout_count,
         "environment_error_count": env_error_count,
+        "baseline": None if baseline_path is None else {
+            "file": baseline_path.name, "sha256": hash_regular_file(baseline_path), "input_count": len(earlier),
+        },
+        "comparison_counts": comparison_counts,
         "results": results,
     }
     write_json(normalized_dir / "replay-result.json", replay_result)
@@ -2139,10 +2200,13 @@ def replay_cases(
             "",
             f"- Status: {aggregate}",
             f"- Total inputs: {len(results)}",
-            f"- Fixed: {fixed_count}",
+            f"- Fixed: {fixed_count} (did not crash this time, which is no proof that the bug is fixed)",
             f"- Reproduced: {reproduced_count}",
             f"- Timeouts: {timeout_count}",
             f"- Environment errors: {env_error_count}",
+            "- Compared with the baseline: "
+            + ("none given" if baseline_path is None
+               else ", ".join(f"{count} {name}" for name, count in comparison_counts.items())),
             "",
         ]
     )

@@ -140,6 +140,39 @@ can then end without a crash while its log is full of errors. `fuzz-campaign.jso
 
 To stop at the first such error, build the target with `-fno-sanitize-recover=undefined`.
 
+## Compare a replay with an earlier job
+
+`replay --baseline FILE` compares each crash with the earlier one of the same input. `FILE` is the `crashes.json` of a
+fuzzing job, the `crash-triage.json` of a `triage-log --input` job, or an older `replay-result.json`. Inputs are matched
+by their SHA-256.
+
+```bash
+qa-native replay --target ./app --cases results/fuzzing/evidence/crashes \
+  --baseline results/fuzzing/normalized/crashes.json
+```
+
+Each entry of `replay-result.json` has the `crash_key` of this run, a `comparison` and a `comparison_reason`:
+
+| `comparison` | Meaning |
+| --- | --- |
+| `same` | It crashed, and both crash keys are equal |
+| `changed` | It crashed, and the keys differ: the input now shows another bug, or it is a [known miss](#known-misses) |
+| `not_comparable` | It crashed, but one of the two has no key, or the keys do not say enough |
+| `not_reproduced` | It did not crash this time |
+| `no_baseline` | No baseline was given, or it has no crash of this input |
+
+- `status` still says only whether the input crashed. A sanitizer's report counts as a crash, also if the program went
+  on. `fixed` means that it **did not crash this time**. This is no proof that the bug is fixed: another build, other
+  memory contents or another thread order can hide it.
+- `matched_prior_crash` is true only for `same`, and `signature_changed` only for `changed`. Without a baseline both are
+  false.
+- The exit code does not depend on the comparison. It is 1 if an input crashed, as before.
+- The keys of AFL++ campaigns are `null`, because AFL++ keeps no log. Replay its crashes once against a build with
+  sanitizers and use that `replay-result.json` as the baseline.
+- A crash is looked at in the log of its run. If the log has only a harmless error and the program ended with `SIGABRT`,
+  `replay` runs the input once more under gdb to see whether UBSan stopped it. gdb's output is in
+  `raw/case-NNNN.stderr.gdb.log`.
+
 ## Where the crash came from
 
 `identity` lets you go back from a triage record to the job, the input and the binary:

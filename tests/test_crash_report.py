@@ -1002,7 +1002,7 @@ def test_a_signal_that_the_log_explains_leaves_the_key(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Findings
+# Findings, and a crash compared with an earlier one
 # ---------------------------------------------------------------------------
 
 WRITER = runpy.run_path(str(ROOT / "images/result-normalizers/result-normalizers.py"))
@@ -1103,6 +1103,28 @@ def test_a_joined_finding_is_as_severe_as_its_worst_report():
     stopped = crash_report.log_findings(crash_report.parse_log(LOGS["gcc-ubsan-only/o"], stopped=True), "a.log")
     finding, = crash_report.job_findings(went_on + stopped)
     assert (finding["severity"], finding["occurrences"]) == ("high", 2) and "raw_sources" not in finding
+
+
+def _named(kind: str, *stack: str, **fields) -> dict:
+    return {**crash_report._key(kind, "functions", [list(stack)]), **fields}
+
+
+@pytest.mark.parametrize("earlier, now, expected, why", [
+    (_named("bad-free", "a", "b"), _named("bad-free", "a", "b"), "same", ""),
+    (_named("bad-free", "a", "b"), _named("bad-free", "a", "c"), "changed", "it was bad-free in a, b and is now bad-free in a, c"),
+    (_named("bad-free", "a"), _named("use-after-free", "a"), "changed", "use-after-free in a"),
+    # One tool names the failure, the other does not: this can be one bug.
+    (_named("use-after-free", "a", "b"), _named("invalid-access", "a", "b"), "not_comparable", "exactly"),
+    (_named("deadly-signal", "a"), _named("bad-access", "a"), "not_comparable", "exactly"),
+    (_named("new tool words", "a"), _named("bad-access", "a"), "not_comparable", "exactly"),
+    (_named("invalid-access", "a"), _named("bad-free", "b"), "changed", ""),
+    (None, _named("bad-free", "a"), "not_comparable", "the baseline has no crash key"),
+    (_named("bad-free", "a"), crash_report._key("abort", "none", [], reason="no stack"), "not_comparable", "this run has no crash key for this input: no stack"),
+    (_named("bad-free", "a", version="sptCrashKey/v0"), _named("bad-free", "a"), "not_comparable", "another version"),
+])
+def test_compare_crashes(earlier, now, expected, why):
+    comparison, reason = crash_report.compare_crashes(earlier, now)
+    assert comparison == expected and why in reason
 
 
 def test_the_output_of_a_run_is_read_whole(tmp_path, monkeypatch):

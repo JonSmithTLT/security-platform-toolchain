@@ -121,6 +121,20 @@ The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
 
+## Replay results
+
+`replay-runner` now writes a `crash_key` and a `comparison` for each input.
+The values of `status` are the same as before. `matched_prior_crash` and
+`signature_changed` are still always false in this image, because it takes
+no earlier result.
+
+The replay job of the newer `qa-native` image fills these fields. In
+builds of `main` before 1.0 its `matched_prior_crash` was true for every
+input that crashed. It is now true only if the crash is the same as in the
+file given with `--baseline`. To see whether an input crashed, read
+`status`. See
+[compare a replay with an earlier job](docs/tasks/crash-key.md#compare-a-replay-with-an-earlier-job).
+
 ## Removed with no replacement
 
 GitNexus is removed. Its licence is noncommercial, and the LadybugDB
