@@ -5,6 +5,7 @@ Each requirements/pyXYZ/GROUP.in becomes GROUP.lock with one name==version pin p
 requirements/pyXYZ-wheels.sha256 names the one wheel to install for every pin, with its SHA-256.
 The hashes stay out of the locks: a hash there would have to cover every file of a release, while a ledger
 row approves exactly one wheel, and the wheel tools already read bare pins and this ledger format.
+Each lock header records the SHA-256 of its input and of its ledger rows, so --check finds an edit to one file.
 
 The same inputs give the same bytes, because the resolver, the target and the cutoff are fixed below.
 Change them here to refresh the locks, then commit the script, the locks and the ledger together.
@@ -43,6 +44,11 @@ GLIBC = 28
 ALIASES = {17: ["manylinux2014_x86_64"], 12: ["manylinux2010_x86_64"], 5: ["manylinux1_x86_64"]}
 PLATFORMS = [tag for minor in range(GLIBC, 4, -1)
              for tag in (f"manylinux_2_{minor}_x86_64", *ALIASES.get(minor, []))]
+GROUP = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+# A name, then optional extras, version limits and a marker. uv also obeys options, URLs and paths in an input,
+# and those could change the index or allow a source build.
+REQUIREMENT = re.compile(r"[a-z0-9][\w.-]*(\[[\w., -]+\])?\s*([<>=!~][\w.*+!<>=~, ]*)?(;[\w\s.,<>=!~()'\"]+)?",
+                         re.ASCII | re.IGNORECASE)
 
 
 class Problem(Exception):
@@ -52,6 +58,13 @@ class Problem(Exception):
 def require(condition, message):
     if not condition:
         raise Problem(message)
+
+
+def decode(data, label):
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise Problem(f"{label} is not UTF-8: {exc.reason} at byte {exc.start}") from exc
 
 
 def target_tags(python):
@@ -67,6 +80,11 @@ def target_tags(python):
 
 def normal(name):
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def normal_version(version):
+    """Drop leading zeros: the wheel of release 2015.4.28 can be named 2015.04.28."""
+    return re.sub(r"(?<![0-9])0+(?=[0-9])", "", version)
 
 
 def parse_wheel(filename):
@@ -108,10 +126,21 @@ def header(python, group, source):
             f"# Input SHA-256: {hashlib.sha256(source).hexdigest()}\n")
 
 
+def rows_line(rows):
+    """The last header line. It ties a lock to the exact wheels and hashes in its ledger rows."""
+    return f"# Ledger rows SHA-256: {hashlib.sha256(''.join(rows).encode()).hexdigest()}\n"
+
+
 def sources(folder):
     """The input of each group as LF bytes, so that a Windows checkout gives the same result."""
     groups = {path.stem: path.read_bytes().replace(b"\r\n", b"\n") for path in sorted(folder.glob("*.in"))}
     require(groups, f"no .in files in {folder}")
+    for group, source in groups.items():
+        require(re.fullmatch(GROUP, group), f"{group}.in: use lowercase letters, digits and single hyphens in the name")
+        for line in decode(source, f"{group}.in").splitlines():
+            line = re.sub(r"(^|\s)#.*", "", line).strip()
+            require(not line or REQUIREMENT.fullmatch(line),
+                    f"{group}.in: expected a package name with optional version limits, found {line!r}")
     for path in folder.glob("*.lock"):
         require(path.stem in groups, f"{path.name} has no {path.stem}.in. Remove the lock.")
     return groups
@@ -153,7 +182,7 @@ def compile_group(uv, work, python, name, *options):
 
 
 def resolve_group(uv, work, python, group, source):
-    """Return the lock text and one ledger row for each pin."""
+    """Return the lock text and one ledger row for each pin, sorted by path."""
     (work / f"{group}.in").write_bytes(source)
     lock = compile_group(uv, work, python, f"{group}.in")
     pins = read_pins(lock, group)
@@ -163,15 +192,16 @@ def resolve_group(uv, work, python, group, source):
     found = {package["name"]: package for package in listed.get("packages", [])}
     require({name: package["version"] for name, package in found.items()} == pins,
             f"{group}: uv listed wheels for other pins")
-    rows = {}
+    rows = []
     for name, package in found.items():
         files = {wheel["url"].rpartition("/")[2]: wheel["hashes"]["sha256"] for wheel in package.get("wheels", [])}
         try:
             filename = choose(files, target_tags(python))
         except Problem as exc:
             raise Problem(f"{group}: {name}: {exc}") from exc
-        rows[filename] = files[filename]
-    return header(python, group, source) + lock, rows
+        rows.append(f"{files[filename]}  {group}/{filename}\n")
+    rows.sort(key=lambda row: row[66:])
+    return header(python, group, source) + rows_line(rows) + lock, rows
 
 
 def lock_folder(uv, python, folder):
@@ -179,12 +209,12 @@ def lock_folder(uv, python, folder):
     for group, source in sources(folder).items():
         with tempfile.TemporaryDirectory(dir=uv.parent) as work:
             try:
-                text, wheels = resolve_group(uv, Path(work), python, group, source)
+                text, group_rows = resolve_group(uv, Path(work), python, group, source)
             except Problem as exc:
                 problems.append(str(exc))
                 continue
         outputs[folder / f"{group}.lock"] = text
-        rows += [f"{digest}  {group}/{filename}\n" for filename, digest in wheels.items()]
+        rows += group_rows
     # Report every failing group, and keep the old files unless all groups resolve.
     require(not problems, "\n".join(problems))
     outputs[ledger_path(folder)] = "".join(sorted(rows, key=lambda row: row[66:]))
@@ -195,32 +225,37 @@ def lock_folder(uv, python, folder):
 
 
 def committed(path):
-    require(path.is_file(), f"{path.name} is missing. Run scripts/lock_wheels.py.")
+    require(path.is_file(), f"{path.name} is missing. Run make python-wheel-locks.")
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def check(python, folder, read=committed):
     """Compare inputs, locks and ledger with each other. This needs no network."""
     tags = target_tags(python)
-    pins = {}
+    pins, recorded = {}, {}
     for group, source in sources(folder).items():
-        text = read(folder / f"{group}.lock").decode("utf-8")
-        require(text.startswith(header(python, group, source)),
-                f"{group}.lock is out of date with {group}.in or the settings. Run scripts/lock_wheels.py.")
-        pins.update({(group, name): version for name, version in read_pins(text, group).items()})
+        text = decode(read(folder / f"{group}.lock"), f"{group}.lock")
+        expected = header(python, group, source)
+        require(text.startswith(expected),
+                f"{group}.lock is out of date with {group}.in or the settings. Run make python-wheel-locks.")
+        recorded[group] = text[len(expected):].partition("\n")[0] + "\n"
+        pins.update({(group, name): normal_version(version) for name, version in read_pins(text, group).items()})
     ledger = ledger_path(folder)
-    rows = read(ledger).decode("utf-8").splitlines()
+    rows = decode(read(ledger), ledger.name).splitlines()
     seen = {}
     for row in rows:
-        match = re.fullmatch(r"([0-9a-f]{64})  ([a-z0-9-]+)/([^/]+\.whl)", row)
+        match = re.fullmatch(rf"([0-9a-f]{{64}})  ({GROUP})/([^/]+\.whl)", row)
         require(match, f"{ledger.name}: expected SHA-256 and group/filename.whl, found {row!r}")
         name, version, wheel_tags = parse_wheel(match[3])
         require((match[2], name) not in seen, f"{ledger.name}: two wheels for {match[2]}/{name}")
         require(any(tag in tags for tag in wheel_tags), f"{ledger.name}: {match[3]} does not fit the target")
-        seen[match[2], name] = version
+        seen[match[2], name] = normal_version(version)
     require(rows == sorted(rows, key=lambda row: row[66:]), f"{ledger.name} is not sorted by path")
     different = sorted("/".join(key) for key in pins.keys() | seen.keys() if pins.get(key) != seen.get(key))
     require(not different, f"{ledger.name} and the locks differ for {', '.join(different)}")
+    for group, line in recorded.items():
+        require(line == rows_line(f"{row}\n" for row in rows if row[66:].startswith(f"{group}/")),
+                f"{group}.lock does not match its rows in {ledger.name}. Run make python-wheel-locks.")
 
 
 def main(argv=None):

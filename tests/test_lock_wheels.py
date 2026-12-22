@@ -4,6 +4,7 @@ import io
 import subprocess
 
 from packaging.tags import compatible_tags, cpython_tags
+from packaging.version import Version
 import pytest
 
 from scripts import lock_wheels as locks, wheel_profile
@@ -166,6 +167,9 @@ def test_a_later_cutoff_for_a_security_fix_is_passed_on_and_recorded(folder, uv,
     ("ledger", f"{digest('beta-1.5-py3-none-any.whl')}  omega/beta-1.5-py3-none-any.whl\n", "", "differ for omega/beta"),
     ("ledger", f"{digest('beta-1.5-py3-none-any.whl')}  omega/", "0  omega/", "expected SHA-256"),
     ("ledger", "  omega/beta-1.5", "  aaa/beta-1.5", "not sorted"),
+    ("ledger", digest(RELEASES["zeta"][1][0]), "0" * 64, "alpha.lock does not match its rows"),
+    ("ledger", *RELEASES["zeta"][1][:2], "alpha.lock does not match its rows"),
+    ("alpha.lock", "Ledger rows SHA-256: ", "Ledger rows SHA-256: 0", "alpha.lock does not match its rows"),
 ])
 def test_check_finds_each_difference(folder, uv, name, old, new, message):
     locks.lock_folder(uv[0], "3.12", folder)
@@ -176,6 +180,61 @@ def test_check_finds_each_difference(folder, uv, name, old, new, message):
     path.write_text(text.replace(old, new, 1))
     with pytest.raises(locks.Problem, match=message):
         locks.check("3.12", folder)
+
+
+@pytest.mark.parametrize("name", ["alpha.in", "alpha.lock", "py312-wheels.sha256"])
+def test_a_file_that_is_not_utf_8_is_named(folder, uv, name, capsys):
+    locks.lock_folder(uv[0], "3.12", folder)
+    path = folder / name if name.startswith("alpha") else locks.ledger_path(folder)
+    path.write_bytes(path.read_bytes() + b"# \xff\n")
+    assert locks.main(["--requirements", str(folder.parent), "--check"]) == 1
+    assert f"lock_wheels: {name} is not UTF-8" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("line", [
+    "--index-url https://example.invalid/simple", "--extra-index-url=https://example.invalid/simple",
+    "-r other.in", "-e .", "--no-binary zeta", "--pre", "zeta --no-binary :all:", "zeta==3.0 --hash=sha256:00",
+    "zeta @ https://example.invalid/zeta-3.0-py3-none-any.whl", "zeta@file:///zeta-3.0-py3-none-any.whl",
+    "https://example.invalid/zeta-3.0-py3-none-any.whl", "git+https://example.invalid/zeta", "./zeta", "/zeta",
+    "zeta \\", "zeta==${VERSION}", "\ufeffzeta", "# a comment\r--pre",
+])
+def test_an_input_holds_only_package_names_and_limits(folder, uv, line):
+    tool, calls = uv
+    locks.lock_folder(tool, "3.12", folder)
+    (folder / "omega.in").write_bytes(f"beta\n{line}\n".encode())
+    calls.clear()
+    for run in (lambda: locks.lock_folder(tool, "3.12", folder), lambda: locks.check("3.12", folder)):
+        with pytest.raises(locks.Problem, match="omega.in: expected a package name"):
+            run()
+    assert not calls
+
+
+def test_an_input_can_hold_limits_extras_markers_and_comments(folder):
+    text = ("# -r in a comment, https://example.invalid @ here\n\n  ruamel.yaml  # why\nfabric>=3.2.3\n"
+            "Zeta_a[b, c-d] >= 1.0, != 1.2.*\nbeta==1!1.0+local.1\n"
+            "tomli~=2.0; python_version >= '3.12' and (sys_platform == \"linux\")\n").encode()
+    (folder / "omega.in").write_bytes(text)
+    assert locks.sources(folder)["omega"] == text
+
+
+@pytest.mark.parametrize("name", ["Bad", "bad_group", "bad group", "-bad", "bad.1"])
+def test_a_bad_group_name_is_refused_before_resolving(folder, uv, name):
+    tool, calls = uv
+    (folder / f"{name}.in").write_text("beta\n")
+    with pytest.raises(locks.Problem, match="use lowercase letters"):
+        locks.lock_folder(tool, "3.12", folder)
+    assert not calls
+
+
+def test_a_wheel_name_can_spell_the_version_with_leading_zeros(folder, uv, monkeypatch):
+    monkeypatch.setitem(RELEASES, "beta", ("2015.4.28", ["beta-2015.04.28-py2.py3-none-any.whl"]))
+    locks.lock_folder(uv[0], "3.12", folder)
+    locks.check("3.12", folder)
+    assert "beta==2015.4.28\n" in (folder / "omega.lock").read_text()
+    assert "omega/beta-2015.04.28-py2.py3-none-any.whl\n" in locks.ledger_path(folder).read_text()
+    for version in ("0", "0.0", "1.10", "1.0.0", "10.20rc10", "2026.1.post100", "1!0.5"):
+        assert locks.normal_version(version) == str(Version(version)) == version
+    assert locks.normal_version("00.010rc01") == str(Version("00.010rc01")) == "0.10rc1"
 
 
 def test_check_command_needs_no_network_and_reports_missing_and_stray_files(folder, uv, monkeypatch, capsys):

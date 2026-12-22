@@ -89,19 +89,52 @@ CPython on Rocky Linux 8 (glibc 2.28, x86-64). It writes one lock per group and
 the ledger `requirements/py3XX-wheels.sha256`, which names one exact wheel and its
 SHA-256 for every pin. It installs nothing and accepts wheels only, so no package code runs.
 
+Both `make` targets below use `requirements/py312` only. No image or component uses
+those locks yet. The locks in `requirements/py311` come from an older script, and
+the images and components still use them. Do not run the new script without
+`--python 3.12`: it would rewrite them too.
+
+In a `.in` file, write one package name per line, with version limits if you need them.
+The script refuses options, URLs, paths and `@` references, because they could change
+the index or the kind of file it accepts. Give a version cap a comment with its reason.
+The resolver already passes over releases without a usable wheel, so a missing wheel
+is not a reason.
+
 The script fixes the resolver version, the Python patch release and a cutoff date.
-The same inputs give the same bytes. To refresh, on a connected Linux x86-64 host with Python 3.11:
+The same inputs give the same bytes, as long as PyPI still offers the same files.
+To refresh, on a connected Linux x86-64 host with Python 3.11:
 
 1. Set `CUTOFF` to at least seven days ago. If a security fix is newer, name the
    package, its own cutoff and the advisory in `LATER`. The lock records both.
 2. Run `make python-wheel-locks`. If a group fails, no file changes.
-3. Run `make python-wheel-locks-check`. It needs no network. It fails if an input,
-   a lock and the ledger no longer agree, for example after a hand edit.
+3. Run `make python-wheel-locks-check`. It needs no network.
 4. Read the lock diff for added packages and new majors. Check the pins for
-   advisories, then install each group offline on the target.
+   advisories, because GitHub does not scan these locks. Then install each group
+   offline on the target.
 
-Give a version cap in a `.in` file a comment with its reason. The resolver already
-passes over releases without a usable wheel, so a missing wheel is not a reason.
+The check compares the committed files with each other. Each lock header holds the
+SHA-256 of its input and of its ledger rows. So the check finds:
+
+- an input or a script setting that changed after the locks were written;
+- a pin, a ledger row, a wheel name or a hash that was edited by hand;
+- a missing lock, a lock without an input, and a wheel that does not fit the target.
+
+The check does not ask PyPI. It does not find:
+
+- an edit to the lock and the ledger that also updates the SHA-256 in the header;
+- a changed comment in a lock;
+- a pin with an advisory, or a hash that PyPI never published.
+
+So a reviewer must not rely on the check. Generate the files again on your own Linux
+host, from the branch, and compare them:
+
+```bash
+make python-wheel-locks
+git status --short -- requirements/
+```
+
+The second command must print nothing. If it lists a file, find the reason before you
+approve. A release that PyPI removed or yanked in the meantime is one possible reason.
 
 ## Before merging
 

@@ -319,11 +319,11 @@ python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
 	    -t $(PYTHON_RUNTIME_IMAGE) \
 	    -f images/python-runtime/Dockerfile .
 
-python-wheel-locks: ## Resolve every Python wheel group for Rocky 8 and write the locks and checksums (requires internet)
-	@python3.11 -I -B scripts/lock_wheels.py
+python-wheel-locks: ## Resolve every CPython 3.12 wheel group for Rocky 8 and write the locks and checksums (requires internet)
+	@python3.11 -I -B scripts/lock_wheels.py --python 3.12
 
-python-wheel-locks-check: ## Check offline that the wheel inputs, locks and checksums agree
-	@python3.11 -I -B scripts/lock_wheels.py --check
+python-wheel-locks-check: ## Check offline that the CPython 3.12 wheel inputs, locks and checksums agree
+	@python3.11 -I -B scripts/lock_wheels.py --python 3.12 --check
 
 python-wheelhouse-fetch: ## Compile lock files and download CPython 3.11 wheels (requires internet + Docker)
 	@bash data-bundles/fetch/fetch-python-wheels.sh "$(DATA_DIR)"
