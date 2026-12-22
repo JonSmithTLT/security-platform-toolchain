@@ -327,7 +327,8 @@ another open program defines:
 ```
 
 **The match is by name only.** Ghidra's list does not say which library an
-import comes from.
+import comes from. It also lists a constructor of a library that no other
+file can use, and does not mark it.
 
 - **`library_not_open`** in `unknown` means that no open library defines
   some imports. `full` lists them, without `to_program`. Open their

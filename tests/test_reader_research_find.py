@@ -454,17 +454,26 @@ def test_a_function_is_found_by_its_other_names_too(mode, query, expected, monke
     running(work, shelf(monkeypatch, lib_so=ALIASED))
 
 
-def test_other_names_take_no_time_from_the_functions(monkeypatch):
+@pytest.mark.parametrize("count", [1, 60])
+def test_other_names_take_no_time_from_the_functions(count, monkeypatch):
+    """The offered calls first show all rows that are known. Then they read the late list, also after many rows."""
+    many = [("short", f"a_fn{number}") for number in range(count)]
+
     async def work(reader, lab):
         handles = await opened(reader, lab)
         lab.slow["/v2/short", "exports"] = 21
-        first, last = await pages(reader, "find_function", program_ids=list(handles.values()), query="_fn")
-        assert names(first) == [("short", "a_fn"), ("lib.so", "real_fn")] and first["answer"] == "found"
-        assert first["unknown"] == [
-            {"fact": "items", "reason": "time_budget", "program": "lib.so", "subject": "exports"}]
-        assert names(last) == [("short", "a_fn"), *(("lib.so", name) for name in ("real_fn", "ver_old", "ver_new"))]
-        assert last["unknown"] == []
-    running(work, shelf(monkeypatch, short=made([function("a_fn", 0x101000)]), lib_so=ALIASED))
+        found = await pages(reader, "find_function", program_ids=list(handles.values()), query="_fn")
+        early = [record for record in found if record["unknown"]]
+        assert found[:len(early)] == early and [pair for record in early for pair in names(record)] == [
+            *many, ("lib.so", "real_fn")]
+        assert all(record["answer"] == "found" and record["unknown"] == [
+            {"fact": "items", "reason": "time_budget", "program": "lib.so", "subject": "exports"}] for record in early)
+        assert [pair for record in found[len(early):] for pair in names(record)] == [
+            *many, *(("lib.so", name) for name in ("real_fn", "ver_old", "ver_new"))]
+    short = made([function(name, 0x101000 + 16 * at) for at, (_, name) in enumerate(many)], size=16)
+    more = [function(f"step_{at}", 0x102000 + 16 * at) for at in range(count)]
+    running(work, shelf(monkeypatch, short=short, lib_so=SimpleNamespace(
+        **{**vars(ALIASED), "functions": ALIASED.functions + more})))
 
 
 def test_matches_are_sorted_by_address_or_by_references_across_programs(monkeypatch):
@@ -1153,8 +1162,8 @@ def test_the_reader_gives_the_ids_of_the_export_and_no_other():
     """Every function, import, global, string and type of the recorded program, against a real export of it."""
     replies = RECORDED["programs"]["gate"]
     exported = {kind: set(ids) for kind, ids in RECORDED["export"].items()}
-    assert {kind: len(ids) for kind, ids in exported.items()} == {
-        kind: len(RECORDED["export"][kind]) for kind in ("data_type", "function", "global", "string")}
+    # As many as the export wrote, each with an id of its own.
+    assert {kind: len(ids) for kind, ids in exported.items()} == {"data_type": 17, "function": 10, "global": 52, "string": 61}
 
     def rows(route, key, **arguments):
         reply = {"program": "gate", key: replies[arguments.get("kind", key)], "offset": 0, "limit": 20000, **(
