@@ -178,6 +178,7 @@ def _protocol_findings(out: Path, record: dict) -> list[dict]:
             f"{out.name}: the SARIF results are not the findings")
     for finding, item in zip(findings, results, strict=True):
         require(item["ruleId"] == finding["rule_id"] and item["occurrenceCount"] == finding["occurrences"]
+                and item["message"]["text"] == finding["message"]
                 and item["partialFingerprints"] == finding["partial_fingerprints"],
                 f"{out.name}: SARIF result {item} does not match its finding")
     return findings
