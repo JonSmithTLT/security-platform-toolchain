@@ -159,6 +159,10 @@ mkdir -m 700 scratch
 # In place of --tmpfs: -v "$PWD/scratch:/tmp:rw,Z"
 ```
 
+When `/tmp` fills up during a session, the research tools answer `unknown`
+with the reason `upstream_error`, and `functions` fails with
+`UPSTREAM_FAILED`. Start the session again with a larger `/tmp`.
+
 The copy is deleted when the client ends the session, and also when you
 stop the container with `podman stop` or `docker stop`. If the container is
 **killed**, or runs out of memory, the copy stays in that folder. Then
