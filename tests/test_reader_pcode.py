@@ -618,6 +618,20 @@ def test_a_write_to_a_global_in_a_join(value, last, certain):
         Address(0x100410, "stored", None, None, ("result", 0x100200, 0x100406), 0, False, True) for _ in certain]
 
 
+def test_one_way_into_a_join_writes_a_global():
+    # if (value > global) global = value; one way brings a copy of the global, and the other one the new value.
+    result = read("""
+        block 100400 100404
+        100400 uniq:100:4 = COPY ram:302064:4
+        100404 CBRANCH ram:100410:8 reg:206:1
+        block 100406 10040b
+        100406 uniq:200:4 = COPY reg:38:4
+        block 100410 100420
+        100410 ram:302064:4 = MULTIEQUAL uniq:100:4 uniq:200:4
+        100420 RETURN const:0:8""")
+    assert result.accesses[-1] == Access(0x100410, GLOBAL, 0x302064, 4, "write", False, True)
+
+
 @pytest.mark.parametrize("value, rows, addresses", [
     ("COPY reg:38:8", [(GLOBAL, 0x302064, True)], [(P0, 0, True)]),
     ("COPY const:1:8", [(GLOBAL, 0x302064, True)], []),

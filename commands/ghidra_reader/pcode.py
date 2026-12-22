@@ -716,29 +716,31 @@ class _Values:
 
 
 def _writes(op, makers, work):
-    """What a join or a call shows that has a global as its result: {True} for a write, {False} for none, or both.
+    """Whether a join or a call that has a global as its result shows a write to it: True, False, or None for maybe.
 
     Ghidra can leave out the write itself. The new value then comes in from another place. A value that is only
     a copy of the global is no write.
     """
-    found, seen, place = set(), set(), op.output[:3]
-    nodes = [node for node in op.inputs[:1 if op.name == "INDIRECT" else None] if node[:3] != place]
-    while nodes:
-        node = nodes.pop()
-        work.spend()
-        if node.space == "ram":
-            found.add(node[:3] != place)
-        elif node[:3] not in seen:
-            seen.add(node[:3])
-            for made in makers.get(node[:3], ()) or (None,):
-                work.spend()
-                if made and made.name in ("COPY", "CAST", "INDIRECT"):
-                    nodes.append(made.inputs[0])
-                elif made and made.name == "MULTIEQUAL":
-                    nodes.extend(made.inputs)
-                else:
-                    found.add(True)
-    return found
+    place, shown = op.output[:3], set()
+    for first in dict.fromkeys(op.inputs[:1 if op.name == "INDIRECT" else None]):
+        nodes, seen, new = [first], set(), set()
+        while nodes:
+            node = nodes.pop()
+            work.spend()
+            if node.space == "ram":
+                new.add(node[:3] != place)
+            elif node[:3] not in seen:
+                seen.add(node[:3])
+                for made in makers.get(node[:3], ()) or (None,):
+                    work.spend()
+                    if made and made.name in ("COPY", "CAST", "INDIRECT"):
+                        nodes.append(made.inputs[0])
+                    elif made and made.name == "MULTIEQUAL":
+                        nodes.extend(made.inputs)
+                    else:
+                        new.add(True)
+        shown.add(None if len(new) == 2 else True in new)
+    return True if True in shown else None if None in shown else False
 
 
 def _callee(op):
@@ -776,9 +778,9 @@ def read(reply, memory, registers=len(_ARGUMENTS)):
     for k, op in enumerate(ops):
         name, output = op.name, op.output
         if name in ("MULTIEQUAL", "INDIRECT") and output and output.space == "ram":
-            shown = _writes(op, makers, work)
-            if True in shown:
-                access(op, [_Place(_GLOBAL, output.offset, False, len(shown) == 1)], output.size, "write")
+            written = _writes(op, makers, work)
+            if written is not False:
+                access(op, [_Place(_GLOBAL, output.offset, False, written is True)], output.size, "write")
                 if output.size == 8:
                     places = values.read(k, 0) if name == "INDIRECT" else values.make(k)
                     itself = "loaded", (_GLOBAL, output.offset)
