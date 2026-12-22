@@ -82,9 +82,9 @@ passing case and a case that must fail.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
-CPython 3.11, Git, pip and internet access for the build. The script stages just
-the core wheel lock, leaves local build images and prints the temporary
-directory containing reports. It publishes nothing. This covers both
+CPython 3.12, Git, pip and internet access for the build. The script
+downloads only the approved core wheels, leaves local build images and
+prints the temporary directory containing reports. It publishes nothing. This covers both
 parents and a same-engine round trip. Qualify the actual transfer and
 receiving user separately.
 
@@ -297,7 +297,7 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 - [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
 - The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
 - Review [Ghidra version inputs](contributing/version-inputs.md) together. The static check compares the reviewed version record with the Make, Compose and Dockerfile defaults, including the archive URL template and Java major.
-- The [Python runtime contract](../tests/test_python_runtime.py) checks the declared interpreter images, wheelhouse inputs, download ABI, architecture and manifest for CPython 3.11 on Linux x86_64. It reads the current Dockerfile, Makefile and script syntax without running them. Keep these declarations and the check together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
+- The [Python runtime contract](../tests/test_python_runtime.py) checks that the wheelhouse and the connected runtime are for CPython 3.12, and the offline parent for CPython 3.11. It reads the current Dockerfile, Makefile and script syntax without running them. The [wheelhouse tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.

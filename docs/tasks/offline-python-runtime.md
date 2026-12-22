@@ -227,6 +227,8 @@ requires a child built from this same staged parent with both receipts.
 For that child only, replace `--defer-symbolic` with `--symbolic ID`
 using its full local ID without the `sha256:` prefix. This checks imports
 and the missing-input diagnostic only. The original parent has no receipts.
+The check refuses the image from `make symbolic`, because that image uses
+CPython 3.12.
 
 ## Recovery and extraction
 
@@ -239,8 +241,7 @@ tag, environment installation or any job's output.
 
 For tools that accept directories, use the selected component's
 `profile/wheels` and `requirements/py311/<group>.lock`. The hashed input for
-pip is `profile/requirements.txt`. A consumer expecting the complete
-`/wheelhouse/py311` tree, staged overrides or the carrier manifest should
-keep using the [original extraction route](../../images/python-wheelhouse-py311/README.md).
-`make python-runtime`, the standard image list, Compose and existing data
-exports keep their prior behavior.
+pip is `profile/requirements.txt`. The full
+[wheelhouse image](../../images/python-wheelhouse-py312/README.md) holds
+CPython 3.12 wheels under `/wheelhouse/py312`. They do not install in this
+parent. `make python-runtime` uses them for its own CPython 3.12 image.
