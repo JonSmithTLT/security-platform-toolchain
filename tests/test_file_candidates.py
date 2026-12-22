@@ -87,24 +87,30 @@ def run(source, out, data, digest, *, days=7, error=None):
     return report
 
 
-def test_query_preserves_old_evidence_and_separates_versions(tmp_path, installed):
-    index, data, digest = snapshot(tmp_path)
+def test_query_preserves_old_evidence_and_separates_versions(tmp_path):
+    _, data, digest = snapshot(tmp_path)
     source = tmp_path / "requirements.lock"
     source.write_text("# Example\nSPT-SAMPLE==1.2.3\nSPT-SAMPLE==2.0.0\nspt-absent\n", encoding="utf-8")
-    old, new = tmp_path / "image", tmp_path / "files"
-    installed("run-dependency-review", old, "example", DEPENDENCY_INPUT=str(source), CVE_INDEX_DB=str(index))
+    new = tmp_path / "files"
     before = {p: sha(p) for p in data.iterdir() if p.is_file()}
     report = run(source, new, data, digest)
     assert before == {p: sha(p) for p in data.iterdir() if p.is_file()}
     assert report["lookup_status"] == "candidates" and report["package_count"] == 3
-    assert report["results"]["summary"] == read(old / RESULTS / "tool-result.json")["summary"]
+    # The retired dependency-review image gave this summary and these rows for the same input.
+    assert report["results"]["summary"] == dict(critical=0, high=2, medium=2, low=0, info=0, total=4)
     findings = report["results"]["findings"]
     assert len({f["id"] for f in findings}) == 4
     rows = read(new / RAW)["candidates"]
-    for row, previous in zip(rows, read(old / RAW)["candidates"], strict=True):
-        for key in ("match_status", "match_basis", "version_evaluated", "package", "cve", "aliases",
-                    "affected_range", "source_records", "summary", "epss"):
-            assert row[key] == previous[key]
+    previous = [
+        dict(cve="demo-1", aliases=["sample-alias"], affected_range=RANGES, summary="Synthetic row"),
+        dict(cve="demo-2", aliases=[], affected_range=[], summary="No score"),
+    ]
+    for row, (version, old) in zip(rows, [(v, p) for v in ("1.2.3", "2.0.0") for p in previous], strict=True):
+        assert old == {key: row[key] for key in old}
+        assert row["package"] == {"ecosystem": "PyPI", "name": "SPT-SAMPLE", "version": version}
+        assert row["epss"] == {"score": None, "percentile": None}
+        assert row["source_records"] == {"package_source": "fixture", "vulnerability_sources": {
+            "nvd": False, "osv": row["cve"] == "demo-1", "ghsa": False, "kev": False}}
         assert row["match_status"] == "candidate" and row["match_basis"] == "package_name"
         assert row["version_evaluated"] is False
     assert [row["input_locator"] for row in rows] == ["line 2", "line 2", "line 3", "line 3"]

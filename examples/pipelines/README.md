@@ -1,17 +1,33 @@
 # Using file jobs alongside the image pipelines
 
-The YAML examples still select images. The following alternatives take
-ordinary paths and run locally. Pick the required tasks in the
+The YAML examples run images. File jobs take ordinary paths and run
+locally. They replace three pipelines whose images are retired. Pick the required tasks in the
 [offline file guide](../../docs/tasks/file-jobs.md), complete the
 return checks, then use the verified `jobs` array. For a trusted source
 checkout use `jobs=(python3.11 -I -B "$PWD/scripts/file_jobs.py")`
 from the repository root with the reporting wheels installed.
 
-| Existing pipeline | File consumer | Evidence to keep |
+| Pipeline | File consumer | Evidence to keep |
 |---|---|---|
-| [Dependency triage](dependency-triage.yaml) | [Lookup, validate and inventory](../../docs/tasks/file-candidate-data.md#validate-a-handoff) | Input identity, approved index and date, candidate rows, manifest and inventory digest. |
-| [Release validation](release-validation.yaml) and [evidence review](release-evidence-review.yaml) | `report-directory` with `file-inventory` for transfers | Selected schemas, skipped JSON, integrity evidence and separately retained approval. |
-| [Export to search](re-export-rag.yaml) | `file-inventory` for the initial inventory, then `documents` for text | Relative paths, file lengths, hashes and optional identification. The pipeline no longer has an index step: export and index text with the [document file jobs](../../docs/tasks/file-documents.md). |
+| `dependency-triage.yaml`, removed | [Lookup, validate and inventory](../../docs/tasks/file-candidate-data.md#validate-a-handoff) | Input identity, approved index and date, candidate rows, manifest and inventory digest. |
+| `release-validation.yaml` and `release-evidence-review.yaml`, removed | [Review an evidence directory](#review-an-evidence-directory) with `report-directory`, and `file-inventory` for transfers | Selected schemas, skipped JSON, integrity evidence and separately retained approval. |
+| [Export to search](re-export-rag.yaml) | `file-inventory` for the initial inventory, then `documents` for text | Relative paths, file lengths, hashes and optional identification. The pipeline runs only the Ghidra export. |
+
+The removed pipelines set `TARGET_DIR` for their validation step. The
+validator image did not read that setting, so the step checked no files and
+passed. The file jobs fail when they check no files.
+
+## Export a program
+
+[re-export-rag.yaml](re-export-rag.yaml) runs one image, `ghidra-exporter`.
+Put one executable file in `artifacts/pipelines/re-export-rag/input` first. The
+pipeline stops when that folder is missing. The exporter exits 0 even when the
+export fails, so read `status` in
+`artifacts/pipelines/re-export-rag/steps/01-ghidra-exporter/job-report.json`.
+
+The pipeline has no inventory or index step. To record the input, run
+`"${jobs[@]}" inventory --input artifacts/pipelines/re-export-rag/input --artifacts NEW_DIR`.
+To export and index text, use the [document file jobs](../../docs/tasks/file-documents.md).
 
 ## Review an evidence directory
 

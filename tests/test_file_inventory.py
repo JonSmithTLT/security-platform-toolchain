@@ -183,18 +183,18 @@ def test_regular_checks_work_without_inspection_utilities(tmp_path, monkeypatch)
     assert inventory._verify(args, scope, files) == digest
 
 
-def test_inspect_matches_image_for_a_single_text_sample(tmp_path, installed):
-    source = tmp_path / "sample.txt"
+def test_inspect_keeps_the_image_result_for_a_single_text_sample(tmp_path):
+    source, out = tmp_path / "sample.txt", tmp_path / "job"
     source.write_text("short\nThis line contains a sample.\n")
-    old, new = tmp_path / "image", tmp_path / "job"
-    installed("run-re-lightweight", old, "sample", RE_TARGET=str(source))
-    report = run("inventory", source, new, "--inspect")
-    assert report["file_count"] == json.loads((old / "job-report.json").read_bytes())["file_count"] == 1
-    before, after = (json.loads((directory / INDEX).read_bytes()) for directory in (old, new))
-    assert before.pop("path") == str(source) and after["path"] == source.name
-    assert before == {key: after[key] for key in ("mime_type", "description", "sha256", "size_bytes")}
-    previous = old / RAW / "sample.txt.strings.txt"
-    assert previous.read_bytes() == (new / RAW / after["strings_path"]).read_bytes() == b"This line contains a sample.\n"
+    report = run("inventory", source, out, "--inspect")
+    assert report["file_count"] == 1
+    row = json.loads((out / INDEX).read_bytes())
+    assert row["path"] == source.name
+    # The retired re-lightweight image gave these values and this text for the same file.
+    before = dict(mime_type="text/plain", description="ASCII text", size_bytes=35,
+                  sha256="b583a433090738ecc10e4960152ab83811dcf8c99388418b378cc4a38824f675")
+    assert before == {key: row[key] for key in before}
+    assert (out / RAW / row["strings_path"]).read_bytes() == b"This line contains a sample.\n"
 
 
 def test_inspect_preserves_bounded_text_under_duplicate_basenames(tmp_path):

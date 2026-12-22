@@ -111,7 +111,8 @@ interpreting coverage. Identification can vary by host. Ordinary
 inventory and verification need neither utility. Verification checks
 the payload without regenerating identification data.
 
-The existing `run-re-lightweight` image command remains available.
-Its capped output and original paths cannot establish a complete
-transfer. Generate a fresh inventory with this command before moving
-files.
+The `re-lightweight` image and its `run-re-lightweight` command are
+retired. Its inventories stop at 100 files by default and name container
+paths, so they cannot establish a complete transfer. Generate a fresh
+inventory with this command before moving files. See
+[MIGRATING-1.0.md](../../MIGRATING-1.0.md) for the other differences.

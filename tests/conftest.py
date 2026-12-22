@@ -23,8 +23,7 @@ def installed(tmp_path):
         shutil.copy(ROOT / f"common/{program}.py", lib / program)
         (lib / program).chmod(0o700)
     for image in (
-        "schema-validator", "crash-triage", "dependency-review", "re-lightweight", "secrets",
-        "osv-scanner", "image-scanner",
+        "crash-triage", "secrets", "osv-scanner", "image-scanner",
     ):
         directory = ROOT / "images" / image
         for program in directory.glob("*.py"):

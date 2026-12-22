@@ -86,8 +86,8 @@ def evaluate(root, case, job_id):
                    capture_output=True, timeout=20, check=True)
 
 
-def test_same_files_as_image_and_same_smoke_receipt(tmp_path, installed):
-    root, old, new = tmp_path / "incoming job", tmp_path / "image", tmp_path / "files"
+def test_same_files_as_worker_and_same_smoke_receipt(tmp_path):
+    root, old, new = tmp_path / "incoming job", tmp_path / "worker.json", tmp_path / "files"
     text = tmp_path / "intel/advisory.md"
     text.parent.mkdir()
     text.write_text("has CWE", encoding="utf-8")
@@ -96,9 +96,12 @@ def test_same_files_as_image_and_same_smoke_receipt(tmp_path, installed):
     job_id = "functional-eval-runner"
     evaluate(root, case, job_id)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
-    installed("run-schema-validator", old, job_id + "-validator", cwd=root, VALIDATE_TARGET=".")
+    # The retired image ran this worker with these arguments.
+    subprocess.run([sys.executable, ROOT / "images/schema-validator/schema-validator.py", "--target", ".",
+                    "--schemas-dir", ROOT / "schemas", "--summary-out", old,
+                    "--tool-result-out", tmp_path / "worker-result.json"], cwd=root, timeout=20, check=True)
     summary = validate(".", new, "--smoke", "eval-runner", cwd=root, job_id=job_id + "-validator")
-    assert summary["validations"] == smoke.read(old / SUMMARY)["validations"]
+    assert summary["validations"] == smoke.read(old)["validations"]
     assert summary["skipped"] == ["results/eval-runner/raw/eval-results.json"]
     smoke.check_validation(root, new, job_id + "-validator", "eval-runner")
     assert before == {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}

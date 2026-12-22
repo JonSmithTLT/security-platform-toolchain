@@ -60,7 +60,7 @@ def pack(home, sender, role="all"):
     assert result["profile_sha256"] == sender["digest"]
     roles = LEGACY | NEW if role == "all" else {role}
     assert result["tasks"].keys() == roles
-    versions = {name: 2 if name in LEGACY | {"report-directory"} else 1 for name in roles}
+    versions = {name: {"report-directory": 3, "candidate-lookup": 1}.get(name, 2) for name in roles}
     assert result["versions"] == dict(versions, **{"job-output": 2, "reporting": 1})
     assert result["versions"].keys() == result["component_sha256"].keys()
     return media, receipt, result
