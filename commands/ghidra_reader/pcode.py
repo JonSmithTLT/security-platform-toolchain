@@ -108,13 +108,15 @@ def _parse(reply):
     """All operations, and each block's (start, stop, numbers of its operations)."""
     if type(reply) is not dict or "basic_blocks_error" in reply:
         raise ProtocolError("INVALID_PCODE")
-    ops, blocks = [], []
+    ops, blocks, work = [], [], _Work()
     for block in _get(reply, "basic_blocks", list):
         start, stop = (_hex(_get(block, key, dict).get("address")) for key in ("start", "stop"))
         first = len(ops)
         for op in _get(block, "pcodes", list):
             name, output = _get(op, "mnemonic", str), op.get("output")
-            inputs = tuple(map(_node, _get(op, "inputs", list)))
+            inputs = _get(op, "inputs", list)
+            work.spend(len(inputs))
+            inputs = tuple(map(_node, inputs))
             if len(inputs) < _INPUTS.get(name, 0):
                 raise ProtocolError("INVALID_PCODE")
             ops.append(_Op(name, _hex(_get(op, "seq", dict).get("address")), inputs,

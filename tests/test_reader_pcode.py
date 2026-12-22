@@ -1000,6 +1000,13 @@ def test_too_many_operations_or_blocks():
             pcode.read(recorded, LIBRARY)
 
 
+def test_too_many_inputs_are_not_read():
+    recorded = reply(GOOD)
+    recorded["basic_blocks"][0]["pcodes"][0]["inputs"] = [None] * (pcode.MAX_WORK + 1)
+    with pytest.raises(ProtocolError, match="^PCODE_TOO_LARGE$"):
+        pcode.read(recorded, LIBRARY)
+
+
 def test_the_order_is_always_the_same():
     script = (f"import sys\nsys.path[:0] = {[str(ROOT), str(ROOT / 'tests')]}\nimport test_reader_pcode as t\n"
               "for name in ('gs-o2', 'vf-o2', 'px-o2', 'px-o0'):\n"
