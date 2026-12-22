@@ -561,6 +561,8 @@ def test_a_lost_edge_leaves_all_values():
 
 @pytest.mark.parametrize("last,start,certain", [
     ("CBRANCH ram:100440:8 reg:206:1", "100406", True), ("CBRANCH ram:100440:8 reg:206:1", "10040b", False),
+    # A jump to a place that is near takes two bytes, any other six.
+    ("CBRANCH ram:100440:8 reg:206:1", "10040a", False), ("CBRANCH ram:100540:8 reg:206:1", "10040a", True),
     ("CBRANCH ram:100440:8 reg:206:1", "100418", False), ("CALL ram:100600:8", "100413", True),
     ("CALL ram:100600:8", "100418", False),
 ])
@@ -578,6 +580,28 @@ def test_a_gap_is_no_edge(last, start, certain):
         100444 CALL ram:100500:8 reg:18:8
         100448 RETURN const:0:8""", 1).accesses
     assert places(rows) == ([(P0, 8, True)] if certain else [(P0, 32, False), (P0, 8, False)])
+
+
+@pytest.mark.parametrize("target,stop,expected", [
+    ("100420", "10041e", [(P0, 32, True)]), ("100420", "100414", [(P0, 32, True)]),
+    ("10041e", "100414", [(P0, 32, False), (P0, 8, False)]),
+])
+def test_a_block_that_does_not_run_on(target, stop, expected):
+    # Real case, shortened: the block before the last one goes elsewhere, and Ghidra dropped its jump. With a
+    # way from there, the last block would read the first address, and nothing would read the second one.
+    rows = read(f"""
+        block 100400 100404
+        100400 reg:18:8 = PTRSUB reg:38:8 const:8:8
+        100404 CBRANCH ram:100410:1 reg:206:1
+        block 100406 10040a
+        100406 reg:18:8 = PTRSUB reg:38:8 const:20:8
+        10040a BRANCH ram:{target}:1
+        block 100410 {stop}
+        100410 STORE const:1b1:4 reg:18:8 const:1:4
+        block 100420 100428
+        100420 STORE const:1b1:4 reg:18:8 const:2:4
+        100428 RETURN const:0:8""", 1).accesses
+    assert places(rows) == [(P0, 8, True), *expected]
 
 
 @pytest.mark.parametrize("end,certain", [("100440", True), ("10041c", False), ("100500", False)])

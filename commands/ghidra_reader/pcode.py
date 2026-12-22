@@ -41,7 +41,7 @@ MAX_WORK = 1_000_000
 _KEPT = 8                   # readings kept for one read, and places for one value. More become unknown.
 _INSTRUCTION = 15           # longest x86-64 instruction in bytes
 _PADDED = 30                # the same with alignment after it
-_JUMPS = (2, 6)             # length of a conditional jump
+_JUMPS = (2, 6)             # length of a conditional jump, near and far
 # Ghidra's register offsets: the System V argument registers in order, and the stack pointer.
 _ARGUMENTS = (0x38, 0x30, 0x10, 0x08, 0x80, 0x88)
 _STACK_POINTER = 0x20
@@ -126,15 +126,17 @@ def _parse(reply):
 def _edges(ops, blocks, work):
     """Known predecessors of each block, and the blocks that may have others.
 
-    Leaving out an edge only adds readings. A wrong edge could hide the right one. So an edge that is
-    in doubt is left out, unless the inputs of a join confirm it.
+    A block without a branch can run on into the next one. But Ghidra drops a jump that leads to a jump,
+    and joins two tests of one condition, and then the block goes elsewhere. The reply does not say so. A
+    wrong edge can hide the right value, and a missing one adds readings. So an edge that is in doubt
+    counts only where the inputs of a join confirm it, or where nothing else leads to the block.
     """
     names = [ops[body[-1]].name if body else "" for _, _, body in blocks]
     at = defaultdict(list)
     for i, (start, _, _) in enumerate(blocks):
         at[start].append(i)
     starts = sorted(at)
-    sure, likely, lost = [set() for _ in blocks], [set() for _ in blocks], False
+    sure, next_to, likely, lost = *([set() for _ in blocks] for _ in range(3)), False
 
     def after(address):
         k = bisect_right(starts, address)
@@ -155,10 +157,17 @@ def _edges(ops, blocks, work):
             same = at.get(stop, [])
             n = bisect_right(same, i) if start == stop else 0
             block, gap = after(stop)
+            size = None             # of the last instruction, where the reply tells it
+            if names[i] == "CBRANCH":
+                size = 2 if -128 <= target - (stop + 2) < 128 else 6
+            elif names[i] == "CALL" and ops[body[-1]].site == stop:
+                size = 5
             if n < len(same):
                 sure[same[n]].add(i)
-            elif gap in _JUMPS or gap <= _INSTRUCTION and names[i] != "CBRANCH":
+            elif gap == size:
                 sure[block].add(i)
+            elif names[i] != "CBRANCH" and gap <= _INSTRUCTION and gap not in _JUMPS:
+                next_to[block].add(i)
             elif gap <= _PADDED:    # Padding, or a jump that is gone.
                 likely[block].add(i)
             else:
@@ -168,10 +177,13 @@ def _edges(ops, blocks, work):
     for i, (start, _, body) in enumerate(blocks):
         work.spend()
         joined = next((len(ops[k].inputs) for k in body if ops[k].name == "MULTIEQUAL"), 0)
-        ways = sure[i] | likely[i]
+        ways = sure[i] | next_to[i] | likely[i]
         if len(ways) != joined:     # A join has one input for each way in.
             ways = sure[i]
-            lost = lost or bool(likely[i])
+            if joined > len(ways) or not (joined or ways or likely[i]):
+                ways = ways | next_to[i]
+            # What is left of next_to runs on here after all, or leads to a block with other ways in.
+            lost = lost or bool(likely[i] - ways)
         # Ghidra may copy a last block for each way into it. The reply does not say which copy is whose.
         copied = names[i] == "RETURN" and returns[start] > 1
         if copied or joined and len(ways) > joined:
