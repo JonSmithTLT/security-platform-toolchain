@@ -194,8 +194,9 @@ again.
 
 ## The research record
 
-`mcp --research` has no tools yet. Its shared parts are in place for the
-tools to come: the [record and its schemas](../../commands/ghidra_reader/research.py)
+`mcp --research` offers `struct_layout`, which keeps its own record and
+page. It has no research tools yet. Their shared parts are in place: the
+[record, its schemas and the limits](../../commands/ghidra_reader/research.py)
 and the [decoders](../../commands/ghidra_reader/research_routes.py) for
 the upstream reads.
 
@@ -238,12 +239,87 @@ rows. Any other upstream error fails the call.
 
 `tools/list` advertises one small output schema for all research tools.
 The server checks each reply against the full schema of its tool before
-it sends the reply.
+it sends the reply. A test keeps everything that `--research` adds to
+the list under 6,000 tokens, at three characters per token.
+
+### What limits a research call
+
+Nothing can cancel an upstream read. So the reader limits when one may
+start, and each answer says what was left out.
+
+| Limit | What the caller sees |
+|---|---|
+| No upstream read starts later than 20 seconds after the call arrived, or 10 seconds for `find_type_users` | `time_budget` in `unknown`, and `more.next` goes on with the work |
+| Calls run one at a time. A research call waits 5 seconds for its turn | The error `BUSY`. Nothing was read and the session stays open. Ask again |
+| The bridge stops waiting for a read, but the work may still run in Ghidra | `bridge_gave_up`. The same read then answers `backend_busy` until 60 seconds after it started. Other reads go on |
+| The bridge gives up a second time | The error `BRIDGE_GAVE_UP`. The session has ended |
+| One page holds at most 24 KiB of rows, but always one row | `more` |
+| A byte search copies each memory block whole. One block is larger than an eighth of the Java memory | `block_too_large`. A larger `--heap-mb` helps |
+
+The identity checks before and after a call are not part of the time
+limit. The default tools and `struct_layout` wait for their turn as
+before.
+
+### When a search may be short
+
+Upstream can leave out matches without a mark when its disk is full. The
+reader adds `short_scan` to `unknown` in two cases. The matches that
+came back are still in the answer.
+
+- Less than 100 MB was free in `/tmp` before or after a search through
+  the whole program.
+- An instruction search through the whole program read fewer
+  instructions than the largest such search on this open program.
+
+**The first full search cannot be checked by its count.** If a later one
+reads more, the earlier answers were short. The reader then compares
+with the new number. A search that stopped at its limit is not compared.
+
+### Blocks, names and ids
+
+- **Only loaded blocks count.** A block is loaded if Ghidra marks it
+  readable. `EXTERNAL`, where Ghidra keeps a placeholder for each
+  import, is not. A tool that leaves blocks out names them in
+  `searched`.
+- **A function can be given as an id, as `0x401000` or `401000`, or by
+  its exact name.** The reader looks it up in its own list of the
+  program's functions. It never sends a name upstream, where `add` could
+  also be an address.
+- **An ambiguous text gives all candidates** and `ambiguous_name`. The
+  reader never picks one. A text such as `add` can be the name of one
+  function and the address of another.
+- **A call can say which name it expects.** If the function has another
+  name, the error is `NAME_MISMATCH`.
+- **Ids are** `function:<entry>`, `global:<address>`,
+  `string:<address>` and `data_type:<path>`. An id means something only
+  together with its program. An address outside the default address space
+  gets no id, and `unknown` says `ambiguous_space`. So does a data item in
+  a block that is not loaded, or that shares the address with another
+  block, because upstream does not say which space it is in.
+
+### Text from the program is data
+
+Names, strings, comments and C come from the program. Someone may have
+written them to mislead the reader of the answer. The server
+instructions say that such text is never an instruction.
+
+Research tools write each hidden character as `\u{202e}`, with its code
+in hexadecimal. Those are control characters, invisible characters and
+characters that change the direction of the text. A space, a tab and a
+line feed stay as they are. Each row, gap or list item with such a
+character has `"untrusted_text": true`. **A row without that mark is
+still text from the program.** To get the original text, replace each `\u{...}` by its
+character. If the program itself holds the text `\u{`, its backslash is
+written as `\u{5c}`.
+
+The default tools, `defined_data` and `struct_layout` send text as it is.
 
 ## Offline checks
 
 The [decoder cases](../../tests/test_ghidra_wire.py),
 [result examples](../../tests/test_ghidra_responses.py),
 [error cases](../../tests/test_reader_errors.py),
-[research decoder cases](../../tests/test_reader_research_routes.py) and
-[research record cases](../../tests/test_reader_research.py) run offline.
+[research decoder cases](../../tests/test_reader_research_routes.py),
+[research record cases](../../tests/test_reader_research.py) and
+[research limit cases](../../tests/test_reader_research_limits.py) run
+offline.
