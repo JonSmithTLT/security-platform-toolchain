@@ -26,6 +26,23 @@
         "properties": { "id": { "type": "string" }, "name": { "type": "string" } }
       }
     },
+    "failed_check_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Failed checks over all cases. A case that fails two checks counts twice, so this can be above failure_count."
+    },
+    "finding_count": { "type": "integer", "minimum": 0, "description": "Findings in tool-result.json." },
+    "finding_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many kinds of failure one job lists as findings of their own."
+    },
+    "failed_checks_beyond_finding_limit": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Failed checks of kinds past finding_limit. When above 0, one extra finding counts them."
+    },
+    "sarif_file": { "type": "string", "description": "The SARIF 2.1.0 form of the findings, next to this record." },
     "script_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "planned_seconds": { "type": "integer", "minimum": 1 },
     "max_cases": { "type": "integer", "minimum": 0 },

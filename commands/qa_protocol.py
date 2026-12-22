@@ -16,6 +16,7 @@ import ipaddress
 import json
 import os
 import platform
+import runpy
 import shutil
 import signal
 import socket
@@ -32,9 +33,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import qa_protocol_findings  # noqa: E402
 import qa_tools  # noqa: E402
 
 BUILTIN_PROTOCOL_EXAMPLES = ROOT / "examples/qa/protocol"
+# The SARIF writer that the report conversion job uses too.
+SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
+SARIF_NAME = "protocol-fuzzing.sarif"
 RPM_LIST = ROOT / "qa-protocol-rpms.txt"
 PIP_LIST = ROOT / "qa-protocol-pip.txt"
 
@@ -51,6 +56,8 @@ TIMEOUT_LIMIT_SECONDS = 72 * 3600
 DEFAULT_LOG_MAX_BYTES = 16 * 1024 * 1024
 LOG_MAX_BYTES_RANGE = (64 * 1024, 1024 * 1024 * 1024)
 MAX_FAILING_IDS = 1000
+# protocol-summary.md lists this many findings; tool-result.json has them all.
+MAX_SUMMARY_FINDINGS = 20
 # At the end of the time budget the session child gets this long to exit after SIGTERM.
 SESSION_STOP_GRACE_SECONDS = 10.0
 # After a stop request the case in flight may run this long; then the session child interrupts it.
@@ -161,6 +168,36 @@ def _inspect_boofuzz_db(db_path: Path) -> tuple[int, int, list[str]]:
         conn.close()
 
 
+def _failures_from_db(db_path: Path, groups: qa_protocol_findings.FailureGroups) -> list[dict[str, str]]:
+    """Count every failure of Boofuzz's SQLite DB into groups; return the first failing cases by name."""
+    cases: list[dict[str, str]] = []
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT s.test_case_index, s.description, c.name FROM steps s LEFT JOIN "
+            "(SELECT number, MIN(name) AS name FROM cases WHERE number IN "
+            "(SELECT test_case_index FROM steps WHERE type = 'fail') GROUP BY number) c "
+            "ON c.number = s.test_case_index WHERE s.type = 'fail' ORDER BY s.test_case_index, s.rowid"
+        )
+        last = None
+        for index, description, name in rows:
+            index, name = int(index), str(name or "")
+            groups.add(description, index, index, name)
+            if index != last and len(cases) < MAX_FAILING_IDS:
+                cases.append({"id": f"case-{index:04d}", "name": name[: _CaseTracker.NAME_CHARS]})
+            last = index
+    finally:
+        conn.close()
+    return cases
+
+
+def _sarif_writer() -> dict[str, Any]:
+    """The shared result writer: tool_result_to_sarif and summarize."""
+    if not SARIF_WRITER.is_file():
+        raise qa_tools.QAToolError("SARIF_WRITER_MISSING", f"The SARIF writer is not installed: {SARIF_WRITER}")
+    return runpy.run_path(str(SARIF_WRITER))
+
+
 def _start_pcap(host: str, port: int, pcap_path: Path, err_log: Path) -> subprocess.Popen[bytes] | None:
     tcpdump = shutil.which("tcpdump")
     if not tcpdump:
@@ -265,7 +302,13 @@ class _CaseTracker:
     LINE_CHARS = 300
     NAME_CHARS = 200
 
-    def __init__(self, stream: Any, progress_path: Path | None, index_start: int) -> None:
+    def __init__(
+        self, stream: Any, progress_path: Path | None, index_start: int, groups: qa_protocol_findings.FailureGroups
+    ) -> None:
+        # Every failure by kind and place: these become the job's findings.
+        self.groups = groups
+        # True while log_fail updates the counts. A forced stop waits for it, so that they stay in step.
+        self.counting = False
         self._stream = stream
         self._progress_path = progress_path
         self._next_progress = 0.0
@@ -338,13 +381,18 @@ class _CaseTracker:
         self.current_sent = True
 
     def log_fail(self, description: Any = "") -> None:
-        if not self._current_failed:
-            self._current_failed = True
-            self.failures += 1
-            if len(self.failing_ids) < MAX_FAILING_IDS and self.current_index is not None:
-                case_id = f"case-{self.current_index:04d}"
-                self.failing_ids.append(case_id)
-                self.failing_cases.append({"id": case_id, "name": self.current_name[: self.NAME_CHARS]})
+        self.counting = True
+        try:
+            if not self._current_failed:
+                self._current_failed = True
+                self.failures += 1
+                if len(self.failing_ids) < MAX_FAILING_IDS and self.current_index is not None:
+                    case_id = f"case-{self.current_index:04d}"
+                    self.failing_ids.append(case_id)
+                    self.failing_cases.append({"id": case_id, "name": self.current_name[: self.NAME_CHARS]})
+            self.groups.add(description, self.cases, self.current_index or 0, self.current_name)
+        finally:
+            self.counting = False
         self._line("FAIL", description)
 
     def log_error(self, description: Any) -> None:
@@ -504,6 +552,7 @@ def run_session_child(args: argparse.Namespace) -> int:
         "failure_count": 0,
         "failing_case_ids": [],
         "failing_cases": [],
+        "failure_groups": qa_protocol_findings.FailureGroups(args.protocol).export(),
         "error_count": 0,
         "last_case_index": index_start - 1,
         "stopped_early": False,
@@ -521,6 +570,11 @@ def run_session_child(args: argparse.Namespace) -> int:
         # The case in flight outlived STOP_FORCE_SECONDS (a long sleep_time, receive timeout or restart
         # sleep): interrupt it. boofuzz closes its DB in its own finally block.
         signal.setitimer(signal.ITIMER_REAL, 0)
+        if holder.get("tracker") is not None and holder["tracker"].counting:
+            # A failure is being counted: interrupting it would leave the counts and the findings apart.
+            signal.signal(signal.SIGALRM, _force_stop)
+            signal.setitimer(signal.ITIMER_REAL, 0.02)
+            return
         stop["forced"] = True
         if holder.get("tracker") is not None:
             holder["tracker"].force_stop()
@@ -572,7 +626,12 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if not 0 < value <= MAX_CONNECTION_TIMEOUT:
                     raise CampaignError("CAMPAIGN_OPTION_INVALID",
                                         f"CONNECTION_OPTIONS[{key!r}] must be above 0 and at most {MAX_CONNECTION_TIMEOUT}")
-            tracker = _make_case_logger(boofuzz.IFuzzLoggerBackend)(sys.stdout, out_dir / PROGRESS_NAME, index_start)
+            groups = qa_protocol_findings.FailureGroups(
+                args.protocol, qa_protocol_findings.check_literals(args.campaign)
+            )
+            tracker = _make_case_logger(boofuzz.IFuzzLoggerBackend)(
+                sys.stdout, out_dir / PROGRESS_NAME, index_start, groups
+            )
             holder["tracker"] = tracker
             connection = boofuzz.TCPSocketConnection(
                 args.host, args.port, **{**DEFAULT_CONNECTION_SETTINGS, **connection_options}
@@ -646,6 +705,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 failing_case_ids=tracker.failing_ids,
                 failing_cases=tracker.failing_cases,
                 failing_case_ids_truncated=tracker.failures > len(tracker.failing_ids),
+                failure_groups=tracker.groups.export(),
                 error_count=tracker.errors,
                 last_case_index=last_index,
                 connect_retries=tracker.connect_retries,
@@ -809,6 +869,14 @@ def _read_summary(path: Path) -> dict[str, Any]:
     return data
 
 
+def _findings_markdown(findings: list[dict[str, Any]]) -> list[str]:
+    lines = ["", "## Findings", ""] if findings else []
+    lines += [f"- {item['title']} ({item['id']}). {item['message']}" for item in findings[:MAX_SUMMARY_FINDINGS]]
+    if len(findings) > MAX_SUMMARY_FINDINGS:
+        lines.append(f"- {len(findings) - MAX_SUMMARY_FINDINGS} more findings are in tool-result.json.")
+    return lines
+
+
 def _validate_run_args(args: argparse.Namespace) -> None:
     if not args.allow_non_loopback and not is_loopback_host(args.host):
         raise qa_tools.QAToolError(
@@ -942,6 +1010,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
         try:
             _validate_run_args(args)
+            # Loaded before the campaign starts: a job must not run for hours and then fail to report.
+            writer = _sarif_writer()
 
             index_start = 1
             prev_state: dict[str, Any] = {}
@@ -1058,6 +1128,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 rc, timed_out, sig, cancelled = 0, False, None, False
                 summary_data: dict[str, Any] = {
                     "status": "ok", "test_case_count": 0, "failure_count": 0, "failing_case_ids": [],
+                    "failure_groups": qa_protocol_findings.FailureGroups(args.protocol).export(),
                     "last_case_index": index_start - 1, "exhausted": True,
                 }
                 print(f"--- campaign already exhausted at case {index_start - 1}: nothing left to run ---",
@@ -1120,10 +1191,26 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 failing_ids = [str(x) for x in summary_data.get("failing_case_ids", [])]
                 failure_count = int(summary_data.get("failure_count", len(failing_ids)))
                 last_case_index = int(summary_data.get("last_case_index", index_start + test_case_count - 1))
+                failing_cases = [
+                    {"id": str(item.get("id", "")), "name": str(item.get("name", ""))}
+                    for item in summary_data.get("failing_cases", [])
+                    if isinstance(item, dict)
+                ]
+                group_data = summary_data.get("failure_groups")
             else:
                 # Cancelled before the child wrote its summary: count what the DB holds.
                 test_case_count, failure_count, failing_ids = _inspect_boofuzz_db(db_path)
                 last_case_index = index_start + test_case_count - 1
+                groups = qa_protocol_findings.FailureGroups(
+                    args.protocol, qa_protocol_findings.check_literals(campaign_script)
+                )
+                failing_cases = _failures_from_db(db_path, groups) if failure_count else []
+                failing_ids = failing_ids[:MAX_FAILING_IDS]
+                group_data = groups.export()
+            try:
+                failure_groups = qa_protocol_findings.checked_groups(group_data, failure_count)
+            except ValueError as exc:
+                raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
             if not db_path.is_file() and test_case_count > 0:
                 raise qa_tools.QAToolError("BOOFUZZ_DB_MISSING", f"Boofuzz did not write {DB_NAME}")
             exhausted = bool(summary_data.get("exhausted", False))
@@ -1138,6 +1225,14 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             last_case_index = max(index_start - 1, last_case_index)
             # No liveness check yet: a target that stops accepting connections is only reported here.
             target_unreachable = bool(summary_data.get("target_unreachable", False))
+            findings = qa_protocol_findings.build_findings(failure_groups, args.protocol)
+            if target_unreachable:
+                # Not yet a job failure (that needs a liveness check), but a reader of the status, the
+                # message or the findings must still see it.
+                findings.append(qa_protocol_findings.unreachable_finding(
+                    args.protocol, f"{args.host}:{port}", int(summary_data.get("connect_retries", 0))
+                ))
+            tool_result.update(summary=writer["summarize"](findings), findings=findings)
             final_hb = {
                 "state": stop_reason,
                 "test_case_count": test_case_count,
@@ -1179,12 +1274,13 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "test_case_count": test_case_count,
                 "failure_count": failure_count,
                 "failing_case_ids": failing_ids,
-                "failing_cases": [
-                    {"id": str(item.get("id", "")), "name": str(item.get("name", ""))}
-                    for item in summary_data.get("failing_cases", [])
-                    if isinstance(item, dict)
-                ],
-                "failing_case_ids_truncated": bool(summary_data.get("failing_case_ids_truncated", False)),
+                "failing_cases": failing_cases,
+                "failing_case_ids_truncated": failure_count > len(failing_ids),
+                "failed_check_count": failure_groups["failed_checks"],
+                "finding_count": len(findings),
+                "finding_limit": qa_protocol_findings.MAX_FINDINGS,
+                "failed_checks_beyond_finding_limit": failure_groups["beyond_limit"],
+                "sarif_file": SARIF_NAME,
                 "error_count": int(summary_data.get("error_count", 0)),
                 "index_start": index_start,
                 "last_case_index": last_case_index,
@@ -1205,6 +1301,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "replay_command": f"qa-protocol run --protocol {args.protocol} --host {args.host} --port {port}",
             }
             qa_tools.write_json(normalized_dir / "protocol-campaign.json", campaign_record)
+            qa_tools.write_json(normalized_dir / SARIF_NAME, writer["tool_result_to_sarif"](tool_result))
             summary_md = "\n".join(
                 [
                     "# Protocol Fuzzing Summary",
@@ -1217,10 +1314,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Resumed: {resumed} (index_start={index_start}, last_case_index={last_case_index})",
                     f"- Test cases: {test_case_count}",
                     f"- Case space exhausted: {exhausted}",
-                    f"- Failures: {failure_count}",
+                    f"- Failing cases: {failure_count}",
+                    f"- Findings: {len(findings)} (each is a lead, not a confirmed bug)",
                     f"- Target unreachable at the end: {target_unreachable}",
                     f"- Pcap status: {pcap_status}",
                     f"- Duration: {duration}s of {args.timeout}s",
+                    *_findings_markdown(findings),
                     "",
                 ]
             )
@@ -1232,23 +1331,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             notes: list[str] = []
             if exhausted:
                 notes.append("no case left: the campaign is exhausted")
-            high = failure_count
             if target_unreachable:
-                # Not yet a job failure (that needs a liveness check), but a reader of the status, the
-                # message or the findings must still see it.
                 notes.append("target unreachable at the end: it stopped accepting connections")
-                tool_result["findings"].append({
-                    "id": "target-unreachable",
-                    "title": "The target stopped accepting connections",
-                    "severity": "high",
-                    "confidence": "medium",
-                    "rule_id": "target-unreachable",
-                    "message": f"boofuzz could not connect to {args.host}:{port} when the run ended "
-                    f"({int(summary_data.get('connect_retries', 0))} failed connects). The target may have "
-                    "crashed or hung; raw/target.log holds its output when SPT started it.",
-                })
-                high += 1
-            tool_result["summary"].update(total=high, high=high)
             report.update(
                 status="success",
                 exit_code=0,
