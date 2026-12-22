@@ -53,7 +53,7 @@ BOOFUZZ_FAILURES = (
 FAILURE_CALLS = {"log_fail", "BoofuzzFailure"}
 
 # How a target ended while SPT ran its container, and what the traffic says about the cause (checked_end).
-# in_flight: one case was unanswered. silent: several were. later: none was, so no case can be named.
+# in_flight: one case was unanswered. silent: several were. later: the traffic does not name one.
 END_BASES = ("in_flight", "silent", "later")
 NOT_ANSWERING_RULE = "target-not-answering"
 _END_RULE_RE = re.compile(r"target-(?:died-(?:sig[a-z0-9]{1,12}|exit-[0-9]{1,3}|out-of-memory)|exited|not-answering)")
@@ -484,10 +484,10 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
     elif not end["cases_since_start"]:
         cause = "No case was sent since this start of the target, so the target ended for another reason."
     else:
-        cause = (f"No message was unanswered, so no case can be named: the cause is one of the "
-                 f"{_cases(end['cases_since_start'])} since this start of the target, {first} to {last}.")
+        cause = (f"The traffic does not show the cause, so no case can be named. This start of the target got "
+                 f"{_cases(end['cases_since_start'])}, {first} to {last}.")
     owner = "That job's " if earlier_job else ""
-    return f"{cause} {owner}raw/target/ has the end of the target's output (start {end['start']})."
+    return f"{cause} {owner}raw/target/ has what SPT kept of the target's output (start {end['start']})."
 
 
 def _end_finding(finding: dict[str, Any], group: dict[str, Any], end: dict[str, Any], where: str,

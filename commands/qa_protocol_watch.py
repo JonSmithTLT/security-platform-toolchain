@@ -20,7 +20,7 @@ import qa_protocol_record
 import qa_tools
 
 HOST = "127.0.0.1"
-# The host command's own limits for one reset add up to 240 seconds (commands/qa_protocol_target.py).
+# A reset takes about a second. This is for an engine that hangs: the session ends then.
 RESET_LIMIT_SECONDS = 300
 STOP_MARGIN_SECONDS = 15
 # A first start fails at once, so that a wrong command line is not tried again and again.
@@ -128,7 +128,7 @@ class TargetClient:
         kept = self.state()["container"].get("kept_data") or []
         raise qa_tools.QAToolError(
             "TARGET_START_FAILED", f"The target container did not start{f' in {tries} tries' if tries > 1 else ''}: {problem}. "
-            "raw/target/ has its output" + (f". It keeps data that a reset does not touch: {', '.join(map(str, kept))}" if kept else ""))
+            "See raw/target/ for its output" + (f". It keeps data that a reset does not touch: {', '.join(map(str, kept))}" if kept else ""))
 
     def _wait_for_port(self, state: dict[str, Any], port: int, settle: float, cancelled: Callable[[], bool]) -> str:
         """Empty once this start of the target accepts connections, else why it does not."""
@@ -137,6 +137,7 @@ class TargetClient:
         while not cancelled():
             now, state = time.monotonic(), self.state()
             if state["start"] != start or state["state"] != "running":
+                self.check_runner()  # it can be the host command that failed
                 end = state["end"] or {}
                 return (f"it ended with exit code {end.get('exit_code', 'unknown')} "
                         + ("after a connection without data" if answered else f"before port {port} answered")
@@ -260,6 +261,8 @@ class TargetWatch:
         self._idle_ends = 0
         self._look = 0.0
         self._sending = False
+        # Whether any target of this session answered. After a hang, the next value often hangs the new target at once.
+        self._answers = False
         state = client.state()
         self._settings = state["container"]["settings"]
         self._new_target(state["start"], state["container"]["start_state"], 0.0)
@@ -304,7 +307,8 @@ class TargetWatch:
         self._unanswered = (self._unanswered[0] if self._unanswered is not None else case, case)
 
     def answered(self) -> None:
-        self._answered_ever, self._unanswered = True, None
+        self._answers = self._answered_ever = True
+        self._unanswered = None
         self._silent_cases, self._last_byte = 0, time.monotonic()
 
     # ---- around boofuzz's own steps ----
@@ -317,7 +321,7 @@ class TargetWatch:
                     self._client.check_runner()
                     self._look = now + 1
                 silence = self._settings["silence_seconds"]
-                if (not self._ended and silence and self._answered_ever and self._silent_cases >= SILENT_CASES
+                if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
                         and now - self._last_byte >= silence):
                     self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
                 if self._ended:
@@ -411,7 +415,7 @@ class TargetWatch:
     def _replace(self, why: str) -> None:
         if self._idle_ends >= IDLE_ENDS:
             raise qa_tools.QAToolError("TARGET_START_FAILED", f"The target container ended {self._idle_ends} times in a row "
-                                       "after its port had answered and before it got a case. raw/target/ has its output")
+                                       "after its port had answered and before it got a case. See raw/target/ for its output")
         began = time.monotonic()
         start = self._client.start(why, self._port)
         assert start is not None

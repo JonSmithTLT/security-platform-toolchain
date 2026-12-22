@@ -171,7 +171,7 @@ def test_an_end_that_names_no_case_points_to_the_last_case_and_counts_each_time(
     assert [case["target_end"] for case in counts["failing_cases"]] == ["later", "later"]
     finding, = report(tmp_path, counts)
     assert finding["occurrences"] == 2 and finding["fields"] == [] and "logical_locations" not in finding
-    assert finding["confidence"] == "high" and "no case can be named" in finding["message"]
+    assert finding["confidence"] == "high" and "no case can be named. This start of the target got 3 cases, case-0001 to case-0003." in finding["message"]
     assert finding["evidence"]["segment"] == 1 and finding["evidence"]["sequence"] == "complete"
     assert saved(tmp_path)["last_case_index"] == 8
     # The case that saw it ran: it is not one of the failing cases, and it is not run again.
@@ -547,6 +547,18 @@ def test_the_silence_rule(tmp_path, monkeypatch, setting, cases, seconds, answer
         assert basis == "silent" and first == 2 and 10 <= last <= cases + 1
 
 
+def test_a_second_target_that_hangs_before_its_first_answer_is_replaced_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(qpw, "listens", lambda port: True)
+    job = Watched(tmp_path, "a", Client(silence_seconds=30), resume=False)
+    job.fuzz()
+    _silence(job, 12, 40)
+    _silence(job, 24, 80)
+    assert job.client.asked == ["not_answering"] * 3
+    first, second, _third = job.ends()
+    assert first == ("silent", 2, 11, 1) and second[0] == "later" and second[3] == 2  # its own silence names no case
+    assert report(tmp_path, job.end()[0])[0]["occurrences"] == 3
+
+
 @pytest.mark.parametrize("setting, start_seconds, every", [(None, 0.4, 600), (None, 60, 1200), (100, 60, 100), (0, 1, None)])
 def test_the_planned_reset(tmp_path, monkeypatch, setting, start_seconds, every):
     monkeypatch.setattr(qpw, "listens", lambda port: True)
@@ -797,6 +809,18 @@ def test_a_server_that_an_empty_connection_ends_is_named_as_that(host):
     with pytest.raises(qa_tools.QAToolError, match="exit code 139 after a connection without data"):
         client.start("first_start", one.port, tries=1)
     accept.join()
+
+
+def test_a_host_command_that_fails_while_the_port_is_awaited_is_named_as_that(host):
+    one = host(ready_seconds=30)
+    client = qpw.TargetClient(one.dir)
+    fail = threading.Thread(target=lambda: (_wait(lambda: one.listener), one.put(
+        state="failed", error_code="TARGET_NETWORK_GONE", error="the network is gone")))
+    fail.start()
+    with pytest.raises(qa_tools.QAToolError, match="the network is gone") as caught:
+        client.start("first_start", one.port + 1 if one.port < 65535 else 1, tries=1)
+    fail.join()
+    assert caught.value.code == "TARGET_NETWORK_GONE"
 
 
 def _wait(check, seconds=10):
