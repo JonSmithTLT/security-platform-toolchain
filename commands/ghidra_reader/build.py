@@ -31,6 +31,7 @@ SOURCES = (
     "commands/ghidra_reader/routes.py",
     "commands/ghidra_reader/saved.py",
     "commands/ghidra_reader/rebatch.py",
+    "commands/ghidra_reader/research.py",
     "commands/ghidra_reader/research_routes.py",
     "commands/ghidra_reader/service.py",
     "commands/ghidra_reader/session.py",
