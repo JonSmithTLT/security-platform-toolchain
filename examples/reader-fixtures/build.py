@@ -2,11 +2,12 @@
 """Build the reader fixtures and write their expected answers.
 
 The programs test tools that read struct fields, enums and other types from an analysed program. The answers
-never come from such a tool. The key.json files are written by hand, and the compiler checks every row:
+never come from such a tool. The key.json files are written by hand, and the build checks every row:
 
 - field positions: DWARF against offsetof, sizeof and the bits that a bitfield assignment sets;
 - field accesses: GCC's GIMPLE dump of the same sources;
-- enum members, sizes and types: DWARF.
+- enum members, sizes and types: DWARF;
+- the enum members that a function uses: the names in its source.
 
 Any disagreement stops the build. answers.json holds the keys with the compiler's positions and enum tables.
 """
@@ -133,14 +134,9 @@ int main(void)
     return found
 
 
-def gimple(out, name):
-    """(unit, GIMPLE text) of every unit of the program that has functions."""
-    return [(path.name[len(name) + 1:] + ".c", path.read_text()) for path in sorted((out / "gimple").glob(name + ".*"))]
-
-
-def check_accesses(out, name, key):
+def check_accesses(out, name, key, places):
     """The key must list exactly the reads and writes that GIMPLE has on the global."""
-    functions = gs.gimple_functions("\n".join(text for _, text in gimple(out, name)))
+    functions = gs.gimple_functions("\n".join(path.read_text() for path in sorted((out / "gimple").glob(name + ".*"))))
     for _, body in functions.values():
         # A pointer loaded from a field that holds the global's address: follow it like a global pointer.
         for i in range(len(body) - 1, -1, -1):
@@ -154,9 +150,9 @@ def check_accesses(out, name, key):
         expected[place] = gs.FLAGS[row["kind"]]
         if row["pattern"] == "struct copy":
             copies.setdefault(row["function"], []).append(row["path"])
-    actual = {}
+    actual, methods = {}, {}
     pointers = {pointer: (key["global"], "") for pointer in key["pointers"]}
-    for (function, _, path, _), flags in gs.gimple_accesses(functions, {key["global"]}, pointers).items():
+    for (function, _, path, method), flags in gs.gimple_accesses(functions, {key["global"]}, pointers).items():
         if not flags & {"r", "w"}:
             continue
         element = re.sub(r"\[\d+\]$", "", path)
@@ -166,9 +162,18 @@ def check_accesses(out, name, key):
         elif inside:
             path = inside[0]
         actual.setdefault((function, path), set()).update(flags & {"r", "w"})
+        methods.setdefault((function, path), set()).add(method)
     wrong = sorted("%s.%s" % place for place in expected.keys() | actual.keys()
                    if expected.get(place) != actual.get(place))
     require(not wrong, "%s: the key and GIMPLE disagree on %s" % (name, ", ".join(wrong)))
+    for row in key["accesses"]:
+        place = (row["function"], row["path"])
+        require(("direct" in row["pattern"]) == (methods[place] == {"direct"}),
+                "%s: %s.%s is not %s" % (name, *place, row["pattern"]))
+        require(row.get("bitfield", False) == ("bit_size" in places[row["path"]]),
+                "%s: wrong bitfield mark on %s.%s" % (name, *place))
+    used = sorted({path for _, path in actual} & set(key["queries_without_access"]))
+    require(not used, "%s: a function uses %s" % (name, ", ".join(used)))
 
 
 # Enums and types
@@ -214,22 +219,18 @@ def type_tables(types):
     return list(enums.values()), named
 
 
-def numbers_in(text):
-    return {int(n) for n in re.findall(r"(?<![\w.])-?\d+(?![\w.])", text)}
-
-
-def function_numbers(out, name):
-    """{function: (unit, the whole numbers in its GIMPLE)}, case labels included."""
+def function_words(out, units):
+    """{function: (unit, the words in its source)}, without the enums that it defines itself."""
     result = {}
-    for unit, text in gimple(out, name):
-        lines = text.splitlines()
-        current = None
-        for line, following in zip(lines, lines[1:] + [""]):
-            head = gs.FUNC_HEAD.match(line)
-            if head and following == "{":
-                current = result.setdefault(head[1], (unit, set()))
-            elif current:
-                current[1].update(numbers_in(line))
+    for unit in units:
+        text = (out / "src" / (unit + ".c")).read_text()
+        for head in re.finditer(r"(\w+)\([^(){};]*\) ?\{", text):
+            end, depth = head.end(), 1
+            while depth:
+                depth += {"{": 1, "}": -1}.get(text[end], 0)
+                end += 1
+            body = re.sub(r"enum \w+ \{[^}]*\}", "", text[head.end():end])
+            result[head[1]] = (unit + ".c", set(re.findall(r"\w+", body)))
     return result
 
 
@@ -246,12 +247,9 @@ def check_enums(name, key, enums, named, functions):
             same(int(value, 0), found[label]["members"][row["member"]], found[label]["size"])
             for label, value in row["values"].items()), "%s: wrong values for %s" % (name, row["member"]))
     for row in key["uses"]:
-        unit, numbers = functions[row["function"]]
-        for label in row["names"]:
-            enum, member = label.rsplit(".", 1)
-            found = [e for e in enums if e["name"] == enum and member in e["members"] and unit in e["units"]]
-            require(len(found) == 1 and any(same(n, found[0]["members"][member], found[0]["size"]) for n in numbers),
-                    "%s: %s does not use %s" % (name, row["function"], label))
+        unit, words = functions.get(row["function"], ("", set()))
+        found = sorted("%s.%s" % (e["name"], m) for e in enums if unit in e["units"] for m in e["members"] if m in words)
+        require(found == sorted(row["names"]), "%s: %s uses %s" % (name, row["function"], found))
     for row in key["types"]:
         require(any(row.items() <= found.items() for found in named), "%s: no type %s" % (name, row))
 
@@ -272,7 +270,7 @@ def build(out, cc=None, strip=None, source=HERE):
     for folder in ("fields", "aliases", "enums"):
         for path in sorted((source / folder).glob("*.[ch]")):
             shutil.copyfile(path, out / "src" / path.name)
-    (out / "src/many.c").write_text(run([sys.executable, str(source / "enums/mkmany.py")], out), newline="\n")
+    (out / "src/many.c").write_bytes(run([sys.executable, str(source / "enums/mkmany.py")], out).encode())
     flags = ["-std=gnu11", "-g", "-gdwarf-4", "-gno-record-gcc-switches", "-fno-common", "-fno-pie",
              "-fdebug-prefix-map=%s=%s" % (out, PREFIX)]
     answers = {"format": "reader-fixtures/1", "cc_version": gs_build.first_line([cc, "--version"]),
@@ -282,12 +280,12 @@ def build(out, cc=None, strip=None, source=HERE):
         key = json.loads((source / folder / "key.json").read_bytes())
         compile_program(out, name, units, cc, flags)
         answers["fields"][name] = dict(key, positions=positions(out, name, key, header, cc))
-        check_accesses(out, name, key)
+        check_accesses(out, name, key, answers["fields"][name]["positions"])
     enum_key = json.loads((source / "enums/key.json").read_bytes())["programs"]
     for name, units in ENUM_PROGRAMS.items():
         compile_program(out, name, units, cc, flags)
         enums, named = type_tables(read_types(out / (name + "-o0")))
-        check_enums(name, enum_key[name], enums, named, function_numbers(out, name))
+        check_enums(name, enum_key[name], enums, named, function_words(out, units))
         answers["enums"][name] = dict(enum_key[name], enums=enums)
 
     # Copies without types: one keeps its symbols, one has none.

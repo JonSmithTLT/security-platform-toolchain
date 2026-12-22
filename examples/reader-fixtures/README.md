@@ -30,29 +30,31 @@ symbols and `.strip` keeps neither. Two builds with the same compiler give the s
 
 ## Answers
 
-The three `key.json` files are written by hand from the source. The build stops if the compiler disagrees with a row:
+The three `key.json` files are written by hand from the source. The build checks the answers and stops if one is wrong:
 
 | Answer | Checked against |
 |---|---|
 | Offset, size, bit position and owner of a field | Debug information, `offsetof`, `sizeof`, and the bits that an assignment to the bitfield sets |
-| Which function reads or writes a field | GCC's GIMPLE dump. A missing row and an extra row both stop the build. |
+| Which function reads or writes a field, directly or through a pointer | GCC's GIMPLE dump. A missing row and an extra row both stop the build. |
 | Names for a value, values of a member, name, size and members of a type | Debug information |
-| Enum members that a function uses | The numbers in the function's GIMPLE |
+| Enum members that a function uses | The names in the function's source. A missing name and an extra name both stop the build. |
 
-`answers.json` in the build directory holds the keys, the position of every field, every enum with its source files,
-and the sha256, functions and globals of each program.
+`answers.json` in the build directory holds the keys, the position of every field in them, every enum with its source
+files, and the sha256, functions and globals of each program.
 
 In the field keys:
 
 - `accesses` lists every read and write of `global`. `rmw` is one statement that reads and writes the field. `[*]`
-  stands for any element. A copy of a struct has one row, for one chosen field in it.
-- `queries_without_access` lists fields that no function uses.
+  stands for any element, and its position is that of the first one. A copy of a struct has one row, for one chosen
+  field in it.
+- `pattern` says how the function reaches the field. The build checks only whether it is direct.
+- `queries_without_access` lists fields that no function names. A copy of a whole struct can still touch them.
 - `pointers` names what holds the address of `global` at run time.
 - The `rules` say how to score cases with more than one fair reading.
 
 In the enum key, a value is listed for every enum that can hold it at the enum's own width. `0xfffffffb` and `-5` both
-name `ERR_IO`, a 4-byte member with the value -5. A `uses` row lists the members that matter, not every member that
-shares the number.
+name `ERR_IO`, a 4-byte member with the value -5. A `uses` row lists every member that the function names in its source,
+not the other members with the same number. Not every function has a row.
 
 ## Limits
 

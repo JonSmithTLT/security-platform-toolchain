@@ -1,6 +1,6 @@
 {
  "format": "reader-enum-key/1",
- "about": "Expected answers of enum and type lookups, written by hand from the source. build.py checks every row against the compiler's debug information. An enum is named by its tag or its typedef. A member of an enum with neither starts with a dot.",
+ "about": "Expected answers of enum and type lookups, written by hand from the source. build.py checks every row against the compiler's debug information, and the uses against the names in the source. An enum is named by its tag or its typedef. A member of an enum with neither starts with a dot.",
  "programs": {
   "en": {
    "values": [
@@ -77,14 +77,17 @@
    "members": [{"member": "L_BIG", "values": {"s64": "0x7fffffffffffffff"}}],
    "uses": [
     {"function": "s_int", "names": ["u32.U_HIGH"]},
-    {"function": "s_b", "names": ["u32.U_HIGH"]}
+    {"function": "s_b", "names": ["bits.B_A", "bits.B_C", "u32.U_HIGH"]}
    ],
    "types": [{"name": "s64", "kind": "enum", "size": 8}]
   },
   "en-switch": {
    "values": [{"value": "3", "names": ["op.OP_MUL"]}],
    "members": [{"member": "OP_LAST", "values": {"op": "8"}}],
-   "uses": [{"function": "w_switch", "names": ["op.OP_NOP", "op.OP_MUL", "op.OP_OR"]}],
+   "uses": [
+    {"function": "w_switch",
+     "names": ["op.OP_NOP", "op.OP_ADD", "op.OP_SUB", "op.OP_MUL", "op.OP_DIV", "op.OP_MOD", "op.OP_AND", "op.OP_OR"]}
+   ],
    "types": []
   },
   "en-many": {

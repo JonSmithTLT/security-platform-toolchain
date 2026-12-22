@@ -46,7 +46,7 @@
   "merged_store": "a wider store that covers the field is a hit with kind write.",
   "kind_strict": "reads only = read, writes only = write, both = rmw; must equal the key. For vp_copy_router the function reads one instance and writes the other; the vf_main side is read.",
   "kind_lenient": "as strict, but rmw is also accepted for a bitfield write, because the machine must read the unit to write it.",
-  "precision": "every (field, function) row the plan returns is judged. Right if the key has it. 'Wrong instance' if the function really uses that member of the same type but on another object (vn_spare_drops, vn_loop_prio, vn_own_fired, or a nested-pointer function reported for a sibling such as uplink.prio). Otherwise wrong. Strict precision counts both as wrong; type-level precision accepts wrong instance.",
+  "precision": "every (field, function) row the tool returns is judged. Right if the key has it. 'Wrong instance' if the function really uses that member of the same type but on another object (vn_spare_drops, vn_loop_prio, vn_own_fired, or a nested-pointer function reported for a sibling such as uplink.prio). Otherwise wrong. Strict precision counts both as wrong; type-level precision accepts wrong instance.",
   "pointer_group": "headline pointer recall is over every pattern except direct; the scalar helper is also shown apart, because a helper that sees no struct cannot be found by type."
  }
 }
