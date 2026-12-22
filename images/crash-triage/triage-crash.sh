@@ -18,30 +18,20 @@ cp "${CRASH_LOG}" "${RAW_DIR}/sanitizer.log"
 cp "${CRASH_LOG}" "${RAW_DIR}/crash.log"
 [[ -f "${CRASH_INPUT}" ]] && cp "${CRASH_INPUT}" "${RAW_DIR}/crash.input" || true
 
-if grep -q "AddressSanitizer" "${CRASH_LOG}"; then
-    parsed="$(parse-asan "${CRASH_LOG}")"
-elif grep -q "UndefinedBehaviorSanitizer\|runtime error:" "${CRASH_LOG}"; then
-    parsed="$(parse-ubsan "${CRASH_LOG}")"
-elif grep -q "ThreadSanitizer" "${CRASH_LOG}"; then
-    parsed="$(parse-tsan "${CRASH_LOG}")"
-elif grep -q "MemorySanitizer" "${CRASH_LOG}"; then
-    parsed="$(parse-msan "${CRASH_LOG}")"
-else
-    parsed="$(parse-valgrind "${CRASH_LOG}")"
-fi
-hashes="$(hash-crash "${parsed}")"
+PARSED="$(mktemp)"
+trap 'rm -f "${PARSED}"' EXIT
+python3 /usr/local/lib/spt/crash_report.py "${CRASH_LOG}" --binary "${CRASH_BINARY}" --job-id "${JOB_ID:-}" > "${PARSED}"
 
-python3 - "${parsed}" "${hashes}" "${CRASH_BINARY}" "${CRASH_INPUT}" "${REPRO_COMMAND}" "${NORM_DIR}/crash-triage.json" "${NORM_DIR}/stacktrace.json" "${NORM_DIR}/crash-signature.json" "${REPORT_DIR}/triage.md" <<'PY'
+python3 - "${PARSED}" "${CRASH_BINARY}" "${CRASH_INPUT}" "${REPRO_COMMAND}" "${NORM_DIR}/crash-triage.json" "${NORM_DIR}/stacktrace.json" "${NORM_DIR}/crash-signature.json" "${REPORT_DIR}/triage.md" <<'PY'
 import hashlib
 import json
 import os
 import sys
 from pathlib import Path
 
-parsed = json.loads(sys.argv[1])
-hashes = json.loads(sys.argv[2])
-binary, crash_input, repro = sys.argv[3:6]
-triage_out, stack_out, sig_out, report_out = map(Path, sys.argv[6:10])
+parsed = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+binary, crash_input, repro = sys.argv[2:5]
+triage_out, stack_out, sig_out, report_out = map(Path, sys.argv[5:9])
 
 def digest(path: str) -> str:
     if not path or not os.path.exists(path):
@@ -52,27 +42,35 @@ def digest(path: str) -> str:
             h.update(chunk)
     return h.hexdigest()
 
+key = parsed["crash_key"]
 triage = {
     "schema_version": "1.0.0",
-    "crash_type": parsed.get("crash_type", "unknown"),
+    "crash_type": parsed["crash_type"],
     "signal": "",
-    "sanitizer": parsed.get("sanitizer", "unknown"),
+    "sanitizer": parsed["sanitizer"],
     "binary": binary,
     "binary_sha256": digest(binary),
     "input": crash_input,
     "input_sha256": digest(crash_input),
     "reproduction_command": repro,
-    "top_frame": parsed.get("top_frame", ""),
-    "frames": parsed.get("frames", []),
-    "source_location": parsed.get("source_location", ""),
-    "stack_hash": hashes["stack_hash"],
-    "dedup_hash": hashes["dedup_hash"],
-    "similarity_key": hashes["similarity_key"],
-    "confidence": "medium" if parsed.get("top_frame") else "low",
-    "limitations": [] if parsed.get("top_frame") else ["No symbolized stack frames found"],
+    "top_frame": parsed["top_frame"],
+    "frames": parsed["frames"],
+    "source_location": parsed["source_location"],
+    "stack_hash": parsed["stack_hash"],
+    "dedup_hash": parsed["dedup_hash"],
+    "similarity_key": parsed["similarity_key"],
+    "crash_key": key,
+    "events": parsed["events"],
+    "main_event": parsed["main_event"],
+    "events_total": parsed["events_total"],
+    "events_omitted": parsed["events_omitted"],
+    "identity": parsed["identity"],
+    "confidence": "medium" if parsed["top_frame"] else "low",
+    "limitations": parsed["limitations"],
 }
+signature = {name: triage[name] for name in ("schema_version", "stack_hash", "dedup_hash", "similarity_key", "crash_key")}
 triage_out.write_text(json.dumps(triage, indent=2) + "\n", encoding="utf-8")
 stack_out.write_text(json.dumps({"schema_version": "1.0.0", "frames": triage["frames"]}, indent=2) + "\n", encoding="utf-8")
-sig_out.write_text(json.dumps({"schema_version": "1.0.0", "stack_hash": triage["stack_hash"], "dedup_hash": triage["dedup_hash"], "similarity_key": triage["similarity_key"]}, indent=2) + "\n", encoding="utf-8")
-report_out.write_text(f"# Crash Triage\n\n- Type: {triage['crash_type']}\n- Sanitizer: {triage['sanitizer']}\n- Top frame: {triage['top_frame']}\n- Stack hash: {triage['stack_hash']}\n- Dedup hash: {triage['dedup_hash']}\n", encoding="utf-8")
+sig_out.write_text(json.dumps(signature, indent=2) + "\n", encoding="utf-8")
+report_out.write_text(f"# Crash Triage\n\n- Type: {triage['crash_type']}\n- Sanitizer: {triage['sanitizer']}\n- Top frame: {triage['top_frame']}\n- Stack hash: {triage['stack_hash']}\n- Dedup hash: {triage['dedup_hash']}\n- Crash key: {key['value'] or 'none: ' + key['reason']}\n", encoding="utf-8")
 PY

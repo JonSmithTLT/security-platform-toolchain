@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -650,6 +651,8 @@ def test_a_reproduced_abort_marks_the_last_report_as_the_fatal_one(tmp_path):
 def test_the_images_that_use_the_module_copy_it():
     assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$",
                      (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8"), re.M)
+    assert "COPY commands/crash_report.py /usr/local/lib/spt/crash_report.py" in (
+        ROOT / "images/crash-triage/Dockerfile").read_text(encoding="utf-8")
 
 
 def test_the_protocol_image_loads_its_files_without_the_module(tmp_path):
@@ -687,3 +690,38 @@ def test_command_line(tmp_path):
     assert run("--hash", json.dumps(fields)) == {
         name: report[name] for name in ("stack_hash", "dedup_hash", "similarity_key")
     }
+
+
+@pytest.mark.parametrize("name", ["gcc-ubsan/oP", "clang-tsan/race-fast-slow", "gcc-replay/DFR", "valgrind/visit3", "gcc-pie/nested-bug"])
+def test_the_crash_triage_image_gives_the_same_report(installed, tmp_path, name):
+    log, out = tmp_path / "crash.txt", tmp_path / "artifacts"
+    log.write_bytes(LOGS[name])
+    out.mkdir()
+    installed("triage-crash", out, "triage-2", CRASH_LOG=str(log), CRASH_BINARY=str(tmp_path / "none"), CRASH_INPUT=str(tmp_path / "none"))
+    folder = out / "results/crash-triage/normalized"
+    triage = json.loads((folder / "crash-triage.json").read_text(encoding="utf-8"))
+    schema = json.loads((ROOT / "schemas/crash-triage.schema.json").read_text(encoding="utf-8"))
+    Draft7Validator(schema).validate(triage)
+    same = ("sanitizer", "crash_type", "frames", "top_frame", "crash_key", "events", "main_event", "stack_hash", "dedup_hash", "limitations")
+    assert {field: triage[field] for field in same} == {field: REPORTS[name][field] for field in same}
+    assert triage["identity"]["triage_job_id"] == "triage-2"
+    assert json.loads((folder / "crash-signature.json").read_text(encoding="utf-8"))["crash_key"] == triage["crash_key"]
+
+
+@pytest.mark.parametrize("command", ["parse-asan", "parse-ubsan", "parse-tsan", "parse-msan", "parse-valgrind"])
+def test_the_old_parse_commands_print_the_whole_report(tmp_path, command):
+    script = (ROOT / f"images/crash-triage/{command}.sh").read_text(encoding="utf-8")
+    script = script.replace("/usr/local/lib/spt/crash_report.py", str(ROOT / "commands/crash_report.py"))
+    (tmp_path / "crash.txt").write_bytes(LOGS["gcc-fixed/visit3"])
+    done = subprocess.run(["bash", "-c", script, command, str(tmp_path / "crash.txt")], capture_output=True, text=True,
+                          timeout=60, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    assert json.loads(done.stdout) == REPORTS["gcc-fixed/visit3"]
+
+
+def test_hash_crash_prints_the_old_hashes(tmp_path):
+    report = REPORTS["gcc-fixed/visit3"]
+    script = (ROOT / "images/crash-triage/hash-crash.sh").read_text(encoding="utf-8")
+    script = script.replace("/usr/local/lib/spt/crash_report.py", str(ROOT / "commands/crash_report.py"))
+    done = subprocess.run(["bash", "-c", script, "hash-crash", json.dumps(report)], capture_output=True, text=True,
+                          timeout=60, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    assert json.loads(done.stdout) == {name: report[name] for name in ("stack_hash", "dedup_hash", "similarity_key")}

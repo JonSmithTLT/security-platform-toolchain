@@ -19,6 +19,7 @@ def installed(tmp_path):
     lib = tmp_path / "runtime"
     lib.mkdir()
     shutil.copy(ROOT / "common/logging.sh", lib)
+    shutil.copy(ROOT / "commands/crash_report.py", lib)
     for program in ("emit-job-report", "emit-artifact-manifest"):
         shutil.copy(ROOT / f"common/{program}.py", lib / program)
         (lib / program).chmod(0o700)
