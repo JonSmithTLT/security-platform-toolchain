@@ -115,7 +115,12 @@ Sanitizer logs convert differently from v0.1.2:
   log, which is now `line` in `raw`.
 - Errors that did not stop the program are `medium`. All were `high`.
 - Reports with the same crash key are one finding, and `occurrences` counts
-  them. See [compare two crashes](docs/tasks/crash-key.md#findings).
+  them. So `summary` counts findings, not reports or crashes. See
+  [compare two crashes](docs/tasks/crash-key.md#findings).
+
+In SARIF files, `uri` is now percent-encoded as the standard asks:
+`my app/a.c` is `my%20app/a.c`. Decode it before you open the file. Paths
+in `tool-result.json` are as before.
 
 The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
@@ -132,7 +137,9 @@ The replay job of the newer `qa-native` image fills these fields. In
 builds of `main` before 1.0 its `matched_prior_crash` was true for every
 input that crashed. It is now true only if the crash is the same as in the
 file given with `--baseline`. To see whether an input crashed, read
-`status`. See
+`status`. The `summary` of its `fuzz` and `replay` jobs counted crashes and
+now counts findings: several crashes of one bug are one finding, and an
+error that did not stop the program is one too. See
 [compare a replay with an earlier job](docs/tasks/crash-key.md#compare-a-replay-with-an-earlier-job).
 
 ## Removed with no replacement

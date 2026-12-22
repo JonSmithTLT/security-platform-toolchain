@@ -53,7 +53,8 @@ aggregate. `occurrences` counts them. In the aggregate `raw_sources` lists
 the reports they came from, if there are several, and `raw_source` is the
 first. So `finding_count` can be lower than the sum of `findings` in
 `raw/normalization-summary.json`. Each report keeps its own
-`tool-result.json`. A crash without a key is never joined.
+`tool-result.json`. A crash without a key is joined only with repeats of it
+in the same log.
 
 ## Select the right format
 
@@ -86,6 +87,11 @@ your program, and the source line if the log names it. It is `high` if
 the report stopped the program and `medium` if not. A log with more than 200
 findings gets one more that counts the rest. `valgrind-text` lists the
 lines with a memory error or a leak, without crash keys.
+
+Paths in the SARIF file are percent-encoded, as SARIF asks: `my app/a.c` is
+`my%20app/a.c`. When `sarif` reads a report, `location.file` in
+`tool-result.json` gets the decoded path. URLs such as `https://...` stay
+as they are.
 
 Use UTF-8 for JSON, JSONL, sanitizer and Valgrind text reports. The
 file command rejects undecodable text and records a conversion error.
