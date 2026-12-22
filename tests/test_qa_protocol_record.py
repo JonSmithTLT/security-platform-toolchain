@@ -2135,6 +2135,8 @@ def test_a_target_that_dies_is_found_with_everything_that_led_to_it(command):
     command.deadly_target(9)
     rc, report, result, camp = command.run("a", "--state-dir", str(command.base / "state"), "--max-cases", "0", "--timeout", "3")
     assert rc == 0 and report["target_unreachable"] is camp["target_unreachable"] is True and camp["exhausted"] is False
+    # Without the start of the target and the reports.
+    assert 1 < camp["fuzzing_seconds"] < camp["duration_seconds"]
     command.check_schemas("a")
     finding = _unreachable(command, "a", result, qpf.UNREACHABLE_RULE, 9)
     assert camp["last_case_index"] == 9 and camp["connect_retries"] > 5 and "secret" not in json.dumps(result)
@@ -2245,12 +2247,19 @@ def test_a_state_that_a_session_left_broken_is_not_written_over(tmp_path):
     assert path.read_text() == "{" and report == {"message": "x"}
 
 
-def test_sarif_takes_references_to_records_and_no_other_evidence():
+def test_sarif_takes_references_to_records_and_no_other_evidence(tmp_path):
+    job = Job(tmp_path, "a")
+    job.case(["no reply"])
+    counts, _copied = job.end()
+    whole = counts["failing_cases"][0]["evidence"]
     to_sarif = qa_protocol._sarif_writer()["tool_result_to_sarif"]
-    findings = [{"id": "a", "title": "a", "severity": "low", "evidence": value}
-                for value in ({"records": [1, 2]}, {"text": "secret"}, "secret")]
+    values = [whole, {"records": [1, 2]}, {**whole, "text": "secret", "sequence": {"text": "secret"}, "gaps": "secret"},
+              {"text": "secret"}, "secret", {"records": "secret"}, {"records": ["secret", 2]}, {"records": [1, 2, 3]}]
+    findings = [{"id": "a", "title": "a", "severity": "low", "evidence": value} for value in values]
     results = to_sarif({"tool": "t", "findings": findings})["runs"][0]["results"]
-    assert [result["properties"].get("evidence") for result in results] == [{"records": [1, 2]}, None, None]
+    assert [result["properties"].get("evidence") for result in results] == [
+        whole, {"records": [1, 2]}, {name: value for name, value in whole.items() if name not in ("sequence", "gaps")},
+        None, None, None, None, None]
 
 
 def test_an_external_target_is_never_called_clean(command):

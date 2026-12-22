@@ -14,6 +14,7 @@
     "boofuzz_version": { "type": "string" },
     "target_startup_command": { "type": "string" },
     "duration_seconds": { "type": "number", "minimum": 0 },
+    "fuzzing_seconds": { "type": "number", "minimum": 0, "description": "How long boofuzz ran cases, without the start of the target and the reports. 0 when the session did not say." },
     "test_case_count": { "type": "integer", "minimum": 0 },
     "failure_count": { "type": "integer", "minimum": 0 },
     "failing_case_ids": { "type": "array", "items": { "type": "string" } },

@@ -805,6 +805,7 @@ def run_session_child(args: argparse.Namespace) -> int:
         "exhausted": False,
         "connect_retries": 0,
         "target_unreachable": False,
+        "fuzzing_seconds": 0.0,
         "log_truncated": False,
     }
     stop = {"requested": False, "forced": False}
@@ -949,6 +950,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                     raise CampaignError(exc.code, str(exc)) from exc
             if not stop["requested"]:
                 print(f"--- fuzzing from case {index_start} to {index_end or 'the end'} ---", flush=True)
+                fuzzing_since = time.monotonic()
                 try:
                     session.fuzz()
                 except KeyboardInterrupt:
@@ -960,6 +962,8 @@ def run_session_child(args: argparse.Namespace) -> int:
                     raise CampaignError("BOOFUZZ_ERROR", f"boofuzz stopped: {_raised_at(exc)}"
                                         + (f"; record {record} of the traffic records has its message" if record else "")
                                         ) from exc
+                finally:
+                    summary["fuzzing_seconds"] = round(time.monotonic() - fuzzing_since, 3)
             summary.update(status="ok")
         except CampaignError as exc:
             summary.update(error_code=exc.code, message=str(exc))
@@ -1731,6 +1735,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "boofuzz_version": str(summary_data.get("boofuzz_version") or _pkg_version("boofuzz")),
                 "target_startup_command": target_script.name if target_script else "",
                 "duration_seconds": duration,
+                "fuzzing_seconds": float(summary_data.get("fuzzing_seconds", 0.0)),
                 "planned_seconds": args.timeout,
                 "max_cases": args.max_cases,
                 "test_case_count": test_case_count,
