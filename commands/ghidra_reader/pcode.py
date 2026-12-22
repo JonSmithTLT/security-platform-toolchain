@@ -563,7 +563,7 @@ class _Values:
                     readers[value].add(read[0])
         heads = set()
         for group in _groups(uses, heads, self.work):
-            queue = sorted(position[k] for k in group)
+            queue, together = sorted(position[k] for k in group), set(group)
             queued = set(queue)
             while queue:
                 n = heappop(queue)
@@ -580,8 +580,8 @@ class _Values:
                 if new != self.made.get(k):
                     self.made[k] = new
                     self.work.spend(len(readers[k]))
-                    for reader in readers[k].intersection(group):
-                        if position[reader] not in queued:
+                    for reader in readers[k]:
+                        if reader in together and position[reader] not in queued:
                             queued.add(position[reader])
                             heappush(queue, position[reader])
             for k in group:

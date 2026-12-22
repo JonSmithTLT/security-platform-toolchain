@@ -970,6 +970,19 @@ def test_a_long_chain_does_not_recurse():
     assert len(result.accesses) == count + 1
 
 
+def test_a_long_loop_ends_soon():
+    count = 55_000
+    recorded = reply("\n".join([
+        "block 100400 100400", "100400 reg:18:8 = COPY reg:38:8", "block 100401 200000",
+        f"100401 uniq:0:8 = MULTIEQUAL reg:18:8 uniq:{8 * count:x}:8",
+        *(f"{0x100402 + n:x} uniq:{8 * n + 8:x}:8 = PTRSUB uniq:{8 * n:x}:8 const:8:8" for n in range(count)),
+        f"1ffff0 STORE const:1b1:4 uniq:{8 * count:x}:8 const:0:4", "200000 CBRANCH ram:100401:8 reg:206:1",
+        "block 200006 200006", "200006 RETURN const:0:8"]))
+    started = time.monotonic()
+    assert pcode.read(recorded, LIBRARY, 1).accesses == [Access(0x1ffff0, P0, 8 * count, 4, "write", True, True)]
+    assert time.monotonic() - started < 10      # about a second
+
+
 def one_register(count):
     """Every operation may use any of the values before it."""
     return ["block 100000 1fffff",
