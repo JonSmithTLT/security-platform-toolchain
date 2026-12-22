@@ -27,7 +27,8 @@ $ARTIFACTS_DIR/
 
 `status` is `still_repro` or `fixed`. `fixed` means that the input did not
 crash this time. It is no proof that the bug is fixed. `crash_key` helps to
-see whether two crashes may be the same bug: see
+see whether two crashes may be the same bug, and `reports` lists all errors
+of the run: see
 [Compare two crashes](../../docs/tasks/crash-key.md). This image takes no
 earlier result, so `comparison` is always `no_baseline`. It has no symbolizer
 for clang: the key of a clang build then holds only for that build.

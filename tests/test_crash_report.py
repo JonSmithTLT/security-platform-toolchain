@@ -1559,3 +1559,25 @@ def test_the_replay_runner_image_gives_the_crash_key(installed, tmp_path):
     assert "SIGSEGV" in harmless["crash_key"]["reason"]
     assert (fine["status"], fine["crash_key"]) == ("fixed", None)
     assert {entry["comparison"] for entry in result["results"]} == {"no_baseline"}
+    # What a later replay compares.
+    assert [(report["fatal"], report["crash_key"]["kind"]) for report in found["reports"]] == [(True, "bad-access")]
+    assert [report["fatal"] for report in harmless["reports"]] == [False] and "reports" not in fine
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="uses the Linux image's bash and jq interface")
+@pytest.mark.parametrize("program", ["import sys\nsys.exit(1)\n", "print('{\"crash_key\":')\n", ""])
+def test_the_replay_runner_image_reports_a_crash_whose_log_cannot_be_read(installed, tmp_path, program):
+    target = tmp_path / "app"
+    target.write_text("#!/bin/sh\nkill -SEGV $$\n", encoding="utf-8", newline="\n")
+    target.chmod(0o755)
+    (tmp_path / "runtime/crash_report.py").write_text(program, encoding="utf-8")
+    crashes, out = tmp_path / "crashes", tmp_path / "artifacts"
+    crashes.mkdir()
+    out.mkdir()
+    (crashes / "1").write_bytes(b"1")
+    done = installed("run-replay", out, "replay-1", REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
+    result = json.loads((out / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
+    (row,) = result["results"]
+    assert (result["status"], row["status"], row["crash_key"]) == ("still_repro", "still_repro", None)
+    assert "could not be read" in done.stdout + done.stderr
+    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["status"] == "failure"

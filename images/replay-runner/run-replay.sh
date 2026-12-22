@@ -33,7 +33,8 @@ log_info "  Timeout/run : ${REPLAY_TIMEOUT}s"
 REPLAY_RESULTS="${RAW_DIR}/replay-results.json"
 echo "[]" > "${REPLAY_RESULTS}"
 REPLAY_NORMALIZED="${NORM_DIR}/replay-result.json"
-echo '{"schema_version":"1.0.0","status":"fixed","results":[]}' > "${REPLAY_NORMALIZED}"
+# The status that stays if this script stops early.
+echo '{"schema_version":"1.0.0","status":"environment_error","results":[]}' > "${REPLAY_NORMALIZED}"
 
 while read -r crash; do
     CRASHES_TOTAL=$(( CRASHES_TOTAL + 1 ))
@@ -73,13 +74,19 @@ while read -r crash; do
     INPUT_HASH=$(sha256sum "${crash}" | awk '{print $1}')
     BINARY_HASH=$(sha256sum "${REPLAY_TARGET}" 2>/dev/null | awk '{print $1}')
     RESULT_STATUS="fixed"
-    CRASH_KEY=null
+    CRASH='{"crash_key": null}'
     if [[ "${REPRODUCED}" == "true" ]]; then
         RESULT_STATUS="still_repro"
         # docs/tasks/crash-key.md says what the key means. This image has no option for a baseline to compare it with.
         printf '%s\n' "${OUTPUT}" > "${CRASH_LOG}"
-        CRASH_KEY=$(python3 /usr/local/lib/spt/crash_report.py "${CRASH_LOG}" --exit-code="${EXIT_CODE}" \
-            --binary="$(readlink -f -- "${REPLAY_TARGET}")" | jq -c .crash_key)
+        CRASH=$(python3 /usr/local/lib/spt/crash_report.py "${CRASH_LOG}" --exit-code="${EXIT_CODE}" \
+            --binary="$(readlink -f -- "${REPLAY_TARGET}")" | jq -c '{crash_key, reports_omitted: .events_omitted,
+                reports: [.events[] | select(.same_place_as == null) | {line, tool, crash_type, kind, fatal,
+                    occurrences, top_frame, source_location, crash_key}]}') || CRASH=""
+        if [[ -z "${CRASH}" ]]; then
+            log_warn "  The output could not be read, so there is no crash key"
+            CRASH='{"crash_key": null}'
+        fi
     fi
     jq --arg input "${crash}" \
        --arg input_hash "${INPUT_HASH}" \
@@ -87,8 +94,8 @@ while read -r crash; do
        --arg command "${CMD[*]}" \
        --arg exit_code "${EXIT_CODE}" \
        --arg status "${RESULT_STATUS}" \
-       --argjson crash_key "${CRASH_KEY}" \
-       '.results += [{"input": $input, "input_sha256": $input_hash, "binary_sha256": $binary_hash, "command": $command, "exit_code": ($exit_code | tonumber), "timeout": false, "stdout": "", "stderr": "", "crash_key": $crash_key, "comparison": "no_baseline", "matched_prior_crash": false, "signature_changed": false, "status": $status}]' \
+       --argjson crash "${CRASH}" \
+       '.results += [{"input": $input, "input_sha256": $input_hash, "binary_sha256": $binary_hash, "command": $command, "exit_code": ($exit_code | tonumber), "timeout": false, "stdout": "", "stderr": "", "comparison": "no_baseline", "matched_prior_crash": false, "signature_changed": false, "status": $status} + $crash]' \
        "${REPLAY_NORMALIZED}" > "${REPLAY_NORMALIZED}.tmp" && \
     mv "${REPLAY_NORMALIZED}.tmp" "${REPLAY_NORMALIZED}"
 done < <(find "${CRASH_DIR}" -type f | sort)
