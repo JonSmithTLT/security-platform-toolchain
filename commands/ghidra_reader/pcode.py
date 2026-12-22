@@ -1,0 +1,687 @@
+"""Memory accesses and handed-over addresses in the p-code of one function. No I/O.
+
+The input is a decoded get_function_pcode reply (granularity=basic) from GhidraMCP 7.1.0 for an
+x86-64 Linux program. The reply leaves out two things that Ghidra knows. Neither is guessed here:
+
+- Which value a register read means. A value is named only by where it is stored, and Ghidra keeps
+  using an old value after its register was written again. A read that can mean more than one value
+  gives a row for each, with certain=False.
+- The edges between blocks. They are worked out from branch targets and addresses. Where that is in
+  doubt, a read can mean any value that the function puts in that place.
+"""
+
+import re
+from bisect import bisect_right
+from collections import Counter, defaultdict, namedtuple
+from heapq import heappop, heappush
+from itertools import chain, product
+
+from .wire import ProtocolError
+
+
+# base is one of:
+#   ("global",)                 offset is the absolute address
+#   ("parameter", number)       from 0
+#   ("loaded", (base, offset))  the pointer saved at that place, or
+#   ("loaded", site)            the pointer that this instruction loads
+#   ("result", callee, site)    what this call returned; callee is None for an indirect call
+#   ("stack",)                  this function's own frame
+#   ("unknown",)                offset is None
+# varying: offset is only the first one. A loop or an index reaches others.
+# certain: False when the reply allows another reading.
+Access = namedtuple("Access", "site base offset width kind varying certain")
+# use is "passed", "stored" or "returned". callee and argument (from 0) are set for "passed".
+# At offset 0 the row can also mean the plain value of a parameter, a load or a result.
+Address = namedtuple("Address", "site use callee argument base offset varying certain")
+Result = namedtuple("Result", "accesses addresses")
+
+MAX_OPS = 60_000
+MAX_WORK = 1_000_000
+_KEPT = 8                   # readings kept for one read, and places for one value. More become unknown.
+_INSTRUCTION = 15           # longest x86-64 instruction in bytes
+_PADDED = 30                # the same with alignment after it
+_JUMPS = (2, 6)             # length of a conditional jump
+# Ghidra's register offsets: the System V argument registers in order, and the stack pointer.
+_ARGUMENTS = (0x38, 0x30, 0x10, 0x08, 0x80, 0x88)
+_STACK_POINTER = 0x20
+# Next to the number of an operation, which value a read means. None is a value of unknown origin.
+_ENTRY, _ANYWHERE = -1, -2
+_ROOT = -1                  # above the top block of a dominator tree
+
+_Op = namedtuple("_Op", "name site inputs output block")
+_Node = namedtuple("_Node", "space offset size group tied")
+_Place = namedtuple("_Place", "base offset varying certain")
+_GLOBAL, _STACK, _UNKNOWN = ("global",), ("stack",), ("unknown",)
+_NUMBER = ("number",)       # a constant. It may be an address.
+_INDEX = ("index",)         # the result of arithmetic that does not make an address
+_NOTHING = frozenset({_Place(_UNKNOWN, None, False, True)})
+_SCALAR = frozenset({_Place(_INDEX, None, True, True)})
+_ARITHMETIC = {"INT_ZEXT", "INT_SEXT", "INT_MULT", "INT_LEFT", "INT_RIGHT", "INT_SRIGHT", "INT_DIV", "INT_SDIV",
+               "INT_REM", "INT_SREM", "INT_2COMP", "POPCOUNT", "LZCOUNT", "FLOAT_TRUNC"}
+_INPUTS = {"LOAD": 2, "STORE": 3, "CALL": 1, "CALLIND": 1, "BRANCH": 1, "CBRANCH": 1, "COPY": 1, "CAST": 1,
+           "INDIRECT": 1, "PTRSUB": 2, "PTRADD": 3, "INT_ADD": 2, "INT_SUB": 2, "MULTIEQUAL": 1}
+
+
+class _Work:
+    """Counts steps, so that a hostile reply cannot keep the reader busy."""
+
+    left = MAX_WORK
+
+    def spend(self, steps=1):
+        self.left -= steps
+        if self.left < 0:
+            raise ProtocolError("PCODE_TOO_LARGE")
+
+
+# Reading the reply
+
+def _hex(value):
+    if type(value) is not str or not re.fullmatch(r"[0-9a-fA-F]{1,16}", value):
+        raise ProtocolError("INVALID_PCODE")
+    return int(value, 16)
+
+
+def _get(value, key, kind):
+    if type(value) is not dict or type(value.get(key)) is not kind:
+        raise ProtocolError("INVALID_PCODE")
+    return value[key]
+
+
+def _node(value):
+    size = _get(value, "size", int)
+    if not 0 <= size < 1 << 31:
+        raise ProtocolError("INVALID_PCODE")
+    return _Node(_get(value, "space", str), _hex(value.get("offset")), size,
+                 _get(value, "merge_group", int), _get(value, "is_addrtied", bool))
+
+
+def _parse(reply):
+    """All operations, and each block's (start, stop, numbers of its operations)."""
+    if type(reply) is not dict or "basic_blocks_error" in reply:
+        raise ProtocolError("INVALID_PCODE")
+    ops, blocks = [], []
+    for block in _get(reply, "basic_blocks", list):
+        start, stop = (_hex(_get(block, key, dict).get("address")) for key in ("start", "stop"))
+        first = len(ops)
+        for op in _get(block, "pcodes", list):
+            name, output = _get(op, "mnemonic", str), op.get("output")
+            inputs = tuple(map(_node, _get(op, "inputs", list)))
+            if len(inputs) < _INPUTS.get(name, 0):
+                raise ProtocolError("INVALID_PCODE")
+            ops.append(_Op(name, _hex(_get(op, "seq", dict).get("address")), inputs,
+                           None if output is None else _node(output), len(blocks)))
+            if len(ops) > MAX_OPS:
+                raise ProtocolError("PCODE_TOO_LARGE")
+        blocks.append((start, stop, range(first, len(ops))))
+    if not blocks:
+        raise ProtocolError("INVALID_PCODE")
+    if len(blocks) > MAX_OPS:
+        raise ProtocolError("PCODE_TOO_LARGE")
+    return ops, blocks
+
+
+# The graph
+
+def _edges(ops, blocks, work):
+    """Known predecessors of each block, and the blocks that may have others.
+
+    Leaving out an edge only adds readings. A wrong edge could hide the right one. So an edge that is
+    in doubt is left out, unless the inputs of a join confirm it.
+    """
+    names = [ops[body[-1]].name if body else "" for _, _, body in blocks]
+    at = defaultdict(list)
+    for i, (start, _, _) in enumerate(blocks):
+        at[start].append(i)
+    starts = sorted(at)
+    sure, likely, lost = [set() for _ in blocks], [set() for _ in blocks], False
+
+    def after(address):
+        k = bisect_right(starts, address)
+        return (at[starts[k]][0], starts[k] - address) if k < len(starts) else (None, _PADDED + 1)
+
+    for i, (start, stop, body) in enumerate(blocks):
+        if names[i] in ("BRANCH", "CBRANCH"):
+            target = ops[body[-1]].inputs[0].offset
+            block, gap = after(target)
+            if target in at:
+                sure[at[target][0]].add(i)
+            elif gap <= _PADDED:    # The block starts with an instruction that does nothing, or is gone.
+                likely[block].add(i)
+            else:
+                lost = True
+        if names[i] not in ("BRANCH", "RETURN", "BRANCHIND"):
+            # One instruction can be several blocks at one address, in order.
+            same = at.get(stop, [])
+            n = bisect_right(same, i) if start == stop else 0
+            block, gap = after(stop)
+            if n < len(same):
+                sure[same[n]].add(i)
+            elif gap in _JUMPS or gap <= _INSTRUCTION and names[i] != "CBRANCH":
+                sure[block].add(i)
+            elif gap <= _PADDED:    # Padding, or a jump that is gone.
+                likely[block].add(i)
+            else:
+                lost = True
+    returns = Counter(start for (start, _, _), name in zip(blocks, names) if name == "RETURN")
+    before, more, alone = [], set(), []
+    for i, (start, _, body) in enumerate(blocks):
+        work.spend()
+        joined = next((len(ops[k].inputs) for k in body if ops[k].name == "MULTIEQUAL"), 0)
+        ways = sure[i] | likely[i]
+        if len(ways) != joined:     # A join has one input for each way in.
+            ways = sure[i]
+            lost = lost or bool(likely[i])
+        # Ghidra may copy a last block for each way into it. The reply does not say which copy is whose.
+        copied = names[i] == "RETURN" and returns[start] > 1
+        if copied or joined and len(ways) > joined:
+            ways = set()
+        elif not ways and not joined and i:
+            alone.append(i)
+        if not ways or joined and len(ways) != joined:
+            more.add(i)
+        before.append(ways)
+    switches = {i for i, name in enumerate(names) if name == "BRANCHIND"}
+    if len(switches) == 1 and not lost:
+        for i in alone:             # What nothing else reaches is a case of the only switch.
+            before[i] = switches
+    return before, more
+
+
+def _dominators(before, more, work):
+    """Dominator trees: (parent of each block, _ROOT for the top of a tree; blocks in order).
+
+    The first tree starts at the entry. The others hold the blocks that no known path reaches.
+    """
+    after = defaultdict(list)
+    for i, sources in enumerate(before):
+        for k in sources:
+            after[k].append(i)
+    parent, order = {}, []
+    for group in [0], sorted(more), range(len(before)):
+        roots = [i for i in group if i not in parent]
+        seen, done, stack = {*parent, *roots}, [], [(_ROOT, iter(roots))]
+        while stack:
+            block, ways = stack[-1]
+            following = next((k for k in ways if k not in seen or block == _ROOT), None)
+            if following is None:
+                done.append(block)
+                stack.pop()
+            else:
+                seen.add(following)
+                stack.append((following, iter(after[following])))
+        done.reverse()
+        rank = {block: n for n, block in enumerate(done)}
+        tops = dict.fromkeys(roots, _ROOT)
+        parent.update(tops)
+        changed = True
+        while changed:
+            changed = False
+            for block in done[1:]:
+                new = None
+                for k in () if block in tops else before[block]:
+                    work.spend()
+                    if k in rank and k in parent:
+                        new = k if new is None else new
+                        while new != k:
+                            work.spend()
+                            if rank[new] > rank[k]:
+                                new = parent[new]
+                            else:
+                                k = parent[k]
+                if new is not None and parent.get(block) != new:
+                    parent[block], changed = new, True
+        order += done[1:]
+    return parent, order
+
+
+# Which value a read means
+
+def _key(node):
+    return node[:4]
+
+
+def _tracked(node):
+    return node.size == 8 and node.space not in ("const", "ram")
+
+
+class _Readings:
+    """For each 8-byte read, the operations that can have made its value.
+
+    A read is (operation, input), or for a join (operation, block it comes from, place).
+    """
+
+    def __init__(self, ops, blocks, parameters, work):
+        self.ops, self.blocks, self.work = ops, blocks, work
+        self.given = {_STACK_POINTER, *_ARGUMENTS[:parameters]}
+        self.before, more = _edges(ops, blocks, work)
+        self.parent, self.order = _dominators(self.before, more, work)
+        self.all = defaultdict(list)
+        for k, op in enumerate(ops):
+            if op.output and _tracked(op.output):
+                self.all[_key(op.output)].append(k)
+        self.older = {}                     # operation -> the value that its output replaced
+        self.newest = {}                    # read -> the newest value in its place
+        self.settled = {}                   # read -> the only value it can mean
+        self.barred = set()                 # places with a read that can mean any value
+        self.span = {}                      # block -> its interval in the dominator tree
+        self.offers = defaultdict(dict)     # join -> {way in: {place: newest value}}
+        self.joins = defaultdict(list)      # join -> [(input, read)]
+        self.back = set()                   # reads of a join on the way back into its loop
+        self.unmatched = set()              # reads of a join that may not happen
+        self.variable = {}                  # value -> another value of the same variable
+        self.inputs = defaultdict(dict)     # block -> {join: its different inputs}
+        for k, op in enumerate(ops):
+            if op.name == "MULTIEQUAL" and op.output and _tracked(op.output):
+                self.inputs[op.block][k] = dict.fromkeys(op.inputs)
+        self._walk()
+        for joins in self.inputs.values():
+            for k, inputs in joins.items():
+                self._join(k, ops[k], inputs)
+        self._settle()
+        self._unite()
+
+    def _entry(self, key):
+        return _ENTRY if key[0] == "register" and key[1] in self.given else None
+
+    def _walk(self):
+        """Follow every dominator tree and note the newest value in each place at each read."""
+        children, after = defaultdict(list), defaultdict(list)
+        for block in self.order:
+            children[self.parent[block]].append(block)
+        for block, sources in enumerate(self.before):
+            for k in sources:
+                after[k].append(block)
+        now, clock, stack = {}, 0, [(block, None) for block in reversed(children[_ROOT])]
+        while stack:
+            block, undo = stack.pop()
+            if undo is not None:
+                now.update(reversed(undo))
+                self.span[block] = (self.span[block], clock)
+                continue
+            if self.parent[block] == _ROOT:
+                now, first = {}, self._entry if block == 0 else self._anywhere
+
+            def newest(node):
+                key = _key(node)
+                return now[key] if key in now else first(key)
+
+            clock += 1
+            self.span[block] = clock
+            undo = []
+            for k in self.blocks[block][2]:
+                op = self.ops[k]
+                if op.name != "MULTIEQUAL":
+                    self.newest.update(((k, n), newest(node)) for n, node in enumerate(op.inputs) if _tracked(node))
+                if op.output and _tracked(op.output):
+                    self.older[k] = newest(op.output)
+                    undo.append((_key(op.output), self.older[k]))
+                    now[_key(op.output)] = k
+            for following in after[block]:
+                for k, inputs in self.inputs[following].items():
+                    self.work.spend(1 + len(inputs))
+                    self.offers[k][block] = {_key(node): newest(node) for node in inputs}
+            stack.append((block, undo))
+            stack.extend((child, None) for child in children[block])
+
+    def _anywhere(self, key):
+        """The value in a place when no known path leads to the read."""
+        values = self.all.get(key, [])
+        entry = self._entry(key)
+        if not values:
+            return entry
+        if len(values) == 1 and entry is None:
+            return values[0]
+        self.barred.add(key)
+        return _ANYWHERE
+
+    def _inside(self, block, loop):
+        return self.span[loop][0] <= self.span[block][0] <= self.span[loop][1]
+
+    def _outside(self, value, read):
+        """On the way back into a loop, a value from before the loop is gone: the join replaced it."""
+        k = read[0]
+        return read in self.back and (value == k or value < 0 or not self._inside(self.ops[value].block,
+                                                                                   self.ops[k].block))
+
+    def _join(self, k, op, inputs):
+        """Find which input of a join comes along which way in."""
+        ways = self.offers.get(k, {})
+        if len(ways) != len(op.inputs):
+            for n, node in enumerate(op.inputs):
+                if _tracked(node):
+                    self.newest[k, n] = self._anywhere(_key(node))
+                self.joins[k].append((node, (k, n)))
+            return
+        options = {}
+        for block, offered in ways.items():
+            if self._inside(block, op.block):
+                self.back.update((k, block, key) for key in offered)
+            options[block] = [node for node in inputs if not _tracked(node) or
+                              offered[_key(node)] is not None and
+                              not self._outside(offered[_key(node)], (k, block, _key(node)))]
+        left, ready = Counter(op.inputs), [block for block, nodes in options.items() if len(nodes) == 1]
+        while ready:                # A way in with one option takes it from the others.
+            node, = options[ready.pop()]
+            left[node] -= 1
+            if not left[node]:
+                self.work.spend(len(options))
+                for block, nodes in options.items():
+                    if len(nodes) > 1 and node in nodes:
+                        nodes.remove(node)
+                        if len(nodes) == 1:
+                            ready.append(block)
+        for block, nodes in options.items():
+            if not nodes and k not in ways[block].values():
+                self.joins[k].append((None, None))
+            for node in nodes:
+                read = k, block, _key(node)
+                self.joins[k].append((node, read))
+                if _tracked(node):
+                    self.newest[read] = ways[block][_key(node)]
+                if len(nodes) > 1:
+                    self.unmatched.add(read)
+
+    def _own_address(self, value, read):
+        """An instruction that works out an address in a temporary uses that address."""
+        op, made = self.ops[read[0]], self.ops[value]
+        return (read[1] == {"LOAD": 1, "STORE": 1, "CALLIND": 0}.get(op.name) and made.output.space == "unique"
+                and (made.site, made.block) == (op.site, op.block))
+
+    def _settle(self):
+        """Ghidra drops a value that nothing reads. So a value with one possible read is what that read means."""
+        waiting, used = defaultdict(lambda: (0, None)), set()
+        for read, value in self.newest.items():
+            made = value is not None and value >= 0
+            older = self.older[value] if made else None
+            if read in self.unmatched:
+                if made:
+                    waiting[value] = (waiting[value][0] + 2, None)
+            elif made and (older is None or self.ops[value].output.tied or self._own_address(value, read)
+                           or self._outside(older, read)) or value in (None, _ENTRY):
+                self.settled[read] = value
+                used.add(value)
+            elif made:
+                waiting[value] = (waiting[value][0] + 1, read)
+        for value in reversed(self.older):
+            count, read = waiting[value]
+            if count == 1 and value not in used and _key(self.ops[value].output) not in self.barred:
+                self.settled[read] = value
+                count = 0
+            older = self.older[value]
+            if count and older is not None and older >= 0:
+                waiting[older] = (waiting[older][0] + count, read)
+
+    def _find(self, value):
+        while self.variable.setdefault(value, value) != value:
+            self.variable[value] = value = self.variable[self.variable[value]]
+        return value
+
+    def _unite(self):
+        """To Ghidra, a join and its inputs are one variable. So a new value of it ends the old one."""
+        for read, value in self.settled.items():
+            k = read[0]
+            if value is not None and self.ops[k].name in ("MULTIEQUAL", "INDIRECT"):
+                name = value if value >= 0 else read[2] if len(read) == 3 else _key(self.ops[k].inputs[read[1]])
+                self.variable[self._find(name)] = self._find(k)
+
+    def sources(self, read):
+        """The operations that can have made this value, _ENTRY for the value on entry, None for unknown."""
+        if read in self.settled:
+            return [self.settled[read]]
+        value, k = self.newest[read], read[0]
+        key = read[2] if len(read) == 3 else _key(self.ops[k].inputs[read[1]])
+        found, gone = [], set()
+        for _ in range(_KEPT):
+            self.work.spend()
+            if value is not None and self._outside(value, read):
+                value = None
+            if value is None or value == _ANYWHERE:
+                break
+            variable = self._find(value if value >= 0 else key)
+            if variable not in gone:
+                gone.add(variable)
+                found.append(value)
+            value = None if value == _ENTRY else self.older[value]
+        else:
+            return found + [None]
+        if value == _ANYWHERE:
+            rest = [v for v in self.all[key][:2 * _KEPT] if v not in found]
+            entry = self._entry(key)
+            found += rest[:_KEPT] + [entry] * (entry is not None)
+            if len(rest) > _KEPT:
+                found.append(None)
+        return found or [None]
+
+
+# What a value points at
+
+def _signed(value, size=8):
+    bits = 8 * max(1, min(size, 8))
+    value &= (1 << bits) - 1
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def _place(base, offset, varying, certain):
+    if base == _GLOBAL:
+        offset &= (1 << 64) - 1
+    elif offset is not None:
+        offset = _signed(offset)
+    return _Place(base, offset, varying, certain)
+
+
+class _Values:
+    """The places that every 8-byte value can point at."""
+
+    def __init__(self, ops, blocks, memory, parameters, work):
+        self.ops, self.memory, self.work = ops, sorted(memory), work
+        self.readings = _Readings(ops, blocks, parameters, work)
+        self.made, self.sources, self.full = {}, {}, set()
+        self._solve()
+
+    def _solve(self):
+        rank = {block: n for n, block in enumerate(self.readings.order)}
+        order = sorted((k for k, op in enumerate(self.ops) if op.output and _tracked(op.output)),
+                       key=lambda k: (rank[self.ops[k].block], k))
+        position = {k: n for n, k in enumerate(order)}
+        readers = defaultdict(set)
+        for read in self.readings.newest:
+            self.sources[read] = self.readings.sources(read)
+            for value in self.sources[read]:
+                if value is not None and value >= 0 and read[0] in position:
+                    readers[value].add(position[read[0]])
+        queue = list(range(len(order)))
+        queued = set(queue)
+        while queue:
+            n = heappop(queue)
+            queued.discard(n)
+            k = order[n]
+            new = self._merge(k, self.make(k))
+            if new != self.made.get(k):
+                self.made[k] = new
+                self.work.spend(len(readers[k]))
+                for reader in readers[k] - queued:
+                    queued.add(reader)
+                    heappush(queue, reader)
+
+    def _merge(self, k, new):
+        """Add places to a value. A base that comes back with another offset is a step of a loop."""
+        self.work.spend(1 + len(new))
+        places = {(p.base, p.offset): p for p in self.made.get(k, ())}
+        known = {base for base, _ in places}
+        for p in new:
+            same = places.get((p.base, p.offset))
+            if same:
+                places[p.base, p.offset] = p._replace(varying=p.varying or same.varying,
+                                                      certain=p.certain and same.certain)
+            elif p.base not in known:
+                places[p.base, p.offset] = p
+            else:
+                for key, q in places.items():
+                    if q.base == p.base:
+                        places[key] = q._replace(varying=True, certain=q.certain and p.certain)
+        if len(places) > _KEPT:
+            self.full.add(k)
+        return _NOTHING if k in self.full else frozenset(places.values())
+
+    def _look(self, node, read):
+        """The places that one input can point at."""
+        if node is None:
+            return _NOTHING
+        if node.space == "const":
+            return frozenset({_Place(_NUMBER, _signed(node.offset, node.size), False, True)})
+        if node.size != 8:
+            return _NOTHING
+        if node.space == "ram":
+            return frozenset({_Place(("loaded", (_GLOBAL, node.offset)), 0, False, True)})
+        found = []
+        for value in self.sources[read]:
+            if value == _ENTRY:
+                base = _STACK if node.offset == _STACK_POINTER else ("parameter", _ARGUMENTS.index(node.offset))
+                found.append(frozenset({_Place(base, 0, False, True)}))
+            elif value is None:
+                found.append(_NOTHING)
+            elif value in self.made:
+                found.append(self.made[value])
+        if len(found) == 1 and len(self.sources[read]) == 1 and read not in self.readings.unmatched:
+            return found[0]
+        places = defaultdict(list)
+        for p in chain.from_iterable(found):
+            places[p.base, p.offset].append(p)
+        sure = len(places) == 1 and len(found) == len(self.sources[read]) and read not in self.readings.unmatched
+        return frozenset(_Place(*place, any(p.varying for p in same), sure and all(p.certain for p in same))
+                         for place, same in places.items())
+
+    def read(self, k, n):
+        return self._look(self.ops[k].inputs[n], (k, n))
+
+    def make(self, k):
+        """The places that the result of an operation can point at."""
+        op = self.ops[k]
+        if op.name in ("COPY", "CAST"):
+            return self.read(k, 0)
+        if op.name == "MULTIEQUAL":
+            self.work.spend(len(self.readings.joins[k]))
+            return frozenset().union(*(self._look(*way) for way in self.readings.joins[k]))
+        if op.name == "INDIRECT":           # A call or a store may have changed it.
+            return frozenset(p._replace(certain=False) for p in _NOTHING | self.read(k, 0))
+        if op.name == "PTRSUB" and op.inputs[0].space == "const" and op.inputs[0].offset == 0:
+            return frozenset({_place(_GLOBAL, op.inputs[1].offset, False, True)})
+        if op.name in ("PTRSUB", "INT_ADD", "INT_SUB"):
+            return self._add(self.read(k, 0), self.read(k, 1), op.name)
+        if op.name == "PTRADD":
+            index, scale = op.inputs[1], op.inputs[2]
+            step = _SCALAR
+            if index.space == scale.space == "const":
+                step = {_Place(_NUMBER, _signed(index.offset, index.size) * scale.offset, False, True)}
+            return self._add(self.read(k, 0), step, op.name)
+        if op.name == "LOAD":
+            return frozenset(self._loaded(op.site, p) for p in self.pointers(k, 1))
+        if op.name in ("CALL", "CALLIND"):
+            return frozenset({_Place(("result", _callee(op), op.site), 0, False, True)})
+        return _SCALAR if op.name in _ARITHMETIC else _NOTHING
+
+    def _loaded(self, site, place):
+        named = place.base[0] not in ("loaded", "unknown") and not place.varying
+        return _Place(("loaded", (place.base, place.offset) if named else site), 0, False, place.certain)
+
+    def _add(self, left, right, name):
+        found = set()
+        for p, q in product(left, right):
+            self.work.spend()
+            varying, certain = p.varying or q.varying, p.certain and q.certain
+            if name == "INT_ADD" and p.base == _NUMBER:
+                p, q = q, p
+            if q.base == _NUMBER and p.base not in (_UNKNOWN, _INDEX):
+                offset = p.offset + (-q.offset if name == "INT_SUB" else q.offset)
+                # In an untyped sum, either side can be the address: pointer + offset or index + table.
+                table = name == "INT_ADD" and p.base not in (_NUMBER, _STACK, _GLOBAL) and self.mapped(q.offset)
+                found.add(_place(p.base, offset, varying, certain and not table))
+                if table:
+                    found.add(_place(_GLOBAL, q.offset, True, False))
+            elif q.base == _NUMBER and self.mapped(q.offset) and name == "INT_ADD":
+                found.add(_place(_NUMBER, q.offset, True, certain and p.base == _INDEX))
+                found |= _NOTHING if p.base == _UNKNOWN else set()
+            elif q.base in (_NUMBER, _INDEX):
+                found.add(p._replace(varying=True, certain=certain))
+            elif p.base == _INDEX and name == "INT_ADD":
+                found.add(q._replace(varying=True, certain=certain))
+            elif name == "INT_SUB":         # A distance, unless the right side is a plain number.
+                found |= _SCALAR | {p._replace(varying=True, certain=False)}
+            else:
+                found |= {p._replace(varying=True, certain=False), q._replace(varying=True, certain=False)}
+        return frozenset(found)
+
+    def mapped(self, address):
+        k = bisect_right(self.memory, (address, 1 << 64)) - 1
+        return address > 0 and k >= 0 and address <= self.memory[k][1]
+
+    def pointers(self, k, n):
+        """Where a load or a store goes. Its address is an address, so a number in the program counts."""
+        for p in self.read(k, n):
+            if p.base == _NUMBER and self.mapped(p.offset):
+                yield p._replace(base=_GLOBAL)
+            else:
+                yield _Place(_UNKNOWN, None, False, p.certain) if p.base in (_NUMBER, _INDEX, _UNKNOWN) else p
+
+    def handed(self, k, n):
+        """The addresses that an input can be. A plain number in the program may be only a number."""
+        if self.ops[k].inputs[n].size != 8:
+            return
+        yield from self.addresses(self.read(k, n))
+
+    def addresses(self, places):
+        for p in places:
+            if p.base == _NUMBER and self.mapped(p.offset):
+                yield p._replace(base=_GLOBAL, certain=False)
+            elif p.base not in (_NUMBER, _INDEX, _UNKNOWN):
+                yield p
+
+
+def _callee(op):
+    return op.inputs[0].offset if op.name == "CALL" and op.inputs[0].space == "ram" else None
+
+
+def read(reply, memory, parameters=len(_ARGUMENTS)):
+    """Result of one get_function_pcode reply. memory is the program's blocks as (first, last) addresses.
+
+    parameters is the number of parameters in the function's signature. The reply does not say it.
+    Without it, a register that can carry an argument is taken to carry one, which adds readings.
+    A bitfield write is a read and a write of the same place. Raises ProtocolError with INVALID_PCODE
+    for a reply that is not whole, and with PCODE_TOO_LARGE when the reader gives up.
+    """
+    work = _Work()
+    ops, blocks = _parse(reply)
+    values = _Values(ops, blocks, memory, parameters, work)
+    accesses, addresses = [], []
+
+    def access(op, places, width, kind):
+        accesses.extend(Access(op.site, p.base, p.offset, width, kind, p.varying, p.certain)
+                        for p in sorted(places, key=repr))
+
+    def address(op, use, places, callee=None, argument=None):
+        addresses.extend(Address(op.site, use, callee, argument, *p) for p in sorted(places, key=repr))
+
+    for k, op in enumerate(ops):
+        name, output = op.name, op.output
+        if name in ("MULTIEQUAL", "INDIRECT") or name == "COPY" and output and op.inputs[0][:3] == output[:3]:
+            continue        # Ghidra's bookkeeping. The program does nothing here.
+        for node in op.inputs[name in ("CALL", "BRANCH", "CBRANCH"):]:
+            if node.space == "ram":
+                access(op, [_Place(_GLOBAL, node.offset, False, True)], node.size, "read")
+        if name == "LOAD" and output:
+            access(op, values.pointers(k, 1), output.size, "read")
+        elif name == "STORE":
+            access(op, values.pointers(k, 1), op.inputs[2].size, "write")
+            address(op, "stored", values.handed(k, 2))
+        elif name in ("CALL", "CALLIND"):
+            for n in range(1, len(op.inputs)):
+                address(op, "passed", values.handed(k, n), _callee(op), n - 1)
+        elif name == "RETURN":
+            for n in range(1, len(op.inputs)):
+                address(op, "returned", values.handed(k, n))
+        if output and output.space == "ram":
+            access(op, [_Place(_GLOBAL, output.offset, False, True)], output.size, "write")
+            if output.size == 8:
+                address(op, "stored", values.addresses(values.make(k)))
+        work.spend(len(op.inputs))
+    return Result(list(dict.fromkeys(accesses)), list(dict.fromkeys(addresses)))
