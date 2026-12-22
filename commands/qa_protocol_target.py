@@ -225,13 +225,17 @@ def cleanup(job: str = "") -> list[str]:
                 continue
             if held:
                 continue
-            if lock.is_file():
-                role = labels.get(f"{LABEL}.role", "")
-                output_end(facts["Id"], lock.parent / f"log-left-{role}.txt")
-                _add_line(lock.parent / handshake.STARTS_NAME, event="removed_after_a_kill", role=role,
-                          was_running=facts["State"]["Running"], exit_code=facts["State"]["ExitCode"], oom=facts["State"]["OOMKilled"])
-            remove(facts["Id"])
-            print(f"qa-protocol: removed {name}, which a killed command left", file=sys.stderr)
+            try:
+                if lock.is_file():
+                    role = labels.get(f"{LABEL}.role", "")
+                    output_end(facts["Id"], lock.parent / f"log-left-{role}.txt")
+                    _add_line(lock.parent / handshake.STARTS_NAME, event="removed_after_a_kill", role=role,
+                              was_running=facts["State"]["Running"], exit_code=facts["State"]["ExitCode"], oom=facts["State"]["OOMKilled"])
+                remove(facts["Id"])
+            except (ValueError, OSError) as exc:
+                left.append(f"{name}: {exc}")
+                continue
+            print(f"qa-protocol: removed {name}, which a killed command left. What it knew is in {lock.parent.parent}", file=sys.stderr)
             found = True
         # An engine call of a killed command can still finish: look again until nothing is found.
         time.sleep(0.5 if found else 0)
@@ -258,7 +262,7 @@ class Runner:
         self.logs = 0
         self.kill_at = float("inf")
         self.why_killed = ""
-        self.killed = self.cancelled = False
+        self.made = self.killed = self.cancelled = False
         self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
                                       "error_code": "", "error": ""}
         self.facts: dict[str, Any] = {}
@@ -275,10 +279,11 @@ class Runner:
         except FileExistsError:
             raise qa_tools.QAToolError("PRIVATE_DIR_EXISTS", f"{self.private} is there already: another command uses it, or one "
                                        "was killed and left what it knew of its target there. Look at it, then delete it") from None
+        self.made = True
         for name in (handshake.RUNNER_DIR, handshake.FUZZER_DIR):
             (self.private / name).mkdir()
         try:
-            self.lock = handshake.take_lock(self.dir / handshake.LOCK_NAME)
+            self.lock = handshake.take_lock(self.dir / handshake.LOCK_NAME)  # until this process ends
         except OSError as exc:
             raise qa_tools.QAToolError("LOCK_UNAVAILABLE", f"The file system of {self.private} has no locks ({exc.strerror}), so the "
                                        "fuzzer could not tell whether this command still runs") from exc
@@ -363,7 +368,7 @@ class Runner:
             mounts.append((self.args.heartbeat_file, "/heartbeat.jsonl", "rw"))
             words += ["--heartbeat-file", "/heartbeat.jsonl"]
         container = docker(
-            "create", *self._own("fuzzer"), "--network", f"container:{self.ids['holder']}", "--user", f"{os.getuid()}:{os.getgid()}",
+            "create", *self._own("fuzzer"), "--init", "--network", f"container:{self.ids['holder']}", "--user", f"{os.getuid()}:{os.getgid()}",
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "-e", f"JOB_ID={self.fuzzer.job_id}",
             *(word for source, place, mode in mounts for word in (
                 "--mount", f"type=bind,source={source.resolve()},target={place}" + (",readonly" if mode == "ro" else ""))),
@@ -514,33 +519,48 @@ class Runner:
 
     def finish(self, error: qa_tools.QAToolError | None) -> int:
         """Remove what is left in order: fuzzer, target, holder. Returns the exit code of the job."""
-        left, code = [], 1
-        found = inspect(self.ids["fuzzer"]) if "fuzzer" in self.ids else []
+        left, code, how = [], 1, "it was removed by something else"
+        found = inspect(self.ids["fuzzer"]) if "fuzzer" in self.waits else []
         if found:
-            state = found[0]["State"]
-            code = state["ExitCode"]
-            subprocess.run(["docker", "logs", self.ids["fuzzer"]], stdin=subprocess.DEVNULL, check=False)
-            if error is None and not all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json")):
-                died = "The fuzzer's container ended before it wrote its report" + (", out of memory" if state["OOMKilled"] else "")
-                error = (qa_tools.QAToolError("FUZZER_STUCK", self.why_killed) if self.killed else
-                         qa_tools.QAToolError("FUZZER_DIED", f"{died} (exit code {code})"))
+            code = found[0]["State"]["ExitCode"]
+            how = "out of memory" if found[0]["State"]["OOMKilled"] else f"exit code {code}"
+            subprocess.run(["docker", "logs", self.ids["fuzzer"]], stdin=subprocess.DEVNULL, start_new_session=True, check=False)
+        reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
+        if error is None and not reported:
+            if self.killed:
+                error = qa_tools.QAToolError("FUZZER_STUCK", self.why_killed)
+            elif self.cancelled and ("fuzzer" not in self.waits or code == 128 + signal.SIGTERM):
+                error = qa_tools.QAToolError("CANCELLED", "Stopped before the campaign began")
+            else:
+                error = qa_tools.QAToolError("FUZZER_DIED", f"The fuzzer's container ended before it wrote its report ({how})")
+        # The fuzzer has not seen how this target ends.
+        unseen = reported and "target" in self.ids
         for role in ROLES:
             try:
                 if role == "target":
                     self.end_target(stop=True)
                 elif role in self.ids:
                     remove(self.ids[role])
-                    self.ids.pop(role)
-            except (qa_tools.QAToolError, OSError) as exc:
+            except (ValueError, OSError) as exc:
                 left.append(f"{role}: {exc}")
+        try:
+            # An engine call that was given up can still have made a container.
+            for container in docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock={self.dir / handshake.LOCK_NAME}").split():
+                remove(container)
+        except (ValueError, OSError) as exc:
+            left.append(str(exc))
         if error is not None:
-            self.report(error)
+            if reported:  # its findings count more than this error
+                print(f"qa-protocol: {error}", file=sys.stderr)
+            else:
+                self.report(error)
         if left:
-            print(f"qa-protocol: containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes "
-                  f"them. What is known of the target is in {self.private}", file=sys.stderr)
-            return 1
-        shutil.rmtree(self.private)
-        return 1 if error is not None else code
+            print(f"qa-protocol: containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes them", file=sys.stderr)
+        if left or unseen:
+            print(f"qa-protocol: what is known of the target is in {self.private}", file=sys.stderr)
+        else:
+            shutil.rmtree(self.private)
+        return 1 if left or error is not None else code
 
     def report(self, error: qa_tools.QAToolError) -> None:
         """The report of a job whose fuzzer cannot write one."""
@@ -550,10 +570,9 @@ class Runner:
         print(f"qa-protocol: {message}", file=sys.stderr)
         results = self.artifacts / "results/protocol-fuzzing"
         results.mkdir(parents=True, exist_ok=True)
-        target = results / "raw/target"
-        if not target.exists():
-            target.parent.mkdir(exist_ok=True)
-            qa_protocol_watch.TargetClient(self.private).copy_evidence(target)
+        (results / "raw").mkdir(exist_ok=True)
+        shutil.rmtree(results / "raw/target", ignore_errors=True)  # the fuzzer can have died while it made this copy
+        qa_protocol_watch.TargetClient(self.private).copy_evidence(results / "raw/target")
         common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "status": "error", "stage": "protocol-fuzzing"}
         qa_tools.write_json_atomic(results / "tool-result.json", {
             **common, "target": self.fuzzer.protocol, "findings": [],
@@ -575,28 +594,27 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
     qa_protocol._validate_run_args(fuzzer)
     runner = Runner(args, fuzzer, fuzzer_words, target_line.read(line_words, docker))
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(number, runner.cancel)
+        if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
+            signal.signal(number, runner.cancel)
     error = None
     try:
         runner.prepare()
     except (ValueError, OSError):
         # Nothing runs yet, and the job directory is as it was.
-        if hasattr(runner, "lock"):
+        if runner.made:
             shutil.rmtree(runner.private)
         raise
     try:
         runner.start_holder()
         # A trial: a line that SPT cannot take over is refused before the fuzzer starts.
         runner.create_target()
-        remove(runner.ids.pop("target"), runner.volumes)
+        runner.end_target(stop=False)
         runner.put()
         if not runner.cancelled:
             runner.start_fuzzer()
             runner.serve()
-    except (ValueError, OSError) as exc:
-        error = exc if isinstance(exc, qa_tools.QAToolError) else qa_tools.QAToolError("TARGET_RUNNER_FAILED", str(exc))
-    if runner.cancelled and "fuzzer" not in runner.ids and error is None:
-        error = qa_tools.QAToolError("CANCELLED", "Stopped before the campaign began")
+    except Exception as exc:  # noqa: BLE001 - whatever it was, the containers have to go
+        error = exc if isinstance(exc, qa_tools.QAToolError) else qa_tools.QAToolError("TARGET_RUNNER_FAILED", f"{type(exc).__name__}: {exc}")
     return runner.finish(error)
 
 

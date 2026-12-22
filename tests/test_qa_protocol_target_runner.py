@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -95,7 +96,10 @@ def create(words):
     while words and words[0].startswith("-"):
         name, equals, value = words.pop(0).lstrip("-").partition("=")
         options.append((name, value if equals else "true" if name in line.NO_VALUE else words.pop(0)))
-    print(make(options, words[0], words[1:]))
+    made = make(options, words[0], words[1:])
+    if any(value == "spt.qa-target.role=target" for _name, value in options):
+        time.sleep(plan.get("slow_create", 0))
+    print(made)
 
 if args[0] == "_play":
     path = C / args[1]
@@ -130,8 +134,9 @@ elif key == "volume inspect":
 elif key == "volume ls":
     print("\n".join(plan.get("left_volumes", [])))
 elif args[0] == "ps":
-    wanted = args[-1].removeprefix("label=")
-    print("\n".join(p.name for p in C.iterdir() if wanted in json.loads((p / "facts.json").read_text())["Config"]["Labels"]))
+    key, equals, value = args[-1].removeprefix("label=").partition("=")
+    labels = {p.name: json.loads((p / "facts.json").read_text())["Config"]["Labels"] for p in C.iterdir()}
+    print("\n".join(name for name, has in labels.items() if key in has and (not equals or has[key] == value)))
 elif args[0] == "create":
     create(args[1:])
 elif args[0] == "start":
@@ -195,7 +200,8 @@ def ask(want, why="schedule"):
 
 def target():
     for path in (HOME / "containers").iterdir():
-        if json.loads((path / "facts.json").read_text())["Config"]["Labels"].get("spt.qa-target.role") == ROLE:
+        labels = json.loads((path / "facts.json").read_text())["Config"]["Labels"]
+        if (labels.get("spt.qa-target.job"), labels.get("spt.qa-target.role")) == ("unit-job", ROLE):
             return path
 
 ROLE = "target"
@@ -206,7 +212,9 @@ def die(code, oom=False):
     os.rename(path / "new", path / "exit")
 
 def until(state):
+    deadline = time.monotonic() + 20
     while client.state()["state"] != state:
+        assert time.monotonic() < deadline, client.state()
         time.sleep(0.005)
     return client.state()
 
@@ -282,6 +290,7 @@ def bench(tmp_path, monkeypatch):
     before = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     old_mask = os.umask(0o022)
     yield Bench(tmp_path, monkeypatch)
+    shutil.rmtree(tmp_path / "docker/containers")  # ends every stand-in that still waits for one
     os.umask(old_mask)
     for number, handler in before.items():
         signal.signal(number, handler)
@@ -384,8 +393,8 @@ def test_a_fuzzer_that_dies_gets_its_report_from_the_host_command(bench, oom, tm
     code = bench.run('ask("reset", "first_start")\ndie(134)\nuntil("exited")\nask("reset")\nos.kill(os.getpid(), 9)\n',
                      "--heartbeat-file", str(tmp_path / "hb"), "--state-dir", str(tmp_path / "state"), "--resume")
     report = bench.report()
-    assert code == 1 and report["error_code"] == "FUZZER_DIED" and "exit code 137" in report["message"]
-    assert ("out of memory" in report["message"]) is oom and "ended by itself: 1." in report["message"] and "--resume" in report["message"]
+    assert code == 1 and report["error_code"] == "FUZZER_DIED" and ("out of memory" if oom else "exit code 137") in report["message"]
+    assert "ended by itself: 1." in report["message"] and "--resume" in report["message"]
     assert report["target_container"]["starts"] == 2 and bench.left() == [] and not bench.private.exists()
     listed = {entry["path"] for entry in json.loads((bench.out / "manifest.json").read_bytes())["artifacts"]}
     assert {"job-report.json", "results/protocol-fuzzing/tool-result.json", "results/protocol-fuzzing/raw/target/starts.jsonl",
@@ -503,6 +512,49 @@ report()
 '''
     assert bench.run(play) == 0, (bench.home / "play.log").read_text()
     assert bench.report()["ends"] == {"target-died-exit-3": 1}
+
+
+def test_a_stop_before_the_fuzzer_runs_starts_nothing_more(bench, monkeypatch):
+    start = qpt.Runner.start_holder
+    monkeypatch.setattr(qpt.Runner, "start_holder", lambda self: (start(self), self.cancel(signal.SIGTERM, None)))
+    assert bench.run("") == 1 and bench.report()["error_code"] == "CANCELLED"
+    assert bench.left() == [] and len(bench.calls("start")) == 1
+
+
+def test_a_signal_that_is_ignored_stays_ignored(bench):
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # as nohup does
+    assert bench.run('os.kill(os.getppid(), 0)\nask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 0
+    assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN and callable(signal.getsignal(signal.SIGTERM))
+
+
+def test_a_target_that_outlives_the_fuzzers_report_is_not_forgotten(bench, capfd):
+    assert bench.run('ask("reset", "first_start")\nreport()\n') == 0
+    assert bench.left() == [] and str(bench.private) in capfd.readouterr().err
+    assert [event["event"] for event in bench.events(bench.private / "runner")] == ["start", "end"]
+
+
+def test_an_error_of_the_host_command_does_not_replace_the_fuzzers_report(bench, monkeypatch, capfd):
+    serve = qpt.Runner.serve
+
+    def _then_fails(self):
+        serve(self)
+        raise qpt.EngineError("DOCKER_TIMEOUT", "docker inspect did not end")
+
+    monkeypatch.setattr(qpt.Runner, "serve", _then_fails)
+    assert bench.run(GO_ON) == 1
+    assert bench.report()["starts"] == 3 and "docker inspect did not end" in capfd.readouterr().err and bench.left() == []
+
+
+def test_an_engine_that_answers_strangely_leaves_nothing(bench, monkeypatch):
+    monkeypatch.setattr(qpt, "check_target", lambda *_: {}["Init"])
+    assert bench.run("") == 1 and bench.report()["error_code"] == "TARGET_RUNNER_FAILED" and "KeyError" in bench.report()["message"]
+    assert bench.left() == []
+
+
+def test_a_container_that_a_given_up_call_still_made_goes_too(bench, monkeypatch):
+    monkeypatch.setattr(qpt, "START_SECONDS", 1)
+    bench.save(slow_create=3)
+    assert bench.run("") == 1 and bench.report()["error_code"] == "DOCKER_TIMEOUT" and bench.left() == []
 
 
 # ---- refused before anything runs ----
@@ -685,6 +737,15 @@ def test_a_new_job_cleans_up_first_and_leaves_a_live_one_alone(bench):
     assert bench.run(GO_ON) == 0
     assert bench.left() == ["live-fuzzer", "live-holder", "live-target", "lost-target", "users-own"]
     os.close(bench.lock)
+
+
+def test_a_container_that_cannot_be_removed_does_not_stop_the_others(bench, monkeypatch, capfd):
+    monkeypatch.setattr(qpt, "REMOVE_SECONDS", 0.2)
+    _dead_and_live(bench)
+    os.close(bench.lock)
+    bench.save(stuck=["target"])
+    assert qpt.main(["cleanup"]) == 1
+    assert bench.left() == ["dead-target", "live-target", "lost-target", "users-own"] and "does not remove" in capfd.readouterr().out
 
 
 def test_a_command_that_is_killed_is_cleaned_up_after(bench):
