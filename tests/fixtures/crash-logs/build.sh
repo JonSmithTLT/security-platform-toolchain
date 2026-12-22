@@ -162,3 +162,16 @@ run_gdb gdb-2 n bt /src/bin/values_plain n
 run_gdb gdb-1 c bt /src/bin/values_plain c
 run_gdb gdb-1 thread-null bt /src/bin/gcc_plain thread-null
 run_gdb gdb-threads thread-null 'thread apply all bt' /src/bin/gcc_plain thread-null
+
+# Colour codes.
+keep color leak-small env ASAN_OPTIONS=detect_leaks=1:color=always /src/bin/gcc_fixed leak-small
+keep color race-fast-slow env TSAN_OPTIONS=color=always setarch x86_64 -R /src/bin/gcc_tsan race-fast-slow
+keep color o "${replay[@]}" UBSAN_OPTIONS=abort_on_error=1:print_stacktrace=1:color=always /src/bin/values_clang o
+sed -i 's/\x1b/\\e/g' /out/color.txt # a file of the repository has no control characters
+
+# UBSan prints no stack and stops the program: the only stack is in ASan's report of the abort. Then the same under gdb.
+keep gcc-quiet-stop total "${replay[@]}" UBSAN_OPTIONS=abort_on_error=1 /src/bin/total_gcc
+clang -g -O1 -DWITH_MAIN -fsanitize=undefined -fno-sanitize-recover=undefined total.c -o /src/bin/total_clang
+export UBSAN_OPTIONS=abort_on_error=1:print_stacktrace=1
+run_gdb gdb-stop total bt /src/bin/total_ubsan
+run_gdb gdb-stop-clang total bt /src/bin/total_clang

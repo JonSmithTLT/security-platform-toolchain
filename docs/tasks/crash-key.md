@@ -23,6 +23,8 @@ kind, top frame, source line and crash key.
 - A log over 16 MiB is read at both ends: the first 16 MiB and the last 1 MiB. `limitations` says so.
 - `line` is the line of `raw/crash.log`, which holds what was read of the log. In the `crash-triage` image
   `raw/sanitizer.log` is the whole log.
+- The text of the log is trusted. If your program prints a whole sanitizer report, for example from a file it reads,
+  that report is listed too and can become the main one.
 
 ## The crash key
 
@@ -110,6 +112,7 @@ differ between two runs of one bug. Never compare them with a crash key.
 Their values change in these cases only:
 
 - **Logs with libFuzzer's status lines** (`#2	INITED cov: 5`). These lines counted as frames.
+- **Logs with colour codes** (`color=always`). The codes hid frames and are now left out.
 - **The `crash-triage` image.** It kept no frames for UBSan, ThreadSanitizer, MemorySanitizer and Valgrind, and called a
   double free `attempting`. It now uses the code of `triage-log`.
 

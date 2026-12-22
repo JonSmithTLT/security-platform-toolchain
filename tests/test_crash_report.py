@@ -32,7 +32,8 @@ def _logs() -> dict[str, bytes]:
     """The logs by "build/case". A line ">>> case" starts each log in the file of its build."""
     logs = {}
     for path in sorted(FIXTURES.glob("*.txt")):
-        parts = re.split(rb"^>>> (\S+)\n", path.read_bytes(), flags=re.M)
+        text = path.read_bytes().replace(rb"\e[", b"\x1b[")  # see README.md there
+        parts = re.split(rb"^>>> (\S+)\n", text, flags=re.M)
         logs.update({f"{path.stem}/{name.decode()}": log for name, log in zip(parts[1::2], parts[2::2])})
     return logs
 
@@ -158,18 +159,18 @@ def test_golden_keys():
     # Every value and every reason of the sample logs in one number.
     everything = json.dumps({name: REPORTS[name]["crash_key"] for name in sorted(REPORTS)}, sort_keys=True)
     assert hashlib.sha256(everything.encode()).hexdigest() == (
-        "8e6571030a16d19432327d96f2f48b2da50403db53e1ee8156f2f813ab3b15c2"
+        "66ca38e4b23c0829504db2a2ae72bfc6b320918460960bb1f3613a1113fce222"
     )
 
 
 def test_the_old_hashes_keep_their_values():
-    # The number comes from the code before crash_report.py. One log has libFuzzer's status lines, which that
-    # code took for frames.
-    names = [name for name in sorted(LOGS) if not re.search(rb"^#\d+\t\w", LOGS[name], re.M)]
-    assert set(LOGS) - set(names) == {"campaign/found"}
+    # The number comes from the code before crash_report.py. That code took libFuzzer's status lines for frames, and
+    # did not see frames behind colour codes.
+    names = [name for name in sorted(LOGS) if not re.search(rb"^#\d+\t\w|\x1b", LOGS[name], re.M)]
+    assert set(LOGS) - set(names) == {"campaign/found", "color/leak-small", "color/race-fast-slow", "color/o"}
     old = [[name, *(REPORTS[name][field] for field in ("stack_hash", "dedup_hash", "similarity_key"))] for name in names]
     assert hashlib.sha256(json.dumps(old).encode()).hexdigest() == (
-        "d287f4da6fc1173a4242c27631aa694bc32280dfa80abf57f23feaa04a8bc121"
+        "b2576cd1f49a0682cc0260c9b5ec59e1efeb8fc5ce16ab6c860b7df7dd157a88"
     )
     assert REPORTS["gcc-fixed/visit3"]["similarity_key"].startswith("asan:heap-buffer-overflow:#0 0x")
     free = _asan("drop /a.c:3", head="attempting free on address which was not malloc()-ed: 0x1")
@@ -344,6 +345,46 @@ def test_status_lines_of_libfuzzer_are_not_frames():
     assert crash_report.parse_log(b"ERROR: AddressSanitizer: x\n  #0 sample /a.c:4:3\n")["source_location"] == "/a.c:4:3"
 
 
+def test_colour_codes_do_not_hide_a_report():
+    for name, plain in (("color/leak-small", "gcc-leaks/leak-small"), ("color/race-fast-slow", "gcc-tsan/race-fast-slow"),
+                        ("color/o", "clang-ubsan/o")):
+        assert b"\x1b[1m" in LOGS[name]
+        assert REPORTS[name]["crash_key"] == REPORTS[plain]["crash_key"]
+        assert REPORTS[name]["crash_key"]["value"] and "\x1b" not in json.dumps(REPORTS[name])
+
+
+def test_numbered_lines_of_the_program_are_not_frames():
+    # GCC 8.5's UBSan prints no last line, so what the program prints next could belong to its report.
+    head = "/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n"
+    for printed in ("#1 widget\n#2 widget\n", "#0 widget\n#1 widget\n"):
+        report = crash_report.parse_log((head % 1 + printed + head % 5 + printed).encode())
+        assert [event["crash_key"]["basis"] for event in report["events"]] == ["location", "location"]
+        report = crash_report.parse_log((head % 1 + "    #0 0x1 in load /a.c:1\n" + printed.replace("#1", "#7")).encode())
+        assert report["crash_key"]["stacks"] == [["load"]]
+        assert report["events"][0]["frame_count"] == 1
+    # A line between the heading and the stack, and one inside the stack.
+    log = _asan("load /a.c:1", "save /a.c:2").decode().split("\n")
+    log = "\n".join([log[0], "#7 item done", log[1], "#9 item done", *log[2:]])
+    report = crash_report.parse_log(log.encode())
+    assert (report["crash_key"]["stacks"], report["top_frame"]) == ([["load", "save"]], "#0 0x1 in load /a.c:1")
+    event = report["events"][0]
+    assert report["frames"][event["frame_start"]] == report["top_frame"]
+    assert report["frames"][event["frame_start"] + event["frame_count"] - 1] == "#1 0x2 in save /a.c:2"
+
+
+def test_the_line_of_a_report_is_the_line_of_the_file():
+    for noise in ("1%\r2%\r3%\n", "a\fb\vc\n", "a\x85b\u2028c\u2029d\x1ce\n", "a\r\n"):
+        log = noise.encode() * 3 + _asan("load /a.c:3")
+        report = crash_report.parse_log(log)
+        assert report["events"][0]["line"] == 4, noise
+        assert report["crash_key"]["stacks"] == [["load"]]
+    # A report may start in the middle of such a line.
+    report = crash_report.parse_log(b"1%\r" + _asan("load /a.c:3").replace(b"\n", b"\r\n"))
+    assert (report["events"][0]["line"], report["top_frame"]) == (1, "#0 0x1 in load /a.c:3")
+    report = crash_report.parse_log(b"1%\r/a.c:1:2: runtime error: division by zero\n")
+    assert report["events"][0]["source_location"] == "/a.c:1:2"
+
+
 def test_the_main_report_is_the_one_that_stopped_the_program():
     for name, tool, crash_type in (("gcc-ubsan/oP", "asan", "heap-buffer-overflow"), ("gcc-ubsan/oF", "asan", "heap-use-after-free")):
         report = REPORTS[name]
@@ -379,6 +420,28 @@ def test_a_sanitizer_that_stops_the_program_is_not_a_second_bug(build):
     assert report["sanitizer"] == "ubsan" and report["crash_type"].startswith("signed integer overflow")
     if build != "gcc-ubsan-only":
         assert b"ABRT" in LOGS[f"{build}/total"] or b"deadly signal" in LOGS[f"{build}/total"]
+
+
+@pytest.mark.parametrize("name", ["gcc-quiet-stop/total", "gdb-stop/total", "gdb-stop-clang/total"])
+def test_a_stack_of_the_abort_is_the_stack_of_the_report_that_caused_it(name):
+    # UBSan printed no stack in the first log.
+    report = REPORTS[name]
+    assert _events(name) == [("ubsan", "integer-overflow", True, None)]
+    assert report["crash_key"] == REPORTS["gcc-replay/total"]["crash_key"]
+    event = report["events"][0]
+    stack = report["frames"][event["frame_start"]: event["frame_start"] + event["frame_count"]]
+    assert " in total " in report["top_frame"] and stack[0] == report["top_frame"]
+    assert any(" in main " in line for line in stack) and not any("__ubsan_" in line for line in stack)
+
+
+@pytest.mark.parametrize("name", ["fuzz/total", "gdb-stop/total", "gdb-stop-clang/total"])
+def test_libfuzzer_and_gdb_give_a_report_without_a_stack_theirs(name):
+    # Made up: the same logs without UBSan's own stack.
+    log = re.sub(rb"(?:^    #.*\n)+", b"", LOGS[name], count=1, flags=re.M)
+    assert log != LOGS[name]
+    report = crash_report.parse_log(log)
+    assert [(event["tool"], event["fatal"]) for event in report["events"]] == [("ubsan", True)]
+    assert report["crash_key"] == REPORTS[name]["crash_key"]
 
 
 def test_valgrind_reports_a_bad_access_and_the_signal_it_raised_as_one_crash():
@@ -484,6 +547,21 @@ def test_sixteen_mebibytes_of_near_matches_take_seconds(line):
     started = time.monotonic()
     crash_report.parse_log(log)
     assert time.monotonic() - started < 40
+
+
+def test_the_time_for_a_name_grows_evenly_with_its_length():
+    started = time.monotonic()
+    assert len(crash_report.read_name("operator+::" * 100000 + "f /a.c:1")[0]) == 1100001
+    assert time.monotonic() - started < 5
+
+
+def test_the_stack_of_the_main_report_is_read_once():
+    # Every UBSan report is compared with the place where the program failed. Here no frame has one.
+    noise = b"".join(b"/a.c:%d:2: runtime error: x\n" % line for line in range(1, 200))
+    log = noise + _asan(*["std::" + "a<b>::" * 700 + "f (/a+0x1)"] * crash_report.MAX_FRAMES)
+    started = time.monotonic()
+    assert crash_report.parse_log(log)["events_total"] == 200
+    assert time.monotonic() - started < 15
 
 
 def test_a_top_frame_of_sixteen_mebibytes_takes_seconds():

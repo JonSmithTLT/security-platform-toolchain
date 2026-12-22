@@ -8,7 +8,8 @@ how two bugs can look alike.
 - `logs/`: one file for each build. A line `>>> case` starts each log.
 
 A log ends after the report: what the tools print about shadow memory and registers is left out. Of an endless
-recursion, the first 40 frames are kept. Nothing else is changed. Logs that are made up are in the test file, not here.
+recursion, the first 40 frames are kept. In `logs/color.txt` the escape character is written as `\e`. Nothing else is
+changed. Logs that are made up are in the test file, not here.
 
 ## Build the logs again
 

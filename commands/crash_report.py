@@ -23,7 +23,7 @@ import re
 import struct
 import sys
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,7 +47,10 @@ KEY_CYCLE_FUNCTIONS = 8
 # Lines of a log
 # ---------------------------------------------------------------------------
 
-FRAME_RE = re.compile(r"^\s*#\d+\s+")
+# Breaks inside a line of the file: progress output, for example, goes back to its start.
+BREAK_RE = re.compile("[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+COLOR_RE = re.compile(r"\x1b\[[0-9;]*[mK]")
+FRAME_RE = re.compile(r"^\s*#(\d+)\s+")
 FRAME_ZERO_RE = re.compile(r"#0(?!\d)")
 # libFuzzer's progress lines, such as "#2<tab>INITED cov: 5", look like frames but are not.
 STATUS_RE = re.compile(r"^#\d+\t\w")
@@ -226,9 +229,8 @@ def read_name(text: str) -> tuple[str, str]:
         name = name[:mark.start()] if mark else name
         if name in _TYPE_WORDS or not _STRICT_NAME.fullmatch(name):
             return "", rest.strip()
-        for operator in operators[:name.count("\x00")]:
-            name = name.replace("\x00", operator, 1)
-        return name, rest.strip()
+        parts = iter(operators)
+        return re.sub("\x00", lambda _: next(parts), name), rest.strip()
 
     def give_up() -> tuple[str, str]:
         if first is not None and _PLACE.match(first[1]):
@@ -407,7 +409,7 @@ _START_NAMES = {
 _ENTRY_NAMES = {"main", "LLVMFuzzerTestOneInput"}
 _ABORT_NAMES = {"raise", "gsignal", "abort", "__GI_raise", "__GI_abort", "pthread_kill", "__pthread_kill_implementation"}
 # A sanitizer that ends the program after its own report, because of -fno-sanitize-recover.
-_SANITIZER_END = re.compile(r"\b__sanitizer::(?:Die|Abort)\(|\b__ubsan_handle_\w+_abort\b|/libubsan\.so")
+_SANITIZER_END = re.compile(r"\b__sanitizer::(?:Die|Abort) ?\(|\b__ubsan_handle_\w+_abort\b|/libubsan\.so")
 
 
 def _has_source(frame: Frame) -> bool:
@@ -620,6 +622,7 @@ class _Reader:
         self._open: Event | None = None
         self._label = "crash"
         self._stack: list[str] | None = None
+        self._next = 0  # the number of the next frame of the open stack
         self._heading: tuple[int, str] | None = None
         self._settled = True
 
@@ -642,6 +645,12 @@ class _Reader:
             self.kept.pop()
             self.total -= 1
             before.fatal = True
+            if not before.crash_stacks():
+                # UBSan printed no stack, but this report has it, below UBSan's own frames.
+                stack = event.crash_stacks()[0]
+                own = max(number for number, line in enumerate(stack) if _SANITIZER_END.search(line)) + 1
+                before.stacks = [("crash", stack[own:])]
+                before.frame_start, before.frame_count = event.frame_start + own, event.frame_count - own
             event = before
         if event.fatal and self.fatal is None:
             self.fatal = event
@@ -656,14 +665,26 @@ class _Reader:
             return False
         if event.tool == "valgrind":  # an invalid access, and then the signal it raised
             return before.tool == "valgrind" and before.crash_stacks()[:1] == stacks[:1]
-        ends = re.match(r"ABRT|deadly signal", event.text) is not None
+        ends = re.match(r"ABRT|SIGABRT|deadly signal", event.text) is not None
         return ends and before.tool == "ubsan" and any(_SANITIZER_END.search(line) for line in stacks[0])
 
-    def _frame(self, line: str, first: bool) -> None:
-        event = self._open
-        if event is None:
+    def _numbered(self, line: str, number: str) -> None:
+        """A line such as "#3 0x12 in load a.c:3". The program can print numbered lines too: only the next number
+        belongs to the open stack, and a first frame of UBSan has an address."""
+        event, first = self._open, number == "0"
+        if event is None or (event.tool == "ubsan" and first and _FRAME_START.match(line)[1] is None):
             return
-        event.frame_count += 1
+        if first or (self._stack is not None and number == str(self._next)):
+            self._frame(line, first, self.frames)
+
+    def _frame(self, line: str, first: bool, frames: list[str]) -> None:
+        """Add the last line of `frames` to the open report. `first` starts a new stack."""
+        event = self._open
+        assert event is not None
+        if not event.frame_count:
+            event.frame_start = len(frames) - 1
+        event.frame_count = len(frames) - event.frame_start
+        self._next = 1 if first else self._next + 1
         if first or self._stack is None:
             self._stack = []
             if self._label != "other" and len(event.stacks) < MAX_STACKS:
@@ -671,13 +692,13 @@ class _Reader:
         if len(self._stack) < MAX_FRAMES:
             self._stack.append(line)
 
-    def read(self, lines: list[str], number: int) -> None:
-        for number, line in enumerate(lines, number):
-            if FRAME_RE.match(line):
+    def read(self, lines: Iterable[tuple[int, str]]) -> None:
+        for number, line in lines:
+            frame = FRAME_RE.match(line)
+            if frame:
                 if not STATUS_RE.match(line):
-                    text = line.strip()
-                    self._frame(text, FRAME_ZERO_RE.match(text) is not None)
-                    self.frames.append(text)
+                    self.frames.append(line.strip())
+                    self._numbered(self.frames[-1], frame[1])
                 continue
             line = line[:MAX_LINE]
             if not line or line.isspace():
@@ -741,10 +762,7 @@ class _Reader:
                 self._valgrind_report(*self._heading)
                 self._heading = None
             if self._open is not None and self._open.tool == "valgrind":
-                # The report starts at the first frame, which is already in the list.
-                if not self._open.frame_count:
-                    self._open.frame_start = len(self.valgrind_frames) - 1
-                self._frame(frame[1].strip(), text.lstrip().startswith("at "))
+                self._frame(self.valgrind_frames[-1], text.lstrip().startswith("at "), self.valgrind_frames)
         elif text[0] != " ":
             if not re.match(r"Thread \d+.*:$|Locks held: ", text):
                 self._heading = (number, text)
@@ -968,6 +986,20 @@ def _malformed(crash_type: str, limitation: str) -> dict[str, Any]:
     }
 
 
+def _lines(text: str, number: int) -> Iterator[tuple[int, str]]:
+    """Each line with its number in the file. One line of the file can hold several lines of a terminal."""
+    for number, line in enumerate(text.split("\n"), number):
+        if BREAK_RE.search(line):
+            for part in line.splitlines():
+                yield number, part
+        else:
+            yield number, line
+
+
+def _text(raw: bytes) -> str:
+    return COLOR_RE.sub("", raw.decode("utf-8", errors="replace"))
+
+
 def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool = False) -> dict[str, Any]:
     """Everything triage reads from a log. The same bytes always give the same result.
 
@@ -982,13 +1014,12 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
         return _malformed("binary-or-corrupt-log", "Crash log contains null bytes and cannot be parsed as text")
     # Whole lines of the first part, which alone feeds the old hashes, and then the rest.
     split = head.rfind(b"\n") + 1 if len(raw) > HEAD_BYTES else len(raw)
-    text = raw[:split].decode("utf-8", errors="replace")
+    text = _text(raw[:split])
     reader = _Reader()
-    lines = text.splitlines()
-    reader.read(lines, 1)
+    reader.read(_lines(text, 1))
     first_frames, first_valgrind_frames = len(reader.frames), len(reader.valgrind_frames)
     if split < len(raw):
-        reader.read(raw[split:].decode("utf-8", errors="replace").splitlines(), len(lines) + 1)
+        reader.read(_lines(_text(raw[split:]), text.count("\n") + 1))
     reader.settle()
 
     signal_match = SIGNAL_RE.search(text)
@@ -1033,7 +1064,10 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     if main is not None and main not in listed:
         listed = [*events[: MAX_EVENTS - 1], main]
     program = binary or {}
-    records = [_record(event, program, use_valgrind, main) for event in listed]
+    crashed = None
+    if main is not None and main.fatal and any(event.tool == "ubsan" and event.place for event in listed):
+        crashed = next((frame for stack in main.crash_stacks()[:1] for frame in _program_frames(stack, "")), None)
+    records = [_record(event, program, use_valgrind, main, crashed) for event in listed]
     return {
         "parse_status": "parsed" if sanitizer != "unknown" else "unrecognized",
         "sanitizer": sanitizer,
@@ -1055,17 +1089,18 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     }
 
 
-def _record(event: Event, binary: dict[str, str], use_valgrind: bool, main: Event | None) -> dict[str, Any]:
+def _record(
+    event: Event, binary: dict[str, str], use_valgrind: bool, main: Event | None, crashed: Frame | None
+) -> dict[str, Any]:
+    """An entry of `events`. crashed is the program's first frame in the fatal report."""
     stacks = event.crash_stacks()
     top_frame = stacks[0][0] if stacks else ""
     key = event.key(binary)
     in_frames = event.tool != "valgrind" or use_valgrind
     same_place = None
-    if main is not None and main is not event and main.fatal and event.tool == "ubsan" and event.place:
+    if main is not None and main is not event and crashed is not None and event.tool == "ubsan" and event.place:
         # GCC prints UBSan's report and then ASan's for one null write or one division by zero.
-        crashed = next((_program_frames(stack, "") for stack in main.crash_stacks()), iter(()))
-        frame = next(crashed, None)
-        if frame is not None and frame.place and _source_line(frame.place) == _source_line(event.place):
+        if crashed.place and _source_line(crashed.place) == _source_line(event.place):
             same_place = main.index
     return {
         "index": event.index,
