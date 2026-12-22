@@ -156,6 +156,16 @@ def test_a_later_cutoff_for_a_security_fix_is_passed_on_and_recorded(folder, uv,
         locks.check("3.12", folder)
 
 
+def test_a_later_cutoff_for_a_package_that_no_group_pins_is_refused_before_writing(folder, uv, monkeypatch):
+    """A misspelled name would change nothing, while the lock header says that it did."""
+    locks.lock_folder(uv[0], "3.12", folder)
+    before = written(folder)
+    monkeypatch.setattr(locks, "LATER", {name: ("2027-01-02T00:00:00Z", "GHSA-example") for name in ("Zeta", "zetta")})
+    with pytest.raises(locks.Problem, match="LATER names zetta, but no group in py312 pins it"):
+        locks.lock_folder(uv[0], "3.12", folder)
+    assert written(folder) == before
+
+
 @pytest.mark.parametrize(("name", "old", "new", "message"), [
     ("alpha.in", "beta<2", "beta<3", "py312/alpha.lock is out of date"),
     ("alpha.lock", "CPython 3.12.16", "CPython 3.12.1", "alpha.lock is out of date"),

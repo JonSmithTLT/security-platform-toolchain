@@ -256,6 +256,8 @@ def check(python, folder, read=committed):
                 f"{label} is out of date with {group}.in or the settings. {REFRESH}")
         recorded[group] = text[len(expected):].partition("\n")[0] + "\n"
         pins.update({(group, name): version for name, version in read_pins(text, label).items()})
+    unused = sorted(name for name in LATER if normal(name) not in {pinned for _, pinned in pins})
+    require(not unused, f"LATER names {', '.join(unused)}, but no group in {folder.name} pins it")
     ledger = ledger_path(folder)
     rows = only_lf(decode(read(ledger), ledger.name), ledger.name).splitlines()
     seen = {}

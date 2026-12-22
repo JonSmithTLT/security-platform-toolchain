@@ -108,6 +108,7 @@ To refresh, on a connected Linux x86-64 host with Python 3.11:
 
 1. Set `CUTOFF` to at least seven days ago. If a security fix is newer, name the
    package, its own cutoff and the advisory in `LATER`. The lock records both.
+   The script refuses a name that no group pins.
 2. Run `make python-wheel-locks`. If a group fails, no file changes.
 3. Run `make python-wheel-locks-check`. It needs no network.
 4. Read the lock diff for added packages and new majors. Check the pins for
