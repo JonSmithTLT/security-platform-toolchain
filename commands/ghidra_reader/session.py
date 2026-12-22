@@ -163,7 +163,7 @@ class Reader:
         require(self.project in (None, repository), "OTHER_REPOSITORY")
         require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
                     for p in self.opened.values()), "DUPLICATE_NAME")
-        require(len(self.opened) < (4 if self.research else 2), "PROGRAM_LIMIT")
+        require(len(self.opened) < (research_tools.PROGRAMS if self.research else 2), "PROGRAM_LIMIT")
         await saved.visible(self.client, repository)
         await saved.revision(self.client, repository, path, revision)
         if self.project is None:
@@ -302,7 +302,9 @@ class Reader:
         return research_tools.response(tool, call, arguments, **found)
 
     async def _settled(self, call):
-        for program in call.touched.values():
+        # An answer can hide an error in one program's replies. As after any such error, every open program
+        # must then still match its saved revision.
+        for program in list((self.opened if call.failed else call.touched).values()):
             await self._confirm(program)
         await saved.verify_open(self.client, self.opened.values())
 
