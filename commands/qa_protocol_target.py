@@ -737,11 +737,11 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--workspace", type=Path, help="A directory of this host with the campaign script")
     start.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
     start.add_argument("--target-reset-seconds", type=int, metavar="N", help="Replace a target that lives this long "
-                       "(default 600, or 20 times what a start takes if that is more; 0: never)")
+                       "(default 600, or 20 times what the last replacement took if that is more; 0: never)")
     start.add_argument("--target-ready-seconds", type=int, default=60, metavar="N", help="How long a start may take until the port answers")
     start.add_argument("--target-stop-seconds", type=int, default=10, metavar="N", help="What the target gets to stop in order")
     start.add_argument("--target-silence-seconds", type=int, default=30, metavar="N",
-                       help="Replace a target that gave no answer for this long and to 10 cases, though it did before (0: never)")
+                       help="Replace a target that gave no answer for this long and to 10 cases, though a target of this job did (0: never)")
     start.add_argument("--allow-untested-engine", action="store_true", help="Go on with Podman, rootless mode or SELinux")
     clean = commands.add_parser("cleanup", allow_abbrev=False, help="Remove the containers that killed commands left")
     clean.add_argument("--job", default="", help="Also those of this job whose private directory is gone")

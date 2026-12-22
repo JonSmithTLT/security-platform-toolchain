@@ -180,7 +180,7 @@
         "dropped_options": { "type": "array", "items": { "type": "string" }, "description": "Options, or keys of the Compose service, that SPT did not use." },
         "services_not_started": { "type": "array", "items": { "type": "string" }, "description": "Compose services that the target depends on." },
         "start_state": { "type": "string", "enum": ["clean", "unknown"], "description": "unknown: the target has data that a reset does not touch, see kept_data." },
-        "kept_data": { "type": "array", "items": { "type": "string" }, "description": "What a target can hand on to the next one: writable bind mounts, named volumes, devices and capabilities." },
+        "kept_data": { "type": "array", "items": { "type": "string" }, "description": "What a target can hand on to the next one: writable bind mounts, named volumes, devices, capabilities and system settings." },
         "starts": { "type": "integer", "minimum": 0 },
         "ends": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "How often the target ended by itself, by rule ID." },
         "resets": {
@@ -211,7 +211,7 @@
         "settings": {
           "type": "object",
           "properties": {
-            "reset_seconds": { "type": ["integer", "null"], "minimum": 0, "description": "null: the default, 600 or 20 times what a start takes." },
+            "reset_seconds": { "type": ["integer", "null"], "minimum": 0, "description": "null: the default, 600 or 20 times what the last replacement took." },
             "ready_seconds": { "type": "integer", "minimum": 1 },
             "stop_seconds": { "type": "integer", "minimum": 0 },
             "silence_seconds": { "type": "integer", "minimum": 0 }
