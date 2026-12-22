@@ -1582,6 +1582,8 @@ def test_a_session_whose_run_command_died_stops_and_keeps_the_state_until_then(c
     rc, _report, _result, camp = command.run("c", *state, "5")
     carried, = camp["carried_over"]
     assert rc == 0 and (carried["reason"], carried["torn_bytes"], carried["tail_uncertain"]) == ("killed", 0, False)
+    # It did not run to the end of its 1,000 cases first.
+    assert camp["index_start"] < 500
 
 
 def test_a_session_that_is_killed_alone_reports_from_its_records(command):

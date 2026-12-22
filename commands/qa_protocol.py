@@ -1275,10 +1275,13 @@ def _close_state_after_an_error(
 ) -> None:
     """Save the progress of a job that ended in an error. Its failures stay unreported: they have no SARIF file,
     so the next job that ends well reports them again, marked as this job's."""
-    if not state.started or state_ended:
+    if not state.started:
         return
     ran = counts is not None and (counts["test_case_count"] or counts["failure_count"])
     try:
+        if state_ended:
+            state.failed_late()
+            return
         if state.stateful and state.fresh and not ran:
             # Nothing happened: the campaign can start again, with a repaired script or target.
             state.discard()

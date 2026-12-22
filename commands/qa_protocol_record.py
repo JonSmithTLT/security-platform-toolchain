@@ -1901,6 +1901,14 @@ class CampaignState:
         self.doc["unreported"] = []
         self._save()
 
+    def failed_late(self) -> None:
+        """This job ended in an error after its session was saved as ended well: it did not report its failures."""
+        for block in self.doc["unreported"]:
+            if block["job_id"] == self.job_id:
+                block["reason"] = "error"
+        self.doc["last_stop_reason"] = "error"
+        self._save()
+
     def discard(self) -> None:
         """Forget a campaign that ended in an error before its first case, so that it can start again."""
         delete_parts(self.segments_dir, [(segment["id"], part["n"]) for segment in self.doc["segments"]

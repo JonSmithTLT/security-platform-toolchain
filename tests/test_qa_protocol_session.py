@@ -760,11 +760,20 @@ def test_an_error_after_the_campaign_keeps_the_findings_but_leaves_no_sarif(tmp_
     def _full_disk(_findings):
         raise OSError("no space left")
 
-    monkeypatch.setattr(qa_protocol, "_findings_markdown", _full_disk)
-    rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [])
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    with monkeypatch.context() as patch:
+        patch.setattr(qa_protocol, "_findings_markdown", _full_disk)
+        rc, report, _camp, _beats = _run(tmp_path, monkeypatch, flags)
     result, sarif = _results(tmp_path)
     assert rc == 1 and report["status"] == result["status"] == "error" and sarif is None
     assert result["summary"]["total"] == len(result["findings"]) == 1
+    # The next job reports it in its SARIF file, as found by a job that failed, not by one that was killed.
+    fake_child.behavior = "clean"
+    assert _run(tmp_path, monkeypatch, flags)[0] == 0
+    finding, = _results(tmp_path, 1)[0]["findings"]
+    assert finding["carried_from"] == {"job_id": "unit-proto-0", "reason": "error"}
 
 
 def test_a_missing_sarif_writer_stops_the_job_before_the_campaign(tmp_path, monkeypatch, fake_child):
