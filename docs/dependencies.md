@@ -122,8 +122,8 @@ SHA-256 of its input and of its ledger rows. So the check finds:
 
 The check does not ask PyPI. It does not find:
 
-- an edit to the lock and the ledger that also updates the SHA-256 in the header;
-- a changed comment in a lock;
+- an edit that also updates the matching SHA-256 line in the lock header;
+- a changed comment in a lock, or a missing last newline in the ledger;
 - a pin with an advisory, or a hash that PyPI never published.
 
 So a reviewer must not rely on the check. Generate the files again on your own Linux

@@ -182,6 +182,22 @@ def test_check_finds_each_difference(folder, uv, name, old, new, message):
         locks.check("3.12", folder)
 
 
+def test_check_accepts_an_edit_that_also_updates_the_header(folder, uv):
+    """The limit that docs/dependencies.md states: only new locks from the script prove the pins and hashes."""
+    locks.lock_folder(uv[0], "3.12", folder)
+    lock, ledger, source = folder / "omega.lock", locks.ledger_path(folder), folder / "omega.in"
+    row = f"{digest('beta-1.5-py3-none-any.whl')}  omega/beta-1.5-py3-none-any.whl\n"
+    changed = f"{'0' * 64}  omega/beta-1.4-py3-none-any.whl\n"
+    old, new = locks.header("3.12", "omega", source.read_bytes()), locks.header("3.12", "omega", b"beta<1.5\n")
+    source.write_bytes(b"beta<1.5\n")
+    ledger.write_text(ledger.read_text().replace(row, changed))
+    lock.write_text(lock.read_text().replace(old, new).replace("beta==1.5", "beta==1.4"))
+    with pytest.raises(locks.Problem, match="omega.lock does not match its rows"):
+        locks.check("3.12", folder)
+    lock.write_text(lock.read_text().replace(locks.rows_line([row]), locks.rows_line([changed])))
+    locks.check("3.12", folder)
+
+
 @pytest.mark.parametrize("name", ["alpha.in", "alpha.lock", "py312-wheels.sha256"])
 def test_a_file_that_is_not_utf_8_is_named(folder, uv, name, capsys):
     locks.lock_folder(uv[0], "3.12", folder)
