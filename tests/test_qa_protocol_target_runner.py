@@ -357,10 +357,14 @@ def test_the_facts_match_the_schema_of_the_campaign_record(bench):
     schema = json.loads((ROOT / "schemas/protocol-campaign.schema.json").read_text(encoding="utf-8"))
     part = Draft7Validator({**schema["definitions"]["TargetContainer"], "additionalProperties": False})
     assert bench.run(GO_ON) == 0 and list(part.iter_errors(bench.report())) == []
+    facts = bench.report()
+    subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
+    assert bench.run('ask("reset", "first_start")\nos.kill(os.getpid(), 9)\n') == 1
+    assert list(part.iter_errors(bench.report()["target_container"])) == [] and bench.report()["target_container"]["stop"] == "confirmed"
     known = schema["definitions"]["TargetContainer"]["properties"]
-    assert set(bench.report()) | {"error"} == set(known) and set(known["resets"]["propertyNames"]["enum"]) == {
+    assert set(facts) | {"error"} == set(known) and set(known["resets"]["propertyNames"]["enum"]) == {
         why for why in handshake.WHY if why != "session_ended"}
-    assert list(part.iter_errors({**bench.report(), "resets": {"please": 1}})) and list(part.iter_errors({"stop": "maybe"}))
+    assert list(part.iter_errors({**facts, "resets": {"please": 1}})) and list(part.iter_errors({"stop": "maybe"}))
 
 
 def test_what_the_three_containers_are_made_of(bench, tmp_path):
@@ -638,6 +642,36 @@ def test_a_reader_that_does_not_read_holds_no_container(bench):
     assert len(proc.communicate(timeout=10)[0]) == 200_001 and proc.returncode == 0
 
 
+@pytest.mark.parametrize("play, code", [(GO_ON, 0), ('ask("reset", "first_start")\nos.kill(os.getpid(), 9)\n', 1)])
+def test_a_reader_that_is_gone_changes_nothing(bench, play, code):
+    (bench.home / "play.py").write_text(PLAY.format(commands=str(ROOT / "commands"), body=play), encoding="utf-8")
+    read, write = os.pipe()
+    os.close(read)
+    done = subprocess.run([sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *bench.words()], stdout=write, stderr=write, check=False)
+    os.close(write)
+    assert done.returncode == code and (bench.out / "manifest.json").is_file() and bench.report()["starts" if not code else "error_code"]
+    assert bench.left() == [] and not bench.private.exists()
+
+
+@pytest.mark.parametrize("place", ["results", "results/protocol-fuzzing", "results/protocol-fuzzing/raw", "results/protocol-fuzzing/raw/target"])
+def test_a_symlink_that_a_dead_fuzzer_left_is_not_followed(bench, tmp_path, capfd, place):
+    users = tmp_path / "users"
+    for name in ("target", "raw/target", "protocol-fuzzing/raw/target"):
+        (users / name).mkdir(parents=True)
+        (users / name / "precious.txt").touch()
+    before = sorted(users.rglob("*"))
+    play = f'''
+ask("reset", "first_start")
+(OUT / {place!r}).parent.mkdir(parents=True, exist_ok=True)
+(OUT / {place!r}).symlink_to({str(users)!r})
+os.kill(os.getpid(), 9)
+'''
+    assert bench.run(play, "--heartbeat-file", str(tmp_path / "hb")) == 1
+    said = capfd.readouterr().err
+    assert sorted(users.rglob("*")) == before and "FUZZER_DIED" in said and "Refusing symlink" in said and str(bench.private) in said
+    assert json.loads((tmp_path / "hb").read_text().splitlines()[-1])["error_code"] == "FUZZER_DIED" and bench.left() == []
+
+
 def test_a_target_that_outlives_the_fuzzers_report_is_not_forgotten(bench, capfd):
     assert bench.run('ask("reset", "first_start")\nreport()\n') == 0
     assert bench.left() == [] and str(bench.private) in capfd.readouterr().err
@@ -685,29 +719,56 @@ def test_a_workspace_that_reaches_the_socket_is_refused_too(bench):
 
 
 @pytest.mark.parametrize("prepare, code", [
-    (lambda bench: (bench.out / "old").touch(), "ARTIFACTS_NOT_EMPTY"),
-    (lambda bench: bench.out.rmdir(), "ARTIFACTS_NOT_EMPTY"),
+    (lambda bench: (bench.out / "old").touch(), "ARTIFACTS_NOT_EMPTY"), (lambda bench: bench.out.rmdir(), "ARTIFACTS_NOT_EMPTY"),
     (lambda bench: bench.private.mkdir(), "PRIVATE_DIR_EXISTS"),
+])
+def test_nothing_is_written_to_a_directory_that_can_be_another_jobs(bench, tmp_path, capfd, prepare, code):
+    prepare(bench)
+    kept = [bench.private.exists(), *bench.base.glob("job/*")]
+    assert bench.run("", "--heartbeat-file", str(tmp_path / "hb")) == 1 and f"qa-protocol: {code}: " in capfd.readouterr().err
+    assert bench.calls() == [] and [bench.private.exists(), *bench.base.glob("job/*")] == kept and not (tmp_path / "hb").exists()
+
+
+@pytest.mark.parametrize("prepare, code", [
     (lambda bench: bench.save(images={}), "TARGET_IMAGE_MISSING"),
     (lambda bench: bench.save(address="tcp://10.0.0.1:2375"), "ENGINE_NOT_LOCAL"),
     (lambda bench: bench.save(info={"SecurityOptions": ["name=rootless"]}), "ENGINE_NOT_TESTED"),
     (lambda bench: bench.save(fail={"version": [1, "Cannot connect to the Docker daemon"]}), "DOCKER_FAILED"),
 ])
-def test_what_is_refused_before_the_first_container(bench, capfd, prepare, code):
+def test_what_is_refused_before_the_first_container(bench, tmp_path, capfd, prepare, code):
     prepare(bench)
-    kept = bench.private.exists()
-    assert bench.run("") == 1
-    assert f"qa-protocol: {code}: " in capfd.readouterr().err
-    assert bench.calls("create") == [] and bench.private.exists() is kept and not (bench.out / "job-report.json").exists()
+    assert bench.run("", "--heartbeat-file", str(tmp_path / "hb")) == 1
+    assert bench.calls("create") == [] and f"qa-protocol: {code}: " in capfd.readouterr().err
+    _refused(bench, code)
+    beat, = map(json.loads, (tmp_path / "hb").read_text().splitlines())
+    assert (beat["state"], beat["error_code"], beat["job_id"]) == ("error", code, "unit-job")
+
+
+def _refused(bench, code):
+    report = bench.report()
+    assert (report["status"], report["error_code"], report["exit_code"], report["job_id"]) == ("error", code, 1, "unit-job")
+    assert "target_container" not in report and "No finding" not in report["message"]
+    assert (bench.out / "manifest.json").is_file() and (bench.out / "results/protocol-fuzzing/tool-result.json").is_file()
+    assert not bench.private.exists() and bench.left() == []
 
 
 @pytest.mark.parametrize("extra, code", [
     (["--host", "10.0.0.1"], "LOCAL_TARGET_ONLY"), (["--builtin-benign"], "TARGET_OPTION_CONFLICT"), (["--resume"], "RESUME_REQUIRES_STATE_DIR"),
     (["--state-dir", "/nowhere"], "STATE_DIR_INVALID"), (["--target-container", "/x"], "TARGET_OPTION_CONFLICT"),
+    (["--max-cases", "-1"], "BAD_MAX_CASES"),
 ])
-def test_the_fuzzers_options_are_checked_first(bench, capfd, extra, code):
-    assert bench.run("", *extra) == 1
-    assert code in capfd.readouterr().err and bench.calls() == []
+def test_the_fuzzers_options_are_checked_first(bench, extra, code):
+    assert bench.run("", *extra) == 1 and bench.calls() == []
+    _refused(bench, code)
+
+
+def test_a_line_that_is_refused_and_a_heartbeat_file_that_is_a_symlink_get_a_report_too(bench, tmp_path):
+    assert bench.run("", line=["docker", "run", "--privileged", APP]) == 1 and bench.calls() == []
+    _refused(bench, "TARGET_LINE_REFUSED")
+    subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
+    (tmp_path / "hb").symlink_to(tmp_path / "elsewhere")
+    assert bench.run("", "--heartbeat-file", str(tmp_path / "hb")) == 1 and not (tmp_path / "elsewhere").exists()
+    _refused(bench, "SYMLINK_REJECTED")
 
 
 @pytest.mark.parametrize("option", ["--target-ready-seconds=0", "--target-reset-seconds=-1", "--target-stop-seconds=-1", "--no-such-option"])

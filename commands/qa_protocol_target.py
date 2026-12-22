@@ -18,7 +18,9 @@ never touched.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -45,6 +47,7 @@ import qa_tools  # noqa: E402
 
 LABEL = "spt.qa-target"
 ROLES = ("fuzzer", "target", "holder")  # in the order in which they are removed
+FUZZER_OUTPUT = "fuzzer-output.txt"
 # Limits of the calls to the engine. The fuzzer waits 300 seconds for a whole reset, and ends the session after that.
 QUICK_SECONDS, REMOVE_SECONDS, START_SECONDS = 30, 60, 60
 AWAY_SECONDS = 60
@@ -61,6 +64,15 @@ FAR_REACHING = {"ALL", "NET_ADMIN", "SYS_ADMIN"}
 
 class EngineError(qa_tools.QAToolError):
     pass
+
+
+def say(text: str, stream: Any = None) -> None:
+    """Print to stderr, or to this stream. Who started this command may have stopped reading: that changes nothing."""
+    stream = stream or sys.stderr
+    try:
+        print(text, file=stream, flush=True)
+    except (OSError, ValueError):
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())  # else Python tries again when it exits, and fails
 
 
 def docker(*args: str, limit: float = QUICK_SECONDS, ok: bool = True) -> str:
@@ -209,7 +221,10 @@ def output_end(container: str, path: Path) -> str:
             timer.cancel()
     if proc.returncode and not kept:
         return "the engine cannot read this output"
-    path.write_bytes(kept)
+    try:
+        path.write_bytes(kept)
+    except OSError as exc:
+        return f"not kept ({exc.strerror})"
     return "" if not proc.returncode else qa_protocol_findings.plain_text(kept.decode("utf-8", "replace"), 200)
 
 
@@ -279,7 +294,7 @@ def cleanup(job: str = "") -> list[str]:
             except (ValueError, OSError) as exc:
                 left.append(f"{name}: {exc}")
                 continue
-            print(f"qa-protocol: removed {name}, which a killed command left. What it knew is in {lock.parent.parent}", file=sys.stderr)
+            say(f"qa-protocol: removed {name}, which a killed command left. What it knew is in {lock.parent.parent}")
             found = True
         # An engine call of a killed command can still finish: look again until nothing is found.
         time.sleep(0.5 if found else 0)
@@ -294,8 +309,10 @@ def _add_line(path: Path, **fields: Any) -> None:
 class Runner:
     """One job: its private directory, its three containers, and the answers to the fuzzer's requests."""
 
-    def __init__(self, args: argparse.Namespace, fuzzer: argparse.Namespace, fuzzer_words: list[str], line: target_line.Line) -> None:
-        self.args, self.fuzzer, self.words, self.line = args, fuzzer, fuzzer_words, line
+    line: target_line.Line
+
+    def __init__(self, args: argparse.Namespace, fuzzer: argparse.Namespace, fuzzer_words: list[str]) -> None:
+        self.args, self.fuzzer, self.words = args, fuzzer, fuzzer_words
         self.artifacts = args.artifacts_dir.resolve()
         self.private = self.artifacts.with_name(self.artifacts.name + ".target")
         self.dir = self.private / handshake.RUNNER_DIR
@@ -306,7 +323,7 @@ class Runner:
         self.logs = 0
         self.kill_at = float("inf")
         self.why_killed = ""
-        self.made = self.killed = self.cancelled = False
+        self.killed = self.cancelled = False
         self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
                                       "error_code": "", "error": ""}
         self.facts: dict[str, Any] = {}
@@ -314,8 +331,8 @@ class Runner:
 
     # ---- files ----
 
-    def prepare(self) -> None:
-        """Everything that can be refused before the first container starts."""
+    def take_directory(self) -> None:
+        """Claim the job directory. Until this is done, nothing may be written there: it can belong to another job."""
         if not self.artifacts.is_dir() or any(self.artifacts.iterdir()):
             raise qa_tools.QAToolError("ARTIFACTS_NOT_EMPTY", f"--artifacts-dir must be an empty directory: {self.artifacts}")
         try:
@@ -323,7 +340,15 @@ class Runner:
         except FileExistsError:
             raise qa_tools.QAToolError("PRIVATE_DIR_EXISTS", f"{self.private} is there already: another command uses it, or one "
                                        "was killed and left what it knew of its target there. Look at it, then delete it") from None
-        self.made = True
+
+    def prepare(self, line_words: list[str]) -> None:
+        """Everything that can be refused before the first container starts."""
+        if self.fuzzer.target_container is not None:
+            raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "--target-container is for SPT's own use")
+        self.fuzzer.target_container = Path("/target")
+        self.fuzzer.state_dir, self.fuzzer.heartbeat_file = self.args.state_dir, self.args.heartbeat_file
+        qa_protocol._validate_run_args(self.fuzzer)
+        self.line = target_line.read(line_words, docker)
         for name in (handshake.RUNNER_DIR, handshake.FUZZER_DIR):
             (self.private / name).mkdir()
         try:
@@ -334,7 +359,7 @@ class Runner:
         engine = check_engine(self.args.allow_untested_engine)
         self.sockets = (*ENGINE_SOCKETS, engine.pop("address").removeprefix("unix://") or ENGINE_SOCKETS[0])
         for note in cleanup():
-            print(f"qa-protocol: left alone: {note}", file=sys.stderr)
+            say(f"qa-protocol: left alone: {note}")
         self.image_id = self.line.prepare(self.private, f"spt-qa-{self.token}")
         settings = {"reset_seconds": self.args.target_reset_seconds, "ready_seconds": self.args.target_ready_seconds,
                     "stop_seconds": self.args.target_stop_seconds, "silence_seconds": self.args.target_silence_seconds}
@@ -552,18 +577,17 @@ class Runner:
 
     # ---- the end of the job ----
 
-    def finish(self, error: qa_tools.QAToolError | None) -> int:
-        """Remove what is left in order: fuzzer, target, holder. Returns the exit code of the job."""
-        left, code, how, said = [], 1, "it was removed by something else", self.private / "fuzzer-output.txt"
-        # The fuzzer has not seen how this target ends.
-        unseen = "target" in self.ids
+    def _remove_all(self) -> tuple[int, str, list[str]]:
+        """Remove what is left in order: fuzzer, target, holder. Returns the fuzzer's exit code and what it means, and
+        the containers that could not be removed."""
+        code, how, left = 1, "it was removed by something else", []
         try:
             wait_for_engine()
             found = facts_of(self.ids["fuzzer"]) if "fuzzer" in self.waits else None
             if found is not None:
                 code = found["State"]["ExitCode"]
                 how = "out of memory" if found["State"]["OOMKilled"] else f"exit code {code}"
-                output_end(self.ids["fuzzer"], said)
+                output_end(self.ids["fuzzer"], self.private / FUZZER_OUTPUT)
             for role in ROLES:
                 try:
                     if role == "target":
@@ -578,6 +602,12 @@ class Runner:
                 remove(facts["Id"], anonymous_volumes(facts))
         except (ValueError, OSError) as exc:
             left.append(str(exc))
+        return code, how, left
+
+    def finish(self, error: qa_tools.QAToolError | None) -> int:
+        """Remove the containers, write the report if the fuzzer did not, and print last. Returns the exit code of the job."""
+        unseen = "target" in self.ids  # the fuzzer has not seen how this target ends
+        code, how, left = self._remove_all() if self.facts else (1, "", [])  # without facts no container was made
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
         if error is None and not reported:
             if self.killed:
@@ -586,65 +616,68 @@ class Runner:
                 error = qa_tools.QAToolError("CANCELLED", "Stopped before the campaign began")
             else:
                 error = qa_tools.QAToolError("FUZZER_DIED", f"The fuzzer's container ended before it wrote its report ({how})")
-        # Only now: whoever started this command may not read what it prints, and no container should wait for that.
-        if said.is_file():
-            print(said.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
+        keep, notes = bool(left) or (unseen and reported), []
         if error is not None:
-            if reported or "fuzzer" in self.ids:  # its findings count more than this error, and it can still write them
-                print(f"qa-protocol: {error}", file=sys.stderr)
-            else:
-                self.report(error)
+            notes.append(f"{error.code}: {error}")
+            if not reported and "fuzzer" not in self.ids:  # else its findings count more, or it can still write them
+                try:
+                    self.report(error)
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    keep = True
+                    notes.append(f"the report of this job could not be written: {exc}")
         if left:
-            print(f"qa-protocol: containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes them", file=sys.stderr)
-        if left or (unseen and reported):
-            print(f"qa-protocol: what is known of the target is in {self.private}", file=sys.stderr)
-        else:
+            notes.append(f"containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes them")
+        if keep:
+            notes.append(f"what is known of the target is in {self.private}")
+        said = self.private / FUZZER_OUTPUT
+        text = said.read_text(encoding="utf-8", errors="replace") if said.is_file() else ""
+        if not keep:
             shutil.rmtree(self.private)
+        if text:
+            say(text.removesuffix("\n"), sys.stdout)
+        for note in notes:
+            say(f"qa-protocol: {note}")
         return 1 if left or error is not None else code
 
     def report(self, error: qa_tools.QAToolError) -> None:
-        """The report of a job whose fuzzer cannot write one."""
-        deaths = sum(self.facts.get("ends", {}).values())
-        message = (f"{error}. Times that the target container ended by itself: {deaths}. No finding is reported here"
-                   + ("; a job with --resume reports what this one found" if self.args.state_dir is not None and "fuzzer" in self.waits else ""))
-        print(f"qa-protocol: {message}", file=sys.stderr)
+        """The report of a job whose fuzzer did not write one."""
+        message, deaths = str(error), sum(self.facts.get("ends", {}).values())
+        if "fuzzer" in self.waits:
+            message += (f". Times that the target container ended by itself: {deaths}. No finding is reported here"
+                        + ("; a job with --resume reports what this one found" if self.args.state_dir is not None else ""))
+        qa_tools.HeartbeatWriter(self.args.heartbeat_file, {
+            "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
+        }).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
         results = self.artifacts / "results/protocol-fuzzing"
-        results.mkdir(parents=True, exist_ok=True)
-        (results / "raw").mkdir(exist_ok=True)
+        for place in (results.parent, results, results / "raw", results / "raw/target"):
+            if place.is_symlink():  # the campaign's script or the target can have made it, and it can lead anywhere
+                raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink {place}")
+        (results / "raw").mkdir(parents=True, exist_ok=True)
         shutil.rmtree(results / "raw/target", ignore_errors=True)  # the fuzzer can have died while it made this copy
-        qa_protocol_watch.TargetClient(self.private).copy_evidence(results / "raw/target")
+        problem = qa_protocol_watch.TargetClient(self.private).copy_evidence(results / "raw/target") if self.facts else ""
+        if problem:
+            message += f"; raw/target/ is not complete ({problem})"
         common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "status": "error", "stage": "protocol-fuzzing"}
         qa_tools.write_json_atomic(results / "tool-result.json", {
             **common, "target": self.fuzzer.protocol, "findings": [],
             "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}})
         qa_tools.write_json_atomic(self.artifacts / "job-report.json", {
             **common, "job_id": self.fuzzer.job_id, "timestamp": qa_tools.utc_now(), "exit_code": 1, "error_code": error.code,
-            "message": message, "target_container": self.facts})
-        qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id)
-        qa_tools.HeartbeatWriter(self.args.heartbeat_file, {
-            "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
-        }).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
+            "message": message,
+            **({"target_container": {**self.facts, "stop": "not_confirmed" if "target" in self.ids else "confirmed"}} if self.facts else {})})
+        with contextlib.redirect_stderr(io.StringIO()):  # it prints, and nobody may read that
+            qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id)
 
 
 def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]) -> int:
-    fuzzer = qa_protocol._parse_args(["run", *fuzzer_words])
-    if fuzzer.target_container is not None:
-        raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "--target-container is for SPT's own use")
-    fuzzer.target_container, fuzzer.state_dir = Path("/target"), args.state_dir
-    qa_protocol._validate_run_args(fuzzer)
-    runner = Runner(args, fuzzer, fuzzer_words, target_line.read(line_words, docker))
+    runner = Runner(args, qa_protocol._parse_args(["run", *fuzzer_words]), fuzzer_words)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
             signal.signal(number, runner.cancel)
+    runner.take_directory()
     error = None
     try:
-        runner.prepare()
-    except (ValueError, OSError):
-        # Nothing runs yet, and the job directory is as it was.
-        if runner.made:
-            shutil.rmtree(runner.private)
-        raise
-    try:
+        runner.prepare(line_words)
         runner.start_holder()
         # A trial: a line that SPT cannot take over is refused before the fuzzer starts.
         runner.create_target()
@@ -653,7 +686,7 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
         if not runner.cancelled:
             runner.start_fuzzer()
             runner.serve()
-    except Exception as exc:  # noqa: BLE001 - whatever it was, the containers have to go
+    except Exception as exc:  # noqa: BLE001 - whatever it was, the containers have to go and the job needs a report
         error = exc if isinstance(exc, qa_tools.QAToolError) else qa_tools.QAToolError("TARGET_RUNNER_FAILED", f"{type(exc).__name__}: {exc}")
     return runner.finish(error)
 
@@ -688,7 +721,7 @@ def main(argv: list[str] | None = None) -> int:
             if rest:
                 parser.error(f"unknown arguments: {' '.join(rest)}")
             left = cleanup(args.job)
-            print("\n".join(left) or "nothing is left")
+            say("\n".join(left) or "nothing is left", sys.stdout)
             return 1 if left else 0
         for name, low in (("target_ready_seconds", 1), ("target_reset_seconds", 0), ("target_stop_seconds", 0), ("target_silence_seconds", 0)):
             if getattr(args, name) is not None and getattr(args, name) < low:
@@ -696,7 +729,7 @@ def main(argv: list[str] | None = None) -> int:
         return run(args, rest, line_words)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         code = f"{exc.code}: " if isinstance(exc, qa_tools.QAToolError) else ""
-        print(f"qa-protocol: {code}{exc}", file=sys.stderr)
+        say(f"qa-protocol: {code}{exc}")
         return 1
 
 
