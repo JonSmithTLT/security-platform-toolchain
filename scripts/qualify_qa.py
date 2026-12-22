@@ -1827,8 +1827,7 @@ def define_campaign(session, ctx):
 
     def start(self, name: str, campaign: str, *options: str, line: list[str] | None = None) -> tuple[subprocess.Popen, Path]:
         print(f"Checking {name}", flush=True)
-        out, job_id = self.out_root / name, f"qa-{name}-{uuid.uuid4().hex[:10]}"
-        out.mkdir(mode=0o700)
+        out, job_id = self.out_root / name, f"qa-{name}-{uuid.uuid4().hex[:10]}"  # the host command makes the directory
         self.ids.append(job_id)
         words = [sys.executable, str(ROOT / "commands/qa_protocol_target.py"), "run", "--fuzzer-image", self.image, "--artifacts-dir", str(out),
                  "--workspace", str(self.ws), "--campaign", campaign, "--port", "9000", "--max-cases", "0", "--timeout", "60", *options,
@@ -1976,6 +1975,10 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
     logs = [path.read_text(encoding="utf-8") for path in (running["hang"][1] / "results/protocol-fuzzing/raw/target").glob("log-*.txt")]
     require(rules("hang") == [("target-not-answering", "silent")] and count >= 2 and logs == ["listening\n"] * (count + 1),
             f"hang: {rules('hang')}, {ended['hang'][1]}, {logs}")
+    index = json.loads((running["hang"][1] / "results/protocol-fuzzing/raw/segments/index.json").read_bytes())
+    segments = [(segment["id"], segment["start"]["state"], segment["start"]["reason"]) for segment in index["segments"]]
+    require(segments == [(number, "clean", "container_started_by_spt") for number in range(1, ended["hang"][1]["starts"] + 1)]
+            and len(segments) == count + 1, f"hang: {ended['hang'][1]['starts']} starts, segments {segments}")
     require(rules("mute") == [] and ended["mute"][1]["starts"] == 1, f"the silence rule is off: {rules('mute')}")
     require(ended["paths"][1]["start_state"] == "unknown" and ended["paths"][1]["kept_data"] == ["/proc/sys"], f"systempaths: {ended['paths'][1]}")
     report, target, _ = ended["proc"]
