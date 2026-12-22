@@ -318,7 +318,7 @@ class Runner:
         """The options of SPT's own two containers."""
         return ["--name", f"spt-qa-{self.token}-{role}", *(word for name, value in self.labels(role).items()
                                                            for word in ("--label", f"{name}={value}")),
-                "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "json-file"]
+                "--pull", "never", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "json-file"]
 
     def _run(self, role: str, container: str) -> None:
         self.ids[role] = container

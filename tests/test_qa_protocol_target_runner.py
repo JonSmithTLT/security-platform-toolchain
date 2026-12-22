@@ -346,7 +346,8 @@ def test_what_the_three_containers_are_made_of(bench, tmp_path):
     for call in (*targets, fuzzer):
         assert call[call.index("--network") + 1].startswith("container:")
     for call in targets:
-        assert call[-1] == APP_ID and {"--init", "--no-healthcheck"} <= set(call) and call[call.index("--pull") + 1] == "never"
+        assert call[-1] == APP_ID and {"--init", "--no-healthcheck"} <= set(call)
+    assert all(call[call.index("--pull") + 1] == "never" for call in (holder, *targets, fuzzer))
     assert fuzzer[fuzzer.index(FUZZER) + 1:] == [
         "run", "--target-container", "/target", "--port", "9000", "--resume", "--max-cases", "7",
         "--state-dir", "/state", "--heartbeat-file", "/heartbeat.jsonl"]
