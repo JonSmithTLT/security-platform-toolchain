@@ -93,6 +93,29 @@
           "type": "array",
           "items": { "type": "string", "format": "uri" }
         },
+        "occurrences": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How often this finding was seen in the run."
+        },
+        "logical_locations": {
+          "type": "array",
+          "description": "Named places of a finding that is not in a file, such as a protocol message and its field.",
+          "items": {
+            "type": "object",
+            "required": ["name", "fully_qualified_name", "kind"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "fully_qualified_name": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "partial_fingerprints": {
+          "type": "object",
+          "description": "Values that stay the same for the same problem from one run to the next, by name.",
+          "additionalProperties": { "type": "string" }
+        },
         "raw": {
           "description": "Verbatim finding object from the native tool output.",
           "type": "object"

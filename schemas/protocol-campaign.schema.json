@@ -26,6 +26,28 @@
         "properties": { "id": { "type": "string" }, "name": { "type": "string" } }
       }
     },
+    "failed_check_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Failed checks over all cases. A case that fails two checks counts twice, so this can be above failure_count."
+    },
+    "finding_count": { "type": "integer", "minimum": 0, "description": "Findings in tool-result.json." },
+    "finding_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "At most this many findings of their own in one job, each for one kind of failure in one place (check, message and field)."
+    },
+    "failed_checks_beyond_finding_limit": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Failed checks past finding_limit. When above 0, one extra finding counts them."
+    },
+    "known_failures_dropped": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Failures of a single field that the campaign state left out at its limit of 1000. A resumed job can report such a failure again under several changed fields."
+    },
+    "sarif_file": { "type": "string", "description": "The SARIF 2.1.0 form of the findings, next to this record. The file does not exist when the job ended in an error." },
     "script_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "planned_seconds": { "type": "integer", "minimum": 1 },
     "max_cases": { "type": "integer", "minimum": 0 },
