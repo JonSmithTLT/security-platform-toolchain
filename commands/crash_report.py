@@ -23,21 +23,31 @@ import json
 import re
 import struct
 import sys
+import time
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from signal import Signals
 from typing import Any
 
 KEY_VERSION = "sptCrashKey/v1"
 
-# The first part of a log, and the end of a longer one: the report that stopped the program comes last.
+# The first part of a log, and the end of a longer one: the report that stopped the program comes last. Between them
+# only the first report of each error that did not stop it is read, for at most so many errors and seconds.
 HEAD_BYTES = 16 * 1024 * 1024
 TAIL_BYTES = 1024 * 1024
+BLOCK_BYTES = 1024 * 1024
+EXCERPT_BYTES = 64 * 1024
+MAX_EXCERPTS = 500
+MAX_OTHERS = 100_000
+SEARCH_SECONDS = 30
+CANCELLED_SEARCH_SECONDS = 2  # a stopped job has about 10 seconds for all it still has to write
 CUT_MARK = b"\n... [%d bytes left out] ...\n"
 CUT_RE = re.compile(r"\.\.\. \[\d+ bytes left out\] \.\.\.$")
+FIRST_CUT_RE = re.compile(rb"\n\.\.\. \[\d+ bytes left out\] \.\.\.\n")
 MAX_LINE = 64 * 1024
 MAX_EVENTS = 200
 MAX_FRAMES = 256
@@ -123,8 +133,11 @@ KINDS = tuple(
         (r"^timeout after ", "timeout"),
     )
 )
+# Of the other kinds, one tool's words can stand for a failure that another tool names exactly.
+CLEAR_KINDS = {kind for _, kind in KINDS} - {"invalid-access", "deadly-signal"}
 
 
+@lru_cache(maxsize=256)
 def kind_of(text: str) -> str:
     """The kind of failure in a tool's own words. Unknown words stay, without numbers and quoted names."""
     text = re.sub(r"'[^']*'", " ", text)
@@ -134,6 +147,24 @@ def kind_of(text: str) -> str:
     text = re.split(r" on (?:unknown )?address|: | \(", text, maxsplit=1)[0].lower()
     text = re.sub(r"(?<![\w-])-?\d[\w.+-]*", " ", text)
     return re.sub(r"[^a-z]+", "-", text).strip("-")[:60].strip("-") or "unknown"
+
+
+# What UBSan says about the errors that have no kind above.
+_UBSAN_WORDS = re.compile(
+    r"^(?:execution reached |variable length array bound |load of value |passing zero to |implicit conversion "
+    r"|assumption (?:of|is violated) |control flow integrity check |downcast of |upcast of |cast to virtual base |member (?:access|call) |constructor call )"
+    r"|which does not point to an object of type"
+)
+
+
+def _is_ubsan(text: str) -> bool:
+    """Whether these are UBSan's words after "runtime error: ". An interpreter can print such a line too."""
+    return _error_kind(text) in CLEAR_KINDS or _UBSAN_WORDS.search(text) is not None
+
+
+def _error_kind(text: str) -> str:
+    """kind_of(), fast for reports that differ only in their numbers."""
+    return kind_of(re.sub(r"\d+", "0", text))
 
 
 # ---------------------------------------------------------------------------
@@ -617,6 +648,9 @@ class Event:
     fatal: bool
     place: str = ""  # UBSan's "file.c:3:9"
     index: int = 0
+    occurrences: int = 1
+    error: int = 0  # what same_error() says
+    sure: bool = True  # False for a line "runtime error:" with other words than UBSan's: only a stack makes it a report
     frame_start: int = 0
     frame_count: int = 0
     thread: str = ""  # gdb: the thread that got the signal
@@ -633,6 +667,21 @@ class Event:
         threads = [(label, stack) for label, stack in self.stacks if label.startswith("thread ")]
         named = [stack for label, stack in threads if self.thread and self.thread in label.split("\t")]
         return named[:1] or [stack for _, stack in threads if len(threads) == 1]
+
+    def same_error(self) -> int:
+        """Equal for two reports of one error. A program that forks, for example, reports one place many times.
+
+        Numbers and addresses do not count, because they can be others each time. A report without a place and without a
+        stack is only the same if all its words are.
+        """
+        kind = _error_kind(self.text)
+        if self.place:
+            return hash((self.tool, self.place, kind))
+        stacks = []
+        for stack in self.crash_stacks():
+            starts = ((line, _FRAME_START.match(line)) for line in stack)
+            stacks.append(tuple(line[start.end():] if start else line for line, start in starts))
+        return hash((self.tool, kind, *sorted(stacks)) if stacks else (self.tool, self.text))
 
     def report_kind(self) -> str:
         kind = kind_of(self.text)
@@ -681,13 +730,19 @@ def _crash_type(tool: str, text: str) -> str:
 
 
 class _Reader:
-    """Splits the lines of a log into reports. Keeps at most MAX_EVENTS of them, and the first fatal one."""
+    """Splits the lines of a log into reports. Keeps at most MAX_EVENTS different ones, and the first fatal one.
+
+    A report of an error that is known already is counted on the first one.
+    """
 
     def __init__(self) -> None:
         self.frames: list[str] = []
         self.valgrind_frames: list[str] = []
         self.kept: list[Event] = []
-        self.total = 0
+        self.total = 0  # all reports
+        self.not_counted = 0  # lines of the program that only look like UBSan's
+        self.errors: dict[int, Event | None] = {}  # the first report of each error. None if it is not kept
+        self.last: Event | None = None  # the last report that ended, or the first one of its error
         self.fatal: Event | None = None
         self.only_line: tuple[int, str, str] | None = None  # a SUMMARY or DEADLYSIGNAL line
         self._open: Event | None = None
@@ -707,12 +762,16 @@ class _Reader:
         self._open, self._label, self._stack, self._settled = event, label, None, False
 
     def settle(self) -> None:
-        """End the last report: join it to the one before it, or count it."""
+        """End the last report: join it to the one before it, count it on the first one of its error, or keep it."""
         if self._settled:
             return
         self._settled, self._open = True, None
-        event = self.kept[-1]
-        before = self.kept[-2] if len(self.kept) > 1 else None
+        event, before = self.kept[-1], self.last
+        if not event.sure and not event.stacks:
+            self.kept.pop()
+            self.total -= 1
+            self.not_counted += 1
+            return
         if before is not None and self._ends(before, event):
             self.kept.pop()
             self.total -= 1
@@ -724,10 +783,20 @@ class _Reader:
                 before.stacks = [("crash", stack[own:])]
                 before.frame_start, before.frame_count = event.frame_start + own, event.frame_count - own
             event = before
+        else:
+            event.error = event.same_error()
+            first = self.errors.setdefault(event.error, event)
+            if first is not event:
+                self.kept.pop()
+            if first is not None and first is not event:
+                first.occurrences += 1
+                first.fatal = first.fatal or event.fatal
+                event = first
+        self.last = event
         if event.fatal and self.fatal is None:
             self.fatal = event
         if len(self.kept) > MAX_EVENTS + 1 and self.kept[-2] is not self.fatal:
-            del self.kept[-2]
+            self.errors[self.kept.pop(-2).error] = None
 
     @staticmethod
     def _ends(before: Event, event: Event) -> bool:
@@ -743,8 +812,8 @@ class _Reader:
     def _numbered(self, line: str, number: str) -> None:
         """A line such as "#3 0x12 in load a.c:3". The program can print numbered lines too: only the next number
         belongs to the open stack, and a first frame of UBSan has an address."""
-        event, first = self._open, number == "0"
-        if event is None or (event.tool == "ubsan" and first and _FRAME_START.match(line)[1] is None):
+        event, first, start = self._open, number == "0", _FRAME_START.match(line)
+        if event is None or start is None or (event.tool == "ubsan" and first and start[1] is None):
             return
         if first or (self._stack is not None and number == str(self._next)):
             self._frame(line, first, self.frames)
@@ -792,18 +861,22 @@ class _Reader:
         if UBSAN_MARK in line:
             place, _, text = line.partition(UBSAN_MARK)
             known = re.fullmatch(r"\S.*:\d+", place) is not None
-            self._start(Event(number, "ubsan", _crash_type("ubsan", text), text, False, place if known else ""))
+            event = Event(number, "ubsan", _crash_type("ubsan", text), text, False, place if known else "")
+            event.sure = _is_ubsan(text)
+            self._start(event)
             return True
         if "Sanitizer" in line or "libFuzzer" in line:
             match = HEADER_RE.search(line)
             if match:
                 level, name, colon, text = match.groups()
+                if level == "WARNING" and not colon:
+                    return False  # "AddressSanitizer failed to allocate 0x... bytes": a note, and no report of an error
                 tool = TOOLS.get(name, name.lower())
                 named = text if colon else ""
                 # UBSan's own reports of a signal were always called undefined behaviour here.
                 crash_type = _crash_type(tool, "" if tool == "ubsan" else named)
                 fatal = level == "ERROR" or (tool == "msan" and bool(colon))
-                last = self.kept[-1] if self.kept else None
+                last = self.last if self._settled else self.kept[-1]
                 if tool == "tsan" and text.startswith("signal-unsafe call") and last and last.tool == "libfuzzer" and last.fatal:
                     # libFuzzer handles the crash inside the program. ThreadSanitizer reports the handler's own calls of
                     # malloc(), between the lines of libFuzzer's report.
@@ -817,6 +890,8 @@ class _Reader:
                     text = match[2] if match.re is SUMMARY_RE else "deadly signal"
                     self.only_line = (number, match[1], text)
                 if match.re is SUMMARY_RE:
+                    if self._open is not None and match[1] == "UndefinedBehaviorSanitizer":
+                        self._open.sure = True
                     self.settle()
                 return True
         if " signal SIG" in line:
@@ -950,41 +1025,138 @@ def crash_hashes(sanitizer: str, crash_type: str, frames: list[str], top_frame: 
 # ---------------------------------------------------------------------------
 
 
-def read_log(path: Path) -> tuple[bytes, str]:
-    """(the bytes to read, a limitation or ""). Of a long log, the start and the end."""
+UBSAN_BYTES = UBSAN_MARK.encode()
+TSAN_START = b"WARNING: ThreadSanitizer: "
+TSAN_END = b"SUMMARY: ThreadSanitizer: "
+_WITH_FRAMES = re.compile(rb"[^\n]*\n((?:[ \t]*#\d+[ \t][^\n]*\n)*)(SUMMARY: UndefinedBehaviorSanitizer: [^\n]*\n)?")
+
+
+def _errors_between(path: Path, start: int, end: int, stop: Callable[[], bool]) -> tuple[list[tuple[int, bytes]], bool]:
+    """(the first report of each error in a part of a log, with its place; whether the whole part was searched).
+
+    These are the errors that let the program go on. UBSan's report starts with the line that names the error, and
+    ThreadSanitizer's ends with it.
+    """
+    found: dict[Any, tuple[int, bytes]] = {}
+    others: set[Any] = set()  # lines of the program that only look like UBSan's
+    with path.open("rb") as log, path.open("rb") as again:
+        at = log.seek(start)
+        while at < end:
+            if stop():
+                return list(found.values()), False
+            block = log.read(min(BLOCK_BYTES, end - at))
+            if at + len(block) < end:
+                block += log.readline(MAX_LINE)
+            if not block:
+                break
+            if UBSAN_BYTES in block or TSAN_END in block:
+                for line in dict.fromkeys(block.split(b"\n")):  # a program can print one line again and again
+                    line = line[:MAX_LINE]
+                    error: tuple[str, ...]
+                    if UBSAN_BYTES in line:
+                        place, _, text = _text(line).partition(UBSAN_MARK)
+                        error = (*place.splitlines()[-1:], _error_kind(text))
+                    elif TSAN_END in line:
+                        error = (_text(line),)
+                    else:
+                        continue
+                    if error in found or error in others:
+                        continue
+                    if len(found) == MAX_EXCERPTS:
+                        return list(found.values()), False
+                    inside = 0 if block.startswith(line) else block.find(b"\n" + line) + 1
+                    first = at + inside
+                    if UBSAN_BYTES in line:
+                        report = block[inside:inside + EXCERPT_BYTES]
+                        if len(report) < EXCERPT_BYTES:
+                            again.seek(first)
+                            report = again.read(EXCERPT_BYTES)
+                        whole = _WITH_FRAMES.match(report)
+                        if _is_ubsan(text) or (whole and (whole[1] or whole[2])):
+                            found[error] = first, whole[0] if whole else report
+                        elif len(others) < MAX_OTHERS:
+                            others.add(error)
+                    else:
+                        before = max(start, first - EXCERPT_BYTES)
+                        again.seek(before)
+                        report = again.read(first - before)
+                        heading = report.rfind(TSAN_START)
+                        skip = report.rfind(b"\n", 0, heading) + 1 if heading >= 0 else len(report)
+                        found[error] = before + skip, report[skip:] + line + b"\n"
+            at += len(block)
+    return list(found.values()), True
+
+
+def _without_cut_report(data: bytes) -> bytes:
+    """The first part of a log up to its last whole line, or up to a report that can go on after it."""
+    data = data[: data.rfind(b"\n") + 1] or data
+    near = max(0, len(data) - EXCERPT_BYTES)
+    last = data.rfind(TSAN_START, near)
+    if last < 0 or TSAN_END in data[last:]:
+        last = data.rfind(UBSAN_BYTES, near)
+        if last < 0 or not _WITH_FRAMES.fullmatch(data, data.rfind(b"\n", 0, last) + 1):
+            return data
+    return data[: data.rfind(b"\n", 0, last) + 1] or data
+
+
+def _read_parts(path: Path, cancelled: Callable[[], bool]) -> tuple[bytes, str, bool]:
+    """(the bytes to read, a limitation or "", whether every error of the log is in these bytes)."""
+    started = time.monotonic()
     with path.open("rb") as fh:
         data = fh.read(HEAD_BYTES)
         size = fh.seek(0, 2)
-        if size > HEAD_BYTES:
-            start = max(HEAD_BYTES, size - TAIL_BYTES)
-            fh.seek(start)
-            tail = fh.read(size - start)
-            if start > HEAD_BYTES:
-                tail = tail[tail.find(b"\n") + 1:]
-                data += CUT_MARK % (size - HEAD_BYTES - len(tail))
-            data += tail
-    if size <= HEAD_BYTES + TAIL_BYTES:
-        return data, ""
-    return data, f"Crash log truncated: {size} bytes, only the first {HEAD_BYTES} and the last {TAIL_BYTES} were read"
+        if size <= HEAD_BYTES + TAIL_BYTES:
+            fh.seek(len(data))
+            return data + fh.read(), "", True
+        fh.seek(size - TAIL_BYTES)
+        tail = fh.read(TAIL_BYTES)
+    tail = tail[tail.find(b"\n") + 1:]
+    data = _without_cut_report(data)
+    found, searched = _errors_between(
+        path, len(data), size - len(tail),
+        lambda: time.monotonic() - started > (CANCELLED_SEARCH_SECONDS if cancelled() else SEARCH_SECONDS),
+    )
+    parts, end = [data], len(data)
+    for at, part in [*sorted(found), (size - len(tail), tail)]:
+        parts += [CUT_MARK % max(at - end, 0), part]
+        end = at + len(part)
+    limitation = (
+        f"Crash log truncated: {size} bytes, only the first {HEAD_BYTES} and the last {TAIL_BYTES} were read, and "
+        "between them the first report of each UBSan and ThreadSanitizer error"
+    )
+    if not searched:
+        limitation += ". The search between them stopped early, so there can be more errors"
+    return b"".join(parts), limitation, searched
 
 
-def read_report(path: Path, *, binary: dict[str, str] | None = None, stopped: bool = False) -> dict[str, Any]:
-    """parse_log() for the output of a run, where the program can print null bytes too.
+def read_log(path: Path) -> tuple[bytes, str]:
+    """(the bytes to read, a limitation or ""). Of a long log, the start, the end and some reports between them."""
+    return _read_parts(path, lambda: False)[:2]
 
-    errors_left_out counts the errors in the part of a very long log that is not read.
+
+def read_report(path: Path, *, binary: dict[str, str] | None = None, stopped: bool = False,
+                cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    """parse_log() for the output of a run, where the program can print null bytes too. It never fails: a log that
+    cannot be read must not cost a job its other results.
+
+    limitation says what was not read. readable and searched are False if nothing was, and if the search for errors in a
+    very long log stopped early: soon after cancelled() is true, for example. log is the file next to path that the line
+    numbers are for: of a very long log, the parts that were read.
     """
-    raw, limitation = read_log(path)
-    report = parse_log(raw.replace(b"\x00", b"?"), binary=binary, stopped=stopped)
-    report["errors_left_out"] = 0
-    if limitation:
-        report["limitations"].append(limitation)
-        cut = re.match(rb"\n\.\.\. \[(\d+) bytes left out\]", raw[HEAD_BYTES:HEAD_BYTES + 64])
-        left = int(cut[1]) if cut else 0
-        with path.open("rb") as fh:
-            fh.seek(HEAD_BYTES)
-            while left > 0 and (line := fh.readline(min(left, MAX_LINE))):
-                left -= len(line)
-                report["errors_left_out"] += b": runtime error: " in line or b"WARNING: ThreadSanitizer: " in line
+    try:
+        raw, limitation, searched = _read_parts(path, cancelled)
+        raw = raw.replace(b"\x00", b"?")
+        report = parse_log(raw, binary=binary, stopped=stopped)
+        log = path
+        if limitation:
+            report["limitations"].append(limitation)
+            log = path.with_name(f"{path.stem}-read.log")
+            log.write_bytes(raw)
+        report.update(limitation=limitation, readable=True, searched=searched, log=log.name)
+    except Exception as exc:  # noqa: BLE001 - see above
+        limitation = f"{path.name} could not be read: {type(exc).__name__}: {exc}"
+        report = {**_malformed("unreadable-log", limitation), "limitation": limitation, "readable": False,
+                  "searched": False, "log": path.name}
     return report
 
 
@@ -1107,7 +1279,7 @@ def _malformed(crash_type: str, limitation: str) -> dict[str, Any]:
     return {
         "parse_status": "malformed", "sanitizer": "unknown", "crash_type": crash_type, "signal": "", "frames": [],
         "top_frame": "", "source_location": "", "limitations": [limitation], "events": [], "main_event": None,
-        "events_total": 0, "events_omitted": 0, "crash_key": _key("unknown", "none", [], reason=limitation),
+        "events_total": 0, "events_omitted": 0, "events_distinct": 0, "crash_key": _key("unknown", "none", [], reason=limitation),
         **crash_hashes("unknown", crash_type, []),
     }
 
@@ -1139,7 +1311,8 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     if b"\x00" in head:
         return _malformed("binary-or-corrupt-log", "Crash log contains null bytes and cannot be parsed as text")
     # Whole lines of the first part, which alone feeds the old hashes, and then the rest.
-    split = head.rfind(b"\n") + 1 if len(raw) > HEAD_BYTES else len(raw)
+    cut = FIRST_CUT_RE.search(head)
+    split = cut.start() + 1 if cut else head.rfind(b"\n") + 1 if len(raw) > HEAD_BYTES else len(raw)
     text = _text(raw[:split])
     reader = _Reader()
     reader.read(_lines(text, 1))
@@ -1169,7 +1342,7 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     if main is None and events:
         main = events[0]
         if stopped:
-            main = events[-1]
+            main = reader.last or main
             main.fatal = True
 
     limitations: list[str] = []
@@ -1186,6 +1359,10 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     if reader.total > 1 and main is not None:
         limitations.append(
             f"The log holds {reader.total} reports; the top-level fields describe report {main.index + 1}, see events"
+        )
+    if reader.not_counted:
+        limitations.append(
+            f'{reader.not_counted} lines with "runtime error:" are not counted: they have other words than UBSan\'s and no stack'
         )
 
     listed = events[:MAX_EVENTS]
@@ -1208,7 +1385,8 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
         "events": records,
         "main_event": main.index if main is not None else None,
         "events_total": reader.total,
-        "events_omitted": reader.total - len(records),
+        "events_omitted": reader.total - sum(record["occurrences"] for record in records),
+        "events_distinct": len(reader.errors) or len(events),
         "crash_key": next(
             (record["crash_key"] for record in records if main is not None and record["index"] == main.index),
             _key("unknown", "none", [], reason="the log holds no report"),
@@ -1237,6 +1415,7 @@ def _record(
         "crash_type": event.crash_type,
         "kind": key["kind"],
         "fatal": event.fatal,
+        "occurrences": event.occurrences,
         "top_frame": top_frame,
         "source_location": _location(top_frame) or event.place,
         "frame_start": event.frame_start if in_frames else 0,
@@ -1252,8 +1431,12 @@ def _record(
 
 TOOL_NAMES = {short: name for name, short in TOOLS.items()} | {"valgrind": "Valgrind", "signal": "gdb"}
 BEYOND_LIMIT_RULE = "crashes-beyond-finding-limit"
-# Of the other kinds, one tool's words can stand for a failure that another tool names exactly.
-CLEAR_KINDS = {kind for _, kind in KINDS} - {"invalid-access", "deadly-signal"}
+
+
+def listed_report(event: dict[str, Any]) -> dict[str, Any]:
+    """What a campaign or a replay keeps of an entry of `events`."""
+    names = ("line", "tool", "crash_type", "kind", "fatal", "occurrences", "top_frame", "source_location", "crash_key")
+    return {name: event[name] for name in names}
 
 
 def compare_crashes(earlier: dict[str, Any] | None, now: dict[str, Any]) -> tuple[str, str]:
@@ -1349,6 +1532,7 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
             text += f" The input is {saved_input}."
         name = key["value"] or hashlib.sha256(f"{source}|{event['index']}".encode()).hexdigest()
         finding = _finding(name, event["kind"], "high" if event["fatal"] else "medium", text, source)
+        finding["occurrences"] = event["occurrences"]
         if place:
             finding["location"] = place
         functions = [name for stack in key["stacks"] for name in stack if name != "in ?" and "+0x" not in name]

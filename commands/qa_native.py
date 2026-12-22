@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -267,7 +268,8 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
                     if campaign["runtime_error_count"]:
-                        report["message"] += f"; runtime errors that did not stop it: {campaign['runtime_error_count']}"
+                        at_least = "at least " if campaign["runtime_error_count_is_minimum"] else ""
+                        report["message"] += f"; runtime errors that did not stop it: {at_least}{campaign['runtime_error_count']}"
                 elif args.command == "triage-log":
                     log_in = _resolve_input_path(args.log, workspace)
                     assert log_in is not None
@@ -365,6 +367,11 @@ def _run_job(args: argparse.Namespace) -> int:
                 report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
             except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 report.update(status="error", exit_code=1, message=str(exc))
+            except Exception as exc:  # noqa: BLE001 - a fault in this code must not cost the job its report
+                traceback.print_exc(file=log_stream)
+                report.update(
+                    status="error", exit_code=1, error_code="INTERNAL_ERROR", message=f"{type(exc).__name__}: {exc}"
+                )
             print(report.get("message", ""), file=log_stream, flush=True)
 
         # Keep the cancellation handlers installed until the report and manifest

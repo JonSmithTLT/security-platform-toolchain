@@ -752,7 +752,7 @@ def test_the_time_for_a_name_grows_evenly_with_its_length():
 
 def test_the_stack_of_the_main_report_is_read_once():
     # Every UBSan report is compared with the place where the program failed. Here no frame has one.
-    noise = b"".join(b"/a.c:%d:2: runtime error: x\n" % line for line in range(1, 200))
+    noise = b"".join(b"/a.c:%d:2: runtime error: division by zero\n" % line for line in range(1, 200))
     log = noise + _asan(*["std::" + "a<b>::" * 700 + "f (/a+0x1)"] * crash_report.MAX_FRAMES)
     started = time.monotonic()
     assert crash_report.parse_log(log)["events_total"] == 200
@@ -764,7 +764,8 @@ def test_a_log_keeps_only_so_many_frames_stacks_and_reports(monkeypatch):
     monkeypatch.setattr(crash_report, "MAX_STACKS", 3)
     monkeypatch.setattr(crash_report, "MAX_EVENTS", 5)
     reader = crash_report._Reader()
-    text = _asan(*["load /a.c:1"] * 9).decode() * 9 + "    #0 0x1 in load /a.c:1\n" * 9
+    text = "".join(_asan(*[f"load{letter} /a.c:1"] * 9).decode() for letter in "abcdefghi")
+    text += "    #0 0x1 in load /a.c:1\n" * 9
     reader.read(crash_report._lines(text, 1))
     reader.settle()
     assert reader.total == 9
@@ -1132,15 +1133,190 @@ def test_the_output_of_a_run_is_read_whole(tmp_path, monkeypatch):
     error = b"/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n"
     log.write_bytes(b"input: \x00\x01\n" + LOGS["fuzz/HOF"])
     report = crash_report.read_report(log)
-    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"] and report["errors_left_out"] == 0
-    # Of a very long log the middle is not read, but its errors are counted.
-    monkeypatch.setattr(crash_report, "HEAD_BYTES", 4096)
-    monkeypatch.setattr(crash_report, "TAIL_BYTES", 8192)
-    race = b"WARNING: ThreadSanitizer: data race (pid=1)\n"
-    log.write_bytes(error % 1 + b"noise\n" * 4096 + error % 2 + race + error % 3 + b"noise\n" * 4096 + LOGS["fuzz/HOF"])
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    assert (report["readable"], report["searched"], report["limitation"], report["log"]) == (True, True, "", "run.log")
+    # Of a very long log only the first report of each error between the two ends is read.
+    _small_parts(monkeypatch)
+    race = LOGS["gcc-tsan/race-fast-slow"]
+    log.write_bytes(
+        error % 1 + b"noise\n" * 4096 + error % 2 + race + (error % 3 + race) * 9 + error % 1 + b"noise\n" * 4096
+        + error % 2 + LOGS["fuzz/HOF"])
     report = crash_report.read_report(log)
-    assert [event["kind"] for event in report["events"]] == ["integer-overflow", "out-of-bounds"]
-    assert report["errors_left_out"] == 3 and "Crash log truncated" in report["limitations"][-1]
+    assert [(event["kind"], event["occurrences"]) for event in report["events"]] == [
+        ("integer-overflow", 2), ("integer-overflow", 2), ("data-race", 1), ("integer-overflow", 1), ("out-of-bounds", 1)]
+    assert report["events"][2]["crash_key"] == REPORTS["gcc-tsan/race-fast-slow"]["crash_key"]
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    assert report["searched"] and report["limitation"] == report["limitations"][-1]
+    assert "Crash log truncated" in report["limitation"] and "stopped early" not in report["limitation"]
+    # The lines are those of the file with the parts.
+    lines = (tmp_path / report["log"]).read_bytes().split(b"\n")
+    assert [b"runtime error: " in lines[event["line"] - 1] for event in report["events"]] == [True, True, False, True, False]
+    assert b"WARNING: ThreadSanitizer: data race" in lines[report["events"][2]["line"] - 1]
+
+
+def _small_parts(monkeypatch) -> None:
+    """Make a log of 13 KiB a very long one."""
+    for name, size in {"HEAD_BYTES": 4096, "TAIL_BYTES": 8192, "BLOCK_BYTES": 1000}.items():
+        monkeypatch.setattr(crash_report, name, size)
+
+
+def test_no_report_is_cut_where_a_log_is_read_in_parts(tmp_path, monkeypatch):
+    _small_parts(monkeypatch)
+    log = tmp_path / "run.log"
+    for name in ("clang-ubsan/o", "gcc-tsan/race-fast-slow"):
+        for before in range(0, 6400, 37):  # over the end of the first part and the ends of some blocks
+            log.write_bytes(b"n" * before + b"\n" + LOGS[name] + b"noise\n" * 3000)
+            events = crash_report.read_report(log)["events"]
+            assert [event["crash_key"] for event in events] == [REPORTS[name]["crash_key"]], (name, before)
+
+
+def test_the_name_of_a_longer_line_does_not_hide_an_error(tmp_path, monkeypatch):
+    _small_parts(monkeypatch)
+    log = tmp_path / "run.log"
+    error = b"a.c:3:4: runtime error: division by zero\n    #0 0x1 in %s /src/%sa.c:3:4\n\n"
+    log.write_bytes(b"noise\n" * 1000 + b"lib/" + error % (b"other", b"lib/") + error % (b"load", b"") + b"noise\n" * 3000)
+    assert [event["crash_key"]["stacks"] for event in crash_report.read_report(log)["events"]] == [[["other"]], [["load"]]]
+
+
+@pytest.mark.parametrize("changed, cancelled, searched", [
+    ({}, False, True),
+    ({"CANCELLED_SEARCH_SECONDS": -1}, False, True),
+    ({"CANCELLED_SEARCH_SECONDS": -1}, True, False),
+    ({"SEARCH_SECONDS": -1}, False, False),
+    ({"MAX_EXCERPTS": 1}, False, False),
+])
+def test_the_search_of_a_very_long_log_has_limits(tmp_path, monkeypatch, changed, cancelled, searched):
+    _small_parts(monkeypatch)
+    for name, value in changed.items():
+        monkeypatch.setattr(crash_report, name, value)
+    log, noise = tmp_path / "run.log", b"noise\n" * 3000
+    log.write_bytes(noise + LOGS["clang-ubsan/o"] + noise + LOGS["clang-ubsan/s"] + noise + LOGS["fuzz/HOF"])
+    report = crash_report.read_report(log, cancelled=lambda: cancelled)
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    assert (report["searched"], report["readable"]) == (searched, True)
+    assert (len(report["events"]) == 3) == searched == ("there can be more errors" not in report["limitation"])
+
+
+def test_a_log_that_cannot_be_read_is_a_limitation(tmp_path, monkeypatch):
+    report = crash_report.read_report(tmp_path / "absent.log")
+    assert (report["readable"], report["searched"], report["events"], report["crash_key"]["value"]) == (False, False, [], None)
+    assert "absent.log could not be read: FileNotFoundError" in report["limitation"]
+    monkeypatch.setattr(crash_report, "parse_log", lambda *_args, **_kwargs: {}["fault"])
+    (tmp_path / "run.log").write_bytes(b"text\n")
+    report = crash_report.read_report(tmp_path / "run.log")
+    assert not report["readable"] and "KeyError" in report["limitation"] and report["log"] == "run.log"
+    assert crash_report.log_findings(report, "run.log") == []
+
+
+# ---------------------------------------------------------------------------
+# Repeated reports, and lines that are no reports
+# ---------------------------------------------------------------------------
+
+OVERFLOW = "/src/app/a.c:%d:4: runtime error: signed integer overflow: %d + 1 cannot be represented in type 'int'\n"
+
+
+def _overflow(line: int, value: int = 2147483647, function: str = "add") -> bytes:
+    return (OVERFLOW % (line, value) + f"    #0 0x{value:x} in {function} /src/app/a.c:{line}:4\n\n").encode()
+
+
+def test_a_frame_line_without_a_function_is_no_frame():
+    report = crash_report.parse_log((OVERFLOW % (1, 2)).encode() + b"#0 \n#0\n    #0 \n    #1 \n")
+    assert report["events_total"] == 1 and report["events"][0]["crash_key"]["basis"] == "location"
+
+
+def test_reports_of_one_error_are_counted_on_the_first():
+    # A program that forks reports one place in each process: other values, other addresses.
+    report = crash_report.parse_log(_overflow(5) + _overflow(7) + _overflow(5, 99) + _overflow(5, 1234567))
+    assert [(event["source_location"], event["occurrences"]) for event in report["events"]] == [
+        ("/src/app/a.c:5:4", 3), ("/src/app/a.c:7:4", 1)]
+    assert (report["events_total"], report["events_distinct"], report["events_omitted"]) == (4, 2, 0)
+    finding = crash_report.log_findings(report, "run.log")[0]
+    assert finding["occurrences"] == 3
+    # Two errors in one line, or in one function, stay two.
+    shift = _overflow(5).replace(b"signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'", b"shift exponent 40 is too large")
+    assert crash_report.parse_log(_overflow(5) + shift)["events_distinct"] == 2
+    report = crash_report.parse_log(_asan("load /a.c:3") + _asan("load /a.c:3", head="heap-buffer-overflow on address 0x9") + _asan("load /a.c:4"))
+    assert [event["occurrences"] for event in report["events"]] == [2, 1]
+
+
+def test_an_abort_after_a_repeated_report_belongs_to_that_report():
+    stopped = LOGS["gcc-replay/total"]  # UBSan's report, and ASan's of the abort that followed
+    start = stopped.index(b"SUMMARY: UndefinedBehaviorSanitizer") if b"SUMMARY: UndefinedBehaviorSanitizer" in stopped else stopped.index(b"AddressSanitizer:DEADLYSIGNAL")
+    report = crash_report.parse_log(stopped[:start] + _overflow(5) + stopped)
+    assert [(event["tool"], event["fatal"], event["occurrences"]) for event in report["events"]] == [
+        ("ubsan", True, 2), ("ubsan", False, 1)]
+    assert report["main_event"] == 0 and report["crash_key"] == REPORTS["gcc-replay/total"]["crash_key"]
+    # A caller that knows how the program ended names the last report, also if it is a repeat.
+    assert crash_report.parse_log(_overflow(5) + _overflow(7) + _overflow(5), stopped=True)["main_event"] == 0
+    assert crash_report.parse_log(_overflow(5) + _overflow(7) + _overflow(5) + _overflow(7), stopped=True)["main_event"] == 1
+
+
+def test_repeats_do_not_use_up_the_places_for_other_errors(monkeypatch):
+    monkeypatch.setattr(crash_report, "MAX_EVENTS", 3)
+    report = crash_report.parse_log(b"".join(_overflow(5, value) for value in range(1, 50)) + _overflow(6))
+    assert [event["occurrences"] for event in report["events"]] == [49, 1] and report["events_omitted"] == 0
+    # Repeats of an error that has no place are omitted with it. The report that ends the program always has one.
+    errors = b"".join(_overflow(line) for line in [*range(1, 11), 9, 9, 1])
+    report = crash_report.parse_log(errors + LOGS["fuzz/HOF"])
+    assert [event["occurrences"] for event in report["events"]] == [2, 1, 1]
+    assert (report["events_total"], report["events_distinct"], report["events_omitted"]) == (14, 11, 10)
+    assert report["crash_key"] == REPORTS["fuzz/HOF"]["crash_key"]
+    report = crash_report.parse_log(errors + _overflow(9), stopped=True)
+    assert report["events"][-1]["fatal"] and report["events"][-1]["source_location"] == "/src/app/a.c:9:4"
+
+
+@pytest.mark.parametrize("line", [
+    b"==1==WARNING: AddressSanitizer failed to allocate 0x10000000000 bytes\n",
+    b"/src/script.lua:3: runtime error: unexpected symbol near '7'\n",
+    b"job.awk:12: runtime error: cannot open the file\n",
+])
+def test_a_line_that_is_no_report_of_an_error_does_not_count(line):
+    report = crash_report.parse_log(line * 3)
+    assert (report["events"], report["events_total"], report["events_distinct"]) == ([], 0, 0)
+    assert any("3 lines" in text for text in report["limitations"]) == (b"runtime error" in line)
+    assert crash_report.parse_log(line + LOGS["fuzz/HOF"])["events_total"] == 1
+
+
+@pytest.mark.parametrize("after", [b"    #0 0x1 in load /src/app/a.c:3:4\n", b"SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior a.c:3:4\n"])
+def test_new_words_of_ubsan_count_with_what_only_ubsan_prints(tmp_path, monkeypatch, after):
+    log = b"/src/app/a.c:3:4: runtime error: some words of a later version\n" + after
+    assert crash_report.parse_log(log)["events_total"] == 1
+    _small_parts(monkeypatch)
+    (tmp_path / "run.log").write_bytes(b"noise\n" * 3000 + log + b"noise\n" * 3000)
+    assert crash_report.read_report(tmp_path / "run.log")["events_total"] == 1
+
+
+@pytest.mark.parametrize("text", [
+    # What the UBSan of GCC 8.5 and of clang can say.
+    "member access within address 0x1 which does not point to an object of type 'A'",
+    "load of address 0x1 with insufficient space for an object of type 'int'",
+    "signed integer overflow: 1 + 2 cannot be represented in type 'int'",
+    "unsigned integer overflow: 1 - 2 cannot be represented in type 'unsigned int'",
+    "300 is outside the range of representable values of type 'unsigned char'",
+    "store to misaligned address 0x1 for type 'int', which requires 4 byte alignment",
+    "reference binding to null pointer of type 'int'",
+    "addition of unsigned offset to 0x1 overflowed to 0x0", "subtraction of unsigned offset from 0x1 overflowed to 0x2",
+    "applying non-zero offset 4 to null pointer", "applying zero offset to null pointer",
+    "applying non-zero offset to non-null pointer 0x1 produced null pointer",
+    "assumption is violated during execution", "assumption of 16 byte alignment for pointer of type 'int *' failed",
+    "call to function f through pointer to incorrect function type 'void (*)(int)'",
+    "control flow integrity check for type 'void ()' failed during indirect function call",
+    "division by zero", "division of -2147483648 by -1 cannot be represented in type 'int'",
+    "execution reached a __builtin_unreachable() call", "execution reached an unreachable program point",
+    "execution reached the end of a value-returning function without returning a value",
+    "implicit conversion from type 'int' of value 300 (32-bit, signed) to type 'char' changed the value to 44 (8-bit, signed)",
+    "index 5 out of bounds for type 'int [4]'", "left shift of 1 by 31 places cannot be represented in type 'int'",
+    "left shift of negative value -1", "shift exponent -1 is negative", "shift exponent 40 is too large for 32-bit type 'int'",
+    "load of value 3, which is not a valid value for type 'bool'", "negation of -2147483648 cannot be represented in type 'int'",
+    "null pointer passed as argument 1, which is declared to never be null",
+    "null pointer returned from function declared to never return null", "passing zero to ctz(), which is not a valid argument",
+    "pointer index expression with base 0x1 overflowed to 0x0", "variable length array bound evaluates to non-positive value 0",
+    "downcast of null pointer of type 'A'", "upcast of address 0x1 with insufficient space for an object of type 'A'",
+    "cast to virtual base of null pointer of type 'A'", "constructor call on null pointer of type 'A'",
+])
+def test_the_words_of_ubsan_count_without_a_stack(text):
+    report = crash_report.parse_log(f"a.c:3:4: runtime error: {text}\n".encode())
+    assert (report["events_total"], report["sanitizer"]) == (1, "ubsan")
 
 
 # ---------------------------------------------------------------------------

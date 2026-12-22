@@ -130,15 +130,72 @@ def test_a_campaign_tells_the_crash_from_the_other_errors(tmp_path, job, log, ex
     assert (entry["crash_key"] is None) == (errors == 1)
 
 
-def test_a_campaign_counts_the_errors_in_the_part_of_its_log_that_is_not_read(tmp_path, monkeypatch, job):
+def _fuzz(job, target: str) -> tuple[dict, dict, dict]:
+    """fuzz-campaign.json, tool-result.json and job-report.json of a campaign."""
+    code, out, result = job("fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
+    assert code == 0
+    campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
+    assert len(list(out.glob("results/fuzzing/normalized/fuzzing.sarif"))) == 1
+    return campaign, result, json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+
+
+def test_a_campaign_lists_the_errors_between_the_ends_of_a_very_long_log(tmp_path, monkeypatch, job):
     monkeypatch.setattr(crash_report, "HEAD_BYTES", 4096)
     monkeypatch.setattr(crash_report, "TAIL_BYTES", 4096)
     noise = b"noise\n" * 2048
-    target = _fuzzer(tmp_path, "L", noise + LOGS["clang-ubsan/o"] + noise)
-    _code, out, _result = job(
-        "fuzz-1", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
-    campaign = _normalized(out, "fuzz-campaign.json")
-    assert (campaign["runtime_error_count"], campaign["runtime_errors"]) == (1, [])
+    target = _fuzzer(tmp_path, "L", noise + LOGS["clang-ubsan/o"] * 3 + noise)
+    campaign, result, report = _fuzz(job, target)
+    assert (campaign["runtime_error_count"], campaign["runtime_error_count_is_minimum"]) == (1, False)
+    (error,) = campaign["runtime_errors"]
+    assert error["crash_key"] == REPORTS["clang-ubsan/o"]["crash_key"]
+    lines = (tmp_path / "fuzz-1/results/fuzzing/raw/libfuzzer-read.log").read_bytes().split(b"\n")
+    assert b"runtime error: signed integer overflow" in lines[error["line"] - 1]
+    assert f"See line {error['line']} of raw/libfuzzer-read.log." in result["findings"][0]["message"]
+    assert len(campaign["limitations"]) == 1 and "Crash log truncated" in campaign["limitations"][0]
+    assert report["message"].endswith("did not stop it: 1")
+
+
+def test_a_campaign_says_when_there_can_be_more_errors(tmp_path, monkeypatch, job):
+    for name, value in {"HEAD_BYTES": 4096, "TAIL_BYTES": 4096, "SEARCH_SECONDS": -1}.items():
+        monkeypatch.setattr(crash_report, name, value)
+    noise = b"noise\n" * 2048
+    campaign, _result, report = _fuzz(job, _fuzzer(tmp_path, "M", LOGS["clang-ubsan/o"] + noise + LOGS["clang-ubsan/s"] + noise))
+    assert (campaign["runtime_error_count"], campaign["runtime_error_count_is_minimum"]) == (1, True)
+    assert "there can be more errors" in campaign["limitations"][0] and report["message"].endswith("did not stop it: at least 1")
+    assert "did not stop the campaign: at least 1\n" in (
+        tmp_path / "fuzz-1/results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
+
+
+def test_a_campaign_counts_an_error_that_is_reported_again_and_again_once(tmp_path, job):
+    # A target that forks: each process reports the first error. One also reports another.
+    target = _fuzzer(tmp_path, "F", LOGS["clang-ubsan/o"] * 260 + LOGS["clang-ubsan/s"] + LOGS["clang-ubsan/o"] * 40)
+    campaign, result, _report = _fuzz(job, target)
+    assert campaign["runtime_error_count"] == 2
+    assert [(error["kind"], error["occurrences"]) for error in campaign["runtime_errors"]] == [("integer-overflow", 300), ("bad-shift", 1)]
+    assert [(finding["rule_id"], finding["occurrences"]) for finding in result["findings"]] == [
+        ("crash-integer-overflow", 300), ("crash-bad-shift", 1)]
+
+
+def test_a_campaign_does_not_count_lines_that_only_look_like_errors(tmp_path, job):
+    log = b"==9==WARNING: AddressSanitizer failed to allocate 0x10000000000 bytes\nscript.lua:3: runtime error: unexpected symbol\n"
+    campaign, result, _report = _fuzz(job, _fuzzer(tmp_path, "W", log * 5))
+    assert (campaign["runtime_error_count"], campaign["runtime_errors"], result["findings"]) == (0, [], [])
+
+
+@pytest.mark.parametrize("extra, rules", [
+    ("", ["engine-log-not-read"]),
+    ('printf A > "${prefix}crash-abc"; exit 77', ["libfuzzer-crash", "engine-log-not-read"]),
+])
+def test_a_campaign_whose_log_cannot_be_read_keeps_its_other_results(tmp_path, monkeypatch, job, extra, rules):
+    monkeypatch.setattr(crash_report, "parse_log", lambda *_args, **_kwargs: {}["fault"])
+    campaign, result, report = _fuzz(job, _fuzzer(tmp_path, "N", LOGS["clang-ubsan/o"], extra=extra))
+    assert (campaign["runtime_error_count"], campaign["runtime_errors"], campaign["crash_count"]) == (None, [], len(rules) - 1)
+    assert "libfuzzer.log could not be read: KeyError" in campaign["limitations"][0]
+    assert report["status"] == "success"
+    assert sorted((finding["rule_id"], finding["severity"]) for finding in result["findings"]) == sorted(
+        (rule, "medium" if rule == "engine-log-not-read" else "high") for rule in rules)
+    assert "did not stop the campaign: not known, libfuzzer.log could not be read" in (
+        tmp_path / "fuzz-1/results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
 
 
 def test_an_afl_campaign_has_a_finding_for_each_saved_input_and_no_count_of_errors(tmp_path, monkeypatch, job):
@@ -190,6 +247,15 @@ def test_triage_reports_a_crash_that_the_log_does_not_explain(tmp_path, monkeypa
         "triage-1", "triage-log", "--log", "crash.txt", "--binary", "app", "--input", f"cases/{log.replace('/', '-')}")
     assert [finding["rule_id"] for finding in result["findings"]] == rules
     assert ("gdb stopped it in " in result["findings"][0]["message"]) == (len(rules) == 2)
+
+
+def test_a_fault_in_the_program_does_not_cost_a_job_its_report(tmp_path, monkeypatch, job):
+    (tmp_path / "crash.txt").write_bytes(LOGS["fuzz/HOF"])
+    monkeypatch.setattr(crash_report, "parse_log", lambda *_args, **_kwargs: {}["fault"])
+    code, out, _result = job("triage-1", "triage-log", "--log", "crash.txt")
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert (code, report["status"], report["error_code"], report["message"]) == (1, "error", "INTERNAL_ERROR", "KeyError: 'fault'")
+    assert "Traceback" in "".join(path.read_text(encoding="utf-8") for path in out.glob("logs/*")) and not list(out.rglob("*.sarif"))
 
 
 def test_a_log_that_was_not_understood_gives_no_sarif(tmp_path, job):
@@ -271,6 +337,19 @@ def test_a_replay_compares_only_what_ended_in_a_crash(tmp_path, job):
     assert found["quiet"][:2] == ("still_repro", "not_comparable")
     assert [finding["rule_id"] for finding in result["findings"]] == ["crash-out-of-bounds", "crash-unknown"]
     assert "The run on quiet counts as a crash" in result["findings"][1]["message"]
+
+
+def test_a_replayed_log_that_cannot_be_read_costs_no_other_case(tmp_path, monkeypatch, job):
+    _cases(tmp_path, "gcc-replay/HOF", "gcc-replay/UAF")
+    parse_log = crash_report.parse_log
+    monkeypatch.setattr(crash_report, "parse_log", lambda raw, **kwargs: parse_log(raw, **kwargs) if raw == LOGS["gcc-replay/UAF"] else {}["fault"])
+    code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
+    rows = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))["results"]
+    assert code == 1 and [row["status"] for row in rows] == ["still_repro", "still_repro"]
+    assert [bool(row["crash_key"]["value"]) for row in rows] == [False, True]
+    assert [finding["severity"] for finding in result["findings"]] == ["high", "high"]
+    assert "WARNING: gcc-replay-HOF: case-0001.stderr.log could not be read" in "".join(
+        path.read_text(encoding="utf-8") for path in out.glob("logs/*"))
 
 
 def test_an_input_that_did_not_crash_before_has_no_baseline(tmp_path, job):

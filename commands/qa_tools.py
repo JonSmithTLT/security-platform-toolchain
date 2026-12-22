@@ -152,7 +152,7 @@ LIBFUZZER_FATAL_MARKERS = (
 )
 AFL_STOP_GRACE_SECONDS = 15.0
 
-# How many runtime errors fuzz-campaign.json lists. It counts them all.
+# How many different runtime errors fuzz-campaign.json lists. It counts them all.
 MAX_RUNTIME_ERRORS = 50
 
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
@@ -708,8 +708,12 @@ def _fuzz_findings(engine: str, crashes: list[dict[str, Any]], report: dict[str,
         if any(event["fatal"] for event in report["events"]) and unexplained:
             saved_input = unexplained.pop(0)[1]
         findings = crash_report.log_findings(
-            report, f"{engine}.log", log=f"raw/{engine}.log", saved_input=saved_input
+            report, f"{engine}.log", log=f"raw/{report['log']}", saved_input=saved_input
         )
+        if not report["readable"]:
+            finding = crash_report.crash_without_report(f"{engine}.log", "unknown", report["limitation"])
+            findings.append({**finding, "rule_id": "engine-log-not-read", "severity": "medium",
+                             "title": f"The log of {name} could not be read"})
     for item, saved_input in unexplained:
         hang = item["kind"] == "hang"
         finding = crash_report.crash_without_report(
@@ -726,13 +730,16 @@ def _fuzz_findings(engine: str, crashes: list[dict[str, Any]], report: dict[str,
     return findings
 
 
-def _runtime_errors(report: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
-    """How many errors the log of a campaign reports that did not stop it, and the first ones."""
+def _runtime_errors(report: dict[str, Any]) -> tuple[int | None, list[dict[str, Any]]]:
+    """How many different errors the log of a campaign reports that did not stop it, and the first ones."""
+    import crash_report
+
+    if not report["readable"]:
+        return None, []
     errors = [event for event in report["events"] if not event["fatal"] and event["same_place_as"] is None]
-    names = ("line", "tool", "crash_type", "kind", "top_frame", "source_location", "crash_key")
     return (
-        len(errors) + report["events_omitted"] + report["errors_left_out"],
-        [{name: event[name] for name in names} for event in errors[:MAX_RUNTIME_ERRORS]],
+        len(errors) + report["events_distinct"] - len(report["events"]),
+        [crash_report.listed_report(event) for event in errors[:MAX_RUNTIME_ERRORS]],
     )
 
 
@@ -1131,7 +1138,9 @@ def run_fuzz_native(
             exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
             if exec_matches:
                 exec_count = int(exec_matches[-1])
-            engine_report = crash_report.read_report(engine_log, binary=program)
+            engine_report = crash_report.read_report(
+                engine_log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False
+            )
             stopped_by_report = any(event["fatal"] for event in engine_report["events"])
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", case_prefix,
@@ -1358,12 +1367,16 @@ def run_fuzz_native(
             file=log_stream,
             flush=True,
         )
-    runtime_error_count, runtime_errors = None, []
+    runtime_error_count, runtime_errors, limitation, at_least = None, [], "", False
     if engine_report is not None:
         runtime_error_count, runtime_errors = _runtime_errors(engine_report)
+        limitation = engine_report["limitation"]
+        at_least = engine_report["readable"] and not engine_report["searched"]
+        if at_least or not engine_report["readable"]:
+            print(f"WARNING: {limitation}", file=log_stream, flush=True)
     if runtime_error_count:
         print(
-            f"WARNING: runtime errors that did not stop the campaign: {runtime_error_count}. "
+            f"WARNING: runtime errors that did not stop the campaign: {'at least ' * at_least}{runtime_error_count}. "
             "See runtime_errors in fuzz-campaign.json.",
             file=log_stream,
             flush=True,
@@ -1403,7 +1416,9 @@ def run_fuzz_native(
         "crash_count": crash_count,
         "hang_count": hang_count,
         "runtime_error_count": runtime_error_count,
+        "runtime_error_count_is_minimum": at_least,
         "runtime_errors": runtime_errors,
+        "limitations": [limitation] if limitation else [],
         "seed_count_in": seed_count,
         "seed_count_out": corpus_out_count,
         "default_seed_used": default_seed_used,
@@ -1434,7 +1449,8 @@ def run_fuzz_native(
             f"- Crashes: {crash_count}",
             f"- Hangs: {hang_count}",
             "- Runtime errors that did not stop the campaign: "
-            + ("not known, AFL++ does not keep the target's output" if runtime_error_count is None else str(runtime_error_count)),
+            + (f"{'at least ' * at_least}{runtime_error_count}" if runtime_error_count is not None
+               else "not known, " + (limitation or "AFL++ does not keep the target's output")),
             f"- Seeds in/out: {seed_count}/{corpus_out_count}",
             "",
         ]
@@ -1961,13 +1977,13 @@ def _compare_case(
 
 def _replayed_crash(
     target: Path, case: Path, sig: str, program: dict[str, str], out_log: Path, err_log: Path, *, timeout: int
-) -> tuple[dict[str, Any], Path, bool]:
-    """(the reports in the output of a crashed case, the log they are in, whether they explain the signal)."""
+) -> tuple[dict[str, Any], bool]:
+    """(the reports in the output of a crashed case, whether they explain the signal)."""
     import crash_report
 
     log = err_log
     report = crash_report.read_report(err_log, binary=program)
-    if not report["events"]:
+    if report["readable"] and not report["events"]:
         printed = crash_report.read_report(out_log, binary=program)
         if printed["events"]:
             log, report = out_log, printed
@@ -1977,7 +1993,7 @@ def _replayed_crash(
         debugger = _debugger_backtrace(target, case, err_log.with_suffix(".gdb.log"), timeout=timeout)
         if crash_report.sanitizer_ended(debugger["frames"]):
             report, explained = crash_report.read_report(log, binary=program, stopped=True), True
-    return report, log, explained and bool(report["events"])
+    return report, explained and bool(report["events"])
 
 
 def replay_cases(
@@ -2111,12 +2127,14 @@ def replay_cases(
             crash_key = None
             if case_status == "still_repro":
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
-                crash, log, explained = _replayed_crash(
+                crash, explained = _replayed_crash(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds
                 )
+                if crash["limitation"]:
+                    print(f"WARNING: {rel_name}: {crash['limitation']}", file=log_stream, flush=True)
                 crash_key = crash["crash_key"]
                 if findings is not None:
-                    findings.extend(crash_report.log_findings(crash, rel_name, log=f"raw/{log.name}", saved_input=rel_name))
+                    findings.extend(crash_report.log_findings(crash, rel_name, log=f"raw/{crash['log']}", saved_input=rel_name))
                     if not explained and sig:
                         findings.append(_signal_finding(rel_name, sig))
                     elif not crash["events"]:
