@@ -16,6 +16,7 @@ import tempfile
 import time
 import uuid
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,7 +174,7 @@ def _protocol_findings(out: Path, record: dict) -> list[dict]:
             f"for {len(findings)} findings")
     # No finding limit is reached here, so the occurrences account for every failed check. The findings of an
     # earlier job that was killed are listed too, but they are not in this job's counts.
-    counted = sum(f["occurrences"] for f in findings if f["id"] != "target-unreachable" and "carried_from" not in f)
+    counted = sum(f["occurrences"] for f in findings if f["rule_id"] != "target-unreachable" and "carried_from" not in f)
     require(counted == record["failed_check_count"] >= record["failure_count"],
             f"{out.name}: findings count {counted} failed checks, the record {record['failed_check_count']}")
     sarif = json.loads((base / "normalized" / record["sarif_file"]).read_bytes())
@@ -202,7 +203,7 @@ def _planted_protocol_bug(findings: list[dict], name: str) -> dict:
     return bug
 
 
-SPR_SEND, SPR_RECV, SPR_PART_END = 9, 10, 15
+SPR_OPEN_FAILED, SPR_SEND, SPR_RECV = 7, 9, 10
 
 
 def _read_spr(path: Path) -> list[dict]:
@@ -221,21 +222,17 @@ def _read_spr(path: Path) -> list[dict]:
     return found
 
 
-def _planted_bug_records(out: Path, bug: dict, name: str) -> None:
-    """The finding's first case, in the job's artifacts: a SET with "%", and the error reply to it."""
-    evidence, base = bug["evidence"], out / "results/protocol-fuzzing"
-    require(evidence["clean_start"] == "clean" and evidence["sequence"] == "complete" and evidence["sequence_from"] == 1,
-            f"{name}: the sequence of the planted bug is not complete from a clean start: {evidence}")
+def _records_of(out: Path, finding: dict, name: str) -> list[dict]:
+    """The records that a finding refers to, whole and in the job's artifacts, with all that led to them."""
+    evidence, base = finding.get("evidence", {}), out / "results/protocol-fuzzing"
+    require(evidence.get("clean_start") == "clean" and evidence["sequence"] == "complete" and evidence["sequence_from"] == 1,
+            f"{name}: the sequence of {finding['id']} is not complete from a clean start: {evidence}")
     copy = base / evidence["file"]
     require(evidence["file"] and hashlib.sha256(copy.read_bytes()).hexdigest() == evidence["file_sha256"],
             f"{name}: the evidence file does not match its SHA-256: {evidence}")
     first, last = evidence["records"]
     case = [item for item in _read_spr(copy) if first <= item["seq"] <= last]
     require([item["seq"] for item in case] == list(range(first, last + 1)), f"{name}: records are missing: {evidence}")
-    sent = b"".join(item["body"] for item in case if item["kind"] == SPR_SEND)
-    received = b"".join(item["body"] for item in case if item["kind"] == SPR_RECV)
-    require(sent.startswith(b"SET ") and b"%" in sent and received.startswith(b"ERR INTERNAL"),
-            f"{name}: the records of the first failing case are not the planted bug's")
     index = json.loads((base / "raw/segments/index.json").read_bytes())
     for entry in index["files"]:
         path = base / "raw/segments" / entry["file"]
@@ -245,6 +242,60 @@ def _planted_bug_records(out: Path, bug: dict, name: str) -> None:
     parts = sorted((base / "raw/segments").glob(f"seg-{evidence['segment']:06d}/part-*.spr"))
     seqs = [item["seq"] for path in parts[:-1] for item in _read_spr(path)]
     require(parts and seqs == list(range(1, len(seqs) + 1)), f"{name}: the parts before the failure are not whole")
+    return case
+
+
+def _planted_bug_records(out: Path, bug: dict, name: str) -> None:
+    """The finding's first case, in the job's artifacts: a SET with "%", and the error reply to it."""
+    case = _records_of(out, bug, name)
+    sent = b"".join(item["body"] for item in case if item["kind"] == SPR_SEND)
+    received = b"".join(item["body"] for item in case if item["kind"] == SPR_RECV)
+    require(sent.startswith(b"SET ") and b"%" in sent and received.startswith(b"ERR INTERNAL"),
+            f"{name}: the records of the first failing case are not the planted bug's")
+
+
+def _dead_target_records(out: Path, findings: list[dict], finding_id: str, name: str) -> dict:
+    """The one finding of a target that stopped accepting: the last case that reached it, and the failed connects."""
+    gone = [f for f in findings if f["rule_id"] == "target-unreachable"]
+    require(len(gone) == 1 and gone[0]["id"] == finding_id and ":[" in gone[0].get("last_case", {}).get("name", ""),
+            f"{name}: no {finding_id} finding that names the last case: {gone}")
+    case = _records_of(out, gone[0], name)
+    sent = {item["case"] for item in case if item["kind"] == SPR_SEND}
+    require(sent == {gone[0]["last_case"]["index"]} and any(item["kind"] == SPR_OPEN_FAILED for item in case),
+            f"{name}: the records are not those of the last case that reached the target: {gone[0]['last_case']}, {sent}")
+    return gone[0]
+
+
+def _kill_protocol_job(engine: str, image: str, out_root: Path, name: str, mounts: list[str], args: list[str],
+                       state_file: Path, ready: Callable[[dict], bool]) -> tuple[str, dict]:
+    """SIGKILL to a job's whole container a second after its state says that it is ready. Nothing gets to clean up."""
+    job_id = f"qa-{name}-{uuid.uuid4().hex[:10]}"
+    out = out_root / name
+    out.mkdir(mode=0o700)
+    print(f"Checking {name}", flush=True)
+    cmd = _base_cmd(engine, image, [*mounts, "-v", f"{out}:/artifacts:rw,Z", "--name", job_id], job_id)
+    proc = subprocess.Popen([*cmd, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        deadline, seen = time.monotonic() + 60, False
+        while not seen and time.monotonic() < deadline and proc.poll() is None:
+            if state_file.is_file():
+                job = json.loads(state_file.read_bytes()).get("job")
+                seen = job is not None and job["job_id"] == job_id and ready(job)
+            time.sleep(0.1)
+        time.sleep(1)
+        killed = subprocess.run([engine, "kill", "--signal", "KILL", job_id], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, timeout=30)
+        _, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    require(seen and killed.returncode == 0,
+            f"{name}: ready before the kill: {seen}; {killed.stderr!r} {err.decode('utf-8', 'replace')[:400]}")
+    left = json.loads(state_file.read_bytes())
+    require(left["last_stop_reason"] == "running" and not (out / "manifest.json").exists(),
+            f"{name}: the job was not killed while it ran: {left['last_stop_reason']}")
+    return job_id, left
 
 
 def verify_artifacts(out: Path, job_id: str) -> None:
@@ -1410,9 +1461,7 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
             "dead-target run: the final heartbeat does not report the unreachable target")
     require(die_rep.get("target_unreachable") is True and "target unreachable" in die_rep.get("message", ""),
             f"dead-target run: the job report does not say the target was unreachable: {die_rep.get('message')}")
-    gone = [f for f in _protocol_findings(die_out, die) if f["id"] == "target-unreachable"]
-    require(len(gone) == 1 and ":[" in gone[0].get("last_case", {}).get("name", ""),
-            f"dead-target run: no target-unreachable finding that names the last case: {gone}")
+    _dead_target_records(die_out, _protocol_findings(die_out, die), "target-unreachable", "dead-target run")
     summary["protocol_template_dead_target"] = {"test_case_count": die["test_case_count"],
                                                 "duration_seconds": die["duration_seconds"],
                                                 "connect_retries": die["connect_retries"]}
@@ -1571,34 +1620,10 @@ def qualify_protocol_records(engine: str, image: str, work: Path, out_root: Path
                  "--state-dir", "/state", "--resume"]
     state_file = state / "protocol-state.json"
 
-    # 26. SIGKILL to the whole container once the state names a failure. Nothing gets to clean up.
-    name = f"qa-protocol-kill-{uuid.uuid4().hex[:10]}"
-    kill_out = out_root / "protocol-kill"
-    kill_out.mkdir(mode=0o700)
-    print("Checking protocol-kill", flush=True)
-    cmd = _base_cmd(engine, image, [*mounts, "-v", f"{kill_out}:/artifacts:rw,Z", "--name", name], name)
-    proc = subprocess.Popen([*cmd, *base_args, "--max-cases", "0"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE)
-    try:
-        deadline = time.monotonic() + 60
-        failures = 0
-        while failures < 1 and time.monotonic() < deadline and proc.poll() is None:
-            if state_file.is_file():
-                failures = (json.loads(state_file.read_bytes()).get("job") or {}).get("failure_count", 0)
-            time.sleep(0.1)
-        time.sleep(1)
-        killed = subprocess.run([engine, "kill", "--signal", "KILL", name], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, timeout=30)
-        _, err = proc.communicate(timeout=30)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-    require(failures >= 1 and killed.returncode == 0,
-            f"kill run: {failures} failures before the kill; {killed.stderr!r} {err.decode('utf-8', 'replace')[:400]}")
-    left = json.loads(state_file.read_bytes())
-    require(left["last_stop_reason"] == "running" and not (kill_out / "manifest.json").exists(),
-            f"kill run: the job was not killed while it ran: {left['last_stop_reason']}")
+    # 26. SIGKILL to the whole container once the state names a failure.
+    name, left = _kill_protocol_job(engine, image, out_root, "protocol-kill", mounts, [*base_args, "--max-cases", "0"],
+                                    state_file, lambda job: job["failure_count"] >= 1)
+    failures = left["job"]["failure_count"]
 
     # 27. The last record is cut short. The resume reports what the killed job found, and goes on after it.
     newest = max((state / "segments").glob("seg-*/part-*.spr"))
@@ -1643,13 +1668,37 @@ def qualify_protocol_records(engine: str, image: str, work: Path, out_root: Path
     old = json.loads((old_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(old["state_upgraded"] is True and old["index_start"] == after["last_case_index"] + 1,
             f"old state: upgraded={old['state_upgraded']} index_start={old['index_start']}")
+
+    # 30. A job that is killed after its target stopped accepting: the next one, whose target is well, reports it.
+    dead_state = work / "proto-dead-state"
+    dead_state.mkdir(mode=0o700)
+    dead_mounts = [*ws_mount, "-v", f"{dead_state}:/state:rw,Z"]
+    dead_args = ["run", "--campaign", "paced_campaign.py", "--timeout", "60", "--state-dir", "/state", "--resume"]
+    dead_name, _left = _kill_protocol_job(
+        engine, image, out_root, "protocol-dead-kill", dead_mounts,
+        [*dead_args, "--target-script", "dying_target.py", "--max-cases", "0"], dead_state / "protocol-state.json",
+        lambda job: job["target_lost"] is not None)
+    well_out, _well_rep, _ = _run_case("protocol-dead-resume", engine, image, out_root, dead_mounts,
+                                       [*dead_args, "--target-script", stand_in, "--max-cases", "5"], expect_exit=0)
+    well = json.loads((well_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    gone = _dead_target_records(well_out, _protocol_findings(well_out, well), "target-unreachable-from-killed-job",
+                                "dead-target resume")
+    require(gone["carried_from"] == {"job_id": dead_name, "reason": "killed"} and well["target_unreachable"] is False
+            and [item["target_unreachable"] for item in well["carried_over"]] == [True],
+            f"dead-target resume: {gone['carried_from']}, {well['carried_over']}")
+    require(well["index_start"] == gone["last_case"]["index"] + 1,
+            f"dead-target resume: starts at {well['index_start']} after case {gone['last_case']['index']}")
     summary["protocol_records"] = {"carried_failures": carried["failure_count"], "torn_bytes": carried["torn_bytes"],
-                                   "resumed_at": res["index_start"], "state_lock": res["state_lock"]}
+                                   "resumed_at": res["index_start"], "state_lock": res["state_lock"],
+                                   "dead_target_case": gone["last_case"]["index"]}
 
 
 def qualify_protocol_record_overhead(engine: str, image: str, out_root: Path, ws: Path, ws_mount: list[str], stand_in: str,
                                      template_text: str, summary: dict) -> None:
-    """30. What recording costs on the stand-in target. Reported, not a condition: a shared host is too noisy."""
+    """31. What recording costs on the stand-in target. Reported, not a condition: a shared host is too noisy.
+
+    Timed in the session, around the cases alone: the start of the container and the reports would drown it.
+    """
     check = "    session.register_post_test_case_callback(check_reply)\n"
     require(check in template_text, "campaign_template.py no longer registers check_reply")
     # Without the check no case fails, so boofuzz neither pauses nor skips.
@@ -1668,7 +1717,7 @@ def qualify_protocol_record_overhead(engine: str, image: str, out_root: Path, ws
                     f"record {record}: {rec['test_case_count']} cases, {rec['recording']}")
             cases = rec["test_case_count"]
             written = max(written, rec["recording"]["bytes"])
-            seconds[record].append(rec["duration_seconds"])
+            seconds[record].append(rec["fuzzing_seconds"])
     on, off = (statistics.median(seconds[record]) for record in ("on", "off"))
     summary["protocol_record_overhead"] = {
         "cases": cases, "seconds_on": seconds["on"], "seconds_off": seconds["off"],
