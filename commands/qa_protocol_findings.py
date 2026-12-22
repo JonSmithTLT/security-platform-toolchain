@@ -55,7 +55,7 @@ def plain_text(value: Any, limit: int) -> str:
 def check_literals(script: Path) -> tuple[str, ...]:
     """The string literals inside the script's failure calls, longest first.
 
-    None for a script that does not parse: its checks are then reported as unnamed.
+    Empty for a script that does not parse: its checks are then reported as unnamed.
     """
     found: set[str] = set()
     try:

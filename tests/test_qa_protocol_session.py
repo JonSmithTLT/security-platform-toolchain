@@ -16,6 +16,7 @@ import types
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft7Validator
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
@@ -592,6 +593,9 @@ def test_a_failure_becomes_a_finding_and_a_sarif_result(tmp_path, monkeypatch, f
     assert sarif_result["partialFingerprints"] == finding["partial_fingerprints"]
     assert camp["sarif_file"] == qa_protocol.SARIF_NAME and camp["finding_count"] == camp["failed_check_count"] == 1
     assert camp["failed_checks_beyond_finding_limit"] == 0
+    for name, data in (("protocol-campaign", camp), ("tool-result", result)):
+        schema = json.loads((ROOT / f"schemas/{name}.schema.json").read_text(encoding="utf-8"))
+        assert list(Draft7Validator(schema).iter_errors(data)) == []
     summary_md = (tmp_path / "art-0/results/protocol-fuzzing/reports/protocol-summary.md").read_text(encoding="utf-8")
     assert "- Findings: 1 (each is a lead, not a confirmed bug)" in summary_md and finding["id"] in summary_md
     manifest = json.loads((tmp_path / "art-0/manifest.json").read_text(encoding="utf-8"))
