@@ -1042,6 +1042,29 @@ def _location(frame: str) -> str:
     return match[1] if match else ""
 
 
+def sanitizer_ended(frames: list[str]) -> bool:
+    """Whether gdb's stack of an abort shows that a sanitizer ended the program after its own report."""
+    return any(_SANITIZER_END.search(line) for line in frames)
+
+
+def check_signal(report: dict[str, Any], signal: str) -> bool:
+    """False if a signal ended the program and no report of the log is known to be about it.
+
+    UBSan and ThreadSanitizer print a report and let the program go on. If it crashes later without another report,
+    the key of the harmless one would be the same for every such crash, so the report then loses its key. Valgrind's
+    logs are left alone: the program runs without Valgrind when triage reproduces the crash.
+    """
+    main = next((event for event in report["events"] if event["index"] == report["main_event"]), None)
+    if not signal or main is None or main["fatal"] or main["tool"] == "valgrind":
+        return True
+    report["crash_key"] = _key("unknown", "none", [], reason=f"no report of the log is known to be about the {signal} that ended the program")
+    report["limitations"].append(
+        f"The program ended with {signal}, and no report of the log is known to be about it. The top-level fields "
+        f"describe report {main['index'] + 1}, which may be harmless; see debugger"
+    )
+    return False
+
+
 def _malformed(crash_type: str, limitation: str) -> dict[str, Any]:
     return {
         "parse_status": "malformed", "sanitizer": "unknown", "crash_type": crash_type, "signal": "", "frames": [],

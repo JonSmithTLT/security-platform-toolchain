@@ -1526,7 +1526,8 @@ def _debugger_backtrace(
 ) -> dict[str, Any]:
     """Run the crashing input once under gdb and keep the backtrace where the target stopped.
 
-    The result is extra evidence: it never changes the triage status, the frames from the log or the hashes.
+    The result is extra evidence: it never changes the triage status, the frames from the log or the old hashes. It
+    can show that a sanitizer ended the program, and so which report of the log is the fatal one.
     A set cancel_event skips the run, or ends it if it has started.
     """
     if cancel_event is not None and cancel_event.is_set():
@@ -1715,15 +1716,19 @@ def triage_crash_log(
             binary_path, crash_input_path, raw_dir / "gdb.log", timeout=repro_timeout, cancel_event=cancel_event
         )
 
-    # SIGABRT: with -fno-sanitize-recover, UBSan ends the program and a clang log does not say so.
-    parsed = crash_report.parse_log(raw_bytes, binary=binary, stopped=repro["signal"] == "SIGABRT")
+    # With -fno-sanitize-recover UBSan ends the program, and a clang log does not say so. The stack under gdb does.
+    stopped = repro["signal"] == "SIGABRT" and crash_report.sanitizer_ended(debugger["frames"])
+    parsed = crash_report.parse_log(raw_bytes, binary=binary, stopped=stopped)
+    explained = crash_report.check_signal(parsed, repro["signal"])
     if truncated:
         parsed["limitations"].append(truncated)
     identity = crash_report.identity(parsed, binary, job_id=job_id, triaged_at=utc_now())
     if campaign_dir is not None:
         identity["campaign"] = _campaign_of(campaign_dir, input_sha, binary_sha, parsed["limitations"])
 
-    if parsed["parse_status"] == "parsed" and parsed["top_frame"]:
+    if not explained:
+        confidence = "low"
+    elif parsed["parse_status"] == "parsed" and parsed["top_frame"]:
         confidence = "high" if parsed["source_location"] else "medium"
     elif parsed["parse_status"] == "parsed":
         confidence = "medium"

@@ -842,16 +842,81 @@ def test_triage_names_the_campaign_that_found_the_input(tmp_path):
     assert error.value.code == "CAMPAIGN_INVALID"
 
 
-def test_a_reproduced_abort_marks_the_last_report_as_the_fatal_one(tmp_path):
+def _crashing(tmp_path: Path, signal: str) -> dict:
+    """The arguments for a program that ends with a signal."""
     program, crash = tmp_path / "app", tmp_path / "crash-1"
-    program.write_text("#!/bin/sh\nkill -ABRT $$\n", encoding="utf-8")
+    program.write_text(f"#!/bin/sh\nkill -{signal} $$\n", encoding="utf-8")
     program.chmod(0o755)
     crash.write_bytes(b"AA")
-    log = b"/a.c:1:2: runtime error: index 4 out of bounds\n/a.c:3:4: runtime error: division by zero\n    #0 0x1 in two /a.c:3\n"
-    triage = _triage(tmp_path, log, binary_path=program, crash_input_path=crash, gdb_backtrace=False)
+    return {"binary_path": program, "crash_input_path": crash}
+
+
+def _under_gdb(monkeypatch, name: str) -> None:
+    """Let gdb print the stack of a real log."""
+    frames = [line.decode() for line in LOGS[name].splitlines() if re.match(rb"#\d+  ", line)]
+    assert len(frames) > 2
+    monkeypatch.setattr(qa_tools, "_debugger_backtrace", lambda *_args, **_kwargs: {
+        **qa_tools._debugger_skipped(""), "status": "captured", "signal": "SIGABRT", "frames": frames, "top_frame": frames[0]})
+
+
+@pytest.mark.parametrize(
+    "frame, ended",
+    [
+        ("#2  0x1 in __sanitizer::Die() ()", True),
+        ("#2  0x1 in __sanitizer::Abort () at ../../../../libsanitizer/sanitizer_common/sanitizer_posix_libcdep.cc:149", True),
+        ("#4  0x1 in __ubsan_handle_add_overflow_abort ()", True),
+        ("#2  0x1 in ?? () from /lib64/libubsan.so.1", True),
+        ("#1  0x1 in abort () from /lib64/libc.so.6", False),
+        ("#3  0x1 in __ubsan_handle_add_overflow ()", False),
+    ],
+)
+def test_a_stack_shows_that_a_sanitizer_ended_the_program(frame, ended):
+    assert crash_report.sanitizer_ended(["#0  0x1 in raise () from /lib64/libc.so.6", frame]) is ended
+
+
+TWO_REPORTS = (
+    b"/a.c:1:2: runtime error: index 4 out of bounds\n    #0 0x1 in one /a.c:1\n"
+    b"/a.c:3:4: runtime error: division by zero\n    #0 0x1 in two /a.c:3\n"
+)
+
+
+@pytest.mark.parametrize("name", ["gdb-stop/total", "gdb-stop-clang/total"])
+def test_an_abort_that_the_sanitizer_made_marks_the_last_report_as_the_fatal_one(tmp_path, monkeypatch, name):
+    _under_gdb(monkeypatch, name)
+    triage = _triage(tmp_path, TWO_REPORTS, **_crashing(tmp_path, "ABRT"))
     assert triage["reproduction"]["signal"] == "SIGABRT"
-    assert (triage["main_event"], triage["crash_type"]) == (1, "division by zero")
-    assert _triage(tmp_path, log)["main_event"] == 0
+    assert (triage["main_event"], triage["crash_type"], triage["confidence"]) == (1, "division by zero", "high")
+    assert triage["events"][1]["fatal"] and triage["crash_key"]["stacks"] == [["two"]]
+    # Without the reproduction nobody knows.
+    assert _triage(tmp_path, TWO_REPORTS)["main_event"] == 0
+    # A sanitizer ends the program with SIGABRT only.
+    assert _triage(tmp_path, TWO_REPORTS, **_crashing(tmp_path, "SEGV"))["crash_key"]["value"] is None
+
+
+@pytest.mark.parametrize("signal, gdb", [("ABRT", "names-gdb/need-name"), ("ABRT", None), ("SEGV", "names-gdb/need-name"), ("SEGV", None)])
+def test_a_harmless_report_does_not_name_the_crash_that_came_after_it(tmp_path, monkeypatch, signal, gdb):
+    if gdb:
+        _under_gdb(monkeypatch, gdb)
+    triage = _triage(tmp_path, TWO_REPORTS, gdb_backtrace=gdb is not None, **_crashing(tmp_path, signal))
+    assert triage["reproduction"]["signal"] == f"SIG{signal}"
+    key = triage["crash_key"]
+    assert (key["value"], key["basis"], triage["confidence"]) == (None, "none", "low")
+    assert f"SIG{signal}" in key["reason"]
+    assert [event["fatal"] for event in triage["events"]] == [False, False]
+    assert any(text.startswith(f"The program ended with SIG{signal}") for text in triage["limitations"])
+    # The harmless reports keep their own keys, and the log alone still gives one.
+    assert [event["crash_key"]["stacks"] for event in triage["events"]] == [[["one"]], [["two"]]]
+    assert _triage(tmp_path, TWO_REPORTS)["crash_key"]["value"]
+
+
+def test_a_signal_that_the_log_explains_leaves_the_key(tmp_path):
+    crashing = _crashing(tmp_path, "SEGV")
+    # Triage runs the program without Valgrind, so the signal says nothing new.
+    for log in (_asan("load /a.c:3"), LOGS["valgrind/visit3"], b"Segmentation fault SIGSEGV\n"):
+        triage = _triage(tmp_path, log, gdb_backtrace=False, **crashing)
+        assert triage["reproduction"]["signal"] == "SIGSEGV"
+        assert triage["crash_key"] == _key(log)
+        assert not any(text.startswith("The program ended") for text in triage["limitations"])
 
 
 # ---------------------------------------------------------------------------

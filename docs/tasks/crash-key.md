@@ -15,6 +15,10 @@ kind, top frame, source line and crash key.
 
 - `main_event` is the number of the report that stopped the program, or of the first report if none did. `sanitizer`,
   `crash_type`, `top_frame` and `source_location` describe it.
+- UBSan prints an error and lets the program go on. If the program then crashes without a report, the log shows only
+  the harmless error. `triage-log` finds this out if you give it `--binary` and `--input`: `crash_key` then has no
+  value, `confidence` is `low`, and `debugger` shows where the program crashed. If gdb cannot run, or with `--no-gdb`,
+  this also happens when UBSan itself stopped the program, because the log alone does not say so.
 - UBSan can stop the program at its own report. GCC's ASan or libFuzzer then prints a second report about the abort.
   It is not a second bug and is not listed.
 - `same_place_as` marks a UBSan report that names the same line as the main report. A division by zero in a GCC build
@@ -90,6 +94,8 @@ Two bugs can get one key when:
   lambda alone on the stack gives no key;
 - they are leaks through one function such as `xmalloc()` in a program built with `-O2`. LeakSanitizer's fast stack ends
   there. Run the program with `ASAN_OPTIONS=fast_unwind_on_malloc=0` to get the callers;
+- your program printed a harmless UBSan error before each crash, and the log has no report of the crash itself. Give
+  `triage-log` the binary and the input, see above;
 - they differ only above the third function;
 - both call `abort()` straight in `main`;
 - both are in one `qsort()` callback with two callers;
