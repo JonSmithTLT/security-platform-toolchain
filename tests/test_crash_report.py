@@ -708,6 +708,65 @@ def test_the_crash_triage_image_gives_the_same_report(installed, tmp_path, name)
     assert json.loads((folder / "crash-signature.json").read_text(encoding="utf-8"))["crash_key"] == triage["crash_key"]
 
 
+def _triage_job(installed, tmp_path: Path, log: bytes, command: str = "triage-crash", job_id: str = "triage-2", **env) -> Path:
+    """Run a command of the crash-triage image. Its artifacts folder."""
+    (tmp_path / "crash.txt").write_bytes(log)
+    out = tmp_path / f"job{len(list(tmp_path.glob('job*')))}"
+    out.mkdir()
+    absent = str(tmp_path / "none")
+    installed(command, out, job_id, **{"CRASH_LOG": str(tmp_path / "crash.txt"), "CRASH_BINARY": absent, "CRASH_INPUT": absent, **env})
+    return out
+
+
+def _normalized(out: Path) -> dict:
+    return json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
+
+
+def test_the_crash_triage_image_knows_the_program(installed, tmp_path):
+    program = _elf(tmp_path / "stripped", bytes(range(20)))
+    (tmp_path / "link").symlink_to(program)
+    sha = hashlib.sha256(program.read_bytes()).hexdigest()
+    for path in (program, tmp_path / "link"):
+        out = _triage_job(installed, tmp_path, LOGS["stripped-1/P"], CRASH_BINARY=str(path))
+        triage = _normalized(out)
+        assert triage["binary_sha256"] == triage["identity"]["binary_sha256"] == sha, path
+        assert triage["crash_key"]["value"] and triage["crash_key"]["build"] == bytes(range(20)).hex()
+        assert f"- Crash key: {triage['crash_key']['value']}\n" in (out / "results/crash-triage/reports/triage.md").read_text(encoding="utf-8")
+
+
+def test_the_crash_triage_image_counts_reports_and_says_why_there_is_no_key(installed, tmp_path):
+    noise = b"".join(b"/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n" % line for line in range(1, 251))
+    out = _triage_job(installed, tmp_path, noise)
+    triage = _normalized(out)
+    assert (triage["events_total"], triage["events_omitted"]) == (250, 50)
+    report = (out / "results/crash-triage/reports/triage.md").read_text(encoding="utf-8")
+    assert "- Crash key: none: UBSan printed no stack\n" in report
+
+
+def test_the_crash_triage_image_keeps_the_text_that_the_line_numbers_are_for(installed, tmp_path):
+    log = b"nothing to see here\n" * (18 * 1024 * 1024 // 20) + _asan("load /src/app/a.c:3:4")
+    out = _triage_job(installed, tmp_path, log)
+    raw = out / "results/crash-triage/raw"
+    line = _normalized(out)["events"][0]["line"]
+    assert b"ERROR: AddressSanitizer" in (raw / "crash.log").read_bytes().split(b"\n")[line - 1]
+    assert (raw / "sanitizer.log").read_bytes() == log
+
+
+@pytest.mark.parametrize("job_id", ["-x", "triage-2"])
+def test_a_crash_triage_job_ends_with_a_report(installed, tmp_path, job_id):
+    # clang's UBSan: a member call on a null pointer to Delim<'"'>.
+    log = b"/src/app/q.cc:3:5: runtime error: member call on null pointer of type 'Delim<'\"'>'\n    #0 0x1 in main /src/app/q.cc:3:5\n"
+    folder = tmp_path / 'a "log"'
+    folder.mkdir()
+    (folder / "crash.txt").write_bytes(log)
+    out = _triage_job(installed, tmp_path, log, "run-crash-triage", job_id, CRASH_LOG=str(folder / "crash.txt"))
+    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["status"] == "success"
+    result = json.loads((out / "results/crash-triage/tool-result.json").read_text(encoding="utf-8"))
+    assert result["target"] == str(folder / "crash.txt")
+    assert result["findings"][0]["message"] == "member call on null pointer of type 'Delim<'\"'>'"
+    assert _normalized(out)["identity"]["triage_job_id"] == job_id
+
+
 @pytest.mark.parametrize("command", ["parse-asan", "parse-ubsan", "parse-tsan", "parse-msan", "parse-valgrind"])
 def test_the_old_parse_commands_print_the_whole_report(tmp_path, command):
     script = (ROOT / f"images/crash-triage/{command}.sh").read_text(encoding="utf-8")

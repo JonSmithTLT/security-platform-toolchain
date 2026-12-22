@@ -10,8 +10,8 @@ the bug. Equal keys are a hint that two crashes may be the same bug. They are ne
 
 Any change to a rule or a list below changes keys. It needs a new KEY_VERSION.
 
-    python3 crash_report.py LOG [--binary FILE] [--job-id ID]    the report as JSON
-    python3 crash_report.py --hash JSON                          the old hashes of such a report
+    python3 crash_report.py LOG [--binary FILE] [--job-id ID] [--copy FILE]    the report as JSON
+    python3 crash_report.py --hash JSON                                        the old hashes of such a report
 """
 
 from __future__ import annotations
@@ -1088,6 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("log", type=Path, nargs="?", help="Sanitizer, libFuzzer, Valgrind or gdb log")
     parser.add_argument("--binary", type=Path, default=None, help="The program, for frames without a function name")
     parser.add_argument("--job-id", default=None, help="Add an identity object that names this triage job")
+    parser.add_argument("--copy", type=Path, default=None, help="Write the log here as it was read: its start and its end")
     parser.add_argument("--hash", metavar="JSON", default=None, help="Print the old hashes of this JSON report")
     args = parser.parse_args(argv)
     if args.hash is not None:
@@ -1100,6 +1101,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("name a log file")
     else:
         raw, limitation = read_log(args.log)
+        if args.copy is not None:
+            args.copy.write_bytes(raw)
         binary = binary_identity(args.binary)
         result = parse_log(raw, binary=binary)
         if limitation:

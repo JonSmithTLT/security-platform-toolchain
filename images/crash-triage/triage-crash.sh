@@ -15,12 +15,14 @@ REPORT_DIR="${RESULTS_DIR}/reports"
 mkdir -p "${RAW_DIR}/core" "${NORM_DIR}" "${REPORT_DIR}" "${ARTIFACTS_DIR}/logs"
 
 cp "${CRASH_LOG}" "${RAW_DIR}/sanitizer.log"
-cp "${CRASH_LOG}" "${RAW_DIR}/crash.log"
 [[ -f "${CRASH_INPUT}" ]] && cp "${CRASH_INPUT}" "${RAW_DIR}/crash.input" || true
 
 PARSED="$(mktemp)"
 trap 'rm -f "${PARSED}"' EXIT
-python3 /usr/local/lib/spt/crash_report.py "${CRASH_LOG}" --binary "${CRASH_BINARY}" --job-id "${JOB_ID:-}" > "${PARSED}"
+# crash.log is what the parser read, shortened if the log is very long: the line numbers in the report count there.
+# The binary can be a link, and the log names the file behind it.
+python3 /usr/local/lib/spt/crash_report.py "${CRASH_LOG}" --copy="${RAW_DIR}/crash.log" \
+    --binary="$(readlink -f -- "${CRASH_BINARY}")" --job-id="${JOB_ID:-}" > "${PARSED}"
 
 python3 - "${PARSED}" "${CRASH_BINARY}" "${CRASH_INPUT}" "${REPRO_COMMAND}" "${NORM_DIR}/crash-triage.json" "${NORM_DIR}/stacktrace.json" "${NORM_DIR}/crash-signature.json" "${REPORT_DIR}/triage.md" <<'PY'
 import hashlib

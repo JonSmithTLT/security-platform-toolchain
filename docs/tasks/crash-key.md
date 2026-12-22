@@ -21,6 +21,8 @@ kind, top frame, source line and crash key.
   with both sanitizers gives such a pair.
 - `events_total` counts all reports. At most 200 are listed, always with the main one.
 - A log over 16 MiB is read at both ends: the first 16 MiB and the last 1 MiB. `limitations` says so.
+- `line` is the line of `raw/crash.log`, which holds what was read of the log. In the `crash-triage` image
+  `raw/sanitizer.log` is the whole log.
 
 ## The crash key
 
