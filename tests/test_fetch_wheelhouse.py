@@ -506,6 +506,16 @@ def test_smoke_installs_nothing_from_an_image_with_other_files(image, case):
 
 
 @linux
+def test_smoke_fails_for_a_group_without_a_probe(image):
+    for folder, suffix in (("wheelhouse", ""), ("locks", ".lock")):
+        (image / folder / f"rag-light{suffix}").rename(image / folder / f"new-group{suffix}")
+    for sums in (image / "wheelhouse/SHA256SUMS", image.parent / "repo/requirements/py312-wheels.sha256"):
+        sums.write_text(sums.read_text().replace("  rag-light/", "  new-group/"))
+    result, ran = smoke(image)
+    assert result.returncode == 1 and len(ran) == 24 and "no import probe for new-group" in result.stderr
+
+
+@linux
 @pytest.mark.parametrize("case", ["pass", "two-groups", "lock"])
 def test_smoke_fails_when_any_group_fails(image, monkeypatch, case):
     groups = sorted(path.stem for path in (image / "locks").glob("*.lock"))
