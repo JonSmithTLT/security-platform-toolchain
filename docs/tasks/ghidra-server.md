@@ -333,9 +333,14 @@ you get both and `ambiguous_name`.
 
 It searches the names in one to four open programs. `mode` is `contains`
 (the default), `prefix` or `exact`. **`exact` follows the case. The other
-two ignore it.** The text is not a pattern. `sort` is `address`, in the
-order of `program_ids`, or `references`, with the most used function
-first.
+two ignore it.** The text is not a pattern. Leave `query` out to list all
+functions. `sort` is `address`, in the order of `program_ids`, or
+`references`, with the most references first.
+
+**`references` counts more than calls.** Tables, debug data and the start
+of the program count too. A call through a stub counts for the stub, which
+has its own row. So the first row is not always the function that is
+called most.
 
 ```json
 {"program": "libvault.so", "id": "function:001013e0", "name": "vault_open", "references": 3}
@@ -349,10 +354,25 @@ One name can have three rows, and only one of them has the code:
 | `is_thunk` | A stub that only jumps to the function |
 | `is_external` | An import. The code is in another library. It has no count, so it comes last |
 
+**A function can have more than one name.** Ghidra shows one of them. If
+only another one matches, the row has the name that Ghidra shows, and
+`aliases` has the names that match:
+
+```json
+{"program": "libone.so", "id": "function:00101120", "name": "real_fn", "aliases": ["alias_fn"], "references": 3}
+```
+
+These other names come from the list of exports, so a name that is not
+exported can still be missing.
+
 **A name has no class or namespace.** Search `run`, not `A::run`. For C++,
-`full` often shows the whole name in `plate_comment`. A function in an
-overlay has an `address` instead of an `id`, with `ambiguous_space` in
-`unknown`.
+`full` often shows the whole name in `plate_comment`. A linker name such as
+`_ZN5Arena3runEv` finds only exported and imported functions, so
+`unknown` then has `linker_name`. A function in an overlay has an
+`address` instead of an `id`, with `ambiguous_space` in `unknown`.
+
+A signature is Ghidra's guess unless the file has debug data.
+`undefined f(void)` does not mean that the function takes no arguments.
 
 #### at_address
 

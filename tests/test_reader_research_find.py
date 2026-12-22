@@ -200,6 +200,8 @@ def test_the_tools_say_how_to_choose_and_fill_them():
     assert list(research.TOOLS) == ["program_info", "find_function", "at_address"]
     assert "contains and prefix ignore case, exact does not" in tools["find_function"]["description"]
     assert "search run, not A::run" in tools["find_function"]["description"]
+    query, order = (tools["find_function"]["inputSchema"]["properties"][key]["description"] for key in ("query", "sort"))
+    assert "Empty: all functions" in query and "No spaces or *" in query and "tables and debug data included" in order
     for name in research.TOOLS:
         properties = tools[name]["inputSchema"]["properties"]
         # A default in the schema is the one that the tool uses, and each level is explained.
@@ -218,7 +220,7 @@ def test_the_written_defaults_are_the_used_ones(monkeypatch):
     async def work(reader, lab):
         handles = await opened(reader, lab)
         arguments = {"program_info": {"program_id": handles["a"]},
-                     "find_function": {"program_ids": [handles["a"]], "query": "run"},
+                     "find_function": {"program_ids": [handles["a"]]},
                      "at_address": {"frames": [{"offset": "1000"}], "modules": [{"name": "a", "program_id": handles["a"]}]}}
         for tool, given in arguments.items():
             schema = research.input_schema(tool)["properties"]
@@ -350,6 +352,16 @@ def test_exact_follows_the_case_and_the_other_modes_do_not(mode, query, expected
     running(work, shelf(monkeypatch, green=GREEN, blue=BLUE))
 
 
+def test_without_a_text_every_function_is_listed(monkeypatch):
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        for text in ({}, {"query": ""}):
+            record = await ask(reader, "find_function", program_ids=[handles["green"]], sort="references", **text)
+            assert [row["name"] for row in record["rows"]] == ["run_all", "prerun", "Run", "other", "run_later", "exit"]
+            assert record["unknown"] == []
+    running(work, shelf(monkeypatch, green=GREEN))
+
+
 ALIASED = made(
     [function("real_fn", 0x101000), function("ver_old", 0x101100), function("ver_new", 0x101200),
      function("arena_run", 0x101300), function("helper", 0x101400)],
@@ -358,6 +370,37 @@ ALIASED = made(
         ("ver_fn@@V2", 0x101200), ("arena_run", 0x101300), ("_ZN5Arena3runEP6Thread", 0x101300), ("run", 0x101300),
         # Data, and the name of a version.
         ("alias_table", 0x103000), ("V2", 0)])
+
+
+@pytest.mark.parametrize("mode, query, expected", [
+    ("exact", "alias_fn", [("real_fn", ["alias_fn"])]),
+    ("exact", "ver_fn", [("ver_old", ["ver_fn"]), ("ver_new", ["ver_fn"])]),
+    ("exact", "ver_fn@V1", [("ver_old", ["ver_fn@V1"])]),
+    ("prefix", "VER_FN", [("ver_old", ["ver_fn", "ver_fn@V1"]), ("ver_new", ["ver_fn", "ver_fn@@V2"])]),
+    ("exact", "run", [("arena_run", ["run"])]),
+    ("contains", "alias", [("real_fn", ["alias_fn"])]),
+    # A function whose own name matches is there once, without its other names.
+    ("contains", "_fn", [("real_fn", None), ("ver_old", ["ver_fn", "ver_fn@V1"]), ("ver_new", ["ver_fn", "ver_fn@@V2"])]),
+    # A linker name also holds the types of the arguments. So it does not count for a plain text.
+    ("contains", "read", []),
+    ("exact", "V2", []),
+    ("exact", "_ZN5Arena3runEP6Thread", [("arena_run", ["_ZN5Arena3runEP6Thread"])]),
+    ("prefix", "_ZN5Arena", [("arena_run", ["_ZN5Arena3runEP6Thread"]), ("grow", ["_ZN5Arena4growEP6Thread"])]),
+    ("exact", "_ZN5Arena4goneEv", []),
+])
+def test_a_function_is_found_by_its_other_names_too(mode, query, expected, monkeypatch):
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        records = [await ask(reader, "find_function", program_ids=[handles["lib.so"]], query=query, mode=mode, detail=level)
+                   for level in LEVELS]
+        for record in records:
+            assert [(row["name"], row.get("aliases")) for row in record["rows"]] == expected
+            assert record["searched"][0]["exports"] == 11 and record["searched"][0]["matches"] == len(expected)
+        # Upstream gives only the linker names that are exported.
+        gaps = [("linker_name", "not_reported_by_bridge")] if query.startswith("_Z") else []
+        assert reasons({"records": records[:1]}) == gaps
+        assert records[0]["answer"] == ("found" if expected else "unknown" if gaps else "none")
+    running(work, shelf(monkeypatch, lib_so=ALIASED))
 
 
 def test_matches_are_sorted_by_address_or_by_references_across_programs(monkeypatch):
@@ -393,7 +436,8 @@ def test_each_level_of_find_function_shows_the_same_facts_and_counts_the_rest(mo
             [{"plate_comment": 3, "tags": 3}, {"plate_comment": 1, "tags": 1}], [None, None]]
         # An import has no code here, so it has no signature either.
         assert [reasons({"records": [record]}) for record in records] == [
-            [], [("signature", "external_library")], [("signature", "external_library")]]
+            [], [("signature", "external_library")],
+            [(fact, "external_library") for fact in ("signature", "plate_comment", "tags")]]
         # The facts of one function are read once.
         assert len(sent(lab, "get_functions")) == 2
     running(work, shelf(monkeypatch, green=GREEN, blue=BLUE))
@@ -422,7 +466,7 @@ def test_every_match_is_reached_and_its_facts_are_read_together(monkeypatch):
 BROKEN = "Corrupted BufferMgr state"
 
 
-@pytest.mark.parametrize("route", ["find_functions", "segments", "imports"])
+@pytest.mark.parametrize("route", ["find_functions", "segments", "imports", "exports"])
 def test_a_program_that_fails_does_not_hide_the_others(route, monkeypatch):
     async def work(reader, lab):
         handles = await opened(reader, lab)
@@ -433,7 +477,7 @@ def test_a_program_that_fails_does_not_hide_the_others(route, monkeypatch):
         assert names(record) == [("blue", "run")] and record["answer"] == "found"
         assert record["rows"][0]["signature"] == "void run(void)"
         assert record["unknown"] == [{"fact": "program", "reason": "upstream_error", "program": "green"}]
-        assert record["searched"][0] == {"program": "green", "functions": 0, "imports": 0, "matches": 0}
+        assert record["searched"][0] == {"program": "green", "functions": 0, "imports": 0, "exports": 0, "matches": 0}
         # Each program is checked before its first read. The third one was not read, but it is checked too.
         assert len(sent(lab, "get_change_token")) == checks + 2 + 3
         # Nothing of the failure is kept.
@@ -527,6 +571,8 @@ def test_a_signature_that_came_too_late_is_read_by_the_next_call(monkeypatch):
         first, second = await pages(reader, "find_function", program_ids=[handles["many"]], query="step", detail="standard")
         assert len(first["rows"]) == len(second["rows"]) == 30
         assert not any("signature" in row for row in first["rows"]) and all("signature" in row for row in second["rows"])
+        # The ids need no more reads, so they are there in any case.
+        assert [row["id"] for row in first["rows"]] == [row["id"] for row in second["rows"]]
         assert {gap["reason"] for gap in first["unknown"]} == {"time_budget"} and second["unknown"] == []
     running(work, shelf(monkeypatch, many=many))
 
@@ -564,7 +610,11 @@ def test_a_function_in_another_address_space_has_no_id(monkeypatch):
         assert low == {"program": "gate", "name": "gate_low", "address": ".gate_low::10000000", "references": 2, "tags": []}
         assert record["unknown"] == [
             {"fact": fact, "reason": "ambiguous_space", "subject": ".gate_low::10000000", "program": "gate"}
-            for fact in ("id", "signature")]
+            for fact in ("id", "signature", "plate_comment")]
+        # The list of exports has gate_low without its space, at the address of gate_high.
+        assert {"name": "gate_low", "address": "10000000"} in RECORDED["programs"]["gate"]["exports"]
+        record = await ask(reader, "find_function", program_ids=[handles["gate"]], query="gate_low", mode="exact")
+        assert names(record) == [("gate", "gate_low")]
         # A process that stops there may run either of the two.
         record = await ask(reader, "at_address", frames=[{"address": "0x10000004"}],
                            modules=[{"name": "gate", "program_id": handles["gate"]}])
@@ -573,7 +623,7 @@ def test_a_function_in_another_address_space_has_no_id(monkeypatch):
     running(work, shelf(monkeypatch, gate=recorded("gate")))
 
 
-@pytest.mark.parametrize("change", [{"program_ids": []}, {"program_ids": ["x"] * 2}, {"query": ""}, {"mode": "regex"},
+@pytest.mark.parametrize("change", [{"program_ids": []}, {"program_ids": ["x"] * 2}, {"query": None}, {"mode": "regex"},
                                     {"detail": "all"}, {"sort": "name"}, {"query": "a", "cursor": "0"}, {"text": "a"}])
 def test_bad_input_of_find_function_is_refused(change, monkeypatch):
     async def work(reader, lab):

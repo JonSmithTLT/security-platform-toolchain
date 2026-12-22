@@ -359,6 +359,10 @@ with the new number. A search that stopped at its limit is not compared.
   lists an exported C++ function by its linker name and again by its short
   name. Only the linker name counts, so the C function `read` is not taken
   for a method `read`.
+- **The list of exports also gives other names of a function.** An address
+  in it has no address space. So a name counts only if one loaded block
+  has that address. The names of symbol versions are at address 0 and do
+  not count.
 
 ### Text from the program is data
 

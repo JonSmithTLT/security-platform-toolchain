@@ -26,6 +26,8 @@ _PART = re.compile(r"(.+)\.(?:cold|part|isra|constprop)(?:\.[0-9]+)?", re.DOTALL
 _HEX = re.compile("(0x)?[0-9a-fA-F]{1,16}")
 # A system maps a file in whole pages of at least this size.
 _MAP_PAGE = 0x1000
+# What each level of find_function reads for a row.
+_FACTS = {"brief": (), "standard": ("signature",), "full": ("signature", "plate_comment", "tags")}
 
 
 def _asked(cursor, **arguments):
@@ -168,75 +170,96 @@ def _matching(query, mode):
     return lambda name: any(test(text.casefold(), wanted) for text in {name, escape(name)})
 
 
-async def _matches(call, handle, matching):
-    """Return the rows of the functions and of the imports that match, and how many of each were searched."""
+async def _matches(call, handle, query, mode):
+    """Return the rows of the functions and of the imports that match, and how much was searched."""
     label, functions = await call.program(handle), await call.functions(handle)
     if functions is None:
         return None
-    imports = await _listed(call, handle, "imports") or []
-    rows = [({"program": label, "name": item["name"], "address": item.get("address_full", item["address"]),
-              "references": item["xref_count"], **({"is_thunk": True} if item["is_thunk"] else {})}, item)
-            for item in functions.rows if matching(item["name"])]
-    rows += [({"program": label, "name": item["name"], "address": item["address"], "is_external": True}, item)
-             for item in imports if matching(item["name"])]
-    return rows, len(functions.rows), len(imports)
+    imports, exports = await _listed(call, handle, "imports") or [], await _listed(call, handle, "exports") or []
+    blocks, matching = await call.blocks(handle), _matching(query, mode)
+    # A function can have more names than its own one. A C++ linker name holds the types of all arguments,
+    # so read would match each Thread in them. It counts only if the query is one.
+    linker, others = query.startswith("_Z"), defaultdict(set)
+    named = [(item["name"], item["address"]) for item in exports
+             # Upstream leaves out the address space, so this can be a function in another one.
+             if ":" not in item["address"] and blocks.loaded_at(int(item["address"], 16)) == 1]
+    named += [(item["original_imported_name"], item["address"]) for item in imports if "original_imported_name" in item]
+    for name, address in named:
+        if (linker or not name.startswith("_Z")) and matching(name):
+            others[address].add(name)
+    rows = []
+    for item in functions.rows + imports:
+        external, aliases = "xref_count" not in item, sorted(others.get(item["address"], ()))
+        own = matching(item["name"])
+        if not own and not aliases:
+            continue
+        shown = {"program": label, **({"address": item["address_full"]} if "address_space" in item
+                                      else call.identity(handle, "function", item)), "name": item["name"]}
+        if not own:
+            shown["aliases"] = aliases
+        if not external:
+            shown["references"] = item["xref_count"]
+        rows.append(({**shown, **({"is_external": True} if external else {"is_thunk": True} if item["is_thunk"] else {})},
+                     item))
+    return rows, {"functions": len(functions.rows), "imports": len(imports), "exports": len(exports)}
 
 
-async def _find_function(call, *, program_ids, query, mode="contains", sort="address", detail="brief", cursor=None):
+def _key(shown):
+    return shown["program"], shown.get("id", shown.get("address"))
+
+
+async def _find_function(call, *, program_ids, query="", mode="contains", sort="address", detail="brief", cursor=None):
     labels = {handle: await call.program(handle) for handle in program_ids}
-    found, matching = {}, _matching(query, mode)
+    found, facts = {}, _FACTS[detail]
     # The shortest list first, so that a long one takes no time from the others.
     for handle in sorted(program_ids, key=lambda handle: call.opened[handle]["listed_function_count"]):
-        found[handle] = await call.attempt(handle, _matches, matching) or ([], 0, 0)
+        found[handle] = await call.attempt(handle, _matches, query, mode) or (
+            [], dict.fromkeys(("functions", "imports", "exports"), 0))
     origin, order, searched = {}, [], []
     for number, (handle, label) in enumerate(labels.items()):
-        rows, functions, imports = found[handle]
-        own = [item for _, item in rows if "xref_count" in item]
-        left_out = {"signature": len(own) if detail == "brief" else 0,
-                    **dict.fromkeys(("plate_comment", "tags"), len(own) if detail != "full" else 0)}
-        searched.append({"program": label, "functions": functions, "imports": imports, "matches": len(rows),
-                         **_left_out(left_out)})
+        rows, counts = found[handle]
+        own = sum("references" in shown for shown, _ in rows)
+        searched.append({"program": label, **counts, "matches": len(rows),
+                         **_left_out({fact: own for fact in _FACTS["full"] if fact not in facts})})
         for shown, item in rows:
-            origin[label, shown["address"]] = handle, item
+            origin[_key(shown)] = handle, item
             # An import has no count of its own, so it comes last in both orders.
             key = (number, "is_external" in shown, int(item["address"].rpartition(":")[2], 16))
             order.append(((-shown.get("references", -1), *key) if sort == "references" else key, shown))
     order.sort(key=lambda pair: pair[0])
     rows = [shown for _, shown in order]
-    if "::" in query:
-        # Upstream gives a function's own name only, so a search for A::run cannot tell.
-        call.miss("namespace", "not_reported_by_bridge", subject=query)
+    # Upstream gives a function's own name, and only the linker names that are exported. So a search for
+    # A::run or for _ZN1A3runEv cannot tell.
+    for fact, asked in (("namespace", "::" in query), ("linker_name", query.startswith("_Z"))):
+        if asked:
+            call.miss(fact, "not_reported_by_bridge", subject=query)
     # The entries in the order of the rows, to read the facts of the next rows together.
     entries = defaultdict(list)
     for shown in rows:
-        handle, item = origin[shown["program"], shown["address"]]
-        if "xref_count" in item and "address_space" not in item:
+        handle, item = origin[_key(shown)]
+        if "references" in shown and "id" in shown:
             entries[handle].append(place(item["address"]))
     position = {handle: {entry: at for at, entry in enumerate(places)} for handle, places in entries.items()}
 
     async def add(shown):
-        label = shown.pop("program")
-        handle, item = origin[label, shown["address"]]
-        known = call.identity(handle, "function", item)
-        if known:
-            del shown["address"]
-        if detail != "brief" and "is_external" in shown:
-            call.miss("signature", "external_library", program=label)
-        elif detail != "brief":
-            facts = "ambiguous_space"
-            if known:
+        label, (handle, item) = shown["program"], origin[_key(shown)]
+        about, known, reason = {"program": label}, {}, "external_library"
+        if "id" not in shown:
+            # This says why.
+            call.identity(handle, "function", item)
+        if facts and "references" in shown:
+            about["subject"], reason = shown.get("id", shown.get("address")), "ambiguous_space"
+            if "id" in shown:
                 at = position[handle][place(item["address"])]
                 ahead = entries[handle][at:at + MAX_FUNCTIONS]
-                facts = (await call.attempt(handle, _look_up, ahead, True) or {}).get(ahead[0], "upstream_error")
-            if type(facts) is str:
-                call.miss("signature", facts, program=label, subject=known.get("id", shown.get("address")))
+                reason = (await call.attempt(handle, _look_up, ahead, True) or {}).get(ahead[0], "upstream_error")
+            known = {**(reason if type(reason) is dict else {}), "tags": item["tags"]}
+        for fact in facts:
+            if fact in known:
+                shown[fact] = known[fact]
             else:
-                shown["signature"] = facts["signature"]
-                if detail == "full":
-                    shown["plate_comment"] = facts["plate_comment"]
-            if detail == "full":
-                shown["tags"] = item["tags"]
-        return {"program": label, **known, **shown}
+                call.miss(fact, reason, **about)
+        return shown
 
     asked = _asked(cursor, program_ids=program_ids, query=query, mode=mode, sort=sort, detail=detail)
     shown, more = await call.finish("find_function", asked, rows, MATCHES, add)
@@ -482,19 +505,21 @@ TOOLS = {
     "find_function": Tool(
         "Find functions by name in open programs. contains and prefix ignore case, exact does not. "
         "A name has no class or namespace: search run, not A::run. brief gives id, name and reference count, "
-        "standard adds the signature, full adds comment and tags. is_external marks an import, whose code is in "
-        "another library.",
+        "standard adds the signature, full adds comment and tags. is_thunk marks a stub that jumps to the function, "
+        "is_external an import, whose code is in another library. aliases: its other names that match.",
         "function", {
             "program_ids": {"type": "array", "items": HANDLE, "minItems": 1, "maxItems": PROGRAMS, "uniqueItems": True},
-            "query": {**_text("Name or part of it, not a pattern"), "minLength": 1},
+            "query": {**_text("One part of the name, such as repair. No spaces or *. Empty: all functions"),
+                      "default": ""},
             "mode": {"enum": ["contains", "prefix", "exact"], "default": "contains"},
-            "sort": {"enum": ["address", "references"], "default": "address", "description": "references: most used first"},
-            "detail": _detail("brief"), "cursor": CURSOR}, ("mode", "sort", "detail", "cursor"),
-        row(["name"], id=_TEXT, address=_TEXT, name=_TEXT, references=_NUMBER, is_thunk={"const": True},
-            is_external={"const": True}, signature=_TEXT, plate_comment={"type": ["string", "null"]},
-            tags={"type": "array", "items": {"type": "string"}}),
-        row(["functions", "imports", "matches"], functions=_NUMBER, imports=_NUMBER, matches=_NUMBER,
-            left_out=_COUNTS), {}, _find_function),
+            "sort": {"enum": ["address", "references"], "default": "address",
+                     "description": "references: most references first, tables and debug data included"},
+            "detail": _detail("brief"), "cursor": CURSOR}, ("query", "mode", "sort", "detail", "cursor"),
+        row(["name"], id=_TEXT, address=_TEXT, name=_TEXT, aliases={"type": "array", "items": _TEXT},
+            references=_NUMBER, is_thunk=_MARK, is_external=_MARK, signature=_TEXT,
+            plate_comment={"type": ["string", "null"]}, tags={"type": "array", "items": {"type": "string"}}),
+        row(["functions", "imports", "exports", "matches"], functions=_NUMBER, imports=_NUMBER, exports=_NUMBER,
+            matches=_NUMBER, left_out=_COUNTS), {}, _find_function),
     "at_address": Tool(
         "Find the functions of a crash or stack trace. Copy each frame from the trace, innermost first: module, "
         "offset and address, as far as it has them. Frames count from 0. One that cannot be placed is in unknown "

@@ -314,6 +314,21 @@
     {"name": "void", "kind": "primitive", "category": "/", "size": 0, "path": "/void"},
     {"name": "void *", "kind": "pointer", "category": "/", "size": 8, "path": "/void *"},
     {"name": "word", "kind": "primitive", "category": "/", "size": 2, "path": "/word"}
+   ],
+   "exports": [
+    {"name": "gate_plain", "address": "00401050"},
+    {"name": "_start", "address": "0040106c"},
+    {"name": "front_gate", "address": "00404030"},
+    {"name": "_edata", "address": "00404040"},
+    {"name": "gate_high", "address": "10000000"},
+    {"name": "high_rows", "address": "10010000"},
+    {"name": "low_rows", "address": "10010000"},
+    {"name": "high_text", "address": "10010010"},
+    {"name": "low_text", "address": "10010010"},
+    {"name": "_end", "address": "10010028"},
+    {"name": "gate_low", "address": "10000000"},
+    {"name": "low_rows", "address": "10010000"},
+    {"name": "low_text", "address": "10010010"}
    ]
   },
   "relayd": {
@@ -501,6 +516,33 @@
     {"name": "__fprintf_chk", "address": "001060d0", "xref_count": 3, "is_external": false, "tags": [], "is_thunk": true},
     {"name": "_ITM_registerTMCloneTable", "address": "001060d8", "xref_count": 3, "is_external": false, "tags": [], "is_thunk": true},
     {"name": "__cxa_finalize", "address": "001060e0", "xref_count": 3, "is_external": false, "tags": [], "is_thunk": true}
+   ],
+   "exports": [
+    {"name": "__DT_INIT", "address": "00101000"},
+    {"name": "_init", "address": "00101000"},
+    {"name": "main", "address": "00101340"},
+    {"name": "_start", "address": "00101440"},
+    {"name": "__do_global_dtors_aux", "address": "001014e0"},
+    {"name": "frame_dummy", "address": "00101520"},
+    {"name": "run_scenario", "address": "00101cf0"},
+    {"name": "report_reject", "address": "00101da0"},
+    {"name": "ingest_batch", "address": "00101fd0"},
+    {"name": "build_frame", "address": "00102040"},
+    {"name": "log_event", "address": "00102080"},
+    {"name": "install_crash_reporter", "address": "001022f0"},
+    {"name": "route_fallback", "address": "00102360"},
+    {"name": "__DT_FINI", "address": "00102390"},
+    {"name": "_fini", "address": "00102390"},
+    {"name": "_IO_stdin_used", "address": "00103000"},
+    {"name": "data_start", "address": "00105000"},
+    {"name": "__data_start", "address": "00105000"},
+    {"name": "__dso_handle", "address": "00105008"},
+    {"name": "_edata", "address": "00105010"},
+    {"name": "__bss_start", "address": "00105010"},
+    {"name": "__TMC_END__", "address": "00105010"},
+    {"name": "stderr", "address": "00105020"},
+    {"name": "stderr@GLIBC_2.2.5", "address": "00105020"},
+    {"name": "_end", "address": "00105030"}
    ]
   },
   "libvault.so": {
