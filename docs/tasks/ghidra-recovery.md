@@ -28,6 +28,9 @@ resume from.
    `cut_lists` counts in the diagnostic report. It steps MCP results to
    `spt.tool-result/2`, a breaking change for MCP callers; see the
    [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results).
+   Candidate `0.6.0-dev.1` pages and widens `struct_layout`, and adds two
+   required keys to its records. That breaks a strict validator of the
+   earlier record; the same guide lists it.
    Exports and progress events keep their shape. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions

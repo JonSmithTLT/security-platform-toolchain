@@ -55,7 +55,7 @@ program together with that server ID and repository. A folder name like
 | `functions` | `function` | Flat hexadecimal address, name, two boolean flags, nullable signature and nullable plate comment |
 | `close_program` | `closed_program` | Closed session handle |
 | `defined_data` (opt-in) | `defined_data` | Block, hexadecimal address, label, type and size in bytes |
-| `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment and named fields with byte offsets, sizes and types |
+| `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment, fields with names, byte offsets, sizes and types, the whole layout's field count (`field_total`) and whether this row holds every field (`fields_complete`). Shared bytes, unnamed members, unions and nested members are marked as the [data guide](../tasks/ghidra-data.md#struct_layout) describes. |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
 the exact keys and types per operation. Reader candidate `0.5.0-dev.1`
@@ -66,14 +66,27 @@ false, and errors that keep the session. A caller written for `/1` can
 misread these results, so it must accept `/2` on purpose. Check `status`
 as well as `isError`, and read `session` to know whether to reopen.
 Take each tool's `outputSchema` from `tools/list` in every session
-instead of keeping a copy. The
+instead of keeping a copy. Candidate `0.6.0-dev.1` keeps `/2`, but it
+adds the required keys `field_total` and `fields_complete` to every
+`struct_layout` row, so a strict validator from an earlier candidate
+rejects the new rows. The
 [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results) lists
 what changed. Successful `open_program`,
 `functions`, `defined_data` and `struct_layout` results include `source`.
-Only `functions` and `defined_data` have a non-null `page` on success,
-including an empty page. An empty `struct_layout` means this lookup did
-not return a matching name. A populated layout describes saved fields,
-without proving runtime targets or source-level packing.
+`functions` and `defined_data` have a non-null `page` on success,
+including an empty page. `struct_layout` has a non-null `page` only for
+a layout over 256 fields or a call with a `cursor`. It continues with
+`page.next_cursor`, not an offset. Such an `ok` reply holds one page of
+fields, not the whole layout. Earlier readers refused these layouts
+with `UNSUPPORTED_LAYOUT`. The row says so itself: `field_total` is the
+whole layout's count, the same as `page.total`, and `fields_complete` is
+`true` only for a row that holds every field. Every page of a layout
+over 256 fields has `fields_complete: false`. A union has
+`field_total: null` and `fields_complete: false`, because its members
+are unknown. Check `fields_complete` even on an `ok` reply. An empty
+`struct_layout` means this lookup did not return a matching name.
+A populated layout describes saved fields, without proving runtime
+targets or source-level packing.
 
 The scope of `functions` is the flat, address-sorted listing. The metadata
 count (`function_count`), listing count (`listed_function_count` on the
@@ -89,7 +102,7 @@ describes the limits of this selection.
 
 | Status | Consumer action |
 |---|---|
-| `ok` | Accept the validated rows. Follow `next_offset` on either paged route. |
+| `ok` | Accept the validated rows. Follow `next_offset` on either paged route, and `next_cursor` on a paged `struct_layout`. |
 | `empty` | Accept a complete zero-row result. An offset past the end says nothing about earlier pages. |
 | `truncated` | Only `repositories` and `browse`, which cannot page. Upstream cut the list short. The rows are real, but the list is not complete and its total is unknown. Never treat it as complete. |
 | `partial` | Discard this read. Keep the last complete snapshot. |
@@ -125,8 +138,8 @@ does not include the two optional data routes.
 - `session` is `open` when later calls in the same session still work,
   and `ended` when every later call gets `SESSION_ENDED`. Every error
   from a tool call has it, including the `struct_layout` refusals
-  (`TYPE_MATCH_LIMIT`, `AMBIGUOUS_TYPE`, `UNSUPPORTED_TYPE`,
-  `UNSUPPORTED_LAYOUT`), which are always `open`. A CLI error line
+  (`TYPE_MATCH_LIMIT`, `AMBIGUOUS_TYPE`, `UNSUPPORTED_TYPE` and
+  `CURSOR_STALE`), which are always `open`. A CLI error line
   for a reader that failed before or outside a call, such as
   `CONFIG_INVALID` or `BACKEND_FAILED`, has no `session` key: there is
   no session to keep.
@@ -143,7 +156,9 @@ does not include the two optional data routes.
 
 The session stays open after an error in one answered reply, if every
 open program still matches its pinned saved revision when the reader
-checks again. A timeout, a timeout status from upstream, a lost
+checks again. A nested `struct_layout` lookup that fails this way gives
+no error: its member is marked `lookup_failed`, after the same check of
+every open program. A timeout, a timeout status from upstream, a lost
 connection, an unknown failure or a failed recheck ends it. So does any
 error from the upstream step that opens the project, opens a program or
 closes a program, whether the call failed or its reply failed a check,

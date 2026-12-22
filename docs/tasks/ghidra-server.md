@@ -107,7 +107,7 @@ including the same user mapping and settings mount. This default launch
 exposes six operations through MCP `tools/call`. Each advertises an input
 and output schema.
 Use [`mcp --with-data`](ghidra-data.md) to add two read-only tools for
-saved data definitions and named C structure layouts.
+saved data definitions and named C structure and union layouts.
 
 | Tool | Example arguments | Result and next step |
 |---|---|---|

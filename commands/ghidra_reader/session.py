@@ -95,6 +95,8 @@ class Reader:
     def __init__(self, upstream, server, *, with_data=False):
         self.tools = routes.available(with_data)
         self.data_boundary = {}
+        # Nested type lookups per handle. A handle reads one saved revision.
+        self.types = {}
         # Re-asks smaller when upstream cuts a paged or batched reply short.
         self.client = rebatch.Smaller(upstream)
         self.server = server
@@ -196,6 +198,7 @@ class Reader:
         del self.opened[program_id]
         self.boundary.pop(program_id, None)
         self.data_boundary.pop(program_id, None)
+        self.types.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
         await saved.confirm(self.client, program)
         return response("close_program", [{"program_id": program_id}])
@@ -226,12 +229,21 @@ class Reader:
             self.data_boundary[program_id] = boundary
         else:
             try:
-                result = await definitions.layout(self.client, source, **arguments)
+                result = await definitions.layout(self.client, source, program_id=program_id,
+                                                  cache=self.types.setdefault(program_id, {}), **arguments)
             except ReaderError as exc:
-                if str(exc) not in {"TYPE_MATCH_LIMIT", "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT"}:
+                if str(exc) not in {"TYPE_MATCH_LIMIT", "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT",
+                                    "CURSOR_STALE"}:
                     raise
                 result = response(tool, source=source, error=str(exc), session="open")
-        await saved.confirm(self.client, program)
+        programs = [program]
+        if any(field.get("nested", {}).get("reason") == "lookup_failed"
+               for row in result["records"] for field in row.get("fields", ())):
+            # The reply hides an error in an answered nested lookup. As after any
+            # such error, every open program must still match its saved revision.
+            programs = list(self.opened.values())
+        for opened in programs:
+            await saved.confirm(self.client, opened)
         await saved.verify_open(self.client, self.opened.values())
         return result
 
@@ -283,6 +295,8 @@ class Reader:
             # matches its pinned saved revision.
             if answered and not self.stopped:
                 await self._recheck()
+                # A kept type search may hold the reply that failed. Ask again next time.
+                self.types.clear()
             else:
                 self.stopped = True
             return response(tool, error=code, reason=reason, session="ended" if self.stopped else "open",
