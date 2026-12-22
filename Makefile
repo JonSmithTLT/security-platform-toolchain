@@ -6,7 +6,7 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base python-wheelhouse-py311 frontend-node-toolchain python-runtime schema-validator c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara dependency-review ghidra-base ghidra-exporter ghidra-mcp semgrep codeql corpus-tools symbolic
+IMAGES     := base python-wheelhouse-py312 frontend-node-toolchain python-runtime schema-validator c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara dependency-review ghidra-base ghidra-exporter ghidra-mcp semgrep codeql corpus-tools symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 GHIDRA_VERSION ?= 12.0.4
@@ -87,7 +87,7 @@ GZIP_CMD               := $(shell command -v pigz 2>/dev/null || echo gzip)
 GZIP_ARGS              ?= -n
 TAR_REPRO_ARGS         ?= --sort=name --mtime=@$(SOURCE_DATE_EPOCH) --owner=0 --group=0 --numeric-owner
 PYTHON_RUNTIME_IMAGE   ?= $(REGISTRY)/spt-python-runtime:$(TAG)
-WHEELHOUSE_IMAGE       ?= $(REGISTRY)/spt-python-wheelhouse-py311:$(TAG)
+WHEELHOUSE_IMAGE       ?= $(REGISTRY)/spt-python-wheelhouse-py312:$(TAG)
 FRONTEND_NODE_IMAGE    ?= $(REGISTRY)/spt-frontend-node-toolchain:$(TAG)
 RESET_NATIVE_WORKTREE ?= 0
 BUILD_JOBS          ?= $(shell nproc 2>/dev/null || echo 4)
@@ -300,7 +300,7 @@ smoke-honggfuzz: ## Run experimental honggfuzz smoke (non-gating)
 data-bundle-smoke: ## Verify data bundle integrity
 	@bash scripts/data-bundle-smoke.sh "$(DATA_DIR)"
 
-## ── Python Wheelhouse (CPython 3.11 / linux_x86_64) ────────────────────────
+## ── Python Wheelhouse (CPython 3.12 / linux_x86_64) ────────────────────────
 
 python-runtime-offline: ## Build only the staged Python parent from verified local inputs
 python-jobs-offline: ## Build the staged parent and its offline image job under a fresh tag
@@ -325,39 +325,37 @@ python-wheel-locks: ## Resolve every CPython 3.12 wheel group for Rocky 8 and wr
 python-wheel-locks-check: ## Check offline that the CPython 3.12 wheel inputs, locks and checksums agree
 	@python3.11 -I -B scripts/lock_wheels.py --python 3.12 --check
 
-python-wheelhouse-fetch: ## Compile lock files and download CPython 3.11 wheels (requires internet + Docker)
+python-wheelhouse-fetch: ## Download the CPython 3.12 wheels that the checksum file approves (requires internet + Docker)
 	@bash data-bundles/fetch/fetch-python-wheels.sh "$(DATA_DIR)"
 
-python-wheelhouse-image: ## Build the spt-python-wheelhouse-py311 data carrier image
-	@test -d "$(DATA_DIR)/python-wheels/py311" && test -f "$(DATA_DIR)/python-wheels/py311/locks/core-python.lock" || \
-	    { printf '==> Wheelhouse data not found under %s/python-wheels/py311; fetching/restoring it now\n' "$(DATA_DIR)" >&2; \
+python-wheelhouse-image: ## Build the spt-python-wheelhouse-py312 data carrier image
+	@cmp -s "$(DATA_DIR)/python-wheels/py312/SHA256SUMS" requirements/py312-wheels.sha256 || \
+	    { printf '==> No wheels for the current locks under %s/python-wheels/py312; fetching/restoring them now\n' "$(DATA_DIR)" >&2; \
 	      $(MAKE) python-wheelhouse-fetch DATA_DIR="$(DATA_DIR)"; }
-	@test -f "$(DATA_DIR)/python-wheels/py311/locks/core-python.lock" || \
-	    { printf 'ERROR: wheelhouse locks are missing after fetch: %s/python-wheels/py311/locks/core-python.lock\n' "$(DATA_DIR)" >&2; \
-	      printf 'Run: FORCE_FETCH=1 make python-wheelhouse-fetch DATA_DIR=%s\n' "$(DATA_DIR)" >&2; exit 2; }
 	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \
 	    printf '==> Staging wheelhouse from %s into Docker build context\n' "$(DATA_DIR)"; \
 	    mkdir -p data-bundles/sources/python-wheels; \
-	    rm -rf data-bundles/sources/python-wheels/py311; \
-	    cp -a "$(DATA_DIR)/python-wheels/py311" data-bundles/sources/python-wheels/; \
+	    rm -rf data-bundles/sources/python-wheels/py312; \
+	    cp -a "$(DATA_DIR)/python-wheels/py312" data-bundles/sources/python-wheels/; \
 	fi
 	$(DOCKER_BUILD) \
-	    -t $(REGISTRY)/spt-python-wheelhouse-py311:$(TAG) \
-	    -f images/python-wheelhouse-py311/Dockerfile .
+	    -t $(REGISTRY)/spt-python-wheelhouse-py312:$(TAG) \
+	    -f images/python-wheelhouse-py312/Dockerfile .
 
-python-wheelhouse-py311: python-wheelhouse-image ## Alias target for IMAGES/bundle inclusion
+python-wheelhouse-py312: python-wheelhouse-image ## Alias target for IMAGES/bundle inclusion
 
 python-wheelhouse-smoke: ## Offline install and import smoke for all wheel groups
 	@bash examples/python-wheelhouse-smoke/run-python-wheelhouse-smoke.sh "$(REGISTRY)" "$(TAG)"
 
-python-wheelhouse-verify: ## Verify SHA256SUMS of fetched wheels
+python-wheelhouse-verify: ## Compare the fetched wheels with the checksum file of this checkout
 	@docker run --rm --network none \
-	    -v "$(abspath $(DATA_DIR))/python-wheels/py311:/wheels:ro" \
+	    -v "$(abspath $(DATA_DIR))/python-wheels/py312:/wheels:ro" \
+	    -v "$(CURDIR)/requirements/py312-wheels.sha256:/approved:ro" \
 	    busybox \
-	    sh -c "cd /wheels && sha256sum -c -s SHA256SUMS && echo 'SHA256SUMS OK'"
+	    sh -c "cd /wheels && cmp SHA256SUMS /approved && sha256sum -c -s /approved && echo 'SHA256SUMS OK'"
 
-python-wheelhouse-plan: ## Show the CPython 3.11 team wheelhouse refresh plan path
-	@printf 'docs/python-311-wheelhouse-refresh.md\n'
+python-wheelhouse-plan: ## Show the path of the Python wheelhouse guide
+	@printf 'docs/python-wheelhouse.md\n'
 
 ## ── Frontend Node Toolchain (Node 22 / npm cache) ───────────────────────────
 

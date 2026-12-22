@@ -163,8 +163,8 @@ def test_cli_does_not_fall_back_to_another_selection(args, code):
 
 
 @pytest.mark.parametrize(("path", "old", "new"), [
-    ("Makefile", "base python-wheelhouse-py311", "other python-wheelhouse-py311"),
-    ("Makefile", "base python-wheelhouse-py311", "python-wheelhouse-py311 base"),
+    ("Makefile", "base python-wheelhouse-py312", "other python-wheelhouse-py312"),
+    ("Makefile", "base python-wheelhouse-py312", "python-wheelhouse-py312 base"),
     ("Makefile", "IMAGES     :=", "IMAGES += foo\nIMAGES     :="),
     ("Makefile", "ghidra-mcp: ghidra-base", "ghidra-mcp: $(PARENT)"),
     ("Makefile", "ghidra-mcp: ghidra-base", "ghidra-mcp: base\nghidra-mcp: ghidra-base"),

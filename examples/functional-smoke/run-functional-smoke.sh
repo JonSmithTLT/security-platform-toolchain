@@ -112,7 +112,7 @@ write_coverage_inventory() {
     cat > "${OUT_DIR}/functional-smoke-coverage.txt" <<'TXT'
 covered:
   base
-  python-wheelhouse-py311
+  python-wheelhouse-py312
   python-runtime
   schema-validator
   c-cpp-analysis
@@ -267,10 +267,10 @@ docker run --rm --network none \
     "$(image python-runtime)" \
     python3 -c "import click, jsonschema, requests, rich, typer, yaml; print('python-runtime imports OK')"
 
-log "Python wheelhouse carrier exposes py311 locks and wheels"
+log "Python wheelhouse carrier exposes py312 locks and wheels"
 docker run --rm --network none \
-    "$(image python-wheelhouse-py311)" \
-    sh -c 'test -f /requirements/py311/core-python.lock && test -d /wheelhouse/py311/core-python && find /wheelhouse/py311/core-python -name "*.whl" | grep -q .'
+    "$(image python-wheelhouse-py312)" \
+    sh -c 'test -f /requirements/py312/core-python.lock && test -d /wheelhouse/py312/core-python && find /wheelhouse/py312/core-python -name "*.whl" | grep -q .'
 
 mkdir -p "${OUT_DIR}/dependency-db"
 python3 - "${OUT_DIR}/dependency-db/spt-cve-index.sqlite" <<'PY'

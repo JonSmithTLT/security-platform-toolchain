@@ -1,9 +1,0 @@
-# requirements/py311/data-ingest-light.in
-# CPython 3.11 / linux_x86_64 — lightweight data ingestion and graph utilities
-sqlalchemy
-alembic
-sqlite-utils
-networkx
-# Keep the py311 manylinux_2_17 wheelhouse binary-only. Newer greenlet releases
-# can be selected before compatible wheels are available for this target.
-greenlet<=3.2.5

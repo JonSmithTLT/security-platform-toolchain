@@ -121,7 +121,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-    # The Python images move to 3.12 next. Later minors need their own platform change.
+    # The wheels are for CPython 3.12. Later minors need their own platform change.
     ignore:
       - dependency-name: python
         versions: [">= 3.13"]
@@ -132,7 +132,7 @@ updates:
       - release-review-required
 
   - package-ecosystem: docker
-    directory: /images/python-wheelhouse-py311
+    directory: /images/python-wheelhouse-py312
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
