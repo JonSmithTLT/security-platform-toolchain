@@ -34,6 +34,23 @@ Each job writes to a new folder given by `--artifacts`. It refuses a
 folder that exists, and a folder inside its input. Set `JOB_ID` in the
 environment to name the job in its report.
 
+A host with a container engine but no CPython 3.11 can run the jobs in the
+`python-runtime` image, from a trusted checkout. Set `work` to the absolute
+path of a folder for your inputs and results, and `TAG` to your tag:
+
+```bash
+jobs=(docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" -e JOB_ID
+    -v "$PWD:$PWD:ro,z" -v "${work:?}:$work:rw,z" -w "$work"
+    "registry.internal/security-platform/spt-python-runtime:${TAG:?}"
+    python3 -I -B "$PWD/scripts/file_jobs.py")
+```
+
+Keep every input and result below `work`, and give absolute paths. The `z`
+changes the SELinux label of both folders, so use a folder of its own for
+`work`. With rootless Podman, use `podman` and `--userns=keep-id` in place
+of `docker` and `--user`. `inventory --inspect` does not work in the image,
+because it has no `file` or `strings`.
+
 ## Exit codes
 
 | Image | v0.1.2 | 1.0 |
@@ -123,6 +140,8 @@ What changes for each:
   - A repeated key in a JSON file and a link in the input now fail.
   - The report gives one error for each file, as a JSON path and a rule.
     The image listed every error and quoted the value.
+  - For a folder, `validations[].path` and the `location.file` of a finding
+    are relative to `--input`. The image wrote absolute container paths.
   - `SCHEMAS_DIR` has no flag. The job uses the schemas of its own version.
   - See [verify a saved job](docs/tasks/file-validation.md).
 - **candidates.** It reads one file and a dated snapshot of the CVE index.
@@ -130,13 +149,18 @@ What changes for each:
     `TARGET_REPO` for `requirements.txt`, `requirements.lock`,
     `sbom.cyclonedx.json` and `bom.json`, in that order.
   - Make the snapshot from the SQLite index with
-    [`scripts/candidate_data.py prepare`](docs/tasks/file-candidate-data.md#sender).
-    Pass the digest that it prints and the largest age in days that you
-    accept. An older snapshot fails.
+    [`scripts/candidate_data.py prepare`](docs/tasks/file-candidate-data.md#sender)
+    in a 1.0 source checkout. The installed component cannot make one. Pass
+    the digest that it prints and the largest age in days that you accept.
+    An older snapshot fails.
+  - `prepare` refuses an index that `make cve-api` left with `-wal` and
+    `-shm` files. The same guide has the command that finishes the index.
   - An empty file now fails. So does a requirements line other than `name`
-    or `name==version`, such as `requests>=2`, `-r other.txt` or a line
-    with an environment marker. The image took the text before `==`, or
-    the whole line, as the package name.
+    or `name==version`, such as `requests>=2`, `requests[socks]`,
+    `-r other.txt` or a line with an environment marker or a `--hash`. The
+    image took the text before `==`, or the whole line, as the package name.
+    For a lock file with hashes,
+    [make a plain list first](docs/tasks/file-candidates.md#make-a-plain-list-from-a-lock-file).
   - A requirements file needs a `.txt`, `.in` or `.lock` name. An SBOM needs
     a `.json` name and `bomFormat` set to `CycloneDX`. Components inside
     other components are now looked up too.
@@ -149,7 +173,8 @@ What changes for each:
     `raw/enrichment-candidates.json`, not from the finding.
   - See [look up name candidates](docs/tasks/file-candidates.md).
 - **inventory.** It lists every file. The image stopped at `RE_MAX_FILES`,
-  100 by default. That setting has no flag.
+  100 by default. That setting has no flag. On larger trees, for example
+  with 1,000 files, the image exited 141 and wrote no job report.
   - Paths are relative to `--input` and sorted. The image wrote paths
     under `/workspace`, unsorted.
   - File types, descriptions and strings need `--inspect`, which runs the
@@ -159,7 +184,12 @@ What changes for each:
   - Read the name of each strings file from `strings_path`. The image
     named it after the file, so the second of two files with the same name
     replaced the strings of the first.
-  - An empty folder and a link in the input now fail.
+  - An empty folder now fails. So do symbolic and hard links, pipes, sockets,
+    and names with a backslash, a control character or bytes that are not
+    UTF-8. One of them fails the whole inventory. The image skipped symbolic
+    links, pipes and sockets, and listed hard links and most such names.
+  - An unpacked root file system or a cloned Git repository often has such
+    files. [Make a plain copy first](docs/tasks/file-inventory.md#make-a-plain-copy-of-a-tree-with-links).
   - To check a copy against the list, run `"${jobs[@]}" verify`. See
     [check a transferred file set](docs/tasks/file-inventory.md).
 

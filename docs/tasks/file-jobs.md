@@ -295,7 +295,7 @@ update=(update "${media:?}" --root "$root" --sha256 "$new_sha" --json --select "
 ```
 
 Compare `changes` with your request. Expect `job-output` and all old
-tasks to change from 1 to 2. The new choices are `candidate-lookup` 1,
+tasks to change from 1 to 2. The new choices are `candidate-lookup` 2,
 `file-inventory` 2 and `report-directory` 3. The runner now
 checks a command map in each task against `result.tasks` in the trusted
 receipt, so adding future choices need not change the shared component.

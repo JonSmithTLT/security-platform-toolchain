@@ -38,6 +38,13 @@ expected file list before relying on a result. For one complete producer
 job use [job mode with expected identity](../../docs/tasks/file-validation.md)
 instead. Neither form grants release approval.
 
+For `make release-evidence`, use the folder of one tag, such as
+`artifacts/release-evidence/1.0.0`. In its parent folder the job finds
+nothing to check and fails. In the tag folder it checks only
+`manifest.json`, because the summary and the reports have no SPT schema.
+Each scan has its own folder with a job report, such as
+`images/spt-base/sbom`. Check each of them with its own run.
+
 ```bash
 set -euo pipefail
 umask 077

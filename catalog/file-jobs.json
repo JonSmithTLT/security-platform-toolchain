@@ -124,7 +124,7 @@
       ]
     },
     "candidate-lookup": {
-      "version": 1,
+      "version": 2,
       "title": "Look up package names against a separate dated index",
       "requires": {
         "job-output": 2

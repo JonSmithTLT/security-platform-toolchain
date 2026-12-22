@@ -1,6 +1,8 @@
 """Exercise the transferable file CLI. Only the Linux receiver trial installs real wheels."""
 
 import json
+import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -60,10 +62,21 @@ def pack(home, sender, role="all"):
     assert result["profile_sha256"] == sender["digest"]
     roles = LEGACY | NEW if role == "all" else {role}
     assert result["tasks"].keys() == roles
-    versions = {name: {"report-directory": 3, "candidate-lookup": 1}.get(name, 2) for name in roles}
+    versions = {name: {"report-directory": 3}.get(name, 2) for name in roles}
     assert result["versions"] == dict(versions, **{"job-output": 2, "reporting": 1})
     assert result["versions"].keys() == result["component_sha256"].keys()
     return media, receipt, result
+
+
+def test_new_guides_link_only_to_files_in_their_own_component():
+    roles = json.loads((ROOT / "catalog/file-jobs.json").read_bytes())["roles"]
+    for name in NEW:
+        shipped = {roles[name]["guide"], *roles[name]["files"]}
+        for guide in (path for path in shipped if path.endswith(".md")):
+            text = (ROOT / guide).read_text(encoding="utf-8")
+            links = {posixpath.normpath(posixpath.join(posixpath.dirname(guide), link))
+                     for link in re.findall(r"\]\(([^)#:]+)[^):]*\)", text)}
+            assert links <= shipped, (name, guide, links - shipped)
 
 
 def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):

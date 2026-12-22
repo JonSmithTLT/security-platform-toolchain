@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import runpy
 import sqlite3
 import subprocess
@@ -186,3 +187,56 @@ def test_input_diagnostics(tmp_path, name, content, code):
     with pytest.raises(candidates.InputError) as caught:
         candidates.read_input(source)
     assert caught.value.code == code
+
+
+def guide_block(name, start):
+    """Return the one Bash block of a guide that begins with these words."""
+    text = (ROOT / "docs/tasks" / name).read_text(encoding="utf-8")
+    block, = re.findall(rf"^```bash\n({re.escape(start)}.*?)^```$", text, re.M | re.S)
+    return block
+
+
+def test_the_guide_makes_a_plain_list_from_a_lock_file(tmp_path):
+    lock, plain = tmp_path / "in.lock", tmp_path / "plain.txt"
+    lock.write_text("""# header
+-r other.txt
+--index-url https://example.invalid/simple
+requests==2.31.0 \\
+    --hash=sha256:0a \\
+    --hash=sha256:0b
+    # via sample
+one.line==1.0 --hash=sha256:0c
+Django[argon2]==2.2 ; python_version >= "3.8"  # why
+wide-range >=5,<6
+exact===1.0+local
+bare
+-e .
+""", encoding="utf-8")
+    pinned = ROOT / ".github/ci/requirements.txt"
+    command = guide_block("file-candidates.md", "sed -E ")
+    names = {}
+    for source in (lock, pinned):
+        with pytest.raises(candidates.InputError):
+            list(candidates.requirements(source.read_text(encoding="utf-8")))
+        subprocess.run(["bash", "-euo", "pipefail", "-c", command], check=True, timeout=20,
+                       env={"PATH": os.environ["PATH"], "lock": str(source), "plain": str(plain)})
+        rows = candidates.requirements(plain.read_text(encoding="utf-8"))
+        names[source] = [(row["name"], row["version"]) for _, row in rows]
+    assert names[lock] == [("requests", "2.31.0"), ("one.line", "1.0"), ("Django", "2.2"),
+                           ("wide-range", ""), ("exact", ""), ("bare", "")]
+    assert len(names[pinned]) == pinned.read_text(encoding="utf-8").count("==") and all(v for _, v in names[pinned])
+
+
+def test_the_guide_closes_an_index_that_a_reader_left_open(tmp_path):
+    index, data, _ = snapshot(tmp_path)
+    today = datetime.now(timezone.utc).date().isoformat()
+    # The API opens the index this way. A read-only reader cannot remove its own WAL files.
+    with closing(sqlite3.connect(f"{index.as_uri()}?mode=ro", uri=True)) as conn:
+        conn.execute("SELECT 1 FROM packages").fetchone()
+    assert Path(f"{index}-wal").exists()
+    with pytest.raises(candidate_data.SnapshotError, match="checkpoint the index"):
+        candidate_data.prepare(index, tmp_path / "again", today, "fixture")
+    subprocess.run(["bash", "-euo", "pipefail", "-c", guide_block("file-candidate-data.md", '"${verify_py:?}" -I -c')],
+                   check=True, timeout=20, env={"verify_py": sys.executable, "closed_index": str(index)})
+    candidate_data.prepare(index, tmp_path / "again", today, "fixture")
+    assert (tmp_path / "again/index.sqlite").read_bytes() == (data / "index.sqlite").read_bytes()
