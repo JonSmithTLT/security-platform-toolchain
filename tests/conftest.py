@@ -40,8 +40,7 @@ def installed(tmp_path):
             env={
                 "PATH": os.pathsep.join((str(lib), str(Path(sys.executable).parent), os.defpath)),
                 "SPT_LIB": str(lib), "SPT_SCHEMA": str(ROOT / "schemas/job-report.schema.json"),
-                "SCHEMAS_DIR": str(ROOT / "schemas"), "JOB_ID": job_id,
-                "ARTIFACTS_DIR": str(out), **env,
+                "JOB_ID": job_id, "ARTIFACTS_DIR": str(out), **env,
             },
         )
 

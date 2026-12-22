@@ -83,7 +83,6 @@ def test_only_complete_build_receipts_with_a_full_image_id(tmp_path, case):
 @pytest.mark.parametrize("engine", ["docker", "podman"])
 def test_offline_default_jobs_and_explicit_hold(tmp_path, monkeypatch, capsys, engine):
     monkeypatch.setattr(os, "getuid", lambda: 2001, raising=False)
-    monkeypatch.setattr(os, "getgid", lambda: 2002, raising=False)
     monkeypatch.setattr(receiver, "check_runtime", lambda *args: {"pins": 1})
     scripts = []
 
