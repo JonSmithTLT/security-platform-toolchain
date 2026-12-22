@@ -225,7 +225,7 @@ The reader prints one line with a code on stderr, and exits with 1.
 | `PROJECT_OPEN` | Close the project in Ghidra. After a crash of Ghidra the lock files can stay. When you are sure that no Ghidra has the project open, delete `NAME.lock` and `NAME.lock~`. |
 | `PROJECT_ON_SERVER` | The project belongs to a Ghidra Server, and Ghidra would connect to it. [Read it from the server](ghidra-server.md). Or export the program in Ghidra as a `.gzf` file, and import that into a new non-shared project. |
 | `SERVER_WRITE_FORBIDDEN` | Remove the `GHIDRA_SERVER_*` and `SPT_GHIDRA_*` variables, and the reader settings mounted at `/run/spt`. |
-| `PROJECT_HAS_LINKS` | Copy the project with `cp -rL` and use the copy. A pipe, a socket or a device does not belong into a project. |
+| `PROJECT_HAS_LINKS` | Copy the project with `cp -rL` and use the copy. A pipe, a socket or a device does not belong in a project. |
 | `PROJECT_UNREADABLE` | Let the user of the container read every file. See [container access](linux-container-access.md). |
 | `PROJECT_INVALID` | `NAME.rep/project.prp` is damaged. Open the project in Ghidra, or restore it. |
 | `NO_ROOM_FOR_COPY` | The message says how much room the start needs and how much is free. Give `/tmp` twice the size of the project, plus 1 GB. |
