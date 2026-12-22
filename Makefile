@@ -329,8 +329,8 @@ python-wheelhouse-fetch: ## Download the CPython 3.12 wheels that the checksum f
 	@bash data-bundles/fetch/fetch-python-wheels.sh "$(DATA_DIR)"
 
 python-wheelhouse-image: ## Build the spt-python-wheelhouse-py312 data carrier image
-	@cmp -s "$(DATA_DIR)/python-wheels/py312/SHA256SUMS" requirements/py312-wheels.sha256 || \
-	    { printf '==> No wheels for the current locks under %s/python-wheels/py312; fetching/restoring them now\n' "$(DATA_DIR)" >&2; \
+	@bash data-bundles/fetch/fetch-python-wheels.sh --check "$(DATA_DIR)/python-wheels/py312" || \
+	    { printf '==> Fetching or restoring the approved wheels into %s/python-wheels/py312\n' "$(DATA_DIR)" >&2; \
 	      $(MAKE) python-wheelhouse-fetch DATA_DIR="$(DATA_DIR)"; }
 	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \
 	    printf '==> Staging wheelhouse from %s into Docker build context\n' "$(DATA_DIR)"; \
@@ -348,11 +348,7 @@ python-wheelhouse-smoke: ## Offline install and import smoke for all wheel group
 	@bash examples/python-wheelhouse-smoke/run-python-wheelhouse-smoke.sh "$(REGISTRY)" "$(TAG)"
 
 python-wheelhouse-verify: ## Compare the fetched wheels with the checksum file of this checkout
-	@docker run --rm --network none \
-	    -v "$(abspath $(DATA_DIR))/python-wheels/py312:/wheels:ro" \
-	    -v "$(CURDIR)/requirements/py312-wheels.sha256:/approved:ro" \
-	    busybox \
-	    sh -c "cd /wheels && cmp SHA256SUMS /approved && sha256sum -c -s /approved && echo 'SHA256SUMS OK'"
+	@bash data-bundles/fetch/fetch-python-wheels.sh --check "$(DATA_DIR)/python-wheels/py312"
 
 python-wheelhouse-plan: ## Show the path of the Python wheelhouse guide
 	@printf 'docs/python-wheelhouse.md\n'

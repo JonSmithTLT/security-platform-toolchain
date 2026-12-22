@@ -290,13 +290,9 @@ PY
 
 printf '==> Running offline install smoke tests\n'
 
-# The checksum file of this checkout approves every wheel, by name and SHA-256.
-docker run --rm --network none \
-    -v "${OUT_DIR}/wheelhouse:/wheels:ro" \
-    -v "${ROOT_DIR}/requirements/py312-wheels.sha256:/approved:ro" \
-    busybox \
-    sh -c "cd /wheels && cmp SHA256SUMS /approved && sha256sum -c -s /approved" \
-    || fail "the image does not hold the wheels in requirements/py312-wheels.sha256"
+# The checksum file of this checkout names every wheel with its SHA-256. The image may hold no other file.
+bash "${ROOT_DIR}/data-bundles/fetch/fetch-python-wheels.sh" --check "${OUT_DIR}/wheelhouse" \
+    || fail "the image does not hold exactly the wheels in requirements/py312-wheels.sha256"
 pass "SHA256SUMS verified"
 
 # Run every group, so that one run names every failure.

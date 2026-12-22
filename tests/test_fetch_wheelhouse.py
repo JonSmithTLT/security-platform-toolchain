@@ -164,8 +164,9 @@ def test_target_accepts_every_committed_wheel():
 
 
 FAKE_DOCKER = r"""#!/bin/sh
-# Stands in for "docker run ... IMAGE python3 -I -B .../fetch_wheelhouse.py /out/wheels".
+# Stands in for "docker run ... IMAGE python3 -I -B .../fetch_wheelhouse.py /out/wheels". A build does nothing.
 printf '%s\n' "$*" >> "$FAKE_LOG"
+[ "$1" = run ] || exit 0
 for arg in "$@"; do
     case "$arg" in
         *:/src/requirements:ro) ledger=${arg%:/src/requirements:ro}/py312-wheels.sha256 ;;
@@ -175,6 +176,7 @@ done
 [ "${FAKE_RESULT:-ok}" != fail ] || { echo "core-python: pip download failed" >&2; exit 1; }
 mkdir "$out"
 cp "$ledger" "$out/SHA256SUMS"
+echo '{}' > "$out/wheelhouse-manifest.json"
 cut -c67- "$ledger" | while read -r path; do
     mkdir -p "$out/${path%/*}"
     printf %s "${path#*/}" > "$out/$path"
@@ -289,19 +291,114 @@ def test_shell_fetch_needs_a_pinned_image(checkout):
     assert result.returncode == 2 and "pinned python:3.12-slim" in result.stderr and not docker_calls(checkout)
 
 
-@linux
-def test_image_target_fetches_again_when_the_wheels_are_for_other_locks(checkout):
-    def image():
-        done = subprocess.run(["make", "-s", "python-wheelhouse-image", f"DATA_DIR={checkout.parent / 'data'}"],
-                              cwd=checkout, capture_output=True, text=True, timeout=60)
-        return [call for call in docker_calls(checkout) if "fetch_wheelhouse.py" in call], done
+def add(name):
+    return lambda wheels, group: (wheels / group / name).write_text("not approved")
 
-    calls, done = image()
-    assert len(calls) == 1 and "No wheels for the current locks" in done.stderr
-    assert len(image()[0]) == 1
-    sums = checkout.parent / "data/python-wheels/py312/SHA256SUMS"
+
+def alter(wheels, group):
+    file, = (wheels / group).iterdir()
+    file.write_text("other bytes")
+
+
+def replace_with_link(wheels, group):
+    file, = (wheels / group).iterdir()
+    file.unlink()
+    file.symlink_to("/absent")
+
+
+def change_sums(wheels, group):
+    sums = wheels / "SHA256SUMS"
     sums.write_text(sums.read_text() + "changed\n")
-    assert "No wheels for the current locks" in image()[1].stderr
+
+
+# Each case damages one group with one wheel, and names what the check must print.
+DAMAGE = {
+    "missing-group": (lambda wheels, group: shutil.rmtree(wheels / group), r"^missing: {group}/\S+\.whl$"),
+    "altered-wheel": (alter, r"^{group}/\S+\.whl: FAILED$"),
+    # pip prefers each of these to the approved wheel of the same version.
+    "higher-build-tag": (add("beta-1.5-1-py3-none-any.whl"), r"^not approved: {group}/beta-1\.5-1-py3-none-any\.whl$"),
+    "source-archive": (add("beta-1.5+x.tar.gz"), r"^not approved: {group}/beta-1\.5\+x\.tar\.gz$"),
+    "broken-link": (replace_with_link, r"^not approved: {group}/\S+\.whl \(not a regular file\)$"),
+    # The wheels are right, but the image would carry a checksum file that nobody approved.
+    "other-checksums": (change_sums, r"^missing or different: .*/SHA256SUMS$"),
+}
+damaged = pytest.mark.parametrize("case", DAMAGE)
+
+
+def damage(case, wheels, group):
+    change, message = DAMAGE[case]
+    change(wheels, group)
+    return re.compile(message.replace("{group}", group), re.M)
+
+
+def make(repo, target):
+    return subprocess.run(["make", "-s", target, f"DATA_DIR={repo.parent / 'data'}"], cwd=repo,
+                          capture_output=True, text=True, timeout=60)
+
+
+@linux
+@damaged
+def test_verify_target_names_every_wrong_file(checkout, case):
+    wheels = checkout.parent / "data/python-wheels/py312"
+    result = make(checkout, "python-wheelhouse-verify")
+    assert result.returncode != 0 and not wheels.exists(), "without wheels there is nothing to approve"
+    assert fetch(checkout, checkout.parent / "data").returncode == 0
+    before = tree(wheels)
+    result = make(checkout, "python-wheelhouse-verify")
+    assert result.returncode == 0 and "exactly the 3 approved wheels" in result.stdout, result.stderr
+    assert tree(wheels) == before and len(docker_calls(checkout)) == 1
+
+    message = damage(case, wheels, "rag-light")
+    result = make(checkout, "python-wheelhouse-verify")
+    assert result.returncode != 0 and "approved wheels" not in result.stdout
+    assert message.search(result.stderr), result.stderr
+
+
+@linux
+def test_check_names_all_wrong_files_in_one_run(checkout):
+    assert fetch(checkout, checkout.parent / "data").returncode == 0
+    wheels = checkout.parent / "data/python-wheels/py312"
+    (wheels / "core-python" / WHEELS["core-python"]["zeta"][1]).unlink()
+    messages = [damage(case, wheels, "rag-light") for case in ("altered-wheel", "higher-build-tag")]
+    result = make(checkout, "python-wheelhouse-verify")
+    assert "missing: core-python/zeta-" in result.stderr
+    assert all(message.search(result.stderr) for message in messages), result.stderr
+
+
+@linux
+@damaged
+def test_image_target_builds_only_from_approved_wheels(checkout, case):
+    def image():
+        result = make(checkout, "python-wheelhouse-image")
+        calls = docker_calls(checkout)
+        assert result.returncode == 0 and "images/python-wheelhouse-py312/Dockerfile" in calls[-1], result.stderr
+        return result, sum("fetch_wheelhouse.py" in call for call in calls)
+
+    result, downloads = image()
+    assert downloads == 1 and "Fetching or restoring" in result.stderr
+    wheels, staged = (folder / "python-wheels/py312" for folder in (
+        checkout.parent / "data", checkout / "data-bundles/sources"))
+    good = tree(wheels)
+    assert tree(staged) == good
+    result, downloads = image()
+    assert downloads == 1 and "Fetching" not in result.stderr, "good wheels need no new fetch"
+
+    message = damage(case, wheels, "rag-light")
+    result, _ = image()
+    assert message.search(result.stderr) and "Fetching or restoring" in result.stderr
+    assert tree(wheels) == good and tree(staged) == good
+
+
+@linux
+def test_image_target_builds_nothing_when_the_new_fetch_fails(checkout, monkeypatch):
+    assert make(checkout, "python-wheelhouse-image").returncode == 0
+    calls = len(docker_calls(checkout))
+    damage("altered-wheel", checkout.parent / "data/python-wheels/py312", "rag-light")
+    monkeypatch.setenv("FORCE_FETCH", "1")
+    monkeypatch.setenv("FAKE_RESULT", "fail")
+    assert make(checkout, "python-wheelhouse-image").returncode != 0
+    call, = docker_calls(checkout)[calls:]
+    assert "fetch_wheelhouse.py" in call
 
 
 def probes():
@@ -338,47 +435,69 @@ def test_smoke_accepts_only_a_named_missing_library(tmp_path):
 
 
 FAKE_SMOKE_DOCKER = r"""#!/bin/sh
-# "create" and "cp" serve the extracted image, "run" stands in for the checksum check and for one group.
+# "create" and "cp" serve the extracted image, "run" stands in for one group.
 case "$1" in
 create) echo container ;;
 cp) case "$2" in */wheelhouse/*) cp -R "$FAKE_IMAGE/wheelhouse/." "$3" ;; *) cp -R "$FAKE_IMAGE/locks/." "$3" ;; esac ;;
 run)
     for arg in "$@"; do case "$arg" in *:/wheels:ro) wheels=${arg%:/wheels:ro} ;; esac; done
-    case "$*" in *"/approved"*) exit "${FAKE_SUMS:-0}" ;; esac
     echo "ran ${wheels##*/}"
     case " ${FAKE_FAIL:-} " in *" ${wheels##*/} "*) exit 1 ;; esac ;;
 esac
 """
 
 
-@linux
-@pytest.mark.parametrize("case", ["pass", "two-groups", "lock", "checksums"])
-def test_smoke_fails_when_any_group_fails(tmp_path, monkeypatch, case):
+@pytest.fixture
+def image(tmp_path, monkeypatch):
+    """An image with the real 25 groups and one synthetic wheel in each. A wheel's bytes are its own name."""
     repo, image, tools = tmp_path / "repo", tmp_path / "image", tmp_path / "tools"
-    for path in (SMOKE, "images/python-runtime/Dockerfile", "requirements/py312-wheels.sha256"):
+    for path in (SMOKE, FETCH, "images/python-runtime/Dockerfile"):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, repo / path)
     shutil.copytree(ROOT / "requirements/py312", image / "locks")
-    groups = sorted(path.stem for path in (image / "locks").glob("*.lock"))
-    for group in groups:
+    rows = []
+    for group in sorted(path.stem for path in (image / "locks").glob("*.lock")):
+        file = f"{group.replace('-', '_')}-1.0-py3-none-any.whl"
         (image / "wheelhouse" / group).mkdir(parents=True)
+        (image / "wheelhouse" / group / file).write_text(file)
+        rows.append(f"{sha(file)}  {group}/{file}\n")
+    (image / "wheelhouse/wheelhouse-manifest.json").write_text("{}\n")
+    for sums in (image / "wheelhouse/SHA256SUMS", repo / "requirements/py312-wheels.sha256"):
+        sums.parent.mkdir(exist_ok=True)
+        sums.write_text("".join(rows))
     tools.mkdir()
     (tools / "docker").write_text(FAKE_SMOKE_DOCKER)
     (tools / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_IMAGE", str(image))
+    return image
+
+
+def smoke(image):
+    result = subprocess.run(["bash", str(image.parent / "repo" / SMOKE), "registry", "tag"], capture_output=True,
+                            text=True, timeout=60)
+    return result, re.findall(r"^ran (\S+)$", result.stdout, re.M)
+
+
+@linux
+@damaged
+def test_smoke_installs_nothing_from_an_image_with_other_files(image, case):
+    message = damage(case, image / "wheelhouse", "rag-light")
+    result, ran = smoke(image)
+    assert result.returncode == 1 and not ran and "does not hold exactly the wheels" in result.stderr
+    assert message.search(result.stderr), result.stderr
+
+
+@linux
+@pytest.mark.parametrize("case", ["pass", "two-groups", "lock"])
+def test_smoke_fails_when_any_group_fails(image, monkeypatch, case):
+    groups = sorted(path.stem for path in (image / "locks").glob("*.lock"))
     failed = {"two-groups": ["ci-integration", "testing-extended"], "lock": ["rag-light"]}.get(case, [])
     if case == "two-groups":
         monkeypatch.setenv("FAKE_FAIL", " ".join(failed))
     elif case == "lock":
         (image / "locks/rag-light.lock").unlink()
-    elif case == "checksums":
-        monkeypatch.setenv("FAKE_SUMS", "1")
-    result = subprocess.run(["bash", str(repo / SMOKE), "registry", "tag"], capture_output=True, text=True, timeout=60)
-    ran = re.findall(r"^ran (\S+)$", result.stdout, re.M)
-    if case == "checksums":
-        assert result.returncode == 1 and not ran and "does not hold the wheels" in result.stderr
-        return
+    result, ran = smoke(image)
     assert ran == [group for group in groups if case != "lock" or group not in failed]
     assert re.findall(r"^\[PASS\] ([a-z-]+)$", result.stdout, re.M) == [g for g in groups if g not in failed]
     if case == "pass":

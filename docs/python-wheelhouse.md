@@ -23,13 +23,14 @@ make python-wheelhouse-smoke
 | Step | What it does |
 |---|---|
 | `fetch` | Downloads the wheels that [`requirements/py312-wheels.sha256`](../requirements/py312-wheels.sha256) names, with their hashes, into `data-bundles/sources/python-wheels/py312`. It changes no lock. If one group fails, the run fails and the old wheels stay. |
-| `image` | Builds the image. It first fetches again if the wheels are for other locks. |
-| `verify` | Compares every wheel with the checksum file of this checkout. |
-| `smoke` | Installs each group without a network in the pinned `python:3.12-slim` image and imports its packages. If one group fails, the smoke fails. |
+| `image` | Builds the image. It first runs the `verify` check. If a file is missing, changed or not approved, it names the file and fetches again. |
+| `verify` | Compares the names and hashes of all files with the checksum file of this checkout. It names each wrong file. An extra file fails too, because pip could install it in place of an approved wheel. |
+| `smoke` | Runs the same check on the files in the image. Then it installs each group without a network in the pinned `python:3.12-slim` image and imports its packages. If one group fails, the smoke fails. |
 
 A second fetch with the same locks copies the wheels from the
 [artifact cache](../scripts/artifact-cache.sh) and compares them with the
-checksum file again. Set `FORCE_FETCH=1` to download them.
+checksum file again. Set `FORCE_FETCH=1` to download them. Every fetch replaces
+the whole `py312` folder, so do not keep your own files there.
 
 To change a package, follow
 [refresh the Python wheel locks](dependencies.md#refresh-the-python-wheel-locks).
