@@ -434,6 +434,20 @@ def test_an_address_or_an_unknown_value():
     assert only.addresses == []
 
 
+def test_a_sum_of_plain_numbers_looks_like_an_address():
+    # take(n + 8); s->count = n + 8; return s->count + 8; the reply is the same as for pointers.
+    result = read("""
+        block 100400 100420
+        100400 reg:18:8 = INT_ADD reg:30:8 const:8:8
+        100404 CALL ram:100500:8 reg:18:8
+        100408 STORE const:1b1:4 reg:38:8 reg:18:8
+        10040c uniq:100:8 = LOAD const:1b1:4 reg:38:8
+        100410 reg:0:8 = INT_ADD uniq:100:8 const:8:8
+        100420 RETURN const:0:8 reg:0:8""", 2)
+    assert [(row.use, row.base, row.offset, row.certain) for row in result.addresses] == [
+        ("passed", P1, 8, True), ("stored", P1, 8, True), ("returned", ("loaded", (P0, 0)), 8, True)]
+
+
 def test_a_table_in_an_untyped_sum():
     text = """
         block 100400 100420

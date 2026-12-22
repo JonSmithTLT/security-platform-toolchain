@@ -33,7 +33,9 @@ from .wire import ProtocolError
 # happens: a pointer to one of two fields gives two certain rows.
 Access = namedtuple("Access", "site base offset width kind varying certain")
 # use is "passed", "stored" or "returned". callee and argument (from 0) are set for "passed".
-# At offset 0 the row can also mean the plain value of a parameter, a load or a result.
+# The reply does not say what is a pointer. A row can also mean a plain number: the value of a parameter, a load
+# or a result at offset 0, and the sum n + 8 at offset 8. certain does not rule that out, so the caller must check
+# that the base is a pointer.
 # An ("unknown",) row says that the value can also be something else. A value that is only unknown has no row.
 Address = namedtuple("Address", "site use callee argument base offset varying certain")
 Result = namedtuple("Result", "accesses addresses")
