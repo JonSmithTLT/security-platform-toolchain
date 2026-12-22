@@ -28,7 +28,9 @@ async def ask(calls):
             for tool, arguments in calls:
                 if handle is not None:
                     arguments = json.loads(json.dumps(arguments).replace("HANDLE", handle))
-                reply = (await client.call_tool(tool, arguments=arguments)).structuredContent
+                result = await client.call_tool(tool, arguments=arguments)
+                # The answer for a tool that does not exist is only a text.
+                reply = result.structuredContent or {"tool": tool, "status": "error", "error": result.content[0].text}
                 if tool == "open_program" and reply["status"] == "ok":
                     handle = reply["records"][0]["program_id"]
                 replies.append(reply)

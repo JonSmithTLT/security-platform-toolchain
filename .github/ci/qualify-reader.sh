@@ -91,7 +91,8 @@ jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].
     "$work/check/attempt.json" "$work/doctor.json"
 
 mkdir "$work/input"
-cc -g -O0 -o "$work/input/temperature" "$reader_dir/temperature.c"
+# The checks of the local project compare addresses with nm, which counts from 0 only in such a program.
+cc -g -O0 -fPIE -pie -o "$work/input/temperature" "$reader_dir/temperature.c"
 mount=(-v "$work/input:/sample:ro,Z")
 
 # The runner's UID may equal the image default. A working runtime under
@@ -234,7 +235,7 @@ if ! "${runner[@]}" --user "$operator" -v "$work/local:/project:ro,Z" \
     cat "$work/local-replies.json" >&2 || true
     exit 1
 fi
-project_state | cmp "$work/local.before" -
+project_state | diff "$work/local.before" -
 python3.11 -I - "$work" <<'PY'
 import hashlib
 import json
@@ -249,8 +250,10 @@ def require(condition, label):
         raise SystemExit(f"Local project check failed for {label}")
 
 
-replies = {reply["tool"]: reply for reply in json.loads((work / "local-replies.json").read_bytes())}
-require(all(reply["status"] == "ok" for reply in replies.values()), "status")
+replies = json.loads((work / "local-replies.json").read_bytes())
+failed = [(reply["tool"], reply["error"]) for reply in replies if reply["status"] != "ok"]
+require(not failed, f"status: {failed}")
+replies = {reply["tool"]: reply for reply in replies}
 require([row["path"] for row in replies["browse"]["records"]] == ["/temperature"], "browse")
 source, project = replies["open_program"]["source"], work / "local"
 files = sorted(path for part in ("sample.gpr", "sample.rep/**/*") for path in project.glob(part)
