@@ -640,18 +640,19 @@ report()
     assert bench.report()["ends"] == {"target-died-exit-3": 1}
 
 
-def test_a_removal_that_the_engine_did_not_confirm_starts_no_target(bench):
-    play = '''
+@pytest.mark.parametrize("first, calls, said", [("rm", 2, "docker ps failed"), ("container", 1, "gave no facts")])
+def test_what_the_engine_does_not_answer_is_neither_an_end_nor_a_removal(bench, first, calls, said):
+    play = f'''
 ask("reset", "first_start")
-lose_the_engine("rm", 2)
+lose_the_engine({first!r}, {calls})
 try:
     ask("reset")
 except qa_tools.QAToolError as exc:
-    assert exc.code == "TARGET_RESET_FAILED" and "docker ps failed" in str(exc), exc
+    assert exc.code == "TARGET_RESET_FAILED" and {said!r} in str(exc), exc
     report()
 '''
     assert bench.run(play) == 0, (bench.home / "play.log").read_text()
-    assert bench.report()["starts"] == 1 and bench.left() == []
+    assert bench.report()["starts"] == 1 and bench.report()["ends"] == {} and bench.left() == []
 
 
 def test_without_the_engine_nothing_is_written_beside_a_fuzzer_that_may_live(bench, monkeypatch, capfd):
@@ -668,10 +669,11 @@ report()
     said = capfd.readouterr().err
     assert "Cannot connect to the Docker daemon" in said and "are left" in said and str(bench.private) in said
     (bench.home / "ended").touch()
-    deadline = time.monotonic() + 10
-    while not (bench.out / "manifest.json").exists():
+    deadline = time.monotonic() + 30
+    while not list((bench.home / "containers").glob("*/exit")):  # the fuzzer's: the engine has the others still
         assert time.monotonic() < deadline
         time.sleep(0.01)
+    assert bench.report()["starts"] == 1
 
 
 def test_a_stop_before_the_fuzzer_runs_starts_nothing_more(bench, monkeypatch):

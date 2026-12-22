@@ -171,7 +171,8 @@ def test_an_end_that_names_no_case_points_to_the_last_case_and_counts_each_time(
     assert [case["target_end"] for case in counts["failing_cases"]] == ["later", "later"]
     finding, = report(tmp_path, counts)
     assert finding["occurrences"] == 2 and finding["fields"] == [] and "logical_locations" not in finding
-    assert finding["confidence"] == "high" and "no case can be named. This start of the target got 3 cases, case-0001 to case-0003." in finding["message"]
+    assert finding["confidence"] == "high" and (
+        "The traffic does not show the cause, so no case can be named. This start of the target got 3 cases, case-0001 to case-0003.") in finding["message"]
     assert finding["evidence"]["segment"] == 1 and finding["evidence"]["sequence"] == "complete"
     assert saved(tmp_path)["last_case_index"] == 8
     # The case that saw it ran: it is not one of the failing cases, and it is not run again.
@@ -812,14 +813,12 @@ def test_a_server_that_an_empty_connection_ends_is_named_as_that(host):
 
 
 def test_a_host_command_that_fails_while_the_port_is_awaited_is_named_as_that(host):
-    one = host(ready_seconds=30)
+    one = host()
     client = qpw.TargetClient(one.dir)
-    fail = threading.Thread(target=lambda: (_wait(lambda: one.listener), one.put(
-        state="failed", error_code="TARGET_NETWORK_GONE", error="the network is gone")))
-    fail.start()
+    state = client._ask("reset", "first_start", 10, lambda: False)
+    one.put(state="failed", error_code="TARGET_NETWORK_GONE", error="the network is gone")
     with pytest.raises(qa_tools.QAToolError, match="the network is gone") as caught:
-        client.start("first_start", one.port + 1 if one.port < 65535 else 1, tries=1)
-    fail.join()
+        client._wait_for_port(state, one.port, 0, lambda: False)
     assert caught.value.code == "TARGET_NETWORK_GONE"
 
 

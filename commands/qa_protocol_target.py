@@ -7,7 +7,7 @@
 After "--" comes the line that starts the target today. Three containers run for a job: the holder, which only owns a
 network that has nothing but a loopback interface, and the target and the fuzzer, which both join it. This command
 calls the Docker CLI and is the only one that does: the fuzzer asks it for a new target through files
-(qa_protocol_handshake.py), and neither container gets the engine's socket.
+(qa_protocol_handshake.py), and SPT mounts the engine's socket into no container.
 
 A target starts only when the fuzzer asks. Before a container is removed, its exit state and the end of its output are
 kept. Every container has a name of SPT's own, and labels that name its job and the lock of the command that made it.

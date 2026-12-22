@@ -191,7 +191,7 @@ class RunLine(Line):
 
 
 class ComposeLine(Line):
-    """One service of a Compose file, in a project of SPT's own, so that a running project is not touched."""
+    """One service of a Compose file, in a project of SPT's own, so that the containers of a running project are not touched."""
 
     kind = "docker compose"
 
