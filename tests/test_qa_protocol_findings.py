@@ -506,3 +506,14 @@ def test_references_to_records_do_not_change_a_finding_and_restored_groups_go_on
     assert later.add("no reply", 1, 1, "kv:[kv.key:1]") is False and later.failed_checks == 1
     assert later.add("no reply", 2, 2, "kv:[kv.key:2]") is True and later.export()["groups"][0]["occurrences"] == 2
     assert referenced.case_keys(2) == []
+
+
+def test_a_carried_finding_names_the_database_of_the_job_that_found_it(monkeypatch):
+    monkeypatch.setattr(qpf, "MAX_FINDINGS", 1)
+    groups = _groups((1, "kv:[kv.key:1]", "no reply"), (2, "kv:[kv.value:1]", "no reply"))
+    assert groups["beyond_limit"] == 1
+    own = qpf.build_findings(groups, "kv")
+    carried = qpf.carried_findings([{"job_id": "a", "reason": "killed", "failure_groups": groups}], "kv")
+    assert len(own) == len(carried) == 2
+    assert not any("that job's raw/" in finding["message"] for finding in own)
+    assert all("that job's raw/boofuzz-results/run-boofuzz.db" in finding["message"] for finding in carried)

@@ -361,9 +361,9 @@ def _cases(count: int) -> str:
     return "1 case" if count == 1 else f"{count} cases"
 
 
-def _where_the_bytes_are(evidence: dict[str, Any] | None) -> str:
+def _where_the_bytes_are(evidence: dict[str, Any] | None, earlier_job: bool) -> str:
     if evidence is None:
-        return ("The check's full text and the bytes sent and received are in raw/boofuzz-results/run-boofuzz.db; "
+        return (f"The check's full text and the bytes sent and received are in {_database(earlier_job)}; "
                 "they are left out here because they can hold target data.")
     place = f"(segment {evidence['segment']}, records {evidence['records'][0]} to {evidence['records'][1]})"
     if evidence.get("file"):
@@ -373,7 +373,11 @@ def _where_the_bytes_are(evidence: dict[str, Any] | None) -> str:
             f"({evidence.get('file_omitted') or 'not copied'}); raw/segments/index.json says more.")
 
 
-def _group_finding(group: dict[str, Any]) -> dict[str, Any]:
+def _database(earlier_job: bool) -> str:
+    return ("that job's " if earlier_job else "") + "raw/boofuzz-results/run-boofuzz.db"
+
+
+def _group_finding(group: dict[str, Any], earlier_job: bool) -> dict[str, Any]:
     count, path, fields = group["occurrences"], group["message_path"], group["fields"]
     first = group["example_cases"][0]
     named = group["rule_id"] != UNNAMED_RULE
@@ -393,7 +397,7 @@ def _group_finding(group: dict[str, Any]) -> dict[str, Any]:
                     else f"{_cases(count)} failed {UNNAMED_CHECK} in the campaign script. Several different checks "
                     "can be behind this finding.")
         + f" {where}. First case: {first['id']} {first['name']}. This is a lead, not a confirmed bug: the "
-        f"failure was not replayed. {_where_the_bytes_are(first.get('evidence'))}",
+        f"failure was not replayed. {_where_the_bytes_are(first.get('evidence'), earlier_job)}",
         "occurrences": count,
         "cases_with_other_fields": group["cases_with_other_fields"],
         "check": group["check"],
@@ -412,9 +416,12 @@ def _group_finding(group: dict[str, Any]) -> dict[str, Any]:
     return finding
 
 
-def build_findings(groups: dict[str, Any], protocol: str) -> list[dict[str, Any]]:
-    """The findings of checked groups, in the order in which each first failed."""
-    findings = [_group_finding(group) for group in groups["groups"]]
+def build_findings(groups: dict[str, Any], protocol: str, earlier_job: bool = False) -> list[dict[str, Any]]:
+    """The findings of checked groups, in the order in which each first failed.
+
+    earlier_job: another job found them, so its database has them and not this job's.
+    """
+    findings = [_group_finding(group, earlier_job) for group in groups["groups"]]
     if groups["beyond_limit"]:
         findings.append({
             "id": BEYOND_LIMIT_RULE,
@@ -424,8 +431,9 @@ def build_findings(groups: dict[str, Any], protocol: str) -> list[dict[str, Any]
             "rule_id": BEYOND_LIMIT_RULE,
             "message": f"This job lists {MAX_FINDINGS} findings, one for each kind of failure in one place. "
             f"{groups['beyond_limit']} more failed checks, of other kinds or in other places, are only counted here. "
-            "raw/boofuzz-results/run-boofuzz.db holds them "
-            "all. Each is a lead, not a confirmed bug.",
+            + (f"They are in {_database(True)}, which can lack its last cases. " if earlier_job
+               else f"{_database(False)} holds them all. ")
+            + "Each is a lead, not a confirmed bug.",
             "occurrences": groups["beyond_limit"],
             "partial_fingerprints": {FINGERPRINT_NAME: fingerprint(protocol, BEYOND_LIMIT_RULE)},
         })
@@ -442,7 +450,7 @@ def carried_findings(blocks: list[dict[str, Any]], protocol: str) -> list[dict[s
     for block in blocks:
         reason, job_id = block["reason"], plain_text(block["job_id"], NAME_CHARS)
         why = "was killed before it could report this" if reason == "killed" else "ended in an error"
-        for finding in build_findings(block["failure_groups"], protocol):
+        for finding in build_findings(block["failure_groups"], protocol, earlier_job=True):
             name = f"{finding['id']}-{CARRIED_REASONS[reason]}"
             seen[name] = seen.get(name, 0) + 1
             finding["id"] = name if seen[name] == 1 else f"{name}-{seen[name]}"
