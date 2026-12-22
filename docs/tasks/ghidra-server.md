@@ -109,8 +109,9 @@ and output schema.
 Use [`mcp --with-data`](ghidra-data.md) to add two read-only tools for
 saved data definitions and named C structure and union layouts.
 `mcp --research` turns on an experimental research mode. It adds
-`struct_layout` from that page and allows four open programs. **It has
-no research tools of its own yet.** See [research mode](#research-mode).
+`struct_layout` from that page and three tools that [find
+functions](#find-functions), also from a crash trace. It allows four open
+programs. See [research mode](#research-mode).
 
 | Tool | Example arguments | Result and next step |
 |---|---|---|
@@ -249,10 +250,12 @@ page through a program.
 
 ### Research mode
 
-`mcp --research` is an experimental option, off by default. It prepares
-tools that search a program and follow its calls and data. **This
-version has none of those tools yet.** These things change for you:
+`mcp --research` is an experimental option, off by default. It is for
+debugging and for understanding a program. Tools that follow calls and
+data are planned. These things change for you:
 
+- **Three tools are added:** `program_info`, `find_function` and
+  `at_address`. See [find functions](#find-functions).
 - **`struct_layout` is listed.** It is the tool that
   [`--with-data`](ghidra-data.md#struct_layout) adds, with the same schema
   and the same replies.
@@ -265,7 +268,7 @@ version has none of those tools yet.** These things change for you:
   without a word, also after there is room again. If an answer says
   `short_scan`, make room, then close the program and open it again.
 - **Startup is stricter.** The bridge must offer the 18 upstream reads
-  that these tools will use. Each must be marked read-only and not
+  that this mode pins for its tools, also those that no tool uses yet. Each must be marked read-only and not
   destructive, and have the exact input schema this reader was written
   for. Otherwise the session stops with `BRIDGE_INCOMPATIBLE`.
 - **Each open program is watched more closely.** Ghidra gives every open
@@ -285,6 +288,132 @@ includes 0.5 GB for `/tmp`.
 
 Leave the option out for normal work. You can combine it with
 `--with-data`.
+
+### Find functions
+
+These tools need `mcp --research`. Open the programs first with
+`open_program`, and use the handles that it returns.
+
+| You want to | Tool | Smallest arguments |
+|---|---|---|
+| Know where a program is loaded, its processor, and which open library an import comes from | `program_info` | `{"program_id":"HANDLE"}` |
+| Find a function when you know its name or a part of it | `find_function` | `{"program_ids":["HANDLE"],"query":"vault_o"}` |
+| Turn a crash or stack trace into functions | `at_address` | `{"frames":[{"module":"libvault.so","offset":"0x11e0"}],"modules":[{"name":"libvault.so","program_id":"HANDLE"}]}` |
+
+How to read each answer:
+
+- `answer` is `none` only when nothing matched and nothing was skipped.
+  `unknown` says what was skipped, and why.
+- `detail` is `brief`, `standard` or `full`. It changes how much you see,
+  not the facts or the ids. `searched.left_out` counts what is left out.
+  For `at_address`, `full` is the same as `standard`.
+- When there is more, `more.next` is the complete next call. Make it as it
+  is.
+- An `id` such as `function:001013e0` works only with its program. Keep
+  the two together.
+- When one of several programs fails or takes too long, `unknown` names
+  it, and you still get the rows of the others.
+
+#### program_info
+
+It gives the image base, the processor (`language`), the counts, the
+limits of this session and the loaded segments. `access` is `r-x` for
+code. The list `imports` has each import that another open program defines:
+
+```json
+{"program": "relayd", "name": "vault_open", "to_program": "libvault.so", "to_address": "001013e0"}
+```
+
+**An import that no open program defines gives `library_not_open`.** Open
+that library too. Ghidra's list does not say which library an import comes
+from. So the match is by name only. If two open programs define the name,
+you get both and `ambiguous_name`.
+
+#### find_function
+
+It searches the names in one to four open programs. `mode` is `contains`
+(the default), `prefix` or `exact`. **`exact` follows the case. The other
+two ignore it.** The text is not a pattern. `sort` is `address`, in the
+order of `program_ids`, or `references`, with the most used function
+first.
+
+```json
+{"program": "libvault.so", "id": "function:001013e0", "name": "vault_open", "references": 3}
+```
+
+One name can have three rows, and only one of them has the code:
+
+| Row | What it is |
+|---|---|
+| No mark | The function itself |
+| `is_thunk` | A stub that only jumps to the function |
+| `is_external` | An import. The code is in another library. It has no count, so it comes last |
+
+**A name has no class or namespace.** Search `run`, not `A::run`. For C++,
+`full` often shows the whole name in `plate_comment`. A function in an
+overlay has an `address` instead of an `id`, with `ambiguous_space` in
+`unknown`.
+
+#### at_address
+
+Copy up to 64 frames from the trace, the innermost first. Give each open
+program once in `modules`, with the name that the trace uses.
+
+| The trace shows | Give for each frame | Also give |
+|---|---|---|
+| `libvault.so+0x11e0`, or `./libvault.so(+0x11e0)` | `module` and `offset` | Nothing |
+| `0x7c82f007c1e0`, from a library or a position-independent program | `address`, and `module` if the trace has it | `load_base` in `modules` |
+| `0x401136`, from a program with a fixed address | `address` | Nothing |
+| An address that Ghidra shows | `address` | `load_base`: the `image_base` of `program_info` |
+
+**`load_base` is the lowest address of the file in `/proc/PID/maps`** or in
+the list of libraries of a core dump. The base in a kernel log line such
+as `libvault.so[7c82f007c000+1000]` can be that of the code segment only,
+which is higher. In `./libvault.so(vault_put+0x4a)` the offset counts from
+the function, not from the file. Do not give it as `offset`.
+
+```json
+{"program": "libvault.so", "frame": 3, "id": "function:001017b0", "name": "vault_compact",
+ "offset": "0x62", "address": "00101812", "kind": "return", "signature": "undefined vault_compact(void)",
+ "call": {"address": "0010180d", "instruction": "CALL 0x00101710"}}
+```
+
+- **`kind` says how the address was read.** Apart from the innermost
+  frame, a trace holds return addresses, the place after a call. The tool
+  looks up the byte before it, so a call at the end of a function does not
+  name the next function. `call` is the call that ends there. It confirms
+  the frame.
+- **`fault` in a later frame** means that no call ends there. That is
+  normal for the frame that a signal handler interrupted. Otherwise the
+  load base or the file is probably wrong.
+- **`call` is `null`** when you gave `kind` as `return` but no call ends
+  there. Check the load base and the file too.
+- **`other`** is the function that the other reading would give. It is
+  there only if the two differ and you left `kind` out.
+- **`offset` can be negative.** The compiler moved a part of the function,
+  such as `parse.cold`, and Ghidra counts it as the same function.
+- **`part_of`** names the whole function for a part with a name of its own,
+  such as `parse.part.0`. It goes by the name only.
+- The call check works for x86 programs. For others `unknown` says
+  `not_searched`.
+
+A frame that cannot be placed is in `unknown` with its number, and the
+other frames stay:
+
+| `reason` | What to do |
+|---|---|
+| `needs_load_base` | Give `load_base` for that module, or an `offset` |
+| `library_not_open` | The module is not in `modules`. Open it if you need it |
+| `outside_program` | The address is not in the program. Check the load base and that it is the same build |
+| `no_function_at_address` | The address is in the program, but Ghidra has no function there |
+| `ambiguous_name` | Two of the programs have this address. Give `module` |
+| `ambiguous_space` | Two overlays share this address |
+| `not_searched` | The frame has no `offset` and no `address` |
+| `not_read`, `upstream_error` | The program could not be read. `unknown` also has a gap for the program |
+
+**The open program must be the file that crashed.** Another build has
+other addresses, and the answer can then be wrong without a word. Compare
+the build ID or the checksum.
 
 ## Interpret failures and coverage
 

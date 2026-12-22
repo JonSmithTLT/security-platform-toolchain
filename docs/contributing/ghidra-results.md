@@ -195,10 +195,13 @@ again.
 ## The research record
 
 `mcp --research` offers `struct_layout`, which keeps its own record and
-page. It has no research tools yet. Their shared parts are in place: the
-[record, its schemas and the limits](../../commands/ghidra_reader/research.py)
-and the [decoders](../../commands/ghidra_reader/research_routes.py) for
-the upstream reads.
+page, and [three research tools](../tasks/ghidra-server.md#find-functions):
+`program_info`, `find_function` and `at_address`. The [tools
+module](../../commands/ghidra_reader/research_find.py) has only what each
+tool does. They share the [record, its schemas and the
+limits](../../commands/ghidra_reader/research.py) and the
+[decoders](../../commands/ghidra_reader/research_routes.py) for the
+upstream reads.
 
 A research result uses the same eight top-level fields and
 `spt.tool-result/2`. Its status is only `ok` or `error`, and `ok` has
@@ -221,6 +224,21 @@ when the answer covers several.
 
 A tool can add lists of its own. If one of them has items, `answer` is
 never `none`.
+
+A tool can have the detail levels `brief`, `standard` and `full`. **A
+level changes how much is shown, never a fact, its key or its id.** For
+each program `searched.left_out` counts what the level leaves out, such
+as `{"signature": 45}`.
+
+One answer can cover several programs. If a reply about one of them
+cannot be used, `unknown` has the fact `program` with the reason
+`upstream_error`, and the rows of the others stay. `Call.attempt()` does
+that. It reads nothing more from that program in this call. Afterwards
+the reader checks every open program, as after any answered error. An
+error that leaves the session in doubt, such as a timeout, still ends the
+call. A program whose list takes too long has `time_budget` instead. The
+tools read the shortest list first, so a long one takes no time from the
+others.
 
 A call with a cursor only pages through what an earlier call found. When
 a search is not finished, the last page leads to the call without a
@@ -318,8 +336,8 @@ with the new number. A search that stopped at its limit is not compared.
 - **A name with its class is only a hint.** C shows `Level::reset`, but
   the function list mostly has only `reset`. So all functions called
   `reset` are candidates, even if there is only one.
-- **The name of an import gives `external_library`.** Its code is in
-  another file.
+- **The name or the id of an import gives `external_library`.** Its code
+  is in another file.
 - **A call can say which name it expects.** If the function has another
   name, the error is `NAME_MISMATCH`.
 - **Ids are** `function:<entry>`, `global:<address>`,
@@ -328,6 +346,19 @@ with the new number. A search that stopped at its limit is not compared.
   gets no id, and `unknown` says `ambiguous_space`. So does a data item in
   a block that is not loaded, or that shares the address with another
   block, because upstream does not say which space it is in.
+- **An import has an id too,** such as `function:EXTERNAL:00000004`. It
+  names the import in this program, not the function in the library.
+- **The ids are those of the [verbose
+  export](../tasks/ghidra-verbose-export.md)** of the same analysis. A test
+  compares every function, import, global, string and type of a small
+  program with a recorded export. The reader gives fewer ids: none in
+  another address space, and none for the placeholders of the imports. It
+  also lists types that the export does not write, such as pointers and
+  arrays.
+- **An import is matched to a program that exports the name.** Upstream
+  lists an exported C++ function by its linker name and again by its short
+  name. Only the linker name counts, so the C function `read` is not taken
+  for a method `read`.
 
 ### Text from the program is data
 
@@ -356,6 +387,8 @@ The [decoder cases](../../tests/test_ghidra_wire.py),
 [result examples](../../tests/test_ghidra_responses.py),
 [error cases](../../tests/test_reader_errors.py),
 [research decoder cases](../../tests/test_reader_research_routes.py),
-[research record cases](../../tests/test_reader_research.py) and
-[research limit cases](../../tests/test_reader_research_limits.py) run
-offline.
+[research record cases](../../tests/test_reader_research.py),
+[research limit cases](../../tests/test_reader_research_limits.py) and
+[cases of the tools that find functions](../../tests/test_reader_research_find.py)
+run offline. The last ones use replies and export ids that were recorded
+from two fixtures of this repository.
