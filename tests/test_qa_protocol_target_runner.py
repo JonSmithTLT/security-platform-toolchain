@@ -1,0 +1,850 @@
+"""Offline tests for commands/qa_protocol_target.py, the host command that runs a campaign's target container.
+
+A small program stands in for the Docker CLI. It keeps its containers as files, and it runs a short script of the test
+as the fuzzer's container, which speaks to the host command with SPT's own client.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+import qa_protocol_handshake as handshake  # noqa: E402
+import qa_protocol_target as qpt  # noqa: E402
+import qa_protocol_target_line as target_line  # noqa: E402
+import qa_tools  # noqa: E402
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX files, locks and signals")
+
+FUZZER, APP, APP_ID = "spt/qa-protocol:1", "example/app:1", "sha256:" + "a" * 64
+VOLUME = "f" * 64
+
+DOCKER = r'''
+import json, os, re, secrets, signal, subprocess, sys, time
+from pathlib import Path
+COMMANDS, HOME = sys.argv[1], Path(sys.argv[2])
+sys.path.insert(0, COMMANDS)
+import qa_protocol_target_line as line
+args, C = sys.argv[3:], HOME / "containers"
+plan = json.loads((HOME / "plan.json").read_text())
+
+def fail(text, code=1):
+    print(text, file=sys.stderr)
+    sys.exit(code)
+
+def merged(a, b):
+    return {**a, **{k: merged(a.get(k) or {}, v) if isinstance(v, dict) else v for k, v in b.items()}}
+
+def facts(name):
+    for path in C.iterdir():
+        if name in (path.name, json.loads((path / "facts.json").read_text())["Name"][1:]):
+            found = json.loads((path / "facts.json").read_text())
+            state = {"Running": (path / "started").exists(), "ExitCode": 0, "OOMKilled": False, "FinishedAt": "", "Error": ""}
+            if (path / "exit").exists():
+                state.update(json.loads((path / "exit").read_text()), Running=False)
+            return {**found, "State": state}
+    return None
+
+def ended(name, code, **more):
+    path = C / facts(name)["Id"]
+    if not (path / "exit").exists():
+        (path / "new").write_text(json.dumps({"ExitCode": code, **more}))
+        os.rename(path / "new", path / "exit")
+
+def make(options, image, command):
+    made, labels, mounts = {"Name": "x"}, {}, []
+    for name, value in options:
+        if name == "label":
+            labels.__setitem__(*value.split("=", 1))
+        elif name == "volume":
+            parts = value.split(":")
+            mounts.append({"Type": "bind" if parts[0].startswith("/") and len(parts) > 1 else "volume", "Source": parts[0],
+                           "Name": parts[0] if len(parts) > 1 else "f" * 64, "Destination": parts[min(1, len(parts) - 1)],
+                           "RW": parts[-1] != "ro"})
+        elif name == "mount":
+            fields = dict((part + "=").split("=")[:2] for part in value.split(","))
+            mounts.append({"Type": "bind", "Source": fields["source"], "Destination": fields["target"], "RW": "readonly" not in fields})
+        else:
+            made[name] = value
+    ident = secrets.token_hex(32)
+    found = {"Id": ident, "Name": "/" + made.get("name", ident), "Image": image, "Command": command, "Mounts": mounts,
+             "Config": {"Labels": labels, "Env": [v for n, v in options if n == "env"], "Healthcheck": {"Test": ["NONE"]}},
+             "HostConfig": {"NetworkMode": made.get("network", ""), "PidMode": "", "UsernsMode": "", "IpcMode": "private",
+                            "RestartPolicy": {"Name": made.get("restart", "no")}, "AutoRemove": False, "Init": "init" in made,
+                            "Privileged": False, "VolumesFrom": None, "CapAdd": None, "Devices": None}}
+    if labels.get("spt.qa-target.role") == "target":
+        found = merged(found, plan.get("target", {}))
+    (C / ident).mkdir()
+    (C / ident / "facts.json").write_text(json.dumps(found))
+    return ident
+
+def create(words):
+    options = []
+    while words and words[0].startswith("-"):
+        name, equals, value = words.pop(0).lstrip("-").partition("=")
+        options.append((name, value if equals else "true" if name in line.NO_VALUE else words.pop(0)))
+    print(make(options, words[0], words[1:]))
+
+if args[0] == "_play":
+    path = C / args[1]
+    private = next(m["Source"] for m in facts(args[1])["Mounts"] if m["Destination"] == "/target/runner")
+    out = next(m["Source"] for m in facts(args[1])["Mounts"] if m["Destination"] == "/artifacts")
+    proc = subprocess.Popen([sys.executable, str(HOME / "play.py"), str(Path(private).parent), out, str(HOME)],
+                            stdout=(HOME / "play.log").open("ab"), stderr=subprocess.STDOUT)
+    (path / "pid").write_text(str(proc.pid))
+    code = proc.wait()
+    ended(args[1], code if code >= 0 else 128 - code, OOMKilled=(HOME / "fuzzer-oom").exists())
+    sys.exit(0)
+
+with (HOME / "calls.jsonl").open("a") as calls:
+    calls.write(json.dumps(args) + "\n")
+key = " ".join(args[:2])
+for name, (code, text) in plan.get("fail", {}).items():
+    if key.startswith(name):
+        fail(text, code)
+if args[0] == "context":
+    print(plan["address"])
+elif args[0] in ("version", "info"):
+    print(json.dumps(plan[args[0]]))
+elif key == "image inspect":
+    ident = plan["images"].get(args[-1])
+    print(ident) if ident else fail("No such image")
+elif key == "container inspect":
+    found = [facts(name) for name in args[2:]]
+    print(json.dumps([item for item in found if item]))
+    sys.exit(0 if all(found) else 1)
+elif key == "volume inspect":
+    print(json.dumps([{"Name": args[2], "Options": plan.get("volumes", {}).get(args[2])}]))
+elif key == "volume ls":
+    print("\n".join(plan.get("left_volumes", [])))
+elif args[0] == "ps":
+    wanted = args[-1].removeprefix("label=")
+    print("\n".join(p.name for p in C.iterdir() if wanted in json.loads((p / "facts.json").read_text())["Config"]["Labels"]))
+elif args[0] == "create":
+    create(args[1:])
+elif args[0] == "start":
+    found = facts(args[1])
+    role = found["Config"]["Labels"]["spt.qa-target.role"]
+    if role == "target" and plan.get("start_error"):
+        ended(args[1], 127, Error=plan["start_error"])
+        fail(plan["start_error"])
+    (C / found["Id"] / "started").touch()
+    if role == "fuzzer":
+        subprocess.Popen([sys.executable, __file__, COMMANDS, str(HOME), "_play", found["Id"]], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+elif args[0] == "wait":
+    broken = HOME / "break-waits"
+    while facts(args[1]) and not (C / args[1] / "exit").exists():
+        if broken.exists():
+            sys.exit(1)
+        time.sleep(0.01)
+elif args[0] == "logs":
+    sys.stdout.write(plan.get("output", "output\n"))
+elif args[0] == "stop":
+    ended(args[-1], plan.get("stop_exit", 143), OOMKilled=plan.get("stop_oom", False))
+elif args[0] == "kill":
+    pid = C / args[-1] / "pid"
+    while not pid.exists():
+        time.sleep(0.01)
+    os.kill(int(pid.read_text()), signal.SIGTERM if "TERM" in args else signal.SIGKILL)
+elif args[0] == "rm":
+    found = facts(args[-1])
+    if found and found["Config"]["Labels"].get("spt.qa-target.role") not in plan.get("stuck", []):
+        subprocess.run(["rm", "-rf", str(C / found["Id"])], check=True)
+elif args[0] == "compose":
+    rest = args[1:]
+    if "config" in rest:
+        print(json.dumps(plan["compose"]))
+    else:
+        file = json.loads(Path(rest[rest.index("--file") + 1]).read_text())
+        (name, spec), = file["services"].items()
+        if "up" in rest:
+            (HOME / "compose-used.json").write_text(json.dumps(file))
+            make([*(("label", f"{k}={v}".replace("$$", "$")) for k, v in spec["labels"].items()), ("network", spec["network_mode"]),
+                  ("name", spec["container_name"]), *([("init", "")] if spec["init"] else []), ("restart", spec["restart"])], spec["image"], [])
+        elif "ps" in rest:
+            print(facts(spec["container_name"])["Id"])
+        else:
+            subprocess.run(["rm", "-rf", str(C / facts(spec["container_name"])["Id"])], check=True)
+else:
+    fail(f"fake docker: {args}")
+'''
+
+PLAY = '''
+import json, os, signal, sys, time
+from pathlib import Path
+sys.path.insert(0, {commands!r})
+import qa_protocol_handshake as handshake, qa_protocol_watch as watch, qa_tools
+PRIVATE, OUT, HOME = map(Path, sys.argv[1:])
+client = watch.TargetClient(PRIVATE)
+
+def ask(want, why="schedule"):
+    return client._ask(want, why, 20, lambda: False)
+
+def target():
+    for path in (HOME / "containers").iterdir():
+        if json.loads((path / "facts.json").read_text())["Config"]["Labels"].get("spt.qa-target.role") == ROLE:
+            return path
+
+ROLE = "target"
+
+def die(code, oom=False):
+    path = target()
+    (path / "new").write_text(json.dumps({{"ExitCode": code, "OOMKilled": oom}}))
+    os.rename(path / "new", path / "exit")
+
+def until(state):
+    while client.state()["state"] != state:
+        time.sleep(0.005)
+    return client.state()
+
+def report():
+    client.copy_evidence(OUT / "target")
+    for name in ("job-report.json", "manifest.json"):
+        (OUT / name).write_text(json.dumps(client.summary()))
+
+{body}
+'''
+
+
+class Bench:
+    """A fake engine, a job directory and what the test's fuzzer does."""
+
+    def __init__(self, base, monkeypatch):
+        self.base, self.home, self.out = base, base / "docker", base / "job"
+        (self.home / "containers").mkdir(parents=True)
+        self.out.mkdir()
+        self.private = base / "job.target"
+        self.plan = {
+            "address": "unix:///var/run/docker.sock", "images": {APP: APP_ID},
+            "version": {"Version": "26.1.3", "Components": [{"Name": "Engine"}]},
+            "info": {"KernelVersion": "6", "CgroupVersion": "2", "SecurityOptions": ["name=seccomp,profile=builtin"]},
+        }
+        (base / "bin").mkdir()
+        (self.home / "docker.py").write_text(DOCKER, encoding="utf-8")
+        shim = base / "bin/docker"
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.home}/docker.py" "{ROOT}/commands" "{self.home}" "$@"\n', encoding="utf-8")
+        shim.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{base / 'bin'}:{os.environ['PATH']}")
+        monkeypatch.setenv("JOB_ID", "unit-job")
+        self.save()
+        (self.home / "calls.jsonl").touch()
+
+    def save(self, **plan):
+        self.plan.update(plan)
+        (self.home / "plan.json").write_text(json.dumps(self.plan), encoding="utf-8")
+
+    def words(self, *options, line=None):
+        return ["run", "--fuzzer-image", FUZZER, "--artifacts-dir", str(self.out), "--port", "9000", *options, "--",
+                *(line or ["docker", "run", "-d", APP])]
+
+    def run(self, play, *options, line=None):
+        (self.home / "play.py").write_text(PLAY.format(commands=str(ROOT / "commands"), body=play), encoding="utf-8")
+        return qpt.main(self.words(*options, line=line))
+
+    def calls(self, *start):
+        found = [json.loads(text) for text in (self.home / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        return [call for call in found if call[:len(start)] == list(start)]
+
+    def left(self):
+        return sorted(json.loads((path / "facts.json").read_text())["Name"][1:] for path in (self.home / "containers").iterdir())
+
+    def events(self, directory=None):
+        lines = ((directory or self.out / "target") / "starts.jsonl").read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines]
+
+    def report(self):
+        return json.loads((self.out / "job-report.json").read_bytes())
+
+    def make(self, name, role, lock, *, job="other", labelled=True):
+        """A container that another command made."""
+        labels = {"spt.qa-target.job": job, "spt.qa-target.role": role, "spt.qa-target.lock": str(lock)} if labelled else {}
+        words = [word for key, value in labels.items() for word in ("--label", f"{key}={value}")]
+        ident = qpt.docker("create", "--name", name, *words, FUZZER)
+        (self.home / "containers" / ident / "started").touch()
+        return ident
+
+
+@pytest.fixture
+def bench(tmp_path, monkeypatch):
+    before = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    old_mask = os.umask(0o022)
+    yield Bench(tmp_path, monkeypatch)
+    os.umask(old_mask)
+    for number, handler in before.items():
+        signal.signal(number, handler)
+
+
+GO_ON = '''
+assert ask("reset", "first_start")["start"] == 1
+die(134)
+assert until("exited")["end"] == {"start": 1, "by_itself": True, "exit_code": 134, "oom": False, "ended_at": ""}
+assert ask("reset", "target_died")["start"] == 2
+assert ask("reset")["start"] == 3
+state = ask("stop", "session_ended")
+assert (state["state"], state["end"]["exit_code"], state["end"]["by_itself"]) == ("stopped", 143, False)
+report()
+'''
+
+
+def test_a_job_goes_on_after_a_crash_and_leaves_nothing(bench, capfd):
+    assert bench.run(GO_ON) == 0, (bench.home / "play.log").read_text()
+    assert bench.left() == [] and not bench.private.exists()
+    facts = bench.report()
+    assert (facts["starts"], facts["ends"], facts["resets"]) == (3, {"target-died-sigabrt": 1}, {"target_died": 1, "schedule": 1})
+    assert facts["image_id"] == APP_ID and facts["start_state"] == "clean" and facts["reset_seconds_total"] >= facts["reset_seconds_max"] > 0
+    ends = [event for event in bench.events() if event["event"] == "end"]
+    assert [(end["start"], end["by_itself"], end["stopped_by_spt"], end["log"]) for end in ends] == [
+        (1, True, False, "log-000001.txt"), (2, False, False, ""), (3, False, True, "log-000003.txt")]
+    assert (bench.out / "target/log-000001.txt").read_text() == "output\n"
+    # The fuzzer's own output is shown.
+    assert "output" in capfd.readouterr().out
+
+
+def test_what_the_three_containers_are_made_of(bench, tmp_path):
+    (tmp_path / "state").mkdir()
+    bench.run(GO_ON, "--state-dir", str(tmp_path / "state"), "--resume", "--heartbeat-file", str(tmp_path / "hb"), "--max-cases", "7")
+    holder, *targets, fuzzer = sorted(bench.calls("create"), key=lambda call: ("spt.qa-target.role=fuzzer" in call) - (
+        "spt.qa-target.role=holder" in call))
+    assert holder[-4:] == ["--entrypoint", "sleep", FUZZER, "infinity"] and holder[holder.index("--network") + 1] == "none"
+    assert "net.ipv4.tcp_max_tw_buckets=0" in holder and "net.ipv4.ip_local_reserved_ports=9000" in holder and "--init" in holder
+    assert len(targets) == 4  # the trial and three starts, each by the image's ID
+    for call in (*targets, fuzzer):
+        assert call[call.index("--network") + 1].startswith("container:")
+    for call in targets:
+        assert call[-1] == APP_ID and "--init" in call and call[call.index("--pull") + 1] == "never"
+    assert fuzzer[fuzzer.index(FUZZER) + 1:] == [
+        "run", "--target-container", "/target", "--port", "9000", "--resume", "--max-cases", "7",
+        "--state-dir", "/state", "--heartbeat-file", "/heartbeat.jsonl"]
+    assert f"type=bind,source={bench.private}/runner,target=/target/runner,readonly" in fuzzer
+    assert "--cap-drop" in fuzzer and "--read-only" in fuzzer and f"{os.getuid()}:{os.getgid()}" in fuzzer
+    # The fuzzer, then the target, then the holder.
+    roles = {ident: role for role, ident in (("fuzzer", bench.calls("logs")[-1][-1]),)}
+    removed = [call[-1] for call in bench.calls("rm")]
+    assert removed.index(next(iter(roles))) == len(removed) - 2
+
+
+def test_the_end_of_a_target_during_its_stop(bench):
+    play = 'ask("reset", "first_start")\nstate = ask("stop", "session_ended")\nreport()\n'
+    for exit_code, plan, by_itself in ((143, {}, False), (0, {}, False), (137, {}, False), (134, {}, True), (143, {"Config": {"StopSignal": "SIGQUIT"}}, True),
+                                       (131, {"Config": {"StopSignal": "3"}}, False), (131, {"Config": {"StopSignal": "QUIT"}}, False)):
+        bench.save(stop_exit=exit_code, target=plan)
+        assert bench.run(play) == 0
+        assert bench.report()["ends"] == ({qpt.qa_protocol_findings.end_rule(exit_code, False): 1} if by_itself else {}), (exit_code, plan)
+        subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
+    bench.save(stop_exit=137, stop_oom=True, target={})
+    assert bench.run(play) == 0 and bench.report()["ends"] == {"target-died-out-of-memory": 1}
+
+
+def test_a_target_that_died_unnoticed_before_a_planned_reset_did_so_by_itself(bench):
+    # Whichever comes first, the wait or the request: the end is the target's own, and counted once.
+    play = 'for n in range(6):\n    ask("reset")\n    die(139)\nask("stop", "session_ended")\nreport()\n'
+    assert bench.run(play) == 0
+    ends = [event for event in bench.events(bench.out / "target") if event["event"] == "end"]
+    assert len(ends) == 6 and all(end["by_itself"] and end["exit_code"] == 139 for end in ends)
+    assert bench.report()["ends"] == {"target-died-sigsegv": 6}
+
+
+def test_a_program_that_the_engine_cannot_run_is_an_end_with_a_reason(bench):
+    bench.save(start_error="exec: no such file")
+    assert bench.run('state = ask("reset", "first_start")\nstate = until("exited")\nassert state["end"]["exit_code"] == 127\n'
+                     'assert state["end"]["note"] == "exec: no such file"\nask("stop", "session_ended")\nreport()\n') == 0
+
+
+def test_the_output_that_is_kept_is_bounded(bench, monkeypatch):
+    monkeypatch.setattr(qpt, "LOG_BYTES", 100)
+    monkeypatch.setattr(qpt, "MAX_LOGS", 2)
+    bench.save(output="x" * 100_000 + "end\n")
+    assert bench.run('for n in range(4):\n    ask("reset")\n    die(3)\n    until("exited")\nask("stop", "session_ended")\nreport()\n') == 0
+    logs = sorted((bench.out / "target").glob("log-*"))
+    assert [path.stat().st_size for path in logs] == [100, 100] and logs[0].read_text().endswith("xend\n")
+    assert bench.report()["logs_not_kept"] == 2 and [event["log"] for event in bench.events() if event["event"] == "end"][2] == "not kept"
+
+
+# ---- something dies or hangs ----
+
+
+@pytest.mark.parametrize("oom", [False, True])
+def test_a_fuzzer_that_dies_gets_its_report_from_the_host_command(bench, oom, tmp_path):
+    if oom:
+        (bench.home / "fuzzer-oom").touch()
+    (tmp_path / "state").mkdir()
+    code = bench.run('ask("reset", "first_start")\ndie(134)\nuntil("exited")\nask("reset")\nos.kill(os.getpid(), 9)\n',
+                     "--heartbeat-file", str(tmp_path / "hb"), "--state-dir", str(tmp_path / "state"), "--resume")
+    report = bench.report()
+    assert code == 1 and report["error_code"] == "FUZZER_DIED" and "exit code 137" in report["message"]
+    assert ("out of memory" in report["message"]) is oom and "ended by itself: 1." in report["message"] and "--resume" in report["message"]
+    assert report["target_container"]["starts"] == 2 and bench.left() == [] and not bench.private.exists()
+    listed = {entry["path"] for entry in json.loads((bench.out / "manifest.json").read_bytes())["artifacts"]}
+    assert {"job-report.json", "results/protocol-fuzzing/tool-result.json", "results/protocol-fuzzing/raw/target/starts.jsonl",
+            "results/protocol-fuzzing/raw/target/log-000001.txt", "results/protocol-fuzzing/raw/target/log-000002.txt"} <= listed
+    beat = json.loads((tmp_path / "hb").read_text().splitlines()[-1])
+    assert (beat["state"], beat["error_code"], beat["target_deaths"]) == ("error", "FUZZER_DIED", 1)
+
+
+STOP_ON_TERM = '''
+stopped = []
+signal.signal(signal.SIGTERM, lambda *_: stopped.append(1))
+ask("reset", "first_start")
+(HOME / "ready").touch()
+while not stopped:
+    time.sleep(0.005)
+'''
+
+
+def _signal_when_ready(bench, number=signal.SIGTERM):
+    def _send():
+        while not (bench.home / "ready").exists():
+            time.sleep(0.01)
+        os.kill(os.getpid(), number)
+        os.kill(os.getpid(), number)
+
+    thread = threading.Thread(target=_send)
+    thread.start()
+    return thread
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_goes_to_the_fuzzer_once_and_its_requests_are_still_answered(bench, number):
+    sender = _signal_when_ready(bench, number)
+    assert bench.run(STOP_ON_TERM + 'assert ask("stop", "session_ended")["state"] == "stopped"\nreport()\n') == 0
+    sender.join()
+    assert len(bench.calls("kill")) == 1 and bench.left() == []
+
+
+def test_a_fuzzer_that_ignores_the_stop_is_killed(bench, monkeypatch):
+    monkeypatch.setattr(qpt, "CANCEL_MARGIN_SECONDS", 0.3)
+    sender = _signal_when_ready(bench)
+    assert bench.run(STOP_ON_TERM + "time.sleep(60)\n", "--target-stop-seconds", "0") == 1
+    sender.join()
+    assert bench.report()["error_code"] == "FUZZER_STUCK" and "of the stop" in bench.report()["message"] and bench.left() == []
+
+
+def test_a_fuzzer_that_outlives_its_budget_by_far_is_killed(bench, monkeypatch):
+    monkeypatch.setattr(qpt, "STUCK_MARGIN_SECONDS", -0.5)
+    assert bench.run("time.sleep(60)\n", "--timeout", "1", "--target-ready-seconds", "1") == 1
+    assert bench.report()["error_code"] == "FUZZER_STUCK" and "time budget" in bench.report()["message"]
+
+
+def test_without_the_holder_no_target_starts(bench):
+    play = '''
+ask("reset", "first_start")
+ROLE = "holder"
+die(137)
+state = until("failed")
+assert state["error_code"] == "TARGET_NETWORK_GONE"
+try:
+    ask("reset")
+except qa_tools.QAToolError as exc:
+    assert exc.code == "TARGET_NETWORK_GONE"
+    report()
+'''
+    assert bench.run(play) == 0, (bench.home / "play.log").read_text()
+    assert bench.left() == []
+
+
+@pytest.mark.parametrize("plan, code", [
+    ({"left_volumes": [VOLUME], "target": {"Mounts": [{"Type": "volume", "Name": VOLUME, "Source": "/x", "Destination": "/scratch", "RW": True}]}},
+     "TARGET_RESET_FAILED"),
+    ({"stuck": ["target"]}, "TARGET_RESET_FAILED"),
+])
+def test_a_reset_that_is_not_complete_starts_no_target(bench, monkeypatch, plan, code, capfd):
+    monkeypatch.setattr(qpt, "REMOVE_SECONDS", 1)
+    (bench.home / "late-plan.json").write_text(json.dumps({**bench.plan, **plan}))
+    play = f'''
+(HOME / "plan.json").write_text((HOME / "late-plan.json").read_text())
+ask("reset", "first_start")
+try:
+    ask("reset")
+except qa_tools.QAToolError as exc:
+    assert exc.code == {code!r}, exc
+    report()
+'''
+    result = bench.run(play)
+    assert bench.report()["starts"] == 1, (bench.home / "play.log").read_text()
+    if "stuck" in plan:
+        assert result == 1 and [name.rsplit("-", 1)[1] for name in bench.left()] == ["target"]
+        assert "are left" in capfd.readouterr().err and (bench.private / "runner/starts.jsonl").is_file()
+
+
+def test_a_malformed_request_ends_the_job(bench):
+    play = '''
+ask("reset", "first_start")
+(PRIVATE / "fuzzer/request.json").write_text('{"version": 1, "n": 9, "want": "rm -rf /", "why": "schedule"}')
+assert until("failed")["error_code"] == "TARGET_REQUEST_INVALID"
+report()
+'''
+    assert bench.run(play) == 0 and bench.report()["starts"] == 1 and bench.left() == []
+
+
+def test_a_wait_that_breaks_is_not_an_end(bench):
+    play = '''
+ask("reset", "first_start")
+(HOME / "break-waits").touch()
+time.sleep(0.5)
+(HOME / "break-waits").unlink()
+assert client.state()["state"] == "running"
+die(3)
+until("exited")
+ask("stop", "session_ended")
+report()
+'''
+    assert bench.run(play) == 0, (bench.home / "play.log").read_text()
+    assert bench.report()["ends"] == {"target-died-exit-3": 1}
+
+
+# ---- refused before anything runs ----
+
+
+def test_a_target_that_reaches_the_socket_never_starts_and_the_fuzzer_neither(bench, tmp_path, capfd):
+    (tmp_path / "link").symlink_to("/var/run")
+    assert bench.run("", line=["docker", "run", "-v", f"{tmp_path}/link:/x:ro", APP]) == 1
+    assert "TARGET_REFUSED" in capfd.readouterr().err or bench.report()["error_code"] == "TARGET_REFUSED"
+    assert "the mount at /x reaches the engine's socket" in bench.report()["message"]
+    assert bench.left() == [] and not bench.private.exists() and len(bench.calls("start")) == 1  # the holder
+
+
+def test_a_workspace_that_reaches_the_socket_is_refused_too(bench):
+    assert bench.run("", "--workspace", "/var/run") == 1
+    assert bench.report()["error_code"] == "FUZZER_REFUSED" and bench.left() == [] and len(bench.calls("start")) == 1
+
+
+@pytest.mark.parametrize("prepare, code", [
+    (lambda bench: (bench.out / "old").touch(), "ARTIFACTS_NOT_EMPTY"),
+    (lambda bench: bench.out.rmdir(), "ARTIFACTS_NOT_EMPTY"),
+    (lambda bench: bench.private.mkdir(), "PRIVATE_DIR_EXISTS"),
+    (lambda bench: bench.save(images={}), "TARGET_IMAGE_MISSING"),
+    (lambda bench: bench.save(address="tcp://10.0.0.1:2375"), "ENGINE_NOT_LOCAL"),
+    (lambda bench: bench.save(info={"SecurityOptions": ["name=rootless"]}), "ENGINE_NOT_TESTED"),
+    (lambda bench: bench.save(fail={"version": [1, "Cannot connect to the Docker daemon"]}), "DOCKER_FAILED"),
+])
+def test_what_is_refused_before_the_first_container(bench, capfd, prepare, code):
+    prepare(bench)
+    kept = bench.private.exists()
+    assert bench.run("") == 1
+    assert f"qa-protocol: {code}: " in capfd.readouterr().err
+    assert bench.calls("create") == [] and bench.private.exists() is kept and not (bench.out / "job-report.json").exists()
+
+
+@pytest.mark.parametrize("extra, code", [
+    (["--host", "10.0.0.1"], "LOCAL_TARGET_ONLY"), (["--builtin-benign"], "TARGET_OPTION_CONFLICT"), (["--resume"], "RESUME_REQUIRES_STATE_DIR"),
+    (["--state-dir", "/nowhere"], "STATE_DIR_INVALID"), (["--target-container", "/x"], "TARGET_OPTION_CONFLICT"),
+])
+def test_the_fuzzers_options_are_checked_first(bench, capfd, extra, code):
+    assert bench.run("", *extra) == 1
+    assert code in capfd.readouterr().err and bench.calls() == []
+
+
+@pytest.mark.parametrize("option", ["--target-ready-seconds=0", "--target-reset-seconds=-1", "--target-stop-seconds=-1", "--no-such-option"])
+def test_option_values_that_make_no_sense_are_a_usage_error(bench, option):
+    with pytest.raises(SystemExit) as caught:
+        bench.run("", option)
+    assert caught.value.code == 2 and bench.calls() == []
+
+
+COMPONENTS = [{"Name": "Engine"}]
+
+
+@pytest.mark.parametrize("server, options, untested", [
+    ({"Components": COMPONENTS}, [], []),
+    ({"Components": [{"Name": "Podman Engine"}]}, [], ["not Docker Engine (Podman?)"]),
+    ({}, [], ["not Docker Engine (Podman?)"]),
+    ({"Components": COMPONENTS}, ["name=rootless"], ["rootless mode"]),
+    ({"Components": COMPONENTS}, ["name=selinux"], ["SELinux"]),
+])
+def test_an_engine_that_was_not_tested_needs_one_option(bench, monkeypatch, server, options, untested):
+    monkeypatch.setattr(qpt, "Path", lambda name: bench.base / "no-selinux" if "selinux" in str(name) else Path(name))
+    bench.save(version={"Version": "1", **server}, info={"SecurityOptions": options})
+    if untested:
+        with pytest.raises(qpt.EngineError, match="--allow-untested-engine") as caught:
+            qpt.check_engine(False)
+        assert caught.value.code == "ENGINE_NOT_TESTED"
+    assert qpt.check_engine(True)["untested"] == untested
+
+
+def _facts(**changes):
+    facts = {
+        "Image": APP_ID, "Mounts": [], "Config": {"Labels": {"a": "b"}, "Healthcheck": None},
+        "HostConfig": {"NetworkMode": "container:h", "PidMode": "", "UsernsMode": "", "IpcMode": "private", "AutoRemove": False,
+                       "RestartPolicy": {"Name": "no"}, "Init": True, "Privileged": False, "VolumesFrom": None}}
+    for name, value in changes.items():
+        part = facts["HostConfig"] if name in facts["HostConfig"] else facts["Config"] if name in facts["Config"] else facts
+        part[name] = value
+    return facts
+
+
+@pytest.mark.parametrize("change, what", [
+    ({}, None), ({"NetworkMode": "bridge"}, "network"), ({"PidMode": "host"}, "PID"), ({"UsernsMode": "host"}, "user namespace"),
+    ({"IpcMode": "container:x"}, "IPC"), ({"IpcMode": "host"}, "IPC"), ({"RestartPolicy": {"Name": "always"}}, "restart"),
+    ({"AutoRemove": True}, "removal"), ({"Init": False}, "init"), ({"Init": None}, "init"), ({"Privileged": True}, "privileged"),
+    ({"VolumesFrom": ["x"]}, "volumes"), ({"Image": "sha256:other"}, "image"), ({"Healthcheck": {"Test": ["CMD", "x"]}}, "health"),
+    ({"Labels": {"a": "c"}}, "labels"), ({"Labels": None}, "labels"),
+])
+def test_the_created_container_is_what_counts(change, what):
+    wrong = qpt.check_target(_facts(**change), "h", APP_ID, {"a": "b"}, ("/var/run/docker.sock",))
+    assert (wrong == []) if what is None else (len(wrong) == 1 and what in wrong[0])
+
+
+def test_every_way_to_the_socket_is_found(bench, tmp_path):
+    place = tmp_path / "run"
+    place.mkdir()
+    (place / "docker.sock").touch()
+    (tmp_path / "link").symlink_to(place)
+    (tmp_path / "other").symlink_to(place / "docker.sock")
+    (place / "near").mkdir()
+    sockets = (str(tmp_path / "link/docker.sock"),)
+    bench.save(volumes={"named": {"device": str(place), "o": "bind"}, "plain": None})
+
+    def wrong(kind, source):
+        name = {"Name": source} if kind == "volume" else {}
+        return qpt.check_mounts({"Mounts": [{"Type": kind, "Source": source, "Destination": "/x", **name}]}, sockets)
+
+    for source in (place / "docker.sock", place, tmp_path, "/", tmp_path / "link", tmp_path / "other"):
+        assert wrong("bind", str(source)), source
+    assert wrong("volume", "named")
+    assert not wrong("volume", "plain") and not wrong("bind", str(place / "near")) and not wrong("bind", "/usr")
+
+
+def test_what_can_outlive_a_target():
+    def kept(*mounts, **host):
+        return qpt.kept_data({"Mounts": list(mounts), "HostConfig": host})
+
+    assert kept({"Type": "bind", "Destination": "/etc/app", "RW": False}, {"Type": "tmpfs", "Destination": "/t", "RW": True},
+                {"Type": "volume", "Name": VOLUME, "Destination": "/scratch", "RW": True}, CapAdd=["SYS_PTRACE"]) == []
+    assert kept({"Type": "bind", "Destination": "/data", "RW": True}, {"Type": "volume", "Name": "db", "Destination": "/db", "RW": True},
+                Devices=[{"PathInContainer": "/dev/sdx"}], CapAdd=["CAP_NET_ADMIN", "all"]) == [
+        "bind at /data", "capability ALL", "capability NET_ADMIN", "device /dev/sdx", "volume at /db"]
+
+
+def test_a_start_with_kept_data_is_not_called_clean(bench, tmp_path):
+    (tmp_path / "data").mkdir()
+    assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n',
+                     line=["docker", "run", "-v", f"{tmp_path}/data:/data", APP]) == 0
+    assert bench.report()["start_state"] == "unknown" and bench.report()["kept_data"] == ["bind at /data"] and (tmp_path / "data").is_dir()
+
+
+def test_the_identity_has_options_and_environment_but_not_the_holder(bench):
+    def key(*line):
+        assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n', line=["docker", "run", *line]) == 0
+        found = bench.report()["options_sha256"]
+        subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
+        return found
+
+    assert key("-e", "A=1", APP) == key("--name", "x", "--env=A=1", APP)
+    assert len({key("-e", "A=1", APP), key("-e", "A=2", APP), key("-e", "A=1", APP, "-x"), key("-e", "A=1", "-h", "x", APP)}) == 4
+
+
+# ---- what a killed command left ----
+
+
+def _dead_and_live(bench):
+    dirs = {}
+    for name in ("dead", "live"):
+        dirs[name] = bench.base / name / "runner"
+        dirs[name].mkdir(parents=True)
+        fd = handshake.take_lock(dirs[name] / "lock")
+        if name == "dead":
+            os.close(fd)
+        else:
+            bench.lock = fd
+        for role in ("holder", "target", "fuzzer"):
+            bench.make(f"{name}-{role}", role, dirs[name] / "lock")
+    bench.make("lost-target", "target", bench.base / "gone/runner/lock", job="lost")
+    bench.make("users-own", "", "", labelled=False)
+    return dirs
+
+
+def test_cleanup_removes_only_what_a_dead_command_left(bench, capfd):
+    dirs = _dead_and_live(bench)
+    assert qpt.main(["cleanup"]) == 1  # something is left that it does not dare to remove
+    assert bench.left() == ["live-fuzzer", "live-holder", "live-target", "lost-target", "users-own"]
+    out = capfd.readouterr().out
+    assert "lost-target" in out and "cleanup --job lost" in out and "users-own" not in out
+    assert [event["role"] for event in bench.events(dirs["dead"])] == ["fuzzer", "target", "holder"]
+    assert (dirs["dead"] / "log-left-target.txt").read_text() == "output\n" and [path.name for path in dirs["live"].iterdir()] == ["lock"]
+    assert qpt.main(["cleanup", "--job", "other"]) == 1 and "lost-target" in bench.left()
+    assert qpt.main(["cleanup", "--job", "lost"]) == 0
+    assert bench.left() == ["live-fuzzer", "live-holder", "live-target", "users-own"]
+    os.close(bench.lock)
+
+
+def test_a_new_job_cleans_up_first_and_leaves_a_live_one_alone(bench):
+    _dead_and_live(bench)
+    assert bench.run(GO_ON) == 0
+    assert bench.left() == ["live-fuzzer", "live-holder", "live-target", "lost-target", "users-own"]
+    os.close(bench.lock)
+
+
+def test_a_command_that_is_killed_is_cleaned_up_after(bench):
+    (bench.home / "play.py").write_text(PLAY.format(commands=str(ROOT / "commands"), body=STOP_ON_TERM), encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *bench.words()],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while not (bench.home / "ready").exists():
+        assert proc.poll() is None
+        time.sleep(0.01)
+    proc.kill()
+    proc.wait()
+    assert len(bench.left()) == 3
+    pid = next((bench.home / "containers").glob("*/pid")).read_text()
+    assert qpt.main(["cleanup"]) == 0 and bench.left() == []
+    os.kill(int(pid), signal.SIGKILL)
+    # What it knew of its target is still there, and the next job says so instead of writing over it.
+    assert [event["event"] for event in bench.events(bench.private / "runner")] == ["start"] + ["removed_after_a_kill"] * 3
+    assert bench.run("") == 1
+
+
+# --------------------------------------------------------------------------------------------------
+# The line that starts the target today.
+# --------------------------------------------------------------------------------------------------
+
+
+def _images(*args, **_more):
+    return APP_ID if args[:2] == ("image", "inspect") else ""
+
+
+def _line(*words):
+    line = target_line.read(["docker", "run", *words], _images)
+    kept = [option for option in line._options if not option.startswith("--log-")]
+    return kept, line.dropped, line.holder_options, [line.image, *line._command]
+
+
+def test_a_docker_run_line_is_split_as_docker_does():
+    kept, dropped, moved, command = _line(
+        "-dit", "--name", "app", "--restart=always", "-p9000:9000", "-p=9001:9001", "-e", "MODE=a b", "-eX=$HOME", "-v", "/c:/etc/app:ro",
+        "--cap-add", "SYS_PTRACE", "--read-only", "--ulimit", "core=-1", "--net", "bridge", "-h", "app1", "--add-host=db:10.0.0.9",
+        "--sysctl", "net.core.somaxconn=9", "--sysctl=kernel.shmmax=1", "--init=false", "--health-cmd", "true", APP, "-p", "80", "--rm")
+    assert kept == ["--interactive=true", "--tty=true", "--env=MODE=a b", "--env=X=$HOME", "--volume=/c:/etc/app:ro", "--cap-add=SYS_PTRACE",
+                    "--read-only=true", "--ulimit=core=-1", "--sysctl=kernel.shmmax=1"]
+    assert dropped == ["--detach", "--name", "--restart", "--publish", "--network", "--init", "--health-cmd"]
+    assert moved == ["--hostname=app1", "--add-host=db:10.0.0.9", "--sysctl", "net.core.somaxconn=9"]
+    assert command == [APP, "-p", "80", "--rm"]
+
+
+def test_every_option_of_docker_run_has_one_place():
+    assert not target_line.NO_VALUE & target_line.WITH_VALUE and len(target_line.NO_VALUE) == 14
+    known = target_line.NO_VALUE | target_line.WITH_VALUE
+    assert target_line.DROPPED | target_line.MOVED | target_line.REFUSED <= known and set(target_line.SHORT.values()) <= known
+    for name in sorted(known):
+        words = [f"--{name}"] if name in target_line.NO_VALUE else [f"--{name}", "v"]
+        if name in target_line.REFUSED | {"network"}:
+            with pytest.raises(qa_tools.QAToolError, match=f"--{name} is not possible"):
+                _line(*words, APP)
+            continue
+        kept, dropped, moved, command = _line(*words, APP)
+        places = [f"--{name}" in " ".join(kept) or name.startswith("log-"), dropped == [f"--{name}"], moved == [f"--{name}=v"]]
+        assert places.count(True) == 1 and command == [APP], name
+
+
+@pytest.mark.parametrize("words, what", [
+    (["--use-api-socket", APP], "--use-api-socket is unknown"), (["-dz", APP], "-dz is unknown"), (["--network", "host", APP], "--network"),
+    (["--net=app-net", APP], "--network"), (["--ipc=host", APP], "--ipc"), (["--ipc", "container:x", APP], "--ipc"),
+    (["--label", "spt.qa-target.job=x", APP], "SPT's own"), (["--sysctl", "net.ipv4.tcp_max_tw_buckets=5", APP], "SPT sets"),
+    (["-d"], "no image"), ([], "no image"), (["-e"], "--env has no value"), (["-d", "--", "-x"], None),
+])
+def test_what_a_docker_run_line_cannot_have(words, what):
+    if what is None:
+        assert _line(*words)[3] == ["-x"]
+        return
+    with pytest.raises(qa_tools.QAToolError, match=what) as caught:
+        _line(*words)
+    assert caught.value.code == "TARGET_LINE_REFUSED"
+
+
+def test_all_refusals_come_at_once_and_quote_no_value():
+    with pytest.raises(qa_tools.QAToolError) as caught:
+        _line("--privileged", "--pid=host", "--link", "secret-db", "--nope=secret", APP)
+    text = str(caught.value)
+    assert all(name in text for name in ("--privileged", "--pid", "--link", "--nope")) and "secret" not in text
+
+
+def test_logs_are_limited_unless_the_line_says_how():
+    limited = target_line.read(["docker", "run", APP], _images)._options
+    assert limited == ["--log-driver=json-file", "--log-opt=max-size=16m", "--log-opt=max-file=2"]
+    assert target_line.read(["docker", "container", "run", "--log-driver", "local", APP], _images)._options == ["--log-driver=local"]
+
+
+@pytest.mark.parametrize("words", [[], ["podman", "run", APP], ["docker", "start", "app"], ["sh", "-c", "docker run x"], ["docker"]])
+def test_other_lines_are_refused(words):
+    with pytest.raises(qa_tools.QAToolError, match="docker run"):
+        target_line.read(words, _images)
+
+
+COMPOSE = {
+    "name": "shop",
+    "services": {"app": {
+        "image": APP, "container_name": "shop-app", "depends_on": {"db": {"condition": "service_started"}}, "restart": "always",
+        "ports": [{"target": 9000}], "networks": {"back": None}, "hostname": "app1", "extra_hosts": ["db.local=10.0.0.9"],
+        "environment": {"PRICE": "a$$b"}, "healthcheck": {"test": ["CMD", "true"]}, "labels": {"team": "x"},
+        "volumes": [{"type": "volume", "source": "data", "target": "/data"}], "deploy": {"restart_policy": {"condition": "any"}},
+        "sysctls": {"net.core.somaxconn": "9", "kernel.shmmax": "1"}, "build": {"context": "."}, "command": None}},
+    "networks": {"back": {}}, "volumes": {"data": {"name": "shop_data"}}}
+
+
+def _compose(tmp_path, spec=None, words=("up", "-d", "app"), **config):
+    said = json.dumps({**COMPOSE, **config, "services": {"app": {**COMPOSE["services"]["app"], **(spec or {})}}})
+    line = target_line.read(["docker", "compose", "-f", "c.yaml", "--profile=x", *words],
+                            lambda *args, **more: said if "config" in args else _images(*args) or "id")
+    line.prepare(tmp_path, "spt-qa-1")
+    return line
+
+
+def test_a_compose_service_becomes_a_file_of_its_own(tmp_path):
+    line = _compose(tmp_path)
+    assert line.create(APP_ID, "h", {"spt.qa-target.lock": "/a$b"}, 5) == "id"
+    file = json.loads((tmp_path / "compose.json").read_text(encoding="utf-8"))
+    assert file["name"] == "spt-qa-1" and file["volumes"] == {"data": {"name": "shop_data"}} and "networks" not in file
+    spec = file["services"]["app"]
+    assert spec == {
+        "image": APP_ID, "container_name": "spt-qa-1-target", "restart": "no", "init": True, "pull_policy": "never", "stop_grace_period": "0s",
+        "healthcheck": {"disable": True}, "network_mode": "container:h", "environment": {"PRICE": "a$$b"}, "deploy": {}, "command": None,
+        "labels": {"team": "x", "spt.qa-target.lock": "/a$$b"}, "volumes": COMPOSE["services"]["app"]["volumes"],
+        "sysctls": {"kernel.shmmax": "1"}, "logging": {"driver": "json-file", "options": {"max-size": "16m", "max-file": "2"}}}
+    assert line.not_started == ["db"] and set(line.dropped) == {"container_name", "depends_on", "healthcheck", "networks", "ports", "restart"}
+    assert line.holder_options == ["--sysctl", "net.core.somaxconn=9", "--hostname=app1", "--add-host=db.local:10.0.0.9"]
+    assert _compose(tmp_path).identity() == line.identity() != _compose(tmp_path, {"environment": {"PRICE": "1"}}).identity()
+    assert (tmp_path / "compose.json").stat().st_mode & 0o077 == 0
+
+
+def test_a_service_that_is_only_built_has_the_image_name_of_its_project(tmp_path):
+    assert _compose(tmp_path, {"image": None}).image == "shop-app"
+
+
+@pytest.mark.parametrize("spec", [
+    {"privileged": True}, {"pid": "host"}, {"ipc": "service:db"}, {"ipc": "host"}, {"network_mode": "host"}, {"network_mode": "service:db"},
+    {"userns_mode": "host"}, {"volumes_from": ["db"]}, {"links": ["db"]}, {"scale": 2}, {"deploy": {"replicas": 3}}, {"provider": {"type": "x"}},
+    {"post_start": [{"command": "x"}]}, {"labels": {"spt.x": "1"}}, {"sysctls": {"net.ipv4.ip_local_reserved_ports": "1"}},
+])
+def test_what_a_compose_service_cannot_have(tmp_path, spec):
+    with pytest.raises(qa_tools.QAToolError) as caught:
+        _compose(tmp_path, spec)
+    assert caught.value.code == "TARGET_LINE_REFUSED"
+
+
+@pytest.mark.parametrize("words", [("up", "-d"), ("up", "app", "db"), ("start", "app"), ("up", "--build", "app"), ("up", "--scale", "app=2", "app"),
+                                   ("--parallel", "3", "up", "app"), ("-f",)])
+def test_what_a_compose_line_cannot_have(tmp_path, words):
+    with pytest.raises(qa_tools.QAToolError) as caught:
+        _compose(tmp_path, words=words)
+    assert caught.value.code == "TARGET_LINE_REFUSED"
+
+
+def test_a_job_with_compose(bench):
+    bench.save(compose=COMPOSE)
+    assert bench.run(GO_ON, line=["docker", "compose", "-f", "compose.yaml", "up", "-d", "app"]) == 0, (bench.home / "play.log").read_text()
+    facts = bench.report()
+    assert facts["started_with"] == "docker compose" and facts["services_not_started"] == ["db"] and facts["starts"] == 3
+    assert bench.left() == [] and len([call for call in bench.calls("compose") if "up" in call]) == 4
+    used = json.loads((bench.home / "compose-used.json").read_text())["services"]["app"]["labels"]
+    assert used["spt.qa-target.role"] == "target"

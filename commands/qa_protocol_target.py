@@ -1,0 +1,646 @@
+"""Host command: runs the target of a qa-protocol campaign in its own container, and replaces it when it ends.
+
+    JOB_ID=... qa_protocol_target.py run --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ... IMAGE ...
+    JOB_ID=... qa_protocol_target.py run ... -- docker compose -f FILE up -d SERVICE
+    qa_protocol_target.py cleanup [--job JOB_ID]
+
+After "--" comes the line that starts the target today. Three containers run for a job: the holder, which only owns a
+network that has nothing but a loopback interface, and the target and the fuzzer, which both join it. This command
+calls the Docker CLI and is the only one that does: the fuzzer asks it for a new target through files
+(qa_protocol_handshake.py), and neither container gets the engine's socket.
+
+A target starts only when the fuzzer asks. Before a container is removed, its exit state and the end of its output are
+kept. Every container has labels that name its job and the lock of the command that made it. Only containers with these
+labels are ever removed, each with its anonymous volumes. Images, named volumes and bind mounts are never touched.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+import qa_protocol  # noqa: E402
+import qa_protocol_findings  # noqa: E402
+import qa_protocol_handshake as handshake  # noqa: E402
+import qa_protocol_target_line as target_line  # noqa: E402
+import qa_protocol_watch  # noqa: E402
+import qa_tools  # noqa: E402
+
+LABEL = "spt.qa-target"
+ROLES = ("fuzzer", "target", "holder")  # in the order in which they are removed
+# Limits of the calls to the engine. One reset needs at most 240 seconds; the fuzzer waits 300.
+QUICK_SECONDS, REMOVE_SECONDS, START_SECONDS = 30, 60, 60
+LOG_BYTES, LOG_LINES, MAX_LOGS = 256 << 10, 5000, 200
+STUCK_MARGIN_SECONDS = 15 * 60
+CANCEL_MARGIN_SECONDS = 30
+POLL_SECONDS = 0.02
+# Where the engine and containerd listen, next to the address that the CLI uses.
+ENGINE_SOCKETS = ("/var/run/docker.sock", "/run/containerd/containerd.sock", "/run/docker/containerd/containerd.sock",
+                  "/run/podman/podman.sock")
+# With one of these a target can change the network or the host, which outlive it.
+FAR_REACHING = {"ALL", "NET_ADMIN", "SYS_ADMIN"}
+
+
+class EngineError(qa_tools.QAToolError):
+    pass
+
+
+def docker(*args: str, limit: float = QUICK_SECONDS, ok: bool = True) -> str:
+    """Run the Docker CLI and return its output. EngineError names the subcommand, never an option: it can be a secret."""
+    what = "docker " + " ".join(word for word in args[:2] if re.fullmatch(r"[a-z]+", word))
+    try:
+        # In a session of its own, so that Ctrl-C reaches this command only.
+        done = subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=limit,
+                              start_new_session=True, check=False)
+    except FileNotFoundError as exc:
+        raise EngineError("DOCKER_MISSING", "The docker command is not on the PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise EngineError("DOCKER_TIMEOUT", f"{what} did not end within {limit:g} s") from exc
+    if done.returncode and ok:
+        said = qa_protocol_findings.plain_text(done.stderr.decode("utf-8", "replace"), 600)
+        raise EngineError("DOCKER_FAILED", f"{what} failed (exit {done.returncode}): {said}")
+    return done.stdout.decode("utf-8", "replace").strip()
+
+
+def inspect(*containers: str) -> list[dict[str, Any]]:
+    """The facts of those of the containers that still exist."""
+    return json.loads(docker("container", "inspect", *containers, ok=False) or "[]") if containers else []
+
+
+def check_engine(allow_untested: bool) -> dict[str, Any]:
+    """What the job says of the engine. Refuses one that was not tested, and always one on another host."""
+    address = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}", ok=False)
+    server = json.loads(docker("version", "--format", "{{json .Server}}")) or {}
+    info = json.loads(docker("info", "--format", "{{json .}}"))
+    engine = next((part for part in server.get("Components") or [] if part.get("Name") == "Engine"), None)
+    if engine is not None and not address.startswith("unix://"):
+        raise EngineError("ENGINE_NOT_LOCAL", "The Docker engine must be on this host, at a Unix socket: the job's "
+                          "directories are mounted into its containers")
+    options = " ".join(info.get("SecurityOptions") or [])
+    enforcing = Path("/sys/fs/selinux/enforce")
+    untested = [name for name, found in (
+        ("not Docker Engine (Podman?)", engine is None), ("rootless mode", "name=rootless" in options),
+        ("SELinux", "name=selinux" in options or (enforcing.is_file() and enforcing.read_text().strip() == "1")),
+    ) if found]
+    if untested and not allow_untested:
+        raise EngineError("ENGINE_NOT_TESTED", f"SPT was not tested with this engine: {', '.join(untested)}. "
+                          "--allow-untested-engine goes on anyway, and the job says so")
+    return {"version": str(server.get("Version", "")), "kernel": str(info.get("KernelVersion", "")),
+            "cgroup": str(info.get("CgroupVersion", "")), "untested": untested, "address": address}
+
+
+def core_dumps() -> dict[str, str]:
+    """Where the host puts a core dump. A file inside the container goes with it at the next reset."""
+    try:
+        pattern = Path("/proc/sys/kernel/core_pattern").read_text(encoding="utf-8").strip()
+    except OSError:
+        return {"core_pattern": "", "goes_to": "unknown"}
+    return {"core_pattern": pattern, "goes_to": "host_program" if pattern.startswith("|") else "container_file"}
+
+
+def _reaches(source: str, sockets: tuple[str, ...]) -> bool:
+    """Whether this path is one of the sockets or a directory above one, with symlinks resolved."""
+    place = os.path.realpath(source)
+    return any(os.path.commonpath([place, os.path.realpath(socket)]) == place for socket in sockets)
+
+
+def check_mounts(facts: dict[str, Any], sockets: tuple[str, ...]) -> list[str]:
+    """What is wrong with the mounts of a created container: each is a way to the engine."""
+    wrong = []
+    for mount in facts["Mounts"]:
+        sources = [mount.get("Source", "")] if mount["Type"] == "bind" else []
+        if mount["Type"] == "volume":
+            volume = json.loads(docker("volume", "inspect", mount["Name"]))[0]
+            sources.append((volume.get("Options") or {}).get("device", ""))
+        if any(source.startswith("/") and _reaches(source, sockets) for source in sources):
+            wrong.append(f"the mount at {mount['Destination']} reaches the engine's socket")
+    return wrong
+
+
+def check_target(facts: dict[str, Any], holder: str, image_id: str, labels: dict[str, str], sockets: tuple[str, ...]) -> list[str]:
+    """What is wrong with a created target. The created container counts, whatever its options looked like."""
+    host, config = facts["HostConfig"], facts["Config"]
+    health = (config.get("Healthcheck") or {}).get("Test") or ["NONE"]
+    return check_mounts(facts, sockets) + [f"its {name} is not what SPT asked for" for name, right in (
+        ("network", host["NetworkMode"] == f"container:{holder}"), ("PID namespace", not host["PidMode"]),
+        ("user namespace", not host["UsernsMode"]), ("IPC namespace", not host["IpcMode"].startswith(("host", "container"))),
+        ("restart policy", host["RestartPolicy"]["Name"] in ("", "no")), ("automatic removal", not host["AutoRemove"]),
+        ("init process", host["Init"] is True), ("privileged mode", not host["Privileged"]),
+        ("list of volumes from other containers", not host["VolumesFrom"]), ("image", facts["Image"] == image_id),
+        ("health check", health == ["NONE"]), ("set of labels", labels.items() <= (config.get("Labels") or {}).items()),
+    ) if not right]
+
+
+def _signal_number(name: str) -> int:
+    known = signal.Signals.__members__.get("SIG" + name.upper().removeprefix("SIG"))
+    return int(name) if name.isdigit() else int(known or signal.SIGTERM)
+
+
+def _is_anonymous(mount: dict[str, Any]) -> bool:
+    return mount["Type"] == "volume" and re.fullmatch(r"[0-9a-f]{64}", mount.get("Name", "")) is not None
+
+
+def kept_data(facts: dict[str, Any]) -> list[str]:
+    """What this target can hand on to the next one, by its place in the container. Nothing: each start is clean."""
+    capabilities = {name.upper().removeprefix("CAP_") for name in facts["HostConfig"].get("CapAdd") or []}
+    return sorted([
+        *(f"{mount['Type']} at {mount['Destination']}" for mount in facts["Mounts"]
+          if mount["Type"] != "tmpfs" and mount["RW"] and not _is_anonymous(mount)),
+        *(f"device {device['PathInContainer']}" for device in facts["HostConfig"].get("Devices") or []),
+        *(f"capability {name}" for name in capabilities & FAR_REACHING),
+    ])
+
+
+def output_end(container: str, path: Path) -> str:
+    """Write the end of a container's output to path. Returns why there is none."""
+    kept = b""
+    with subprocess.Popen(["docker", "logs", "--tail", str(LOG_LINES), container], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as proc:
+        timer = threading.Timer(QUICK_SECONDS, proc.kill)
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            while chunk := proc.stdout.read(1 << 16):
+                kept = (kept + chunk)[-LOG_BYTES:]  # one line can be endless
+        finally:
+            timer.cancel()
+    if proc.returncode and not kept:
+        return "the engine cannot read this output"
+    path.write_bytes(kept)
+    return "" if not proc.returncode else qa_protocol_findings.plain_text(kept.decode("utf-8", "replace"), 200)
+
+
+def remove(container: str, volumes: list[str] = []) -> None:  # noqa: B006 - never changed
+    """Remove a container and its anonymous volumes, and make sure that they are gone. EngineError otherwise."""
+    deadline = time.monotonic() + REMOVE_SECONDS
+    while inspect(container):
+        docker("rm", "-f", "-v", container, limit=REMOVE_SECONDS, ok=False)
+        if time.monotonic() >= deadline:
+            raise EngineError("TARGET_RESET_FAILED", f"The engine does not remove the container {container[:12]}")
+        if inspect(container):
+            time.sleep(0.2)  # another command removes it already
+    if volumes and set(volumes) & set(docker("volume", "ls", "-q").split()):
+        raise EngineError("TARGET_RESET_FAILED", "An anonymous volume of the last target is still there")
+
+
+def cleanup(job: str = "") -> list[str]:
+    """Remove the containers of commands that are gone. Returns a line for each one that is left alone.
+
+    With the ID of a job, also its containers whose private directory no longer exists.
+    """
+    left: list[str] = []
+    found = True
+    while found:
+        found, left = False, []
+        ids = docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock").split()
+        everything = [(item["Config"]["Labels"], item) for item in inspect(*ids)]
+        for labels, facts in sorted(everything, key=lambda item: ROLES.index(item[0].get(f"{LABEL}.role", "holder"))):
+            lock, owner = Path(labels[f"{LABEL}.lock"]), labels.get(f"{LABEL}.job", "")
+            name = f"{facts['Name'].lstrip('/')} of job {owner}"
+            try:
+                held = handshake.lock_is_held(lock)
+            except FileNotFoundError:
+                if not job or owner != job:
+                    left.append(f"{name}: its private directory {lock.parent.parent} is gone; cleanup --job {owner} removes it")
+                    continue
+                held = False
+            except (ValueError, OSError) as exc:
+                left.append(f"{name}: cannot tell whether its command still runs ({exc})")
+                continue
+            if held:
+                continue
+            if lock.is_file():
+                role = labels.get(f"{LABEL}.role", "")
+                output_end(facts["Id"], lock.parent / f"log-left-{role}.txt")
+                _add_line(lock.parent / handshake.STARTS_NAME, event="removed_after_a_kill", role=role,
+                          was_running=facts["State"]["Running"], exit_code=facts["State"]["ExitCode"], oom=facts["State"]["OOMKilled"])
+            remove(facts["Id"])
+            print(f"qa-protocol: removed {name}, which a killed command left", file=sys.stderr)
+            found = True
+        # An engine call of a killed command can still finish: look again until nothing is found.
+        time.sleep(0.5 if found else 0)
+    return left
+
+
+def _add_line(path: Path, **fields: Any) -> None:
+    with path.open("a", encoding="utf-8") as lines:
+        lines.write(json.dumps({"at": qa_tools.utc_now(), **fields}) + "\n")
+
+
+class Runner:
+    """One job: its private directory, its three containers, and the answers to the fuzzer's requests."""
+
+    def __init__(self, args: argparse.Namespace, fuzzer: argparse.Namespace, fuzzer_words: list[str], line: target_line.Line) -> None:
+        self.args, self.fuzzer, self.words, self.line = args, fuzzer, fuzzer_words, line
+        self.artifacts = args.artifacts_dir.resolve()
+        self.private = self.artifacts.with_name(self.artifacts.name + ".target")
+        self.dir = self.private / handshake.RUNNER_DIR
+        self.token = secrets.token_hex(4)
+        self.ids: dict[str, str] = {}
+        self.waits: dict[str, subprocess.Popen[bytes]] = {}
+        self.volumes: list[str] = []
+        self.logs = 0
+        self.kill_at = float("inf")
+        self.why_killed = ""
+        self.killed = self.cancelled = False
+        self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
+                                      "error_code": "", "error": ""}
+        self.facts: dict[str, Any] = {}
+        self.sockets = ENGINE_SOCKETS
+
+    # ---- files ----
+
+    def prepare(self) -> None:
+        """Everything that can be refused before the first container starts."""
+        if not self.artifacts.is_dir() or any(self.artifacts.iterdir()):
+            raise qa_tools.QAToolError("ARTIFACTS_NOT_EMPTY", f"--artifacts-dir must be an empty directory: {self.artifacts}")
+        try:
+            self.private.mkdir(mode=0o700)
+        except FileExistsError:
+            raise qa_tools.QAToolError("PRIVATE_DIR_EXISTS", f"{self.private} is there already: another command uses it, or one "
+                                       "was killed and left what it knew of its target there. Look at it, then delete it") from None
+        for name in (handshake.RUNNER_DIR, handshake.FUZZER_DIR):
+            (self.private / name).mkdir()
+        try:
+            self.lock = handshake.take_lock(self.dir / handshake.LOCK_NAME)
+        except OSError as exc:
+            raise qa_tools.QAToolError("LOCK_UNAVAILABLE", f"The file system of {self.private} has no locks ({exc.strerror}), so the "
+                                       "fuzzer could not tell whether this command still runs") from exc
+        engine = check_engine(self.args.allow_untested_engine)
+        self.sockets = (*ENGINE_SOCKETS, engine.pop("address").removeprefix("unix://") or ENGINE_SOCKETS[0])
+        for note in cleanup():
+            print(f"qa-protocol: left alone: {note}", file=sys.stderr)
+        self.image_id = self.line.prepare(self.private, f"spt-qa-{self.token}")
+        settings = {"reset_seconds": self.args.target_reset_seconds, "ready_seconds": self.args.target_ready_seconds,
+                    "stop_seconds": self.args.target_stop_seconds, "silence_seconds": self.args.target_silence_seconds}
+        self.facts = {
+            "image": self.line.image, "image_id": self.image_id, "options_sha256": "", "start_state": "unknown", "kept_data": [],
+            "started_with": self.line.kind, "dropped_options": self.line.dropped, "services_not_started": self.line.not_started,
+            "starts": 0, "ends": {}, "resets": {}, "reset_seconds_total": 0.0, "reset_seconds_max": 0.0, "logs_not_kept": 0,
+            "engine": engine, "core_dumps": core_dumps(), "settings": settings,
+        }
+
+    def put(self, **changes: Any) -> None:
+        self.state.update(changes)
+        qa_tools.write_json_atomic(self.dir / handshake.STATE_NAME, {**self.state, "container": self.facts})
+
+    def fail(self, code: str, message: str) -> None:
+        """No more targets: the fuzzer ends its session when it reads this."""
+        self.put(state="failed", error_code=code, error=message)
+
+    # ---- containers ----
+
+    def labels(self, role: str) -> dict[str, str]:
+        return {f"{LABEL}.job": self.fuzzer.job_id, f"{LABEL}.role": role, f"{LABEL}.lock": str(self.dir / handshake.LOCK_NAME)}
+
+    def _own(self, role: str) -> list[str]:
+        """The options of SPT's own two containers."""
+        return ["--name", f"spt-qa-{self.token}-{role}", *(word for name, value in self.labels(role).items()
+                                                           for word in ("--label", f"{name}={value}")),
+                "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "json-file"]
+
+    def _run(self, role: str, container: str) -> None:
+        self.ids[role] = container
+        docker("start", container, limit=START_SECONDS)
+        self._watch(role)
+
+    def _watch(self, role: str) -> None:
+        self.waits[role] = subprocess.Popen(["docker", "wait", self.ids[role]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def start_holder(self) -> None:
+        """The network outlives each target, so what a target leaves in it must not stop the next one."""
+        self._run("holder", docker(
+            "create", *self._own("holder"), "--init", "--network", "none",
+            # Without old connections in TIME_WAIT, a server that does not set SO_REUSEADDR can bind its port again.
+            "--sysctl", "net.ipv4.tcp_max_tw_buckets=0",
+            # A connect to the closed port must never pick that port for its own end: it would connect to itself.
+            "--sysctl", f"net.ipv4.ip_local_reserved_ports={self.fuzzer.port}",
+            *self.line.holder_options, "--entrypoint", "sleep", self.args.fuzzer_image, "infinity", limit=START_SECONDS))
+
+    def create_target(self) -> None:
+        """Create the next target, and refuse it unless it is what SPT asked for. It has not run yet."""
+        labels = self.labels("target")
+        self.ids["target"] = container = self.line.create(self.image_id, self.ids["holder"], labels, START_SECONDS)
+        facts, = inspect(container)
+        wrong = check_target(facts, self.ids["holder"], self.image_id, labels, self.sockets)
+        if wrong:
+            raise qa_tools.QAToolError("TARGET_REFUSED", "The target container was not started: " + "; ".join(wrong))
+        self.volumes = [mount["Name"] for mount in facts["Mounts"] if _is_anonymous(mount)]
+        self.stop_signal = _signal_number(facts["Config"].get("StopSignal") or "TERM")
+        kept = kept_data(facts)
+        same = json.dumps([self.line.identity(), sorted(facts["Config"]["Env"] or [])], sort_keys=True)
+        self.facts.update(options_sha256=hashlib.sha256(same.encode()).hexdigest(), kept_data=kept,
+                          start_state="unknown" if kept else "clean")
+
+    def start_fuzzer(self) -> None:
+        mounts = [(self.artifacts, "/artifacts", "rw"), (self.dir, "/target/runner", "ro"),
+                  (self.private / handshake.FUZZER_DIR, "/target/fuzzer", "rw")]
+        words = ["run", "--target-container", "/target", *self.words]
+        if self.args.workspace is not None:
+            mounts.append((self.args.workspace, "/workspace", "ro"))
+        if self.args.state_dir is not None:
+            mounts.append((self.args.state_dir, "/state", "rw"))
+            words += ["--state-dir", "/state"]
+        if self.args.heartbeat_file is not None:
+            self.args.heartbeat_file.touch(mode=0o600)
+            mounts.append((self.args.heartbeat_file, "/heartbeat.jsonl", "rw"))
+            words += ["--heartbeat-file", "/heartbeat.jsonl"]
+        container = docker(
+            "create", *self._own("fuzzer"), "--network", f"container:{self.ids['holder']}", "--user", f"{os.getuid()}:{os.getgid()}",
+            "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "-e", f"JOB_ID={self.fuzzer.job_id}",
+            *(word for source, place, mode in mounts for word in (
+                "--mount", f"type=bind,source={source.resolve()},target={place}" + (",readonly" if mode == "ro" else ""))),
+            self.args.fuzzer_image, *words, limit=START_SECONDS)
+        self.ids["fuzzer"] = container
+        wrong = check_mounts(inspect(container)[0], self.sockets)
+        if wrong:
+            raise qa_tools.QAToolError("FUZZER_REFUSED", "The fuzzer was not started: " + "; ".join(wrong))
+        self.kill_at = time.monotonic() + self.fuzzer.timeout + self.args.target_ready_seconds + STUCK_MARGIN_SECONDS
+        self.why_killed = "The fuzzer did not end long after its time budget, so it was killed"
+        self._run("fuzzer", container)
+        if self.cancelled:
+            self._pass_stop()
+
+    # ---- one target after the other ----
+
+    def _exit_facts(self) -> dict[str, Any] | None:
+        """How the target ended by itself, None while it runs."""
+        found = inspect(self.ids["target"])
+        if not found:
+            docker("version")  # EngineError when it is the engine that is gone
+            return {"exit_code": 137, "oom": False, "note": "the container was removed by something else"}
+        state = found[0]["State"]
+        if state["Running"]:
+            return None
+        return {"exit_code": state["ExitCode"], "oom": state["OOMKilled"], "ended_at": state["FinishedAt"],
+                **({"note": qa_protocol_findings.plain_text(state["Error"], 300)} if state.get("Error") else {})}
+
+    def notice_exit(self) -> None:
+        """The wait for the target ended: say so to the fuzzer, which decides what follows."""
+        facts = self._exit_facts()
+        if facts is None:
+            self._watch("target")
+        else:
+            self._ended(facts, True)
+
+    def _ended(self, facts: dict[str, Any], by_itself: bool) -> None:
+        if by_itself:
+            rule = qa_protocol_findings.end_rule(facts["exit_code"], facts["oom"])
+            self.facts["ends"][rule] = self.facts["ends"].get(rule, 0) + 1
+        self.put(state="exited", end={"start": self.state["start"], "by_itself": by_itself, **facts})
+
+    def end_target(self, stop: bool) -> None:
+        """Keep what is known of the target, then remove it. stop: let it end in order first."""
+        if "target" not in self.ids:
+            return
+        if self.state["state"] == "running":
+            facts, by_itself = self._exit_facts(), True
+            if facts is None and stop:
+                seconds = self.args.target_stop_seconds
+                docker("stop", "-t", str(seconds), self.ids["target"], limit=seconds + QUICK_SECONDS)
+                facts = self._exit_facts()
+                # After a stop these are normal; anything else is a crash on the way out.
+                by_itself = facts is not None and (facts["oom"] or facts["exit_code"] not in (0, 137, 128 + self.stop_signal))
+            if facts is None:
+                facts, by_itself = {"exit_code": 137, "oom": False}, False
+            self._ended(facts, by_itself)
+        end, log = self.state["end"], ""
+        if end is not None and end["start"] == self.state["start"]:
+            if end["by_itself"] or stop:
+                log = handshake.log_name(end["start"])
+                if self.logs < MAX_LOGS:
+                    self.logs += 1
+                    log = output_end(self.ids["target"], self.dir / log) or log
+                else:
+                    self.facts["logs_not_kept"] += 1
+                    log = "not kept"
+            _add_line(self.dir / handshake.STARTS_NAME, event="end", stopped_by_spt=stop, log=log, **end)
+        self.line.remove(self.ids["target"], REMOVE_SECONDS)
+        remove(self.ids["target"], self.volumes)
+        del self.ids["target"]
+        self.waits.pop("target", None)
+
+    def answer(self, request: dict[str, Any]) -> None:
+        began = time.monotonic()
+        try:
+            self.end_target(stop=request["want"] == "stop")
+            if request["want"] == "stop":
+                self.put(state="stopped", answered=request["n"])
+                return
+            first, number = not self.state["start"], self.state["start"] + 1
+            self.create_target()
+            self.facts["starts"] = number
+            _add_line(self.dir / handshake.STARTS_NAME, event="start", start=number, why=request["why"], container=self.ids["target"])
+            # When the engine cannot run its command, that is an end like others, and its facts say why.
+            docker("start", self.ids["target"], limit=START_SECONDS, ok=False)
+            self._watch("target")
+            self.put(state="running", start=number, answered=request["n"])
+            if not first:
+                seconds = round(time.monotonic() - began, 3)
+                self.facts["resets"][request["why"]] = self.facts["resets"].get(request["why"], 0) + 1
+                self.facts["reset_seconds_total"] = round(self.facts["reset_seconds_total"] + seconds, 3)
+                self.facts["reset_seconds_max"] = max(self.facts["reset_seconds_max"], seconds)
+                self.put()
+        except qa_tools.QAToolError as exc:
+            self.fail("TARGET_RESET_FAILED" if isinstance(exc, EngineError) else exc.code, str(exc))
+
+    def serve(self) -> None:
+        """Answer the fuzzer until its container ends."""
+        while self.waits["fuzzer"].poll() is None or self._still_runs("fuzzer"):
+            if time.monotonic() >= self.kill_at:
+                if self.killed:
+                    raise EngineError("FUZZER_STUCK", f"{self.why_killed}, but the engine did not end its container")
+                self.killed, self.kill_at = True, time.monotonic() + REMOVE_SECONDS
+                docker("kill", self.ids["fuzzer"], ok=False)
+            if self.state["state"] != "failed":
+                if self.waits["holder"].poll() is not None and not self._still_runs("holder"):
+                    self.fail("TARGET_NETWORK_GONE", "The container that owns the network ended, so no new target can join it")
+                    continue
+                if self.state["state"] == "running" and self.waits["target"].poll() is not None:
+                    try:
+                        self.notice_exit()
+                    except qa_tools.QAToolError as exc:
+                        self.fail(exc.code, str(exc))
+                try:
+                    request = handshake.read_request(self.private / handshake.FUZZER_DIR / handshake.REQUEST_NAME)
+                except (ValueError, OSError) as exc:
+                    self.fail("TARGET_REQUEST_INVALID", f"The fuzzer's request cannot be read: {exc}")
+                    continue
+                if request is not None and request["n"] > self.state["answered"]:
+                    self.answer(request)
+                    continue
+            time.sleep(POLL_SECONDS)
+
+    def _still_runs(self, role: str) -> bool:
+        """A wait can end because the engine restarted. Then wait again, unless the container is really gone."""
+        found = inspect(self.ids[role])
+        if found and found[0]["State"]["Running"]:
+            self._watch(role)
+            return True
+        return False
+
+    def cancel(self, _signum: int, _frame: Any) -> None:
+        """Pass a stop on to the fuzzer once, and go on answering it: it still needs its target stopped."""
+        if not self.cancelled:
+            self.cancelled = True
+            if "fuzzer" in self.waits:
+                self._pass_stop()
+
+    def _pass_stop(self) -> None:
+        seconds = self.args.target_stop_seconds + CANCEL_MARGIN_SECONDS
+        self.kill_at = time.monotonic() + seconds
+        self.why_killed = f"The fuzzer did not end within {seconds} s of the stop, so it was killed"
+        subprocess.Popen(["docker", "kill", "--signal", "TERM", self.ids["fuzzer"]], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    # ---- the end of the job ----
+
+    def finish(self, error: qa_tools.QAToolError | None) -> int:
+        """Remove what is left in order: fuzzer, target, holder. Returns the exit code of the job."""
+        left, code = [], 1
+        found = inspect(self.ids["fuzzer"]) if "fuzzer" in self.ids else []
+        if found:
+            state = found[0]["State"]
+            code = state["ExitCode"]
+            subprocess.run(["docker", "logs", self.ids["fuzzer"]], stdin=subprocess.DEVNULL, check=False)
+            if error is None and not all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json")):
+                died = "The fuzzer's container ended before it wrote its report" + (", out of memory" if state["OOMKilled"] else "")
+                error = (qa_tools.QAToolError("FUZZER_STUCK", self.why_killed) if self.killed else
+                         qa_tools.QAToolError("FUZZER_DIED", f"{died} (exit code {code})"))
+        for role in ROLES:
+            try:
+                if role == "target":
+                    self.end_target(stop=True)
+                elif role in self.ids:
+                    remove(self.ids[role])
+                    self.ids.pop(role)
+            except (qa_tools.QAToolError, OSError) as exc:
+                left.append(f"{role}: {exc}")
+        if error is not None:
+            self.report(error)
+        if left:
+            print(f"qa-protocol: containers of this job are left ({'; '.join(left)}); qa_protocol_target.py cleanup removes "
+                  f"them. What is known of the target is in {self.private}", file=sys.stderr)
+            return 1
+        shutil.rmtree(self.private)
+        return 1 if error is not None else code
+
+    def report(self, error: qa_tools.QAToolError) -> None:
+        """The report of a job whose fuzzer cannot write one."""
+        deaths = sum(self.facts.get("ends", {}).values())
+        message = (f"{error}. Times that the target container ended by itself: {deaths}. No finding is reported here"
+                   + ("; a job with --resume reports what this one found" if self.args.state_dir is not None and "fuzzer" in self.waits else ""))
+        print(f"qa-protocol: {message}", file=sys.stderr)
+        results = self.artifacts / "results/protocol-fuzzing"
+        results.mkdir(parents=True, exist_ok=True)
+        target = results / "raw/target"
+        if not target.exists():
+            target.parent.mkdir(exist_ok=True)
+            qa_protocol_watch.TargetClient(self.private).copy_evidence(target)
+        common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "status": "error", "stage": "protocol-fuzzing"}
+        qa_tools.write_json_atomic(results / "tool-result.json", {
+            **common, "target": self.fuzzer.protocol, "findings": [],
+            "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}})
+        qa_tools.write_json_atomic(self.artifacts / "job-report.json", {
+            **common, "job_id": self.fuzzer.job_id, "timestamp": qa_tools.utc_now(), "exit_code": 1, "error_code": error.code,
+            "message": message, "target_container": self.facts})
+        qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id)
+        qa_tools.HeartbeatWriter(self.args.heartbeat_file, {
+            "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
+        }).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
+
+
+def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]) -> int:
+    fuzzer = qa_protocol._parse_args(["run", *fuzzer_words])
+    if fuzzer.target_container is not None:
+        raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "--target-container is for SPT's own use")
+    fuzzer.target_container, fuzzer.state_dir = Path("/target"), args.state_dir
+    qa_protocol._validate_run_args(fuzzer)
+    runner = Runner(args, fuzzer, fuzzer_words, target_line.read(line_words, docker))
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, runner.cancel)
+    error = None
+    try:
+        runner.prepare()
+    except (ValueError, OSError):
+        # Nothing runs yet, and the job directory is as it was.
+        if hasattr(runner, "lock"):
+            shutil.rmtree(runner.private)
+        raise
+    try:
+        runner.start_holder()
+        # A trial: a line that SPT cannot take over is refused before the fuzzer starts.
+        runner.create_target()
+        remove(runner.ids.pop("target"), runner.volumes)
+        runner.put()
+        if not runner.cancelled:
+            runner.start_fuzzer()
+            runner.serve()
+    except (ValueError, OSError) as exc:
+        error = exc if isinstance(exc, qa_tools.QAToolError) else qa_tools.QAToolError("TARGET_RUNNER_FAILED", str(exc))
+    if runner.cancelled and "fuzzer" not in runner.ids and error is None:
+        error = qa_tools.QAToolError("CANCELLED", "Stopped before the campaign began")
+    return runner.finish(error)
+
+
+def main(argv: list[str] | None = None) -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    line_words = words[words.index("--") + 1:] if "--" in words else []
+    words = words[:words.index("--")] if "--" in words else words
+    parser = argparse.ArgumentParser(prog="qa_protocol_target.py", allow_abbrev=False, description=__doc__.split("\n", 1)[0],
+                                     epilog="All other options of run go to qa_protocol.py run.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    start = commands.add_parser("run", allow_abbrev=False, help="Run a campaign and its target container",
+                                usage="%(prog)s --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ...")
+    start.add_argument("--fuzzer-image", required=True, help="The qa-protocol image, from the same SPT as this command")
+    start.add_argument("--artifacts-dir", type=Path, required=True, help="An empty directory of this host for the job's results")
+    start.add_argument("--state-dir", type=Path, help="A directory of this host that keeps the campaign between jobs")
+    start.add_argument("--workspace", type=Path, help="A directory of this host with the campaign script")
+    start.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
+    start.add_argument("--target-reset-seconds", type=int, metavar="N", help="Replace a target that lives this long "
+                       "(default 600, or 20 times what a start takes if that is more; 0: never)")
+    start.add_argument("--target-ready-seconds", type=int, default=60, metavar="N", help="How long a start may take until the port answers")
+    start.add_argument("--target-stop-seconds", type=int, default=10, metavar="N", help="What the target gets to stop in order")
+    start.add_argument("--target-silence-seconds", type=int, default=30, metavar="N",
+                       help="Replace a target that gave no answer for this long and to 10 cases, though it did before (0: never)")
+    start.add_argument("--allow-untested-engine", action="store_true", help="Go on with Podman, rootless mode or SELinux")
+    clean = commands.add_parser("cleanup", allow_abbrev=False, help="Remove the containers that killed commands left")
+    clean.add_argument("--job", default="", help="Also those of this job whose private directory is gone")
+    args, rest = parser.parse_known_args(words)
+    os.umask(0o077)
+    try:
+        if args.command == "cleanup":
+            if rest:
+                parser.error(f"unknown arguments: {' '.join(rest)}")
+            left = cleanup(args.job)
+            print("\n".join(left) or "nothing is left")
+            return 1 if left else 0
+        for name, low in (("target_ready_seconds", 1), ("target_reset_seconds", 0), ("target_stop_seconds", 0), ("target_silence_seconds", 0)):
+            if getattr(args, name) is not None and getattr(args, name) < low:
+                parser.error(f"--{name.replace('_', '-')} must be at least {low}")
+        return run(args, rest, line_words)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        code = f"{exc.code}: " if isinstance(exc, qa_tools.QAToolError) else ""
+        print(f"qa-protocol: {code}{exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
