@@ -1,6 +1,5 @@
 # requirements/py312/data-science-optional.in
 # CPython 3.12 / linux_x86_64 — optional data science stack (large binaries)
-# Build failure does not block required groups.
 numpy
 scipy
 scikit-learn
