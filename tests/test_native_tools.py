@@ -469,6 +469,21 @@ def _recipes():
             for name in ("images/c-cpp-analysis/Dockerfile.rocky8", "examples/native-project-image/Dockerfile")}
 
 
+def test_commands_inside_the_rocky8_images_name_the_installed_python():
+    root = SCHEMAS.parent
+    text = {name: (root / name).read_text(encoding="utf-8") for name in (
+        "images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8",
+        # These start Python only inside native-rocky8, or in an image built on it.
+        "examples/native-project-image/Dockerfile", "examples/sample-multimodule-project/docker/new/Dockerfile",
+        "scripts/qualify_native_build.py", "commands/trace_bench.py", "docs/tasks/source-census.md",
+        "docs/tasks/offline-image-maintenance.md")}
+    recipe = text["images/c-cpp-analysis/Dockerfile.rocky8"]
+    python = re.search(r'\nENTRYPOINT \["/usr/bin/(python3\.\d+)"', recipe)[1]
+    assert f"\n        {python} \\\n" in recipe
+    for name, content in text.items():
+        assert set(re.findall(r"python3\.\d+", content)) == {python}, name
+
+
 def test_rocky8_recipes_read_only_the_site_repositories_when_given():
     for name, recipe in _recipes().items():
         # A syntax line makes BuildKit fetch a frontend image, which an offline builder cannot.
