@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft7Validator
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
@@ -322,6 +323,16 @@ def test_a_job_goes_on_after_a_crash_and_leaves_nothing(bench, capfd):
     assert "output" in capfd.readouterr().out
 
 
+def test_the_facts_match_the_schema_of_the_campaign_record(bench):
+    schema = json.loads((ROOT / "schemas/protocol-campaign.schema.json").read_text(encoding="utf-8"))
+    part = Draft7Validator({**schema["definitions"]["TargetContainer"], "additionalProperties": False})
+    assert bench.run(GO_ON) == 0 and list(part.iter_errors(bench.report())) == []
+    known = schema["definitions"]["TargetContainer"]["properties"]
+    assert set(bench.report()) | {"error"} == set(known) and set(known["resets"]["propertyNames"]["enum"]) == {
+        why for why in handshake.WHY if why != "session_ended"}
+    assert list(part.iter_errors({**bench.report(), "resets": {"please": 1}})) and list(part.iter_errors({"stop": "maybe"}))
+
+
 def test_what_the_three_containers_are_made_of(bench, tmp_path):
     (tmp_path / "state").mkdir()
     bench.run(GO_ON, "--state-dir", str(tmp_path / "state"), "--resume", "--heartbeat-file", str(tmp_path / "hb"), "--max-cases", "7")
@@ -525,6 +536,18 @@ def test_a_signal_that_is_ignored_stays_ignored(bench):
     signal.signal(signal.SIGHUP, signal.SIG_IGN)  # as nohup does
     assert bench.run('os.kill(os.getppid(), 0)\nask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 0
     assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN and callable(signal.getsignal(signal.SIGTERM))
+
+
+def test_a_reader_that_does_not_read_holds_no_container(bench):
+    bench.save(output="x" * 200_000 + "\n")
+    (bench.home / "play.py").write_text(PLAY.format(commands=str(ROOT / "commands"), body=GO_ON), encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *bench.words()], stdout=subprocess.PIPE)
+    deadline = time.monotonic() + 30
+    while not (bench.out / "manifest.json").exists() or bench.left():
+        assert time.monotonic() < deadline, bench.left()
+        time.sleep(0.02)
+    assert proc.poll() is None  # it still wants to print
+    assert len(proc.communicate(timeout=10)[0]) == 200_001 and proc.returncode == 0
 
 
 def test_a_target_that_outlives_the_fuzzers_report_is_not_forgotten(bench, capfd):

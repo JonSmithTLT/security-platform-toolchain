@@ -519,12 +519,12 @@ class Runner:
 
     def finish(self, error: qa_tools.QAToolError | None) -> int:
         """Remove what is left in order: fuzzer, target, holder. Returns the exit code of the job."""
-        left, code, how = [], 1, "it was removed by something else"
+        left, code, how, said = [], 1, "it was removed by something else", self.private / "fuzzer-output.txt"
         found = inspect(self.ids["fuzzer"]) if "fuzzer" in self.waits else []
         if found:
             code = found[0]["State"]["ExitCode"]
             how = "out of memory" if found[0]["State"]["OOMKilled"] else f"exit code {code}"
-            subprocess.run(["docker", "logs", self.ids["fuzzer"]], stdin=subprocess.DEVNULL, start_new_session=True, check=False)
+            output_end(self.ids["fuzzer"], said)
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
         if error is None and not reported:
             if self.killed:
@@ -549,6 +549,9 @@ class Runner:
                 remove(container)
         except (ValueError, OSError) as exc:
             left.append(str(exc))
+        # Only now: whoever started this command may not read what it prints, and no container should wait for that.
+        if said.is_file():
+            print(said.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
         if error is not None:
             if reported:  # its findings count more than this error
                 print(f"qa-protocol: {error}", file=sys.stderr)
