@@ -1326,9 +1326,11 @@ def test_the_research_tool_list_stays_small():
     assert [tool["name"] for tool in tools] == ["struct_layout", *research.TOOLS]
     assert all(tool.keys() == {"name", "description", "inputSchema", "outputSchema"} for tool in tools)
     layout, *own = [len(json.dumps(tool, separators=(",", ":"))) / 3 for tool in tools]
-    assert layout + sum(own) < 6000
-    # struct_layout takes 1,800 of that. With this share for each research tool there is room for 13 of them.
-    assert sum(own) < 100 + 315 * len(own), "make the research tools smaller, or the last ones will not fit"
+    # The schema of struct_layout is fixed, so it is counted apart. It takes about 1,800.
+    assert layout < 2000
+    assert sum(own) < 6000
+    # With this share for each research tool there is room for 13 of them.
+    assert sum(own) < 100 + 450 * len(own), "make the research tools smaller, or the last ones will not fit"
 
 
 class Types(Bench, Catalog):

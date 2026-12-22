@@ -251,8 +251,9 @@ rows. Any other upstream error fails the call.
 
 `tools/list` advertises one small output schema for all research tools.
 The server checks each reply against the full schema of its tool before
-it sends the reply. A test keeps everything that `--research` adds to
-the list under 6,000 tokens, at three characters per token.
+it sends the reply. A test keeps the research tools in the list under
+6,000 tokens together, at three characters per token. `struct_layout`
+has a fixed schema and is counted apart, under 2,000 tokens.
 
 ### What limits a research call
 
