@@ -160,6 +160,42 @@ def _heartbeats(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def _protocol_findings(out: Path, record: dict) -> list[dict]:
+    """The findings of a protocol job, after checking that the record, the summary and the SARIF file agree."""
+    base = out / "results/protocol-fuzzing"
+    result = json.loads((base / "tool-result.json").read_bytes())
+    findings = result["findings"]
+    require(result["summary"]["total"] == record["finding_count"] == len(findings),
+            f"{out.name}: summary {result['summary']} and finding_count {record['finding_count']} "
+            f"for {len(findings)} findings")
+    # No finding limit is reached here, so the occurrences account for every failed check.
+    counted = sum(f["occurrences"] for f in findings if f["id"] != "target-unreachable")
+    require(counted == record["failed_check_count"] >= record["failure_count"],
+            f"{out.name}: findings count {counted} failed checks, the record {record['failed_check_count']}")
+    sarif = json.loads((base / "normalized" / record["sarif_file"]).read_bytes())
+    results = sarif["runs"][0]["results"]
+    require(sarif["version"] == "2.1.0" and [r["properties"]["sptFindingId"] for r in results] == [f["id"] for f in findings],
+            f"{out.name}: the SARIF results are not the findings")
+    for finding, item in zip(findings, results, strict=True):
+        require(item["ruleId"] == finding["rule_id"] and item["occurrenceCount"] == finding["occurrences"]
+                and item["partialFingerprints"] == finding["partial_fingerprints"],
+                f"{out.name}: SARIF result {item} does not match its finding")
+    return findings
+
+
+def _planted_protocol_bug(findings: list[dict], name: str) -> dict:
+    """The one finding of stateful_target.py's planted bug: a SET whose value holds "%"."""
+    found = [f for f in findings if f["rule_id"] == "check-internal-error-reply"]
+    require(len(found) == 1, f"{name}: expected one planted-bug finding, got {findings}")
+    bug = found[0]
+    places = [place["kind"] for place in bug["logical_locations"]]
+    require(bug["message_path"] == "set" and len(bug["fields"]) == 1 and bug["fields"][0].startswith("set.")
+            and places == ["message", "field"], f"{name}: the planted bug is in the wrong place: {bug}")
+    # The reply check logs the reply. That text stays in raw/.
+    require("ERR INTERNAL" not in json.dumps(findings), f"{name}: a finding quotes what the target sent")
+    return bug
+
+
 def verify_artifacts(out: Path, job_id: str) -> None:
     manifest = json.loads((out / "manifest.json").read_bytes())
     require(manifest["job_id"] == job_id, f"wrong manifest job_id in {out}")
@@ -1061,6 +1097,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     pf_data = json.loads((pf_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(pf_data["test_case_count"] > 0, "boofuzz ran 0 test cases")
     require(pf_data["failure_count"] >= 1, "boofuzz fault mode recorded 0 failures")
+    require(_protocol_findings(pf_out, pf_data), "boofuzz fault mode reported no finding")
     require(pf_data["pcap_status"] in {"unavailable_unprivileged", "captured"}, f"unexpected pcap_status {pf_data['pcap_status']}")
     summary["protocol_fault"] = {
         "boofuzz_version": pf_data["boofuzz_version"],
@@ -1082,6 +1119,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     pc_data = json.loads((pc_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(pc_data["test_case_count"] > 0, "clean boofuzz ran 0 test cases")
     require(pc_data["failure_count"] == 0, f"clean boofuzz expected 0 failures, got {pc_data['failure_count']}")
+    require(_protocol_findings(pc_out, pc_data) == [], "clean boofuzz reported findings")
 
     # 13. Non-loopback host guardrail
     _nl_out, nl_rep, _ = _run_case(
@@ -1252,9 +1290,11 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
     require(bud_hb and bud_hb[0]["state"] == "starting", "template budget run: no starting heartbeat")
     require(bud_hb[-1]["state"] == "completed" and bud_hb[-1].get("budget_reached") is True,
             f"template budget run: final heartbeat {bud_hb[-1] if bud_hb else None}")
+    bud_bug = _planted_protocol_bug(_protocol_findings(bud_out, bud), "template budget run")
     summary["protocol_template_budget"] = {
         "test_case_count": bud["test_case_count"],
         "failure_count": bud["failure_count"],
+        "finding_count": bud["finding_count"],
         "last_case_index": bud["last_case_index"],
         "duration_seconds": bud["duration_seconds"],
     }
@@ -1319,8 +1359,7 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
             "dead-target run: the final heartbeat does not report the unreachable target")
     require(die_rep.get("target_unreachable") is True and "target unreachable" in die_rep.get("message", ""),
             f"dead-target run: the job report does not say the target was unreachable: {die_rep.get('message')}")
-    die_result = json.loads((die_out / "results/protocol-fuzzing/tool-result.json").read_bytes())
-    require(any(f["id"] == "target-unreachable" for f in die_result["findings"]),
+    require(any(f["id"] == "target-unreachable" for f in _protocol_findings(die_out, die)),
             "dead-target run: tool-result.json has no target-unreachable finding")
     summary["protocol_template_dead_target"] = {"test_case_count": die["test_case_count"],
                                                 "duration_seconds": die["duration_seconds"],
@@ -1422,6 +1461,11 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
             f"budget_reached={ex1['budget_reached']}")
     ex_state_1 = json.loads((ex_state / "protocol-state.json").read_bytes())
     require(ex_state_1.get("exhausted") is True, f"exhausted run 1: state {ex_state_1}")
+    # The planted bug fails in several cases, some with a second changed field: one finding, the same one
+    # (by fingerprint) as in the budget run, which ran another script file and fewer cases.
+    ex_bug = _planted_protocol_bug(_protocol_findings(ex_out, ex1), "exhausted run 1")
+    require(ex_bug["occurrences"] >= 2 and ex_bug["partial_fingerprints"] == bud_bug["partial_fingerprints"],
+            f"exhausted run 1: planted-bug finding {ex_bug}, budget run {bud_bug}")
     chain = []
     for run in (2, 3):
         run_out, run_rep, _ = _run_case(f"protocol-template-exhausted-resume{run}", engine, image, out_root, ex_mounts,
