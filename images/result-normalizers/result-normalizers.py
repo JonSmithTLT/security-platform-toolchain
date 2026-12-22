@@ -7,10 +7,12 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote, unquote
 
 
 SEVERITIES = {"critical", "high", "medium", "low", "info"}
@@ -84,6 +86,15 @@ def tool_result(tool: str, target: str, findings: list[dict[str, Any]]) -> dict[
     }
 
 
+def is_url(text: str) -> bool:
+    return re.match(r"[A-Za-z][A-Za-z0-9+.-]+://", text) is not None
+
+
+def sarif_uri(path: str) -> str:
+    """The path as a URI reference, which SARIF asks for: "my app/a.c" is "my%20app/a.c". A URL stays as it is."""
+    return path if is_url(path) else quote(path, safe="/:@!$&'()*+,;=", errors="replace")
+
+
 def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
     tool = str(result.get("tool") or "spt")
     rules: dict[str, dict[str, Any]] = {}
@@ -131,7 +142,7 @@ def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
             sarif_result["locations"] = [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": str(file_path)},
+                        "artifactLocation": {"uri": sarif_uri(str(file_path))},
                         "region": region,
                     }
                 }
@@ -229,7 +240,7 @@ def normalize_sarif(path: Path) -> tuple[str, dict[str, Any]]:
                     "severity": severity(level),
                     "rule_id": rule_id,
                     "location": location(
-                        artifact,
+                        artifact if not artifact or is_url(str(artifact)) else unquote(str(artifact)),
                         region.get("startLine"),
                         region.get("endLine"),
                         region.get("startColumn"),

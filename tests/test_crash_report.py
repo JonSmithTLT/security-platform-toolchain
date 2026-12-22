@@ -1387,6 +1387,25 @@ def test_the_id_of_a_finding_without_a_key_names_the_error():
     assert one["id"] != crash_report.crash_without_report("case-1", "abort", "b")["id"]
 
 
+@pytest.mark.parametrize("path, uri", [
+    ("/src/app/a.c", "/src/app/a.c"),
+    ("/src/my app/a.c", "/src/my%20app/a.c"),
+    ("/src/100%/a%20b.c", "/src/100%25/a%2520b.c"),
+    ("/src/copy [old]#1?.c", "/src/copy%20%5Bold%5D%231%3F.c"),
+    ("/src/caf\u00e9.c", "/src/caf%C3%A9.c"),
+    ("https://example.com/a%20b?c=d#e", "https://example.com/a%20b?c=d#e"),
+])
+def test_sarif_has_a_valid_uri_that_gives_the_path_again(tmp_path, path, uri):
+    finding = {"id": "a", "title": "t", "severity": "high", "rule_id": "r", "message": "m", "location": {"file": path, "line_start": 3}}
+    sarif = WRITER["tool_result_to_sarif"](WRITER["tool_result"]("tool", "app", [finding]))
+    assert sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == uri
+    # SARIF that is read and written again stays the same.
+    (tmp_path / "a.sarif").write_text(json.dumps(sarif), encoding="utf-8")
+    _tool, again = WRITER["normalize_sarif"](tmp_path / "a.sarif")
+    assert again["findings"][0]["location"] == {"file": path, "line_start": 3}
+    assert WRITER["tool_result_to_sarif"](again)["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == uri
+
+
 # ---------------------------------------------------------------------------
 # Where the module is, and where it is not
 # ---------------------------------------------------------------------------
