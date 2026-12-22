@@ -151,6 +151,8 @@ Python 3.12, and not before.
 - **Change the names in your scripts.** The Make target is
   `python-wheelhouse-py312`. The locks in the image are under
   `/requirements/py312`.
+- **Delete the old wheels.** Nothing reads `python-wheels/py311` in your
+  data folder any more, but a new data bundle would still include it.
 - **Check glibc on the target.** The wheels need glibc 2.28 or newer, such
   as Rocky Linux 8. The v0.1.2 wheels needed 2.17.
 - **Build your own images again** if they start from `python-runtime`,
