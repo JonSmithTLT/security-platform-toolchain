@@ -825,7 +825,34 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         disc["stop_reason"] == "crash_found" and len(disc_found["crash"]) == 1 and disc_found["crash"][0] in sanitizer_keys,
         f"libFuzzer discovery: stop_reason={disc['stop_reason']} findings={disc_found}",
     )
-    report["libfuzzer_discovery"] = {"found": disc_found["crash"][0].decode(), "exec_count": disc["exec_count"]}
+    # This log has libFuzzer's status lines. Its crash key must be the one of the replay log, which has none.
+    found_in = ["-v", f"{disc_out}:/workspace:ro,Z"]
+    again_out, _rep, _ = _run_case(
+        "planted-libfuzzer-discovery-replay", engine, image, out_root, found_in,
+        ["replay", "--target", "results/fuzzing/evidence/target/libfuzzer_target",
+         "--cases", "results/fuzzing/evidence/crashes", "--timeout", "10"],
+        expect_exit=1,
+    )
+    crash_keys_seen = []
+    for label, mount, log in (
+        ("campaign", found_in, "results/fuzzing/raw/libfuzzer.log"),
+        ("replay", ["-v", f"{again_out}:/workspace:ro,Z"], "results/replay-runner/raw/case-0001.stderr.log"),
+    ):
+        tr_out, _rep, _ = _run_case(
+            f"planted-libfuzzer-discovery-triage-{label}", engine, image, out_root, mount,
+            ["triage-log", "--log", log], expect_exit=0,
+        )
+        crash_keys_seen.append(
+            json.loads((tr_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())["crash_key"]
+        )
+    require(b"\tINITED" in (disc_out / "results/fuzzing/raw/libfuzzer.log").read_bytes(), "the libFuzzer discovery log has no status lines")
+    require(
+        crash_keys_seen[0]["value"] is not None and crash_keys_seen[0] == crash_keys_seen[1],
+        f"libFuzzer discovery: the campaign and its replay have other crash keys: {crash_keys_seen}",
+    )
+    report["libfuzzer_discovery"] = {
+        "found": disc_found["crash"][0].decode(), "exec_count": disc["exec_count"], "crash_key": crash_keys_seen[0]["value"],
+    }
 
     # P3. AFL++ finds the plain build's crashing bugs from benign seeds, and reports nothing else.
     afl_out, _rep, _ = _run_case(
