@@ -27,7 +27,7 @@ from .wire import ProtocolError
 #   ("result", callee, site)    what this call returned; callee is None for an indirect call
 #   ("stack",)                  this function's own frame
 #   ("unknown",)                offset is None
-# varying: offset is only the first one. A loop or an index reaches others.
+# varying: a loop or an index adds to offset. A constant inside a 4-byte index is not seen.
 # certain: False when the reply allows another reading.
 Access = namedtuple("Access", "site base offset width kind varying certain")
 # use is "passed", "stored" or "returned". callee and argument (from 0) are set for "passed".
@@ -54,8 +54,8 @@ _Place = namedtuple("_Place", "base offset varying certain")
 _GLOBAL, _STACK, _UNKNOWN = ("global",), ("stack",), ("unknown",)
 _NUMBER = ("number",)       # a constant. It may be an address.
 _INDEX = ("index",)         # the result of arithmetic that does not make an address
-_NOTHING = frozenset({_Place(_UNKNOWN, None, False, True)})
-_SCALAR = frozenset({_Place(_INDEX, None, True, True)})
+_NOTHING = frozenset({_Place(_UNKNOWN, 0, False, True)})
+_SCALAR = frozenset({_Place(_INDEX, 0, True, True)})
 _ARITHMETIC = {"INT_ZEXT", "INT_SEXT", "INT_MULT", "INT_LEFT", "INT_RIGHT", "INT_SRIGHT", "INT_DIV", "INT_SDIV",
                "INT_REM", "INT_SREM", "INT_2COMP", "POPCOUNT", "LZCOUNT", "FLOAT_TRUNC"}
 _INPUTS = {"LOAD": 2, "STORE": 3, "CALL": 1, "CALLIND": 1, "BRANCH": 1, "CBRANCH": 1, "COPY": 1, "CAST": 1,
@@ -462,11 +462,7 @@ def _signed(value, size=8):
 
 
 def _place(base, offset, varying, certain):
-    if base == _GLOBAL:
-        offset &= (1 << 64) - 1
-    elif offset is not None:
-        offset = _signed(offset)
-    return _Place(base, offset, varying, certain)
+    return _Place(base, offset & (1 << 64) - 1 if base == _GLOBAL else _signed(offset), varying, certain)
 
 
 class _Values:
@@ -569,11 +565,9 @@ class _Values:
         if op.name in ("PTRSUB", "INT_ADD", "INT_SUB"):
             return self._add(self.read(k, 0), self.read(k, 1), op.name)
         if op.name == "PTRADD":
-            index, scale = op.inputs[1], op.inputs[2]
-            step = _SCALAR
-            if index.space == scale.space == "const":
-                step = {_Place(_NUMBER, _signed(index.offset, index.size) * scale.offset, False, True)}
-            return self._add(self.read(k, 0), step, op.name)
+            return self._add(self.read(k, 0), self._times(k, 1, op.inputs[2]), op.name)
+        if op.name == "INT_MULT":
+            return self._times(k, 0, op.inputs[1])
         if op.name == "LOAD":
             return frozenset(self._loaded(op.site, p) for p in self.pointers(k, 1))
         if op.name in ("CALL", "CALLIND"):
@@ -584,31 +578,33 @@ class _Values:
         named = place.base[0] not in ("loaded", "unknown") and not place.varying
         return _Place(("loaded", (place.base, place.offset) if named else site), 0, False, place.certain)
 
+    def _times(self, k, n, scale):
+        """An index. Ghidra may put a part of a field's offset into it, so its fixed part counts."""
+        if scale.space != "const":
+            return _SCALAR
+        found = defaultdict(bool)
+        for p in self.read(k, n):
+            found[_signed(p.offset * _signed(scale.offset, scale.size))] |= p.varying or p.base != _NUMBER
+        return {_Place(_INDEX if varying else _NUMBER, offset, varying, len(found) == 1)
+                for offset, varying in found.items()}
+
     def _add(self, left, right, name):
-        found = set()
+        found, sign = set(), -1 if name == "INT_SUB" else 1
         for p, q in product(left, right):
             self.work.spend()
-            varying, certain = p.varying or q.varying, p.certain and q.certain
-            if name == "INT_ADD" and p.base == _NUMBER:
+            if sign > 0 and (p.base == _NUMBER or p.base == _INDEX and q.base != _NUMBER):
                 p, q = q, p
-            if q.base == _NUMBER and p.base not in (_UNKNOWN, _INDEX):
-                offset = p.offset + (-q.offset if name == "INT_SUB" else q.offset)
+            offset, varying, certain = p.offset + sign * q.offset, p.varying or q.varying, p.certain and q.certain
+            if q.base not in (_NUMBER, _INDEX):     # Either can be the address. A difference can be a plain distance.
+                found.add(_place(p.base, offset, True, False))
+                found.add(_place(q.base if sign > 0 else _INDEX, offset, True, False))
+            elif name == "INT_ADD" and p.base not in (_NUMBER, _STACK, _GLOBAL) and self.mapped(q.offset):
                 # In an untyped sum, either side can be the address: pointer + offset or index + table.
-                table = name == "INT_ADD" and p.base not in (_NUMBER, _STACK, _GLOBAL) and self.mapped(q.offset)
-                found.add(_place(p.base, offset, varying, certain and not table))
-                if table:
-                    found.add(_place(_GLOBAL, q.offset, True, False))
-            elif q.base == _NUMBER and self.mapped(q.offset) and name == "INT_ADD":
-                found.add(_place(_NUMBER, q.offset, True, certain and p.base == _INDEX))
-                found |= _NOTHING if p.base == _UNKNOWN else set()
-            elif q.base in (_NUMBER, _INDEX):
-                found.add(p._replace(varying=True, certain=certain))
-            elif p.base == _INDEX and name == "INT_ADD":
-                found.add(q._replace(varying=True, certain=certain))
-            elif name == "INT_SUB":         # A distance, unless the right side is a plain number.
-                found |= _SCALAR | {p._replace(varying=True, certain=False)}
+                found.add(_place(_NUMBER, offset, True, certain and p.base == _INDEX))
+                if p.base != _INDEX:
+                    found.add(_place(p.base, offset, varying, False))
             else:
-                found |= {p._replace(varying=True, certain=False), q._replace(varying=True, certain=False)}
+                found.add(_place(p.base, offset, varying, certain))
         return frozenset(found)
 
     def mapped(self, address):
@@ -617,11 +613,14 @@ class _Values:
 
     def pointers(self, k, n):
         """Where a load or a store goes. Its address is an address, so a number in the program counts."""
-        for p in self.read(k, n):
+        places = self.read(k, n)
+        for p in places:
             if p.base == _NUMBER and self.mapped(p.offset):
                 yield p._replace(base=_GLOBAL)
+            elif p.base in (_NUMBER, _INDEX, _UNKNOWN):
+                yield _Place(_UNKNOWN, None, False, all(p.certain for p in places))
             else:
-                yield _Place(_UNKNOWN, None, False, p.certain) if p.base in (_NUMBER, _INDEX, _UNKNOWN) else p
+                yield p
 
     def handed(self, k, n):
         """The addresses that an input can be. A plain number in the program may be only a number."""

@@ -3,13 +3,14 @@
 Replies of `get_function_pcode` (`granularity=basic`), recorded from GhidraMCP 7.1.0 in the pinned
 reader image. `tests/test_reader_pcode.py` reads them with `commands/ghidra_reader/pcode.py`. All
 programs are small, made for tests, and hold only invented names and values. They are C programs for
-x86-64 Linux, built with GCC 8.5 and with debug information.
+x86-64 Linux with debug information, built with GCC 8.5, or 16.2 for `libvault.so`.
 
 | File | What it is |
 |---|---|
 | `gs-o0.txt`, `gs-o2.txt` | `examples/global-struct-fixture`, built with `-O0` and `-O2` |
 | `vf-o2.txt` | A second program with nested structs, timers and links in one global, `-O2` |
 | `px-o2.txt`, `px-o0.txt` | The shared library `px_lib.c`. Ghidra places it at 0x100000. `px-o0.txt` has only `px_late` |
+| `tb-o2.txt` | Two functions of `libvault.so` from `examples/trace-bench`, `-O2` |
 | `px_lib.c` | Source of the shared library |
 | `px_tune.json` | One reply as it was sent |
 | `fields.json` | What the scores need besides p-code, see below |

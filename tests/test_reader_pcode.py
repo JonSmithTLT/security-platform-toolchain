@@ -210,7 +210,9 @@ def test_a_passed_address_leads_to_the_helper(case):
         assert (row.use, row.base, row.certain) == ("passed", GLOBAL, True)
         helper = entry[row.callee]
         for access in pcode.read(functions[helper][0], [], functions[helper][1]).accesses:
-            assert (access.base, access.offset) == (("parameter", row.argument), 0)
+            assert access.base == ("parameter", row.argument)
+            # The loop in gs_fill counts down to 1 and writes one byte before its index.
+            assert (access.offset, access.varying) in ((0, False), (0, True), (-1, True))
             found[helper, row.offset].add(access.kind)
     bases = {name: int(address, 16) for name, address in FIELDS["cases"][case]["globals"].items()}
     assert {place: kind_of(kinds) for place, kinds in found.items()} == {
@@ -414,7 +416,54 @@ def test_sums_of_two_values():
     # A product is an index. A rounded value can be a pointer. So can an address plus a number.
     assert places(read(text.format("INT_MULT")).accesses) == [(P0, 0, True)]
     assert places(read(text.format("INT_AND")).accesses) == [(P0, 0, False), (UNKNOWN, None, False)]
-    assert places(read(text.format("INT_ADD")).accesses) == [(P0, 0, False), (P1, -16, False)]
+    assert places(read(text.format("INT_ADD")).accesses) == [(P0, -16, False), (P1, -16, False)]
+
+
+def test_an_index_can_hold_a_part_of_the_offset():
+    # Real case: Ghidra writes slots[i].used, at 30, as (slots + 32) + (i * 104 - 2).
+    recorded, parameters = sample("tb-o2")["vault_compact"]
+    rows = pcode.read(recorded, LIBRARY, parameters).accesses
+    slots = ("loaded", (P0, 48))
+    assert [row[1:] for row in rows if row.base == slots] == [(slots, 30, 2, "read", True, True)]
+    recorded, parameters = sample("tb-o2")["vault_repair_index"]
+    rows = pcode.read(recorded, LIBRARY, parameters).accesses
+    assert [row[1:] for row in rows if row.base == slots] == [
+        (slots, 30, 2, "read", True, True), (slots, 24, 4, "read", True, True), (slots, 24, 4, "write", True, True)]
+
+
+@pytest.mark.parametrize("fixed,expected", [(2, [(P0, 48, True)]), (1, [(P0, 24, False), (P0, 48, False)])])
+def test_an_index_with_two_readings(fixed, expected):
+    # Which value the index is makes no difference, as long as both have the same fixed part.
+    rows = read(f"""
+        block 100400 100420
+        100400 uniq:100:8 = INT_ADD reg:30:8 const:2:8
+        100404 uniq:100:8 = INT_ADD reg:18:8 const:{fixed}:8
+        100408 uniq:200:8 = PTRADD reg:38:8 uniq:100:8 const:18:8
+        10040c CALL ram:100500:8 uniq:100:8
+        100410 STORE const:1b1:4 uniq:200:8 const:1:4
+        100420 RETURN const:0:8""").accesses
+    assert sorted(places(rows)) == expected and all(row.varying for row in rows)
+
+
+def test_an_untyped_index():
+    result = read("""
+        block 100400 100420
+        100400 uniq:100:8 = INT_ADD reg:18:8 const:2:8
+        100404 uniq:200:8 = INT_MULT uniq:100:8 const:18:8
+        100408 uniq:300:8 = INT_ADD reg:38:8 uniq:200:8
+        10040c STORE const:1b1:4 uniq:300:8 const:1:4
+        100420 RETURN const:0:8""")
+    assert [row[1:] for row in result.accesses] == [(P0, 48, 4, "write", True, True)]
+
+
+def test_a_distance_is_no_address():
+    # a - b can be a pointer less an index, or the distance of two pointers. It never leads to b.
+    result = read("""
+        block 100400 100420
+        100400 uniq:100:8 = INT_SUB reg:38:8 reg:30:8
+        100404 CALL ram:100500:8 uniq:100:8
+        100420 RETURN const:0:8""")
+    assert places(result.addresses) == [(P0, 0, False)]
 
 
 def test_a_value_with_one_reader_is_what_it_reads():
@@ -740,11 +789,9 @@ def test_too_many_operations_or_blocks():
 
 
 def test_the_order_is_always_the_same():
-    script = ("import test_reader_pcode as t\n"
+    script = (f"import sys\nsys.path[:0] = {[str(ROOT), str(ROOT / 'tests')]}\nimport test_reader_pcode as t\n"
               "for name in ('gs-o2', 'vf-o2', 'px-o2', 'px-o0'):\n"
               "    for recorded, _ in t.sample(name).values(): print(t.pcode.read(recorded, t.LIBRARY))\n")
-    path = os.pathsep.join([str(ROOT), str(ROOT / "tests")])
     outputs = {subprocess.run([sys.executable, "-c", script], check=True, capture_output=True,
-                              env={**os.environ, "PYTHONPATH": path, "PYTHONHASHSEED": seed}).stdout
-               for seed in ("0", "1", "2")}
-    assert len(outputs) == 1 and len(next(iter(outputs))) > 10_000
+                              env={**os.environ, "PYTHONHASHSEED": seed}).stdout for seed in ("0", "1", "2")}
+    assert len(outputs) == 1 and len(outputs.pop()) > 10_000
