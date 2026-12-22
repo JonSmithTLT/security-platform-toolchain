@@ -86,6 +86,7 @@ TOOLS = {
     "LeakSanitizer": "lsan",
     "libFuzzer": "libfuzzer",
 }
+SANITIZERS = set(TOOLS.values()) - {"libfuzzer"}
 
 # One word for each kind of failure, so that a fuzz log and a replay log of one bug agree. First match wins.
 KINDS = tuple(
@@ -391,6 +392,7 @@ _RUNTIME_PREFIX = re.compile(
     r"|(?:__(?:asan|hwasan|ubsan|tsan|msan|lsan|sanitizer|interception|cxxabiv1)|fuzzer)::"
     r"|_Unwind_|__gxx_personality_|__cxa_|__clang_call_terminate$|_*pthread_|execute_native_thread_routine$"
     r"|operator (?:new|delete)"
+    r"|(?:SignalAction|sighandler)$"  # the signal handlers of MemorySanitizer and ThreadSanitizer
 )
 _LIBC_PREFIX = re.compile(r"^(?:_*interceptor_|__libc_|__isoc\d+_|_IO_|__+)+")
 _LIBC_SUFFIX = re.compile(r"(?:_chk|_(?:sse|ssse|avx|evex|erms|unaligned)\w*)$")
@@ -690,6 +692,7 @@ class _Reader:
         self._next = 0  # the number of the next frame of the open stack
         self._heading: tuple[int, str] | None = None
         self._settled = True
+        self._skip = False
 
     def _start(self, event: Event, label: str = "crash") -> None:
         self.settle()
@@ -731,7 +734,7 @@ class _Reader:
         if event.tool == "valgrind":  # an invalid access, and then the signal it raised
             return before.tool == "valgrind" and before.crash_stacks()[:1] == stacks[:1]
         ends = re.match(r"ABRT|SIGABRT|deadly signal", event.text) is not None
-        return ends and before.tool == "ubsan" and any(_SANITIZER_END.search(line) for line in stacks[0])
+        return ends and before.tool in SANITIZERS and any(_SANITIZER_END.search(line) for line in stacks[0])
 
     def _numbered(self, line: str, number: str) -> None:
         """A line such as "#3 0x12 in load a.c:3". The program can print numbered lines too: only the next number
@@ -763,9 +766,14 @@ class _Reader:
             if frame:
                 if not STATUS_RE.match(line):
                     self.frames.append(line.strip())
-                    self._numbered(self.frames[-1], frame[1])
+                    if not self._skip:
+                        self._numbered(self.frames[-1], frame[1])
                 continue
             line = line[:MAX_LINE]
+            if self._skip:
+                self._skip = not line.startswith(("=====", "... ["))
+                if self._skip:
+                    continue
             if not line or line.isspace():
                 continue
             if self._report(number, line) or self._valgrind(number, line):
@@ -791,6 +799,12 @@ class _Reader:
                 # UBSan's own reports of a signal were always called undefined behaviour here.
                 crash_type = _crash_type(tool, "" if tool == "ubsan" else named)
                 fatal = level == "ERROR" or (tool == "msan" and bool(colon))
+                last = self.kept[-1] if self.kept else None
+                if tool == "tsan" and text.startswith("signal-unsafe call") and last and last.tool == "libfuzzer" and last.fatal:
+                    # libFuzzer handles the crash inside the program. ThreadSanitizer reports the handler's own calls of
+                    # malloc(), between the lines of libFuzzer's report.
+                    self._skip = True
+                    return True
                 self._start(Event(number, tool, crash_type, text, fatal))
                 return True
             match = SUMMARY_RE.search(line) or DEADLY_RE.search(line)

@@ -19,8 +19,9 @@ kind, top frame, source line and crash key.
   the harmless error. `triage-log` finds this out if you give it `--binary` and `--input`: `crash_key` then has no
   value, `confidence` is `low`, and `debugger` shows where the program crashed. If gdb cannot run, or with `--no-gdb`,
   this also happens when UBSan itself stopped the program, because the log alone does not say so.
-- UBSan can stop the program at its own report. GCC's ASan or libFuzzer then prints a second report about the abort.
-  It is not a second bug and is not listed.
+- A sanitizer such as UBSan or MemorySanitizer can stop the program at its own report. GCC's ASan or libFuzzer then
+  prints a second report about the abort. It is not a second bug and is not listed. Nor are ThreadSanitizer's reports
+  about what libFuzzer itself does after a crash.
 - `same_place_as` marks a UBSan report that names the same line as the main report. A division by zero in a GCC build
   with both sanitizers gives such a pair.
 - `events_total` counts all reports. At most 200 are listed, always with the main one.

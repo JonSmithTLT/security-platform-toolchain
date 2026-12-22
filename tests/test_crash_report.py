@@ -573,6 +573,66 @@ def test_libfuzzer_and_gdb_give_a_report_without_a_stack_theirs(name):
     assert report["crash_key"] == REPORTS[name]["crash_key"]
 
 
+# What libFuzzer prints after abort() in fall(), in a clang build with one of these sanitizers. Shortened.
+CRASH_IN_FALL = (
+    b"    #1 0x437482 in fuzzer::PrintStackTrace() (/src/app/h+0x437482)\n"
+    b"    #2 0x41d323 in fuzzer::Fuzzer::CrashCallback() (/src/app/h+0x41d323)\n    #3 %s\n"
+    b"    #4 0x76df2218298f  (/lib64/libpthread.so.0+0x1298f)\n    #5 0x76df2121456e in raise (/lib64/libc.so.6+0x3756e)\n"
+    b"    #6 0x76df211feee4 in abort (/lib64/libc.so.6+0x21ee4)\n    #7 0x4d3b10 in fall /src/app/h.c:9:52\n"
+    b"    #8 0x4d3afc in LLVMFuzzerTestOneInput /src/app/h.c:29:65\n\nSUMMARY: libFuzzer: deadly signal\n"
+)
+OWN_CALL = (
+    b"==================\nWARNING: ThreadSanitizer: signal-unsafe call inside of a signal (pid=7)\n"
+    b"    #0 malloc <null> (h+0x46b4a0)\n    #1 __fopen_internal <null> (libc.so.6+0x6fc0e)\n    #2 fall /src/app/h.c:9:52 (h+0x400b9f)\n\n"
+    b"SUMMARY: ThreadSanitizer: signal-unsafe call inside of a signal (/src/app/h+0x46b4a0) in malloc\n==================\n"
+)
+
+
+def test_the_handler_of_a_signal_is_not_where_the_program_failed():
+    # MemorySanitizer and ThreadSanitizer have a handler of their own below libFuzzer's.
+    head = b"==7== ERROR: libFuzzer: deadly signal\n    #0 0x467b29 in __sanitizer_print_stack_trace (/src/app/h+0x467b29)\n"
+    memory = _key(head + CRASH_IN_FALL % b"0x4c5c4d in SignalAction(int, void*, void*) msan_interceptors.cpp.o")
+    thread = _key(head + CRASH_IN_FALL % b"0x475db0 in sighandler(int, __sanitizer::__sanitizer_siginfo*, void*) <null> (h+0x475db0)")
+    assert memory == thread and (memory["kind"], memory["stacks"]) == ("abort", [["fall"]])
+
+
+def test_thread_sanitizer_reports_the_calls_of_libfuzzers_handler_and_they_are_no_errors():
+    race = LOGS["clang-tsan/race-fast-slow"]
+    log = (
+        race + b"==7== ERROR: libFuzzer: deadly signal\n" + OWN_CALL * 2
+        + b"    #0 __sanitizer_print_stack_trace <null> (h+0x4eb46e)\n"
+        + CRASH_IN_FALL % b"sighandler(int, __sanitizer::__sanitizer_siginfo*, void*) <null> (h+0x475db0)" + OWN_CALL
+    )
+    report = crash_report.parse_log(log)
+    assert [(event["tool"], event["kind"]) for event in report["events"]] == [("tsan", "data-race"), ("libfuzzer", "abort")]
+    assert report["main_event"] == 1 and report["crash_key"]["stacks"] == [["fall"]]
+    crash = report["events"][1]
+    stack = report["frames"][crash["frame_start"]: crash["frame_start"] + crash["frame_count"]]
+    assert "__sanitizer_print_stack_trace" in stack[0] and not any("malloc" in line for line in stack)
+    # Without a crash of libFuzzer it is a report about the program.
+    assert [event["kind"] for event in crash_report.parse_log(race + OWN_CALL)["events"]][1].startswith("signal-unsafe")
+
+
+def test_libfuzzer_reports_the_abort_of_memory_sanitizer_and_it_is_no_second_crash():
+    # clang's MemorySanitizer in a libFuzzer campaign.
+    log = (
+        b"==7==WARNING: MemorySanitizer: use-of-uninitialized-value\n"
+        b"    #0 0x4d3c7d in uninit /src/app/h.c:11:92\n    #1 0x4d3afc in LLVMFuzzerTestOneInput /src/app/h.c:29:65\n\n"
+        b"SUMMARY: MemorySanitizer: use-of-uninitialized-value /src/app/h.c:11:92 in uninit\nExiting\n"
+        b"==7== ERROR: libFuzzer: deadly signal\n"
+        b"    #0 0x467b29 in __sanitizer_print_stack_trace (/src/app/h+0x467b29)\n"
+        b"    #1 0x41d323 in fuzzer::Fuzzer::CrashCallback() (/src/app/h+0x41d323)\n"
+        b"    #2 0x4c5c4d in SignalAction(int, void*, void*) msan_interceptors.cpp.o\n"
+        b"    #3 0x76df2218298f  (/lib64/libpthread.so.0+0x1298f)\n    #4 0x76df211feee4 in abort (/lib64/libc.so.6+0x21ee4)\n"
+        b"    #5 0x44ee3d in __sanitizer::Die() (/src/app/h+0x44ee3d)\n"
+        b"    #6 0x4664e2 in __msan_warning_noreturn (/src/app/h+0x4664e2)\n"
+        b"    #7 0x4d3c7d in uninit /src/app/h.c:11:92\n    #8 0x4d3afc in LLVMFuzzerTestOneInput /src/app/h.c:29:65\n\n"
+    )
+    report = crash_report.parse_log(log)
+    assert [(event["tool"], event["kind"], event["fatal"]) for event in report["events"]] == [("msan", "uninitialized", True)]
+    assert report["crash_key"]["stacks"] == [["uninit"]]
+
+
 def test_valgrind_reports_a_bad_access_and_the_signal_it_raised_as_one_crash():
     assert b"Invalid read" in LOGS["valgrind/n"] and b"default action of signal 11" in LOGS["valgrind/n"]
     assert _events("valgrind/n") == [("valgrind", "invalid-access", True, None)]
