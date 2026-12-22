@@ -254,7 +254,7 @@ def test_program_info_describes_a_real_program_at_each_level(monkeypatch):
         text, = [part for part in standard["segments"] if part["name"] == ".text"]
         assert text["access"] == "r-x" and text["size"] == int(text["end"], 16) - int(text["start"], 16) + 1
         assert not {part["name"] for part in standard["segments"]} & {".comment", "EXTERNAL"}
-        found = [{"program": "relayd", "name": name, "to_program": "libvault.so", "to_address": address}
+        found = [{"program": "relayd", "name": name, "to_program": "libvault.so", "to_address": address, "method": "name"}
                  for name, address in (("vault_close", "00101470"), ("vault_open", "001013e0"),
                                        ("vault_put", "001014a0"), ("vault_commit", "00101650"))]
         assert records["brief"]["imports"] == [] and records["standard"]["imports"] == found
@@ -269,12 +269,53 @@ def test_an_import_is_matched_by_the_name_that_the_linker_uses(monkeypatch):
         handles = await opened(reader, lab)
         record = await ask(reader, "program_info", program_id=handles["app"], detail="full")
         assert record["imports"] == [
-            {"program": "app", "name": "grow", "to_program": "cxx", "to_address": "00101200"},
-            {"program": "app", "name": "plain", "to_program": "cxx", "to_address": "00101300"},
-            {"program": "app", "name": "read"}]
-    running(work, shelf(monkeypatch, app=made(imports=["read", ("grow", "_ZN5Arena4growEv"), "plain"]), cxx=made(exports=[
-        ("read", 0x101100), ("_ZNSi4readEPcl", 0x101100), ("grow", 0x101200), ("_ZN5Arena4growEv", 0x101200),
-        ("plain", 0x101300)])))
+            {"program": "app", "name": "grow", "linker_name": "_ZN5Arena4growEv", "to_program": "cxx",
+             "to_address": "00101200", "method": "name"},
+            {"program": "app", "name": "plain", "to_program": "cxx", "to_address": "00101300", "method": "name"},
+            # This C function shares its address with Arena::run, whose short name is run.
+            {"program": "app", "name": "arena_run", "to_program": "cxx", "to_address": "00101400", "method": "name"},
+            {"program": "app", "name": "read"}, {"program": "app", "name": "run"},
+            {"program": "app", "name": "gone", "linker_name": "_ZN5Arena4goneEv"}]
+        assert record["unknown"] == [{"fact": "imports", "reason": "library_not_open", "program": "app"}]
+    running(work, shelf(monkeypatch, app=made(imports=[
+        "read", ("grow", "_ZN5Arena4growEv"), "plain", "arena_run", "run", ("gone", "_ZN5Arena4goneEv")]), cxx=made(exports=[
+            ("read", 0x101100), ("_ZNSi4readEPcl", 0x101100), ("grow", 0x101200), ("_ZN5Arena4growEv", 0x101200),
+            ("plain", 0x101300), ("arena_run", 0x101400), ("_ZN5Arena3runEi", 0x101400), ("run", 0x101400)])))
+
+
+def test_an_executable_is_only_a_candidate_for_an_import(monkeypatch):
+    """Upstream lists every global symbol of an executable, also those that no library can use."""
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        record = await ask(reader, "program_info", program_id=handles["plugin.so"], detail="full")
+        assert record["imports"] == [
+            {"program": "plugin.so", "name": "both", "to_program": "tool", "to_address": "00101200", "method": "name",
+             "is_candidate": True},
+            {"program": "plugin.so", "name": "helper", "to_program": "tool", "to_address": "00101300", "method": "name",
+             "is_candidate": True},
+            {"program": "plugin.so", "name": "both", "to_program": "lib.so", "to_address": "00101100", "method": "name"}]
+        # So helper is not found, and the one library that defines both is not ambiguous.
+        assert record["searched"][0]["imports_found"] == 1
+        assert record["unknown"] == [{"fact": "imports", "reason": "library_not_open", "program": "plugin.so"}]
+    tool = made(exports=[("_start", 0x101000), ("both", 0x101200), ("helper", 0x101300)])
+    running(work, shelf(monkeypatch, plugin_so=made(imports=["both", "helper"]), tool=tool,
+                        lib_so=made(exports=[("both", 0x101100)])))
+
+
+def test_a_library_that_was_not_read_is_not_called_closed(monkeypatch):
+    async def work(reader, lab):
+        handles = await opened(reader, lab)
+        lab.broken["/v2/lib.so", "exports"] = BROKEN
+        record = await ask(reader, "program_info", program_id=handles["app"])
+        assert record["unknown"] == [{"fact": "program", "reason": "upstream_error", "program": "lib.so"},
+                                     {"fact": "imports", "reason": "not_read", "program": "app"}]
+        lab.broken.clear()
+        lab.slow["/v2/lib.so", "list_program_items"] = 21
+        first, second = await pages(reader, "program_info", program_id=handles["app"])
+        assert [reasons({"records": [record]}) for record in (first, second)] == [
+            [("items", "time_budget"), ("imports", "not_read")], []]
+        assert second["imports"][0]["to_program"] == "lib.so"
+    running(work, shelf(monkeypatch, app=made(imports=["open"]), lib_so=made(exports=[("open", 0x101100)])))
 
 
 def test_an_import_that_several_programs_define_gives_all_of_them(monkeypatch):
@@ -282,15 +323,25 @@ def test_an_import_that_several_programs_define_gives_all_of_them(monkeypatch):
         handles = await opened(reader, lab)
         record = await ask(reader, "program_info", program_id=handles["app"])
         assert [(row["name"], row["to_program"], row.get("to_address")) for row in record["imports"]] == [
-            ("open", "one", "00101100"), ("open", "two", "00101200"), ("shade", "two", None)]
+            ("open", "one", "00101100"), ("open", "two", "00101200"), ("shade", "two", None), ("part", "two", None),
+            ("twice", "two", None)]
         # The place of shade is in two loaded blocks, so upstream's bare address does not say which one it is.
+        # One program can define two versions of twice.
         assert record["unknown"] == [
             {"fact": "to_address", "reason": "ambiguous_space", "subject": "shade", "program": "two"},
-            {"fact": "imports", "reason": "ambiguous_name", "subject": "open", "program": "app"}]
-        assert record["searched"][0]["imports_found"] == 2
+            {"fact": "to_address", "reason": "ambiguous_space", "subject": "part", "program": "two"},
+            {"fact": "to_address", "reason": "ambiguous_name", "subject": "twice", "program": "two"},
+            {"fact": "imports", "reason": "ambiguous_name", "subject": "open", "program": "app"},
+            {"fact": "imports", "reason": "library_not_open", "program": "app"}]
+        assert record["searched"][0]["imports_found"] == 4 and record["searched"][2]["exports"] == 5
     overlay = [block(".text", 0x101000, 0x1000), block(".low", 0x200000, 0x100), block(".high", 0x200000, 0x100)]
-    running(work, shelf(monkeypatch, app=made(imports=["open", "shade"]), one=made(exports=[("open", 0x101100)]),
-                        two=made(exports=[("open", 0x101200), ("shade", 0x200010)], segments=overlay)))
+    two = made(segments=overlay, exports=[
+        ("open", 0x101200), ("shade", 0x200010), ("twice", 0x101300), ("twice", 0x101400), ("twice@@V2", 0x101400),
+        # The name of a version. It is no function.
+        ("V2", 0)])
+    two.exports.append({"name": "part", "address": ".high::00200020"})
+    running(work, shelf(monkeypatch, app=made(imports=["open", "shade", "part", "twice", "V2"]),
+                        one=made(exports=[("open", 0x101100)]), two=two))
 
 
 def test_a_long_list_of_imports_and_segments_is_paged(monkeypatch):

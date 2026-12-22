@@ -358,7 +358,11 @@ with the new number. A search that stopped at its limit is not compared.
 - **An import is matched to a program that exports the name.** Upstream
   lists an exported C++ function by its linker name and again by its short
   name. Only the linker name counts, so the C function `read` is not taken
-  for a method `read`.
+  for a method `read`. A C function that shares its address with a method
+  still counts, unless it has the short name of that method.
+- **The exports of an executable are only candidates.** With a symbol
+  table upstream lists every global symbol of it. Such a program lists
+  `_start`, and a library does not.
 - **The list of exports also gives other names of a function.** An address
   in it has no address space. So a name counts only if one loaded block
   has that address. The names of symbol versions are at address 0 and do

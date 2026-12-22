@@ -318,16 +318,33 @@ How to read each answer:
 
 It gives the image base, the processor (`language`), the counts, the
 limits of this session and the loaded segments. `access` is `r-x` for
-code. The list `imports` has each import that another open program defines:
+code. After loading, `.got` can be shown as `r--`, although the file says
+that it is writable. The list `imports` has each imported function that
+another open program defines:
 
 ```json
-{"program": "relayd", "name": "vault_open", "to_program": "libvault.so", "to_address": "001013e0"}
+{"program": "relayd", "name": "vault_open", "to_program": "libvault.so", "method": "name", "to_address": "001013e0"}
 ```
 
-**An import that no open program defines gives `library_not_open`.** Open
-that library too. Ghidra's list does not say which library an import comes
-from. So the match is by name only. If two open programs define the name,
-you get both and `ambiguous_name`.
+**The match is by name only.** Ghidra's list does not say which library an
+import comes from.
+
+- **`library_not_open`** in `unknown` means that no open library defines
+  some imports. `full` lists them, without `to_program`. Open their
+  library too. With `not_read`, an open program could not be read, and it
+  may be the one.
+- **`is_candidate`** marks a program that is an executable. For it Ghidra
+  lists every global function, also those that no library can use. So this
+  import does not count as found.
+- **`ambiguous_name`** means that two open libraries define the name, and
+  you get both. Or one library has two versions of it, and then
+  `to_address` is missing.
+- **`linker_name`** is there for C++. It has the class and the types.
+- **Imported data, such as `stderr`, is not in the list.**
+
+The counts differ on purpose. `listed_function_count` is what
+`find_function` can search: the functions and the imports.
+`function_count` also has Ghidra's placeholders for the imports.
 
 #### find_function
 

@@ -61,18 +61,29 @@ async def _ground(call, handle):
 
 
 async def _exports(call, handle):
-    """Return the addresses by the name that the linker uses, and the Blocks, or None."""
+    """Return the addresses by the name that the linker uses, the Blocks and if they are candidates only, or None."""
     exports, blocks = await _listed(call, handle, "exports"), await call.blocks(handle)
     if exports is None or blocks is None:
         return None
-    # Upstream lists a C++ function by its linker name, such as _ZNSi4readEPcl, and again as read.
-    # An import of the C function read is not this one.
-    mangled = {item["address"] for item in exports if item["name"].startswith("_Z")}
-    names = defaultdict(set)
+    linker, names = defaultdict(list), defaultdict(set)
     for item in exports:
-        if item["name"].startswith("_Z") or item["address"] not in mangled:
-            names[item["name"]].add(int(item["address"], 16))
-    return names, blocks
+        if item["name"].startswith("_Z"):
+            linker[item["address"]].append(item["name"])
+    for item in exports:
+        name, address = item["name"], item["address"]
+        # Upstream lists a C++ function by its linker name, such as _ZNSi4readEPcl, and again as read.
+        # An import of the C function read is not this one.
+        short = any(f"{len(name)}{name}" in other for other in linker[address])
+        # The name of a symbol version is listed too, at address 0.
+        if not short and (":" in address or blocks.loaded_at(int(address, 16))):
+            names[name].add(address)
+    # For an executable with a symbol table upstream lists every global symbol, not only what it exports.
+    return names, blocks, "_start" in names
+
+
+def _import(label, item):
+    linker = item.get("original_imported_name")
+    return {"program": label, "name": item["name"], **({} if linker is None else {"linker_name": linker})}
 
 
 async def _program_info(call, *, program_id, detail="standard", cursor=None):
@@ -90,30 +101,36 @@ async def _program_info(call, *, program_id, detail="standard", cursor=None):
          "access": "".join(flag[0] if block[flag] else "-" for flag in ("readable", "writable", "executable")
                            ).replace("e", "x"),
          **({} if block["initialized"] else {"initialized": False})} for block in ground[1].loaded]
-    links, linked, searched = [], Counter(), []
+    links, found, searched, unread = [], Counter(), [], False
     for other in call.opened:
         if other == program_id:
             continue
         name, exported = await call.program(other), await call.attempt(other, _exports)
-        names, blocks = exported or ({}, None)
+        unread = unread or exported is None
+        names, blocks, candidate = exported or ({}, None, False)
         searched.append({"program": name, "exports": len(names)})
         for item in imports or ():
             places = names.get(item.get("original_imported_name", item["name"]), ())
             if not places:
                 continue
-            linked[item["address"]] += 1
-            link = {"program": label, "name": item["name"], "to_program": name}
-            if len(places) == 1 and blocks.loaded_at(*places) == 1:
-                link["to_address"] = f"{min(places):08x}"
-            else:
+            found[item["address"]] += not candidate
+            link = {**_import(label, item), "to_program": name, "method": "name"}
+            address = min(places)
+            if len(places) > 1:
+                # Such as two versions of one symbol.
+                call.miss("to_address", "ambiguous_name", subject=item["name"], program=name)
+            elif ":" in address or blocks.loaded_at(int(address, 16)) > 1:
                 call.miss("to_address", "ambiguous_space", subject=item["name"], program=name)
-            links.append(link)
+            else:
+                link["to_address"] = address
+            links.append({**link, "is_candidate": True} if candidate else link)
     for item in imports or ():
-        if linked[item["address"]] > 1:
+        if found[item["address"]] > 1:
             call.miss("imports", "ambiguous_name", subject=item["name"], program=label)
-    rest = [{"program": label, "name": item["name"]} for item in imports or () if not linked[item["address"]]]
-    if rest:
-        call.miss("imports", "library_not_open", program=label)
+    if any(not found[item["address"]] for item in imports or ()):
+        # The program that was not read may define them.
+        call.miss("imports", "not_read" if unread else "library_not_open", program=label)
+    rest = [_import(label, item) for item in imports or () if item["address"] not in found]
     levels = {"brief": [], "standard": segments + links, "full": segments + links + rest}
     lines = levels[detail]
     shown, more = page("program_info", _asked(cursor, program_id=program_id, detail=detail), lines,
@@ -122,7 +139,7 @@ async def _program_info(call, *, program_id, detail="standard", cursor=None):
         info["segments"] = [line for line in shown if "access" in line]
     left_out = {"segments": 0 if "segments" in info else len(segments),
                 "imports": {"brief": len(links) + len(rest), "standard": len(rest), "full": 0}[detail]}
-    searched.insert(0, {"program": label, "imports": len(imports or ()), "imports_found": len(linked),
+    searched.insert(0, {"program": label, "imports": len(imports or ()), "imports_found": sum(map(bool, found.values())),
                         "not_loaded": [] if ground is None else ground[1].dropped, **_left_out(left_out)})
     return {"rows": [info], "searched": searched, "more": more,
             "imports": [line for line in shown if "access" not in line]}
@@ -489,9 +506,10 @@ _COUNTS = {"type": "object", "additionalProperties": _POSITIVE}
 _OTHER = _optional(["name"], id=_TEXT, name=_TEXT)
 TOOLS = {
     "program_info": Tool(
-        "Describe one open program: image base, processor, segments, counts, session limits, and which imports "
-        "the other open programs define. brief has base, counts and limits, standard adds segments and found "
-        "imports, full adds the other imports.",
+        "Describe one open program: image base, processor, segments, counts, session limits, and which imported "
+        "functions the other open programs define, by name only. brief has base, counts and limits, standard adds "
+        "segments and found imports, full adds the other imports. is_candidate: that program is an executable and "
+        "may not export the name.",
         "program", {"program_id": HANDLE, "detail": _detail("standard"), "cursor": CURSOR}, ("detail", "cursor"),
         row(["function_count", "listed_function_count", "import_count", "limits"], image_base=_TEXT, language=_TEXT,
             compiler=_TEXT, function_count=_NUMBER, listed_function_count=_NUMBER, import_count=_NUMBER,
@@ -501,7 +519,8 @@ TOOLS = {
                 access={"type": "string", "pattern": "^[r-][w-][x-]$"}, initialized={"const": False})}),
         row([], imports=_NUMBER, imports_found=_NUMBER, exports=_NUMBER, not_loaded={"type": "array", "items": _TEXT},
             left_out=_COUNTS),
-        {"imports": row(["name"], name=_TEXT, to_program=_TEXT, to_address=_TEXT)}, _program_info),
+        {"imports": row(["name"], name=_TEXT, linker_name=_TEXT, to_program=_TEXT, to_address=_TEXT,
+                        method={"const": "name"}, is_candidate=_MARK)}, _program_info),
     "find_function": Tool(
         "Find functions by name in open programs. contains and prefix ignore case, exact does not. "
         "A name has no class or namespace: search run, not A::run. brief gives id, name and reference count, "
