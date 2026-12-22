@@ -118,7 +118,7 @@ def _copy(source, target, properties):
 
 @contextmanager
 def _stoppable():
-    """Let a stop signal end the copy at once. The caller then deletes what is there."""
+    """Let a stop signal end prepare() at once. The caller then deletes what is there."""
     def stop(*_):
         raise KeyboardInterrupt
 
@@ -129,6 +129,7 @@ def _stoppable():
         signal.signal(signal.SIGTERM, before)
 
 
+@_stoppable()
 def prepare(directory, home):
     """Copy the project in `directory` into the private folder `home`, or refuse it. Return the Project.
 
@@ -160,23 +161,22 @@ def prepare(directory, home):
     if free < needed:
         _refuse("NO_ROOM_FOR_COPY", f"The start needs {needed >> 20} MiB in /tmp, and {free >> 20} MiB are free.")
     digest, changed = hashlib.sha256(), "The project changed while it was copied. Close it in Ghidra first."
-    with _stoppable():
-        folder = home / FOLDER
-        folder.mkdir()
-        try:
-            for path, state in files.items():
-                if state is None:
-                    (folder / path).mkdir()
-                else:
-                    line = f"{_copy(directory / path, folder / path, path == properties)}  {path}\n"
-                    digest.update(os.fsencode(line))
-            same = _files(directory, name) == files and _find(directory) == name
-        except PermissionError:
-            _refuse("PROJECT_UNREADABLE", "The reader's user may not read every file of the project.")
-        except FileNotFoundError:
-            _refuse("PROJECT_CHANGED", changed)
-        except OSError:
-            _refuse("COPY_FAILED", "The project could not be copied to /tmp.")
+    folder = home / FOLDER
+    folder.mkdir()
+    try:
+        for path, state in files.items():
+            if state is None:
+                (folder / path).mkdir()
+            else:
+                line = f"{_copy(directory / path, folder / path, path == properties)}  {path}\n"
+                digest.update(os.fsencode(line))
+        same = _files(directory, name) == files and _find(directory) == name
+    except PermissionError:
+        _refuse("PROJECT_UNREADABLE", "The reader's user may not read every file of the project.")
+    except FileNotFoundError:
+        _refuse("PROJECT_CHANGED", changed)
+    except OSError:
+        _refuse("COPY_FAILED", "The project could not be copied to /tmp.")
     if not same:
         _refuse("PROJECT_CHANGED", changed)
     return Project(name, folder, digest.hexdigest())

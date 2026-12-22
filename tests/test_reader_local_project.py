@@ -244,7 +244,7 @@ def arguments(*request):
     return parser.parse_args(request)
 
 
-@pytest.mark.parametrize("moment", ["copy", "session"])
+@pytest.mark.parametrize("moment", ["look", "copy", "session"])
 def test_a_stopped_session_leaves_no_copy(moment, project, home, monkeypatch):
     copies = []
 
@@ -265,13 +265,14 @@ def test_a_stopped_session_leaves_no_copy(moment, project, home, monkeypatch):
         async def __aexit__(self, *_):
             pass
 
-    if moment == "copy":
-        monkeypatch.setattr(local_project, "_copy", lambda *_: stop() or pytest.fail("the copy went on"))
+    if moment != "session":
+        step = {"look": "_on_server", "copy": "_copy"}[moment]
+        monkeypatch.setattr(local_project, step, lambda *_: stop() or pytest.fail("the start went on"))
     monkeypatch.setattr(service.transport, "connected", Backend)
     before = signal.getsignal(signal.SIGTERM)
     with pytest.raises((asyncio.CancelledError, KeyboardInterrupt)):
         asyncio.run(service.run(home, arguments("mcp", "--research", "--local-project", str(project))))
-    assert copies == [True] and list(home.iterdir()) == []
+    assert copies == [moment != "look"] and list(home.iterdir()) == []
     assert signal.getsignal(signal.SIGTERM) == before
 
 

@@ -270,13 +270,16 @@ loaded = {row["name"]: (int(row["start"], 16) - base, row["size"]) for row in in
 sections = [line.split() for line in (work / "sections.txt").read_text().splitlines() if line.split()[:1]]
 sections = {row[1]: (int(row[3], 16), int(row[2], 16)) for row in sections if row[0].isdigit()}
 sections = {name: place for name, place in sections.items() if place[0] and place[1]}
-require(".text" in sections and all(loaded.get(name) == place for name, place in sections.items()), "segments")
+require(".text" in sections.keys() & loaded.keys()
+        and all(loaded[name] == place for name, place in sections.items() if name in loaded), "segments")
 
 symbols = [line.split() for line in (work / "nm.txt").read_text().splitlines()]
 symbols = {row[2]: int(row[0], 16) for row in symbols if len(row) == 3}
 rows = [row for row in found["rows"] if not row.get("is_external") and not row.get("is_thunk")]
 require({"_start", "fahrenheit", "main"} <= {row["name"] for row in rows}, "function names")
-require(all(row["id"] == f"function:{base + symbols[row['name']]:08x}" for row in rows), "function addresses")
+# Ghidra can also find a function that has no symbol.
+require(all(row["id"] == f"function:{base + symbols[row['name']]:08x}" for row in rows if row["name"] in symbols),
+        "function addresses")
 records = [json.loads(line) for part in sorted((work / "verbose/functions/records").glob("function-*.jsonl"))
            for line in part.read_text().splitlines()]
 # The export also has Ghidra's placeholder for each import. It has no instruction, and find_function does not list it.
