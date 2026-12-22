@@ -1288,7 +1288,10 @@ def _close_state_after_an_error(
             state.failed_late()
             return
         if state.stateful and state.fresh and not ran:
-            # Nothing happened: the campaign can start again, with a repaired script or target.
+            # Nothing happened: the campaign can start again, with a repaired script or target. The error can point
+            # to a record, so the records go into the artifacts first.
+            if state.doc["segments"]:
+                state.export_evidence([], reserve=_report_reserve([]), last_part=True)
             state.discard()
             return
         dropped = 0
@@ -1332,7 +1335,7 @@ def _report_after_an_error(
     refs = _evidence_refs([counts])
     if refs or (state.recording and state.doc["segments"]):
         try:
-            state.export_evidence(refs, reserve=_report_reserve([counts]))
+            state.export_evidence(refs, reserve=_report_reserve([counts]), last_part=True)
         except (ValueError, OSError) as exc:
             report["message"] += f"; the traffic records could not be copied ({exc})"
     findings = _campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}")
@@ -1464,9 +1467,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             resumed = hb.resumed = not state.fresh
             already_exhausted = state.doc["exhausted"]
             for block in state.carried:
-                print(f"--- job {block['job_id']} did not report its result ({block['reason']}): this job reports its "
-                      f"{block['failure_count']} failing cases; torn bytes {block['torn_bytes']}, damaged records "
-                      f"{block['damaged_records']} ---", file=log_stream, flush=True)
+                print(f"--- job {block['job_id']} ({block['reason']}) has {block['failure_count']} failing cases that no "
+                      f"job has reported yet: this job reports them when it ends well; torn bytes "
+                      f"{block['torn_bytes']}, damaged records {block['damaged_records']} ---", file=log_stream, flush=True)
             if state.upgraded:
                 print("--- state of an SPT without traffic records: taken over; its jobs have no records ---",
                       file=log_stream, flush=True)
@@ -1829,6 +1832,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     port=port, state_ended=state_ended)
             else:
                 _close_state_after_an_error(report, state, None, known_failures, state_ended)
+            note = state.waiting_note()
+            report["message"] += f"; {note}" if note else ""
         if report["status"] != "success":
             final_hb = {
                 **final_hb,

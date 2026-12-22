@@ -12,6 +12,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import socket
@@ -1021,6 +1022,21 @@ def test_a_clean_segment_goes_part_by_part(tmp_path, small):
     assert first["dropped"]["ranges"] == [[1, first["parts"][0]["first"] - 1]] and second["dropped"]["parts"] == 0
 
 
+def test_a_case_without_its_lead_up_no_longer_needs_its_part(tmp_path):
+    job = Job(tmp_path, "a")
+    job.case(["no reply"])
+    job.store.next_segment("reset", CLEAN)
+    doc = json.loads(json.dumps(job.store.doc))
+    job.kill()
+    assert qpr._part_levels(doc, 1000, 0)[1, 1] == qpr.FIRST_LAST
+    for ref, _is_first in qpr._failing_refs(doc):
+        ref.update(sequence="case_only", sequence_from=ref["records"][0])
+    assert qpr._part_levels(doc, 1000, 0)[1, 1] == qpr.REPORTED
+    for ref, _is_first in qpr._failing_refs(doc):
+        del ref["copy_file"], ref["copy_offset"], ref["copy_bytes"]
+    assert qpr._part_levels(doc, 1000, 0)[1, 1] == qpr.KEPT
+
+
 def test_segments_with_failures_go_too_when_there_are_too_many(tmp_path, monkeypatch):
     monkeypatch.setattr(qpr, "MAX_SEGMENTS", 5)
     job = Job(tmp_path, "a")
@@ -2012,6 +2028,48 @@ def test_a_job_with_records_off_works_as_before(command):
     assert rc == 0 and camp["recording"]["enabled"] is False and camp["recording"]["records"] == 0
     command.check_schemas("a")
     assert "evidence" not in result["findings"][0] and not (command.base / "a/results/protocol-fuzzing/raw/segments").exists()
+
+
+def test_every_refused_resume_names_the_failures_that_no_job_reported(command):
+    state = ["--state-dir", str(command.base / "state")]
+    proc = command.start("a", *state, "--max-cases", "0")
+    command.wait_for_failures(2)
+    os.kill(command.child_of(proc), signal.SIGKILL)
+    proc.kill()
+    proc.communicate()
+    for name, code, *flags in (("b", "RESUME_MISMATCH", "--resume", "--mode", "clean"), ("c", "STATE_EXISTS")):
+        rc, report, _result, _camp = command.run(name, *state, *flags)
+        assert rc == 1 and report["error_code"] == code
+        found = re.search(r"; ([0-9]+) failing cases of earlier jobs \(a\) are still unreported in (.+?);", report["message"])
+        assert int(found[1]) >= 2 and found[2] == str(command.base / "state")
+        assert "what the killed job a recorded last is not read yet; to report them, resume the" in report["message"]
+    # A job that ends in an error leaves them unreported too, and a job that ends well says nothing of the kind.
+    script = command.base / "campaign.py"
+    good = script.read_text()
+    flags = [*state, "--resume", "--max-cases", "5"]
+    (command.base / "target.py").rename(command.base / "away.py")
+    (command.base / "target.py").write_text("raise SystemExit(1)")
+    rc, report, _result, _camp = command.run("d", *flags)
+    assert rc == 1 and report["error_code"] == "TARGET_START_FAILED"
+    assert "failing cases of earlier jobs (a) are still unreported" in report["message"] and "recorded last" not in report["message"]
+    (command.base / "away.py").rename(command.base / "target.py")
+    assert script.read_text() == good
+    rc, report, _result, camp = command.run("e", *flags)
+    assert rc == 0 and "unreported" not in report["message"] and [item["job_id"] for item in camp["carried_over"]] == ["a"]
+    log = (command.base / "e/logs/protocol-fuzzing.log").read_text()
+    assert f"job a (killed) has {camp['carried_over'][0]['failure_count']} failing cases that no job has reported yet" in log
+
+
+def test_the_record_that_an_error_points_to_outlives_the_discarded_campaign(command):
+    script = command.base / "campaign.py"
+    script.write_text(script.read_text().replace("SET %d secret-request", "no number in secret-request"))
+    rc, report, _result, _camp = command.run("a", "--state-dir", str(command.base / "state"), "--max-cases", "3")
+    assert rc == 1 and report["error_code"] == "BOOFUZZ_ERROR" and "secret" not in json.dumps(report)
+    number = int(re.search(r"record ([0-9]+) of the traffic records has its message", report["message"])[1])
+    assert [path.name for path in (command.base / "state").iterdir()] == ["protocol-state.lock"]
+    path, = (command.base / "a/results/protocol-fuzzing/raw/segments").rglob("part-*.spr")
+    error, = [frame for frame in frames(path)[0] if frame.seq == number]
+    assert error.kind == qpr.ERROR and error.text().startswith("TypeError: ")
 
 
 def test_a_campaign_that_fails_before_its_first_case_can_start_again(command):

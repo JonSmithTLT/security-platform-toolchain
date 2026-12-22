@@ -761,6 +761,8 @@ def _part_levels(doc: dict[str, Any], window: int, keep_from: int) -> dict[tuple
     # A long sequence is a range of parts, marked at its two ends: a thousand cases can share a thousand parts.
     far: dict[tuple[int, int], list[int]] = {}
     for (segment_id, first, last), (start, is_first, copied) in cases.items():
+        if copied and start == first:
+            continue  # the copy is all that is left of it
         parts, firsts, lasts = places.get(segment_id, ([], [], []))
         at, behind = bisect.bisect_right(firsts, last) - 1, 0
         while at >= 0 and lasts[at] >= start:
@@ -1897,6 +1899,10 @@ class CampaignState:
         self.upgraded = False
         # Jobs whose failures this one reports for them, and this job's own block once it is known.
         self.carried: list[dict[str, Any]] = []
+        # The same jobs as soon as the state is read, for the error that a refused resume ends in. The last one can
+        # be a killed job, whose records after its last checkpoint are not read yet.
+        self._waiting: list[dict[str, Any]] = []
+        self._unread = ""
         self.block: dict[str, Any] | None = None
         # What ended() added to the unreported jobs.
         self._unreported: dict[str, Any] | None = None
@@ -1960,6 +1966,7 @@ class CampaignState:
             raise qa_tools.QAToolError("STATE_CORRUPT", f"Cannot parse {self.state_file}: {exc}") from exc
         if not isinstance(doc, dict):
             raise qa_tools.QAToolError("STATE_CORRUPT", f"Expected JSON object in {self.state_file}")
+        self._see_waiting(doc)
         if not resume:
             raise qa_tools.QAToolError("STATE_EXISTS", f"{self.state_file} already holds a campaign; pass --resume to "
                                        "continue it or use an empty --state-dir")
@@ -1980,6 +1987,32 @@ class CampaignState:
             raise qa_tools.QAToolError("STATE_CORRUPT", f"{self.state_file}: {exc}") from exc
         self._same_campaign(doc["identity"], identity)
         self.doc = doc
+
+    def _see_waiting(self, doc: dict[str, Any]) -> None:
+        try:
+            if doc.get("state_version") == STATE_VERSION:
+                check_state(doc)
+                self._waiting = list(doc["unreported"])
+                if doc["last_stop_reason"] == "running":
+                    self._waiting.append(doc["job"])
+                    self._unread = doc["job"]["job_id"]
+        except (ValueError, KeyError, TypeError):
+            pass  # load says what is wrong with it
+
+    def waiting_note(self) -> str:
+        """What every error must say while earlier jobs found failures that no job has reported: a campaign that
+        is given up, or started again elsewhere, would lose them."""
+        blocks = [block for block in self._waiting if block["failure_count"]]
+        notes = []
+        if blocks:
+            names = [qa_protocol_findings.plain_text(block["job_id"], 80) for block in blocks]
+            more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+            notes.append(f"{sum(block['failure_count'] for block in blocks)} failing cases of earlier jobs "
+                         f"({', '.join(names[:5])}{more}) are still unreported in {self.state_file.parent}")
+        if self._unread:
+            notes.append(f"what the killed job {qa_protocol_findings.plain_text(self._unread, 80)} recorded last is not read yet")
+        return ("; ".join(notes) + "; to report them, resume the campaign with the image and the options that it had"
+                if notes else "")
 
     def _same_campaign(self, saved: dict[str, Any], identity: dict[str, Any]) -> None:
         different = [f"{name} was {saved.get(name)!r} and is now {identity.get(name)!r}"
@@ -2030,6 +2063,7 @@ class CampaignState:
             self._check_copies()
         self._check_files()
         self.carried = json.loads(json.dumps(doc["unreported"]))
+        self._waiting, self._unread = self.carried, ""
         if self.lock == "held":
             for path in self.state_file.parent.iterdir():
                 if _STATE_TMP_RE.fullmatch(path.name) and not path.is_symlink() and path.is_file():
@@ -2122,7 +2156,7 @@ class CampaignState:
         if why == "limit":
             raise qa_tools.QAToolError(
                 "RECORD_LIMIT", f"The records of failing cases in {self.segments_dir} leave no room for more within "
-                f"{self.max_bytes} bytes; raise --record-max-bytes or use an empty --state-dir")
+                f"{self.max_bytes} bytes; raise --record-max-bytes")
         if why:
             raise qa_tools.QAToolError("RECORD_NO_SPACE", f"{self.state_file.parent} has {free} bytes free, and traffic "
                                        f"records need at least {floor}; free some space or pass --record off")
@@ -2254,18 +2288,21 @@ class CampaignState:
                 path()
             except OSError:
                 pass
+        self.doc.update(segments=[], case_files=[])
 
     # ---- evidence ----
 
-    def export_evidence(self, refs: list[dict[str, Any]], *, deadline: float | None = None,
-                        reserve: int = 0) -> dict[str, Any]:
+    def export_evidence(self, refs: list[dict[str, Any]], *, deadline: float | None = None, reserve: int = 0,
+                        last_part: bool = False) -> dict[str, Any]:
         """Copy the records of failing cases into the job's artifacts, first the cases, then what led to them.
 
         refs are references in order of importance. Each gets the file that holds its records, or the reason why
         there is none. The copies leave reserve bytes of the disk to the reports: a job must not lose its results
         to them, so a disk that fills up ends the copying and is no error. Returns what the campaign record says.
+
+        last_part: copy the part that the job wrote last too. It has the text of the error that ended the job.
         """
-        return _EvidenceCopier(self, deadline, reserve).run(refs)
+        return _EvidenceCopier(self, deadline, reserve).run(refs, last_part)
 
 
 class _EvidenceCopier:
@@ -2302,7 +2339,7 @@ class _EvidenceCopier:
         self._too_full = self._too_full or self._over == "no_space"
         return self._over
 
-    def run(self, refs: list[dict[str, Any]]) -> dict[str, Any]:
+    def run(self, refs: list[dict[str, Any]], last_part: bool) -> dict[str, Any]:
         cases: dict[tuple[int, int, int], list[dict[str, Any]]] = {}
         for ref in refs:
             cases.setdefault((ref["segment"], *ref["records"]), []).append(ref)
@@ -2316,6 +2353,9 @@ class _EvidenceCopier:
         # The last of what led to each case first, and all of it then, as long as the limit allows.
         for same in cases.values():
             self._sequence(same[0], copied, parts_before=1)
+        latest = self._state.doc["segments"][-1] if self._state.doc["segments"] else None
+        if last_part and latest is not None and latest["parts"]:
+            self._copy_once(latest["id"], latest["parts"][-1], copied)
         failures = [self._sequence(same[0], copied) for same in cases.values()]
         for ref in refs:
             for name in qa_protocol_findings.COPY_KEYS:
@@ -2425,14 +2465,19 @@ class _EvidenceCopier:
             parts_before -= part["last"] < ref["records"][0]
             if parts_before < 0:
                 break
-            key = (ref["segment"], part["n"])
-            if key not in copied:
-                record = self._copy_part(*key, part)
-                if record is None:
-                    break
-                copied[key] = record
+            if not self._copy_once(ref["segment"], part, copied):
+                break
             entry["copied_from"] = max(part["first"], ref["sequence_from"])
         return entry
+
+    def _copy_once(self, segment_id: int, part: dict[str, Any], copied: dict[tuple[int, int], dict[str, Any]]) -> bool:
+        key = (segment_id, part["n"])
+        if key not in copied:
+            record = self._copy_part(*key, part)
+            if record is None:
+                return False
+            copied[key] = record
+        return True
 
     def _copy_part(self, segment: int, number: int, part: dict[str, Any]) -> dict[str, Any] | None:
         source = part_path(self._state.segments_dir, segment, number)
