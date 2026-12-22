@@ -1197,7 +1197,7 @@ def build_in_image(image, out, engine="docker", source=FIXTURE):
     if Path(engine).name == "podman":
         command.append("--userns=keep-id")
     command += ["-v", f"{out}:{out}", "-w", str(out), image,
-                "build", "--", "python3.11", "-I", "-B", "stage/trace_bench.py", "compile", "--work", str(out)]
+                "build", "--", "python3.12", "-I", "-B", "stage/trace_bench.py", "compile", "--work", str(out)]
     result = subprocess.run(command, stdout=subprocess.PIPE, timeout=1800)
     if result.returncode != 0:
         # compile prints one JSON status line. Pass its reason on.

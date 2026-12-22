@@ -9,7 +9,7 @@ USER 0:0
 COPY thirdparty.sh /tmp/
 RUN bash /tmp/thirdparty.sh
 COPY requirements.txt /tmp/
-RUN python3.11 -m venv /opt/project/tools \
+RUN python3.12 -m venv /opt/project/tools \
     && /opt/project/tools/bin/pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: \
         --no-deps --require-hashes -r /tmp/requirements.txt
 

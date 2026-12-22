@@ -503,7 +503,7 @@ def _runs(recipe):
 def _choice(run):
     """The shell lines of a RUN that choose the options, followed by a line that prints them."""
     start = run.index("set -- --enablerepo=powertools") if "set -- --enablerepo" in run else run.index("found=")
-    body = run[start:].split("\n    && dnf ")[0].split("\n    && python3.11 ")[0].removesuffix(" \\")
+    body = run[start:].split("\n    && dnf ")[0].split("\n    && python3.12 ")[0].removesuffix(" \\")
     return body.replace("\\\n", "") + ' && printf "%s\\n" "$@"'
 
 
