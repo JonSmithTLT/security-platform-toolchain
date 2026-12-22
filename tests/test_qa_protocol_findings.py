@@ -163,6 +163,11 @@ def test_checks_that_differ_only_in_punctuation_stay_apart(pair):
     assert len(_groups(*((1, "set:[set.value:0]", f"{text}7") for text in pair), literals=literals)["groups"]) == 2
 
 
+def test_case_and_the_punctuation_before_a_value_do_not_make_another_rule():
+    texts = ("Status != 200: ", "status != 200", "status != 200 (")
+    assert len({qpf.classify(text, (text,))[0] for text in texts}) == 1
+
+
 def test_plain_names_have_no_digest():
     for text, rule in (("No reply", "check-no-reply"), ("internal error reply: ", "check-internal-error-reply")):
         assert qpf.classify(text, (text,))[0] == rule

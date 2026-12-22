@@ -123,7 +123,9 @@ def classify(description: str, literals: tuple[str, ...]) -> tuple[str, str]:
             # A slug that lost more than spaces and case gets a digest: "status != 200" is not "status == 200".
             plain = check.isascii() and re.fullmatch(r"[a-z0-9 ]+", check.lower()) is not None
             if not plain or len(slug) > RULE_SLUG_CHARS or len(literal) > CHECK_CHARS:
-                digest = hashlib.sha256(literal.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+                # The whole literal only when the name is cut: "Size != " and "size !=" are the same words.
+                words = literal if len(literal) > CHECK_CHARS else check.lower()
+                digest = hashlib.sha256(words.encode("utf-8", "surrogatepass")).hexdigest()[:8]
                 slug = f"{slug[:RULE_SLUG_CHARS]}-{digest}".replace("--", "-").strip("-")
             return f"check-{slug}", check
     return UNNAMED_RULE, UNNAMED_CHECK

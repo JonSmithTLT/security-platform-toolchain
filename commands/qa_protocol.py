@@ -1301,14 +1301,15 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
             if db_path.is_symlink():
                 raise qa_tools.QAToolError("SYMLINK_REJECTED", "Refusing symlink Boofuzz results database")
-            if summary_data:
-                try:
+            try:
+                if summary_data:
                     counts = _summary_counts(summary_data, index_start)
-                except (TypeError, ValueError) as exc:
-                    raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
-            else:
-                # Cancelled before the child wrote its summary: count what the DB holds.
-                counts = _db_counts(db_path, index_start, args.protocol, campaign_script, known_failures)
+                else:
+                    # Cancelled before the child wrote its summary: count what the DB holds.
+                    counts = _db_counts(db_path, index_start, args.protocol, campaign_script, known_failures)
+            except (TypeError, ValueError) as exc:
+                source = SUMMARY_NAME if summary_data else DB_NAME
+                raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{source} is malformed: {exc}") from exc
             test_case_count, failure_count = counts["test_case_count"], counts["failure_count"]
             failing_ids, failure_groups = counts["failing_case_ids"], counts["failure_groups"]
             if not db_path.is_file() and test_case_count > 0:
