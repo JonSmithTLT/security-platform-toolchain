@@ -21,14 +21,15 @@ from .wire import ProtocolError
 
 # base is one of:
 #   ("global",)                 offset is the absolute address
-#   ("parameter", number)       from 0
+#   ("parameter", number)       from 0, counted over the integer and pointer parameters only
 #   ("loaded", (base, offset))  the pointer saved at that place, or
 #   ("loaded", site)            the pointer that this instruction loads
 #   ("result", callee, site)    what this call returned; callee is None for an indirect call
 #   ("stack",)                  this function's own frame
 #   ("unknown",)                offset is None
 # varying: a loop or an index adds to offset. A constant inside a 4-byte index is not seen.
-# certain: False when the reply allows another reading.
+# certain: False when the reply allows another reading. True does not mean that the access always
+# happens: a pointer to one of two fields gives two certain rows.
 Access = namedtuple("Access", "site base offset width kind varying certain")
 # use is "passed", "stored" or "returned". callee and argument (from 0) are set for "passed".
 # At offset 0 the row can also mean the plain value of a parameter, a load or a result.
@@ -642,6 +643,9 @@ def _callee(op):
 
 def read(reply, memory, parameters=len(_ARGUMENTS)):
     """Result of one get_function_pcode reply. memory is the program's blocks as (first, last) addresses.
+
+    Pass only blocks that are loaded. Ghidra lists debug sections at address 0, and with those a small
+    number would look like an address.
 
     parameters is the number of parameters in the function's signature. The reply does not say it.
     Without it, a register that can carry an argument is taken to carry one, which adds readings.
