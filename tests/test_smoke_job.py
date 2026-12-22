@@ -164,6 +164,20 @@ def test_failed_validator_command_cannot_pass(tmp_path, monkeypatch):
         smoke.check("fixture", producer, producer / "out", "test-runtime")
 
 
+def test_a_wrong_verdict_from_the_validator_still_stops_the_smoke(evaluate, monkeypatch):
+    root, validation = evaluate(status="error")
+
+    def accepts(argv, *, check):
+        # This mode checks the schemas only, so it passes a job that reports an error.
+        proc = file_job("functional-eval-runner-validator", "validate", "--mode", "schemas",
+                        "--input", str(root), "--artifacts", str(validation))
+        assert proc.returncode == 0, proc.stdout
+
+    monkeypatch.setattr(smoke.subprocess, "run", accepts)
+    with pytest.raises(ValueError, match="status=success"):
+        smoke.check("eval-runner", root, validation, "test-runtime")
+
+
 def test_incomplete_checks_and_changed_report_are_rejected(evaluate):
     root, validation = evaluate()
     smoke.check("eval-runner", root, validation, "test-runtime")

@@ -66,6 +66,46 @@ def test_valid_and_invalid_reports_need_matching_evidence(tmp_path, staged):
     proof.check_validation(out, target, True)
 
 
+def test_every_proof_runs(tmp_path, monkeypatch):
+    names = ["convert", "evaluate", "diff", "documents", "validate", "helpers", "candidates", "inventory"]
+    seen = []
+    for name in names:
+        monkeypatch.setattr(proof, name, lambda run, work, name=name: seen.append(name)
+                            or {"source_path": "notes.md", "text": "sample"})
+    monkeypatch.setattr(sys, "argv", ["qualify", "--engine", "docker", "--output", str(tmp_path / "out"), "image"])
+    proof.main()
+    assert seen == names
+
+
+def test_validate_and_helpers_each_need_an_accepted_and_a_refused_report(tmp_path, monkeypatch):
+    seen = []
+
+    class Image:
+        def job(self, job_id, *args, fail=False):
+            seen.append((job_id, fail))
+            return dict(mode="job", validated_count=3, error_count=int(fail)), tmp_path
+
+        def start(self, job_id, *command, code=0, **env):
+            seen.append((job_id, bool(code)))
+            out = tmp_path / job_id
+            if not code:
+                result = {"schema_version": "1.0.0", "tool": "sample", "findings": []}
+                (out / "job-report.json").write_text(json.dumps(
+                    dict(job_id=job_id, tool="sample", status="success", results=result)))
+                (out / "manifest.json").write_text(json.dumps({"artifacts": [
+                    {"path": "job-report.json"}, {"path": "results/sample/tool-result.json"}]}))
+            return subprocess.CompletedProcess(command, code, b"", b"'finished' is not one of")
+
+    monkeypatch.setattr(proof, "check_validation", lambda out, target, bad: seen.append((target, bad)))
+    proof.validate(Image(), tmp_path)
+    proof.helpers(Image(), tmp_path)
+    assert seen == [
+        ("report-valid", False), ("/work/reports/valid/job-report.json", False),
+        ("report-invalid", True), ("/work/reports/invalid/job-report.json", True),
+        ("whole", False), ("whole-bad", True), ("helpers", False), ("helpers-bad", True),
+    ]
+
+
 @pytest.mark.parametrize("engine", ["docker", "podman"])
 def test_jobs_run_offline_as_the_caller_and_need_their_own_report(tmp_path, monkeypatch, engine):
     seen = []

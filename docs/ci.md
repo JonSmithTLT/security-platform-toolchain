@@ -81,7 +81,8 @@ with networking disabled and a read-only copy of the job files:
 [report checks](tasks/file-validation.md) on a valid and an invalid report,
 [name lookup](tasks/file-candidates.md) and [file inventory](tasks/file-inventory.md).
 Each has a passing case and a case that must fail. The image's own report
-and manifest commands are checked the same way.
+and manifest commands are checked the same way. The base image's report
+command must also refuse an invalid report.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,

@@ -167,7 +167,10 @@ def check_validation(root, output, job_id, name):
 
 
 def check_job(name, root, output):
-    """Check the evidence again, without relying on the validator's own verdict."""
+    """Read the evidence again for identity, status, checksums, fixture facts and coverage.
+
+    Only the validate job checks the files against their schemas.
+    """
     job_id = f"functional-{name}"
     check_manifest(root, job_id)
     status = "failure" if name in EXPECTED_FAILURES else "success"
