@@ -116,6 +116,7 @@ def test_same_inputs_give_the_same_bytes_and_readable_files(folder, uv, monkeypa
         assert "--only-binary :all:" in text and f"--exclude-newer {locks.CUTOFF}" in text
         assert "--python-platform x86_64-manylinux_2_28" in text and "--python-version 3.12.16" in text
         assert "--no-config" in command and "--default-index https://pypi.org/simple" in text
+        assert ("--no-deps" in command) == ("pylock.toml" in command)
 
     # A Windows checkout has CRLF inputs and old locks. The result must not change.
     for path in folder.iterdir():
@@ -143,6 +144,39 @@ def test_failures_name_every_group_and_keep_the_old_files(folder, uv):
         locks.lock_folder(tool, "3.12", folder)
     assert "alpha.in: uv failed\nmissing has no usable wheels" in str(error.value) and "omega.in" in str(error.value)
     assert written(folder) == before
+
+
+def test_wheels_for_other_pins_are_refused(folder, uv, monkeypatch):
+    answer = subprocess.run
+
+    def other(command, **options):
+        result = answer(command, **options)
+        if "pylock.toml" in command:
+            result.stdout = result.stdout.replace('version = "1.5"', 'version = "1.4"')
+        return result
+
+    monkeypatch.setattr(subprocess, "run", other)
+    with pytest.raises(locks.Problem, match="alpha: uv listed wheels for other pins\nomega: uv listed"):
+        locks.lock_folder(uv[0], "3.12", folder)
+    assert not list(folder.glob("*.lock"))
+
+
+def test_a_group_without_pins_is_refused(folder, uv):
+    (folder / "omega.in").write_text("# nothing yet\n")
+    with pytest.raises(locks.Problem, match="omega: no pins"):
+        locks.lock_folder(uv[0], "3.12", folder)
+
+
+@pytest.mark.parametrize(("system", "machine"), [("win32", "AMD64"), ("linux", "aarch64")])
+def test_another_host_is_refused_before_the_download(folder, monkeypatch, system, machine, capsys):
+    def download(*_, **__):
+        raise AssertionError("the host check must come first")
+
+    monkeypatch.setattr(locks.urllib.request, "urlopen", download)
+    monkeypatch.setattr(locks.sys, "platform", system)
+    monkeypatch.setattr(locks.platform, "machine", lambda: machine)
+    assert locks.main(["--requirements", str(folder.parent), "--python", "3.12"]) == 1
+    assert "use Linux x86-64 to resolve" in capsys.readouterr().err
 
 
 def test_a_later_cutoff_for_a_security_fix_is_passed_on_and_recorded(folder, uv, monkeypatch):
@@ -177,6 +211,9 @@ def test_a_later_cutoff_for_a_package_that_no_group_pins_is_refused_before_writi
     ("ledger", "alpha/beta-1.5-py3-none-any", "alpha/beta-1.5-cp311-cp311-manylinux_2_17_x86_64", "does not fit"),
     ("ledger", f"{digest('beta-1.5-py3-none-any.whl')}  omega/beta-1.5-py3-none-any.whl\n", "", "differ for omega/beta"),
     ("ledger", f"{digest('beta-1.5-py3-none-any.whl')}  omega/", "0  omega/", "expected SHA-256"),
+    ("ledger", "  omega/beta-1.5-py3-none-any.whl\n",
+     f"  omega/beta-1.5-py3-none-any.whl\n{'0' * 64}  omega/beta-1.5-py3-none-manylinux1_x86_64.whl\n",
+     "two wheels for omega/beta"),
     ("ledger", "  omega/beta-1.5", "  aaa/beta-1.5", "not sorted"),
     ("ledger", digest(RELEASES["zeta"][1][0]), "0" * 64, "py312/alpha.lock does not match its rows"),
     ("ledger", *RELEASES["zeta"][1][:2], "alpha.lock does not match its rows"),

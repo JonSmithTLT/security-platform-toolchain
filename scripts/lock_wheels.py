@@ -73,7 +73,7 @@ def decode(data, label):
 
 
 def target_tags(python):
-    """Every tag that pip accepts for the target, best first."""
+    """Every manylinux and any tag that pip accepts for the target, best first. pip also accepts linux_x86_64."""
     minor = int(python.split(".")[1])
     versions = [f"py3{minor}", "py3", *(f"py3{old}" for old in range(minor - 1, -1, -1))]
     tags = [f"cp3{minor}-{abi}-{name}" for abi in (f"cp3{minor}", "abi3", "none") for name in PLATFORMS]
