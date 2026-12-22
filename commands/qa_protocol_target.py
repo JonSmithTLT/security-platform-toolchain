@@ -264,6 +264,11 @@ def remove(container: str, volumes: list[str]) -> None:
         docker("volume", "rm", *left)
 
 
+def stop_fuzzer(container: str, seconds: int) -> None:
+    """End a session whose host command is gone or failed: what it found is only in the report that it still has to write."""
+    docker("stop", "-t", str(seconds), container, limit=seconds + QUICK_SECONDS, ok=False)
+
+
 def own_containers(lock: str = "", token: str = "[0-9a-f]{8}") -> list[tuple[str, dict[str, Any]]]:
     """(role, facts) of the containers that SPT made, in the order in which they are removed.
 
@@ -305,8 +310,7 @@ def cleanup(job: str = "") -> list[str]:
                 continue
             try:
                 if role == "fuzzer" and facts["State"]["Running"]:
-                    # It ends without its command, but what it found is only in the report that it still has to write.
-                    docker("stop", "-t", str(CANCEL_MARGIN_SECONDS), facts["Id"], limit=CANCEL_MARGIN_SECONDS + QUICK_SECONDS, ok=False)
+                    stop_fuzzer(facts["Id"], CANCEL_MARGIN_SECONDS)
                 if lock.is_file():
                     output_end(facts["Id"], lock.parent / f"log-left-{role}.txt")
                     _add_line(lock.parent / handshake.STARTS_NAME, event="removed_after_a_kill", role=role,
@@ -615,6 +619,9 @@ class Runner:
         try:
             wait_for_engine()
             found = facts_of(self.ids["fuzzer"]) if "fuzzer" in self.waits else None
+            if found is not None and found["State"]["Running"]:
+                stop_fuzzer(self.ids["fuzzer"], self.args.target_stop_seconds + CANCEL_MARGIN_SECONDS)
+                found = facts_of(self.ids["fuzzer"])
             if found is not None:
                 code = found["State"]["ExitCode"]
                 how = "out of memory" if found["State"]["OOMKilled"] else f"exit code {code}"
@@ -680,7 +687,7 @@ class Runner:
             "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
         }).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
         results = self.artifacts / "results/protocol-fuzzing"
-        for place in (results.parent, results, results / "raw", results / "raw/target"):
+        for place in (results.parent, results, results / "raw", results / "raw/target", self.artifacts / "manifest.json"):
             if place.is_symlink():  # the campaign's script or the target can have made it, and it can lead anywhere
                 raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink {place}")
         (results / "raw").mkdir(parents=True, exist_ok=True)

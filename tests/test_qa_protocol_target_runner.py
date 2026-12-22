@@ -712,7 +712,8 @@ def test_a_reader_that_is_gone_changes_nothing(bench, play, code):
     assert bench.left() == [] and not bench.private.exists()
 
 
-@pytest.mark.parametrize("place", ["results", "results/protocol-fuzzing", "results/protocol-fuzzing/raw", "results/protocol-fuzzing/raw/target"])
+@pytest.mark.parametrize("place", ["results", "results/protocol-fuzzing", "results/protocol-fuzzing/raw", "results/protocol-fuzzing/raw/target",
+                                   "manifest.json", "job-report.json"])
 def test_a_symlink_that_a_dead_fuzzer_left_is_not_followed(bench, tmp_path, capfd, place):
     users = tmp_path / "users"
     for name in ("target", "raw/target", "protocol-fuzzing/raw/target"):
@@ -727,7 +728,7 @@ os.kill(os.getpid(), 9)
 '''
     assert bench.run(play, "--heartbeat-file", str(tmp_path / "hb")) == 1
     said = capfd.readouterr().err
-    assert sorted(users.rglob("*")) == before and "FUZZER_DIED" in said and "Refusing symlink" in said and str(bench.private) in said
+    assert sorted(users.rglob("*")) == before and "FUZZER_DIED" in said and "symlink" in said and str(bench.private) in said
     assert json.loads((tmp_path / "hb").read_text().splitlines()[-1])["error_code"] == "FUZZER_DIED" and bench.left() == []
 
 
@@ -747,6 +748,20 @@ def test_an_error_of_the_host_command_does_not_replace_the_fuzzers_report(bench,
     monkeypatch.setattr(qpt.Runner, "serve", _then_fails)
     assert bench.run(GO_ON) == 1
     assert bench.report()["starts"] == 3 and "docker inspect did not end" in capfd.readouterr().err and bench.left() == []
+
+
+def test_a_host_command_that_fails_lets_the_fuzzer_report_first(bench, monkeypatch, capfd):
+    answer = qpt.Runner.answer
+
+    def _then_the_disk_is_full(self, request):
+        answer(self, request)
+        while not (bench.home / "ready").exists():
+            time.sleep(0.01)
+        raise OSError("no space left")
+
+    monkeypatch.setattr(qpt.Runner, "answer", _then_the_disk_is_full)
+    assert bench.run(STOP_ON_TERM + "time.sleep(0.3)\nreport()\n") == 1
+    assert bench.report()["starts"] == 1 and "TARGET_RUNNER_FAILED: OSError: no space left" in capfd.readouterr().err and bench.left() == []
 
 
 def test_an_engine_that_answers_strangely_leaves_nothing(bench, monkeypatch):
