@@ -268,6 +268,9 @@ def cleanup(job: str = "") -> list[str]:
             if held:
                 continue
             try:
+                if role == "fuzzer" and facts["State"]["Running"]:
+                    # It ends without its command, but what it found is only in the report that it still has to write.
+                    docker("stop", "-t", str(CANCEL_MARGIN_SECONDS), facts["Id"], limit=CANCEL_MARGIN_SECONDS + QUICK_SECONDS, ok=False)
                 if lock.is_file():
                     output_end(facts["Id"], lock.parent / f"log-left-{role}.txt")
                     _add_line(lock.parent / handshake.STARTS_NAME, event="removed_after_a_kill", role=role,

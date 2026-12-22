@@ -174,6 +174,10 @@ elif args[0] == "wait":
         time.sleep(0.01)
 elif args[0] == "logs":
     sys.stdout.write(plan.get("output", "output\n"))
+elif args[0] == "stop" and (C / args[-1] / "pid").exists():
+    os.kill(int((C / args[-1] / "pid").read_text()), signal.SIGTERM)
+    while not (C / args[-1] / "exit").exists():
+        time.sleep(0.01)
 elif args[0] == "stop":
     ended(args[-1], plan.get("stop_exit", 143), OOMKilled=plan.get("stop_oom", False))
 elif args[0] == "kill":
@@ -880,8 +884,9 @@ def test_a_container_that_cannot_be_removed_does_not_stop_the_others(bench, monk
     assert "does not remove" in capfd.readouterr().out
 
 
-def test_a_command_that_is_killed_is_cleaned_up_after(bench):
-    (bench.home / "play.py").write_text(PLAY.format(commands=str(ROOT / "commands"), body=STOP_ON_TERM), encoding="utf-8")
+def test_a_command_that_is_killed_is_cleaned_up_after_once_the_fuzzer_has_reported(bench):
+    play = PLAY.format(commands=str(ROOT / "commands"), body=STOP_ON_TERM + "time.sleep(0.5)\nreport()\n")
+    (bench.home / "play.py").write_text(play, encoding="utf-8")
     proc = subprocess.Popen([sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *bench.words()],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     while not (bench.home / "ready").exists():
@@ -890,9 +895,7 @@ def test_a_command_that_is_killed_is_cleaned_up_after(bench):
     proc.kill()
     proc.wait()
     assert len(bench.left()) == 3
-    pid = next((bench.home / "containers").glob("*/pid")).read_text()
-    assert qpt.main(["cleanup"]) == 0 and bench.left() == []
-    os.kill(int(pid), signal.SIGKILL)
+    assert qpt.main(["cleanup"]) == 0 and bench.left() == [] and bench.report()["starts"] == 1
     # What it knew of its target is still there, and the next job says so instead of writing over it.
     assert [event["event"] for event in bench.events(bench.private / "runner")] == ["start"] + ["removed_after_a_kill"] * 3
     assert bench.run("") == 1
