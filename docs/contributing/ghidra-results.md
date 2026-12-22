@@ -192,6 +192,45 @@ status, `INCONSISTENT_RESULT` for the other marks and for a reply that
 is too large. A mark inside a row is a `nested_marker` and is not asked
 again.
 
+## The research record
+
+`mcp --research` has no tools yet. Its shared parts are in place for the
+tools to come: the [record and its schemas](../../commands/ghidra_reader/research.py)
+and the [decoders](../../commands/ghidra_reader/research_routes.py) for
+the upstream reads.
+
+A research result uses the same eight top-level fields and
+`spt.tool-result/2`. Its status is only `ok` or `error`, and `ok` has
+one record:
+
+| Key | Meaning |
+|---|---|
+| `query` | The arguments of the call |
+| `basis` | `live`: read from the open program during this call |
+| `answer` | `found`; `none`, when nothing matched and nothing was skipped; or `unknown`, when nothing matched but something was skipped |
+| `programs` | The open programs this answer is about, with handle, server, repository, path and revision |
+| `rows` | What was found. Each row names its `program` from that table |
+| `searched` | For each program, what the call covered |
+| `unknown` | What the call could not learn. Each item has a `fact`, one fixed `reason` and, where it applies, a `program` and an `address` |
+| `more` | Only when there is a next page: `total`, `returned` and the complete `next` call |
+
+**Status `ok` means the record is valid, not that a list is complete.**
+Read `answer`, `unknown` and `more`. `source` is the program, or `null`
+when the answer covers several.
+
+A decoder names every key of a reply and refuses any other. Upstream
+often answers a cut or failed read as a success, for example a
+decompile that ran out of time. The decoder turns each such part into an
+item of `unknown`, so it never looks like an empty answer.
+
+`tools/list` advertises one small output schema for all research tools.
+The server checks each reply against the full schema of its tool before
+it sends the reply.
+
+## Offline checks
+
 The [decoder cases](../../tests/test_ghidra_wire.py),
-[result examples](../../tests/test_ghidra_responses.py) and
-[error cases](../../tests/test_reader_errors.py) run offline.
+[result examples](../../tests/test_ghidra_responses.py),
+[error cases](../../tests/test_reader_errors.py),
+[research decoder cases](../../tests/test_reader_research_routes.py) and
+[research record cases](../../tests/test_reader_research.py) run offline.
