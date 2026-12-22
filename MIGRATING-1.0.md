@@ -156,11 +156,11 @@ Python 3.12, and not before.
 [project image](docs/tasks/native-build.md#make-a-project-image), and in
 scripts that run inside one of these images:
 
-- **Change the command name.** The build of an unchanged project image
-  stops with `python3.11: command not found`. Build mode ends with exit
-  127 when it cannot find its command. A shell script without `set -e`
-  prints `python3.11: command not found` and goes on, so it can still end
-  with exit 0.
+- **Change the command name.** The image build stops with
+  `python3.11: command not found` if a `RUN` line still calls it. Build
+  mode ends with exit 127 when it cannot find its command. A shell script
+  without `set -e` prints `python3.11: command not found` and goes on, so
+  it can still end with exit 0.
 - **Create tool environments again** with `python3.12 -m venv`. Get
   compiled wheels for CPython 3.12: a `cp311-cp311` wheel does not
   install.
