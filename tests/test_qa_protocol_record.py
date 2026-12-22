@@ -870,6 +870,152 @@ def test_a_kill_at_any_record_after_the_target_died_keeps_the_finding(tmp_path, 
     assert seen == {3, 4}
 
 
+def _once_and_whole(path, refs):
+    """No record is in the file twice, and each reference reads back whole."""
+    found, report = frames(path)
+    # A copy starts with the header of its part, so a header can be there for more than one case.
+    seqs = [frame.seq for frame in found if frame.kind != qpr.FILE_HEADER]
+    assert len(seqs) == len(set(seqs)) and report.damaged_records == 0
+    for ref in refs:
+        first, last = ref["records"]
+        assert ref["file"] and set(range(first, last + 1)) <= {frame.seq for frame in found}, ref
+
+
+@pytest.mark.parametrize("stateful", [True, False])
+@pytest.mark.parametrize("killed", [True, False])
+def test_a_case_that_fails_a_check_and_kills_the_target_is_copied_once(tmp_path, stateful, killed):
+    if killed and not stateful:
+        pytest.skip("a job without a state directory has no next one")
+    job = Job(tmp_path, "a", stateful=stateful)
+    job.case(["no reply"])
+    job.case()
+    job.case(["no reply"])
+    job.dead()
+    name = "a"
+    if killed:
+        job.store._checkpoint()
+        job.kill()
+        later = Job(tmp_path, "b")
+        assert len(_promises_hold(tmp_path, later.store.doc)) == 5
+        later.end()
+        block, = later.state.carried
+        name, failed, lost = "b", block["failing_cases"], block["target_lost"]
+    else:
+        counts, copied = job.end()
+        failed, lost = counts["failing_cases"], counts["target_lost"]
+        assert copied["failing_cases_without_records"] == 0
+    evidence = _loss(lost, 3)
+    assert failed[1]["evidence"]["records"][0] == evidence["records"][0]
+    assert failed[1]["evidence"]["records"][1] < evidence["records"][1]
+    _once_and_whole(tmp_path / f"out-{name}/segments/cases.spr", [*(case["evidence"] for case in failed), evidence])
+    assert not list((tmp_path / f"out-{name}/segments").glob("cases-*.spr"))
+
+
+def test_the_longer_range_of_a_case_that_does_not_fit_leaves_the_shorter_one(tmp_path):
+    job = Job(tmp_path, "a", artifact_max_bytes=1200)
+    job.case(["no reply"])
+    job.dead(1)
+    for number in range(40):
+        job.wire.error = ConnectionRefusedError(errno.ECONNREFUSED, f"refused {number}")
+        with pytest.raises(ConnectionRefusedError):
+            job.conn.open()
+    counts, copied = job.end()
+    failed, lost = counts["failing_cases"][0]["evidence"], counts["target_lost"]["last_case"]["evidence"]
+    assert lost["file_omitted"] == "artifact_limit" and copied["failing_cases_without_records"] == 1
+    _once_and_whole(tmp_path / "out-a/segments/cases.spr", [failed])
+
+
+def test_a_dead_target_that_only_a_failed_job_saw_is_reported_by_the_next(tmp_path):
+    job = Job(tmp_path, "a", start=EXTERNAL)
+    job.case()
+    job.end()
+    job = Job(tmp_path, "b", start=EXTERNAL)
+    job.dead()
+    counts, _copied = job.end("error")
+    assert counts["test_case_count"] == counts["failure_count"] == 0
+    # A refused resume must name it, or the campaign is given up without it.
+    with pytest.raises(qa_tools.QAToolError) as caught:
+        Job(tmp_path, "c", resume=False)
+    assert caught.value.code == "STATE_EXISTS" and "empty --state-dir" not in str(caught.value)
+    later = Job(tmp_path, "d", run=False)
+    assert "0 failing cases and 1 lost target of earlier jobs (b)" in later.state.waiting_note()
+    later.state.release()
+    block, = later.state.carried
+    assert block["job_id"] == "b" and _loss(block["target_lost"], 1)
+
+
+def test_making_room_for_the_last_case_of_a_dead_target_shortens_what_led_to_it(tmp_path, small):
+    job = Job(tmp_path, "a", start=EXTERNAL, **small)
+    for _ in range(60):
+        job.case()
+    job.dead()
+    before = job.store.doc["retention"]["parts_dropped"]
+    # Its copy fits only when a part goes, and what led to it is all that can go.
+    job.store._max_bytes = qpr.stored_bytes(job.store.doc)
+    job.end("error")
+    doc = saved(tmp_path)
+    ref, = _promises_hold(tmp_path, doc)
+    assert doc["retention"]["parts_dropped"] > before and ref["sequence"] == "window" and "copy_file" in ref
+
+
+def _levels_from_a_middle_part(tmp_path, small):
+    job = Job(tmp_path, "a", start=EXTERNAL, **small)
+    for _ in range(60):
+        job.case()
+    job.store._checkpoint()
+    segment, = job.store.doc["segments"]
+    middle = segment["parts"][2]
+    segment["last_sent"] = {"index": 1, "name": "x", "first": middle["first"], "part": middle["n"], "offset": 1}
+    return job, segment, qpr._part_levels(job.store.doc, 1, segment["last_record"])
+
+
+def test_the_case_that_sent_data_last_is_needed_like_a_first_failure(tmp_path, small):
+    job, segment, levels = _levels_from_a_middle_part(tmp_path, small)
+    found = [levels[segment["id"], part["n"]] for part in segment["parts"]]
+    assert len(found) > 4 and found == [qpr.BEHIND] * 2 + [qpr.FIRST_LAST] * (len(found) - 3) + [qpr.KEPT]
+    job.kill()
+
+
+def test_a_short_disk_takes_all_that_it_needs_or_nothing(tmp_path, small):
+    job, segment, _levels = _levels_from_a_middle_part(tmp_path, small)
+    doc, floor, may_go = job.store.doc, 10**6, sum(part["bytes"] for part in segment["parts"][:2])
+    numbers = [(segment["id"], part["n"]) for part in segment["parts"]]
+
+    def room(free):
+        return qpr.make_room(doc, 1 << 30, 0, free=free, floor=floor, keep_from=segment["last_record"])
+
+    # The rest is what a finding needs most: it is no use to drop the two when the disk stays too full.
+    assert room(floor - may_go - 1) == ("free_space", [])
+    assert [(segment["id"], part["n"]) for part in segment["parts"]] == numbers
+    assert room(floor - may_go) == ("", numbers[:2])
+    job.kill()
+
+
+def test_a_copy_that_the_state_does_not_know_is_cut_off(tmp_path):
+    job = Job(tmp_path, "a")
+    job.case(["no reply"])
+    job.store._checkpoint()
+    job.kill()
+    path = tmp_path / "state/segments/cases-000001.spr"
+    known = path.stat().st_size
+    path.write_bytes(path.read_bytes() + b"half a case")
+    later = Job(tmp_path, "b")
+    assert path.stat().st_size == known and len(_promises_hold(tmp_path, later.store.doc)) == 2
+    later.end()
+    _fits(tmp_path, 1 << 30)
+
+
+def test_a_target_that_stays_dead_adds_nothing_to_the_failure_of_an_earlier_job(tmp_path):
+    job = Job(tmp_path, "a", start=EXTERNAL)
+    job.case(["no reply"])
+    job.end("error")
+    job = Job(tmp_path, "b", start=EXTERNAL)
+    job.dead()
+    counts, _copied = job.end()
+    failed = job.state.carried[0]["failing_cases"][0]["evidence"]
+    _once_and_whole(tmp_path / "out-b/segments/cases.spr", [failed, _loss(counts["target_lost"], 1)])
+
+
 def test_a_killed_job_counts_the_failed_connects_that_its_checkpoint_knows(tmp_path):
     job = Job(tmp_path, "a")
     job.case()
@@ -881,6 +1027,22 @@ def test_a_killed_job_counts_the_failed_connects_that_its_checkpoint_knows(tmp_p
     later = Job(tmp_path, "b", run=False)
     later.state.release()
     assert later.state.carried[0]["target_lost"]["connect_retries"] == 500
+
+
+def test_failed_connects_before_and_after_the_last_checkpoint_add_up(tmp_path):
+    job = Job(tmp_path, "a")
+    job.case()
+    job.dead(500)
+    job.store._write_fold()
+    job.store._checkpoint()
+    for _ in range(300):
+        with pytest.raises(ConnectionRefusedError):
+            job.conn.open()
+    job.store._write_fold()
+    job.kill()
+    later = Job(tmp_path, "b", run=False)
+    later.state.release()
+    assert later.state.carried[0]["target_lost"]["connect_retries"] == 800
 
 
 def test_a_job_without_records_still_says_that_its_target_died(tmp_path):
@@ -2073,9 +2235,10 @@ class Command:
     def wait_for_failures(self, count):
         self.wait_for(lambda job: job["failure_count"] >= count)
 
-    def deadly_target(self, number):
-        """A target that one case kills, without a reply that a check would call wrong."""
-        crash = f"            if number == {number}:\n                os.kill(os.getpid(), 9)\n"
+    def deadly_target(self, number, reply=""):
+        """A target that one case kills, without a reply that a check would call wrong, or after this one."""
+        answer = f"                self.wfile.write({reply.encode()!r})\n" if reply else ""
+        crash = f"            if number == {number}:\n{answer}                os.kill(os.getpid(), 9)\n"
         text = TARGET.replace("import socketserver, sys", "import os, socketserver, sys")
         (self.base / "target.py").write_text(text.replace("            self.wfile", crash + "            self.wfile"))
 
@@ -2164,6 +2327,18 @@ def test_a_target_that_dies_is_found_with_everything_that_led_to_it(command):
     assert qpf.UNREACHABLE_RULE not in [item["rule_id"] for item in result["findings"]]
 
 
+@pytest.mark.parametrize("state", [True, False])
+def test_a_case_with_a_wrong_reply_that_also_kills_the_target_is_in_both_findings(command, state):
+    command.deadly_target(9, "ERR INTERNAL secret-last\r\n")
+    flags = ["--state-dir", str(command.base / "state")] if state else []
+    rc, _report, result, camp = command.run("a", *flags, "--max-cases", "0", "--timeout", "3")
+    assert rc == 0 and camp["failure_count"] == 2 and camp["recording"]["failing_cases_without_records"] == 0
+    command.check_schemas("a")
+    _unreachable(command, "a", result, qpf.UNREACHABLE_RULE, 9)
+    copy = command.base / "a/results/protocol-fuzzing/raw/segments/cases.spr"
+    _once_and_whole(copy, [case["evidence"] for case in camp["failing_cases"]])
+
+
 def test_a_job_that_is_killed_after_its_target_died_does_not_lose_that(command):
     command.deadly_target(9)
     state = ["--state-dir", str(command.base / "state")]
@@ -2218,11 +2393,13 @@ def test_a_session_whose_run_command_died_stops_and_keeps_the_state_until_then(c
     command.wait_for_failures(1)
     child = command.child_of(proc)
     os.kill(child, signal.SIGSTOP)
-    proc.kill()
-    proc.communicate()
-    rc, report, _result, _camp = command.run("b", *state, "5")
-    assert rc == 1 and report["error_code"] == "STATE_BUSY"
-    os.kill(child, signal.SIGCONT)
+    try:
+        proc.kill()
+        proc.communicate()
+        rc, report, _result, _camp = command.run("b", *state, "5")
+        assert rc == 1 and report["error_code"] == "STATE_BUSY"
+    finally:
+        os.kill(child, signal.SIGCONT)
     deadline = time.monotonic() + 15
     while Path(f"/proc/{child}").exists() and time.monotonic() < deadline:
         time.sleep(0.05)

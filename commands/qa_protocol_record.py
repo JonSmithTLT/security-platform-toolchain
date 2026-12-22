@@ -479,11 +479,21 @@ class CaseCopies:
         self._path = part_path(segments_dir, 0, entry["n"])
         self._entry = entry
         self._fd = -1
+        # The case that was copied last, as (segment, first record), and where its copy begins.
+        self._latest: tuple[tuple[int, int], int] | None = None
         self._unsynced = False
 
     def add(self, refs: list[dict[str, Any]], records: CaseRecords) -> None:
-        """Append a case and say so in its references. When the disk does not take it, they stay as they are."""
+        """Append a case and say so in its references. When the disk does not take it, they stay as they are.
+
+        A case that failed a check and then turns out to have killed the target comes twice, with more records the
+        second time. Only those are appended then.
+        """
         entry, data = self._entry, b"".join((records.header, *records.chunks))
+        case, start = (refs[0]["segment"], refs[0]["records"][0]), entry["bytes"]
+        if self._latest is not None and self._latest[0] == case:
+            start = self._latest[1]
+        size, data = len(data), data[entry["bytes"] - start:]
         try:
             if self._fd < 0:
                 self._fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _NOFOLLOW, 0o600)
@@ -496,9 +506,10 @@ class CaseCopies:
                 os.ftruncate(self._fd, entry["bytes"])
             return
         for ref in refs:
-            ref.update(copy_file=entry["n"], copy_offset=entry["bytes"], copy_bytes=len(data))
-        entry["bytes"] += len(data)
-        entry["cases"] += 1
+            ref.update(copy_file=entry["n"], copy_offset=start, copy_bytes=size)
+        entry["cases"] += start == entry["bytes"]
+        entry["bytes"] = start + size
+        self._latest = (case, start)
 
     def sync(self) -> None:
         if self._unsynced:
@@ -1827,7 +1838,7 @@ class _Recovery:
             and info.get("job_id") == self._job["job_id"] and info.get("identity") == self.doc["identity"]
         ):
             raise qa_tools.QAToolError("STATE_UNVERIFIED", f"{path} was not written by the job that the state names; "
-                                       "use an empty --state-dir")
+                                       "move it away to resume the campaign, or use an empty --state-dir")
         if segment_id >= self.doc["next_segment"]:
             previous = _open_segment(self.doc)
             if previous is not None:
@@ -2091,7 +2102,7 @@ class CampaignState:
         self._see_waiting(doc)
         if not resume:
             raise qa_tools.QAToolError("STATE_EXISTS", f"{self.state_file} already holds a campaign; pass --resume to "
-                                       "continue it or use an empty --state-dir")
+                                       "continue it" + ("" if self.waiting_note() else " or use an empty --state-dir"))
         self.fresh = False
         if "state_version" not in doc:
             self.doc = self._upgraded(doc, identity, parts)
@@ -2262,7 +2273,7 @@ class CampaignState:
         strange = on_disk - indexed - set(left)
         if strange:
             raise qa_tools.QAToolError("STATE_UNVERIFIED", f"{part_path(self.segments_dir, *min(strange))} is not in "
-                                       f"{STATE_NAME}; use an empty --state-dir")
+                                       f"{STATE_NAME}; move it away to resume the campaign, or use an empty --state-dir")
         delete_files(self.segments_dir, left)
 
     def check_room(self, external: bool) -> None:
@@ -2512,6 +2523,10 @@ class _EvidenceCopier:
         """Write cases.spr, and into every reference where its case is or why it is not there."""
         path, fd = self._dest / CASES_NAME, -1
         digest, size, header, there = hashlib.sha256(), 0, (0, 0), False
+        # The same case can be there with more records, up to the end of its target. That copy serves both.
+        ranges: dict[tuple[int, int], list[list[dict[str, Any]]]] = {}
+        for same in cases:
+            ranges.setdefault((same[0]["segment"], same[0]["records"][0]), []).append(same)
         if cases and not self._cut:
             try:
                 there = self._take_own_copies(path)
@@ -2521,8 +2536,10 @@ class _EvidenceCopier:
             except OSError as exc:
                 self._failed(exc)
         try:
-            for same in cases:
-                if there and "copy_file" in same[0]:
+            longer: tuple[int, int] | None = None
+            for case, same in ((case, same) for case, all_of_it in ranges.items()
+                               for same in sorted(all_of_it, key=lambda same: -same[0]["records"][1])):
+                if case == longer or (there and "copy_file" in same[0]):
                     reason = ""
                 else:
                     records = self._case(same[0])
@@ -2534,6 +2551,7 @@ class _EvidenceCopier:
                         header = records.last
                         digest.update(data)
                         size, self._budget = size + len(data), self._budget - len(data)
+                longer = longer if reason else case
                 for ref in same:
                     ref.update(file="" if reason else f"raw/segments/{CASES_NAME}", file_omitted=reason)
         finally:
