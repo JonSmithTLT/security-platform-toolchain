@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -152,6 +153,22 @@ def test_disagreeing_locks_unknown_groups_and_old_folders_stop_before_pip(tmp_pa
     ledger.write_bytes(ledger.read_bytes().replace(sha(WHEELS["rag-light"]["beta"][1]).encode(), b"0" * 64))
     assert sender.main([str(out)]) == 1 and "does not match its rows" in capsys.readouterr().err
     assert not pip[0] and not out.exists()
+
+
+def test_licence_inventory_lists_the_manifest_that_the_fetch_writes(tmp_path, folder, pip):
+    wheels = tmp_path / "python-wheels" / "py312"
+    wheels.parent.mkdir()
+    sender.fetch(wheels, locks=folder)
+    inventory = runpy.run_path(str(ROOT / "scripts/license-inventory.py"))
+    entry, = (row for row in inventory["wheel_entries"](tmp_path) if row["name"] == "python-wheelhouse-py312")
+    assert Path(entry["source"]) == wheels / "wheelhouse-manifest.json"
+
+
+def test_default_command_of_the_image_fits_busybox():
+    """The find of busybox has no -printf. This reads the text only: no unit test starts the image."""
+    recipe = (ROOT / "images/python-wheelhouse-py312/Dockerfile").read_text(encoding="utf-8")
+    assert "\nFROM busybox\n" in recipe
+    assert json.loads(re.search(r"^CMD (.+)$", recipe, re.M)[1]) == ["find", "/wheelhouse/py312", "-name", "*.whl"]
 
 
 def test_target_accepts_every_committed_wheel():
