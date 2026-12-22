@@ -1867,15 +1867,15 @@ def define_campaign(session, ctx):
         return len(made)
 
 
-def _crash_records(out: Path, findings: list[dict]) -> int:
-    """Each crash in the records: the message that caused it is the last one of a segment that begins clean."""
+def _crash_records(out: Path, findings: list[dict], start: str = "clean") -> int:
+    """Each crash in the records: the message that caused it is the last one of a segment that is there from its start."""
     folder = out / "results/protocol-fuzzing/raw/segments"
     for finding in findings:
         evidence, index = finding["evidence"], finding["first_case"]["index"]
         segment = [item for path in sorted((folder / f"seg-{evidence['segment']:06d}").glob("part-*.spr")) for item in _read_spr(path)]
         sent = [(item["case"], item["body"]) for item in segment if item["kind"] == SPR_SEND]
         first, last = evidence["records"]
-        require(evidence["clean_start"] == "clean" and evidence["sequence"] == "complete" and evidence["sequence_from"] == 1
+        require(evidence["clean_start"] == start and evidence["sequence"] == "complete" and evidence["sequence_from"] == 1
                 and [item["seq"] for item in segment] == list(range(1, len(segment) + 1)), f"{out.name}: not whole: {evidence}")
         require(finding["rule_id"] == "target-died-sigabrt" and finding["attribution"]["basis"] == "in_flight"
                 and sent[-1] == (index, b"ABORT\r\n") and [body for _, body in sent].count(b"ABORT\r\n") == 1
@@ -1919,7 +1919,7 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
     (jobs.ws / "compose.yaml").write_text(json.dumps({
         "services": {"app": service, "db": {"image": jobs.image}}, "volumes": {"named": {"name": f"qa-named-{own}"}}}), encoding="utf-8")
     seen: dict[str, dict] = {}
-    for name, line, clean in (("run", None, True), ("compose", ["docker", "compose", "-f", "compose.yaml", "up", "-d", "app"], False)):
+    for name, line, start in (("run", None, "clean"), ("compose", ["docker", "compose", "-f", "compose.yaml", "up", "-d", "app"], "unknown")):
         started = jobs.start(f"protocol-target-{name}", crash, line=line)
         report, target, findings = jobs.end(started)
         campaign = report["campaign"]
@@ -1927,11 +1927,9 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
                 and target["ends"] == {"target-died-sigabrt": 30} and target["starts"] == campaign["recording"]["segments"] == 31
                 and target["resets"] == {"target_died": 30} and target["stop"] == "confirmed" and not campaign["target_unreachable"],
                 f"{name}: {campaign['test_case_count']} cases, {len(findings)} findings, {target}")
-        if clean:
-            require(target["start_state"] == "clean" and _crash_records(started[1], findings) == 30, f"{name}: {target}")
-        else:
-            require(target["start_state"] == "unknown" and target["kept_data"] == ["volume at /named"] and target["services_not_started"] == ["db"]
-                    and {f["evidence"]["clean_start"] for f in findings} == {"unknown"}, f"{name}: {target}")
+        kept, not_started = ([], []) if start == "clean" else (["volume at /named"], ["db"])
+        require(target["start_state"] == start and _crash_records(started[1], findings, start) == 30 and target["kept_data"] == kept
+                and target["services_not_started"] == not_started, f"{name}: {target}")
         seen[name] = {"reset_seconds_mean_of_30": round(target["reset_seconds_total"] / 30, 3), "reset_seconds_max": target["reset_seconds_max"]}
 
     # 33. At the same time: a slow start, a bad start, ends that no message explains, and how a target can stop.

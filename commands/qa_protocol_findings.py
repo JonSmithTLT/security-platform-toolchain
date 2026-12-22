@@ -475,7 +475,7 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
     """What the traffic says about the cause of a target's end."""
     first, last = f"case-{end['first_case']:04d}", f"case-{end['last_case']:04d}"
     if end["basis"] == "in_flight":
-        cause = ("This case is the likely cause, but a late effect of an earlier case looks the same."
+        cause = ("The cause is this case or an earlier one, because a late effect looks the same."
                  if end["answered"] else
                  "The target had not answered since it started, so an earlier case can be the cause as well.")
     elif end["basis"] == "silent":

@@ -126,7 +126,7 @@ def test_one_unanswered_case_is_named_like_a_failed_check(tmp_path):
     assert (counts["failure_count"], counts["failing_case_ids"], failing(counts)) == (1, ["case-0002"], [index])
     finding, = report(tmp_path, counts)
     assert (finding["rule_id"], finding["severity"], finding["confidence"]) == ("target-died-sigabrt", "high", "medium")
-    assert finding["fields"] == ["kv.key"] and "This case is the likely cause" in finding["message"]
+    assert finding["fields"] == ["kv.key"] and "The cause is this case or an earlier one" in finding["message"]
     assert finding["attribution"] == {"exit_code": 134, "basis": "in_flight", "first_case": 2, "last_case": 2,
                                       "cases_since_start": 2, "clean_start": "clean", "start": 1, "answered": True}
     first, second = saved(tmp_path)["segments"]
