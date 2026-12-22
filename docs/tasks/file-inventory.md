@@ -40,6 +40,25 @@ Someone able to replace both the inventory and its digest could
 substitute different files. The example retains the original digest
 in the sender's shell to simulate this separation.
 
+## Make a plain copy of a tree with links
+
+An unpacked root file system or a cloned Git repository often holds
+symbolic links, hard links or names that the job refuses. One of them
+fails the whole inventory. Make a plain copy, then inventory and send the
+copy. Set `tree` to the original and `plain` to a new path outside it.
+
+```bash
+cp -r "${tree:?}" "${plain:?}"
+# Print and remove symbolic links, pipes, sockets and devices.
+find "$plain" ! -type d ! -type f -print -delete
+# Print names with a backslash, a control character or bytes that are not UTF-8.
+find "$plain" | LC_ALL=C.UTF-8 grep -avxE '[^\\[:cntrl:]]*' || true
+```
+
+The copy holds hard-linked files as separate files. Rename or remove the
+files that the last command prints. Keep both lists: the inventory does
+not cover what you removed.
+
 ## Verify the relocated copy
 
 ```bash
@@ -113,6 +132,7 @@ the payload without regenerating identification data.
 
 The `re-lightweight` image and its `run-re-lightweight` command are
 retired. Its inventories stop at 100 files by default and name container
-paths, so they cannot establish a complete transfer. Generate a fresh
-inventory with this command before moving files. See
-[MIGRATING-1.0.md](../../MIGRATING-1.0.md) for the other differences.
+paths, and on larger trees it failed without a job report. They cannot
+establish a complete transfer. Generate a fresh inventory with this
+command before moving files. For the other differences see
+`MIGRATING-1.0.md` in the source checkout.
