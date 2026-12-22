@@ -496,6 +496,7 @@ def test_files_are_for_the_owner_only(tmp_path):
         job.end()
     finally:
         os.umask(old)
+    assert (tmp_path / "state/segments/cases-000001.spr").is_file()
     for root in (tmp_path / "state/segments", tmp_path / "out-a/segments"):
         for path in [root, *root.rglob("*")]:
             if path.name != "index.json":
@@ -584,6 +585,7 @@ def test_a_kill_after_any_record_loses_nothing_that_was_recorded(tmp_path, monke
         assert block["reason"] == "killed" and block["job_id"] == "a"
         doc = later.state.doc
         qpr.check_state({**doc, "last_stop_reason": "error"})
+        assert all("copy_file" in ref for ref in _promises_hold(shot, doc, torn)) or torn
         for case in block["failing_cases"]:
             where = case["evidence"]
             assert where["clean_start"] == "clean" and where["records"][0] >= where["sequence_from"]
@@ -771,6 +773,29 @@ def test_a_start_is_clean_only_when_every_condition_holds(tmp_path, changes, sta
 # --------------------------------------------------------------------------------------------------
 
 
+def _promises_hold(base, doc, torn=False):
+    """What every reference that waits for a report says is there, is there. Returns the references."""
+    refs = [ref for ref, _is_first in qpr._failing_refs(doc)]
+    kept = {}
+    for path in parts(base):
+        segment = int(path.parent.name[4:])
+        kept.setdefault(segment, set()).update(frame.seq for frame in frames(path)[0])
+    for ref in refs:
+        first, last = ref["records"]
+        assert (ref["sequence"] == "case_only") == (ref["sequence_from"] == first), ref
+        assert ref["sequence"] != "complete" or ref["sequence_from"] == 1, ref
+        assert set(range(ref["sequence_from"], first)) <= kept.get(ref["segment"], set()), ref
+        copy = qpr.case_from_copy(base / "state/segments", ref) if "copy_file" in ref else None
+        if copy is None:
+            assert set(range(first, last + 1)) <= kept[ref["segment"]], ref
+            continue
+        assert copy.problem == "", ref
+        segment = next((item for item in doc["segments"] if item["id"] == ref["segment"]), None)
+        whole = qpr.case_from_parts(base / "state/segments", segment, ref, 1 << 30)
+        assert whole.problem == "missing" or whole == copy or (torn and whole.problem == "damaged")
+    return refs
+
+
 @pytest.fixture
 def small(monkeypatch):
     """Parts of 2,000 bytes, in a limit of 16 of them."""
@@ -781,7 +806,7 @@ def small(monkeypatch):
 
 def _fits(base, limit):
     doc = saved(base)
-    on_disk = {path: path.stat().st_size for path in parts(base)}
+    on_disk = {path: path.stat().st_size for path in (base / "state/segments").rglob("*.spr")}
     assert sum(on_disk.values()) == qpr.stored_bytes(doc) <= limit
     for segment in doc["segments"]:
         for part in segment["parts"]:
@@ -867,7 +892,7 @@ def test_a_segment_with_a_failure_outlives_many_clean_ones(tmp_path, monkeypatch
         job.case()
     job.end()
     doc = saved(tmp_path)
-    assert [s["id"] for s in doc["segments"]] == [1, 8, 9, 10, 11] and doc["retention"]["segments_dropped"] == 6
+    assert [s["id"] for s in doc["segments"]] == [1, 9, 10, 11] and doc["retention"]["segments_dropped"] == 7
 
 
 def test_a_failure_keeps_its_whole_sequence_when_that_fits(tmp_path, small):
@@ -884,30 +909,186 @@ def test_a_failure_keeps_its_whole_sequence_when_that_fits(tmp_path, small):
     doc = _fits(tmp_path, 32_000)
     segment, = doc["segments"]
     kept = [part for part in segment["parts"] if part["first"] <= evidence["records"][1]]
-    assert kept[0]["first"] == 1 and all(part["pinned"] for part in kept)
-    assert kept[-1]["last"] >= evidence["records"][1] and segment["dropped"]["parts"] > 0
+    assert kept[0]["first"] == 1 and kept[-1]["last"] >= evidence["records"][1] and segment["dropped"]["parts"] > 0
 
 
-def test_pins_that_fill_the_limit_end_the_campaign_and_block_a_resume(tmp_path, small, monkeypatch):
+def test_failures_far_apart_neither_fill_the_limit_nor_cost_a_new_finding_its_lead_up(tmp_path, small):
+    job = Job(tmp_path, "a", **small)
+    for number in range(1, 501):
+        # One finding again and again, and a new one now and then.
+        fails = ["no reply"] if number % 45 == 0 else ["bad reply: x"] if number in (120, 480) else []
+        job.case(fails)
+        if number == 480:
+            job.store._checkpoint()
+            newest = json.loads(json.dumps(saved(tmp_path)))
+    counts, copied = job.end()
+    assert (job.store.stop, job.store.error, counts["test_case_count"]) == ("", "", 500)
+    doc = _fits(tmp_path, 32_000)
+    assert doc["retention"]["records_dropped"] > 2000 and copied["failing_cases_without_records"] == 0
+    # Every failing case is there, and a new one also has what led to it, late in the campaign.
+    assert all(case["evidence"]["file"] for case in counts["failing_cases"]) and len(counts["failing_cases"]) == 13
+    evidence = {case["id"]: case["evidence"] for case in newest["job"]["failing_cases"]}["case-0480"]
+    assert evidence["sequence"] == "window" and evidence["records"][0] - evidence["sequence_from"] > 40
+
+
+def test_what_a_reference_promises_is_kept_all_the_way(tmp_path, small):
+    small["max_bytes"] = 60_000
+    for name in ("a", "b", "c"):
+        job = Job(tmp_path, name, start=EXTERNAL, **small)
+        for number in range(1, 100):
+            job.case(["no reply"] * (number % 9 == 0) + ["bad reply: x"] * (number == 70))
+            if number % 33 == 0:
+                job.store._checkpoint()
+                assert _promises_hold(tmp_path, saved(tmp_path))
+        job.kill()
+    # Three killed jobs wait for a report. The first cases of their findings kept more than the repeats.
+    last = Job(tmp_path, "d", start=EXTERNAL, **small)
+    assert len(last.state.carried) == 3 and len(_promises_hold(tmp_path, last.store.doc)) > 40
+    firsts = [ref["sequence"] for ref, is_first in qpr._failing_refs(last.store.doc) if is_first]
+    assert firsts[-2:] == ["window", "window"]
+    _counts, copied = last.end()
+    assert copied["failing_cases_without_records"] == 0
+
+
+def test_only_the_failing_cases_themselves_can_end_the_campaign(tmp_path, small, monkeypatch):
     monkeypatch.setattr(qa_protocol, "_request_session_stop", lambda session, _start: setattr(session, "stopped", True))
     job = Job(tmp_path, "a", **small)
     for _ in range(300):
         job.case(["no reply"])
         if getattr(job.session, "stopped", False):
             break
-    assert job.store.stop == "limit" and job.index < 200 and job.store.error == ""
+    job.store._checkpoint()
+    doc = saved(tmp_path)
+    assert job.store.stop == "limit" and job.store.error == "" and 20 < job.index < 100
+    # All that is left besides the copies is the part being written and what the case in flight can need.
+    assert doc["case_files"][0]["bytes"] > 32_000 * 0.55 and doc["case_files"][0]["cases"] >= job.index - 2
     counts, copied = job.end()
     assert copied["failing_cases_without_records"] == 0 and len(counts["failing_cases"]) == job.index - 1
-    assert counts["failing_cases"][-1]["evidence"]["sequence"] == "case_only"
-    before = (tmp_path / "state/protocol-state.json").read_bytes()
+    # They are in the artifacts now, so the campaign can go on.
+    later = Job(tmp_path, "b", **small)
+    assert later.index == job.index and later.store.stop == ""
+    for _ in range(30):
+        later.case()
+    later.end()
+    assert later.store.stop == "" and _fits(tmp_path, 32_000)["retention"]["case_files_dropped"] == 1
+
+
+def test_failing_cases_that_no_report_has_refuse_a_resume_that_has_no_room_for_records(tmp_path, small, monkeypatch):
+    monkeypatch.setattr(qa_protocol, "_request_session_stop", lambda session, _start: setattr(session, "stopped", True))
+    job = Job(tmp_path, "a", **small)
     with pytest.raises(qa_tools.QAToolError) as caught:
-        Job(tmp_path, "b", **small)
+        for number in range(5):
+            while not getattr(job.session, "stopped", False):
+                job.case(["no reply"])
+            job.end("error")
+            before = (tmp_path / "state/protocol-state.json").read_bytes()
+            job = Job(tmp_path, f"b{number}", **small)
     assert caught.value.code == "RECORD_LIMIT" and (tmp_path / "state/protocol-state.json").read_bytes() == before
     more = Job(tmp_path, "c", max_bytes=64_000)
-    assert more.index == job.index
+    assert more.index == job.index and sum(map(failing, more.state.carried), []) == list(range(1, job.index))
+    assert _promises_hold(tmp_path, more.store.doc)
     more.kill()
 
 
+def test_what_led_to_a_failure_goes_once_it_is_reported(tmp_path, small):
+    job = Job(tmp_path, "a", start=EXTERNAL, **small)
+    for number in range(60):
+        job.case(["no reply"] if number == 55 else [])
+    job.end()
+    before, = saved(tmp_path)["segments"]
+    job = Job(tmp_path, "b", start=EXTERNAL, **small)
+    for number in range(200):
+        job.case()
+    assert job.store.stop == ""
+    job.end()
+    after, = _fits(tmp_path, 32_000)["segments"]
+    assert after["parts"][0]["n"] > before["parts"][-1]["n"] and saved(tmp_path)["retention"]["case_files_dropped"] == 0
+
+
+def test_a_clean_segment_goes_part_by_part(tmp_path, small):
+    job = Job(tmp_path, "a", **small)
+    for _ in range(60):
+        job.case()
+    job.end()
+    before, = saved(tmp_path)["segments"]
+    job = Job(tmp_path, "b", **small)
+    for _ in range(12):
+        job.case()
+    job.end()
+    first, second = _fits(tmp_path, 32_000)["segments"]
+    # Only as much as the second one needed.
+    assert first["id"] == before["id"] and 0 < first["dropped"]["parts"] < len(before["parts"]) - 3
+    assert first["dropped"]["ranges"] == [[1, first["parts"][0]["first"] - 1]] and second["dropped"]["parts"] == 0
+
+
+def test_segments_with_failures_go_too_when_there_are_too_many(tmp_path, monkeypatch):
+    monkeypatch.setattr(qpr, "MAX_SEGMENTS", 5)
+    job = Job(tmp_path, "a")
+    for number in range(1, 13):
+        # Segment 3 has the only failure of its kind, and segment 7 none.
+        job.case(["bad reply: x"] if number == 3 else ["no reply"] if number != 7 else [])
+        job.store.next_segment("reset", CLEAN)
+    counts, copied = job.end()
+    doc = saved(tmp_path)
+    assert [segment["id"] for segment in doc["segments"]][:2] == [1, 3] and len(doc["segments"]) == 5
+    assert doc["retention"]["segments_dropped"] == 8 and copied["failing_cases_without_records"] == 0
+    assert {case["evidence"]["sequence"] for case in counts["failing_cases"]} == {"complete", "case_only"}
+
+
+def test_a_case_that_is_too_large_to_have_twice_keeps_its_parts(tmp_path, small):
+    job = Job(tmp_path, "a", **small)
+    job.tracker.open_test_case("", "kv:[kv.key:1]", 1)
+    job.conn.open()
+    for _ in range(12):
+        job.conn.send(os.urandom(300))
+    job.tracker.log_send(b"")
+    job.tracker.log_fail("no reply")
+    job.tracker.close_test_case()
+    job.index = 2
+    for _ in range(300):
+        job.case()
+    assert job.store.stop == "" and _promises_hold(tmp_path, saved(tmp_path))
+    counts, _copied = job.end()
+    evidence = counts["failing_cases"][0]["evidence"]
+    assert evidence["file"] and "copy_file" not in evidence
+    found = frames(tmp_path / "out-a/segments/cases.spr")[0]
+    assert len([frame for frame in found if frame.kind == qpr.SEND]) == 12
+
+
+def test_a_copy_that_the_disk_does_not_take_is_no_loss(tmp_path, monkeypatch):
+    job = Job(tmp_path, "a")
+    job.case(["no reply"])
+    _full_disk(monkeypatch, "/segments/cases-000001.spr", 100)
+    job.case(["no reply"])
+    monkeypatch.undo()
+    job.case(["no reply"])
+    job.store._checkpoint()
+    refs = _promises_hold(tmp_path, saved(tmp_path))
+    assert ["copy_file" in ref for ref in refs[-3:]] == [True, False, True] and job.store.error == ""
+    counts, _copied = job.end()
+    assert all(case["evidence"]["file"] for case in counts["failing_cases"])
+
+
+@pytest.mark.parametrize("damage", ["gone", "short", "changed"])
+def test_a_damaged_copy_is_read_from_the_parts(tmp_path, damage):
+    job = Job(tmp_path, "a")
+    for _ in range(3):
+        job.case(["no reply"])
+    job.kill()
+    path = tmp_path / "state/segments/cases-000001.spr"
+    data = path.read_bytes()
+    if damage == "gone":
+        path.unlink()
+    else:
+        path.write_bytes(data[:len(data) // 2] if damage == "short" else data[:-5] + b"wrong")
+    later = Job(tmp_path, "b")
+    block, = later.state.carried
+    assert failing(block) == [1, 2, 3]
+    later.case(["no reply"])
+    _counts, copied = later.end()
+    assert copied["failing_cases_without_records"] == 0
+    found, report = frames(tmp_path / "out-b/segments/cases.spr")
+    assert report.damaged_records == 0 and len([frame for frame in found if frame.kind == qpr.FAIL]) == 4
 def test_failing_cases_that_no_list_names_do_not_fill_the_limit(tmp_path, small, monkeypatch):
     monkeypatch.setattr(qa_protocol, "MAX_FAILING_IDS", 12)
     job = Job(tmp_path, "a", **small)
@@ -930,6 +1111,12 @@ def test_a_job_without_a_state_directory_goes_on_when_its_records_are_full(tmp_p
     root = tmp_path / "out-a/segments"
     assert sum(path.stat().st_size for path in root.rglob("*.spr")) <= 40_000 and copied["index_file"]
     assert not (tmp_path / "out-a/recording-state.json").exists()
+    # The copies that the job made as it ran are its cases.spr now.
+    assert [path.name for path in root.glob("*.spr")] == ["cases.spr"]
+    found = {(frame.case, frame.kind) for frame in frames(root / "cases.spr")[0]}
+    assert all((int(case["id"][5:]), qpr.FAIL) in found for case in with_records)
+    assert all(hashlib.sha256((root / "cases.spr").read_bytes()).hexdigest() == case["evidence"]["file_sha256"]
+               for case in with_records)
 
 
 def test_a_write_error_stops_the_campaign_but_never_reaches_boofuzz(tmp_path, monkeypatch):
@@ -978,6 +1165,44 @@ def test_low_disk_space_drops_what_may_go_and_then_stops(tmp_path, small, monkey
     with pytest.raises(qa_tools.QAToolError) as caught:
         Job(tmp_path, "b", **small)
     assert caught.value.code == "RECORD_NO_SPACE"
+
+
+def _small_disk(monkeypatch, base, size, floor):
+    def _free(_path, _least=0):
+        return size - sum(path.stat().st_size for path in (base / "state").rglob("*") if path.is_file()), floor
+
+    monkeypatch.setattr(qpr, "_free_space", _free)
+
+
+@pytest.mark.parametrize("start", [CLEAN, EXTERNAL])
+def test_a_clean_chain_goes_on_forever_on_a_disk_smaller_than_the_limit(tmp_path, small, monkeypatch, start):
+    _small_disk(monkeypatch, tmp_path, 26_000, 4000)
+    for number in range(4):
+        job = Job(tmp_path, f"j{number}", start=start, **small)
+        for count in range(60):
+            job.case()
+            if count % 10 == 0:
+                job.store._checkpoint()
+        assert (job.store.stop, job.store.error) == ("", "")
+        counts, _copied = job.end()
+        assert counts["test_case_count"] == 60
+    assert saved(tmp_path)["retention"]["parts_dropped"] > 20
+
+
+def test_a_disk_that_others_fill_costs_no_finding_what_led_to_it(tmp_path, small, monkeypatch):
+    monkeypatch.setattr(qa_protocol, "_request_session_stop", lambda session, _start: setattr(session, "stopped", True))
+    job = Job(tmp_path, "a", **small)
+    for number in range(80):
+        job.case(["no reply"] if number == 70 else [])
+    before, = [ref for ref, is_first in qpr._failing_refs(job.store.doc) if is_first]
+    assert before["sequence"] == "window"
+    _small_disk(monkeypatch, tmp_path, 0, 4000)
+    job.store._checkpoint()
+    assert job.store.stop == "free_space"
+    # Nothing that could go would have been enough, so nothing went.
+    assert _promises_hold(tmp_path, saved(tmp_path))[0]["sequence_from"] == before["sequence_from"]
+    counts, _copied = job.end()
+    assert counts["failing_cases"][0]["evidence"]["sequence"] == "window"
 
 
 def test_the_free_space_floor_fits_a_small_file_system(tmp_path, monkeypatch):
@@ -1417,9 +1642,11 @@ def test_a_damaged_case_is_not_passed_off_as_whole(tmp_path):
     job.store.finish()
     path, = parts(tmp_path)
     sent, = _traffic(tmp_path, qpr.SEND)
-    data = bytearray(path.read_bytes())
-    data[sent.offset + qpr.HEADER_BYTES] ^= 1
-    path.write_bytes(data)
+    # In the part and in the copy of the case.
+    for file in (path, tmp_path / "state/segments/cases-000001.spr"):
+        data = bytearray(file.read_bytes())
+        data[data.index(sent.body()[:5])] ^= 1
+        file.write_bytes(data)
     job.state.after_session(True, qpf.FailureGroups("kv", LITERALS))
     counts = json.loads(json.dumps(job.summary()))
     job.state.export_evidence(qa_protocol._evidence_refs([counts]))

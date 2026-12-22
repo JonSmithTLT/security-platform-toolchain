@@ -51,6 +51,8 @@ FAILURE_CALLS = {"log_fail", "BoofuzzFailure"}
 # just before the case, or only the case.
 SEQUENCE_LEVELS = ("complete", "window", "case_only")
 START_STATES = ("clean", "unknown")
+# Where the state directory has a copy of the case. Only the campaign state has these, never a finding.
+COPY_KEYS = ("copy_file", "copy_offset", "copy_bytes")
 # Why a finding of an earlier job is reported by a later one, and the end of its ID.
 CARRIED_REASONS = {"killed": "from-killed-job", "error": "from-failed-job"}
 
@@ -287,6 +289,9 @@ def evidence_error(value: Any) -> str:
         return "an evidence reference does not say how much of its sequence is kept"
     if not all(isinstance(value.get(name, ""), str) for name in ("file", "file_sha256", "file_omitted")):
         return "an evidence reference has a malformed file"
+    if any(name in value for name in COPY_KEYS) and not all(
+            _is_count(value.get(name), low) for name, low in zip(COPY_KEYS, (1, 0, 1), strict=True)):
+        return "an evidence reference does not say where its copy is"
     return ""
 
 

@@ -118,6 +118,7 @@
         "artifact_limit_bytes": { "type": "integer", "minimum": 0 },
         "segments_dropped": { "type": "integer", "minimum": 0 },
         "parts_dropped": { "type": "integer", "minimum": 0 },
+        "case_files_dropped": { "type": "integer", "minimum": 0, "description": "Files with copies of failing cases that went after the artifacts of a job had all of them." },
         "records_dropped": { "type": "integer", "minimum": 0, "description": "Records that the campaign's retention rule dropped, over all its jobs." },
         "bytes_dropped": { "type": "integer", "minimum": 0 },
         "stopped": { "type": "string", "enum": ["", "limit", "free_space", "write_failed"], "description": "Why recording ended before the job did." },
