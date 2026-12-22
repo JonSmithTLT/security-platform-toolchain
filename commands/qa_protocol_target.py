@@ -455,9 +455,12 @@ class Runner:
         if self.args.state_dir is not None:
             mounts.append((self.args.state_dir, "/state", "rw"))
             words += ["--state-dir", "/state"]
-        if self.args.heartbeat_file is not None:
-            self.args.heartbeat_file.touch(mode=0o600)
-            mounts.append((self.args.heartbeat_file, "/heartbeat.jsonl", "rw"))
+        beats = self.args.heartbeat_file.resolve() if self.args.heartbeat_file is not None else None
+        if beats is not None and beats.is_relative_to(self.artifacts):  # the fuzzer makes it, once its directory was seen to be empty
+            words += ["--heartbeat-file", f"/artifacts/{beats.relative_to(self.artifacts)}"]
+        elif beats is not None:
+            beats.touch(mode=0o600)
+            mounts.append((beats, "/heartbeat.jsonl", "rw"))
             words += ["--heartbeat-file", "/heartbeat.jsonl"]
         container = docker(
             "create", *self._own("fuzzer"), "--init", "--network", f"container:{self.ids['holder']}", "--user", f"{os.getuid()}:{os.getgid()}",
@@ -754,6 +757,8 @@ def main(argv: list[str] | None = None) -> int:
         for name, low in (("target_ready_seconds", 1), ("target_reset_seconds", 0), ("target_stop_seconds", 0), ("target_silence_seconds", 0)):
             if getattr(args, name) is not None and getattr(args, name) < low:
                 parser.error(f"--{name.replace('_', '-')} must be at least {low}")
+        if args.fuzzer_image.startswith("-"):
+            parser.error("--fuzzer-image needs the name of an image")
         return run(args, rest, line_words)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         code = f"{exc.code}: " if isinstance(exc, qa_tools.QAToolError) else ""

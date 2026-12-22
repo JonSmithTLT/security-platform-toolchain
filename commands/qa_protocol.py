@@ -1263,10 +1263,10 @@ def _validate_run_args(args: argparse.Namespace) -> None:
         refused = [option for option, used in (
             ("--host", args.host != qa_protocol_watch.HOST), ("--port 0", not args.port),
             ("--target-script", args.target_script is not None), ("--builtin-benign", args.builtin_benign),
-            ("--allow-non-loopback", args.allow_non_loopback)) if used]
+            ("--allow-non-loopback", args.allow_non_loopback), ("--pcap", args.pcap), ("--require-pcap", args.require_pcap)) if used]
         if refused:
             raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", f"With a target container, SPT connects to {qa_protocol_watch.HOST} "
-                                       f"at the port that --port names. Leave out: {', '.join(refused)}")
+                                       f"at the port that --port names, and it cannot capture packets. Leave out: {', '.join(refused)}")
     if args.max_cases < 0 or args.max_cases > MAX_CASES_LIMIT:
         raise qa_tools.QAToolError("BAD_MAX_CASES", f"--max-cases must be between 0 (no limit) and {MAX_CASES_LIMIT}")
     if args.timeout < 1 or args.timeout > TIMEOUT_LIMIT_SECONDS:

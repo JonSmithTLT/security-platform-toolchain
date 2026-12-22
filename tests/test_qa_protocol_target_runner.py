@@ -387,11 +387,19 @@ def test_what_the_three_containers_are_made_of(bench, tmp_path):
         "run", "--target-container", "/target", "--port", "9000", "--resume", "--max-cases", "7",
         "--state-dir", "/state", "--heartbeat-file", "/heartbeat.jsonl"]
     assert f'"source={bench.private}/runner",type=bind,target=/target/runner,readonly' in fuzzer
+    assert f'"source={tmp_path}/hb",type=bind,target=/heartbeat.jsonl' in fuzzer
     assert {"--init", "--cap-drop", "--read-only", f"{os.getuid()}:{os.getgid()}"} <= set(fuzzer[:fuzzer.index(FUZZER)])
     # The fuzzer, then the target, then the holder.
     roles = {ident: role for role, ident in (("fuzzer", bench.calls("logs")[-1][-1]),)}
     removed = [call[-1] for call in bench.calls("rm")]
     assert removed.index(next(iter(roles))) == len(removed) - 2
+
+
+def test_a_heartbeat_file_in_the_job_directory_is_made_by_the_fuzzer(bench):
+    play = "assert list(OUT.iterdir()) == []\n" + GO_ON
+    assert bench.run(play, "--heartbeat-file", str(bench.out / "logs/hb")) == 0, (bench.home / "play.log").read_text()
+    call, = [call for call in bench.calls("create") if "spt.qa-target.role=fuzzer" in call]
+    assert call[-2:] == ["--heartbeat-file", "/artifacts/logs/hb"] and "heartbeat.jsonl" not in " ".join(call)
 
 
 def test_a_path_with_commas_and_quotes_is_mounted_as_it_is(bench, tmp_path):
@@ -804,7 +812,7 @@ def _refused(bench, code):
 @pytest.mark.parametrize("extra, code", [
     (["--host", "10.0.0.1"], "LOCAL_TARGET_ONLY"), (["--builtin-benign"], "TARGET_OPTION_CONFLICT"), (["--resume"], "RESUME_REQUIRES_STATE_DIR"),
     (["--state-dir", "/nowhere"], "STATE_DIR_INVALID"), (["--target-container", "/x"], "TARGET_OPTION_CONFLICT"),
-    (["--max-cases", "-1"], "BAD_MAX_CASES"),
+    (["--max-cases", "-1"], "BAD_MAX_CASES"), (["--pcap"], "TARGET_OPTION_CONFLICT"), (["--require-pcap"], "TARGET_OPTION_CONFLICT"),
 ])
 def test_the_fuzzers_options_are_checked_first(bench, extra, code):
     assert bench.run("", *extra) == 1 and bench.calls() == []
@@ -820,7 +828,8 @@ def test_a_line_that_is_refused_and_a_heartbeat_file_that_is_a_symlink_get_a_rep
     _refused(bench, "SYMLINK_REJECTED")
 
 
-@pytest.mark.parametrize("option", ["--target-ready-seconds=0", "--target-reset-seconds=-1", "--target-stop-seconds=-1", "--no-such-option"])
+@pytest.mark.parametrize("option", ["--target-ready-seconds=0", "--target-reset-seconds=-1", "--target-stop-seconds=-1", "--no-such-option",
+                                    "--fuzzer-image=--privileged"])
 def test_option_values_that_make_no_sense_are_a_usage_error(bench, option):
     with pytest.raises(SystemExit) as caught:
         bench.run("", option)
@@ -1086,7 +1095,7 @@ def test_every_option_of_docker_run_has_one_place():
     (["--use-api-socket", APP], "--use-api-socket is unknown"), (["-dz", APP], "-dz is unknown"), (["--network", "host", APP], "--network"),
     (["--net=app-net", APP], "--network"), (["--ipc=host", APP], "--ipc"), (["--ipc", "container:x", APP], "--ipc"),
     (["--label", "spt.qa-target.job=x", APP], "SPT's own"), (["--sysctl", "net.ipv4.tcp_max_tw_buckets=5", APP], "SPT sets"),
-    (["-d"], "no image"), ([], "no image"), (["-e"], "--env has no value"), (["-d", "--", "-x"], None),
+    (["-e", "=s3cret", APP], r"--env has no name$"), (["-d"], "no image"), ([], "no image"), (["-e"], "--env has no value"), (["-d", "--", "-x"], None),
 ])
 def test_what_a_docker_run_line_cannot_have(words, what):
     if what is None:
@@ -1149,7 +1158,16 @@ def test_a_compose_service_becomes_a_file_of_its_own(tmp_path):
     assert line.not_started == ["db"] and set(line.dropped) == {"container_name", "depends_on", "healthcheck", "networks", "ports", "restart"}
     assert line.holder_options == ["--sysctl", "net.core.somaxconn=9", "--hostname=app1", "--add-host=db.local:10.0.0.9"]
     assert _compose(tmp_path).identity() == line.identity() != _compose(tmp_path, {"environment": {"PRICE": "1"}}).identity()
+    assert _compose(tmp_path, volumes={"data": {"name": "another"}}).identity() != line.identity()
     assert (tmp_path / "compose.json").stat().st_mode & 0o077 == 0
+
+
+def test_an_image_name_that_is_an_option_is_refused(tmp_path):
+    line = target_line.read(["docker", "run", "--", "--help"], _images)
+    for take_over in (lambda: line.prepare(tmp_path, "spt-qa-1"), lambda: _compose(tmp_path, {"image": "--help"})):
+        with pytest.raises(qa_tools.QAToolError, match="image name") as caught:
+            take_over()
+        assert caught.value.code == "TARGET_LINE_REFUSED"
 
 
 def test_a_service_that_is_only_built_has_the_image_name_of_its_project(tmp_path):

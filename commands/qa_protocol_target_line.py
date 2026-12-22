@@ -66,6 +66,8 @@ def _shares(value: str) -> bool:
 
 
 def _image_id(docker: Docker, image: str) -> str:
+    if image.startswith("-"):
+        _refuse(["an image name cannot start with -"])
     found = docker("image", "inspect", "--format", "{{.Id}}", image, ok=False)
     if not found:
         raise qa_tools.QAToolError("TARGET_IMAGE_MISSING", f"The target's image {image} is not on this host. Pull or build it first")
@@ -162,6 +164,8 @@ class RunLine(Line):
         key, _equals, setting = value.partition("=")
         if name in REFUSED or (name == "network" and value not in NO_NETWORK) or (name == "ipc" and _shares(value)):
             problems.append(f"{shown} is not possible with a target container of SPT")
+        elif name == "env" and not key:
+            problems.append(f"{shown} has no name")  # Docker's own message would quote the value
         elif name == "label" and key.startswith("spt."):
             problems.append(f"{shown} {key}: labels that start with spt. are SPT's own")
         elif name in DROPPED or name == "network":
@@ -248,7 +252,7 @@ class ComposeLine(Line):
         return image_id
 
     def identity(self) -> Any:
-        return [self._spec, self.holder_options]
+        return [self._spec, self._rest, self.holder_options]
 
     def create(self, image_id: str, holder: str, labels: dict[str, str], limit: float) -> str:
         own = {name: value.replace("$", "$$") for name, value in labels.items()}  # Compose reads $ as the start of a name
