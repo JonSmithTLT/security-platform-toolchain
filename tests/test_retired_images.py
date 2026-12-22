@@ -17,10 +17,15 @@ USES = re.compile("|".join((
     rf"spt-{NAME}",                                       # image reference
     rf"(?<![\w-])run-{NAME}(?!-)",                        # image command
     rf"images/{NAME}/(?:Dockerfile|run-)",                # recipe or launcher
-    rf"\bimage {NAME}",                                   # $(image NAME) in the smoke driver
-    rf"\bmake(?: -\S+)* {NAME}",                          # Make target
+    r"images/(?:dependency-review|gitnexus|re-lightweight)(?![\w-])",  # these folders are gone
+    rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
+    rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
+    rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
     rf"^{NAME}:",                                         # Make rule
     rf"^  {NAME}:",                                       # Compose service
+    rf"^\s*depends_on:.*{NAME}",                          # Compose dependency
+    rf"^\s*- ['\"]?{NAME}['\"]?\s*$",                     # YAML list item
+    rf"\"runtime\": \"{NAME}\"",                          # task definition
     rf"\bcompose\b.*\b(?:run|up|build)\b.* {NAME}",       # Compose command
     rf"^\s*\"{NAME}\|",                                   # tool version probe
     rf"\b(?:IMAGES|img in)\b.*(?<![\w-]){NAME}",          # image list
@@ -60,7 +65,7 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
             text = file.read_bytes().decode()
         except UnicodeDecodeError:
             continue
-        lines = uses(path, text)
+        lines = uses(path, f"{path}\n\n{text}")
         if lines:
             found[path] = lines
     assert not found, json.dumps(found, indent=2)
@@ -78,6 +83,16 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("offline-bundles/README.md", "for img in base schema-validator yara; do\n"),
     ("scripts/tool-version-inventory.sh", '    "schema-validator|jsonschema|none|python3"\n'),
     ("ci.yml", "- images/dependency-review/Dockerfile\n"),
+    ("ci.yml", "- images/dependency-review/**\n"),
+    ("dependabot.yml", "    directory: /images/re-lightweight\n"),
+    ("README.md", "make TAG=1 re-lightweight\n"),
+    ("README.md", "make -C . build-all schema-validator\n"),
+    ("Makefile", "\t$(MAKE) schema-validator\n"),
+    ("Makefile", ".PHONY: base \\\n    schema-validator\n"),
+    ("docker-compose.yml", "    depends_on: [schema-validator]\n"),
+    ("docker-compose.yml", "    depends_on:\n      - schema-validator\n"),
+    ("examples/x.sh", "docker run \"$(image 'schema-validator')\"\n"),
+    ("catalog/capabilities/x.json", '  "runtime": "schema-validator",\n'),
     ("docs/tasks/diff-impact.md", "The old image is retired.\n\nRun `run-diff-impact` now.\n"),
 ])
 def test_the_check_sees_each_kind_of_use(path, text):
