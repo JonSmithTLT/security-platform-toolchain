@@ -21,7 +21,7 @@ from .wire import ProtocolError
 
 # base is one of:
 #   ("global",)                 offset is the absolute address
-#   ("parameter", number)       from 0, counted over the integer and pointer parameters only
+#   ("register", number)        what this argument register held on entry: RDI, RSI, RDX, RCX, R8, R9 from 0
 #   ("loaded", (base, offset))  the pointer saved at that place, or
 #   ("loaded", site)            the pointer that this instruction loads
 #   ("result", callee, site)    what this call returned; callee is None for an indirect call
@@ -32,7 +32,10 @@ from .wire import ProtocolError
 # certain: False when the reply allows another reading. True does not mean that the access always
 # happens: a pointer to one of two fields gives two certain rows.
 Access = namedtuple("Access", "site base offset width kind varying certain")
-# use is "passed", "stored" or "returned". callee and argument (from 0) are set for "passed".
+# A register is not always the parameter with its number: a float takes none of them, and a struct of 16 bytes
+# passed by value takes two. The storage that Ghidra shows for a parameter names its registers.
+# use is "passed", "stored" or "returned". callee and argument (from 0) are set for "passed". argument counts
+# the parameters of the callee as Ghidra shows them.
 # The reply does not say what is a pointer. A row can also mean a plain number: the value of a parameter, a load
 # or a result at offset 0, and the sum n + 8 at offset 8. certain does not rule that out, so the caller must check
 # that the base is a pointer.
@@ -268,9 +271,9 @@ class _Readings:
     A read is (operation, input), or for a join (operation, block it comes from, place).
     """
 
-    def __init__(self, ops, blocks, parameters, work):
+    def __init__(self, ops, blocks, registers, work):
         self.ops, self.blocks, self.work = ops, blocks, work
-        self.given = {_STACK_POINTER, *_ARGUMENTS[:parameters]}
+        self.given = {_STACK_POINTER, *_ARGUMENTS[:registers]}
         self.before, more = _edges(ops, blocks, work)
         self.parent, self.order = _dominators(self.before, more, work)
         self.all = defaultdict(list)
@@ -531,9 +534,9 @@ def _unite(places):
 class _Values:
     """The places that every 8-byte value can point at."""
 
-    def __init__(self, ops, blocks, memory, parameters, work):
+    def __init__(self, ops, blocks, memory, registers, work):
         self.ops, self.memory, self.work = ops, sorted(memory), work
-        self.readings = _Readings(ops, blocks, parameters, work)
+        self.readings = _Readings(ops, blocks, registers, work)
         self.made, self.sources, self.full = {}, {}, set()
         self._solve()
 
@@ -601,7 +604,7 @@ class _Values:
         found = []
         for value in self.sources[read]:
             if value == _ENTRY:
-                base = _STACK if node.offset == _STACK_POINTER else ("parameter", _ARGUMENTS.index(node.offset))
+                base = _STACK if node.offset == _STACK_POINTER else ("register", _ARGUMENTS.index(node.offset))
                 found.append(frozenset({_Place(base, 0, False, True)}))
             elif value is None:
                 found.append(_NOTHING)
@@ -732,20 +735,22 @@ def _callee(op):
     return op.inputs[0].offset if op.name == "CALL" and op.inputs[0].space == "ram" else None
 
 
-def read(reply, memory, parameters=len(_ARGUMENTS)):
+def read(reply, memory, registers=len(_ARGUMENTS)):
     """Result of one get_function_pcode reply. memory is the program's blocks as (first, last) addresses.
 
     Pass only blocks that are loaded. Ghidra lists debug sections at address 0, and with those a small
     number would look like an address.
 
-    parameters is the number of parameters in the function's signature. The reply does not say it.
-    Without it, a register that can carry an argument is taken to carry one, which adds readings.
+    registers is how many of the argument registers the function's parameters use. The reply does not say
+    it. Without it, every register that can carry an argument is taken to carry one, which adds readings.
     A bitfield write is a read and a write of the same place. Raises ProtocolError with INVALID_PCODE
     for a reply that is not whole, and with PCODE_TOO_LARGE when the reader gives up.
     """
+    if registers not in range(len(_ARGUMENTS) + 1):
+        raise ValueError("registers must be 0 to 6")
     work = _Work()
     ops, blocks = _parse(reply)
-    values = _Values(ops, blocks, memory, parameters, work)
+    values = _Values(ops, blocks, memory, registers, work)
     accesses, addresses, makers = [], [], defaultdict(list)
     for op in ops:
         if op.output:

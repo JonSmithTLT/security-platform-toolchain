@@ -20,10 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "tests/fixtures/reader-pcode"
 FIELDS = json.loads((SAMPLES / "fields.json").read_text(encoding="utf-8"))
 GS_KEY = json.loads((ROOT / "examples/global-struct-fixture/access_key.json").read_text(encoding="utf-8"))
-SPACES = {"const": "const", "reg": "register", "uniq": "unique", "ram": "ram", "stack": "stack"}
+SPACES = {"const": "const", "reg": "register", "uniq": "unique", "ram": "ram", "stack": "stack",
+          "var": "VARIABLE"}
 LIBRARY = [(0x100000, 0x100fe3), (0x301df8, 0x302037), (0x302040, 0x48217f)]
 GLOBAL, STACK, UNKNOWN = ("global",), ("stack",), ("unknown",)
-P0, P1, P2 = (("parameter", n) for n in range(3))
+P0, P1, P2, P3 = (("register", n) for n in range(4))
 
 
 # Samples: one line for each operation. The README next to them has the format.
@@ -55,22 +56,22 @@ def reply(text):
 
 
 def sample(name):
-    """{function: (reply, number of parameters)}"""
+    """{function: (reply, number of argument registers)}"""
     out = {}
     for part in (SAMPLES / (name + ".txt")).read_text(encoding="utf-8").split("function ")[1:]:
         head, body = part.split("\n", 1)
-        function, _, parameters = head.split()
-        out[function] = reply(body), int(parameters)
+        function, _, registers = head.split()
+        out[function] = reply(body), int(registers)
     return out
 
 
 def library(function, name="px-o2"):
-    recorded, parameters = sample(name)[function]
-    return pcode.read(recorded, LIBRARY, parameters)
+    recorded, registers = sample(name)[function]
+    return pcode.read(recorded, LIBRARY, registers)
 
 
-def read(text, parameters=6):
-    return pcode.read(reply(text), LIBRARY, parameters)
+def read(text, registers=6):
+    return pcode.read(reply(text), LIBRARY, registers)
 
 
 def places(rows):
@@ -95,8 +96,8 @@ def through(case, everything, certain):
     """
     data, name = FIELDS["cases"][case], case.split("-")[0]
     memory = [tuple(int(x, 16) for x in block.split("-")) for block in data["memory"]]
-    results = {function: pcode.read(recorded, memory, parameters)
-               for function, (recorded, parameters) in sample(case).items()}
+    results = {function: pcode.read(recorded, memory, registers)
+               for function, (recorded, registers) in sample(case).items()}
     found = defaultdict(set)
     for field, spec in FIELDS["fields"][name].items():
         base, users, at = int(data["globals"][field.split(":")[0]], 16), data["users"], spec["at"]
@@ -194,8 +195,8 @@ def test_second_fixture():
 
 def test_kinds_stay_apart():
     # *out = m->uplink. The score above joins both objects. The rows keep them apart.
-    recorded, parameters = sample("vf-o2")["vp_copy_uplink"]
-    rows = pcode.read(recorded, [], parameters).accesses
+    recorded, registers = sample("vf-o2")["vp_copy_uplink"]
+    rows = pcode.read(recorded, [], registers).accesses
     assert {(row.kind, row.base) for row in rows} == {("read", P0), ("write", P1)}
 
 
@@ -210,7 +211,7 @@ def test_a_passed_address_leads_to_the_helper(case):
         assert (row.use, row.base, row.certain) == ("passed", GLOBAL, True)
         helper = entry[row.callee]
         for access in pcode.read(functions[helper][0], [], functions[helper][1]).accesses:
-            assert access.base == ("parameter", row.argument)
+            assert access.base == ("register", row.argument)
             # The loop in gs_fill counts down to 1 and writes one byte before its index.
             assert (access.offset, access.varying) in ((0, False), (0, True), (-1, True))
             found[helper, row.offset].add(access.kind)
@@ -345,10 +346,10 @@ def test_too_many_fields_in_a_loop():
     assert fields_of_a_loop(range(4, 40, 4), "0") == [Access(0x100600, P0, 12, 4, "write", True, False)]
 
 
-def test_a_loop_needs_the_number_of_parameters():
+def test_a_loop_needs_the_number_of_registers():
     # Ghidra kept the loop's end in the register of the third argument. The reply cannot tell them apart.
-    recorded, parameters = sample("px-o2")["px_sum"]
-    assert parameters == 1
+    recorded, registers = sample("px-o2")["px_sum"]
+    assert registers == 1
     assert (P0, 68, False) in places(pcode.read(recorded, LIBRARY).accesses)
 
 
@@ -378,6 +379,26 @@ def test_a_reply_as_ghidra_sent_it():
 
 
 # What the reader must not guess
+
+def test_a_register_is_not_always_the_parameter_with_its_number():
+    # void span_two(struct span s, struct zone *z, struct meter *m), where s is 16 bytes long
+    text = """
+        block 100630 100636
+        100630 uniq:8e00:8 = PTRSUB reg:10:8 const:4:8
+        100630 reg:38:4 = SUBPIECE var:0:16 const:0:4
+        100630 STORE const:1b1:4 uniq:8e00:8 reg:38:4
+        100633 uniq:8e00:8 = PTRSUB reg:8:8 const:4:8
+        100633 reg:30:4 = SUBPIECE var:0:16 const:8:4
+        100633 STORE const:1b1:4 uniq:8e00:8 reg:30:4
+        100636 RETURN const:0:8"""
+    assert places(read(text, 4).accesses) == [(P2, 4, True), (P3, 4, True)]
+
+
+@pytest.mark.parametrize("registers", [-1, 7, "2", None])
+def test_not_a_number_of_registers(registers):
+    with pytest.raises(ValueError, match="^registers must be 0 to 6$"):
+        read("block 100400 100400\n100400 RETURN const:0:8", registers)
+
 
 def test_unknown_bases():
     result = read("""
@@ -504,12 +525,12 @@ def test_sums_of_two_values():
 
 def test_an_index_can_hold_a_part_of_the_offset():
     # Real case: Ghidra writes slots[i].used, at 30, as (slots + 32) + (i * 104 - 2).
-    recorded, parameters = sample("tb-o2")["vault_compact"]
-    rows = pcode.read(recorded, LIBRARY, parameters).accesses
+    recorded, registers = sample("tb-o2")["vault_compact"]
+    rows = pcode.read(recorded, LIBRARY, registers).accesses
     slots = ("loaded", (P0, 48))
     assert [row[1:] for row in rows if row.base == slots] == [(slots, 30, 2, "read", True, True)]
-    recorded, parameters = sample("tb-o2")["vault_repair_index"]
-    rows = pcode.read(recorded, LIBRARY, parameters).accesses
+    recorded, registers = sample("tb-o2")["vault_repair_index"]
+    rows = pcode.read(recorded, LIBRARY, registers).accesses
     assert [row[1:] for row in rows if row.base == slots] == [
         (slots, 30, 2, "read", True, True), (slots, 24, 4, "read", True, True), (slots, 24, 4, "write", True, True)]
 

@@ -20,15 +20,16 @@ x86-64 Linux with debug information, built with GCC 8.5, or 16.2 for `libvault.s
 A `.txt` file keeps the parts of a reply that the reader uses, with one line for each operation:
 
 ```
-function NAME ADDRESS PARAMETERS
+function NAME ADDRESS REGISTERS
 block START STOP
 SITE [OUTPUT = ]OPERATION INPUT...
 ```
 
-`PARAMETERS` is the number of parameters in the signature that Ghidra shows. A value is
-`SPACE:OFFSET:SIZE`, all as in the reply. `t` after the size means `is_addrtied`, and `gN` means
-`merge_group` N. Left out are the operation codes and the flags that repeat the space. Compiler start-up
-functions and the empty callbacks of the first fixture are left out too.
+`REGISTERS` is how many argument registers the function's parameters use, from the signature that
+Ghidra shows. In these programs each parameter uses one. A value is `SPACE:OFFSET:SIZE`, all as in the
+reply. `t` after the size means `is_addrtied`, and `gN` means `merge_group` N. Left out are the operation
+codes and the flags that repeat the space. Compiler start-up functions and the empty callbacks of the
+first fixture are left out too.
 
 ## fields.json
 
