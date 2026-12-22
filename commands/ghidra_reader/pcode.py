@@ -1,13 +1,18 @@
 """Memory accesses and handed-over addresses in the p-code of one function. No I/O.
 
 The input is a decoded get_function_pcode reply (granularity=basic) from GhidraMCP 7.1.0 for an
-x86-64 Linux program. The reply leaves out two things that Ghidra knows. Neither is guessed here:
+x86-64 Linux program. The reply leaves out two things that Ghidra knows. The reader works them out,
+and says where it cannot:
 
 - Which value a register read means. A value is named only by where it is stored, and Ghidra keeps
   using an old value after its register was written again. A read that can mean more than one value
   gives a row for each, with certain=False.
-- The edges between blocks. They are worked out from branch targets and addresses. Where that is in
-  doubt, a read can mean any value that the function puts in that place.
+- The edges between blocks. They come from branch targets, from addresses, and from the number of
+  inputs of a join. Where the ways into a block are not all known, a read can mean any value that the
+  function puts in that place.
+
+Not followed, so that the base is unknown: pointers that the caller passes on the stack, and pointers
+in a struct of 16 bytes that a call returns.
 """
 
 import re
@@ -34,12 +39,14 @@ from .wire import ProtocolError
 Access = namedtuple("Access", "site base offset width kind varying certain")
 # A register is not always the parameter with its number: a float takes none of them, and a struct of 16 bytes
 # passed by value takes two. The storage that Ghidra shows for a parameter names its registers.
-# use is "passed", "stored" or "returned". callee and argument (from 0) are set for "passed". argument counts
-# the parameters of the callee as Ghidra shows them.
-# The reply does not say what is a pointer. A row can also mean a plain number: the value of a parameter, a load
-# or a result at offset 0, and the sum n + 8 at offset 8. certain does not rule that out, so the caller must check
-# that the base is a pointer.
-# An ("unknown",) row says that the value can also be something else. A value that is only unknown has no row.
+#
+# use is "passed", "stored" or "returned". callee and argument are set for "passed". argument counts from 0
+# over the parameters of the callee as Ghidra shows them.
+# The reply does not say what is a pointer. A row can also mean a plain number: the value of a parameter, a
+# load or a result at offset 0, and the sum n + 8 at offset 8. certain does not rule that out, so the caller
+# must check that the base is a pointer.
+# An ("unknown",) row says that the value can also be something else. A value that is only unknown has no
+# row, and neither has an address that the function puts into its own frame.
 Address = namedtuple("Address", "site use callee argument base offset varying certain")
 Result = namedtuple("Result", "accesses addresses")
 
@@ -192,7 +199,7 @@ def _edges(ops, blocks, work):
             ways = sure[i]
             if joined > len(ways) or not (joined or ways or likely[i]):
                 ways = ways | next_to[i]
-            # What is left of next_to runs on here after all, or leads to a block with other ways in.
+            # An edge of next_to that is left out goes elsewhere, as a rule into a join. It is not lost.
             lost = lost or bool(likely[i] - ways)
         # Ghidra may copy a last block for each way into it. The reply does not say which copy is whose.
         copied = names[i] == "RETURN" and returns[start] > 1

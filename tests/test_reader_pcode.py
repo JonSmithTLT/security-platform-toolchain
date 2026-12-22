@@ -663,6 +663,21 @@ def test_a_pointer_from_a_table_has_no_place():
         (("loaded", 0x100400), -8, 4, "read", False)]
 
 
+def test_pointers_that_are_not_followed():
+    result = read("""
+        block 100400 100420
+        100400 uniq:100:8 = PTRSUB stack:8:8t const:4:8
+        100400 STORE const:1b1:4 uniq:100:8 const:1:4
+        100404 var:0:16 = CALL ram:100200:8
+        100409 reg:18:8 = SUBPIECE var:0:16 const:8:4
+        100409 STORE const:1b1:4 reg:18:8 const:1:4
+        100410 stack:ffffffffffffffe8:8t = PTRSUB reg:38:8 const:10:8
+        100420 RETURN const:0:8""")
+    # A pointer that was passed on the stack, one of two that a call returned, and one kept in the own frame
+    assert [(row.site, row.base) for row in result.accesses] == [(0x100400, UNKNOWN), (0x100409, UNKNOWN)]
+    assert result.addresses == []
+
+
 def test_own_frame_and_indirect_calls():
     result = read("""
         block 100400 100420
