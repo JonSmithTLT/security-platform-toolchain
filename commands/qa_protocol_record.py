@@ -521,11 +521,12 @@ def _utc_iso() -> str:
     return qa_tools.utc_now()
 
 
-def new_job_block(job_id: str) -> dict[str, Any]:
+def new_job_block(job_id: str, target: str = "") -> dict[str, Any]:
+    # target_lost: what qa_protocol_findings.checked_target_lost describes.
     return {
         "job_id": job_id, "started_at": _utc_iso(), "opened": 0, "counted": True, "test_case_count": 0,
         "failure_count": 0, "failure_groups": {"failed_checks": 0, "beyond_limit": 0, "groups": []},
-        "failing_cases": [], "case_keys": [], "case_file": 0,
+        "failing_cases": [], "case_keys": [], "case_file": 0, "target": target, "target_lost": None,
     }
 
 
@@ -571,6 +572,8 @@ def _new_segment_entry(segment_id: int, start: dict[str, Any]) -> dict[str, Any]
         "last_ns": 0, "gaps": 0, "unrecorded": False, "tail_uncertain": 0, "torn_bytes": 0, "damaged_records": 0,
         "missing_parts": 0, "short_parts": 0, "next_part": 1, "parts": [],
         "dropped": {"parts": 0, "records": 0, "bytes": 0, "ranges": []},
+        # The last case that sent data to this target: when the target dies, this is the one to look at.
+        "last_sent": None,
     }
 
 
@@ -588,8 +591,10 @@ def _ints(data: Any, *names: str) -> bool:
 
 
 def _check_block(block: Any, what: str) -> None:
-    if not _ints(block, "test_case_count", "failure_count") or not isinstance(block.get("job_id"), str):
+    if not (_ints(block, "test_case_count", "failure_count") and isinstance(block.get("job_id"), str)
+            and isinstance(block.get("target"), str)):
         raise ValueError(f"{what} is malformed")
+    qa_protocol_findings.checked_target_lost(block.get("target_lost", ""))
     qa_protocol_findings.checked_groups(block.get("failure_groups"), block["failure_count"])
     cases = block.get("failing_cases")
     if not isinstance(cases, list) or len(cases) > MAX_FAILING_CASES:
@@ -613,6 +618,10 @@ def _check_segment(segment: Any, next_segment: int) -> None:
             and _ints(dropped, "parts", "records", "bytes") and isinstance(dropped.get("ranges"), list)
             and isinstance(segment.get("parts"), list)):
         raise ValueError(f"segment {segment['id']} is malformed")
+    sent = segment.get("last_sent", "")
+    if sent is not None and not (_ints(sent, "index", "first", "part", "offset") and sent["first"] and sent["part"]
+                                 and isinstance(sent.get("name"), str)):
+        raise ValueError(f"segment {segment['id']} does not say which case sent data last")
     last = 0
     for part in segment["parts"]:
         if not (_ints(part, "n", "bytes", "first", "last", "first_case", "last_case", "failures")
@@ -669,9 +678,35 @@ def check_state(doc: dict[str, Any]) -> None:
     if checkpoint is not None:
         case = checkpoint.get("case") if isinstance(checkpoint, dict) else None
         if not _ints(checkpoint, "segment", "part", "bytes") or not (case is None or (
-                _ints(case, "index", "segment", "first", "part", "offset") and isinstance(case.get("name"), str)
+                _ints(case, "index", "segment", "first", "part", "offset", "failed_opens") and isinstance(case.get("name"), str)
                 and all(isinstance(case.get(name), bool) for name in ("sent", "failed")))):
             raise ValueError("the checkpoint is malformed")
+
+
+def _mark_sent(segment: dict[str, Any], case: dict[str, Any]) -> None:
+    """Note that a case sent data to the target of this segment."""
+    case["sent"] = True
+    if segment["last_sent"] is None or segment["last_sent"]["first"] != case["first"]:
+        segment["last_sent"] = {"name": case["name"][:qa_protocol_findings.NAME_CHARS],
+                                **{name: case[name] for name in ("index", "first", "part", "offset")}}
+
+
+def found_something(block: dict[str, Any]) -> bool:
+    """Whether a job ran a case, or saw that its target is gone and which case reached it last."""
+    lost = block["target_lost"]
+    return bool(block["test_case_count"] or block["failure_count"] or (lost is not None and lost["last_case"]))
+
+
+def _says_more(block: dict[str, Any], others: list[dict[str, Any]]) -> bool:
+    """Whether a job found something that the unreported jobs before it do not say already.
+
+    A chain that goes on against a dead target adds nothing with each job, and must not push out older failures.
+    """
+    if block["test_case_count"] or block["failure_count"] or not found_something(block):
+        return found_something(block)
+    return not any(other["target_lost"] is not None and other["target_lost"]["last_case"] is not None
+                   and other["target_lost"]["last_case"]["index"] == block["target_lost"]["last_case"]["index"]
+                   for other in others)
 
 
 def _open_segment(doc: dict[str, Any]) -> dict[str, Any] | None:
@@ -726,6 +761,9 @@ def _failing_refs(doc: dict[str, Any]) -> list[tuple[dict[str, Any], bool]]:
         for group in block["failure_groups"]["groups"]:
             found += [(case["evidence"], at == 0) for at, case in enumerate(group["example_cases"]) if "evidence" in case]
         found += [(case["evidence"], False) for case in block["failing_cases"] if "evidence" in case]
+        lost = block["target_lost"]
+        if lost is not None and "evidence" in (lost["last_case"] or {}):
+            found.append((lost["last_case"]["evidence"], True))
     return found
 
 
@@ -737,13 +775,16 @@ def _part_levels(doc: dict[str, Any], window: int, keep_from: int) -> dict[tuple
     for segment in doc["segments"]:
         parts = [part for part in segment["parts"] if part["last"]]
         places[segment["id"]] = (parts, [part["first"] for part in parts], [part["last"] for part in parts])
+        # The target can turn out to be dead at the next connect, and then the last case that sent data is a finding.
+        last_sent = segment["last_sent"]["first"] if segment["last_sent"] is not None else 0
+        keep = min(filter(None, (keep_from, last_sent)), default=0)
         behind = 0
         for part in reversed(segment["parts"]):
             if segment is not current:
                 level = REPORTED if segment["failures"] else CLEAN
             elif part is segment["parts"][-1]:
                 level = KEPT
-            elif keep_from and part["last"] >= keep_from:
+            elif keep and part["last"] >= keep:
                 level = FIRST_LAST
             else:
                 level = FIRST_NEAR if behind < window else BEHIND
@@ -1157,7 +1198,8 @@ class CampaignStore:
             segment["last_ns"] = time.time_ns()
             doc["checkpoint"] = {
                 "segment": segment["id"], "part": latest["n"], "bytes": latest["bytes"], "seq": segment["last_record"],
-                "case": {key: case[key] for key in ("index", "name", "segment", "first", "part", "offset", "sent", "failed")}
+                "case": {key: case[key] for key in (
+                    "index", "name", "segment", "first", "part", "offset", "sent", "failed", "failed_opens")}
                 if case is not None else None,
             }
         doc["updated_at"] = _utc_iso()
@@ -1293,7 +1335,7 @@ class CampaignStore:
         if self._part is not None and self._part["bytes"] >= self._part_bytes:
             self._rotate()
         self._case = {"index": index, "name": name, "segment": 0, "first": 0, "part": 0, "offset": 0, "begun": False,
-                      "sent": False, "failed": False, "evidence": None, "keep": False}
+                      "sent": False, "failed": False, "failed_opens": 0, "evidence": None, "keep": False}
         # No checkpoint here: the case logger counts the case only after this.
         self._begin_case_records(0)
 
@@ -1379,7 +1421,34 @@ class CampaignStore:
         if stored_bytes(self.doc) + need <= self._max_bytes or self._make_room(need):
             self._copies.add([ref], records)
 
+    def target_lost(self) -> dict[str, Any] | None:
+        """The target was gone when the session ended: treat the last case that sent it data as a failing case.
+
+        Call it before finish. Returns that case with the reference to its records, up to the last one, or None
+        when the records do not say which case it was.
+        """
+        return self._op(self._target_lost)
+
+    def _target_lost(self) -> dict[str, Any] | None:
+        self._settle_traffic()
+        segment = self._segment
+        if self.error or segment is None or segment["last_sent"] is None:
+            return None
+        ref = case_evidence(segment, segment["last_sent"], segment["last_record"])
+        segment["failures"] += 1
+        self._settle_case(segment, ref)
+        # Once more: making room for the copy can have taken a part of what led to it.
+        settle_evidence(segment, [ref], segment["last_record"])
+        return {"index": segment["last_sent"]["index"], "name": segment["last_sent"]["name"], "evidence": ref}
+
     # ---- traffic, from the connection ----
+
+    def _mark_sent(self) -> None:
+        case = self._case
+        if case is not None and case["begun"] and self._segment is not None:
+            _mark_sent(self._segment, case)
+        elif case is not None:
+            case["sent"] = True
 
     def _label(self) -> int:
         return self.traffic if threading.get_ident() == self._main else CALLBACK
@@ -1398,8 +1467,8 @@ class CampaignStore:
             self.counts["outcomes_unknown"] += 1
             self._frame(kind, body, traffic=self._label() if kind in (SEND, RECV) else NO_TRAFFIC, conn=conn,
                         flags=FLAG_UNKNOWN, requested=len(body) if kind == SEND else 0)
-            if kind == SEND and self._case is not None:
-                self._case["sent"] = True
+            if kind == SEND:
+                self._mark_sent()
         self._write_fold()
         self._fold = None
 
@@ -1407,7 +1476,13 @@ class CampaignStore:
         fold = self._fold
         if fold is not None and fold["count"]:
             self._frame(OPEN_FAILED, _json_body(error=fold["error"], errno=fold["errno"], repeated=fold["count"]))
+            self._count_failed_opens(fold["count"])
             fold.update(count=0, written=time.monotonic())
+
+    def _count_failed_opens(self, count: int) -> None:
+        # Only what is written: recovery adds the records after the checkpoint to this.
+        if self._case is not None:
+            self._case["failed_opens"] += count
 
     def _before_record(self) -> None:
         if self._fold is not None:
@@ -1433,6 +1508,8 @@ class CampaignStore:
         self._segment["last_connection"] += 1
         conn = self._segment["last_connection"]
         self._open[conn] = connection
+        if self._case is not None:
+            self._case["failed_opens"] = 0
         self._frame(OPEN, _json_body(connection=connection, local=local), conn=conn, elapsed_us=elapsed_us)
         self._tick()
         return conn
@@ -1452,6 +1529,7 @@ class CampaignStore:
         else:
             self._before_record()
             self._frame(OPEN_FAILED, _json_body(error=type(exc).__name__, errno=code, repeated=1), elapsed_us=elapsed_us)
+            self._count_failed_opens(1)
             self._fold = {"error": type(exc).__name__, "errno": code, "text": str(exc), "count": 0,
                           "written": time.monotonic()}
         self._tick()
@@ -1480,8 +1558,7 @@ class CampaignStore:
         self._before_record()
         body = _as_bytes(data)
         known = _is_int(count) and count <= len(body)
-        if self._case is not None:
-            self._case["sent"] = True
+        self._mark_sent()
         self.counts["sends_partial"] += known and count < len(body)
         self.counts["outcomes_unknown"] += not known
         self._message(SEND, body[:count] if known else body, conn, count if known else 0, len(body), elapsed_us,
@@ -1703,6 +1780,8 @@ class _Recovery:
         checkpoint = doc["checkpoint"] or {"segment": 0, "part": 0, "bytes": 0, "case": None}
         self._at = (checkpoint["segment"], checkpoint["part"], checkpoint["bytes"])
         self._case = dict(checkpoint["case"]) if checkpoint["case"] else None
+        # How often the last case that ended failed to connect without sending anything, when the records say so.
+        self._unsent: int | None = None
         self._next = 0
         # The session numbers the cases that it opened, and so does this.
         groups.restore(self._job["failure_groups"], self._job["opened"], self._job["case_keys"])
@@ -1797,9 +1876,15 @@ class _Recovery:
                 return
             self._job["opened"] += 1
             self._job["counted"] = False
-            self._case = {"index": frame.case, "name": str(frame.info().get("name", "")), "sent": False, "failed": False, **here}
+            self._case = {"index": frame.case, "name": str(frame.info().get("name", "")), "sent": False, "failed": False,
+                          "failed_opens": 0, **here}
         elif frame.kind == SEND and case is not None:
-            case["sent"] = True
+            _mark_sent(segment, case)
+        elif frame.kind == OPEN and case is not None:
+            case["failed_opens"] = 0
+        elif frame.kind == OPEN_FAILED and case is not None:
+            repeated = frame.info().get("repeated")
+            case["failed_opens"] += repeated if _is_int(repeated) else 1
         elif frame.kind == FAIL and case is not None:
             self._failure(segment, part, case, frame)
         elif frame.kind == CASE_END and case is not None:
@@ -1813,7 +1898,7 @@ class _Recovery:
             if next_index > frame.case + 1:
                 self.doc["case_numbers"] = "approximate"
             if not frame.flags & FLAG_CONTINUED:
-                self._case = None
+                self._case, self._unsent = None, 0 if case["sent"] else case["failed_opens"]
         elif frame.kind == GAP:
             segment["gaps"] += 1
             segment["unrecorded"] = segment["unrecorded"] or frame.info().get("reason") == "not_recorded"
@@ -1845,13 +1930,39 @@ class _Recovery:
 
     def _settle(self, segment: dict[str, Any], case: dict[str, Any], last: int) -> None:
         refs = self._refs(segment, case)
-        if not refs or "copy_file" in refs[0]:
-            return
+        if refs and "copy_file" not in refs[0]:
+            self._settle_refs(segment, refs, last)
+
+    def _settle_refs(self, segment: dict[str, Any], refs: list[dict[str, Any]], last: int) -> None:
         settle_evidence(segment, refs, last)
         if self._copies is not None:
             records = case_from_parts(self._dir, segment, refs[0], part_bytes(self._max_bytes))
             if not records.problem:
                 self._copies.add(refs, records)
+
+    def _settle_loss(self) -> None:
+        """Whether the target was gone at the kill: the last case could not connect and sent nothing."""
+        job, case = self._job, self._case
+        lost = job["target_lost"]
+        named = lost["last_case"] if lost is not None else None
+        if case is not None or self._unsent is not None:
+            opens = self._unsent if case is None else 0 if case["sent"] else case["failed_opens"]
+            if not opens:
+                job["target_lost"] = None
+                return
+        elif lost is None or "evidence" in (named or {}):
+            return  # the records after the checkpoint do not say more than it does
+        else:
+            opens = lost["connect_retries"]
+        # Only a job that kept records has a segment of its own, and it is the last one then.
+        segment = self.doc["segments"][-1] if job["case_file"] and self.doc["segments"] else None
+        if segment is not None and segment["last_sent"] is not None:
+            last = segment["last_sent"]
+            ref = case_evidence(segment, last, segment["last_record"])
+            segment["failures"] += 1
+            self._settle_refs(segment, [ref], segment["last_record"])
+            named = {"index": last["index"], "name": last["name"], "evidence": ref}
+        job["target_lost"] = {"connect_retries": opens, "last_case": named}
 
     def _end(self) -> None:
         """The case that was open at the kill, and where the campaign goes on."""
@@ -1868,12 +1979,20 @@ class _Recovery:
         elif case is not None:
             job["counted"] = False
             self.tail_uncertain = True
+        self._settle_loss()
         if self.tail_uncertain:
             current = _open_segment(self.doc)
             if current is not None:
                 current["tail_uncertain"] += 1
         self.doc["last_case_index"] = max(last, self._next - 1)
         job["test_case_count"] = max(0, job["opened"] - (0 if job["counted"] else 1))
+
+
+def failures_of(blocks: list[dict[str, Any]]) -> str:
+    """What jobs found, for a message."""
+    lost = sum(block["target_lost"] is not None for block in blocks)
+    return (f"{sum(block['failure_count'] for block in blocks)} failing cases"
+            + (f" and {lost} lost target{'s' if lost > 1 else ''}" if lost else ""))
 
 
 class CampaignState:
@@ -2002,13 +2121,13 @@ class CampaignState:
     def waiting_note(self) -> str:
         """What every error must say while earlier jobs found failures that no job has reported: a campaign that
         is given up, or started again elsewhere, would lose them."""
-        blocks = [block for block in self._waiting if block["failure_count"]]
+        blocks = [block for block in self._waiting if block["failure_count"] or block["target_lost"] is not None]
         notes = []
         if blocks:
             names = [qa_protocol_findings.plain_text(block["job_id"], 80) for block in blocks]
             more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-            notes.append(f"{sum(block['failure_count'] for block in blocks)} failing cases of earlier jobs "
-                         f"({', '.join(names[:5])}{more}) are still unreported in {self.state_file.parent}")
+            notes.append(f"{failures_of(blocks)} of earlier jobs ({', '.join(names[:5])}{more}) are still unreported in "
+                         f"{self.state_file.parent}")
         if self._unread:
             notes.append(f"what the killed job {qa_protocol_findings.plain_text(self._unread, 80)} recorded last is not read yet")
         return ("; ".join(notes) + "; to report them, resume the campaign with the image and the options that it had"
@@ -2110,7 +2229,8 @@ class CampaignState:
 
     @staticmethod
     def _block(job: dict[str, Any], reason: str) -> dict[str, Any]:
-        return {**{name: job[name] for name in ("job_id", "test_case_count", "failure_count", "failure_groups", "failing_cases")},
+        return {**{name: job[name] for name in (
+                    "job_id", "target", "test_case_count", "failure_count", "failure_groups", "failing_cases", "target_lost")},
                 "started_at": str(job.get("started_at", "")), "reason": reason, "torn_bytes": 0, "damaged_records": 0,
                 "tail_uncertain": False}
 
@@ -2161,13 +2281,13 @@ class CampaignState:
             raise qa_tools.QAToolError("RECORD_NO_SPACE", f"{self.state_file.parent} has {free} bytes free, and traffic "
                                        f"records need at least {floor}; free some space or pass --record off")
 
-    def begin(self) -> None:
-        """Say that this job runs, before it touches the target."""
+    def begin(self, target: str = "") -> None:
+        """Say that this job runs, before it touches the target, which is a host and port."""
         # Where a scan after a kill starts: whatever comes after the last part so far is this job's.
         at = self.doc["next_segment"] - 1
         latest = self.doc["segments"][-1] if self.doc["segments"] and self.doc["segments"][-1]["id"] == at else None
         parts = latest["parts"] if latest is not None else []
-        job = new_job_block(self.job_id)
+        job = new_job_block(self.job_id, target)
         if self.recording:
             job["case_file"] = self.doc["next_case_file"]
             self.doc["case_files"].append(_new_case_file(job["case_file"], self.job_id))
@@ -2224,6 +2344,7 @@ class CampaignState:
             "failing_case_ids": [case["id"] for case in block["failing_cases"]],
             "failing_cases": block["failing_cases"],
             "failure_groups": block["failure_groups"],
+            "target_lost": block["target_lost"],
         }
 
     def ended(self, stop_reason: str, counts: dict[str, Any] | None, **fields: Any) -> None:
@@ -2236,10 +2357,11 @@ class CampaignState:
         if counts is not None:
             doc["last_case_index"] = max(doc["last_case_index"], counts["last_case_index"])
             block = {**(self.block or self._block({**new_job_block(self.job_id), **(doc["job"] or {})}, "killed")),
-                     **{name: counts[name] for name in ("test_case_count", "failure_count", "failure_groups", "failing_cases")}}
+                     **{name: counts[name] for name in (
+                         "test_case_count", "failure_count", "failure_groups", "failing_cases", "target_lost")}}
             block["reason"] = "error" if stop_reason == "error" else "killed"
             block["failing_cases"] = block["failing_cases"][:MAX_FAILING_CASES]
-            ran = block["test_case_count"] or block["failure_count"]
+            ran = _says_more(block, self.carried)
             # A copy: the reports fill in where their own copies are.
             doc["unreported"] = json.loads(json.dumps([*self.carried, *([block] if ran else [])]))
             self._unreported = doc["unreported"][-1] if ran else None

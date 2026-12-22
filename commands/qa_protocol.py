@@ -228,6 +228,8 @@ def _summary_counts(data: dict[str, Any], index_start: int) -> dict[str, Any]:
     cases = int(data.get("test_case_count", 0))
     failing_ids = [str(x) for x in data.get("failing_case_ids", [])]
     failures = int(data.get("failure_count", len(failing_ids)))
+    lost = ({"connect_retries": data.get("connect_retries", 0), "last_case": data.get("last_sent_case")}
+            if data.get("target_unreachable") else None)
     return {
         "test_case_count": cases,
         "failure_count": failures,
@@ -235,6 +237,7 @@ def _summary_counts(data: dict[str, Any], index_start: int) -> dict[str, Any]:
         "failing_case_ids": failing_ids,
         "failing_cases": [_failing_case(item) for item in data.get("failing_cases", []) if isinstance(item, dict)],
         "failure_groups": qa_protocol_findings.checked_groups(data.get("failure_groups"), failures),
+        "target_lost": qa_protocol_findings.checked_target_lost(lost),
     }
 
 
@@ -252,24 +255,24 @@ def _db_counts(db_path: Path, index_start: int, protocol: str, campaign: Path, k
         "failing_case_ids": failing_ids[:MAX_FAILING_IDS],
         "failing_cases": failing_cases,
         "failure_groups": qa_protocol_findings.checked_groups(groups.export(), failures),
+        "target_lost": None,
     }
 
 
-def _campaign_findings(counts: dict[str, Any], summary_data: dict[str, Any], protocol: str,
-                       target: str) -> list[dict[str, Any]]:
-    findings = qa_protocol_findings.build_findings(counts["failure_groups"], protocol)
-    if summary_data.get("target_unreachable"):
+def _campaign_findings(counts: dict[str, Any], protocol: str, target: str) -> list[dict[str, Any]]:
+    findings, lost = qa_protocol_findings.build_findings(counts["failure_groups"], protocol), counts["target_lost"]
+    if lost is not None:
         # Not yet a job failure (that needs a liveness check), but a reader of the status, the message or
         # the findings must still see it.
         findings.append(qa_protocol_findings.unreachable_finding(
-            protocol, target, int(summary_data.get("connect_retries", 0)), summary_data.get("last_sent_case")
-        ))
+            protocol, target, lost["connect_retries"], lost["last_case"]))
     return findings
 
 
 def _no_counts(index_start: int, protocol: str) -> dict[str, Any]:
     return {"test_case_count": 0, "failure_count": 0, "last_case_index": index_start - 1, "failing_case_ids": [],
-            "failing_cases": [], "failure_groups": qa_protocol_findings.FailureGroups(protocol).export()}
+            "failing_cases": [], "failure_groups": qa_protocol_findings.FailureGroups(protocol).export(),
+            "target_lost": None}
 
 
 def _counts_without_summary(
@@ -281,6 +284,8 @@ def _counts_without_summary(
     ValueError when neither can be read, so that the caller can say so.
     """
     reasons = []
+    # The DB does not say whether the target was still there.
+    lost = {"target_lost": state.block["target_lost"]} if state.block is not None else {}
     if state.block is not None:
         try:
             return state.session_counts()
@@ -288,20 +293,24 @@ def _counts_without_summary(
             reasons.append(f"records: {exc}")
     if not db_path.is_file():
         if state.block is not None:
-            return _no_counts(index_start, protocol)  # the state says that the session never opened a case
+            return {**_no_counts(index_start, protocol), **lost}  # the state says that the session never opened a case
         reasons.append(f"{DB_NAME}: not written")
     else:
         try:
-            return _db_counts(db_path, index_start, protocol, campaign, known)
+            return {**_db_counts(db_path, index_start, protocol, campaign, known), **lost}
         except (TypeError, ValueError, OSError, sqlite3.Error) as exc:
             reasons.append(f"{DB_NAME}: {exc}")
     raise ValueError("; ".join(reasons))
 
 
 def _evidence_refs(counts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every reference to the records of a failing case: first the first case of each finding, then the others."""
+    """Every reference to the records of a failing case: first the first case of each finding, then the others.
+
+    Before them all, the last case that reached a target that is gone: that is the strongest lead.
+    """
     groups = [group["example_cases"] for item in counts for group in item["failure_groups"]["groups"]]
     cases = [
+        *(item["target_lost"]["last_case"] or {} for item in counts if item["target_lost"] is not None),
         *(cases[0] for cases in groups if cases),
         *(case for cases in groups for case in cases[1:]),
         *(case for item in counts for case in item["failing_cases"]),
@@ -489,6 +498,8 @@ class _CaseTracker:
         self.interrupted_index: int | None = None
         self.forced_stop = False
         self._current_failed = False
+        # Set at the end of a session whose target no longer accepted connections.
+        self.target_lost: dict[str, Any] | None = None
         # The last case that a resume need not run again, and whether the latest opened case is one of them.
         self._done_index = index_start - 1
         self._counted = True
@@ -521,7 +532,18 @@ class _CaseTracker:
             "failure_groups": self.groups.export(),
             "failing_cases": self.failing_cases,
             "case_keys": self.groups.case_keys(self.cases),
+            # As it looks now. The records of a killed job say what followed.
+            "target_lost": self.target_lost or (self._loss(None) if self.target_unreachable else None),
         }
+
+    def _loss(self, last_case: dict[str, Any] | None) -> dict[str, Any]:
+        if last_case is None and self.last_sent is not None:
+            last_case = {"index": self.last_sent[0], "name": self.last_sent[1][: self.NAME_CHARS]}
+        return {"connect_retries": self.connect_retries, "last_case": last_case}
+
+    def lose_target(self) -> None:
+        """The session ended because its target was gone. The records show the last case that reached it."""
+        self.target_lost = self._loss(self.store.target_lost() if self.store is not None else None)
 
     def end_case(self) -> None:
         """Close the case in the counts and the records. The next job starts after it only if it really ran."""
@@ -951,6 +973,8 @@ def run_session_child(args: argparse.Namespace) -> int:
             signal.signal(signal.SIGALRM, prev_alrm)
         if tracker is not None and tracker.case_open:
             tracker.end_case()
+        if tracker is not None and (tracker.target_unreachable or lost["connection"]):
+            tracker.lose_target()
         if store is not None:
             store.finish()
             summary["recording"] = {
@@ -969,11 +993,11 @@ def run_session_child(args: argparse.Namespace) -> int:
                 error_count=tracker.errors,
                 last_case_index=last_index,
                 connect_retries=tracker.connect_retries,
-                target_unreachable=tracker.target_unreachable or lost["connection"],
+                target_unreachable=tracker.target_lost is not None,
             )
-            if tracker.last_sent is not None:
-                index, name = tracker.last_sent
-                summary["last_sent_case"] = {"index": index, "name": name[: tracker.NAME_CHARS]}
+            last_case = tracker.target_lost["last_case"] if tracker.target_lost is not None else None
+            if last_case is not None:
+                summary["last_sent_case"] = last_case
             tracker.write_progress(force=True)
         summary["stopped_early"] = stop["requested"]
         summary["forced_stop"] = stop["forced"]
@@ -1269,7 +1293,8 @@ def _carried_over(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{
         **{name: block[name] for name in ("job_id", "started_at", "reason", "test_case_count", "failure_count",
                                           "torn_bytes", "damaged_records", "tail_uncertain")},
-        "finding_count": len(qa_protocol_findings.build_findings(block["failure_groups"], "")),
+        "target_unreachable": block["target_lost"] is not None,
+        "finding_count": len(qa_protocol_findings.carried_findings([block], "")),
         "failing_cases": block["failing_cases"],
     } for block in blocks]
 
@@ -1282,7 +1307,7 @@ def _close_state_after_an_error(
     so the next job that ends well reports them again, marked as this job's."""
     if not state.started:
         return
-    ran = counts is not None and (counts["test_case_count"] or counts["failure_count"])
+    ran = counts is not None and qa_protocol_record.found_something(counts)
     try:
         if state_ended:
             state.failed_late()
@@ -1338,7 +1363,7 @@ def _report_after_an_error(
             state.export_evidence(refs, reserve=_report_reserve([counts]), last_part=True)
         except (ValueError, OSError) as exc:
             report["message"] += f"; the traffic records could not be copied ({exc})"
-    findings = _campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}")
+    findings = _campaign_findings(counts, args.protocol, f"{args.host}:{port}")
     tool_result.update(summary=writer["summarize"](findings), findings=findings)
     final_hb.update({key: counts[key] for key in ("test_case_count", "failure_count")})
 
@@ -1467,7 +1492,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             resumed = hb.resumed = not state.fresh
             already_exhausted = state.doc["exhausted"]
             for block in state.carried:
-                print(f"--- job {block['job_id']} ({block['reason']}) has {block['failure_count']} failing cases that no "
+                print(f"--- job {block['job_id']} ({block['reason']}) has {qa_protocol_record.failures_of([block])} that no "
                       f"job has reported yet: this job reports them when it ends well; torn bytes "
                       f"{block['torn_bytes']}, damaged records {block['damaged_records']} ---", file=log_stream, flush=True)
             if state.upgraded:
@@ -1480,7 +1505,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if not already_exhausted:
                 state.check_room(external=target_script is None)
                 if state.active:
-                    state.begin()
+                    state.begin(f"{args.host}:{port}")
             target_start = _target_start(None, port)
 
             pcap_status = "disabled"
@@ -1660,7 +1685,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             duration = round(time.monotonic() - started, 3)
             last_case_index = max(index_start - 1, counts["last_case_index"])
             # No liveness check yet: a target that stops accepting connections is only reported here.
-            target_unreachable = bool(summary_data.get("target_unreachable", False))
+            target_unreachable = counts["target_lost"] is not None
             known_failures, newly_dropped = qa_protocol_findings.merged_known_keys(known_failures, failure_groups)
             known_dropped = state.doc["known_failures_dropped"] + newly_dropped
             # Saved before the reports are written: a job that is killed there has not reported its failures.
@@ -1678,7 +1703,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     refs, deadline=time.monotonic() + qa_protocol_record.CANCEL_COPY_SECONDS if cancelled else None,
                     reserve=_report_reserve([counts, *state.carried]))
             findings = [
-                *_campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}"),
+                *_campaign_findings(counts, args.protocol, f"{args.host}:{port}"),
                 *qa_protocol_findings.carried_findings(state.carried, args.protocol),
             ]
             tool_result.update(summary=writer["summarize"](findings), findings=findings)
@@ -1733,7 +1758,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "budget_reached": budget_reached,
                 "exhausted": exhausted,
                 "forced_stop": bool(summary_data.get("forced_stop", False)),
-                "connect_retries": int(summary_data.get("connect_retries", 0)),
+                "connect_retries": int((counts["target_lost"] or summary_data).get("connect_retries", 0)),
                 "target_unreachable": target_unreachable,
                 "stop_reason": stop_reason,
                 "heartbeat_error": heartbeat.error,
@@ -1760,7 +1785,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     f"- Failing cases: {failure_count}",
                     f"- Findings: {len(findings)} (each is a lead, not a confirmed bug)",
                     *(f"- Of these, from job {item['job_id']}, which did not report them ({item['reason']}): "
-                      f"{item['finding_count']} findings, {item['failure_count']} failing cases" for item in carried_over),
+                      f"{item['finding_count']} findings, {item['failure_count']} failing cases"
+                      + (", target unreachable at the end" if item["target_unreachable"] else "") for item in carried_over),
                     f"- Traffic records: {recording['records']} written, {recording['records_dropped']} dropped by the "
                     f"campaign so far, {recording['records_lost']} not written"
                     + (f"; ended early ({recording['stopped']})" if recording["stopped"] else "")
@@ -1795,7 +1821,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                                 "they could not be written"))
             if carried_over:
                 notes.append(f"{len(carried_over)} earlier job(s) did not report their results: this job also reports "
-                             f"their {sum(item['failure_count'] for item in carried_over)} failing cases")
+                             f"their {qa_protocol_record.failures_of(state.carried)}")
             if state.upgraded:
                 notes.append("state taken over from an SPT without traffic records")
             report.update(

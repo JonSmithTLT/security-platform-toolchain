@@ -295,6 +295,25 @@ def evidence_error(value: Any) -> str:
     return ""
 
 
+def checked_target_lost(value: Any) -> dict[str, Any] | None:
+    """None, or what a job says of a target that no longer accepted connections when it ended, or ValueError.
+
+    connect_retries: failed connects. last_case: the last case that sent data, with its evidence, None when unknown.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not _is_count(value.get("connect_retries")):
+        raise ValueError("a lost target has no count of failed connects")
+    case = value.get("last_case", "")
+    if case is not None:
+        if not (isinstance(case, dict) and _is_count(case.get("index")) and isinstance(case.get("name"), str)):
+            raise ValueError("a lost target has a malformed last case")
+        error = evidence_error(case["evidence"]) if "evidence" in case else ""
+        if error:
+            raise ValueError(error)
+    return value
+
+
 def _group_error(group: Any, failure_count: int) -> str:
     if not isinstance(group, dict):
         return "a group is not an object"
@@ -382,6 +401,10 @@ def _database(earlier_job: bool) -> str:
     return ("that job's " if earlier_job else "") + "raw/boofuzz-results/run-boofuzz.db"
 
 
+def _target_log(earlier_job: bool) -> str:
+    return ("That job's " if earlier_job else "") + "raw/target.log"
+
+
 def _group_finding(group: dict[str, Any], earlier_job: bool) -> dict[str, Any]:
     count, path, fields = group["occurrences"], group["message_path"], group["fields"]
     first = group["example_cases"][0]
@@ -446,7 +469,7 @@ def build_findings(groups: dict[str, Any], protocol: str, earlier_job: bool = Fa
 
 
 def carried_findings(blocks: list[dict[str, Any]], protocol: str) -> list[dict[str, Any]]:
-    """The findings of earlier jobs that could not report them: blocks of job_id, reason and failure_groups.
+    """The findings of earlier jobs that could not report them: blocks as the campaign state has them.
 
     The ID says so, and the fingerprint stays the same.
     """
@@ -455,7 +478,11 @@ def carried_findings(blocks: list[dict[str, Any]], protocol: str) -> list[dict[s
     for block in blocks:
         reason, job_id = block["reason"], plain_text(block["job_id"], NAME_CHARS)
         why = "was killed before it could report this" if reason == "killed" else "ended in an error"
-        for finding in build_findings(block["failure_groups"], protocol, earlier_job=True):
+        found, lost = build_findings(block["failure_groups"], protocol, earlier_job=True), block["target_lost"]
+        if lost is not None:
+            found.append(unreachable_finding(protocol, block["target"], lost["connect_retries"], lost["last_case"],
+                                             earlier_job=True))
+        for finding in found:
             name = f"{finding['id']}-{CARRIED_REASONS[reason]}"
             seen[name] = seen.get(name, 0) + 1
             finding["id"] = name if seen[name] == 1 else f"{name}-{seen[name]}"
@@ -465,23 +492,36 @@ def carried_findings(blocks: list[dict[str, Any]], protocol: str) -> list[dict[s
     return findings
 
 
-def unreachable_finding(protocol: str, target: str, connect_retries: int, last_case: Any = None) -> dict[str, Any]:
-    """last_case is the last case that sent data to the target: {"index", "name"}, or None when unknown."""
-    named = {}
+def unreachable_finding(protocol: str, target: str, connect_retries: int, last_case: Any = None,
+                        earlier_job: bool = False) -> dict[str, Any]:
+    """last_case is the last case that sent data to the target: {"index", "name"}, or None when unknown.
+
+    With "evidence" it also says where the records are, from that case to the last one before the end.
+    """
+    named: dict[str, Any] = {}
     sent = "Which case was the last to send data is not known."
     if isinstance(last_case, dict) and _is_count(last_case.get("index")):
         index, name = last_case["index"], plain_text(last_case.get("name", ""), NAME_CHARS)
-        named = {"last_case": {"id": f"case-{index:04d}", "index": index, "name": name}}
+        case = {"id": f"case-{index:04d}", "index": index, "name": name}
         sent = f"The last case that sent data was case-{index:04d} {name}; an earlier one may be the cause."
+        evidence = last_case.get("evidence")
+        if evidence is not None:
+            case["evidence"] = named["evidence"] = evidence
+            place = f"(segment {evidence['segment']}, records {evidence['records'][0]} to {evidence['records'][1]})"
+            sent += (f" Its bytes, and what followed until the end, are in {evidence['file']} {place}." if evidence.get("file")
+                     else f" Its records {place} are not in this job's artifacts "
+                     f"({evidence.get('file_omitted') or 'not copied'}); raw/segments/index.json says more.")
+        named["last_case"] = case
+    ended, count = ("that job", f"{connect_retries} or more") if earlier_job else ("the run", str(connect_retries))
     return {
         "id": UNREACHABLE_RULE,
         "title": "The target stopped accepting connections",
         "severity": "high",
         "confidence": "medium",
         "rule_id": UNREACHABLE_RULE,
-        "message": f"boofuzz could not connect to {target} when the run ended ({connect_retries} failed connects). "
-        f"The target may have crashed or hung. {sent} raw/target.log holds the target's output when SPT started "
-        "it. This is a lead, not a confirmed bug.",
+        "message": f"boofuzz could not connect to {target or 'the target'} when {ended} ended ({count} failed connects). "
+        f"The target may have crashed or hung. {sent} {_target_log(earlier_job)} holds the target's output "
+        "when SPT started it. This is a lead, not a confirmed bug.",
         "occurrences": 1,
         **named,
         "partial_fingerprints": {FINGERPRINT_NAME: fingerprint(protocol, UNREACHABLE_RULE)},

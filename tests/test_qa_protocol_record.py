@@ -137,6 +137,17 @@ class Job:
             self.tracker.close_test_case()
         return index
 
+    def dead(self, tries=3):
+        """The next case finds no target: boofuzz tries to connect again until it gives up."""
+        index = self.index
+        self.session.total_mutant_index = index
+        self.tracker.open_test_case("", f"kv:[kv.key:{index}]", index)
+        self.wire.error = ConnectionRefusedError(errno.ECONNREFUSED, "refused")
+        for _ in range(tries):
+            with pytest.raises(ConnectionRefusedError):
+                self.conn.open()
+            self.tracker.log_info(qa_protocol.DEFAULT_CONN_RETRY_TEXT)
+
     def kill(self):
         """What SIGKILL leaves: files as they are, and no lock."""
         if self.store._fd >= 0:
@@ -147,9 +158,12 @@ class Job:
         cases, last = self.tracker.finished_counts(self.session)
         return {"test_case_count": cases, "failure_count": self.tracker.failures, "last_case_index": last,
                 "failing_case_ids": self.tracker.failing_ids, "failing_cases": self.tracker.failing_cases,
-                "failure_groups": json.loads(json.dumps(self.tracker.groups.export()))}
+                "failure_groups": json.loads(json.dumps(self.tracker.groups.export())),
+                "target_lost": self.tracker.target_lost}
 
     def end(self, stop_reason="completed"):
+        if self.tracker.target_unreachable:
+            self.tracker.lose_target()
         self.store.finish()
         self.state.after_session(not self.store.error, qpf.FailureGroups("kv", LITERALS))
         counts = json.loads(json.dumps(self.summary()))
@@ -767,6 +781,149 @@ def test_a_start_is_clean_only_when_every_condition_holds(tmp_path, changes, sta
     script.write_text("x")
     start = qa_protocol._target_start(changes.pop("script", script), 9, ready_at="now", **changes)
     assert (start["state"], start["reason"]) == (state, reason)
+
+
+# --------------------------------------------------------------------------------------------------
+# A target that dies.
+# --------------------------------------------------------------------------------------------------
+
+
+def _loss(lost, index):
+    """The reference of a lost target, whose last case is index, after a look at what it refers to."""
+    assert lost["last_case"]["index"] == index and lost["last_case"]["name"] == f"kv:[kv.key:{index}]"
+    return lost["last_case"]["evidence"]
+
+
+def test_the_last_case_that_reached_a_dead_target_is_kept_like_a_failing_one(tmp_path):
+    job = Job(tmp_path, "a")
+    for _ in range(5):
+        job.case()
+    job.dead()
+    counts, copied = job.end()
+    lost = counts["target_lost"]
+    evidence = _loss(lost, 5)
+    assert lost["connect_retries"] == 3 and counts["failure_count"] == 0 and counts["test_case_count"] == 5
+    assert (evidence["sequence"], evidence["clean_start"], evidence["file"]) == ("complete", "clean", "raw/segments/cases.spr")
+    assert copied["failing_cases_without_records"] == 0 and not any(name in evidence for name in qpf.COPY_KEYS)
+    found = [(frame.kind, frame.case) for frame in frames(tmp_path / "out-a/segments/cases.spr")[0]]
+    # What it sent, and the failed connects that show that the target was gone.
+    assert (qpr.SEND, 5) in found and (qpr.OPEN_FAILED, 6) in found and (qpr.SEND, 4) not in found
+    segment, = saved(tmp_path)["segments"]
+    assert segment["failures"] == 1 and segment["last_sent"]["index"] == 5
+
+
+@pytest.mark.parametrize("checkpoint_seconds", [0.0, 3600.0])
+def test_a_kill_at_any_record_after_the_target_died_keeps_the_finding(tmp_path, monkeypatch, checkpoint_seconds):
+    monkeypatch.setattr(qpr, "CHECKPOINT_SECONDS", checkpoint_seconds)
+    base = tmp_path / "live"
+    base.mkdir()
+    job = Job(base, "a")
+    for _ in range(3):
+        job.case()
+    shots = []
+
+    def _frame(*args, **kwargs):
+        seq = real_frame(*args, **kwargs)
+        copy = tmp_path / f"shot-{len(shots)}"
+        shutil.copytree(base / "state", copy / "state")
+        shots.append((copy, (args[0], gone[0])))
+        return seq
+
+    real_frame, gone = job.store._frame, [True]
+    monkeypatch.setattr(job.store, "_frame", _frame)
+    job.dead(2)
+    # The target is back before boofuzz gives up, so this case did reach it.
+    job.wire.error, gone[0] = None, False
+    job.conn.open()
+    job.conn.send(b"back")
+    job.tracker.log_send(b"back")
+    job.conn.close()
+    job.tracker.close_test_case()
+    job.index += 1
+    gone[0] = True
+    job.dead(4)
+    job.tracker.end_case()
+    job.tracker.lose_target()
+    job.store.finish()
+    monkeypatch.undo()
+    job.kill()
+    seen = set()
+    for shot, (kind, is_gone) in shots:
+        # The last failed connects are written when the next one succeeds.
+        is_gone = kind == qpr.OPEN_FAILED or (is_gone and kind != qpr.CASE_BEGIN)
+        later = Job(shot, "b", run=False)
+        later.state.release()
+        block, = later.state.carried
+        lost = block["target_lost"]
+        assert (lost is not None) == is_gone, (shot, kind, lost)
+        if lost is not None:
+            index = 3 if block["test_case_count"] == 3 else 4
+            seen.add(index)
+            evidence = _loss(lost, index)
+            assert evidence["sequence"] == "complete" and "copy_file" in evidence and lost["connect_retries"] >= 1
+            assert _promises_hold(shot, later.state.doc) == [evidence]
+            finding, = qpf.carried_findings(later.state.carried, "kv")
+            assert finding["id"] == "target-unreachable-from-killed-job" and finding["evidence"] == evidence
+            assert f"case-{index:04d}" in finding["message"] and "that job ended" in finding["message"]
+            # The same problem as when the job itself reports it.
+            assert finding["partial_fingerprints"] == qpf.unreachable_finding("kv", "x", 1)["partial_fingerprints"]
+    assert seen == {3, 4}
+
+
+def test_a_job_without_records_still_says_that_its_target_died(tmp_path):
+    job = Job(tmp_path, "a", recording=False)
+    job.case()
+    job.case()
+    job.dead()
+    job.store._checkpoint()
+    job.kill()
+    later = Job(tmp_path, "b", run=False)
+    later.state.release()
+    lost = later.state.carried[0]["target_lost"]
+    assert lost == {"connect_retries": 3, "last_case": {"index": 2, "name": "kv:[kv.key:2]"}}
+
+
+def test_what_led_to_a_dead_target_outlasts_what_nothing_needs(tmp_path, small):
+    job = Job(tmp_path, "a", start=EXTERNAL, **small)
+    for _ in range(300):
+        job.case()
+    job.dead()
+    counts, copied = job.end("error")
+    evidence = _loss(counts["target_lost"], 300)
+    assert evidence["sequence"] == "window" and evidence["records"][0] - evidence["sequence_from"] > 40
+    assert copied["failing_cases_without_records"] == 0 and saved(tmp_path)["retention"]["parts_dropped"] > 0
+    # The target stays dead: the next jobs of the chain add nothing, and take nothing away.
+    for name in ("b", "c", "d"):
+        job = Job(tmp_path, name, start=EXTERNAL, **small)
+        job.dead()
+        counts, _copied = job.end("error")
+        assert counts["test_case_count"] == 0 and _loss(counts["target_lost"], 300)["file"]
+        assert [block["job_id"] for block in saved(tmp_path)["unreported"]] == ["a"]
+        kept, = _promises_hold(tmp_path, saved(tmp_path))
+        assert kept["sequence"] == "window" and kept["records"][0] - kept["sequence_from"] > 40
+    # Once it is reported, the target is back.
+    job = Job(tmp_path, "e", start=EXTERNAL, **small)
+    assert [block["job_id"] for block in job.state.carried] == ["a"]
+    job.case()
+    counts, _copied = job.end()
+    assert counts["target_lost"] is None and saved(tmp_path)["unreported"] == []
+
+
+def test_a_target_that_never_took_a_connection_leaves_no_campaign_behind(tmp_path):
+    job = Job(tmp_path, "a")
+    job.dead()
+    counts, _copied = job.end("error")
+    assert counts["target_lost"] == {"connect_retries": 3, "last_case": None} and saved(tmp_path)["unreported"] == []
+    assert not qpr.found_something(counts)
+
+
+@pytest.mark.parametrize("value", [
+    1, {}, {"connect_retries": -1, "last_case": None}, {"connect_retries": 1}, {"connect_retries": 1, "last_case": {}},
+    {"connect_retries": 1, "last_case": {"index": 1, "name": "x", "evidence": {}}},
+])
+def test_a_malformed_lost_target_is_refused(value):
+    with pytest.raises(ValueError):
+        qpf.checked_target_lost(value)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1726,7 +1883,10 @@ class TCPSocketConnection:
     def __init__(self, host, port, send_timeout=2.0, recv_timeout=2.0):
         self.host, self.port, self.timeout, self._sock = host, port, recv_timeout, None
     def open(self):
-        self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        try:
+            self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        except ConnectionRefusedError as exc:
+            raise exception.BoofuzzTargetConnectionFailedError(str(exc))
     def close(self):
         if self._sock is not None:
             self._sock.close()
@@ -1735,7 +1895,7 @@ class TCPSocketConnection:
     def recv(self, max_bytes):
         try:
             return self._sock.recv(max_bytes)
-        except socket.timeout:
+        except (socket.timeout, ConnectionResetError):
             return b""
 
 class Target:
@@ -1759,7 +1919,7 @@ class Session:
         self.targets, self.log = [target], fuzz_loggers[0]
         target.log = self.log
         self._index_start, self._index_end, self.sleep_time = index_start, index_end, sleep_time
-        self.edges, self.callbacks, self.total_mutant_index = [], [], 0
+        self.edges, self.callbacks, self.total_mutant_index, self.restart_timeout = [], [], 0, None
         sqlite3.connect(db_filename).close()
     def connect(self, message):
         self.edges.append(message)
@@ -1768,24 +1928,38 @@ class Session:
     def transmit_fuzz(self, sock, node, edge, callback_data, mutation_context):
         self.targets[0].send(node % self.total_mutant_index)
         self.last_recv = self.targets[0].recv()
+    def _open_connection_keep_trying(self, target):
+        started = time.time()
+        while True:
+            try:
+                return target.open()
+            except exception.BoofuzzTargetConnectionFailedError:
+                if self.restart_timeout and time.time() > started + self.restart_timeout:
+                    raise
+                self.log.log_info("Cannot connect to target; retrying. Note: the target may be down")
+                time.sleep(0.05)
+    def _fuzz_current_case(self, index):
+        self.log.open_test_case(f"{index}", name=f"kv:[kv.key:{index}]", index=index)
+        self._open_connection_keep_trying(self.targets[0])
+        self.transmit_fuzz(None, self.edges[0], None, None, None)
+        self.targets[0].close()
+        for callback in self.callbacks:
+            callback(target=self.targets[0], fuzz_data_logger=self.log, session=self, sock=None)
+        time.sleep(self.sleep_time)
+        self.log.close_test_case()
     def fuzz(self):
         try:
             for index in range(1, 1001):
                 self.total_mutant_index = index
                 if index < self._index_start:
                     continue
-                self.log.open_test_case(f"{index}", name=f"kv:[kv.key:{index}]", index=index)
-                self.targets[0].open()
-                self.transmit_fuzz(None, self.edges[0], None, None, None)
-                self.targets[0].close()
-                for callback in self.callbacks:
-                    callback(target=self.targets[0], fuzz_data_logger=self.log, session=self, sock=None)
-                time.sleep(self.sleep_time)
-                self.log.close_test_case()
+                self._fuzz_current_case(index)
                 if self._index_end is not None and index >= self._index_end:
                     break
         except KeyboardInterrupt:
             self.log.log_error("SIGINT received ... exiting")
+        except exception.BoofuzzTargetConnectionFailedError:
+            pass  # as boofuzz does
         finally:
             self.log.close_test()
 '''
@@ -1869,16 +2043,25 @@ class Command:
             for key in ("evidence", "carried_from"):
                 assert result["properties"].get(key) == finding.get(key)
 
-    def wait_for_failures(self, count):
+    def wait_for(self, holds):
         path = self.base / "state/protocol-state.json"
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if path.is_file():
                 job = json.loads(path.read_text())["job"]
-                if job is not None and job["failure_count"] >= count:
+                if job is not None and holds(job):
                     return
             time.sleep(0.02)
-        raise AssertionError("no checkpoint with a failure")
+        raise AssertionError("no such checkpoint")
+
+    def wait_for_failures(self, count):
+        self.wait_for(lambda job: job["failure_count"] >= count)
+
+    def deadly_target(self, number):
+        """A target that one case kills, without a reply that a check would call wrong."""
+        crash = f"            if number == {number}:\n                os.kill(os.getpid(), 9)\n"
+        text = TARGET.replace("import socketserver, sys", "import os, socketserver, sys")
+        (self.base / "target.py").write_text(text.replace("            self.wfile", crash + "            self.wfile"))
 
     def child_of(self, proc):
         for entry in Path("/proc").iterdir():
@@ -1927,6 +2110,73 @@ def test_a_killed_job_is_resumed_with_its_failures_and_their_bytes(command):
     assert [(frame.kind, frame.body()) for frame in case if frame.kind in (qpr.SEND, qpr.RECV)] == [
         (qpr.SEND, b"SET 3 secret-request\r\n"), (qpr.RECV, b"ERR INTERNAL secret-reply\r\n")]
     assert {frame.traffic for frame in case if frame.kind == qpr.SEND} == {qpr.FUZZ}
+
+
+def _unreachable(command, name, result, finding_id, index, sequence="complete"):
+    finding, = [item for item in result["findings"] if item["rule_id"] == qpf.UNREACHABLE_RULE]
+    evidence = finding["evidence"]
+    assert finding["id"] == finding_id and finding["last_case"]["evidence"] == evidence
+    assert finding["last_case"]["id"] == f"case-{index:04d}" and finding["last_case"]["name"] == f"kv:[kv.key:{index}]"
+    assert (evidence["clean_start"], evidence["sequence"], evidence["sequence_from"]) == ("clean", sequence, 1)
+    copy = command.base / name / "results/protocol-fuzzing" / evidence["file"]
+    assert hashlib.sha256(copy.read_bytes()).hexdigest() == evidence["file_sha256"]
+    found, (first, last) = frames(copy)[0], evidence["records"]
+    mine = [frame for frame in found if first <= frame.seq <= last]
+    assert [frame.body() for frame in mine if frame.kind == qpr.SEND] == [b"SET %d secret-request\r\n" % index]
+    assert any(frame.kind == qpr.OPEN_FAILED for frame in mine) and mine[0].case == index
+    # What led to it is there too: every message since the target started.
+    parts_copied = sorted((copy.parent / f"seg-{evidence['segment']:06d}").glob("part-*.spr"))
+    sent = [frame.case for path in parts_copied for frame in frames(path)[0] if frame.kind == qpr.SEND]
+    assert sent[-1] == index and sent == list(range(sent[0], index + 1))
+    return finding
+
+
+def test_a_target_that_dies_is_found_with_everything_that_led_to_it(command):
+    command.deadly_target(9)
+    rc, report, result, camp = command.run("a", "--state-dir", str(command.base / "state"), "--max-cases", "0", "--timeout", "3")
+    assert rc == 0 and report["target_unreachable"] is camp["target_unreachable"] is True and camp["exhausted"] is False
+    command.check_schemas("a")
+    finding = _unreachable(command, "a", result, qpf.UNREACHABLE_RULE, 9)
+    assert camp["last_case_index"] == 9 and camp["connect_retries"] > 5 and "secret" not in json.dumps(result)
+    assert finding["evidence"]["file"] in finding["message"]
+    # The campaign goes on after the case that killed the target.
+    (command.base / "target.py").write_text(TARGET)
+    rc, _report, result, camp = command.run("b", "--state-dir", str(command.base / "state"), "--resume", "--max-cases", "5")
+    assert rc == 0 and camp["index_start"] == 10 and camp["carried_over"] == []
+    assert qpf.UNREACHABLE_RULE not in [item["rule_id"] for item in result["findings"]]
+
+
+def test_a_job_that_is_killed_after_its_target_died_does_not_lose_that(command):
+    command.deadly_target(9)
+    state = ["--state-dir", str(command.base / "state")]
+    proc = command.start("a", *state, "--max-cases", "0")
+    command.wait_for(lambda job: job["target_lost"] is not None)
+    os.kill(command.child_of(proc), signal.SIGKILL)
+    proc.kill()
+    proc.communicate()
+    (command.base / "target.py").write_text(TARGET)
+    rc, report, _result, _camp = command.run("b", *state)
+    assert rc == 1 and "; 1 failing cases and 1 lost target of earlier jobs (a) are still unreported" in report["message"]
+    rc, report, result, camp = command.run("c", *state, "--resume", "--max-cases", "2")
+    assert rc == 0 and report["target_unreachable"] is camp["target_unreachable"] is False
+    assert "this job also reports their 1 failing cases and 1 lost target" in report["message"]
+    command.check_schemas("c")
+    finding = _unreachable(command, "c", result, f"{qpf.UNREACHABLE_RULE}-from-killed-job", 9)
+    assert finding["carried_from"] == {"job_id": "a", "reason": "killed"} and "127.0.0.1:" in finding["message"]
+    carried, = camp["carried_over"]
+    assert (carried["target_unreachable"], carried["failure_count"], carried["finding_count"]) == (True, 1, 2)
+    assert camp["index_start"] == 10
+
+
+def test_a_session_that_is_killed_while_its_target_is_dead_reports_that_itself(command):
+    command.deadly_target(9)
+    proc = command.start("a", "--state-dir", str(command.base / "state"), "--max-cases", "0")
+    command.wait_for(lambda job: job["target_lost"] is not None)
+    os.kill(command.child_of(proc), signal.SIGKILL)
+    proc.communicate(timeout=30)
+    report, result, _camp = command.results("a")
+    assert proc.returncode == 1 and report["error_code"] == "BOOFUZZ_FAILED"
+    _unreachable(command, "a", result, qpf.UNREACHABLE_RULE, 9)
 
 
 def test_no_target_data_reaches_the_results_or_the_logs(command):

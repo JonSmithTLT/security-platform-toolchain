@@ -424,6 +424,18 @@ def test_the_unreachable_finding_names_the_last_case_that_sent_data():
         assert other["partial_fingerprints"] == finding["partial_fingerprints"]
 
 
+def test_the_unreachable_finding_says_where_the_records_are():
+    evidence = {"segment": 2, "records": [5, 9], "file": "raw/segments/cases.spr"}
+    finding = qpf.unreachable_finding("kv", "127.0.0.1:9100", 5, {"index": 1, "name": "x", "evidence": evidence})
+    assert finding["evidence"] is evidence is finding["last_case"]["evidence"]
+    assert "are in raw/segments/cases.spr (segment 2, records 5 to 9)." in finding["message"]
+    assert "ended (5 failed connects)" in finding["message"] and "x; an earlier" in finding["message"]
+    missing = {**evidence, "file": "", "file_omitted": "no_space"}
+    finding = qpf.unreachable_finding("kv", "", 5, {"index": 1, "name": "x", "evidence": missing}, earlier_job=True)
+    assert "could not connect to the target when that job ended (5 or more failed connects)" in finding["message"]
+    assert "are not in this job's artifacts (no_space)" in finding["message"] and "That job's raw/target.log" in finding["message"]
+
+
 def test_a_place_is_listed_once_when_two_cut_names_are_the_same():
     long = "set." + "f" * 300
     finding, = qpf.build_findings(_groups((1, f"set:[{long}a:0, {long}b:0]", "no reply")), "kv")
@@ -513,7 +525,8 @@ def test_a_carried_finding_names_the_database_of_the_job_that_found_it(monkeypat
     groups = _groups((1, "kv:[kv.key:1]", "no reply"), (2, "kv:[kv.value:1]", "no reply"))
     assert groups["beyond_limit"] == 1
     own = qpf.build_findings(groups, "kv")
-    carried = qpf.carried_findings([{"job_id": "a", "reason": "killed", "failure_groups": groups}], "kv")
+    carried = qpf.carried_findings([
+        {"job_id": "a", "reason": "killed", "failure_groups": groups, "target": "127.0.0.1:9", "target_lost": None}], "kv")
     assert len(own) == len(carried) == 2
     assert not any("that job's raw/" in finding["message"] for finding in own)
     assert all("that job's raw/boofuzz-results/run-boofuzz.db" in finding["message"] for finding in carried)
