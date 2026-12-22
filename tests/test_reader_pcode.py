@@ -652,6 +652,49 @@ def test_inputs_of_a_join_that_fit_both_ways():
     assert sorted(places(rows)) == [(P0, 8, False), (P0, 16, False), (P0, 32, False), (P0, 40, False)]
 
 
+def test_a_join_that_keeps_its_value():
+    # Real case, shortened: a pointer is chosen before a loop, and another one moves inside it. The second
+    # join keeps its own value on the way back. The first one has the value that is loaded there.
+    rows = read("""
+        block 100400 100404
+        100400 uniq:100:8 = LOAD const:1b1:4 reg:38:8
+        100404 uniq:300:8 = COPY reg:30:8
+        100404 CBRANCH ram:100410:1 reg:206:1
+        block 100406 10040a
+        100406 uniq:100:8 = LOAD const:1b1:4 reg:10:8
+        10040a BRANCH ram:100410:1
+        block 100410 100412
+        100410 stack:10:8t = MULTIEQUAL uniq:100:8 uniq:100:8 uniq:100:8
+        100410 stack:20:8t = MULTIEQUAL uniq:300:8 uniq:100:8 stack:20:8t
+        100412 CBRANCH ram:100430:1 reg:206:1
+        block 100414 10041c
+        100414 STORE const:1b1:4 stack:20:8t const:1:4
+        100418 uniq:100:8 = LOAD const:1b1:4 stack:10:8t
+        10041c BRANCH ram:100410:1
+        block 100430 100430
+        100430 RETURN const:0:8""", 3).accesses
+    found = places(row for row in rows if row.kind == "write")
+    assert {(P1, 0, False), (("loaded", (P2, 0)), 0, False)} <= set(found)
+    assert not any(certain for *_, certain in found)
+
+
+def test_two_ways_that_take_one_input():
+    # The pointer is not set on the way past the second block. The older result in the register is not it.
+    rows = read("""
+        block 100400 100406
+        100400 reg:0:8 = CALL ram:100500:8 reg:30:8
+        100404 STORE const:1b1:4 reg:0:8 const:1:4
+        100406 CBRANCH ram:10040d:1 reg:206:1
+        block 100408 100408
+        100408 reg:0:8 = CALL ram:100500:8 reg:38:8
+        block 10040d 100418
+        10040d stack:ffffffffffffffe8:8t = MULTIEQUAL stack:ffffffffffffffe8:8t reg:0:8
+        100414 STORE const:1b1:4 stack:ffffffffffffffe8:8t const:1:4
+        100418 RETURN const:0:8""").accesses
+    first, second = (("result", 0x100500, site) for site in (0x100400, 0x100408))
+    assert places(rows) == [(first, 0, True), (first, 0, False), (second, 0, False), (UNKNOWN, None, False)]
+
+
 def test_a_read_elsewhere_can_take_a_value():
     # Nothing known leads to the second block. It may be what reads one of the two values.
     rows = read("""

@@ -357,7 +357,7 @@ class _Readings:
         for block, offered in ways.items():
             if self._inside(block, op.block):
                 self.back.update((k, block, key) for key in offered)
-            options[block] = [node for node in inputs if not _tracked(node) or
+            options[block] = [node for node in inputs if not _tracked(node) or offered[_key(node)] == k or
                               offered[_key(node)] is not None and
                               not self._outside(offered[_key(node)], (k, block, _key(node)))]
         left, ready = Counter(op.inputs), [block for block, nodes in options.items() if len(nodes) == 1]
@@ -371,15 +371,18 @@ class _Readings:
                         nodes.remove(node)
                         if len(nodes) == 1:
                             ready.append(block)
+        short = min(left.values()) < 0      # Two ways took one input, so a way in has a value that is not known.
+        if short or not all(options.values()):
+            self.joins[k].append((None, None))
         for block, nodes in options.items():
-            if not nodes and k not in ways[block].values():
-                self.joins[k].append((None, None))
             for node in nodes:
                 read = k, block, _key(node)
+                if _tracked(node) and ways[block][_key(node)] == k:
+                    continue        # The join's own value: nothing changes on this way.
                 self.joins[k].append((node, read))
                 if _tracked(node):
                     self.newest[read] = ways[block][_key(node)]
-                if len(nodes) > 1:
+                if short or len(nodes) > 1:
                     self.unmatched.add(read)
 
     def _own_address(self, value, read):
