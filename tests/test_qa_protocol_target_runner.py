@@ -35,7 +35,7 @@ FUZZER, APP, APP_ID = "spt/qa-protocol:1", "example/app:1", "sha256:" + "a" * 64
 VOLUME = "f" * 64
 
 DOCKER = r'''
-import csv, json, os, re, secrets, signal, subprocess, sys, time
+import csv, json, os, re, secrets, shutil, signal, subprocess, sys, time
 from pathlib import Path
 COMMANDS, HOME = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, COMMANDS)
@@ -50,10 +50,20 @@ def fail(text, code=1):
 def merged(a, b):
     return {**a, **{k: merged(a.get(k) or {}, v) if isinstance(v, dict) else v for k, v in b.items()}}
 
-def facts(name):
+def containers():
     for path in C.iterdir():
-        if name in (path.name, json.loads((path / "facts.json").read_text())["Name"][1:]):
-            found = json.loads((path / "facts.json").read_text())
+        try:
+            yield path, json.loads((path / "facts.json").read_text())
+        except FileNotFoundError:
+            pass  # another call has just removed it
+
+def discard(ident):
+    os.rename(C / ident, HOME / f"gone-{ident}")
+    shutil.rmtree(HOME / f"gone-{ident}")
+
+def facts(name):
+    for path, found in containers():
+        if name in (path.name, found["Name"][1:]):
             state = {"Running": (path / "started").exists(), "ExitCode": 0, "OOMKilled": False, "FinishedAt": "", "Error": ""}
             if (path / "exit").exists():
                 state.update(json.loads((path / "exit").read_text()), Running=False)
@@ -94,8 +104,9 @@ def make(options, image, command):
                             "ReadonlyPaths": ["/proc/sys"]}}
     if labels.get("spt.qa-target.role") == "target":
         found = merged(found, plan.get("target", {}))
-    (C / ident).mkdir()
-    (C / ident / "facts.json").write_text(json.dumps(found))
+    (HOME / ident).mkdir()
+    (HOME / ident / "facts.json").write_text(json.dumps(found))
+    os.rename(HOME / ident, C / ident)
     return ident
 
 def create(words):
@@ -155,7 +166,7 @@ elif key == "volume rm":
         fail("volume is in use") if "volumes" in plan.get("stuck", []) else (V / name).unlink()
 elif args[0] == "ps":
     key, equals, value = args[-1].removeprefix("label=").partition("=")
-    labels = {p.name: json.loads((p / "facts.json").read_text())["Config"]["Labels"] for p in C.iterdir()}
+    labels = {path.name: found["Config"]["Labels"] for path, found in containers()}
     print("\n".join(name for name, has in labels.items() if "--filter" not in args or (key in has and (not equals or has[key] == value))))
 elif args[0] == "create":
     create(args[1:])
@@ -194,7 +205,7 @@ elif args[0] == "rm":
         for mount in found["Mounts"] if "-v" in args and "volumes" not in plan.get("stuck", []) else []:
             if mount["Type"] == "volume" and not any(bind.startswith(mount["Name"] + ":") for bind in found["HostConfig"]["Binds"]):
                 (V / mount["Name"]).unlink()
-        subprocess.run(["rm", "-rf", str(C / found["Id"])], check=True)
+        discard(found["Id"])
 elif args[0] == "compose":
     rest = args[1:]
     if "config" in rest:
@@ -209,7 +220,7 @@ elif args[0] == "compose":
         elif "ps" in rest:
             print(facts(spec["container_name"])["Id"])
         else:
-            subprocess.run(["rm", "-rf", str(C / facts(spec["container_name"])["Id"])], check=True)
+            discard(facts(spec["container_name"])["Id"])
 else:
     fail(f"fake docker: {args}")
 '''
@@ -694,7 +705,7 @@ def test_a_reader_that_does_not_read_holds_no_container(bench):
     (bench.home / "play.py").write_text(PLAY.format(commands=str(ROOT / "commands"), body=GO_ON), encoding="utf-8")
     proc = subprocess.Popen([sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *bench.words()], stdout=subprocess.PIPE)
     deadline = time.monotonic() + 30
-    while not (bench.out / "manifest.json").exists() or bench.left():
+    while not (bench.out / "manifest.json").exists() or list((bench.home / "containers").iterdir()):
         assert time.monotonic() < deadline, bench.left()
         time.sleep(0.02)
     assert proc.poll() is None  # it still wants to print
@@ -728,7 +739,7 @@ os.kill(os.getpid(), 9)
 '''
     assert bench.run(play, "--heartbeat-file", str(tmp_path / "hb")) == 1
     said = capfd.readouterr().err
-    assert sorted(users.rglob("*")) == before and "FUZZER_DIED" in said and "symlink" in said and str(bench.private) in said
+    assert sorted(users.rglob("*")) == before and "FUZZER_DIED" in said and "Refusing symlink" in said and str(bench.private) in said
     assert json.loads((tmp_path / "hb").read_text().splitlines()[-1])["error_code"] == "FUZZER_DIED" and bench.left() == []
 
 
