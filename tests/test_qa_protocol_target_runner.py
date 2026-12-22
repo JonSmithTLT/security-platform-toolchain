@@ -57,6 +57,7 @@ def facts(name):
             state = {"Running": (path / "started").exists(), "ExitCode": 0, "OOMKilled": False, "FinishedAt": "", "Error": ""}
             if (path / "exit").exists():
                 state.update(json.loads((path / "exit").read_text()), Running=False)
+            state["OOMKilled"] = state["OOMKilled"] or plan.get("child_oom", False)
             return {**found, "State": state}
     return None
 
@@ -348,8 +349,8 @@ def test_a_job_goes_on_after_a_crash_and_leaves_nothing(bench, capfd):
     assert (facts["starts"], facts["ends"], facts["resets"]) == (3, {"target-died-sigabrt": 1}, {"target_died": 1, "schedule": 1})
     assert facts["image_id"] == APP_ID and facts["start_state"] == "clean" and facts["reset_seconds_total"] >= facts["reset_seconds_max"] > 0
     ends = [event for event in bench.events() if event["event"] == "end"]
-    assert [(end["start"], end["by_itself"], end["stopped_by_spt"], end["log"]) for end in ends] == [
-        (1, True, False, "log-000001.txt"), (2, False, False, ""), (3, False, True, "log-000003.txt")]
+    assert [(end["start"], end["by_itself"], end["why"], end["log"]) for end in ends] == [
+        (1, True, "target_died", "log-000001.txt"), (2, False, "schedule", ""), (3, False, "session_ended", "log-000003.txt")]
     assert (bench.out / "target/log-000001.txt").read_text() == "output\n"
     # The fuzzer's own output is shown.
     assert "output" in capfd.readouterr().out
@@ -411,6 +412,38 @@ def test_the_end_of_a_target_during_its_stop(bench):
         subprocess.run(["rm", "-rf", *map(str, bench.out.iterdir())], check=True)
     bench.save(stop_exit=137, stop_oom=True, target={})
     assert bench.run(play) == 0 and bench.report()["ends"] == {"target-died-out-of-memory": 1}
+
+
+@pytest.mark.parametrize("exit_code, ends", [(0, {}), (143, {}), (137, {}), (139, {"target-died-sigsegv": 1})])
+def test_a_child_that_ran_out_of_memory_is_not_the_end_of_the_target(bench, exit_code, ends):
+    bench.save(stop_exit=exit_code, child_oom=True)  # the engine's mark stays for the life of the container
+    assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 0 and bench.report()["ends"] == ends
+
+
+def test_the_output_of_a_target_that_hung_is_kept(bench):
+    play = 'ask("reset", "first_start")\nask("reset", "not_answering")\nask("reset", "start_failed")\nask("stop", "session_ended")\nreport()\n'
+    assert bench.run(play) == 0 and bench.report()["ends"] == {}
+    ends = [(end["start"], end["by_itself"], end["why"], end["log"]) for end in bench.events() if end["event"] == "end"]
+    assert ends == [(1, False, "not_answering", "log-000001.txt"), (2, False, "start_failed", "log-000002.txt"), (3, False, "session_ended", "log-000003.txt")]
+    assert (bench.out / "target/log-000001.txt").read_text() == "output\n"
+
+
+def test_an_end_is_written_once_also_when_the_next_target_is_refused(bench):
+    play = '''
+ask("reset", "first_start")
+die(134)
+until("exited")
+plan = json.loads((HOME / "plan.json").read_text())
+(HOME / "plan.json").write_text(json.dumps({**plan, "target": {"HostConfig": {"Privileged": True}}}))
+try:
+    ask("reset", "target_died")
+except qa_tools.QAToolError as exc:
+    assert exc.code == "TARGET_REFUSED", exc
+    report()
+'''
+    assert bench.run(play) == 0, (bench.home / "play.log").read_text()
+    events = [(event["event"], event["start"]) for event in bench.events(bench.private / "runner")]
+    assert events == [("start", 1), ("end", 1)] and bench.left() == []
 
 
 def test_a_target_that_died_unnoticed_before_a_planned_reset_did_so_by_itself(bench):
@@ -503,7 +536,8 @@ def test_a_fuzzer_that_outlives_its_budget_by_far_is_killed(bench, monkeypatch):
     assert bench.report()["error_code"] == "FUZZER_STUCK" and "time budget" in bench.report()["message"]
 
 
-def test_without_the_holder_no_target_starts(bench):
+@pytest.mark.parametrize("dies", [False, True])
+def test_without_the_holder_no_target_starts(bench, dies, capfd):
     play = '''
 ask("reset", "first_start")
 ROLE = "holder"
@@ -515,9 +549,14 @@ try:
 except qa_tools.QAToolError as exc:
     assert exc.code == "TARGET_NETWORK_GONE"
     report()
-'''
+''' + ('ROLE = "target"\ndie(139)\n' if dies else "")
     assert bench.run(play) == 0, (bench.home / "play.log").read_text()
-    assert bench.left() == []
+    assert bench.left() == [] and str(bench.private) in capfd.readouterr().err
+    # What is known of the last target came after the report.
+    assert [(event["event"], event.get("by_itself"), event.get("log")) for event in bench.events(bench.private / "runner")] == [
+        ("start", None, None), ("end", dies, "log-000001.txt")]
+    state = handshake.read_state(bench.private / "runner/target.json")
+    assert state["state"] == "failed" and state["container"]["ends"] == ({"target-died-sigsegv": 1} if dies else {})
 
 
 @pytest.mark.parametrize("plan, code", [

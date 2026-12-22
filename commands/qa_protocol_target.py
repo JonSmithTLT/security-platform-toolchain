@@ -342,6 +342,7 @@ class Runner:
         self.waits: dict[str, subprocess.Popen[bytes]] = {}
         self.volumes: list[str] = []
         self.logs = 0
+        self.end_due = False  # the start of now has no end line yet
         self.kill_at = float("inf")
         self.why_killed = ""
         self.killed = self.cancelled = False
@@ -492,25 +493,27 @@ class Runner:
         if by_itself:
             rule = qa_protocol_findings.end_rule(facts["exit_code"], facts["oom"])
             self.facts["ends"][rule] = self.facts["ends"].get(rule, 0) + 1
-        self.put(state="exited", end={"start": self.state["start"], "by_itself": by_itself, **facts})
+        self.put(state="failed" if self.state["state"] == "failed" else "exited",
+                 end={"start": self.state["start"], "by_itself": by_itself, **facts})
 
-    def end_target(self, stop: bool) -> None:
-        """Keep what is known of the target, then remove it. stop: let it end in order first."""
+    def end_target(self, why: str) -> None:
+        """Keep what is known of the target, then remove it. When the session ends, let it stop in order first."""
         if "target" not in self.ids:
             return
-        if self.state["state"] == "running":
-            state = self._look()
-            by_itself = not state["Running"]
-            if state["Running"] and stop:
+        if self.end_due and (self.state["end"] or {}).get("start") != self.state["start"]:
+            before = after = self._look()
+            if before["Running"] and why == "session_ended":
                 seconds = self.args.target_stop_seconds
                 docker("stop", "-t", str(seconds), self.ids["target"], limit=seconds + QUICK_SECONDS)
-                state = self._look()
-                # After a stop these are normal; anything else is a crash on the way out.
-                by_itself = not state["Running"] and (state["OOMKilled"] or state["ExitCode"] not in (0, 137, 128 + self.stop_signal))
-            self._ended(state, by_itself)
-        end, log = self.state["end"], ""
-        if end is not None and end["start"] == self.state["start"]:
-            if end["by_itself"] or stop:
+                after = self._look()
+            # After a stop these are normal; anything else is a crash on the way out. The engine's mark for "out of memory"
+            # stays when only a child was killed, so it counts when it is new.
+            code, new_oom = after["ExitCode"], after["OOMKilled"] and not before["OOMKilled"]
+            self._ended(after, by_itself=not before["Running"] or (
+                not after["Running"] and (code not in (0, 137, 128 + self.stop_signal) or (code == 137 and new_oom))))
+        if self.end_due:
+            end, log = self.state["end"], ""
+            if end["by_itself"] or why != "schedule":
                 log = handshake.log_name(end["start"])
                 if self.logs < MAX_LOGS:
                     self.logs += 1
@@ -518,7 +521,8 @@ class Runner:
                 else:
                     self.facts["logs_not_kept"] += 1
                     log = "not kept"
-            _add_line(self.dir / handshake.STARTS_NAME, event="end", stopped_by_spt=stop, log=log, **end)
+            _add_line(self.dir / handshake.STARTS_NAME, event="end", why=why, log=log, **end)
+            self.end_due = False
         self.line.remove(self.ids["target"], REMOVE_SECONDS)
         remove(self.ids["target"], self.volumes)
         del self.ids["target"]
@@ -528,18 +532,19 @@ class Runner:
         began = time.monotonic()
         try:
             wait_for_engine()
-            self.end_target(stop=request["want"] == "stop")
+            self.end_target(request["why"])
             if request["want"] == "stop":
                 self.put(state="stopped", answered=request["n"])
                 return
             first, number = not self.state["start"], self.state["start"] + 1
             self.create_target()
-            self.facts["starts"] = number
+            self.state["start"] = self.facts["starts"] = number
+            self.end_due = True
             _add_line(self.dir / handshake.STARTS_NAME, event="start", start=number, why=request["why"], container=self.ids["target"])
             # When the engine cannot run its command, that is an end like others, and its facts say why.
             docker("start", self.ids["target"], limit=START_SECONDS, ok=False)
             self._watch("target")
-            self.put(state="running", start=number, answered=request["n"])
+            self.put(state="running", answered=request["n"])
             if not first:
                 seconds = round(time.monotonic() - began, 3)
                 self.facts["resets"][request["why"]] = self.facts["resets"].get(request["why"], 0) + 1
@@ -614,7 +619,7 @@ class Runner:
             for role in ROLES:
                 try:
                     if role == "target":
-                        self.end_target(stop=True)
+                        self.end_target("session_ended")
                     elif role in self.ids:
                         remove(self.ids[role], [])
                         del self.ids[role]
@@ -704,7 +709,7 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
         runner.start_holder()
         # A trial: a line that SPT cannot take over is refused before the fuzzer starts.
         runner.create_target()
-        runner.end_target(stop=False)
+        runner.end_target("first_start")
         runner.put()
         if not runner.cancelled:
             runner.start_fuzzer()
