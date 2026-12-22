@@ -1,7 +1,7 @@
 # Moving from v0.1.2 to 1.0
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
-scanner exit codes, TruffleHog's removal from `secrets`, five images
+scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, GitNexus's removal with no replacement, and the
 Ghidra reader's changed results. A file job is a command that runs on
 ordinary files with CPython 3.11 and the reporting wheels. It needs no
@@ -53,8 +53,9 @@ The file jobs below exit 0 when the job succeeds and 1 when it fails,
 for example when a case fails, a report cannot be converted, or there is
 nothing to read. They exit 2 when they refuse to start, for example for
 an unknown flag or an output folder that exists. In v0.1.2,
-`run-result-normalizers`, `run-intel-ingest`, `run-rag-indexer` and
-`run-eval-runner` exited 0 even when the job failed.
+`run-result-normalizers`, `run-intel-ingest`, `run-rag-indexer`,
+`run-eval-runner` and `run-schema-validator` exited 0 even when the job
+failed.
 
 ## Removed tools
 
@@ -66,11 +67,18 @@ To keep TruffleHog results, run TruffleHog outside SPT, save its JSONL as
 `raw/trufflehog.jsonl`, and convert it with `"${jobs[@]}" convert`. See
 [convert saved reports](docs/tasks/file-conversion.md).
 
+The retired `spt-re-lightweight` image also held ExifTool, `xxd` and the
+`python3-magic` module. Its command did not run them. No SPT image or file
+job has them now. For the other tools of that image, install the Rocky 8
+packages `file` and `binutils`, which has `strings`, `readelf`, `objdump`
+and `nm`.
+
 ## Retired images and their file jobs
 
 These images are no longer built. Make and Compose have no target for
 them. Their Python workers stay in `images/<name>/`, because the file
-jobs run them.
+jobs run them. `dependency-review` and `re-lightweight` had no separate
+worker, so their folders are gone.
 
 | v0.1.2 command | 1.0 command | Select in setup |
 |---|---|---|
@@ -80,6 +88,9 @@ jobs run them.
 | None in v0.1.2. Later builds of `spt-rag-indexer` had `search-documents` | `"${jobs[@]}" query --index DATABASE --index-sha256 DIGEST --chunks-sha256 DIGEST --query TEXT [--limit N] [--offset N]` | `documents` |
 | `run-diff-impact` in `spt-diff-impact`, with `TARGET_REPO`, `DIFF_BASE` and `DIFF_HEAD` | `"${jobs[@]}" diff --input DIR [--base REV] [--head REV] --artifacts NEW_DIR` | `source-diff` |
 | `run-eval-runner` in `spt-eval-runner`, with `EVAL_CASES` | `"${jobs[@]}" eval --cases FILE --artifacts NEW_DIR` | `qa-checks` |
+| `run-schema-validator` in `spt-schema-validator`, with `VALIDATE_TARGET` | `"${jobs[@]}" validate --mode schemas --input PATH --artifacts NEW_DIR` | `report-directory` |
+| `run-dependency-review` in `spt-dependency-review`, with `DEPENDENCY_INPUT` and `CVE_INDEX_DB` | `"${jobs[@]}" candidates --input FILE --data SNAPSHOT_DIR --data-sha256 DIGEST --max-age-days DAYS --artifacts NEW_DIR` | `candidate-lookup` |
+| `run-re-lightweight` in `spt-re-lightweight`, with `RE_TARGET` and `RE_MAX_FILES` | `"${jobs[@]}" inventory [--inspect] --input PATH --artifacts NEW_DIR` | `file-inventory` |
 
 **Later rows go here.** Add a row to this table when an image is retired
 on `main`, and not before.
@@ -104,10 +115,58 @@ What changes for each:
   files. See [check which paths changed](docs/tasks/file-diff.md).
 - **eval.** A case file with no cases now fails the job. See
   [check a saved file](docs/tasks/file-evaluation.md).
+- **validate.** Without `--mode schemas`, a folder is checked as one
+  complete job, and `--expect-job-id` and `--expect-tool` are required.
+  - An empty folder, a missing path or an unknown file name now fails.
+    The image passed them with no files checked.
+  - A repeated key in a JSON file and a link in the input now fail.
+  - The report gives one error for each file, as a JSON path and a rule.
+    The image listed every error and quoted the value.
+  - `SCHEMAS_DIR` has no flag. The job uses the schemas of its own version.
+  - See [verify a saved job](docs/tasks/file-validation.md).
+- **candidates.** It reads one file and a dated snapshot of the CVE index.
+  - Name the file with `--input`. A folder fails. The image looked in
+    `TARGET_REPO` for `requirements.txt`, `requirements.lock`,
+    `sbom.cyclonedx.json` and `bom.json`, in that order.
+  - Make the snapshot from the SQLite index with
+    [`scripts/candidate_data.py prepare`](docs/tasks/file-candidate-data.md#sender).
+    Pass the digest that it prints.
+  - An empty file now fails. So does a requirements line other than `name`
+    or `name==version`, such as `requests>=2`, `-r other.txt` or a line
+    with an environment marker. The image took the text before `==`, or
+    the whole line, as the package name.
+  - A requirements file needs a `.txt`, `.in` or `.lock` name. An SBOM needs
+    a `.json` name and `bomFormat` set to `CycloneDX`. Components inside
+    other components are now looked up too.
+  - Finding ids and severities stay the same. v0.1.2 titles said
+    "potentially affected". The job says "Candidate", because it compares
+    package names only.
+  - See [look up name candidates](docs/tasks/file-candidates.md).
+- **inventory.** It lists every file. The image stopped at `RE_MAX_FILES`,
+  100 by default. That setting has no flag.
+  - Paths are relative to `--input` and sorted. The image wrote paths
+    under `/workspace`, unsorted.
+  - File types, descriptions and strings need `--inspect`, which runs the
+    host's `file` and `strings`. The names of the types depend on the
+    host's `file` version. For example, Rocky 8 calls a JSON file
+    `text/plain` where the image said `application/json`.
+  - Read the name of each strings file from `strings_path`. The image
+    named it after the file, so the second of two files with the same name
+    replaced the strings of the first.
+  - An empty folder and a link in the input now fail.
+  - To check a copy against the list, run `"${jobs[@]}" verify`. See
+    [check a transferred file set](docs/tasks/file-inventory.md).
 
 The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
+
+Three example pipelines in `examples/pipelines/` are removed, because the
+images they ran are retired: `dependency-triage.yaml`,
+`release-validation.yaml` and `release-evidence-review.yaml`. Their
+validation step checked no files and passed. `re-export-rag.yaml` now runs
+only `ghidra-exporter`, on the file that you put in its input folder. See
+[using file jobs alongside the image pipelines](examples/pipelines/README.md).
 
 ## Removed with no replacement
 
@@ -135,7 +194,7 @@ Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 4 and
-the `report-directory` file job is revision 2.
+the `report-directory` file job is revision 3.
 
 ## Ghidra reader results
 

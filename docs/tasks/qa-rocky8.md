@@ -1,6 +1,6 @@
 # Rocky Linux 8.10 QA (`qa-native` and `qa-protocol`)
 
-Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA workflows (IDs `25`–`29`) without altering any legacy Dockerfiles or the 26-name `Makefile` default:
+Phase 12 P7 adds two opt-in Rocky Linux 8.10 images that cover the Group H QA workflows (IDs `25`–`29`) without altering any legacy Dockerfiles or the 23-name `Makefile` default:
 
 | Image | Recipe | Covers | Key contents |
 |---|---|---|---|
