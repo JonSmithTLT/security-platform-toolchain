@@ -725,6 +725,7 @@ def _writes(op, makers, work):
     nodes = [node for node in op.inputs[:1 if op.name == "INDIRECT" else None] if node[:3] != place]
     while nodes:
         node = nodes.pop()
+        work.spend()
         if node.space == "ram":
             found.add(node[:3] != place)
         elif node[:3] not in seen:

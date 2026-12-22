@@ -1011,7 +1011,14 @@ def wide(count):
             *[f"{end:x} reg:38:8 = MULTIEQUAL" + " reg:38:8" * count] * (200_000 // count)]
 
 
-@pytest.mark.parametrize("make,count", [(one_register, 50_000), (jumps, 25_000), (wide, 200), (wide, 5_000)])
+def folded(count):
+    """Many calls that each may hold a write to a global, all with a value from one join with many inputs."""
+    return ["block 100000 1fffff", "100000 reg:0:4 = MULTIEQUAL" + " reg:8:4" * 20_000,
+            *["100000 ram:302064:4 = INDIRECT reg:0:4 const:1:4"] * count]
+
+
+@pytest.mark.parametrize("make,count", [(one_register, 50_000), (jumps, 25_000), (wide, 200), (wide, 5_000),
+                                        (folded, 3_000)])
 def test_a_hostile_reply_ends_soon(make, count):
     recorded = reply("\n".join(make(count)))
     started = time.monotonic()
