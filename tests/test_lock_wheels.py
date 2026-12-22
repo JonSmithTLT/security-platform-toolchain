@@ -161,6 +161,7 @@ def test_a_later_cutoff_for_a_security_fix_is_passed_on_and_recorded(folder, uv,
     ("alpha.lock", "CPython 3.12.16", "CPython 3.12.1", "alpha.lock is out of date"),
     ("alpha.lock", "zeta==3.0", "zeta==3.1", "differ for alpha/zeta"),
     ("alpha.lock", "zeta==3.0", "zeta>=3.0", "expected name==version"),
+    ("alpha.lock", "zeta==3.0", "zeta==03.0", "alpha.lock: leading zero in the version of zeta==03.0"),
     ("alpha.lock", "zeta==3.0", "zeta==3.0\nzeta==3.0", "duplicate pin"),
     ("ledger", "alpha/beta-1.5", "alpha/beta-1.4", "differ for alpha/beta"),
     ("ledger", "alpha/beta-1.5-py3-none-any", "alpha/beta-1.5-cp311-cp311-manylinux_2_17_x86_64", "does not fit"),
@@ -179,6 +180,30 @@ def test_check_finds_each_difference(folder, uv, name, old, new, message):
     assert old in text
     path.write_text(text.replace(old, new, 1))
     with pytest.raises(locks.Problem, match=message):
+        locks.check("3.12", folder)
+
+
+@pytest.mark.parametrize("name", ["alpha.lock", "py312-wheels.sha256"])
+@pytest.mark.parametrize("mark", ["\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", None])
+def test_check_finds_other_line_breaks_and_a_missing_last_newline(folder, uv, name, mark):
+    locks.lock_folder(uv[0], "3.12", folder)
+    path = folder / name if name.startswith("alpha") else locks.ledger_path(folder)
+    text = path.read_bytes().decode()
+    last = text.rindex("\n", 0, -1)
+    path.write_bytes((text[:-1] if mark is None else text[:last] + mark + text[last + 1:]).encode())
+    with pytest.raises(locks.Problem, match=f"{name}: every line must end with LF"):
+        locks.check("3.12", folder)
+
+
+def test_check_accepts_other_comments_blank_lines_and_pin_order(folder, uv):
+    """The limits that docs/dependencies.md states for an edit to one lock."""
+    locks.lock_folder(uv[0], "3.12", folder)
+    path = folder / "alpha.lock"
+    text = path.read_bytes().decode()
+    start = text.index("beta==")
+    for changed in (text.replace("# via", "# from"), text + "\n", text[:start] + "zeta==3.0\nbeta==1.5\n"):
+        assert changed != text
+        path.write_bytes(changed.encode())
         locks.check("3.12", folder)
 
 

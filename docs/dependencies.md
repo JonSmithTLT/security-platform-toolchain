@@ -118,12 +118,13 @@ SHA-256 of its input and of its ledger rows. So the check finds:
 - an input that changed after the locks were written, or another Python version,
   resolver version or cutoff in the script;
 - a pin, a ledger row, a wheel name or a hash that was edited by hand;
+- a line break other than LF or CRLF, or a missing last newline, in a lock or the ledger;
 - a missing lock, a lock without an input, and a wheel that does not fit the target.
 
 The check does not ask PyPI. It does not find:
 
 - an edit that also updates the matching SHA-256 line in the lock header;
-- a changed comment in a lock, or a missing last newline in the ledger;
+- a changed comment, an added blank line or another order of the pins in a lock;
 - a pin with an advisory, or a hash that PyPI never published.
 
 So a reviewer must not rely on the check. Generate the files again on your own Linux

@@ -5,7 +5,7 @@ Each requirements/pyXYZ/GROUP.in becomes GROUP.lock with one name==version pin p
 requirements/pyXYZ-wheels.sha256 names the one wheel to install for every pin, with its SHA-256.
 The hashes stay out of the locks: a hash there would have to cover every file of a release, while a ledger
 row approves exactly one wheel, and the wheel tools already read bare pins and this ledger format.
-Each lock header records the SHA-256 of its input and of its ledger rows, so --check finds an edit to one file.
+Each lock header records the SHA-256 of its input and of its ledger rows, so --check finds files that disagree.
 
 The same inputs give the same bytes, because the resolver, the target and the cutoff are fixed below.
 Change them here to refresh the locks, then commit the script, the locks and the ledger together.
@@ -82,6 +82,13 @@ def normal(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def only_lf(text, label):
+    """Refuse other line breaks. splitlines() splits at them, but sha256sum and git do not."""
+    require(text.splitlines() == text.split("\n")[:-1],
+            f"{label}: every line must end with LF and no other line break")
+    return text
+
+
 def normal_version(version):
     """Drop leading zeros: the wheel of release 2015.4.28 can be named 2015.04.28."""
     return re.sub(r"(?<![0-9])0+(?=[0-9])", "", version)
@@ -113,6 +120,7 @@ def read_pins(text, label):
         match = re.fullmatch(r"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9][a-z0-9.!+]*)", line)
         require(match, f"{label}: expected name==version, found {line!r}")
         require(match[1] not in pins, f"{label}: duplicate pin for {match[1]}")
+        require(match[2] == normal_version(match[2]), f"{label}: leading zero in the version of {line}")
         pins[match[1]] = match[2]
     require(pins, f"{label}: no pins")
     return pins
@@ -234,14 +242,14 @@ def check(python, folder, read=committed):
     tags = target_tags(python)
     pins, recorded = {}, {}
     for group, source in sources(folder).items():
-        text = decode(read(folder / f"{group}.lock"), f"{group}.lock")
+        text = only_lf(decode(read(folder / f"{group}.lock"), f"{group}.lock"), f"{group}.lock")
         expected = header(python, group, source)
         require(text.startswith(expected),
                 f"{group}.lock is out of date with {group}.in or the settings. Run make python-wheel-locks.")
         recorded[group] = text[len(expected):].partition("\n")[0] + "\n"
-        pins.update({(group, name): normal_version(version) for name, version in read_pins(text, group).items()})
+        pins.update({(group, name): version for name, version in read_pins(text, f"{group}.lock").items()})
     ledger = ledger_path(folder)
-    rows = decode(read(ledger), ledger.name).splitlines()
+    rows = only_lf(decode(read(ledger), ledger.name), ledger.name).splitlines()
     seen = {}
     for row in rows:
         match = re.fullmatch(rf"([0-9a-f]{{64}})  ({GROUP})/([^/]+\.whl)", row)
