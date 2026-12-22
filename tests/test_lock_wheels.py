@@ -237,6 +237,11 @@ def test_a_wheel_name_can_spell_the_version_with_leading_zeros(folder, uv, monke
     assert locks.normal_version("00.010rc01") == str(Version("00.010rc01")) == "0.10rc1"
 
 
+def test_the_committed_locks_agree():
+    """Offline. It does not prove that a hash or a pin is right: regenerate the locks for that."""
+    locks.check("3.12", locks.REQUIREMENTS / "py312")
+
+
 def test_check_command_needs_no_network_and_reports_missing_and_stray_files(folder, uv, monkeypatch, capsys):
     tool, _ = uv
     locks.lock_folder(tool, "3.12", folder)

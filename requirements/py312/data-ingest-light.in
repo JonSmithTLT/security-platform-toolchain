@@ -1,0 +1,7 @@
+# requirements/py312/data-ingest-light.in
+# CPython 3.12 / linux_x86_64 — lightweight data ingestion and graph utilities
+sqlalchemy
+alembic
+sqlite-utils
+networkx
+greenlet
