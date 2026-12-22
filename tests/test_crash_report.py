@@ -1558,6 +1558,13 @@ def _normalized(out: Path) -> dict:
     return json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
 
 
+def test_both_triage_jobs_count_reports_and_errors(installed, tmp_path):
+    log = _overflow(5) * 3 + _overflow(7)
+    for triage in (_triage(tmp_path, log), _normalized(_triage_job(installed, tmp_path, log))):
+        assert [event["occurrences"] for event in triage["events"]] == [3, 1]
+        assert (triage["events_total"], triage["events_distinct"], triage["events_omitted"]) == (4, 2, 0)
+
+
 def test_the_crash_triage_image_knows_the_program(installed, tmp_path):
     program = _elf(tmp_path / "stripped", bytes(range(20)))
     (tmp_path / "link").symlink_to(program)

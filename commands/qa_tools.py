@@ -1861,6 +1861,7 @@ def triage_crash_log(
         "main_event": parsed["main_event"],
         "events_total": parsed["events_total"],
         "events_omitted": parsed["events_omitted"],
+        "events_distinct": parsed["events_distinct"],
         "identity": identity,
         "confidence": confidence,
         "limitations": parsed["limitations"],

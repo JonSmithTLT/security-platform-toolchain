@@ -66,6 +66,7 @@ triage = {
     "main_event": parsed["main_event"],
     "events_total": parsed["events_total"],
     "events_omitted": parsed["events_omitted"],
+    "events_distinct": parsed["events_distinct"],
     "identity": parsed["identity"],
     "confidence": "medium" if parsed["top_frame"] else "low",
     "limitations": parsed["limitations"],
