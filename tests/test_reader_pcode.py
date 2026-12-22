@@ -381,7 +381,8 @@ def test_a_reply_as_ghidra_sent_it():
 # What the reader must not guess
 
 def test_a_register_is_not_always_the_parameter_with_its_number():
-    # void span_two(struct span s, struct zone *z, struct meter *m), where s is 16 bytes long
+    # struct span { long a, b; };
+    # void span_two(struct span s, struct zone *z, struct meter *m) { z->target = s.a; m->total = s.b; }
     text = """
         block 100630 100636
         100630 uniq:8e00:8 = PTRSUB reg:10:8 const:4:8
@@ -394,7 +395,7 @@ def test_a_register_is_not_always_the_parameter_with_its_number():
     assert places(read(text, 4).accesses) == [(P2, 4, True), (P3, 4, True)]
 
 
-@pytest.mark.parametrize("registers", [-1, 7, "2", None])
+@pytest.mark.parametrize("registers", [-1, 7, 2.0, "2", None])
 def test_not_a_number_of_registers(registers):
     with pytest.raises(ValueError, match="^registers must be 0 to 6$"):
         read("block 100400 100400\n100400 RETURN const:0:8", registers)

@@ -1,15 +1,14 @@
 """Memory accesses and handed-over addresses in the p-code of one function. No I/O.
 
 The input is a decoded get_function_pcode reply (granularity=basic) from GhidraMCP 7.1.0 for an
-x86-64 Linux program. The reply leaves out two things that Ghidra knows. The reader works them out,
-and says where it cannot:
+x86-64 Linux program. The reply leaves out two things that Ghidra knows. The reader works them out:
 
 - Which value a register read means. A value is named only by where it is stored, and Ghidra keeps
   using an old value after its register was written again. A read that can mean more than one value
   gives a row for each, with certain=False.
 - The edges between blocks. They come from branch targets, from addresses, and from the number of
   inputs of a join. Where the ways into a block are not all known, a read can mean any value that the
-  function puts in that place.
+  function puts in that place. A few edges can be wrong: the reply does not show every jump.
 
 Not followed, so that the base is unknown: pointers that the caller passes on the stack, and pointers
 in a struct of 16 bytes that a call returns.
@@ -758,7 +757,7 @@ def read(reply, memory, registers=len(_ARGUMENTS)):
     A bitfield write is a read and a write of the same place. Raises ProtocolError with INVALID_PCODE
     for a reply that is not whole, and with PCODE_TOO_LARGE when the reader gives up.
     """
-    if registers not in range(len(_ARGUMENTS) + 1):
+    if type(registers) is not int or not 0 <= registers <= len(_ARGUMENTS):
         raise ValueError("registers must be 0 to 6")
     work = _Work()
     ops, blocks = _parse(reply)
