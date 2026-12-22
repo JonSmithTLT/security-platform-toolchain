@@ -2,10 +2,11 @@
 
 import json
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from test_trace_bench import repository_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,13 +51,13 @@ def uses(path, text):
 
 
 def test_no_tracked_file_builds_or_runs_a_retired_image():
-    names = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True).stdout
-    paths = [name for name in names.decode().split("\0") if name and (ROOT / name).is_file()]
-    assert len(paths) > 100
+    files = [path for path in repository_files() if path.is_file()]
+    assert len(files) > 100
     found = {}
-    for path in paths:
+    for file in files:
+        path = file.relative_to(ROOT).as_posix()
         try:
-            text = (ROOT / path).read_bytes().decode()
+            text = file.read_bytes().decode()
         except UnicodeDecodeError:
             continue
         lines = uses(path, text)

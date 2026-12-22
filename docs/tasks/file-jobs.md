@@ -248,7 +248,7 @@ the proposed paths to the saved prior selection. Only after approval
 repeat with `--apply` and that preview's `result.plan_sha256`. Return
 using the prior receipt and compatible environment. Rollback affects one
 component selection. Environments, jobs and databases retain their own
-state. The old image commands remain available.
+state.
 
 ## Upgrade an installation with job-output 1
 

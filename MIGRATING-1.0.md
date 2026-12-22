@@ -69,9 +69,10 @@ To keep TruffleHog results, run TruffleHog outside SPT, save its JSONL as
 
 The retired `spt-re-lightweight` image also held ExifTool, `xxd` and the
 `python3-magic` module. Its command did not run them. No SPT image or file
-job has them now. For the other tools of that image, install the Rocky 8
-packages `file` and `binutils`, which has `strings`, `readelf`, `objdump`
-and `nm`.
+job has ExifTool or `xxd` now. For the module, use `python-magic` in the
+[`research-wheels` component](docs/tasks/wheel-components.md). For the
+other tools of that image, install the Rocky 8 packages `file` and
+`binutils`, which has `strings`, `readelf`, `objdump` and `nm`.
 
 ## Retired images and their file jobs
 
@@ -130,7 +131,8 @@ What changes for each:
     `sbom.cyclonedx.json` and `bom.json`, in that order.
   - Make the snapshot from the SQLite index with
     [`scripts/candidate_data.py prepare`](docs/tasks/file-candidate-data.md#sender).
-    Pass the digest that it prints.
+    Pass the digest that it prints and the largest age in days that you
+    accept. An older snapshot fails.
   - An empty file now fails. So does a requirements line other than `name`
     or `name==version`, such as `requests>=2`, `-r other.txt` or a line
     with an environment marker. The image took the text before `==`, or
@@ -138,9 +140,13 @@ What changes for each:
   - A requirements file needs a `.txt`, `.in` or `.lock` name. An SBOM needs
     a `.json` name and `bomFormat` set to `CycloneDX`. Components inside
     other components are now looked up too.
-  - Finding ids and severities stay the same. v0.1.2 titles said
-    "potentially affected". The job says "Candidate", because it compares
-    package names only.
+  - Severities stay the same, and `severity_basis` tells where each comes
+    from. Finding ids now count the packages, such as
+    `dependency-review-1-1`. The image put the package name in the id, so
+    a repeated package gave the same id twice.
+  - v0.1.2 titles said "potentially affected". The job says "Candidate",
+    because it compares package names only. Read the advisory summary from
+    `raw/enrichment-candidates.json`, not from the finding.
   - See [look up name candidates](docs/tasks/file-candidates.md).
 - **inventory.** It lists every file. The image stopped at `RE_MAX_FILES`,
   100 by default. That setting has no flag.
