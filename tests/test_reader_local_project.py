@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -98,6 +99,7 @@ def test_the_copy_has_every_file_but_the_windows_and_properties_of_its_user(proj
     assert list(home.iterdir()) == []
 
 
+@pytest.mark.skipif(not all(map(shutil.which, ("bash", "find", "sort", "xargs", "sha256sum"))), reason="needs findutils")
 def test_the_hash_is_what_the_command_in_the_guide_prints(project, home):
     assert RECIPE in (ROOT / "docs/tasks/ghidra-local.md").read_text(encoding="utf-8")
     printed = subprocess.run(["bash", "-c", RECIPE.replace("NAME", "work")], cwd=project, timeout=30,
@@ -111,6 +113,9 @@ def test_the_hash_moves_with_the_saved_files_only(project, home):
         return local_project.prepare(project, home).sha256
 
     first = digest()
+    lines = [f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(CONTENT.items())
+             if name != "work.rep/projectState"]
+    assert first == hashlib.sha256("".join(lines).encode()).hexdigest()
     (project / "work.rep/projectState").write_text("<PROJECT><TOOL /></PROJECT>")
     (project / "notes.txt").write_text("changed")
     os.utime(project / "work.gpr", (1, 1))

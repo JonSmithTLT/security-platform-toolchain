@@ -89,7 +89,8 @@ def _read(path):
 def _on_server(path):
     """True if the properties of the project name a Ghidra Server."""
     with _read(path) as source:
-        data = source.read(MAX_PROPERTIES + 1)
+        # What is cut here no longer parses, or it is only text after the last element.
+        data = source.read(MAX_PROPERTIES)
     names = set()
 
     def refuse(*_):
@@ -98,7 +99,6 @@ def _on_server(path):
     parser = expat.ParserCreate()
     parser.StartDoctypeDeclHandler = refuse
     parser.StartElementHandler = lambda _, attributes: names.add(attributes.get("NAME"))
-    require(len(data) <= MAX_PROPERTIES)
     parser.Parse(data, True)
     return not SERVER.isdisjoint(names)
 
@@ -145,7 +145,7 @@ def prepare(directory, home):
         if files[f"{name}.gpr"] is None or files[f"{name}.rep"] is not None or not files.get(properties):
             _refuse("PROJECT_NOT_FOUND", NEEDED)
         on_server = _on_server(directory / properties)
-    except (ReaderError, ValueError, expat.ExpatError):
+    except (ValueError, expat.ExpatError):
         _refuse("PROJECT_INVALID", "NAME.rep/project.prp is not as Ghidra writes it.")
     except FileNotFoundError:
         _refuse("PROJECT_NOT_FOUND", NEEDED)
