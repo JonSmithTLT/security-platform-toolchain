@@ -1152,9 +1152,9 @@ def test_the_images_that_use_the_module_copy_it():
     native = (ROOT / "images/fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
     assert re.search(r"^COPY commands/crash_report\.py .*/opt/spt/commands/$", native, re.M)
     assert "\nCOPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/\n" in native
-    assert "COPY commands/crash_report.py /usr/local/lib/spt/crash_report.py" in (
-        ROOT / "images/crash-triage/Dockerfile").read_text(encoding="utf-8")
-
+    for image in ("crash-triage", "replay-runner"):
+        assert "COPY commands/crash_report.py /usr/local/lib/spt/crash_report.py" in (
+            ROOT / "images" / image / "Dockerfile").read_text(encoding="utf-8")
 
 
 def test_the_protocol_image_loads_its_files_without_the_module(tmp_path):
@@ -1187,6 +1187,15 @@ def test_command_line(tmp_path):
     report = run(str(log))
     assert report == REPORTS["gcc-ubsan/oP"]
     assert run(str(log), "--job-id", "t1")["identity"]["triage_job_id"] == "t1"
+    # The signal that ended the program is known: a harmless report gives no key.
+    log.write_bytes(LOGS["gcc-ubsan-only/o"])
+    assert run(str(log))["crash_key"]["value"] and run(str(log), "--exit-code", "1")["crash_key"]["value"]
+    assert "SIGSEGV" in run(str(log), "--exit-code", "139")["crash_key"]["reason"]
+    fields = {name: report[name] for name in ("sanitizer", "crash_type", "frames", "top_frame")}
+    fields.update(sanitizer="asan", crash_type="heap-buffer-overflow")
+    assert run("--hash", json.dumps(fields)) == {
+        name: report[name] for name in ("stack_hash", "dedup_hash", "similarity_key")
+    }
 
 
 @pytest.mark.parametrize("name", ["gcc-ubsan/oP", "clang-tsan/race-fast-slow", "gcc-replay/DFR", "valgrind/visit3", "gcc-pie/nested-bug"])
@@ -1283,3 +1292,26 @@ def test_hash_crash_prints_the_old_hashes(tmp_path, name):
     done = subprocess.run(["bash", "-c", script, "hash-crash", json.dumps(report)], capture_output=True, text=True,
                           timeout=60, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert json.loads(done.stdout) == {name: report[name] for name in ("stack_hash", "dedup_hash", "similarity_key")}
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="uses the Linux image's bash and jq interface")
+def test_the_replay_runner_image_gives_the_crash_key(installed, tmp_path):
+    # The target prints its input, a log, and crashes. The second log has only a harmless report.
+    target = tmp_path / "app"
+    target.write_text('#!/bin/sh\ncat "$1" >&2\ncase "$1" in *fine) exit 0;; esac\nkill -SEGV $$\n', encoding="utf-8", newline="\n")
+    target.chmod(0o755)
+    crashes, out = tmp_path / "crashes", tmp_path / "artifacts"
+    crashes.mkdir()
+    out.mkdir()
+    (crashes / "1").write_bytes(LOGS["gcc-replay/NUL"])
+    (crashes / "2").write_bytes(LOGS["gcc-ubsan-only/o"])
+    (crashes / "3-fine").write_bytes(b"fine\n")
+    installed("run-replay", out, "replay-1", REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
+    result = json.loads((out / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
+    Draft7Validator(json.loads((ROOT / "schemas/replay-result.schema.json").read_text(encoding="utf-8"))).validate(result)
+    found, harmless, fine = result["results"]
+    assert found["crash_key"] == REPORTS["gcc-replay/NUL"]["crash_key"] and found["crash_key"]["value"]
+    assert harmless["status"] == "still_repro" and harmless["crash_key"]["value"] is None
+    assert "SIGSEGV" in harmless["crash_key"]["reason"]
+    assert (fine["status"], fine["crash_key"]) == ("fixed", None)
+    assert {entry["comparison"] for entry in result["results"]} == {"no_baseline"}

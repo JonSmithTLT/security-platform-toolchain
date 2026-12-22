@@ -469,7 +469,7 @@ The candidate is opt-in and leaves the standard bundle unchanged.
 | `protocol-fuzzing` | Run boofuzz/network/session fuzzing and capture failing protocol cases. |
 | `crash-triage` | Explain, deduplicate, symbolize, classify, and reproduce crash evidence. |
 | `corpus-tools` | Minimize, merge, deduplicate, summarize, and promote corpora. |
-| `replay-runner` | Replay known crashes/tests/regression cases and classify them as `fixed`, `still_repro`, `flaky`, or `environment_error`. |
+| `replay-runner` | Replay known crashes/tests/regression cases and classify them as `fixed` (did not crash this time), `still_repro`, `flaky`, or `environment_error`. |
 
 ---
 

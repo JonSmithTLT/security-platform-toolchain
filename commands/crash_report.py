@@ -1,7 +1,7 @@
 """Read a crash log: its reports, the hashes SPT always had, a crash key, and findings.
 
 Used by commands/qa_tools.py (fuzz, triage-log and replay), by the conversion of saved reports
-(images/result-normalizers) and by the crash-triage image. It reads what AddressSanitizer,
+(images/result-normalizers) and by the crash-triage and replay-runner images. It reads what AddressSanitizer,
 UBSan, ThreadSanitizer, MemorySanitizer, LeakSanitizer, libFuzzer, Valgrind and gdb print.
 
 A log can hold several reports. Each becomes an event with its own crash key. The key names the kind of
@@ -11,7 +11,7 @@ the bug. Equal keys are a hint that two crashes may be the same bug. They are ne
 
 Any change to a rule or a list below changes keys. It needs a new KEY_VERSION.
 
-    python3 crash_report.py LOG [--binary FILE] [--job-id ID] [--copy FILE]    the report as JSON
+    python3 crash_report.py LOG [--binary FILE] [--job-id ID] [--copy FILE] [--exit-code N]    the report as JSON
     python3 crash_report.py --hash JSON                                        the old hashes of such a report
 """
 
@@ -28,6 +28,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from signal import Signals
 from typing import Any
 
 KEY_VERSION = "sptCrashKey/v1"
@@ -1412,6 +1413,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--binary", type=Path, default=None, help="The program, for frames without a function name")
     parser.add_argument("--job-id", default=None, help="Add an identity object that names this triage job")
     parser.add_argument("--copy", type=Path, default=None, help="Write the log here as it was read: its start and its end")
+    parser.add_argument("--exit-code", type=int, default=0, help="The program's exit code. Over 128 a signal ended it, "
+                        "and a report that is not known to be about that signal gives no key")
     parser.add_argument("--hash", metavar="JSON", default=None, help="Print the old hashes of this JSON report")
     args = parser.parse_args(argv)
     if args.hash is not None:
@@ -1432,6 +1435,11 @@ def main(argv: list[str] | None = None) -> int:
         result = parse_log(raw, binary=binary)
         if limitation:
             result["limitations"].append(limitation)
+        if args.exit_code > 128:
+            try:
+                check_signal(result, Signals(args.exit_code - 128).name)
+            except ValueError:  # not a signal
+                pass
         if args.job_id is not None:
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             result["identity"] = identity(result, binary, job_id=args.job_id, triaged_at=now)

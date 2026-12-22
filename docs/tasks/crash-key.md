@@ -172,6 +172,7 @@ Each entry of `replay-result.json` has the `crash_key` of this run, a `compariso
 - A crash is looked at in the log of its run. If the log has only a harmless error and the program ended with `SIGABRT`,
   `replay` runs the input once more under gdb to see whether UBSan stopped it. gdb's output is in
   `raw/case-NNNN.stderr.gdb.log`.
+- The `replay-runner` image writes the `crash_key` too, but takes no baseline. Its `comparison` is always `no_baseline`.
 
 ## Where the crash came from
 
