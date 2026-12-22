@@ -1025,10 +1025,14 @@ def crash_hashes(sanitizer: str, crash_type: str, frames: list[str], top_frame: 
 # ---------------------------------------------------------------------------
 
 
-UBSAN_BYTES = UBSAN_MARK.encode()
+UBSAN_BYTES = b" runtime error: "  # with color=always the colon before it is not next to it
 TSAN_START = b"WARNING: ThreadSanitizer: "
 TSAN_END = b"SUMMARY: ThreadSanitizer: "
-_WITH_FRAMES = re.compile(rb"[^\n]*\n((?:[ \t]*#\d+[ \t][^\n]*\n)*)(SUMMARY: UndefinedBehaviorSanitizer: [^\n]*\n)?")
+# The line of the error, notes with the bytes in memory and a line that points at one of them, the stack, the summary.
+_UBSAN_REPORT = re.compile(
+    rb"[^\n]*\n(?:[^\n]*note: [^\n]*\n(?:(?![^\n]*error: )[ \t\x1b][^\n#]*\n){0,2})*"
+    rb"((?:[ \t]*#\d+[ \t][^\n]*\n)*)(SUMMARY: UndefinedBehaviorSanitizer: [^\n]*\n)?"
+)
 
 
 def _errors_between(path: Path, start: int, end: int, stop: Callable[[], bool]) -> tuple[list[tuple[int, bytes]], bool]:
@@ -1054,7 +1058,9 @@ def _errors_between(path: Path, start: int, end: int, stop: Callable[[], bool]) 
                     line = line[:MAX_LINE]
                     error: tuple[str, ...]
                     if UBSAN_BYTES in line:
-                        place, _, text = _text(line).partition(UBSAN_MARK)
+                        place, mark, text = _text(line).partition(UBSAN_MARK)
+                        if not mark:
+                            continue
                         error = (*place.splitlines()[-1:], _error_kind(text))
                     elif TSAN_END in line:
                         error = (_text(line),)
@@ -1071,7 +1077,7 @@ def _errors_between(path: Path, start: int, end: int, stop: Callable[[], bool]) 
                         if len(report) < EXCERPT_BYTES:
                             again.seek(first)
                             report = again.read(EXCERPT_BYTES)
-                        whole = _WITH_FRAMES.match(report)
+                        whole = _UBSAN_REPORT.match(report)
                         if _is_ubsan(text) or (whole and (whole[1] or whole[2])):
                             found[error] = first, whole[0] if whole else report
                         elif len(others) < MAX_OTHERS:
@@ -1094,7 +1100,8 @@ def _without_cut_report(data: bytes) -> bytes:
     last = data.rfind(TSAN_START, near)
     if last < 0 or TSAN_END in data[last:]:
         last = data.rfind(UBSAN_BYTES, near)
-        if last < 0 or not _WITH_FRAMES.fullmatch(data, data.rfind(b"\n", 0, last) + 1):
+        whole = _UBSAN_REPORT.match(data, data.rfind(b"\n", 0, last) + 1) if last >= 0 else None
+        if whole is None or whole.end() < len(data):
             return data
     return data[: data.rfind(b"\n", 0, last) + 1] or data
 

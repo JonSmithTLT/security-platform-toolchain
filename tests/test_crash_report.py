@@ -1163,11 +1163,13 @@ def _small_parts(monkeypatch) -> None:
 def test_no_report_is_cut_where_a_log_is_read_in_parts(tmp_path, monkeypatch):
     _small_parts(monkeypatch)
     log = tmp_path / "run.log"
-    for name in ("clang-ubsan/o", "gcc-tsan/race-fast-slow"):
+    # The second one shows the bytes in memory before its stack, the third one has colours.
+    for name in ("clang-ubsan/o", "gcc-ubsan-only/t", "color/o", "gcc-tsan/race-fast-slow"):
         for before in range(0, 6400, 37):  # over the end of the first part and the ends of some blocks
             log.write_bytes(b"n" * before + b"\n" + LOGS[name] + b"noise\n" * 3000)
             events = crash_report.read_report(log)["events"]
-            assert [event["crash_key"] for event in events] == [REPORTS[name]["crash_key"]], (name, before)
+            whole = [event["crash_key"] for event in REPORTS[name]["events"]]
+            assert [event["crash_key"] for event in events] == whole and whole[0]["value"], (name, before)
 
 
 def test_the_name_of_a_longer_line_does_not_hide_an_error(tmp_path, monkeypatch):
