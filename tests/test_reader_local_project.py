@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from posixpath import basename, dirname
 from types import SimpleNamespace
@@ -156,6 +157,7 @@ def properties(text):
     (lambda folder: (folder / "work.rep/idata/00/link").symlink_to("/etc/passwd"), "PROJECT_HAS_LINKS"),
     (lambda folder: (folder / "work.rep/idata/01").symlink_to("00"), "PROJECT_HAS_LINKS"),
     (lambda folder: os.mkfifo(folder / "work.rep/pipe"), "PROJECT_HAS_LINKS"),
+    (lambda folder: (folder / "work.rep" / "/".join("d" * 102)).mkdir(parents=True), "PROJECT_INVALID"),
 ])
 def test_a_project_that_the_reader_cannot_use_is_refused(change, code, project, home):
     change(project)
@@ -172,13 +174,33 @@ def test_a_link_in_the_place_of_the_folder_or_of_the_project_is_refused(project,
     assert refused(project, home) == "PROJECT_HAS_LINKS"
 
 
-@pytest.mark.parametrize("call", ["listdir", "open"])
-def test_a_file_that_the_user_may_not_read_is_named_as_such(call, project, home, monkeypatch):
+def test_a_refusal_says_where_to_look(project, home, monkeypatch):
+    def message():
+        with pytest.raises(LocalMcpError) as failure:
+            local_project.prepare(project, home)
+        return failure.value.message
+
+    size = sum(len(data) for name, data in CONTENT.items() if name != "work.rep/projectState")
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=0))
+        assert f"A session can need {(2 * size + 2 ** 30) >> 20} MiB" in message()
+    with monkeypatch.context() as patch:
+        patch.setattr(local_project, "CONFIGURATION", project)
+        assert f"{project}. Remove that mount" in message()
+    (project / "work.rep/idata/00/link").symlink_to("/etc/passwd")
+    assert message().endswith(": work.rep/idata/00/link")
+    (project / "work.rep/idata/00/link").unlink()
+    (project / "work.rep/project.prp").write_text("not xml")
+    assert message().startswith("work.rep/project.prp ")
+
+
+@pytest.mark.parametrize("call,part", [("listdir", "00"), ("open", "00"), ("listdir", "project")])
+def test_what_the_user_may_not_read_is_named_as_such(call, part, project, home, tmp_path, monkeypatch):
     real = getattr(os, call)
 
     def denied(path, *arguments, **options):
         # Root can read everything, and tests can run as root.
-        if "00" in str(path):
+        if part in str(path).removeprefix(str(tmp_path)):
             raise PermissionError
         return real(path, *arguments, **options)
 
@@ -215,8 +237,18 @@ def test_a_disk_that_fills_up_during_the_copy_is_a_failed_copy(project, home, mo
     assert refused(project, home) == "COPY_FAILED"
 
 
+def replaced(folder, name="work.rep/idata/00/~00000001.db/db.2.gbf"):
+    """Put another file in the place of one, with its size and its time."""
+    file = folder / name
+    info, new = file.stat(), file.with_name("new")
+    new.write_bytes(b"x" * info.st_size)
+    os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns))
+    new.replace(file)
+
+
 @pytest.mark.parametrize("change,code", [
     (put("work.lock"), "PROJECT_OPEN"),
+    (replaced, "PROJECT_CHANGED"),
     (put("work.rep/idata/00/00000001.prp", "changed"), "PROJECT_CHANGED"),
     (put("work.rep/idata/00/new"), "PROJECT_CHANGED"),
     (lambda folder: (folder / "work.rep/idata/00/00000001.prp").unlink(), "PROJECT_CHANGED"),
@@ -236,6 +268,14 @@ def test_a_project_that_changes_while_it_is_copied_is_refused(change, code, proj
     assert refused(project, home) == code
 
 
+def test_a_file_that_becomes_a_link_is_not_followed(project, tmp_path):
+    (tmp_path / "secret").write_text("secret")
+    (project / "link").symlink_to(tmp_path / "secret")
+    with pytest.raises(OSError):
+        local_project._copy(project / "link", tmp_path / "copy", False)
+    assert not (tmp_path / "copy").exists()
+
+
 # A stop.
 
 def arguments(*request):
@@ -244,13 +284,14 @@ def arguments(*request):
     return parser.parse_args(request)
 
 
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 @pytest.mark.parametrize("moment", ["look", "copy", "session"])
-def test_a_stopped_session_leaves_no_copy(moment, project, home, monkeypatch):
+def test_a_stopped_session_leaves_no_copy(moment, number, project, home, monkeypatch):
     copies = []
 
     def stop():
         copies.append((home / "local").is_dir())
-        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), number)
 
     class Backend:
         def __init__(self, *_, **__):
@@ -269,11 +310,11 @@ def test_a_stopped_session_leaves_no_copy(moment, project, home, monkeypatch):
         step = {"look": "_on_server", "copy": "_copy"}[moment]
         monkeypatch.setattr(local_project, step, lambda *_: stop() or pytest.fail("the start went on"))
     monkeypatch.setattr(service.transport, "connected", Backend)
-    before = signal.getsignal(signal.SIGTERM)
+    before = signal.getsignal(number)
     with pytest.raises((asyncio.CancelledError, KeyboardInterrupt)):
         asyncio.run(service.run(home, arguments("mcp", "--research", "--local-project", str(project))))
     assert copies == [moment != "look"] and list(home.iterdir()) == []
-    assert signal.getsignal(signal.SIGTERM) == before
+    assert signal.getsignal(number) == before
 
 
 def test_a_stop_does_not_wait_for_a_silent_client():
@@ -305,6 +346,40 @@ def test_the_input_ends_with_the_client():
     done = subprocess.run([sys.executable, "-c", program], cwd=ROOT, input=b"one\n\xfftwo\nthree", timeout=20,
                           capture_output=True)
     assert (done.returncode, done.stdout.strip()) == (0, rb"['one\n', '\ufffdtwo\n', 'three']")
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_only_a_local_session_reads_its_input_itself(local, monkeypatch):
+    given = []
+
+    @asynccontextmanager
+    async def stdio_server(**options):
+        given.append(options)
+        yield None, None
+
+    class Server:
+        def __init__(self, *_, **__):
+            pass
+
+        def list_tools(self):
+            return lambda function: function
+
+        def call_tool(self, **_):
+            return lambda function: function
+
+        def create_initialization_options(self):
+            pass
+
+        async def run(self, *_):
+            pass
+
+    for name, module in (("mcp", SimpleNamespace(types=None)), ("mcp.server.lowlevel", SimpleNamespace(Server=Server)),
+                         ("mcp.server.stdio", SimpleNamespace(stdio_server=stdio_server))):
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(service, "_lines", lambda: "our own reader")
+    place = local_project.Project("work", FOLDER, SHA256) if local else None
+    asyncio.run(service.serve(Reader(None, "example", research=True, project=place)))
+    assert given == [{"stdin": "our own reader" if local else None}]
 
 
 # The option.

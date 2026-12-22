@@ -230,8 +230,8 @@ The reader prints one line with a code on stderr, and exits with 1.
 | `PROJECT_ON_SERVER` | The project belongs to a Ghidra Server, and Ghidra would connect to it. [Read it from the server](ghidra-server.md). Or export the program in Ghidra as a `.gzf` file, and import that into a new non-shared project. |
 | `SERVER_WRITE_FORBIDDEN` | Remove the `GHIDRA_SERVER_*` and `SPT_GHIDRA_*` variables, and the reader settings mounted at `/run/spt`. |
 | `PROJECT_HAS_LINKS` | Copy the project with `cp -rL` and use the copy. A pipe, a socket or a device does not belong in a project. |
-| `PROJECT_UNREADABLE` | Let the user of the container read every file. See [container access](linux-container-access.md). |
-| `PROJECT_INVALID` | `NAME.rep/project.prp` is damaged. Open the project in Ghidra, or restore it. |
+| `PROJECT_UNREADABLE` | Let the user of the container open the folder and read every file in it. See [container access](linux-container-access.md). |
+| `PROJECT_INVALID` | The message says what is wrong: `NAME.rep/project.prp` is damaged, or `NAME.rep` has more than 100 folders inside each other. Open the project in Ghidra, or restore it. |
 | `NO_ROOM_FOR_COPY` | The message says how much room the start needs and how much is free. Give `/tmp` twice the size of the project, plus 1 GB. |
 | `PROJECT_CHANGED` | Something wrote into the project during the copy. Close Ghidra and start again. |
 | `COPY_FAILED` | The copy could not be written. Check the disk behind `/tmp`. |

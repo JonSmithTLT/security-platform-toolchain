@@ -31,6 +31,8 @@ FOLDER = "local"
 CONFIGURATION = Path("/run/spt")
 BLOCK = 1024 * 1024
 MAX_PROPERTIES = 64 * 1024
+# Ghidra puts its files four folders deep. Python cannot delete a copy that is a thousand deep.
+MAX_DEPTH = 100
 # Any of these in the properties of a project binds it to a server.
 SERVER = {"SERVER", "PORT_NUMBER", "REPOSITORY_NAME"}
 # The copy always gets these properties, so whatever else the original says cannot reach Ghidra.
@@ -42,7 +44,8 @@ PROPERTIES = b"""<?xml version="1.0" encoding="UTF-8"?>
 </FILE_INFO>
 """
 NEEDED = "The folder must hold exactly one Ghidra project: the file NAME.gpr and the folder NAME.rep."
-# What upstream lists for a program. A save changes the version.
+UNREADABLE = "The reader's user may not read every file and folder of the project."
+# What upstream lists for a program. A save changes the version, but not that of a file that is checked out.
 STATE = ("content_type", "version", "latest_version", "is_versioned", "is_checked_out", "is_checked_out_exclusive")
 
 
@@ -54,8 +57,10 @@ def _find(directory):
     """Return the name of the one project in a folder. Refuse it while Ghidra has it open."""
     try:
         found = os.listdir(directory) if stat.S_ISDIR(os.lstat(directory).st_mode) else []
-    except OSError:
+    except FileNotFoundError:
         found = []
+    except OSError:
+        _refuse("PROJECT_UNREADABLE", UNREADABLE)
     names = [name.removesuffix(".gpr") for name in found if name.endswith(".gpr")]
     if len(names) != 1 or not leaf(names[0]):
         _refuse("PROJECT_NOT_FOUND", NEEDED)
@@ -64,8 +69,13 @@ def _find(directory):
     return names[0]
 
 
+def _state(info):
+    """Return what changes when a file is written or replaced, also if the writer sets the old time again."""
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
+
+
 def _files(directory, name):
-    """Return the size and the time of each file of the project, and None for each folder."""
+    """Return the state of each file of the project, and None for each folder."""
     found, left = {}, [f"{name}.gpr", f"{name}.rep"]
     # The windows and views of the Ghidra user. Opening such a view connects to a server or opens another project.
     skipped = f"{name}.rep/projectState"
@@ -73,12 +83,14 @@ def _files(directory, name):
         path = left.pop()
         info = os.lstat(directory / path)
         if stat.S_ISDIR(info.st_mode):
+            if path.count("/") > MAX_DEPTH:
+                _refuse("PROJECT_INVALID", f"{name}.rep has more folders inside each other than Ghidra makes.")
             found[path] = None
             left += [f"{path}/{child}" for child in os.listdir(directory / path)]
         elif not stat.S_ISREG(info.st_mode):
-            _refuse("PROJECT_HAS_LINKS", "The project holds a link or a special file.")
+            _refuse("PROJECT_HAS_LINKS", f"The project holds a link or a special file: {path}")
         elif path != skipped:
-            found[path] = info.st_size, info.st_mtime_ns
+            found[path] = _state(info)
     return {path: found[path] for path in sorted(found, key=os.fsencode)}
 
 
@@ -118,15 +130,16 @@ def _copy(source, target, properties):
 
 @contextmanager
 def _stoppable():
-    """Let a stop signal end prepare() at once. The caller then deletes what is there."""
+    """Let a stop signal or Ctrl-C end prepare() at once. The caller then deletes what is there."""
     def stop(*_):
         raise KeyboardInterrupt
 
-    before = signal.signal(signal.SIGTERM, stop)
+    before = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGINT)}
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, before)
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 @_stoppable()
@@ -138,7 +151,8 @@ def prepare(directory, home):
     """
     ensure_no_server_env()
     if CONFIGURATION.exists():
-        _refuse("SERVER_WRITE_FORBIDDEN", "Refusing to start on a local project with a reader configuration mounted.")
+        _refuse("SERVER_WRITE_FORBIDDEN",
+                f"Refusing to start on a local project with reader settings at {CONFIGURATION}. Remove that mount.")
     name = _find(directory)
     properties = f"{name}.rep/project.prp"
     try:
@@ -147,11 +161,11 @@ def prepare(directory, home):
             _refuse("PROJECT_NOT_FOUND", NEEDED)
         on_server = _on_server(directory / properties)
     except (ValueError, expat.ExpatError):
-        _refuse("PROJECT_INVALID", "NAME.rep/project.prp is not as Ghidra writes it.")
+        _refuse("PROJECT_INVALID", f"{properties} is not as Ghidra writes it.")
     except FileNotFoundError:
         _refuse("PROJECT_NOT_FOUND", NEEDED)
     except OSError:
-        _refuse("PROJECT_UNREADABLE", "The reader's user may not read every file of the project.")
+        _refuse("PROJECT_UNREADABLE", UNREADABLE)
     if on_server:
         _refuse("PROJECT_ON_SERVER", "The project is connected to a Ghidra Server. Read it from that server.")
     sizes = [state[0] for state in files.values() if state]
@@ -159,7 +173,10 @@ def prepare(directory, home):
     needed = sum(sizes) + max(sizes) + MIN_FREE
     free = shutil.disk_usage(home).free
     if free < needed:
-        _refuse("NO_ROOM_FOR_COPY", f"The start needs {needed >> 20} MiB in /tmp, and {free >> 20} MiB are free.")
+        # What the guide says: twice the project, plus 1 GB.
+        advised = 2 * sum(sizes) + 2 ** 30
+        _refuse("NO_ROOM_FOR_COPY", f"The start needs {needed >> 20} MiB in /tmp, and {free >> 20} MiB are free. "
+                f"A session can need {advised >> 20} MiB.")
     digest, changed = hashlib.sha256(), "The project changed while it was copied. Close it in Ghidra first."
     folder = home / FOLDER
     folder.mkdir()
@@ -172,7 +189,7 @@ def prepare(directory, home):
                 digest.update(os.fsencode(line))
         same = _files(directory, name) == files and _find(directory) == name
     except PermissionError:
-        _refuse("PROJECT_UNREADABLE", "The reader's user may not read every file of the project.")
+        _refuse("PROJECT_UNREADABLE", UNREADABLE)
     except FileNotFoundError:
         _refuse("PROJECT_CHANGED", changed)
     except OSError:
