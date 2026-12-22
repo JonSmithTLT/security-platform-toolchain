@@ -1,0 +1,1115 @@
+"""Read a crash log: its reports, the hashes SPT always had, and a crash key.
+
+Used by commands/qa_tools.py (triage-log) and by the crash-triage image. It reads what AddressSanitizer,
+UBSan, ThreadSanitizer, MemorySanitizer, LeakSanitizer, libFuzzer, Valgrind and gdb print.
+
+A log can hold several reports. Each becomes an event with its own crash key. The key names the kind of
+failure and the first functions of the program on the crash stack. It holds no address, path or line
+number, so it stays the same when the program is loaded elsewhere, built in another folder or edited above
+the bug. Equal keys are a hint that two crashes may be the same bug. They are never proof.
+
+Any change to a rule or a list below changes keys. It needs a new KEY_VERSION.
+
+    python3 crash_report.py LOG [--binary FILE] [--job-id ID]    the report as JSON
+    python3 crash_report.py --hash JSON                          the old hashes of such a report
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import struct
+import sys
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+KEY_VERSION = "sptCrashKey/v1"
+
+# The first part of a log, and the end of a longer one: the report that stopped the program comes last.
+HEAD_BYTES = 16 * 1024 * 1024
+TAIL_BYTES = 1024 * 1024
+CUT_MARK = b"\n... [%d bytes left out] ...\n"
+CUT_RE = re.compile(r"\.\.\. \[\d+ bytes left out\] \.\.\.$")
+MAX_LINE = 64 * 1024
+MAX_EVENTS = 200
+MAX_FRAMES = 256
+MAX_STACKS = 512
+KEY_FUNCTIONS = 3
+KEY_CYCLE_FUNCTIONS = 8
+
+# ---------------------------------------------------------------------------
+# Lines of a log
+# ---------------------------------------------------------------------------
+
+FRAME_RE = re.compile(r"^\s*#\d+\s+")
+FRAME_ZERO_RE = re.compile(r"#0(?!\d)")
+# libFuzzer's progress lines, such as "#2<tab>INITED cov: 5", look like frames but are not.
+STATUS_RE = re.compile(r"^#\d+\t\w")
+LOC_RE = re.compile(r"(?<!\S)(\S+:\d+:\d+|\S+:\d+)")
+SIGNAL_RE = re.compile(r"\b(SIGSEGV|SIGABRT|SIGILL|SIGFPE|SIGBUS|SIGTRAP|SIGTERM|SIGKILL)\b")
+HEADER_RE = re.compile(r"(ERROR|WARNING): ?(\w*Sanitizer|libFuzzer)\b(:?) ?(.*)")
+SUMMARY_RE = re.compile(r"SUMMARY: (\w*Sanitizer|libFuzzer): (.*)")
+DEADLY_RE = re.compile(r"\b(\w*Sanitizer):DEADLYSIGNAL")
+UBSAN_MARK = ": runtime error: "
+VALGRIND_RE = re.compile(r"==\d+== ?(.*)")
+VALGRIND_LOC_RE = re.compile(r"^(?:==\d+==\s+)?(?:at|by)\s+0x[0-9a-fA-F]+:\s+(.+)$")
+VALGRIND_SIGNAL_RE = re.compile(r"Process terminating with default action of signal \d+ \((SIG\w+)\)")
+GDB_STOP_RE = re.compile(
+    r'(?:Program|Thread (\d+)(?: "[^"]*")?) (?:received|terminated with) signal (SIG[A-Z0-9]+)'
+)
+GDB_THREAD_RE = re.compile(r"Thread (\d+) \((.*)\)(?: \"[^\"]*\")?:")
+GDB_SWITCH_RE = re.compile(r"\[Switching to (Thread .*)\]")
+CRASH_SIGNALS = {"SIGSEGV", "SIGABRT", "SIGILL", "SIGFPE", "SIGBUS", "SIGTRAP", "SIGSYS"}
+
+# Headings of the stacks inside a report. A stack under any other heading, such as "allocated by thread T0
+# here:" or "Thread T1 created by main thread at:", does not say where the program failed.
+ACCESS_RE = re.compile(r"\s+(?:Previous )?(?:[Aa]tomic )?(?:[Rr]ead|[Ww]rite) of size ")
+LOCK_RE = re.compile(r"\s+Mutex \S+ acquired here while holding mutex ")
+LEAK_RE = re.compile(r"Direct leak of ")
+OTHER_RE = re.compile(r"allocated by|freed by|created by|was created|was stored|is located in stack|Indirect leak of")
+
+TOOLS = {
+    "AddressSanitizer": "asan",
+    "HWAddressSanitizer": "hwasan",
+    "UndefinedBehaviorSanitizer": "ubsan",
+    "ThreadSanitizer": "tsan",
+    "MemorySanitizer": "msan",
+    "LeakSanitizer": "lsan",
+    "libFuzzer": "libfuzzer",
+}
+
+# One word for each kind of failure, so that a fuzz log and a replay log of one bug agree. First match wins.
+KINDS = tuple(
+    (re.compile(pattern), kind)
+    for pattern, kind in (
+        (r"(?:heap|stack|global)-buffer-(?:over|under)flow|container-overflow|intra-object-overflow", "out-of-bounds"),
+        (r"with insufficient space for an object", "out-of-bounds"),
+        (r"use-after-", "use-after-free"),
+        (r"double-free|attempting free|bad-free|alloc-dealloc-mismatch|new-delete-type-mismatch", "bad-free"),
+        (r"Invalid free|Mismatched (?:new/delete|free)", "bad-free"),
+        (r"^[Ss]tack.overflow", "stack-exhaustion"),
+        (r"uninitiali[sz]ed", "uninitialized"),
+        (r"[Dd]ata race", "data-race"),
+        (r"^lock-order-inversion", "lock-order"),
+        (r"memory leaks|lost in loss record|\) leaked in ", "memory-leak"),
+        (r"^ABRT|SIGABRT", "abort"),
+        (r"^FPE|SIGFPE|division by zero", "arithmetic"),
+        (r"^(?:SEGV|BUS)\b|SIGSEGV|SIGBUS", "bad-access"),
+        (r"^(?:ILL|TRAP)\b|SIGILL|SIGTRAP", "illegal-instruction"),
+        (r"^deadly signal", "deadly-signal"),
+        (r"integer overflow|^negation of ", "integer-overflow"),
+        (r"^shift exponent|^left shift of", "bad-shift"),
+        (r"^index .* out of bounds", "index"),
+        (r"^applying .* offset|^pointer index expression", "pointer-overflow"),
+        (r"null pointer", "null-pointer"),
+        (r"misaligned address", "misaligned"),
+        (r"^Invalid (?:read|write) of size|^Jump to the invalid address", "invalid-access"),
+    )
+)
+
+
+def kind_of(text: str) -> str:
+    """The kind of failure in a tool's own words. Unknown words stay, without numbers and quoted names."""
+    for pattern, kind in KINDS:
+        if pattern.search(text):
+            return kind
+    text = re.split(r" on (?:unknown )?address|: | \(", text, maxsplit=1)[0].lower()
+    text = re.sub(r"'[^']*'|(?<![\w-])-?\d[\w.+-]*", " ", text)
+    return re.sub(r"[^a-z]+", "-", text).strip("-")[:60].strip("-") or "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Function names
+# ---------------------------------------------------------------------------
+
+_NAME_TOKEN = re.compile(
+    r"\(anonymous namespace\)(?:::)?|\{anonymous\}(?:::)?|\(anonymous (?:class|struct|union)\)|<lambda|\{lambda|\{unnamed|'lambda\d*'|'unnamed\d*'"
+    r"|\$_\d+|(?<![\w$])(?:operator|decltype)(?![\w$])|[<>(){}\[\] ]"
+)
+_BRACKET = re.compile(r"[<>(){}\[\]]|->|operator(?:<=>|<<=?|>>=?|[<>]=?|\(\)|\[\])")
+_PAIRS = {">": "<", ")": "(", "}": "{", "]": "["}
+_OPERATOR = re.compile(
+    r"operator(\(\)|\[\]|<=>|->\*?|<<=?|>>=?|&&|\|\||\+\+|--|[-+*/%^&|~!=<>]=?|,|\"\" ?[\w$]+"
+    r"| (?:new|delete)(?![\w$])(?:\[\])?| co_await(?![\w$]))"
+)
+_BUILTIN_TYPE = re.compile(
+    r"(?:(?:unsigned|signed|long|short|int|char|bool|float|double|void|auto|wchar_t|char8_t|char16_t|char32_t|__int128)"
+    r"(?![\w$])(?: (?=[a-z_]))?)+"
+)
+_TYPE_PART = re.compile(r"(?:::)?[A-Za-z_$][\w$]*")
+_TYPE_END = re.compile(r"(?: const)?[*&]*")
+# What may stand between a name and its place: qualifiers, and marks of a compiler's copies of a function.
+_QUALIFIERS = re.compile(
+    r"(?: ?\[(?:clone|abi:)[^\]]*\]| ?\(\.[\w.]+\)| const(?![\w$])| volatile(?![\w$])| noexcept(?![\w$])| ?&&?(?=[ :]|$))*"
+)
+_COPY_MARK = re.compile(r"\.(?:cold|part|isra|constprop|lto_priv|llvm|localalias)(?=\.|$)|@")
+_PLACE_START = re.compile(r"\.{0,2}/|<null>|\((?!anonymous )")
+_PLACE = re.compile(r"\.{0,2}/|<null>|[^\s()<>]+:\d")
+_IDENTIFIER = r"(?:~?[A-Za-z_$][\w$]*|\{(?:lambda|unnamed)\}|\x00)"
+_STRICT_NAME = re.compile(rf"{_IDENTIFIER}(?:::{_IDENTIFIER})*")
+_TYPE_WORDS = {
+    "unsigned", "signed", "long", "short", "int", "char", "bool", "float", "double", "void", "auto", "const",
+    "struct", "class", "enum", "union", "typename", "decltype", "operator",
+}
+
+
+def _close(text: str, start: int) -> int:
+    """The index after the bracket that closes the one at start, or -1."""
+    open_brackets: list[str] = []
+    for match in _BRACKET.finditer(text, start):
+        mark = match[0]
+        if len(mark) > 1:
+            continue  # "->" or an operator's own name
+        if mark not in _PAIRS:
+            open_brackets.append(mark)
+            continue
+        # A ">" that closes nothing is a comparison. Any other bracket also ends the "<" left open inside it.
+        while mark != ">" and open_brackets and open_brackets[-1] == "<":
+            open_brackets.pop()
+        if open_brackets and open_brackets[-1] == _PAIRS[mark]:
+            open_brackets.pop()
+            if not open_brackets:
+                return match.end()
+        elif mark != ">":
+            return -1
+    return -1
+
+
+def _read_operator(text: str, start: int) -> tuple[str, int]:
+    """(name, end) of the operator at start. A conversion keeps its type, without template arguments."""
+    match = _OPERATOR.match(text, start)
+    if match:
+        return match[0], match.end()
+    end = start + len("operator ")
+    if text[end - 1:end] != " ":
+        return "", start
+    match = _BUILTIN_TYPE.match(text, end)
+    if match:
+        words, end = [match[0].rstrip()], end + len(match[0].rstrip())
+    else:
+        words = []
+        while (match := _TYPE_PART.match(text, end)) is not None:
+            words.append(match[0])
+            end = match.end()
+            if text[end:end + 1] == "<":
+                end = _close(text, end)
+                if end < 0:
+                    return "", start
+    if not words:
+        return "", start
+    match = _TYPE_END.match(text, end)
+    assert match is not None
+    return f"operator {''.join(words)}{match[0]}", match.end()
+
+
+def read_name(text: str) -> tuple[str, str]:
+    """(function name, the text after it) of a frame.
+
+    The name ends after its parameter list, or at the first space outside brackets. It loses template
+    arguments, parameters, the return type and the marks of a compiler's copies, and "(anonymous namespace)",
+    which GCC 8 does not print. A name that then does not have the form of a C or C++ name is "": a path, for
+    example, is never taken for a name.
+    """
+    word: list[str] = []
+    operators: list[str] = []
+    first: tuple[str, str] | None = None  # the first word and the rest: the name, if no parameter list follows
+    position = 0
+
+    def finish(name: str, rest: str) -> tuple[str, str]:
+        mark = _COPY_MARK.search(name)
+        name = name[:mark.start()] if mark else name
+        if name in _TYPE_WORDS or not _STRICT_NAME.fullmatch(name):
+            return "", rest.strip()
+        for operator in operators[:name.count("\x00")]:
+            name = name.replace("\x00", operator, 1)
+        return name, rest.strip()
+
+    def give_up() -> tuple[str, str]:
+        if first is not None and _PLACE.match(first[1]):
+            return finish(*first)
+        return "", text
+
+    text = text.replace("\x00", " ")
+    if text.startswith("_Z"):  # a name that the tool could not decode; it can hold the number of a lambda
+        name, _, rest = text.partition(" ")
+        return finish(re.sub(r"\$_\d+", "$_", name), rest)
+    while True:
+        match = _NAME_TOKEN.search(text, position)
+        if match is None:
+            word.append(text[position:])
+            return finish(*first) if first is not None else finish("".join(word), "")
+        word.append(text[position:match.start()])
+        token, start, position = match[0], match.start(), match.end()
+        if token.startswith(("(anonymous namespace)", "{anonymous}")):
+            continue
+        if token.startswith("(anonymous "):
+            word.append("{lambda}" if token == "(anonymous class)" else "{unnamed}")
+        elif token[0] in "'$":
+            word.append("{unnamed}" if token.startswith("'unnamed") else "{lambda}")
+        elif token in ("<lambda", "{lambda", "{unnamed"):
+            position = _close(text, start)
+            word.append("{unnamed}" if token == "{unnamed" else "{lambda}")
+        elif token == "operator":
+            name, position = _read_operator(text, start)
+            if not name:
+                return give_up()
+            operators.append(name)
+            word.append("\x00")
+        elif token == "decltype":
+            # A return type: the name comes after it.
+            opening = text.find("(", position)
+            position = _close(text, opening) if opening >= 0 else -1
+            word.append("decltype")
+        elif token == "<":
+            position = _close(text, start)
+        elif token == "(":
+            position = _close(text, start)
+            if position >= 0:
+                qualifiers = _QUALIFIERS.match(text, position)
+                assert qualifiers is not None
+                position = qualifiers.end()
+                if position == len(text) or text[position] == " ":
+                    return finish("".join(word), text[position:])
+                if not text.startswith("::", position):
+                    return give_up()
+        elif token in " [":
+            qualifiers = _QUALIFIERS.match(text, start)
+            assert qualifiers is not None
+            if qualifiers.end() > start:
+                position = qualifiers.end()
+            elif token == "[":
+                return give_up()
+            elif _PLACE_START.match(text, position):
+                return finish("".join(word), text[position:])
+            elif text[position:position + 1] != "<":  # not "operator< <int>"
+                if first is None:
+                    first = ("".join(word), text[position:])
+                word, operators = [], operators if first[0].count("\x00") else []
+        else:
+            return give_up()
+        if position < 0:
+            return give_up()
+
+
+# ---------------------------------------------------------------------------
+# Frames
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Frame:
+    name: str = ""
+    place: str = ""  # source file and line, or an object file
+    module: str = ""
+    offset: str = ""
+    build_id: str = ""
+    handler: bool = False  # gdb's "<signal handler called>"
+
+
+_FRAME_START = re.compile(r"\s*#\d+\s+(0x[0-9a-fA-F]+(?![\w]))?\s*(in )?")
+_BUILD_ID = re.compile(r" ?\(BuildId: ([0-9a-fA-F]+)\)$")
+_OFFSET = re.compile(r"0x[0-9a-fA-F]+")
+
+
+def _split_module(text: str) -> tuple[str, str, str]:
+    """(text before it, module, offset) of a frame that ends in "(module+0x12)"."""
+    if text.endswith("(<unknown module>)"):
+        return text[: -len("(<unknown module>)")].rstrip(), "<unknown module>", ""
+    plus = text.rfind("+0x")
+    if plus < 0 or not text.endswith(")") or not _OFFSET.fullmatch(text, plus + 1, len(text) - 1):
+        return text, "", ""
+    depth, start = 1, plus
+    while start > 0 and depth:
+        start -= 1
+        depth += (text[start] == ")") - (text[start] == "(")
+    return (text[:start].rstrip(), text[start + 1:plus], text[plus + 1:-1]) if not depth else (text, "", "")
+
+
+def read_frame(line: str) -> Frame:
+    """One frame line of a sanitizer or gdb, or the text after the address of a Valgrind frame."""
+    start = _FRAME_START.match(line)
+    if start is None:  # Valgrind: "name (file.c:12)" or "name (in /lib64/libc-2.28.so)"
+        opening = line.rfind(" (")
+        inside = line[opening + 2:-1] if opening >= 0 and line.endswith(")") else ""
+        name = read_name(line[:opening] if inside else line)[0]
+        if inside.startswith("in "):
+            return Frame(name, module=inside[3:])
+        return Frame(name, place=inside)
+    text = line[start.end():].rstrip()
+    if text == "<signal handler called>":
+        return Frame(handler=True)
+    build = _BUILD_ID.search(text[-200:])
+    if build:
+        text = text[: -len(build[0])]
+    text, module, offset = _split_module(text)
+    build_id = build[1].lower() if build else ""
+    if start[1] and not start[2]:  # a sanitizer prints the address alone when it knows no name
+        return Frame("", text, module, offset, build_id)
+    name, rest = read_name(text)
+    if rest.startswith("("):  # gdb: the arguments, then "at file.c:12" or "from /lib64/libc.so.6"
+        at, origin = rest.rfind(") at "), rest.rfind(") from ")
+        rest, module = ("", rest[origin + 7:]) if origin > at else (rest[at + 5:] if at >= 0 else "", module)
+    return Frame(name, "" if rest == "<null>" else rest, module, offset, build_id)
+
+
+# ---------------------------------------------------------------------------
+# Which frames are the program's own
+# ---------------------------------------------------------------------------
+
+_LIBC_MODULE = re.compile(
+    r"(?:^|/)(?:libc|libpthread|librt|libm|libdl|ld|ld-linux[\w-]*)(?:-[\d.]+)?\.so|\[vdso\]|linux-vdso"
+)
+_RUNTIME_MODULE = re.compile(
+    r"(?:^|/)(?:lib(?:(?:hw)?asan|[tlm]san|ubsan|clang_rt\.[\w-]+|stdc\+\+|c\+\+(?:abi)?|gcc_s|unwind)\.so|vgpreload_)"
+    r"|^<unknown module>$"
+)
+_RUNTIME_PLACE = re.compile(
+    r"(?:^|/)(?:libsanitizer|compiler-rt|sanitizer_common|libstdc\+\+-v3|libgcc|sysdeps)/|^\.\./(?:nptl|csu)/"
+    r"|/include/c\+\+/|^/usr/include/(?:[\w-]+/)?bits/|^/usr/src/debug/(?:glibc|gcc)|(?:^|/)vg_replace_\w+\.c:"
+)
+# Names of runtime code. They count only in a frame without a source file: a project may have a function
+# of its own with such a name. glibc's own "__GI_" names count anywhere.
+_RUNTIME_PREFIX = re.compile(
+    r"_{0,3}(?:interceptor|asan|hwasan|ubsan|tsan|msan|lsan|sanitizer|interception)_"
+    r"|(?:__(?:asan|hwasan|ubsan|tsan|msan|lsan|sanitizer|interception|cxxabiv1|gnu_cxx)|fuzzer|std)::"
+    r"|_Unwind_|__gxx_personality_|__cxa_|__clang_call_terminate$|_*pthread_"
+)
+_LIBC_PREFIX = re.compile(r"^(?:_*interceptor_|__GI_+|__libc_|__isoc\d+_|_IO_|_+)+")
+_LIBC_SUFFIX = re.compile(r"(?:_chk|_(?:sse|ssse|avx|evex|erms|unaligned)\w*)$")
+# clang links its sanitizers into the program, so there a call such as snprintf() or qsort() is a frame of the
+# program's own module. With GCC the same frame is in libasan or in libc.
+_LIBC_NAMES = frozenset(
+    """
+    raise gsignal abort kill tgkill assert_fail assert_perror_fail assert_fail_base message fortify_fail
+    fortify_fail_abort stack_chk_fail chk_fail
+    malloc free cfree calloc realloc reallocarray memalign aligned_alloc posix_memalign valloc pvalloc int_malloc
+    int_free int_realloc malloc_printerr malloc_consolidate malloc_usable_size
+    memcpy memmove mempcpy memset memcmp memchr memrchr memmem bcmp bcopy bzero wmemcpy wmemmove wmemset
+    strcpy strncpy stpcpy stpncpy strcat strncat strlen strnlen strcmp strncmp strcasecmp strncasecmp strcoll strchr
+    strchrnul strrchr strstr strcasestr strdup strndup strtok strtok_r strspn strcspn strpbrk strxfrm strlcpy strlcat
+    strtol strtoll strtoul strtoull strtod strtof atoi atol atoll wcslen wcsnlen wcscpy wcsncpy wcscat wcscmp wcsdup
+    printf fprintf sprintf snprintf dprintf asprintf vprintf vfprintf vsprintf vsnprintf vdprintf vasprintf
+    printf_common scanf fscanf sscanf vscanf vfscanf vsscanf scanf_common fwrite fread fgets fputs puts gets getline
+    getdelim read write pread pwrite readv writev recv recvfrom recvmsg send sendto sendmsg read_iovec write_iovec
+    qsort qsort_r bsearch getenv realpath getcwd
+    """.split()
+)
+_START_NAMES = {
+    "_start", "__libc_start_main", "__libc_start_main_impl", "__libc_start_call_main", "start_thread", "clone",
+    "__clone", "clone3", "__clone3", "__clone_internal",
+}
+_ENTRY_NAMES = {"main", "LLVMFuzzerTestOneInput"}
+_ABORT_NAMES = {"raise", "gsignal", "abort", "__GI_raise", "__GI_abort", "pthread_kill", "__pthread_kill_implementation"}
+# A sanitizer that ends the program after its own report, because of -fno-sanitize-recover.
+_SANITIZER_END = re.compile(r"\b__sanitizer::(?:Die|Abort)\(|\b__ubsan_handle_\w+_abort\b|/libubsan\.so")
+
+
+def _has_source(frame: Frame) -> bool:
+    return bool(frame.place) and not frame.place.endswith(".o")
+
+
+def _is_c_library(frame: Frame) -> bool:
+    if _LIBC_MODULE.search(frame.module):
+        return True
+    if not frame.name or len(frame.name) > 80 or _has_source(frame):
+        return False
+    return _LIBC_SUFFIX.sub("", _LIBC_PREFIX.sub("", frame.name, count=1)) in _LIBC_NAMES
+
+
+def _is_runtime(frame: Frame) -> bool:
+    if _RUNTIME_MODULE.search(frame.module) or _RUNTIME_PLACE.search(frame.place) or frame.name.startswith("__GI_"):
+        return True
+    return bool(frame.name) and not _has_source(frame) and (
+        _RUNTIME_PREFIX.match(frame.name) is not None or frame.name.startswith(("operator new", "operator delete"))
+    )
+
+
+def _program_frames(stack: list[str], kind: str) -> Iterator[Frame]:
+    """The program's own frames of a stack, from the failure on.
+
+    The C library ends the stack once a frame was found: below it is what a signal interrupted, or who
+    called qsort(). Two kinds go on. Many programs catch SIGSEGV and call abort(), so an abort needs the
+    functions below the handler, and an endless recursion may go through the C library.
+    """
+    found = False
+    for line in stack[:MAX_FRAMES]:
+        frame = read_frame(line[:MAX_LINE])
+        if frame.name in _START_NAMES and not _has_source(frame):
+            return
+        if frame.handler or _is_c_library(frame):
+            if found and kind not in ("abort", "stack-exhaustion"):
+                return
+        elif frame.name in _ENTRY_NAMES:
+            if not found:
+                yield frame
+            return
+        elif not _is_runtime(frame):
+            found = True
+            yield frame
+
+
+# ---------------------------------------------------------------------------
+# The key
+# ---------------------------------------------------------------------------
+
+
+def _key(kind: str, basis: str, stacks: list[list[str]], *, build: str = "", suggestion: str = "",
+         reason: str = "") -> dict[str, Any]:
+    value = None
+    if basis == "functions" or (basis == "offsets" and build):
+        text = json.dumps([KEY_VERSION, basis, build, kind, stacks], separators=(",", ":"))
+        value = hashlib.sha256(text.encode("ascii")).hexdigest()
+    return {
+        "version": KEY_VERSION, "value": value, "basis": basis, "kind": kind, "stacks": stacks, "build": build,
+        "suggestion": suggestion, "reason": reason,
+    }
+
+
+def compare_keys(left: dict[str, Any], right: dict[str, Any]) -> str:
+    """"equal", "different" or "not_comparable". Equal is a hint of one bug, and different is no proof of two."""
+    if not left.get("value") or not right.get("value"):
+        return "not_comparable"
+    if any(left.get(name) != right.get(name) for name in ("version", "basis", "build")):
+        return "not_comparable"
+    return "equal" if left["value"] == right["value"] else "different"
+
+
+def _module_name(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
+
+
+def _stack_key(kind: str, stacks: list[list[str]], wanted: int, binary: dict[str, str]) -> dict[str, Any]:
+    """The key of a report whose failure is described by `wanted` stacks: one, or two of a race."""
+    sides: list[list[Frame]] = []
+    for stack in stacks:
+        frames = list(_program_frames(stack, kind)) if kind == "stack-exhaustion" else []
+        if not frames:
+            seen: set[Any] = set()
+            for frame in _program_frames(stack, kind):
+                token = frame.name or (frame.module, frame.offset)
+                if token not in seen:
+                    seen.add(token)
+                    frames.append(frame)
+                if len(seen) == KEY_FUNCTIONS:
+                    break
+        if frames:
+            sides.append(frames)
+    if not sides:
+        return _key(kind, "none", [], reason="the crash stack holds only runtime code" if stacks else "the report has no crash stack")
+    if any(not side[0].name and not (side[0].module and side[0].offset) for side in sides):
+        return _key(kind, "none", [], reason="the first frame of the program has no readable name and no module offset")
+
+    offsets = any(not side[0].name for side in sides)
+    builds: dict[str, str] = {}
+
+    def token(frame: Frame) -> str:
+        module = _module_name(frame.module)
+        if frame.name:
+            return frame.name
+        if not offsets or not frame.offset:
+            return f"in {module or '?'}"
+        known = frame.build_id or (binary.get("build", "") if module == binary.get("name") else "")
+        builds.setdefault(module, known)
+        return f"{module}+{frame.offset}"
+
+    named: list[list[str]] = []
+    for side in sides:
+        names = [token(frame) for frame in side]
+        if kind == "stack-exhaustion":
+            # The functions that come back, in a fixed order: which one ran last does not matter.
+            again = sorted(name for name, count in Counter(names).items() if count > 1)
+            names = again[:KEY_CYCLE_FUNCTIONS] or list(dict.fromkeys(names))[:KEY_FUNCTIONS]
+        named.append(list(dict.fromkeys(names)))
+    named.sort()
+    hint = f"{kind} in {' and '.join(', '.join(names) for names in named)}"
+    if len(named) < wanted:
+        return _key(kind, "partial", named, suggestion=hint, reason=f"only {len(named)} of {wanted} stacks can be read")
+    if not offsets:
+        return _key(kind, "functions", named)
+    missing = [module for module, build in builds.items() if not build]
+    if missing:
+        return _key(kind, "offsets", named, suggestion=hint, reason=f"the build of {', '.join(missing)} is not known")
+    return _key(kind, "offsets", named, build=",".join(builds.values()))
+
+
+# ---------------------------------------------------------------------------
+# Reports of a log
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Event:
+    line: int
+    tool: str
+    crash_type: str
+    text: str  # the tool's own words
+    fatal: bool
+    place: str = ""  # UBSan's "file.c:3:9"
+    index: int = 0
+    frame_start: int = 0
+    frame_count: int = 0
+    thread: str = ""  # gdb: the thread that got the signal
+    stacks: list[tuple[str, list[str]]] = field(default_factory=list)
+
+    def crash_stacks(self) -> list[list[str]]:
+        """The stacks that say where the program failed, the first one first."""
+        if self.tool != "signal":
+            return [stack for label, stack in self.stacks if label in ("crash", "access", "lock") and stack]
+        after_stop = [stack for label, stack in self.stacks if label == "crash"]
+        if after_stop:
+            # gdb can print the top frame alone, then the whole stack.
+            return [max((stack for stack in after_stop if stack[0] == after_stop[0][0]), key=len)]
+        threads = [(label, stack) for label, stack in self.stacks if label.startswith("thread ")]
+        named = [stack for label, stack in threads if self.thread and self.thread in label.split("\t")]
+        return named[:1] or [stack for _, stack in threads if len(threads) == 1]
+
+    def report_kind(self) -> str:
+        kind = kind_of(self.text)
+        stacks = self.crash_stacks()
+        if kind == "deadly-signal" and stacks:
+            # libFuzzer does not name the signal, but abort() is on the stack.
+            for line in stacks[0][:MAX_FRAMES]:
+                frame = read_frame(line[:MAX_LINE])
+                if frame.name in _ABORT_NAMES:
+                    return "abort"
+                if frame.name and not _is_runtime(frame) and not _is_c_library(frame):
+                    break
+        return kind
+
+    def key(self, binary: dict[str, str]) -> dict[str, Any]:
+        kind, stacks = self.report_kind(), self.crash_stacks()
+        if self.tool == "signal" and not stacks and self.stacks:
+            return _key(kind, "none", [], reason="the log lists several threads and does not say which one failed")
+        if self.place and not stacks:
+            return _key(kind, "location", [], suggestion=f"{kind} at {self.place}", reason="UBSan printed no stack")
+        pair = kind in ("data-race", "lock-order")
+        return _stack_key(kind, stacks if kind == "lock-order" else stacks[: 2 if pair else 1], 2 if pair else 1, binary)
+
+
+def _crash_type(tool: str, text: str) -> str:
+    """The name of a failure in the `crash_type` field, as triage-log always gave it."""
+    if tool == "asan":
+        words = re.match(r"(?:attempting\s+)?([^\s]+)", text)
+        name = words[1] if words else "asan-error"
+        # "attempting free on address which was not malloc()-ed"
+        return "bad-free" if name == "free" else name
+    if tool == "libfuzzer":
+        return "-".join(text.split("(")[0].split()).lower()[:80] or "libfuzzer-error"
+    if tool == "valgrind":
+        return {"Invalid read": "invalid-read", "Invalid write": "invalid-write"}.get(text[:13].strip(), "memcheck-error")
+    fallback = {"ubsan": "undefined-behavior", "tsan": "data-race", "msan": "uninitialized-use"}
+    return text.strip()[:80] or fallback.get(tool, f"{tool}-error")
+
+
+class _Reader:
+    """Splits the lines of a log into reports. Keeps at most MAX_EVENTS of them, and the first fatal one."""
+
+    def __init__(self) -> None:
+        self.frames: list[str] = []
+        self.valgrind_frames: list[str] = []
+        self.kept: list[Event] = []
+        self.total = 0
+        self.fatal: Event | None = None
+        self.only_line: tuple[int, str, str] | None = None  # a SUMMARY or DEADLYSIGNAL line
+        self._open: Event | None = None
+        self._label = "crash"
+        self._stack: list[str] | None = None
+        self._heading: tuple[int, str] | None = None
+        self._settled = True
+
+    def _start(self, event: Event, label: str = "crash") -> None:
+        self.settle()
+        event.index = self.total
+        event.frame_start = len(self.valgrind_frames if event.tool == "valgrind" else self.frames)
+        self.total += 1
+        self.kept.append(event)
+        self._open, self._label, self._stack, self._settled = event, label, None, False
+
+    def settle(self) -> None:
+        """End the last report: join it to the one before it, or count it."""
+        if self._settled:
+            return
+        self._settled, self._open = True, None
+        event = self.kept[-1]
+        before = self.kept[-2] if len(self.kept) > 1 else None
+        if before is not None and self._ends(before, event):
+            self.kept.pop()
+            self.total -= 1
+            before.fatal = True
+            event = before
+        if event.fatal and self.fatal is None:
+            self.fatal = event
+        if len(self.kept) > MAX_EVENTS + 1 and self.kept[-2] is not self.fatal:
+            del self.kept[-2]
+
+    @staticmethod
+    def _ends(before: Event, event: Event) -> bool:
+        """Whether a report only says that the program ended because of the report before it."""
+        stacks = event.crash_stacks()
+        if not event.fatal or not stacks:
+            return False
+        if event.tool == "valgrind":  # an invalid access, and then the signal it raised
+            return before.tool == "valgrind" and before.crash_stacks()[:1] == stacks[:1]
+        ends = re.match(r"ABRT|deadly signal", event.text) is not None
+        return ends and before.tool == "ubsan" and any(_SANITIZER_END.search(line) for line in stacks[0])
+
+    def _frame(self, line: str, first: bool) -> None:
+        event = self._open
+        if event is None:
+            return
+        event.frame_count += 1
+        if first or self._stack is None:
+            self._stack = []
+            if self._label != "other" and len(event.stacks) < MAX_STACKS:
+                event.stacks.append((self._label, self._stack))
+        if len(self._stack) < MAX_FRAMES:
+            self._stack.append(line)
+
+    def read(self, lines: list[str], number: int) -> None:
+        for number, line in enumerate(lines, number):
+            if FRAME_RE.match(line):
+                if not STATUS_RE.match(line):
+                    text = line.strip()
+                    self._frame(text, FRAME_ZERO_RE.match(text) is not None)
+                    self.frames.append(text)
+                continue
+            line = line[:MAX_LINE]
+            if not line or line.isspace():
+                continue
+            if self._report(number, line) or self._valgrind(number, line):
+                continue
+            if self._open is not None:
+                self._note(line)
+            if line.startswith("... [") and CUT_RE.match(line):
+                self.settle()
+
+    def _report(self, number: int, line: str) -> bool:
+        """A line that starts or ends a report."""
+        if UBSAN_MARK in line:
+            place, _, text = line.partition(UBSAN_MARK)
+            known = re.fullmatch(r"\S.*:\d+", place) is not None
+            self._start(Event(number, "ubsan", _crash_type("ubsan", text), text, False, place if known else ""))
+            return True
+        if "Sanitizer" in line or "libFuzzer" in line:
+            match = HEADER_RE.search(line)
+            if match:
+                level, name, colon, text = match.groups()
+                tool = TOOLS.get(name, name.lower())
+                named = text if colon else ""
+                # UBSan's own reports of a signal were always called undefined behaviour here.
+                crash_type = _crash_type(tool, "" if tool == "ubsan" else named)
+                fatal = level == "ERROR" or (tool == "msan" and bool(colon))
+                self._start(Event(number, tool, crash_type, text, fatal))
+                return True
+            match = SUMMARY_RE.search(line) or DEADLY_RE.search(line)
+            if match:
+                if self.only_line is None or match.re is SUMMARY_RE:
+                    text = match[2] if match.re is SUMMARY_RE else "deadly signal"
+                    self.only_line = (number, match[1], text)
+                if match.re is SUMMARY_RE:
+                    self.settle()
+                return True
+        if " signal SIG" in line:
+            match = GDB_STOP_RE.match(line)
+            if match:
+                thread, signal = match.groups()
+                event = Event(number, "signal", f"signal-{signal.lower()}", signal, signal in CRASH_SIGNALS)
+                event.thread = thread or ""
+                self._start(event)
+                return True
+        return False
+
+    def _valgrind(self, number: int, line: str) -> bool:
+        """Valgrind: a heading, stacks, and indented notes between them."""
+        frame = VALGRIND_LOC_RE.match(line.strip()) if " 0x" in line else None
+        if frame:
+            self.valgrind_frames.append(frame[1].strip())
+        match = VALGRIND_RE.match(line)
+        if match is None:
+            return False
+        text = match[1]
+        if not text.strip():
+            self._heading = None
+        elif frame:
+            if self._heading is not None:
+                self._valgrind_report(*self._heading)
+                self._heading = None
+            if self._open is not None and self._open.tool == "valgrind":
+                # The report starts at the first frame, which is already in the list.
+                if not self._open.frame_count:
+                    self._open.frame_start = len(self.valgrind_frames) - 1
+                self._frame(frame[1].strip(), text.lstrip().startswith("at "))
+        elif text[0] != " ":
+            if not re.match(r"Thread \d+.*:$|Locks held: ", text):
+                self._heading = (number, text)
+        elif self._open is not None and self._open.tool == "valgrind" and self._open.stacks and self._heading is None:
+            self._label = "other"
+        # A sanitizer's lines can start with "==123==" too.
+        return self._open is None or self._open.tool == "valgrind"
+
+    def _valgrind_report(self, number: int, text: str) -> None:
+        signal = VALGRIND_SIGNAL_RE.match(text)
+        if text.startswith("This conflicts with a previous ") and self._open is not None:
+            self._label, self._stack = "access", None  # Helgrind: the other side of a race
+            return
+        if (signal and signal[1] not in CRASH_SIGNALS) or (
+            " in loss record " in text and " definitely lost " not in text
+        ):
+            self.settle()  # stopped from outside, or memory that is not known to be lost
+            return
+        event = Event(number, "valgrind", _crash_type("valgrind", text), signal[1] if signal else text, bool(signal))
+        self._start(event, "access" if text.startswith("Possible data race ") else "crash")
+
+    def _note(self, line: str) -> None:
+        """A heading inside a report: what the next stack is."""
+        event = self._open
+        assert event is not None
+        if ACCESS_RE.match(line):
+            self._label = "access"
+        elif LOCK_RE.match(line):
+            self._label = "lock"
+        elif event.tool == "lsan" and LEAK_RE.match(line):
+            # Each leak is a bug of its own.
+            if event.stacks:
+                self._start(Event(event.line, event.tool, event.crash_type, event.text, event.fatal))
+            self._label = "crash"
+        elif event.tool == "signal":
+            thread, switch = GDB_THREAD_RE.match(line), GDB_SWITCH_RE.match(line)
+            if thread:
+                self._label = f"thread \t{thread[1]}\t{thread[2]}"
+            elif switch and not event.thread:
+                event.thread = switch[1]
+        elif "failed to restore the stack" in line:
+            pass
+        elif line.rstrip().endswith(":") or OTHER_RE.search(line):
+            self._label = "other"
+
+
+# ---------------------------------------------------------------------------
+# The hashes SPT always had
+# ---------------------------------------------------------------------------
+
+ASAN_ERR_RE = re.compile(r"ERROR: AddressSanitizer:\s*(?:attempting\s+)?([^\s]+)")
+LIBFUZZER_ERR_RE = re.compile(r"ERROR: libFuzzer:\s*([^\n(]+)")
+LIBFUZZER_ASAN_NOTE = "Combine libFuzzer with AddressSanitizer"
+UBSAN_ERR_RE = re.compile(r"runtime error:\s*([^\n]+)")
+TSAN_ERR_RE = re.compile(r"WARNING: ThreadSanitizer:\s*([^\n]+)")
+MSAN_ERR_RE = re.compile(r"WARNING: MemorySanitizer:\s*([^\n]+)")
+
+
+def _first_names(text: str, signal: str) -> tuple[str, str]:
+    """(sanitizer, crash type) of a whole log, as the old hashes need them. ("unknown", "unknown") if none fits."""
+    # libFuzzer's crash note ("Combine libFuzzer with AddressSanitizer ...") is not an ASan report.
+    if "AddressSanitizer" in text.replace(LIBFUZZER_ASAN_NOTE, ""):
+        match = ASAN_ERR_RE.search(text)
+        if match:
+            return "asan", "bad-free" if match[1] == "free" else match[1]
+        return "asan", "deadly-signal" if "AddressSanitizer:DEADLYSIGNAL" in text else "asan-error"
+    if "UndefinedBehaviorSanitizer" in text or "runtime error:" in text:
+        match = UBSAN_ERR_RE.search(text)
+        return "ubsan", match[1].strip()[:80] if match else "undefined-behavior"
+    if "ThreadSanitizer" in text:
+        match = TSAN_ERR_RE.search(text)
+        return "tsan", match[1].strip()[:80] if match else "data-race"
+    if "MemorySanitizer" in text:
+        match = MSAN_ERR_RE.search(text)
+        return "msan", match[1].strip()[:80] if match else "uninitialized-use"
+    match = LIBFUZZER_ERR_RE.search(text)
+    if match:
+        # libFuzzer's own handler reported the crash (for example abort() without a sanitizer report).
+        return "libfuzzer", "-".join(match[1].split()).lower()[:80] or "libfuzzer-error"
+    if "Memcheck" in text or "Invalid read" in text or "Invalid write" in text:
+        if "Invalid read" in text:
+            return "valgrind", "invalid-read"
+        return "valgrind", "invalid-write" if "Invalid write" in text else "memcheck-error"
+    if signal:
+        return "signal", f"signal-{signal.lower()}"
+    return "unknown", "unknown"
+
+
+def crash_hashes(sanitizer: str, crash_type: str, frames: list[str], top_frame: str = "") -> dict[str, str]:
+    """stack_hash and dedup_hash hold frame lines as printed, so they change with addresses, paths and lines."""
+    basis = "\n".join(frames[:5]) or top_frame or crash_type
+    dedup_basis = f"{sanitizer}:{crash_type}:{frames[0] if frames else ''}"
+    return {
+        "stack_hash": hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16],
+        "dedup_hash": hashlib.sha256(dedup_basis.encode("utf-8")).hexdigest()[:16],
+        "similarity_key": dedup_basis,
+    }
+
+
+# ---------------------------------------------------------------------------
+# The whole report
+# ---------------------------------------------------------------------------
+
+
+def read_log(path: Path) -> tuple[bytes, str]:
+    """(the bytes to read, a limitation or ""). Of a long log, the start and the end."""
+    with path.open("rb") as fh:
+        data = fh.read(HEAD_BYTES)
+        size = fh.seek(0, 2)
+        if size > HEAD_BYTES:
+            start = max(HEAD_BYTES, size - TAIL_BYTES)
+            fh.seek(start)
+            tail = fh.read(size - start)
+            if start > HEAD_BYTES:
+                tail = tail[tail.find(b"\n") + 1:]
+                data += CUT_MARK % (size - HEAD_BYTES - len(tail))
+            data += tail
+    if size <= HEAD_BYTES + TAIL_BYTES:
+        return data, ""
+    return data, f"Crash log truncated: {size} bytes, only the first {HEAD_BYTES} and the last {TAIL_BYTES} were read"
+
+
+def binary_identity(path: Path | None) -> dict[str, str]:
+    """The name, SHA-256 and GNU build ID of a program, and the build to use in a key. Empty without a file."""
+    if path is None or path.is_symlink() or not path.is_file():
+        return {}
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    build_id = elf_build_id(path)
+    return {
+        "name": path.name, "sha256": digest.hexdigest(), "build_id": build_id,
+        "build": build_id or f"sha256:{digest.hexdigest()}",
+    }
+
+
+def elf_build_id(path: Path) -> str:
+    """The GNU build ID of an ELF file, or ""."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(64)
+            if head[:4] != b"\x7fELF" or head[4] not in (1, 2) or head[5] not in (1, 2):
+                return ""
+            order, wide = "<" if head[5] == 1 else ">", head[4] == 2
+            table, = struct.unpack_from(order + ("Q" if wide else "I"), head, 32 if wide else 28)
+            entry_size, entries = struct.unpack_from(order + "HH", head, 54 if wide else 42)
+            for number in range(entries):
+                fh.seek(table + number * entry_size)
+                entry = fh.read(entry_size)
+                if struct.unpack_from(order + "I", entry)[0] != 4:  # PT_NOTE
+                    continue
+                if wide:
+                    offset, size, align = (struct.unpack_from(order + "Q", entry, at)[0] for at in (8, 32, 48))
+                else:
+                    offset, size, align = (struct.unpack_from(order + "I", entry, at)[0] for at in (4, 16, 28))
+                fh.seek(offset)
+                notes, at = fh.read(min(size, 64 * 1024)), 0
+                align = 8 if align == 8 else 4
+                while at + 12 <= len(notes):
+                    name_size, text_size, note = struct.unpack_from(order + "III", notes, at)
+                    name_end = at + 12 + name_size
+                    start = -(-name_end // align) * align
+                    if note == 3 and notes[at + 12:name_end] == b"GNU\x00" and 0 < text_size <= 64:
+                        text = notes[start:start + text_size]
+                        return text.hex() if len(text) == text_size else ""
+                    at = -(-(start + text_size) // align) * align
+    except (OSError, struct.error, IndexError, OverflowError):
+        pass
+    return ""
+
+
+def identity(report: dict[str, Any], binary: dict[str, str], *, job_id: str, triaged_at: str) -> dict[str, Any]:
+    """Which build and which triage job a report is about. A disagreement goes into the report's limitations."""
+    name, main = binary.get("name", ""), report["main_event"]
+    in_log = ""
+    if name:
+        lines = [line for line in report["frames"] if f"/{name}+0x" in line and "(BuildId: " in line]
+        in_log = read_frame(lines[0][:MAX_LINE]).build_id if lines else ""
+    else:
+        # Without the program: the last module of the crash stack that is neither libc nor a runtime library.
+        for event in report["events"]:
+            if event["index"] == main:
+                stack = report["frames"][event["frame_start"]: event["frame_start"] + event["frame_count"]][:MAX_FRAMES]
+                for number, line in enumerate(stack):
+                    if number and FRAME_ZERO_RE.match(line):
+                        break
+                    frame = read_frame(line[:MAX_LINE])
+                    if not _LIBC_MODULE.search(frame.module) and not _RUNTIME_MODULE.search(frame.module):
+                        in_log = frame.build_id or in_log
+    in_file = binary.get("build_id", "")
+    if in_file and in_log and in_file != in_log:
+        report["limitations"].append(f"The log is of another build of {name}: build ID {in_log}, the file has {in_file}")
+    return {
+        "binary_sha256": binary.get("sha256", ""),
+        "build_id": in_file or in_log,
+        "build_id_source": "binary" if in_file else ("log" if in_log else "none"),
+        "triage_job_id": job_id,
+        "triaged_at": triaged_at,
+        "campaign": None,
+    }
+
+
+def _source_line(place: str) -> tuple[str, str]:
+    """(file name, line) of "dir/file.c:12:3" or "dir/file.c:12"."""
+    match = re.fullmatch(r"(.+?):(\d+)(?::\d+)?", place.rsplit("/", 1)[-1])
+    return (match[1], match[2]) if match else ("", "")
+
+
+def _location(frame: str) -> str:
+    match = LOC_RE.search(frame)
+    return match[1] if match else ""
+
+
+def _malformed(crash_type: str, limitation: str) -> dict[str, Any]:
+    return {
+        "parse_status": "malformed", "sanitizer": "unknown", "crash_type": crash_type, "signal": "", "frames": [],
+        "top_frame": "", "source_location": "", "limitations": [limitation], "events": [], "main_event": None,
+        "events_total": 0, "events_omitted": 0, "crash_key": _key("unknown", "none", [], reason=limitation),
+        **crash_hashes("unknown", crash_type, []),
+    }
+
+
+def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool = False) -> dict[str, Any]:
+    """Everything triage reads from a log. The same bytes always give the same result.
+
+    binary is what binary_identity() says about the program, for frames without a function name. stopped says
+    that a sanitizer ended the program, for a caller that knows how it ended: the last report is then the
+    fatal one, if no other is.
+    """
+    head = raw[:HEAD_BYTES]
+    if not head.strip():
+        return _malformed("empty-log", "Crash log is empty")
+    if b"\x00" in head:
+        return _malformed("binary-or-corrupt-log", "Crash log contains null bytes and cannot be parsed as text")
+    # Whole lines of the first part, which alone feeds the old hashes, and then the rest.
+    split = head.rfind(b"\n") + 1 if len(raw) > HEAD_BYTES else len(raw)
+    text = raw[:split].decode("utf-8", errors="replace")
+    reader = _Reader()
+    lines = text.splitlines()
+    reader.read(lines, 1)
+    first_frames, first_valgrind_frames = len(reader.frames), len(reader.valgrind_frames)
+    if split < len(raw):
+        reader.read(raw[split:].decode("utf-8", errors="replace").splitlines(), len(lines) + 1)
+    reader.settle()
+
+    signal_match = SIGNAL_RE.search(text)
+    signal = signal_match[1] if signal_match else ""
+    sanitizer, crash_type = _first_names(text, signal)
+    use_valgrind = not reader.frames and (sanitizer == "valgrind" or any(e.tool == "valgrind" for e in reader.kept))
+    frames = reader.valgrind_frames if use_valgrind else reader.frames
+    old_frames = frames[: first_valgrind_frames if use_valgrind else first_frames]
+    hashes = crash_hashes(sanitizer, crash_type, old_frames)
+
+    events, main = reader.kept, reader.fatal
+    if not events and reader.only_line is not None:
+        # The rest of the report is missing: only its last or its first line is there.
+        number, name, message = reader.only_line
+        tool = TOOLS.get(name, name.lower())
+        known = crash_type if sanitizer == tool else _crash_type(tool, message)
+        events = [Event(number, tool, known, message, tool != "ubsan")]
+        reader.total = 1
+    if main is None and events:
+        main = events[0]
+        if stopped:
+            main = events[-1]
+            main.fatal = True
+
+    limitations: list[str] = []
+    if main is not None:
+        sanitizer, crash_type = main.tool, main.crash_type
+        stacks = main.crash_stacks()
+        top_frame = stacks[0][0] if stacks else ""
+    else:
+        top_frame = frames[0] if frames else ""
+        if sanitizer == "unknown":
+            limitations.append("No known sanitizer or signal signature matched")
+    if not top_frame:
+        limitations.append("No symbolized stack frames found")
+    if reader.total > 1 and main is not None:
+        limitations.append(
+            f"The log holds {reader.total} reports; the top-level fields describe report {main.index + 1}, see events"
+        )
+
+    listed = events[:MAX_EVENTS]
+    if main is not None and main not in listed:
+        listed = [*events[: MAX_EVENTS - 1], main]
+    program = binary or {}
+    records = [_record(event, program, use_valgrind, main) for event in listed]
+    return {
+        "parse_status": "parsed" if sanitizer != "unknown" else "unrecognized",
+        "sanitizer": sanitizer,
+        "crash_type": crash_type,
+        "signal": signal,
+        "frames": frames,
+        "top_frame": top_frame,
+        "source_location": _location(top_frame),
+        "limitations": limitations,
+        "events": records,
+        "main_event": main.index if main is not None else None,
+        "events_total": reader.total,
+        "events_omitted": reader.total - len(records),
+        "crash_key": next(
+            (record["crash_key"] for record in records if main is not None and record["index"] == main.index),
+            _key("unknown", "none", [], reason="the log holds no report"),
+        ),
+        **hashes,
+    }
+
+
+def _record(event: Event, binary: dict[str, str], use_valgrind: bool, main: Event | None) -> dict[str, Any]:
+    stacks = event.crash_stacks()
+    top_frame = stacks[0][0] if stacks else ""
+    key = event.key(binary)
+    in_frames = event.tool != "valgrind" or use_valgrind
+    same_place = None
+    if main is not None and main is not event and main.fatal and event.tool == "ubsan" and event.place:
+        # GCC prints UBSan's report and then ASan's for one null write or one division by zero.
+        crashed = next((_program_frames(stack, "") for stack in main.crash_stacks()), iter(()))
+        frame = next(crashed, None)
+        if frame is not None and frame.place and _source_line(frame.place) == _source_line(event.place):
+            same_place = main.index
+    return {
+        "index": event.index,
+        "line": event.line,
+        "tool": event.tool,
+        "crash_type": event.crash_type,
+        "kind": key["kind"],
+        "fatal": event.fatal,
+        "top_frame": top_frame,
+        "source_location": _location(top_frame) or event.place,
+        "frame_start": event.frame_start if in_frames else 0,
+        "frame_count": event.frame_count if in_frames else 0,
+        "crash_key": key,
+        "same_place_as": same_place,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="crash_report.py", description="Read a crash log and print a JSON report.")
+    parser.add_argument("log", type=Path, nargs="?", help="Sanitizer, libFuzzer, Valgrind or gdb log")
+    parser.add_argument("--binary", type=Path, default=None, help="The program, for frames without a function name")
+    parser.add_argument("--job-id", default=None, help="Add an identity object that names this triage job")
+    parser.add_argument("--hash", metavar="JSON", default=None, help="Print the old hashes of this JSON report")
+    args = parser.parse_args(argv)
+    if args.hash is not None:
+        report = json.loads(args.hash)
+        result: dict[str, Any] = crash_hashes(
+            report.get("sanitizer"), report.get("crash_type", "unknown"), report.get("frames", []),
+            report.get("top_frame", ""),
+        )
+    elif args.log is None:
+        parser.error("name a log file")
+    else:
+        raw, limitation = read_log(args.log)
+        binary = binary_identity(args.binary)
+        result = parse_log(raw, binary=binary)
+        if limitation:
+            result["limitations"].append(limitation)
+        if args.job_id is not None:
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            result["identity"] = identity(result, binary, job_id=args.job_id, triaged_at=now)
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

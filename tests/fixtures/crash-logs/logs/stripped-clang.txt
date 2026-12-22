@@ -1,0 +1,34 @@
+>>> P
+=================================================================
+==1307==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x70b5857e0018 at pc 0x0000004e7b90 bp 0x7ffc9db6aee0 sp 0x7ffc9db6aed8
+READ of size 1 at 0x70b5857e0018 thread T0
+    #0 0x0000004e7b8f  (/src/bin/stripped_clang+0x4e7b8f) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+    #1 0x0000004e79da  (/src/bin/stripped_clang+0x4e79da) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+    #2 0x7495864877e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040068d  (/src/bin/stripped_clang+0x40068d) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+
+0x70b5857e0018 is located 0 bytes after 8-byte region [0x70b5857e0010,0x70b5857e0018)
+allocated by thread T0 here:
+    #0 0x0000004a4969 in calloc (/src/bin/stripped_clang+0x4a4969) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+    #1 0x0000004e7928  (/src/bin/stripped_clang+0x4e7928) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow (/src/bin/stripped_clang+0x4e7b8f) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae) 
+>>> F
+=================================================================
+==1332==ERROR: AddressSanitizer: heap-use-after-free on address 0x7498a71e0011 at pc 0x0000004e7bca bp 0x7ffd4053cd60 sp 0x7ffd4053cd58
+READ of size 1 at 0x7498a71e0011 thread T0
+    #0 0x0000004e7bc9  (/src/bin/stripped_clang+0x4e7bc9) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+    #1 0x0000004e79f4  (/src/bin/stripped_clang+0x4e79f4) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+    #2 0x7878a7f847e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040068d  (/src/bin/stripped_clang+0x40068d) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+
+0x7498a71e0011 is located 1 bytes inside of 8-byte region [0x7498a71e0010,0x7498a71e0018)
+freed by thread T0 here:
+    #0 0x0000004a44f6 in free (/src/bin/stripped_clang+0x4a44f6) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+    #1 0x0000004e7b98  (/src/bin/stripped_clang+0x4e7b98) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+
+previously allocated by thread T0 here:
+    #0 0x0000004a4969 in calloc (/src/bin/stripped_clang+0x4a4969) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+    #1 0x0000004e7928  (/src/bin/stripped_clang+0x4e7928) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae)
+
+SUMMARY: AddressSanitizer: heap-use-after-free (/src/bin/stripped_clang+0x4e7bc9) (BuildId: 209f01cb91102a5b5ceccfe3aa387a37283a77ae) 

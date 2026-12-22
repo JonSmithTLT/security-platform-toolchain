@@ -1,0 +1,7 @@
+>>> n
+
+Program received signal SIGSEGV, Segmentation fault.
+load (p=0x0) at values.c:14
+14	NI static int load(volatile int *p) { return *p; }
+#0  load (p=0x0) at values.c:14
+#1  0x0000600ccee00a79 in main (argc=2, argv=<optimized out>) at values.c:55

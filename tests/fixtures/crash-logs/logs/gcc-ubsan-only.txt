@@ -1,0 +1,38 @@
+>>> o
+values.c:12:44: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+    #0 0x400a92 in add /src/app/values.c:12
+    #1 0x400feb in main /src/app/values.c:46
+    #2 0x75dd5c2df7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x4009bd in _start (/src/bin/values_ubsan+0x4009bd)
+
+>>> t
+values.c:16:44: runtime error: index 5 out of bounds for type 'int [4]'
+    #0 0x400af5 in look_up /src/app/values.c:16
+    #1 0x40105c in main /src/app/values.c:48
+    #2 0x737fc5cf17e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x4009bd in _start (/src/bin/values_ubsan+0x4009bd)
+
+values.c:16:44: runtime error: load of address 0x000000602984 with insufficient space for an object of type 'int'
+0x000000602984: note: pointer points here
+  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+              ^ 
+    #0 0x400b06 in look_up /src/app/values.c:16
+    #1 0x40105c in main /src/app/values.c:48
+    #2 0x737fc5cf17e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x4009bd in _start (/src/bin/values_ubsan+0x4009bd)
+
+>>> n
+values.c:14:46: runtime error: load of null pointer of type 'volatile int'
+    #0 0x400bcd in load /src/app/values.c:14
+    #1 0x40116e in main /src/app/values.c:55
+    #2 0x7ac8e54d17e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x4009bd in _start (/src/bin/values_ubsan+0x4009bd)
+
+>>> total
+total.c:6:56: runtime error: signed integer overflow: 2 + 2147483647 cannot be represented in type 'int'
+    #0 0x4006bb in total /src/app/total.c:6
+    #1 0x4006ee in LLVMFuzzerTestOneInput /src/app/total.c:8
+    #2 0x400709 in main /src/app/total.c:12
+    #3 0x7444578987e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4005dd in _start (/src/bin/total_ubsan+0x4005dd)
+

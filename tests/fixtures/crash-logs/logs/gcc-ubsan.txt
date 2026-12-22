@@ -1,0 +1,343 @@
+>>> o
+values.c:12:44: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+    #0 0x5be3fec02777 in add /src/app/values.c:12
+    #1 0x5be3fec031fd in main /src/app/values.c:46
+    #2 0x7b194cc6c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5be3fec0269d in _start (/src/bin/values+0x269d)
+
+>>> s
+values.c:15:46: runtime error: shift exponent 32 is too large for 32-bit type 'int'
+    #0 0x5c96cfc0288e in shift /src/app/values.c:15
+    #1 0x5c96cfc03238 in main /src/app/values.c:47
+    #2 0x73ea709697e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5c96cfc0269d in _start (/src/bin/values+0x269d)
+
+>>> t
+values.c:16:44: runtime error: index 5 out of bounds for type 'int [4]'
+    #0 0x5b60528027e0 in look_up /src/app/values.c:16
+    #1 0x5b605280326e in main /src/app/values.c:48
+    #2 0x7c6945aa27e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5b605280269d in _start (/src/bin/values+0x269d)
+
+values.c:16:44: runtime error: load of address 0x5b6052a07034 with insufficient space for an object of type 'int'
+0x5b6052a07034: note: pointer points here
+  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
+              ^ 
+    #0 0x5b60528027f3 in look_up /src/app/values.c:16
+    #1 0x5b605280326e in main /src/app/values.c:48
+    #2 0x7c6945aa27e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5b605280269d in _start (/src/bin/values+0x269d)
+
+=================================================================
+==913==ERROR: AddressSanitizer: global-buffer-overflow on address 0x5b6052a07034 at pc 0x5b6052802841 bp 0x7ffeeeb745a0 sp 0x7ffeeeb74590
+READ of size 4 at 0x5b6052a07034 thread T0
+    #0 0x5b6052802840 in look_up /src/app/values.c:16
+    #1 0x5b605280326e in main /src/app/values.c:48
+    #2 0x7c6945aa27e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5b605280269d in _start (/src/bin/values+0x269d)
+
+0x5b6052a07034 is located 44 bytes to the left of global variable 'sink' defined in 'values.c:8:21' (0x5b6052a07060) of size 4
+0x5b6052a07034 is located 4 bytes to the right of global variable 'table' defined in 'values.c:9:12' (0x5b6052a07020) of size 16
+SUMMARY: AddressSanitizer: global-buffer-overflow /src/app/values.c:16 in look_up
+>>> P
+=================================================================
+==926==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x5b929a602989 bp 0x7ffd7c494a10 sp 0x7ffd7c494a00
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x5b929a602988 in read_past /src/app/values.c:17
+    #1 0x5b929a603297 in main /src/app/values.c:49
+    #2 0x7d58f49d47e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5b929a60269d in _start (/src/bin/values+0x269d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7d58f5b81dc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x5b929a60318f in main /src/app/values.c:43
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:17 in read_past
+>>> F
+=================================================================
+==939==ERROR: AddressSanitizer: heap-use-after-free on address 0x602000000011 at pc 0x5e53c6e02d0c bp 0x7ffc6abaeda0 sp 0x7ffc6abaed90
+READ of size 1 at 0x602000000011 thread T0
+    #0 0x5e53c6e02d0b in read_freed /src/app/values.c:22
+    #1 0x5e53c6e032ba in main /src/app/values.c:50
+    #2 0x7d851fc2d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5e53c6e0269d in _start (/src/bin/values+0x269d)
+
+0x602000000011 is located 1 bytes inside of 8-byte region [0x602000000010,0x602000000018)
+freed by thread T0 here:
+    #0 0x7d8520dda7f0 in __interceptor_free (/lib64/libasan.so.5+0xef7f0)
+    #1 0x5e53c6e02ca6 in read_freed /src/app/values.c:22
+
+previously allocated by thread T0 here:
+    #0 0x7d8520ddadc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x5e53c6e0318f in main /src/app/values.c:43
+
+SUMMARY: AddressSanitizer: heap-use-after-free /src/app/values.c:22 in read_freed
+>>> 1
+=================================================================
+==952==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x59eca2e02a5b bp 0x7fffa7e48f40 sp 0x7fffa7e48f30
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x59eca2e02a5a in read_either /src/app/values.c:28
+    #1 0x59eca2e032e2 in main /src/app/values.c:51
+    #2 0x707412d867e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x59eca2e0269d in _start (/src/bin/values+0x269d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x707413f33dc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x59eca2e0318f in main /src/app/values.c:43
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:28 in read_either
+>>> 2
+=================================================================
+==965==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000019 at pc 0x59c7be8029f6 bp 0x7fff30127fa0 sp 0x7fff30127f90
+READ of size 1 at 0x602000000019 thread T0
+    #0 0x59c7be8029f5 in read_either /src/app/values.c:27
+    #1 0x59c7be80330a in main /src/app/values.c:52
+    #2 0x7bc14a0857e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x59c7be80269d in _start (/src/bin/values+0x269d)
+
+0x602000000019 is located 1 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7bc14b232dc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x59c7be80318f in main /src/app/values.c:43
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:27 in read_either
+>>> 3
+=================================================================
+==978==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x5b8353002ad7 bp 0x7ffc30c61e00 sp 0x7ffc30c61df0
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x5b8353002ad6 in read_at /src/app/values.c:31
+    #1 0x5b8353002adf in read_row /src/app/values.c:32
+    #2 0x5b8353002af7 in read_page /src/app/values.c:33
+    #3 0x5b8353002b14 in show_page /src/app/values.c:34
+    #4 0x5b835300332d in main /src/app/values.c:53
+    #5 0x7ebb776bd7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x5b835300269d in _start (/src/bin/values+0x269d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7ebb7886adc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x5b835300318f in main /src/app/values.c:43
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:31 in read_at
+>>> 4
+=================================================================
+==994==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000019 at pc 0x5c5d89a02ad7 bp 0x7ffd3b514890 sp 0x7ffd3b514880
+READ of size 1 at 0x602000000019 thread T0
+    #0 0x5c5d89a02ad6 in read_at /src/app/values.c:31
+    #1 0x5c5d89a02adf in read_row /src/app/values.c:32
+    #2 0x5c5d89a02af7 in read_page /src/app/values.c:33
+    #3 0x5c5d89a02b31 in print_page /src/app/values.c:35
+    #4 0x5c5d89a03350 in main /src/app/values.c:54
+    #5 0x7c84f1fd67e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x5c5d89a0269d in _start (/src/bin/values+0x269d)
+
+0x602000000019 is located 1 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7c84f3183dc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x5c5d89a0318f in main /src/app/values.c:43
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:31 in read_at
+>>> n
+values.c:14:46: runtime error: load of null pointer of type 'volatile int'
+    #0 0x5ca55ba02915 in load /src/app/values.c:14
+    #1 0x5ca55ba03380 in main /src/app/values.c:55
+    #2 0x76b9a95087e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5ca55ba0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1007==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x5ca55ba02903 bp 0x000000000002 sp 0x7ffeeb1a4430 T0)
+==1007==The signal is caused by a READ memory access.
+==1007==Hint: address points to the zero page.
+    #0 0x5ca55ba02902 in load /src/app/values.c:14
+    #1 0x5ca55ba03380 in main /src/app/values.c:55
+    #2 0x76b9a95087e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5ca55ba0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV /src/app/values.c:14 in load
+>>> d
+values.c:13:47: runtime error: division by zero
+    #0 0x653368a028d2 in divide /src/app/values.c:13
+    #1 0x653368a033bb in main /src/app/values.c:56
+    #2 0x797a72c337e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x653368a0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1020==ERROR: AddressSanitizer: FPE on unknown address 0x653368a028b5 (pc 0x653368a028b5 bp 0x000000000000 sp 0x7ffc8cbf4320 T0)
+    #0 0x653368a028b4 in divide /src/app/values.c:13
+    #1 0x653368a033bb in main /src/app/values.c:56
+    #2 0x797a72c337e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x653368a0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: FPE /src/app/values.c:13 in divide
+>>> oP
+values.c:12:44: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+    #0 0x5a820a402777 in add /src/app/values.c:12
+    #1 0x5a820a4031fd in main /src/app/values.c:46
+    #2 0x7dd7695547e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5a820a40269d in _start (/src/bin/values+0x269d)
+
+=================================================================
+==1033==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x5a820a402989 bp 0x7ffd6f6263a0 sp 0x7ffd6f626390
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x5a820a402988 in read_past /src/app/values.c:17
+    #1 0x5a820a403297 in main /src/app/values.c:49
+    #2 0x7dd7695547e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5a820a40269d in _start (/src/bin/values+0x269d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7dd76a701dc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x5a820a40318f in main /src/app/values.c:43
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:17 in read_past
+>>> oF
+values.c:12:44: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+    #0 0x5b1471a02777 in add /src/app/values.c:12
+    #1 0x5b1471a031fd in main /src/app/values.c:46
+    #2 0x7f082aa437e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5b1471a0269d in _start (/src/bin/values+0x269d)
+
+=================================================================
+==1046==ERROR: AddressSanitizer: heap-use-after-free on address 0x602000000011 at pc 0x5b1471a02d0c bp 0x7ffc9cf657a0 sp 0x7ffc9cf65790
+READ of size 1 at 0x602000000011 thread T0
+    #0 0x5b1471a02d0b in read_freed /src/app/values.c:22
+    #1 0x5b1471a032ba in main /src/app/values.c:50
+    #2 0x7f082aa437e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5b1471a0269d in _start (/src/bin/values+0x269d)
+
+0x602000000011 is located 1 bytes inside of 8-byte region [0x602000000010,0x602000000018)
+freed by thread T0 here:
+    #0 0x7f082bbf07f0 in __interceptor_free (/lib64/libasan.so.5+0xef7f0)
+    #1 0x5b1471a02ca6 in read_freed /src/app/values.c:22
+
+previously allocated by thread T0 here:
+    #0 0x7f082bbf0dc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x5b1471a0318f in main /src/app/values.c:43
+
+SUMMARY: AddressSanitizer: heap-use-after-free /src/app/values.c:22 in read_freed
+>>> gn
+values.c:14:46: runtime error: load of null pointer of type 'volatile int'
+    #0 0x57f6c9c02915 in load /src/app/values.c:14
+    #1 0x57f6c9c03380 in main /src/app/values.c:55
+    #2 0x7853df3477e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x57f6c9c0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1059==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000423 (pc 0x7853df35b52f bp 0x000000000002 sp 0x7ffcf7a449e0 T0)
+    #0 0x7853df35b52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7853df32ee64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x57f6c9c0284e in give_up /src/app/values.c:23
+    #3 0x7853df35b5af  (/lib64/libc.so.6+0x4e5af)
+    #4 0x57f6c9c02902 in load /src/app/values.c:14
+    #5 0x57f6c9c03380 in main /src/app/values.c:55
+    #6 0x7853df3477e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #7 0x57f6c9c0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> gd
+values.c:13:47: runtime error: division by zero
+    #0 0x5f3b57a028d2 in divide /src/app/values.c:13
+    #1 0x5f3b57a033bb in main /src/app/values.c:56
+    #2 0x79ce54e9b7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x5f3b57a0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1072==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000430 (pc 0x79ce54eaf52f bp 0x000000000000 sp 0x7fffc733afe0 T0)
+    #0 0x79ce54eaf52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x79ce54e82e64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x5f3b57a0284e in give_up /src/app/values.c:23
+    #3 0x79ce54eaf5af  (/lib64/libc.so.6+0x4e5af)
+    #4 0x5f3b57a028b4 in divide /src/app/values.c:13
+    #5 0x5f3b57a033bb in main /src/app/values.c:56
+    #6 0x79ce54e9b7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #7 0x5f3b57a0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> u
+values.c:37:82: runtime error: load of null pointer of type 'int'
+    #0 0x585c23e02c79 in compare /src/app/values.c:37
+    #1 0x7ad3ec13af84 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4ff84)
+    #2 0x7ad3ec13acf6 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4fcf6)
+    #3 0x7ad3ec13b1f5 in qsort_r (/lib64/libc.so.6+0x501f5)
+    #4 0x585c23e02dfe in sort_users /src/app/values.c:38
+    #5 0x585c23e033e4 in main /src/app/values.c:57
+    #6 0x7ad3ec1257e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #7 0x585c23e0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1085==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x585c23e02c0c bp 0x000000000000 sp 0x7ffe4d396b90 T0)
+==1085==The signal is caused by a READ memory access.
+==1085==Hint: address points to the zero page.
+    #0 0x585c23e02c0b in compare /src/app/values.c:37
+    #1 0x7ad3ec13af84 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4ff84)
+    #2 0x7ad3ec13acf6 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4fcf6)
+    #3 0x7ad3ec13b1f5 in qsort_r (/lib64/libc.so.6+0x501f5)
+    #4 0x585c23e02dfe in sort_users /src/app/values.c:38
+    #5 0x585c23e033e4 in main /src/app/values.c:57
+    #6 0x7ad3ec1257e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #7 0x585c23e0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV /src/app/values.c:37 in compare
+>>> r
+values.c:37:82: runtime error: load of null pointer of type 'int'
+    #0 0x583e0e002c79 in compare /src/app/values.c:37
+    #1 0x707b671b5f84 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4ff84)
+    #2 0x707b671b5cf6 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4fcf6)
+    #3 0x707b671b61f5 in qsort_r (/lib64/libc.so.6+0x501f5)
+    #4 0x583e0e003003 in sort_groups /src/app/values.c:39
+    #5 0x583e0e0033fe in main /src/app/values.c:58
+    #6 0x707b671a07e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #7 0x583e0e00269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1101==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x583e0e002c0c bp 0x000000000000 sp 0x7ffc0180b7e0 T0)
+==1101==The signal is caused by a READ memory access.
+==1101==Hint: address points to the zero page.
+    #0 0x583e0e002c0b in compare /src/app/values.c:37
+    #1 0x707b671b5f84 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4ff84)
+    #2 0x707b671b5cf6 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4fcf6)
+    #3 0x707b671b61f5 in qsort_r (/lib64/libc.so.6+0x501f5)
+    #4 0x583e0e003003 in sort_groups /src/app/values.c:39
+    #5 0x583e0e0033fe in main /src/app/values.c:58
+    #6 0x707b671a07e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #7 0x583e0e00269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV /src/app/values.c:37 in compare
+>>> c
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1117==ERROR: AddressSanitizer: ABRT on unknown address 0x03e80000045d (pc 0x7aba21b5852f bp 0x000000000002 sp 0x7ffc26e008e0 T0)
+    #0 0x7aba21b5852e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7aba21b2be64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x5883d8c0367c in main /src/app/values.c:59
+    #3 0x7aba21b447e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x5883d8c0269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> e
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1139==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000473 (pc 0x7cbecb3db52f bp 0x000000000002 sp 0x7ffe53c65ec0 T0)
+    #0 0x7cbecb3db52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7cbecb3aee64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x5aead76036ea in main /src/app/values.c:61
+    #3 0x7cbecb3c77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x5aead760269d in _start (/src/bin/values+0x269d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise

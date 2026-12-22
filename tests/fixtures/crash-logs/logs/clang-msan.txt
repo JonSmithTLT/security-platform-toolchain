@@ -1,0 +1,9 @@
+>>> uninit
+==805==WARNING: MemorySanitizer: use-of-uninitialized-value
+    #0 0x00000049aee4 in branch_on /src/app/uninit.c:3:68
+    #1 0x00000049ae81 in use_unset /src/app/uninit.c:4:99
+    #2 0x00000049ae38 in main /src/app/uninit.c:5:25
+    #3 0x755e0d2217e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #4 0x00000040060d in _start (/src/bin/clang_msan+0x40060d) (BuildId: 87616c29200a1766cf1e5a2167591a39297605ec)
+
+SUMMARY: MemorySanitizer: use-of-uninitialized-value /src/app/uninit.c:3:68 in branch_on
