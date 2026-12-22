@@ -51,7 +51,8 @@ _ROOT = -1                  # above the top block of a dominator tree
 
 _Op = namedtuple("_Op", "name site inputs output block")
 _Node = namedtuple("_Node", "space offset size group tied")
-_Place = namedtuple("_Place", "base offset varying certain")
+# start: the offset with which the base came into a loop. It tells a step of the loop from another field.
+_Place = namedtuple("_Place", "base offset varying certain start", defaults=(None,))
 _GLOBAL, _STACK, _UNKNOWN = ("global",), ("stack",), ("unknown",)
 _NUMBER = ("number",)       # a constant. It may be an address.
 _INDEX = ("index",)         # the result of arithmetic that does not make an address
@@ -477,8 +478,50 @@ def _signed(value, size=8):
     return value - (1 << bits) if value >> (bits - 1) else value
 
 
-def _place(base, offset, varying, certain):
-    return _Place(base, offset & (1 << 64) - 1 if base == _GLOBAL else _signed(offset), varying, certain)
+def _place(base, offset, varying, certain, start=None):
+    return _Place(base, offset & (1 << 64) - 1 if base == _GLOBAL else _signed(offset), varying, certain, start)
+
+
+def _groups(uses, heads, work):
+    """The values, each after those that it uses. Values of a loop, which use each other, are one group.
+
+    heads gets one or more values of each loop, so that every way around a loop meets one of them.
+    """
+    number, low, path, closed, above = {_ROOT: 0}, {_ROOT: 0}, [_ROOT], set(), {_ROOT}
+    stack = [(_ROOT, iter(uses))]
+    while stack:
+        k, rest = stack[-1]
+        for value in rest:
+            work.spend()
+            if value not in number:
+                number[value] = low[value] = len(number)
+                path.append(value)
+                above.add(value)
+                stack.append((value, iter(uses[value])))
+                break
+            if value not in closed:
+                low[k] = min(low[k], number[value])
+            if value in above:
+                heads.add(value)
+        else:
+            stack.pop()
+            above.discard(k)
+            if stack:
+                low[stack[-1][0]] = min(low[stack[-1][0]], low[k])
+                if low[k] == number[k]:
+                    group = [path.pop()]
+                    while group[-1] != k:
+                        group.append(path.pop())
+                    closed.update(group)
+                    yield group
+
+
+def _unite(places):
+    same = defaultdict(list)
+    for p in places:
+        same[p.base, p.offset, p.start].append(p)
+    return frozenset(_Place(base, offset, any(p.varying for p in found), all(p.certain for p in found), start)
+                     for (base, offset, start), found in same.items())
 
 
 class _Values:
@@ -495,45 +538,51 @@ class _Values:
         order = sorted((k for k, op in enumerate(self.ops) if op.output and _tracked(op.output)),
                        key=lambda k: (rank[self.ops[k].block], k))
         position = {k: n for n, k in enumerate(order)}
-        readers = defaultdict(set)
+        uses, readers = {k: [] for k in order}, defaultdict(set)
         for read in self.readings.newest:
             self.sources[read] = self.readings.sources(read)
             for value in self.sources[read]:
-                if value is not None and value >= 0 and read[0] in position:
-                    readers[value].add(position[read[0]])
-        queue = list(range(len(order)))
-        queued = set(queue)
-        while queue:
-            n = heappop(queue)
-            queued.discard(n)
-            k = order[n]
-            new = self._merge(k, self.make(k))
-            if new != self.made.get(k):
-                self.made[k] = new
-                self.work.spend(len(readers[k]))
-                for reader in readers[k] - queued:
-                    queued.add(reader)
-                    heappush(queue, reader)
+                if value is not None and value >= 0 and read[0] in uses:
+                    uses[read[0]].append(value)
+                    readers[value].add(read[0])
+        heads = set()
+        for group in _groups(uses, heads, self.work):
+            queue = sorted(position[k] for k in group)
+            queued = set(queue)
+            while queue:
+                n = heappop(queue)
+                queued.discard(n)
+                k = order[n]
+                new = self.make(k)
+                self.work.spend(1 + len(new))
+                if k in heads or len(new) > _KEPT:
+                    new = self._widen(self.made.get(k, ()) if k in heads else (), new)
+                if len(new) > _KEPT:
+                    self.full.add(k)
+                if k in self.full:
+                    new = _NOTHING
+                if new != self.made.get(k):
+                    self.made[k] = new
+                    self.work.spend(len(readers[k]))
+                    for reader in readers[k].intersection(group):
+                        if position[reader] not in queued:
+                            queued.add(position[reader])
+                            heappush(queue, position[reader])
+            for k in group:
+                self.made[k] = _unite(p._replace(start=None) for p in self.made[k])
 
-    def _merge(self, k, new):
-        """Add places to a value. A base that comes back with another offset is a step of a loop."""
-        self.work.spend(1 + len(new))
-        places = {(p.base, p.offset): p for p in self.made.get(k, ())}
-        known = {base for base, _ in places}
-        for p in new:
-            same = places.get((p.base, p.offset))
-            if same:
-                places[p.base, p.offset] = p._replace(varying=p.varying or same.varying,
-                                                      certain=p.certain and same.certain)
-            elif p.base not in known:
-                places[p.base, p.offset] = p
-            else:
-                for key, q in places.items():
-                    if q.base == p.base:
-                        places[key] = q._replace(varying=True, certain=q.certain and p.certain)
-        if len(places) > _KEPT:
-            self.full.add(k)
-        return _NOTHING if k in self.full else frozenset(places.values())
+    def _widen(self, old, new):
+        """Add places to a value of a loop. A place that comes back with another offset is a step of the loop."""
+        places = {(p.base, p.start): p for p in old}
+        came = Counter((p.base, p.start) for p in new)
+        for p in sorted(new, key=repr):
+            start = p.offset if p.start is None else p.start
+            same = places.get((p.base, start), p)
+            # Two offsets with one start can be two fields. Only one of them gets a place, so it is not certain.
+            places[p.base, start] = same._replace(
+                varying=p.varying or same.varying or p.offset != same.offset, start=start,
+                certain=p.certain and same.certain and (p.start is None or came[p.base, start] == 1))
+        return frozenset(places.values())
 
     def _look(self, node, read):
         """The places that one input can point at."""
@@ -556,12 +605,10 @@ class _Values:
                 found.append(self.made[value])
         if len(found) == 1 and len(self.sources[read]) == 1 and read not in self.readings.unmatched:
             return found[0]
-        places = defaultdict(list)
-        for p in chain.from_iterable(found):
-            places[p.base, p.offset].append(p)
-        sure = len(places) == 1 and len(found) == len(self.sources[read]) and read not in self.readings.unmatched
-        return frozenset(_Place(*place, any(p.varying for p in same), sure and all(p.certain for p in same))
-                         for place, same in places.items())
+        places = _unite(p._replace(start=p.offset) if p.start is None else p for p in chain.from_iterable(found))
+        if len(places) == 1 and len(found) == len(self.sources[read]) and read not in self.readings.unmatched:
+            return places
+        return frozenset(p._replace(certain=False) for p in places)
 
     def read(self, k, n):
         return self._look(self.ops[k].inputs[n], (k, n))
@@ -600,9 +647,10 @@ class _Values:
             return _SCALAR
         found = defaultdict(bool)
         for p in self.read(k, n):
-            found[_signed(p.offset * _signed(scale.offset, scale.size))] |= p.varying or p.base != _NUMBER
-        return {_Place(_INDEX if varying else _NUMBER, offset, varying, len(found) == 1)
-                for offset, varying in found.items()}
+            offset = _signed(p.offset * _signed(scale.offset, scale.size))
+            found[offset, p.start] |= p.varying or p.base != _NUMBER
+        return {_Place(_INDEX if varying else _NUMBER, offset, varying, len(found) == 1, start)
+                for (offset, start), varying in found.items()}
 
     def _add(self, left, right, name):
         found, sign = set(), -1 if name == "INT_SUB" else 1
@@ -611,16 +659,17 @@ class _Values:
             if sign > 0 and (p.base == _NUMBER or p.base == _INDEX and q.base != _NUMBER):
                 p, q = q, p
             offset, varying, certain = p.offset + sign * q.offset, p.varying or q.varying, p.certain and q.certain
+            start = q.start if p.start is None else p.start
             if q.base not in (_NUMBER, _INDEX):     # Either can be the address. A difference can be a plain distance.
-                found.add(_place(p.base, offset, True, False))
-                found.add(_place(q.base if sign > 0 else _INDEX, offset, True, False))
+                found.add(_place(p.base, offset, True, False, start))
+                found.add(_place(q.base if sign > 0 else _INDEX, offset, True, False, start))
             elif name == "INT_ADD" and p.base not in (_NUMBER, _STACK, _GLOBAL) and self.mapped(q.offset):
                 # In an untyped sum, either side can be the address: pointer + offset or index + table.
-                found.add(_place(_NUMBER, offset, True, certain and p.base == _INDEX))
+                found.add(_place(_NUMBER, offset, True, certain and p.base == _INDEX, start))
                 if p.base != _INDEX:
-                    found.add(_place(p.base, offset, varying, False))
+                    found.add(_place(p.base, offset, varying, False, start))
             else:
-                found.add(_place(p.base, offset, varying, certain))
+                found.add(_place(p.base, offset, varying, certain, start))
         return frozenset(found)
 
     def mapped(self, address):
@@ -677,7 +726,7 @@ def read(reply, memory, parameters=len(_ARGUMENTS)):
                         for p in sorted(places, key=repr))
 
     def address(op, use, places, callee=None, argument=None):
-        addresses.extend(Address(op.site, use, callee, argument, *p) for p in sorted(places, key=repr))
+        addresses.extend(Address(op.site, use, callee, argument, *p[:4]) for p in sorted(places, key=repr))
 
     for k, op in enumerate(ops):
         name, output = op.name, op.output

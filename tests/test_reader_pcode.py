@@ -301,6 +301,50 @@ def test_a_loop_over_an_array():
     assert result.accesses == [Access(0x100410, P0, 0, 4, "write", True, True)]
 
 
+def test_a_loop_that_starts_at_two_fields():
+    # First one field, then another one, and no step between them.
+    result = read("""
+        block 100400 100404
+        100400 reg:18:8 = PTRSUB reg:38:8 const:1c:8
+        block 100406 10040c
+        100406 reg:0:8 = MULTIEQUAL reg:18:8 uniq:200:8
+        100406 STORE const:1b1:4 reg:0:8 reg:30:4
+        100408 uniq:200:8 = PTRSUB reg:38:8 const:dc:8
+        10040c CBRANCH ram:100406:8 reg:206:1
+        block 100410 100410
+        100410 RETURN const:0:8""", 1)
+    assert result.accesses == [Access(0x100406, P0, offset, 4, "write", False, True) for offset in (220, 28)]
+
+
+def fields_of_a_loop(offsets, step):
+    """A loop that writes to one of some fields in each turn, and goes on from the pointer in step."""
+    ways, at = [], 0x100406
+    for n, offset in enumerate(offsets):
+        ways += [f"block {at:x} {at + 4:x}", f"{at:x} reg:{0x100 + 8 * n:x}:8 = PTRSUB reg:18:8 const:{offset:x}:8",
+                 f"{at + 4:x} CBRANCH ram:100600:8 reg:206:1"]
+        at += 10
+    ways[1:1] = ["100406 reg:18:8 = MULTIEQUAL reg:38:8 reg:18:8"]
+    return read("\n".join([
+        "block 100400 100404", *ways, "block 100600 10060a",
+        "100600 reg:0:8 = MULTIEQUAL " + " ".join(f"reg:{0x100 + 8 * n:x}:8" for n in range(len(offsets))),
+        "100600 STORE const:1b1:4 reg:0:8 reg:30:4", f"100604 reg:18:8 = PTRADD reg:{step}:8 const:1:8 const:200:8",
+        "10060a CBRANCH ram:100406:8 reg:206:1", "block 100610 100610", "100610 RETURN const:0:8"]), 1).accesses
+
+
+@pytest.mark.parametrize("step, certain", [
+    ("18", True),       # from the item
+    ("0", False),       # from the field. Two offsets come back, and they can be two steps or two fields.
+])
+def test_two_fields_in_a_loop(step, certain):
+    assert fields_of_a_loop([28, 220], step) == [
+        Access(0x100600, P0, offset, 4, "write", True, certain) for offset in (220, 28)]
+
+
+def test_too_many_fields_in_a_loop():
+    # The one row does not show all of the fields, so it is not certain.
+    assert fields_of_a_loop(range(4, 40, 4), "0") == [Access(0x100600, P0, 12, 4, "write", True, False)]
+
+
 def test_a_loop_needs_the_number_of_parameters():
     # Ghidra kept the loop's end in the register of the third argument. The reply cannot tell them apart.
     recorded, parameters = sample("px-o2")["px_sum"]
