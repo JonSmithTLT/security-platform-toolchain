@@ -2312,6 +2312,7 @@ class CampaignState:
     def _block(job: dict[str, Any], reason: str) -> dict[str, Any]:
         return {**{name: job[name] for name in (
                     "job_id", "target", "test_case_count", "failure_count", "failure_groups", "failing_cases", "target_lost")},
+                **({"ended_start": job["ended_start"]} if "ended_start" in job else {}),
                 "started_at": str(job.get("started_at", "")), "reason": reason, "torn_bytes": 0, "damaged_records": 0,
                 "tail_uncertain": False}
 
@@ -2426,6 +2427,7 @@ class CampaignState:
             "failing_cases": block["failing_cases"],
             "failure_groups": block["failure_groups"],
             "target_lost": block["target_lost"],
+            **({"ended_start": block["ended_start"]} if "ended_start" in block else {}),
         }
 
     def ended(self, stop_reason: str, counts: dict[str, Any] | None, **fields: Any) -> None:

@@ -481,6 +481,8 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
     elif end["basis"] == "silent":
         cause = (f"The last answers came before {first}, and the target got messages up to {last}. The cause is likely "
                  f"{first} or the case before it.")
+    elif not end["cases_since_start"]:
+        cause = "No case was sent since this start of the target, so the target ended for another reason."
     else:
         cause = (f"No message was unanswered, so no case can be named: the cause is one of the "
                  f"{_cases(end['cases_since_start'])} since this start of the target, {first} to {last}.")
