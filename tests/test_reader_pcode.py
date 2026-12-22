@@ -409,6 +409,31 @@ def test_plain_numbers():
     assert outside.addresses == []
 
 
+def test_an_address_or_an_unknown_value():
+    text = """
+        block 100400 100404
+        100400 reg:18:8 = PTRSUB reg:38:8 const:10:8
+        100404 CBRANCH ram:100410:8 reg:206:1
+        block 100406 100406
+        100406 reg:18:8 = {0}
+        block 100410 100420
+        100410 reg:18:8 = MULTIEQUAL reg:18:8 reg:18:8
+        100410 CALL ram:100500:8 reg:18:8
+        100420 RETURN const:0:8"""
+    rows = read(text.format("INT_AND reg:30:8 const:fffffffffffffff0:8"), 2).addresses
+    assert places(rows) == [(P0, 16, True), (UNKNOWN, None, False)]
+    assert {row[:4] for row in rows} == {(0x100410, "passed", 0x100500, 0)}
+    # A null pointer is a plain number, and so not an address.
+    assert places(read(text.format("COPY const:0:8"), 2).addresses) == [(P0, 16, True)]
+    # Nothing shows that a value that is only unknown is an address.
+    only = read("""
+        block 100400 100420
+        100400 reg:18:8 = INT_AND reg:30:8 const:fffffffffffffff0:8
+        100404 CALL ram:100500:8 reg:18:8
+        100420 RETURN const:0:8""", 2)
+    assert only.addresses == []
+
+
 def test_a_table_in_an_untyped_sum():
     text = """
         block 100400 100420

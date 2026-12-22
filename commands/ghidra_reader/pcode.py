@@ -33,6 +33,7 @@ from .wire import ProtocolError
 Access = namedtuple("Access", "site base offset width kind varying certain")
 # use is "passed", "stored" or "returned". callee and argument (from 0) are set for "passed".
 # At offset 0 the row can also mean the plain value of a parameter, a load or a result.
+# An ("unknown",) row says that the value can also be something else. A value that is only unknown has no row.
 Address = namedtuple("Address", "site use callee argument base offset varying certain")
 Result = namedtuple("Result", "accesses addresses")
 
@@ -689,16 +690,14 @@ class _Values:
 
     def handed(self, k, n):
         """The addresses that an input can be. A plain number in the program may be only a number."""
-        if self.ops[k].inputs[n].size != 8:
-            return
-        yield from self.addresses(self.read(k, n))
+        return self.addresses(self.read(k, n)) if self.ops[k].inputs[n].size == 8 else ()
 
     def addresses(self, places):
-        for p in places:
-            if p.base == _NUMBER and self.mapped(p.offset):
-                yield p._replace(base=_GLOBAL, certain=False)
-            elif p.base not in (_NUMBER, _INDEX, _UNKNOWN):
-                yield p
+        found = [p._replace(base=_GLOBAL, certain=False) if p.base == _NUMBER else p for p in places
+                 if p.base not in (_NUMBER, _INDEX, _UNKNOWN) or p.base == _NUMBER and self.mapped(p.offset)]
+        if found and any(p.base == _UNKNOWN for p in places):
+            found.append(_Place(_UNKNOWN, None, False, False))
+        return found
 
 
 def _callee(op):
