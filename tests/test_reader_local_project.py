@@ -462,8 +462,10 @@ class Bench(Lab):
             # Upstream saves a flag into a program that was never analyzed.
             self.files[path].update(version=2, latest_version=2)
         self.write(path)
-        name = "old name" if path in self.renamed else basename(path)
-        return {**super().open_program(path, auto_analyze), "read_only": False, "name": name}
+        return {**super().open_program(path, auto_analyze), "read_only": False, "name": self.name(path)}
+
+    def name(self, path):
+        return "old name" if path in self.renamed else basename(path)
 
     def list_open_programs(self):
         listed = super().list_open_programs()
@@ -472,14 +474,15 @@ class Bench(Lab):
         return listed
 
     def answer_get_change_token(self, program):
-        return {**super().answer_get_change_token(program), "unsaved_changes": program in self.older}
+        return {**super().answer_get_change_token(program), "program": self.name(program),
+                "unsaved_changes": program in self.older}
 
     def answer_get_program_options(self, program, group):
         flags = [("Executable SHA256", "STRING_TYPE", self.binary),
                  ("Analyzed", "BOOLEAN_TYPE", self.analyzed.get(program, "true"))]
         rows = [{"name": name, "type": kind, "value": value, "default_value": "", "is_default": False,
                  "registered": False} for name, kind, value in flags if value is not None]
-        return {"program": basename(program), "group": group, "options": rows, "count": len(rows)}
+        return {"program": self.name(program), "group": group, "options": rows, "count": len(rows)}
 
     def server_repositories(self):
         raise AssertionError("a local session asked a server")
@@ -686,14 +689,6 @@ def test_only_the_open_of_a_program_that_was_never_analyzed_may_save(path, code,
         assert (await reader.dispatch("programs", {}))["records"] == [row]
         await reader.dispatch("close_program", {"program_id": row["program_id"]})
         await opened(reader, "/b")
-    session(work, copied)
-
-
-def test_an_open_that_saved_something_ends_the_session_also_if_the_name_is_wrong(copied):
-    async def work(reader, upstream):
-        upstream.renamed.add("/b")
-        upstream.write = lambda path: put(PROGRAM, "a flag")(upstream.folder)
-        await failed(reader, "open_program", "UNSAFE_WORKING_COPY", session="ended", program_path="/b")
     session(work, copied)
 
 

@@ -345,10 +345,11 @@ class Project:
         path, before = program["program_path"], self.files
         self.listed[path] = await self._row(upstream, path)
         self.files = _programs(self.folder, self.project)
+        # Ghidra keeps the old name in the program when its file is renamed, and upstream answers with that one.
+        # So this comes first: a read of such a program looks like an answer about another one.
+        require(name == basename(path), "PROGRAM_RENAMED")
         program.update((await upstream.read("get_program_options", program=path, group="Program Information")).value)
         require(self.files == before or not program["analyzed"], "UNSAFE_WORKING_COPY")
-        # Ghidra keeps the old name in the program when its file is renamed, and upstream answers with that one.
-        require(name == basename(path), "PROGRAM_RENAMED")
         try:
             await upstream.read("get_change_token", program=path)
         except ReaderError as exc:
