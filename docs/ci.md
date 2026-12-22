@@ -77,8 +77,11 @@ then runs the [file jobs](tasks/file-jobs.md) inside the Python runtime,
 with networking disabled and a read-only copy of the job files:
 [conversion](tasks/file-conversion.md), [evaluation](tasks/file-evaluation.md),
 [path comparison](tasks/file-diff.md) between two commits and in a worktree,
-and [document export, index and query](tasks/file-documents.md). Each has a
-passing case and a case that must fail.
+[document export, index and query](tasks/file-documents.md),
+[report checks](tasks/file-validation.md) on a valid and an invalid report,
+[name lookup](tasks/file-candidates.md) and [file inventory](tasks/file-inventory.md).
+Each has a passing case and a case that must fail. The image's own report
+and manifest commands are checked the same way.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,

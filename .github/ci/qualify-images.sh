@@ -40,8 +40,8 @@ docker build --network=none -f "$PWD/images/python-wheelhouse-py311/Dockerfile" 
 docker build --network=none --build-arg BASE_IMAGE="$base" --build-arg WHEELHOUSE_IMAGE="$wheel" \
     -f images/python-runtime/Dockerfile -t "$runtime" .
 
-# Reload both parents from an archive, then use python-runtime as the file jobs' host:
-# convert, eval, diff and the three document commands, with no source checkout mounted.
+# Reload both parents from an archive, then use python-runtime as the file jobs' host, with
+# no source checkout mounted. validate must accept a valid report and reject an invalid one.
 images=("$base" "$runtime")
 expected=$(docker image inspect --format '{{.Id}}' "${images[@]}")
 docker image save --output "$work/images.tar" "${images[@]}"

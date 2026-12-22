@@ -47,20 +47,20 @@ def test_profile_binds_approved_bytes_lock_imports_and_installed_versions(monkey
         check("docker", "runtime", receiver.sha(observed["manifest"].encode()))
 
 
-REFS = {name: f"{index:064x}" for index, name in enumerate(receiver.REQUIRED, 1)}
+REF = f"{1:064x}"
 
 
 def arguments(output, engine="podman"):
     path = output.parent / "build.json"
-    images = {name: dict(id="sha256:" + ref, tag=name + ":test") for name, ref in REFS.items()}
+    images = {"python-runtime": dict(id="sha256:" + REF, tag="python-runtime:test")}
     result = dict(profile_sha256="a" * 64, images=images)
     path.write_text(json.dumps(dict(status="ok", error=None, result=result)))
     return ["--engine", engine, "--output", str(output), "--profile-sha256", "a" * 64,
             "--build-receipt", str(path)]
 
 
-@pytest.mark.parametrize("case", ["failed-build", "wrong-profile", "missing", "tag", "duplicate-id"])
-def test_only_complete_build_receipts_with_distinct_image_ids(tmp_path, case):
+@pytest.mark.parametrize("case", ["failed-build", "wrong-profile", "missing", "extra", "tag"])
+def test_only_complete_build_receipts_with_a_full_image_id(tmp_path, case):
     path = Path(arguments(tmp_path / "out")[-1])
     data = json.loads(path.read_bytes())
     images = data["result"]["images"]
@@ -69,11 +69,11 @@ def test_only_complete_build_receipts_with_distinct_image_ids(tmp_path, case):
     elif case == "wrong-profile":
         data["result"]["profile_sha256"] = "b" * 64
     elif case == "missing":
-        del images["schema-validator"]
-    elif case == "tag":
-        images["schema-validator"]["id"] = "unrelated:latest"
+        del images["python-runtime"]
+    elif case == "extra":
+        images["other"] = dict(id="sha256:" + "2" * 64, tag="other:test")
     else:
-        images["schema-validator"]["id"] = images["python-runtime"]["id"]
+        images["python-runtime"]["id"] = "unrelated:latest"
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         receiver.from_receipt(path, "a" * 64)
@@ -85,26 +85,15 @@ def test_offline_default_jobs_and_explicit_hold(tmp_path, monkeypatch, capsys, e
     monkeypatch.setattr(os, "getuid", lambda: 2001, raising=False)
     monkeypatch.setattr(os, "getgid", lambda: 2002, raising=False)
     monkeypatch.setattr(receiver, "check_runtime", lambda *args: {"pins": 1})
-    jobs, scripts = [], []
+    scripts = []
 
     def run(argv, **kwargs):
-        if argv[0] == engine:
-            assert {"--pull=never", "--network=none", "--read-only"} <= set(argv)
-            if engine == "podman":
-                assert "--userns=keep-id:uid=1001,gid=1001" in argv
-            else:
-                assert argv[argv.index("--user") + 1] == "2001:2002"
-            assert argv[-4].endswith(":/incoming:ro,Z") and argv[-1] in REFS.values()
-            assert argv[-2].endswith(":/artifacts:rw,Z")
-            jobs.append(argv[-1])
-        else:
-            scripts.append(Path(argv[3]).name)
-            assert kwargs["check"] and argv[4:6] == ["--engine", engine]
-            assert argv[-1] == REFS["python-runtime"]
+        scripts.append(Path(argv[3]).name)
+        assert kwargs["check"] and argv[4:6] == ["--engine", engine]
+        assert argv[-1] == REF
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(receiver, "check_job", lambda *args: None)
     output = tmp_path / "new"
     args = arguments(output, engine) + ["--defer-symbolic"]
     assert receiver.main(args) == 0
@@ -112,7 +101,6 @@ def test_offline_default_jobs_and_explicit_hold(tmp_path, monkeypatch, capsys, e
     assert summary == json.loads((output / "qualification.json").read_text())
     assert summary["status"] == "ok" and summary["symbolic"] == "legacy-hold"
     assert "profile/symbolic" not in summary["checks"]
-    assert jobs == [REFS[name] for name in receiver.JOBS for _ in range(2)]
     assert scripts == ["qualify_file_jobs.py"] and summary["checks"]["file-jobs"] == "passed"
     with pytest.raises(SystemExit):
         receiver.main(args)
@@ -122,7 +110,6 @@ def test_offline_default_jobs_and_explicit_hold(tmp_path, monkeypatch, capsys, e
 def test_explicit_symbolic_scope_and_failure_stage(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(os, "getuid", lambda: 2001, raising=False)
     monkeypatch.setattr(receiver, "check_runtime", lambda engine, ref, digest, extra: {"extra": extra})
-    monkeypatch.setattr(receiver, "workload", lambda *args: None)
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
     with pytest.raises(SystemExit):
         receiver.main(arguments(tmp_path / "unset"))
@@ -141,37 +128,3 @@ def test_explicit_symbolic_scope_and_failure_stage(tmp_path, monkeypatch, capsys
             assert report["stage"] == "symbolic-missing-input" and report["status"] == "error"
         else:
             assert report["symbolic"] == "imports-and-missing-input-only"
-
-
-@pytest.mark.skipif(not hasattr(os, "getuid"), reason="Linux report ownership")
-def test_negative_control_requires_matching_failure_evidence(tmp_path):
-    folder = tmp_path / "results/schema-validator"
-    (folder / "raw").mkdir(parents=True)
-    row = dict(path="/incoming/job-report.json", schema="job-report.schema.json", valid=False,
-               errors=["'finished' is not one of the allowed statuses"])
-    finding = dict(severity="high", rule_id=row["schema"], location={"file": row["path"]}, message=row["errors"][0])
-    result = {"tool": "schema-validator", "schema_version": "1.0.0", "target": "/incoming",
-              "findings": [finding], "summary": dict(total=1, critical=0, high=1, medium=0, low=0, info=0)}
-    (folder / "tool-result.json").write_text(json.dumps(result))
-    counts = {"validated_count": 1, "error_count": 1}
-    report = dict(**counts, schema_version="1.0.0", job_id="test", tool="schema-validator",
-                  status="failure", results=result)
-    (tmp_path / "job-report.json").write_text(json.dumps(report))
-    raw = dict(**counts, validations=[row])
-    path = folder / "raw/validation-summary.json"
-    path.write_text(json.dumps(raw))
-    receiver.check_job("schema-validator", tmp_path, "test", True)
-    for wrong in ({"tool": "schema-validator"}, dict(result, findings=[]),
-                  dict(result, summary=dict(result["summary"], total=0))):
-        (folder / "tool-result.json").write_text(json.dumps(wrong))
-        (tmp_path / "job-report.json").write_text(json.dumps(dict(report, results=wrong)))
-        with pytest.raises((KeyError, ValueError)):
-            receiver.check_job("schema-validator", tmp_path, "test", True)
-    (folder / "tool-result.json").write_text(json.dumps(result))
-    (tmp_path / "job-report.json").write_text(json.dumps(report))
-    with pytest.raises(ValueError, match="job_id"):
-        receiver.check_job("schema-validator", tmp_path, "other", True)
-    row["valid"] = True
-    path.write_text(json.dumps(raw))
-    with pytest.raises(ValueError, match="valid"):
-        receiver.check_job("schema-validator", tmp_path, "test", True)

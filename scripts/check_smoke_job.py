@@ -4,12 +4,14 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 
-SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMAS = ROOT / "schemas"
 TOOL_ALIASES = {
     "normalizers": "result-normalizers",
     "harness-builder-afl": "harness-builder",
@@ -151,7 +153,7 @@ def required_validations(root, name, *schema_dirs):
 def check_validation(root, output, job_id, name):
     validator = check_report(output / "job-report.json", job_id, "schema-validator", "success")
     summary = read(output / "results/schema-validator/raw/validation-summary.json")
-    # The validator works in the read-only producer mount, so paths are relative.
+    # The validator checks a directory, so paths are relative to the producer.
     required = required_validations(root, name, SCHEMAS)
 
     expect(summary, target=".", validated_count=len(required), error_count=0)
@@ -164,25 +166,32 @@ def check_validation(root, output, job_id, name):
         expect(row, schema=required.pop(path), valid=True, errors=[])
 
 
-def check(name, root, output, image):
-    root, output = root.resolve(), output.resolve()
-    require(root.is_dir(), "missing producer directory")
-    require(root != output and root not in output.parents, "validator output overlaps producer")
-    output.mkdir(parents=True)  # Refuse reuse, even after a previous failed attempt.
+def check_job(name, root, output):
+    """Check the evidence again, without relying on the validator's own verdict."""
     job_id = f"functional-{name}"
-    validator_id = f"{job_id}-validator"
-    subprocess.run([
-        "docker", "run", "--rm", "--network", "none", "--pull=never",
-        "-v", f"{root}:/incoming:ro", "-v", f"{output}:/artifacts:rw",
-        "-w", "/incoming", "-e", "VALIDATE_TARGET=.", "-e", "ARTIFACTS_DIR=/artifacts",
-        "-e", f"JOB_ID={validator_id}", image,
-    ], check=True)
-    check_validation(root, output, validator_id, name)
     check_manifest(root, job_id)
     status = "failure" if name in EXPECTED_FAILURES else "success"
     report = check_report(root / "job-report.json", job_id, TOOL_ALIASES.get(name, name), status,
                           expected_exit_code(name))
     check_fixture(name, root, report)
+    check_validation(root, output, f"{job_id}-validator", name)
+
+
+def check(name, root, output, image):
+    root, output = root.resolve(), output.resolve()
+    require(root.is_dir(), "missing producer directory")
+    require(root != output and root not in output.parents, "validator output overlaps producer")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Run the validate file job from this checkout as the caller. Fixtures name host paths,
+    # so mount each folder at its own path. The job refuses an output that exists.
+    subprocess.run([
+        "docker", "run", "--rm", "--network", "none", "--pull=never", "--user", f"{os.getuid()}:{os.getgid()}",
+        "-v", f"{ROOT}:{ROOT}:ro", "-v", f"{root}:{root}:ro", "-v", f"{output.parent}:{output.parent}:rw",
+        "-e", f"JOB_ID=functional-{name}-validator", image,
+        "python3", "-I", "-B", f"{ROOT}/scripts/file_jobs.py", "validate", "--smoke", name,
+        "--input", f"{root}", "--artifacts", f"{output}",
+    ], check=True)
+    check_job(name, root, output)
 
 
 def main():
@@ -190,10 +199,10 @@ def main():
     parser.add_argument("name")
     parser.add_argument("producer", type=Path)
     parser.add_argument("validation", type=Path)
-    parser.add_argument("validator_image")
+    parser.add_argument("runtime_image", help="local python-runtime image reference")
     args = parser.parse_args()
     try:
-        check(args.name, args.producer, args.validation, args.validator_image)
+        check(args.name, args.producer, args.validation, args.runtime_image)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as exc:
         print(f"Smoke check failed for {args.name}: {exc}", file=sys.stderr)
         return 1

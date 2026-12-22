@@ -114,7 +114,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
     lint test test-normalizers test-offline verify-offline \
 	functional-smoke smoke-honggfuzz data-bundle-smoke offline-egress-audit \
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
-    python-runtime python-runtime-offline python-jobs-offline \
+    python-runtime python-runtime-offline \
     python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
     frontend-npm-fetch frontend-node-toolchain frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
 	data-fetch data-fetch-quick data-fetch-full data-fetch-grype-db data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
@@ -303,14 +303,11 @@ data-bundle-smoke: ## Verify data bundle integrity
 ## ── Python Wheelhouse (CPython 3.11 / linux_x86_64) ────────────────────────
 
 python-runtime-offline: ## Build only the staged Python parent from verified local inputs
-python-jobs-offline: ## Build the staged parent and its offline image job under a fresh tag
-python-runtime-offline python-jobs-offline:
 	@"$${VERIFY_PY:-python3.11}" -I -B scripts/build_python_runtime.py \
 	    --engine "$${OFFLINE_ENGINE:-docker}" --profile "$$WHEEL_PROFILE" \
 	    --profile-sha256 "$$WHEEL_PROFILE_SHA256" --tag "$$OFFLINE_TAG" \
 	    --base "$$OFFLINE_BASE" --base-id "$$OFFLINE_BASE_ID" \
-	    --python "$$OFFLINE_PYTHON" --python-id "$$OFFLINE_PYTHON_ID" \
-	    $(if $(filter python-jobs-offline,$@),--with-jobs)
+	    --python "$$OFFLINE_PYTHON" --python-id "$$OFFLINE_PYTHON_ID"
 
 python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
 	$(DOCKER_BUILD) \

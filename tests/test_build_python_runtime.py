@@ -22,7 +22,7 @@ def options(tmp_path, monkeypatch):
     return Namespace(engine="podman", profile=profile, profile_sha256=digest,
                      base="localhost/base:prepared", base_id="a" * 64,
                      python="docker.io/library/python:3.11-slim", python_id="sha256:" + "b" * 64,
-                     tag="local-preview", with_jobs=True)
+                     tag="local-preview")
 
 
 def simulate(monkeypatch, options, existing="", platform="linux amd64", driver="docker"):
@@ -48,21 +48,14 @@ def simulate(monkeypatch, options, existing="", platform="linux amd64", driver="
         context = Path(argv[-1])
         recipe = Path(argv[argv.index("-f") + 1])
         tag = argv[argv.index("-t") + 1]
-        if not built:
-            assert "BASE_IMAGE=" + options.base in argv
-            assert "PYTHON_IMAGE=" + options.python in argv
-            assert "PROFILE_SHA256=" + options.profile_sha256 in argv
-            assert recipe == builder.RECIPE
-            assert list(context.iterdir()) == [context / "profile"]
-            assert not (context / "profile").samefile(options.profile)
-            wheel_profile.verify("runtime", context / "profile", options.profile_sha256)
-        else:
-            assert "BASE_IMAGE=" + built[0] in argv
-            assert recipe == context / "images" / context.name / "Dockerfile"
-            copied = {line.split()[1] for line in recipe.read_text().splitlines() if line.startswith("COPY ")}
-            sources = {p for p in context.rglob("*") if p.is_file() and p != recipe}
-            assert copied == {p.relative_to(context).as_posix() for p in sources}
-            assert all(p.stat().st_mode & 0o004 for p in sources)
+        assert not built
+        assert "BASE_IMAGE=" + options.base in argv
+        assert "PYTHON_IMAGE=" + options.python in argv
+        assert "PROFILE_SHA256=" + options.profile_sha256 in argv
+        assert recipe == builder.RECIPE
+        assert list(context.iterdir()) == [context / "profile"]
+        assert not (context / "profile").samefile(options.profile)
+        wheel_profile.verify("runtime", context / "profile", options.profile_sha256)
         built.append(tag)
         ids[tag] = f"{len(built):064x}"
 
@@ -71,14 +64,12 @@ def simulate(monkeypatch, options, existing="", platform="linux amd64", driver="
 
 
 @pytest.mark.parametrize("tool", ["podman", "docker"])
-@pytest.mark.parametrize("jobs", [False, True])
-def test_build_only_local_inputs_under_new_tags(monkeypatch, options, tool, jobs):
-    options.engine, options.with_jobs = tool, jobs
+def test_build_only_local_inputs_under_a_new_tag(monkeypatch, options, tool):
+    options.engine = tool
     built = simulate(monkeypatch, options)
     result = builder.build(options, {})
-    expected = ["python-runtime", *(builder.JOBS if jobs else ())]
-    assert built == [f"localhost/spt-{name}:local-preview" for name in expected]
-    assert list(result["images"]) == expected
+    assert built == ["localhost/spt-python-runtime:local-preview"]
+    assert list(result["images"]) == ["python-runtime"]
     assert result["deferred"] == ["symbolic"]
     assert result["profile_sha256"] == options.profile_sha256
 
@@ -91,7 +82,7 @@ def test_preflight_stops_before_building(monkeypatch, options, failure):
     if failure in ("remote", "builder", "platform"):
         options.engine = "docker"
     builds = simulate(monkeypatch, options,
-                      existing="localhost/spt-schema-validator:local-preview" if failure == "existing" else "",
+                      existing="localhost/spt-python-runtime:local-preview" if failure == "existing" else "",
                       platform="linux arm64" if failure == "arch" else "linux amd64",
                       driver="docker-container" if failure == "builder" else "docker")
     if failure == "digest":
