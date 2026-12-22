@@ -697,6 +697,21 @@ def test_the_stack_of_the_main_report_is_read_once():
     assert time.monotonic() - started < 15
 
 
+def test_a_log_keeps_only_so_many_frames_stacks_and_reports(monkeypatch):
+    monkeypatch.setattr(crash_report, "MAX_FRAMES", 4)
+    monkeypatch.setattr(crash_report, "MAX_STACKS", 3)
+    monkeypatch.setattr(crash_report, "MAX_EVENTS", 5)
+    reader = crash_report._Reader()
+    text = _asan(*["load /a.c:1"] * 9).decode() * 9 + "    #0 0x1 in load /a.c:1\n" * 9
+    reader.read(crash_report._lines(text, 1))
+    reader.settle()
+    assert reader.total == 9
+    assert len(reader.kept) == 6  # one more than are listed, so that the last one can still be joined
+    assert [len(event.stacks) for event in reader.kept][-1] == 3
+    assert {len(stack) for event in reader.kept for _, stack in event.stacks} == {4, 1}
+    assert reader.kept[0].frame_count == 9
+
+
 def test_a_top_frame_of_sixteen_mebibytes_takes_seconds():
     started = time.monotonic()
     crash_report.parse_log(b"ERROR: AddressSanitizer: x\n    #0 0x1 in " + b"a" * (crash_report.HEAD_BYTES - 100))
@@ -792,6 +807,11 @@ def test_the_build_comes_from_the_program_or_from_the_log(tmp_path):
         assert in_log
         identity = _triage(tmp_path, LOGS[name])["identity"]
         assert (identity["build_id"], identity["build_id_source"]) == (in_log[1].decode(), "log")
+
+    # Only the first stack of a report counts. The one below it says who freed the memory.
+    log = _asan("load (/src/bin/app+0x1) (BuildId: aa11)", head="heap-use-after-free on address 0x1")
+    log += b"freed by thread T0 here:\n    #0 0x1 in drop (/src/bin/plugin.so+0x1) (BuildId: bb22)\n"
+    assert _triage(tmp_path, log)["identity"]["build_id"] == "aa11"
 
     # The log of another build says so.
     program = _elf(tmp_path / "stripped_clang", bytes(range(20)))
