@@ -346,12 +346,12 @@ def test_what_the_three_containers_are_made_of(bench, tmp_path):
     for call in (*targets, fuzzer):
         assert call[call.index("--network") + 1].startswith("container:")
     for call in targets:
-        assert call[-1] == APP_ID and "--init" in call and call[call.index("--pull") + 1] == "never"
+        assert call[-1] == APP_ID and {"--init", "--no-healthcheck"} <= set(call) and call[call.index("--pull") + 1] == "never"
     assert fuzzer[fuzzer.index(FUZZER) + 1:] == [
         "run", "--target-container", "/target", "--port", "9000", "--resume", "--max-cases", "7",
         "--state-dir", "/state", "--heartbeat-file", "/heartbeat.jsonl"]
     assert f"type=bind,source={bench.private}/runner,target=/target/runner,readonly" in fuzzer
-    assert "--cap-drop" in fuzzer and "--read-only" in fuzzer and f"{os.getuid()}:{os.getgid()}" in fuzzer
+    assert {"--init", "--cap-drop", "--read-only", f"{os.getuid()}:{os.getgid()}"} <= set(fuzzer[:fuzzer.index(FUZZER)])
     # The fuzzer, then the target, then the holder.
     roles = {ident: role for role, ident in (("fuzzer", bench.calls("logs")[-1][-1]),)}
     removed = [call[-1] for call in bench.calls("rm")]
