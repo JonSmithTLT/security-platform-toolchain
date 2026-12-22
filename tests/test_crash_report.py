@@ -1172,6 +1172,35 @@ def test_no_report_is_cut_where_a_log_is_read_in_parts(tmp_path, monkeypatch):
             assert [event["crash_key"] for event in events] == whole and whole[0]["value"], (name, before)
 
 
+def test_a_line_that_is_cut_is_no_other_error(tmp_path, monkeypatch):
+    _small_parts(monkeypatch)
+    log, line = tmp_path / "run.log", (OVERFLOW % (5, 1)).encode()
+    for before in range(0, len(line), 5):
+        log.write_bytes(b"n" * before + b"\n" + line * 200)
+        report = crash_report.read_report(log)
+        assert (report["events_distinct"], report["events_total"] > 100) == (1, True), before
+
+
+@pytest.mark.parametrize("name", ["clang-ubsan/o", "gcc-tsan/race-fast-slow"])
+def test_a_whole_report_in_the_first_part_does_not_wait_for_the_search(tmp_path, monkeypatch, name):
+    _small_parts(monkeypatch)
+    monkeypatch.setattr(crash_report, "HEAD_BYTES", len(LOGS[name]) + 100)
+    monkeypatch.setattr(crash_report, "SEARCH_SECONDS", -1)
+    (tmp_path / "run.log").write_bytes(LOGS[name] + b"noise\n" * 5000)
+    report = crash_report.read_report(tmp_path / "run.log")
+    assert report["crash_key"] == REPORTS[name]["crash_key"] and not report["searched"]
+
+
+def test_the_old_hashes_of_a_very_long_log_come_from_its_first_part(tmp_path, monkeypatch):
+    _small_parts(monkeypatch)
+    first = _overflow(5) + b"noise\n" * 640
+    log = first + _overflow(7, function="scale") * 8 + b"noise\n" * 3000
+    (tmp_path / "run.log").write_bytes(log)
+    report = crash_report.read_report(tmp_path / "run.log")
+    assert report["events_distinct"] == 2 and len(first) < 4096 < len(first) + 200
+    assert report["stack_hash"] == crash_report.parse_log(first)["stack_hash"]
+
+
 def test_the_name_of_a_longer_line_does_not_hide_an_error(tmp_path, monkeypatch):
     _small_parts(monkeypatch)
     log = tmp_path / "run.log"
@@ -1239,6 +1268,26 @@ def test_reports_of_one_error_are_counted_on_the_first():
     assert crash_report.parse_log(_overflow(5) + shift)["events_distinct"] == 2
     report = crash_report.parse_log(_asan("load /a.c:3") + _asan("load /a.c:3", head="heap-buffer-overflow on address 0x9") + _asan("load /a.c:4"))
     assert [event["occurrences"] for event in report["events"]] == [2, 1]
+    # The program is at another address in each process.
+    moved = _asan("load /a.c:3").replace(b"0x1 in", b"0x55d0 in")
+    assert crash_report.parse_log(_asan("load /a.c:3") + moved)["events_distinct"] == 1
+    # Without a stack only the same words are the same error.
+    lost = b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x%d\n"
+    report = crash_report.parse_log(lost % 1 + lost % 1 + lost % 2)
+    assert [event["occurrences"] for event in report["events"]] == [2, 1]
+    # A report that stopped the program counts as fatal, also if it repeats one that did not.
+    warned = _asan("load /a.c:3").replace(b"ERROR", b"WARNING")
+    report = crash_report.parse_log(_overflow(5) + warned + _asan("load /a.c:3"))
+    assert [(event["fatal"], event["occurrences"]) for event in report["events"]] == [(False, 1), (True, 2)]
+    assert report["main_event"] == 1
+    assert crash_report.parse_log(b"SUMMARY: AddressSanitizer: SEGV /a.c:3 in load\n")["events_distinct"] == 1
+
+
+def test_the_crash_handler_of_a_repeated_crash_is_no_error():
+    crash = b"==1==ERROR: libFuzzer: deadly signal\n    #0 0x1 in load /a.c:3\n\n"
+    handler = b"WARNING: ThreadSanitizer: signal-unsafe call inside of a signal (pid=1)\n    #0 0x1 in malloc\n\n"
+    report = crash_report.parse_log(crash + LOGS["gcc-tsan/race-fast-slow"] + crash + handler)
+    assert [(event["tool"], event["occurrences"]) for event in report["events"]] == [("libfuzzer", 2), ("tsan", 1)]
 
 
 def test_an_abort_after_a_repeated_report_belongs_to_that_report():
@@ -1282,10 +1331,15 @@ def test_a_line_that_is_no_report_of_an_error_does_not_count(line):
 @pytest.mark.parametrize("after", [b"    #0 0x1 in load /src/app/a.c:3:4\n", b"SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior a.c:3:4\n"])
 def test_new_words_of_ubsan_count_with_what_only_ubsan_prints(tmp_path, monkeypatch, after):
     log = b"/src/app/a.c:3:4: runtime error: some words of a later version\n" + after
-    assert crash_report.parse_log(log)["events_total"] == 1
+    (event,) = crash_report.parse_log(log)["events"]
+    assert (event["tool"], event["crash_type"], event["line"]) == ("ubsan", "some words of a later version", 1)
     _small_parts(monkeypatch)
-    (tmp_path / "run.log").write_bytes(b"noise\n" * 3000 + log + b"noise\n" * 3000)
-    assert crash_report.read_report(tmp_path / "run.log")["events_total"] == 1
+    # Lines of an interpreter do not use up the places of the search.
+    monkeypatch.setattr(crash_report, "MAX_EXCERPTS", 1)
+    script = b"".join(b"script.lua:%d: runtime error: unexpected symbol\n" % line for line in range(1, 9))
+    (tmp_path / "run.log").write_bytes(b"noise\n" * 3000 + script + log + b"noise\n" * 3000)
+    report = crash_report.read_report(tmp_path / "run.log")
+    assert (report["events_total"], report["searched"]) == (1, True)
 
 
 @pytest.mark.parametrize("text", [
@@ -1365,6 +1419,14 @@ def test_runs_that_do_not_say_enough_are_not_comparable():
     for pair in ((ended, _run(FIRST, SECOND)), (_run(FIRST, SECOND), ended)):
         comparison, reason = crash_report.compare_runs(*pair)
         assert comparison == "not_comparable" and "what would follow it is not known" in reason
+    # Valgrind does not say what is wrong with an access. This can be the freed memory of the other run.
+    def run(*keys: dict) -> dict:
+        return {"crash_key": keys[0], "reports": [{"fatal": False, "crash_key": key} for key in keys]}
+
+    first = _named("uninitialized", "start")
+    comparison, reason = crash_report.compare_runs(
+        run(first, _named("invalid-access", "a")), run(first, _named("use-after-free", "a"), _named("bad-free", "b")))
+    assert comparison == "not_comparable" and "exactly" in reason
     # An older baseline has only the key of the crash that ended the program.
     assert crash_report.compare_runs({"crash_key": _run(FIRST)["crash_key"]}, ended)[0] == "same"
     assert crash_report.compare_runs({"crash_key": None}, ended)[0] == "not_comparable"
@@ -1387,6 +1449,10 @@ def test_the_id_of_a_finding_without_a_key_names_the_error():
     one = crash_report.crash_without_report("case-1", "abort", "a")
     assert one["id"] == crash_report.crash_without_report("case-1", "abort", "a")["id"]
     assert one["id"] != crash_report.crash_without_report("case-1", "abort", "b")["id"]
+
+
+def test_sarif_has_a_uri_for_a_path_that_is_no_text():
+    assert WRITER["sarif_uri"]("/src/\udcff.c") == "/src/%3F.c"
 
 
 @pytest.mark.parametrize("path, uri", [
@@ -1601,4 +1667,12 @@ def test_the_replay_runner_image_reports_a_crash_whose_log_cannot_be_read(instal
     (row,) = result["results"]
     assert (result["status"], row["status"], row["crash_key"]) == ("still_repro", "still_repro", None)
     assert "could not be read" in done.stdout + done.stderr
+    # A job that stops early does not leave a result that says that nothing crashed.
+    (tmp_path / "runtime/cp").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    (tmp_path / "runtime/cp").chmod(0o755)
+    early = tmp_path / "early"
+    early.mkdir()
+    done = installed("run-replay", early, "replay-2", check=False, REPLAY_TARGET=str(target), CRASH_DIR=str(crashes))
+    result = json.loads((early / "results/replay-runner/normalized/replay-result.json").read_text(encoding="utf-8"))
+    assert done.returncode != 0 and result["status"] == "environment_error"
     assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["status"] == "failure"

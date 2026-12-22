@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -166,6 +167,18 @@ def test_a_campaign_says_when_there_can_be_more_errors(tmp_path, monkeypatch, jo
         tmp_path / "fuzz-1/results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
 
 
+def test_a_stopped_campaign_searches_its_log_for_a_short_time_only(tmp_path, monkeypatch, job):
+    stopped = []
+    read_report = crash_report.read_report
+    monkeypatch.setattr(crash_report, "read_report", lambda path, **kwargs: (
+        stopped.append(kwargs["cancelled"]()), read_report(path, **kwargs))[1])
+    _fuzz(job, _fuzzer(tmp_path, "S", b""))
+    target = _fuzzer(tmp_path, "T", b"", extra=f"kill -TERM {os.getpid()}; sleep 5")
+    _code, out, _result = job(
+        "fuzz-2", "fuzz", "--engine", "libfuzzer", "--target", target, "--timeout", "20", "--allow-default-seed")
+    assert _normalized(out, "fuzz-campaign.json")["cancelled"] and stopped == [False, True]
+
+
 def test_a_campaign_counts_an_error_that_is_reported_again_and_again_once(tmp_path, job):
     # A target that forks: each process reports the first error. One also reports another.
     target = _fuzzer(tmp_path, "F", LOGS["clang-ubsan/o"] * 260 + LOGS["clang-ubsan/s"] + LOGS["clang-ubsan/o"] * 40)
@@ -191,6 +204,7 @@ def test_a_campaign_whose_log_cannot_be_read_keeps_its_other_results(tmp_path, m
     campaign, result, report = _fuzz(job, _fuzzer(tmp_path, "N", LOGS["clang-ubsan/o"], extra=extra))
     assert (campaign["runtime_error_count"], campaign["runtime_errors"], campaign["crash_count"]) == (None, [], len(rules) - 1)
     assert "libfuzzer.log could not be read: KeyError" in campaign["limitations"][0]
+    assert campaign["runtime_error_count_is_minimum"] is False
     assert report["status"] == "success"
     assert sorted((finding["rule_id"], finding["severity"]) for finding in result["findings"]) == sorted(
         (rule, "medium" if rule == "engine-log-not-read" else "high") for rule in rules)
@@ -395,6 +409,37 @@ def test_a_replayed_log_that_cannot_be_read_costs_no_other_case(tmp_path, monkey
     assert [finding["severity"] for finding in result["findings"]] == ["high", "high"]
     assert "WARNING: gcc-replay-HOF: case-0001.stderr.log could not be read" in "".join(
         path.read_text(encoding="utf-8") for path in out.glob("logs/*"))
+
+
+def test_a_replayed_log_that_cannot_be_read_is_not_replaced_by_the_other_one(tmp_path, monkeypatch, job):
+    _cases(tmp_path, "gcc-replay/UAF")
+    _exe(tmp_path / "app", '#!/bin/sh\ncat "$1"\necho other >&2\nkill -ABRT $$\n')
+    parse_log = crash_report.parse_log
+    monkeypatch.setattr(crash_report, "parse_log", lambda raw, **kwargs: {}["fault"] if raw == b"other\n" else parse_log(raw, **kwargs))
+    _code, out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    assert (row["status"], row["reports"]) == ("still_repro", []) and "could not be read" in row["crash_key"]["reason"]
+
+
+def test_a_word_of_a_crash_in_the_output_of_a_clean_run_is_a_weak_finding(tmp_path, job):
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"Segmentation fault\n")
+    for code, severity in ((0, "medium"), (1, "high")):
+        _exe(tmp_path / "app", f'#!/bin/sh\ncat "$1"\nexit {code}\n')
+        _code, _out, result = job(f"replay-{code}", "replay", "--target", "app", "--cases", "cases")
+        assert [(finding["rule_id"], finding["severity"]) for finding in result["findings"]] == [("crash-unknown", severity)]
+
+
+def test_a_replay_with_more_errors_than_are_listed_is_not_compared(tmp_path, monkeypatch, job):
+    monkeypatch.setattr(crash_report, "MAX_EVENTS", 1)
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"".join((UBSAN_ERROR % (line, f"f{line}", line)).encode() for line in (1, 2)))
+    _exe(tmp_path / "app", '#!/bin/sh\ncat "$1" >&2\n')
+    _code, out, _result = job("first", "replay", "--target", "app", "--cases", "cases")
+    (path,) = out.glob("results/*/normalized/replay-result.json")
+    _code, out, _result = job("second", "replay", "--target", "app", "--cases", "cases", "--baseline", str(path.relative_to(tmp_path)))
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    assert (len(row["reports"]), row["reports_omitted"], row["comparison"]) == (1, 1, "not_comparable")
 
 
 UBSAN_ERROR = "/src/app/a.c:%d:4: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'\n    #0 0x1 in %s /src/app/a.c:%d:4\n\n"
