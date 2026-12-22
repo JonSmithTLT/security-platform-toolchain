@@ -149,12 +149,13 @@ class Server:
         """Check the file of the project that open_program will open."""
         await working_copy(client, selection["repository"], selection["program_path"], selection["revision"])
 
-    def accepts(self, reply):
-        """True if upstream opened the program in the way that is safe here. On a server that is read-only."""
-        return reply["read_only"] is True
+    def accepts(self, path, reply):
+        """Check how upstream opened the program. On a server it has the name of its file, and is read-only."""
+        require(reply["name"] == basename(path), "PROGRAM_MISMATCH")
+        require(reply["read_only"] is True, "UNSAFE_WORKING_COPY")
 
-    async def opened(self, upstream, program):
-        """Read what else the record says about a program that was just opened."""
+    async def opened(self, upstream, program, name):
+        """Check what can be wrong with a program that is open now, and read what else its record says."""
 
     def same_version(self, program, token):
         require(token.get("file_version", program["revision"]) == program["revision"], "REVISION_MISMATCH")

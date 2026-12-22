@@ -17,7 +17,8 @@ _SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM
          "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "PATH_NOT_FOUND", "NOT_A_PROGRAM", "SESSION_ENDED"}
 # Errors in one answered reply. The session goes on if a recheck of every
 # open program passes afterwards.
-_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", *research_tools.REFUSALS}
+_ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", "PROGRAM_RENAMED", "PROGRAM_NEEDS_UPGRADE",
+         *research_tools.REFUSALS}
 # How long a research call waits for the call before it. A default tool waits as long as it takes.
 LOCK_SECONDS = 5
 research_tools.TOOLS.update(research_find.TOOLS)
@@ -173,16 +174,18 @@ class Reader:
         await place.check(self.client, selection)
         with self._changing():
             data = await self.client.call("open_program", path=path, auto_analyze=False)
-            require(data["path"] == path and data["name"] == basename(path), "PROGRAM_MISMATCH")
-            require(place.accepts(data) and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
+            require(data["path"] == path, "PROGRAM_MISMATCH")
+            place.accepts(path, data)
+            require(data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
             total = data["function_count"]
             require(type(total) is int and 0 <= total <= 2147483647)
         handle = secrets.token_hex(16)
         program = dict(program_id=handle, **place.program(selection, total))
         self.opened[handle] = program
         try:
+            # First, because closing the program again needs what opened() remembers.
+            await place.opened(self.upstream, program, data["name"])
             await saved.verify_open(self.client, self.opened.values())
-            await place.opened(self.upstream, program)
             if self.research:
                 self.tokens[handle] = await self._token(program)
             metadata = await self.client.call("get_metadata", program=path)

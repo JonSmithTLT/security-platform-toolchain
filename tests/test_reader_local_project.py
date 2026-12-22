@@ -427,14 +427,19 @@ STATE = {"version": 1, "latest_version": 1, "is_versioned": False, "is_checked_o
 class Bench(Lab):
     """The programs of a local project, and two links in it that Ghidra would follow."""
 
-    def __init__(self):
+    def __init__(self, folder=FOLDER):
         super().__init__()
+        self.folder = folder
         self.files = {path: {**STATE, "path": path, "name": basename(path), "content_type": "Program"}
                       for path in FILES}
         for path, kind in (("/link", "ProgramLink"), ("/folder link", "FolderLink")):
             self.files[path] = {**STATE, "path": path, "name": basename(path), "content_type": kind}
         self.status = {"connected": False, "host": "localhost", "port": 13100, "credentials_configured": False}
-        self.project = {"success": True, "project": "work", "shared": False, "local_project_dir": str(FOLDER)}
+        self.project = {"success": True, "project": "work", "shared": False, "local_project_dir": str(folder)}
+        # Programs whose file was renamed, that an older Ghidra saved, and with several address spaces.
+        self.renamed, self.older, self.segmented = set(), set(), set()
+        # What the open of a program does to the copy.
+        self.write = lambda path: None
         self.analyzed = {"/raw": None}
         self.binary = BINARY
 
@@ -442,7 +447,7 @@ class Bench(Lab):
         return self.status
 
     def open_project(self, path):
-        assert path == str(FOLDER / "work.gpr")
+        assert path == str(self.folder / "work.gpr")
         return self.project
 
     def list_project_files(self, folder):
@@ -456,7 +461,18 @@ class Bench(Lab):
         if path == "/raw" and self.files[path]["version"] == 1:
             # Upstream saves a flag into a program that was never analyzed.
             self.files[path].update(version=2, latest_version=2)
-        return {**super().open_program(path, auto_analyze), "read_only": False}
+        self.write(path)
+        name = "old name" if path in self.renamed else basename(path)
+        return {**super().open_program(path, auto_analyze), "read_only": False, "name": name}
+
+    def list_open_programs(self):
+        listed = super().list_open_programs()
+        for row in listed["programs"]:
+            row["has_multiple_address_spaces"] = row["path"] in self.segmented
+        return listed
+
+    def answer_get_change_token(self, program):
+        return {**super().answer_get_change_token(program), "unsaved_changes": program in self.older}
 
     def answer_get_program_options(self, program, group):
         flags = [("Executable SHA256", "STRING_TYPE", self.binary),
@@ -477,7 +493,8 @@ def source(path):
 
 def session(work, lab=None, **options):
     async def run():
-        upstream, place = lab or Bench(), local_project.Project("work", FOLDER, SHA256)
+        upstream = lab or Bench()
+        place = local_project.Project("work", upstream.folder, SHA256)
         await place.start(upstream)
         async with Reader(upstream, None, research=True, project=place, **options) as reader:
             return await work(reader, upstream)
@@ -592,6 +609,117 @@ def test_a_change_of_the_saved_file_or_in_memory_ends_the_session(change):
         await failed(reader, "functions", "INCONSISTENT_RESULT" if "/a" not in upstream.files
                      else "UNSAFE_WORKING_COPY", session="ended", program_id=row["program_id"], offset=0, limit=2)
         await failed(reader, "browse", "SESSION_ENDED", session="ended", path="/")
+    session(work)
+
+
+@pytest.fixture
+def copied(project, home):
+    """The lab on a real copy, because the reader looks at its files."""
+    return Bench(local_project.prepare(project, home).folder)
+
+
+PROGRAM = "work.rep/idata/00/~00000001.db/db.2.gbf"
+
+
+@pytest.mark.parametrize("change", [
+    replaced,
+    put(PROGRAM, "changed"),
+    put("work.rep/idata/00/~00000001.db/db.3.gbf"),
+    put("work.rep/versioned/new"),
+    lambda folder: (folder / PROGRAM).unlink(),
+    lambda folder: shutil.rmtree(folder / "work.rep/idata/00"),
+])
+@pytest.mark.parametrize("moment", ["before", "open", "closed"])
+def test_a_change_of_a_program_in_the_copy_ends_the_session(moment, change, copied):
+    """Upstream reports none of these. It lists a checked-out file with the same version after a save."""
+    async def work(reader, upstream):
+        if moment != "before":
+            row = await opened(reader, "/a")
+        if moment == "closed":
+            await reader.dispatch("close_program", {"program_id": row["program_id"]})
+        change(upstream.folder)
+        if moment == "open":
+            await failed(reader, "functions", "UNSAFE_WORKING_COPY", session="ended",
+                         program_id=row["program_id"], offset=0, limit=2)
+        else:
+            await failed(reader, "open_program", "UNSAFE_WORKING_COPY", session="ended", program_path="/a")
+            assert len(upstream.opened) == 0
+    session(work, copied)
+
+
+def test_what_ghidra_writes_beside_the_programs_is_no_change(copied):
+    async def work(reader, upstream):
+        row = await opened(reader, "/a")
+        for name in ("project.prp", "projectState", "user/~index.dat", "user/00000000.prp", "idata/~index.dat",
+                     "idata/~index.bak", "idata/~journal.bak", "idata/00/~00000001.db/save1.ps"):
+            put("work.rep/" + name, "written")(upstream.folder)
+        (upstream.folder / "work.rep/idata/01").mkdir()
+        assert (await reader.dispatch("programs", {}))["records"] == [row]
+        await opened(reader, "/b")
+    session(work, copied)
+
+
+def test_a_scratch_file_that_goes_away_during_the_check_does_no_harm(copied, monkeypatch):
+    put("work.rep/idata/00/~00000001.db/save1.ps")(copied.folder)
+    real = os.lstat
+
+    def lstat(path, *arguments, **options):
+        if str(path).endswith((".ps", "db.2.gbf")):
+            raise FileNotFoundError
+        return real(path, *arguments, **options)
+
+    whole = local_project._programs(copied.folder, "work")
+    monkeypatch.setattr(os, "lstat", lstat)
+    found = local_project._programs(copied.folder, "work")
+    # A file of a program that is gone is a change, and no error.
+    assert found == {**whole, str(copied.folder / PROGRAM): None} != whole
+
+
+@pytest.mark.parametrize("path,code", [("/raw", None), ("/a", "UNSAFE_WORKING_COPY")])
+def test_only_the_open_of_a_program_that_was_never_analyzed_may_save(path, code, copied):
+    async def work(reader, upstream):
+        upstream.write = lambda path: put(PROGRAM, "a flag")(upstream.folder)
+        if code:
+            return await failed(reader, "open_program", code, session="ended", program_path=path)
+        row = await opened(reader, path)
+        upstream.write = lambda path: None
+        assert (await reader.dispatch("programs", {}))["records"] == [row]
+        await reader.dispatch("close_program", {"program_id": row["program_id"]})
+        await opened(reader, "/b")
+    session(work, copied)
+
+
+def test_an_open_that_saved_something_ends_the_session_also_if_the_name_is_wrong(copied):
+    async def work(reader, upstream):
+        upstream.renamed.add("/b")
+        upstream.write = lambda path: put(PROGRAM, "a flag")(upstream.folder)
+        await failed(reader, "open_program", "UNSAFE_WORKING_COPY", session="ended", program_path="/b")
+    session(work, copied)
+
+
+@pytest.mark.parametrize("trait,code", [
+    ("renamed", "PROGRAM_RENAMED"), ("older", "PROGRAM_NEEDS_UPGRADE"), ("segmented", "UNSUPPORTED_ADDRESS_SPACE")])
+@pytest.mark.parametrize("path", ["/b", "/raw"])
+def test_a_program_that_cannot_be_read_is_closed_and_the_others_stay_open(path, trait, code):
+    async def work(reader, upstream):
+        row = await opened(reader, "/a")
+        getattr(upstream, trait).add(path)
+        for _ in range(2):
+            await failed(reader, "open_program", code, program_path=path)
+            assert upstream.opened == ["/a"]
+        assert (await reader.dispatch("programs", {}))["records"] == [row]
+        result = await reader.dispatch("functions", {"program_id": row["program_id"], "offset": 0, "limit": 2})
+        assert result["status"] == "ok"
+        await opened(reader, "/c")
+    session(work)
+
+
+def test_a_program_that_changes_while_it_is_open_was_not_converted():
+    async def work(reader, upstream):
+        row = await opened(reader, "/a")
+        upstream.older.add("/a")
+        await failed(reader, "functions", "UNSAFE_WORKING_COPY", session="ended", program_id=row["program_id"],
+                     offset=0, limit=2)
     session(work)
 
 

@@ -237,8 +237,17 @@ The reader prints one line with a code on stderr, and exits with 1.
 | `COPY_FAILED` | The copy could not be written. Check the disk behind `/tmp`. |
 | `PROJECT_NOT_OPENED` | Ghidra did not open the copy. Open the project in the Ghidra desktop once. [Keep the raw output](ghidra-server.md#keep-raw-backend-output-for-yourself) to see why. |
 
-In a session, `PATH_NOT_FOUND` means that the project has no such folder or
-program, and `NOT_A_PROGRAM` that the path is a folder, a link or another
-kind of file. Use the paths from `browse`. The [other
+### If a program does not open
+
+These codes have a meaning of their own on a local project. The [other
 codes](ghidra-server.md#interpret-failures-and-coverage) are the same as on
-a server.
+a server. After you change the project in Ghidra, start a new session.
+
+| Code | What to do |
+|---|---|
+| `PATH_NOT_FOUND` | The project has no such folder or program. Use the paths from `browse`. |
+| `NOT_A_PROGRAM` | The path is a folder, a link or another kind of file. |
+| `PROGRAM_NEEDS_UPGRADE` | An older Ghidra saved this program, and Ghidra 12.2 converts it when it opens it. Open it in Ghidra 12.2, save it and close the project. The other programs stay open. |
+| `PROGRAM_RENAMED` | The file has another name than the program in it. This comes from **Rename**, **Save As** or a copy in the same folder. Right-click the file in Ghidra, choose **About Program**, and rename the file to the **Program Name** you see there. If that name is taken, move the file to a folder of its own first. Or import the program again under the new name. The other programs stay open. |
+| `UNSAFE_WORKING_COPY` | The program is no longer as it was saved. The session has ended. Start a new one, and do not use the last answer. Your project is not changed. |
+| `INCONSISTENT_RESULT` from `browse` | A name in this folder can have a character that the reader refuses, such as a no-break space. No program of the folder opens then. Move that file to a folder of its own. |

@@ -222,11 +222,12 @@ disk [`local_project.Project`](../../commands/ghidra_reader/local_project.py):
 | The settings name one server, and the sign-in must reach it | No server setting may exist, and upstream must report no connection and no credentials | Which place is read |
 | The repository is visible | The folder holds one project, with no lock and no server in its properties, and upstream opens only the copy | Which project is read, and that nobody else has it open |
 | The server has the asked revision of the program | The hash of all files, taken from the same bytes that were copied | Which saved state is read |
-| The file is versioned, not checked out and at that revision | The file is a program that is reached without a link | That the path means one program of this project |
+| The file is versioned, not checked out and at that revision | The file is a program that is reached without a link, and the program files of the copy are as they were when Ghidra opened the project | That the path means one program of this project, as it was saved |
+| Upstream opened the program under the name of its file | The same, but the session goes on with `PROGRAM_RENAMED` | That replies name this program |
 | Upstream opened the program read-only | Nothing is asked: the copy is thrown away | That the original cannot change |
-| After each read, the file and the revision on the server are the same | After each read, the file has the same version and checkout state as after it was opened | That upstream saved nothing over the program |
+| After each read, the file and the revision on the server are the same | After each read, the file has the same version and checkout state as after it was opened, and the program files of the copy are the same | That upstream saved nothing over a program |
 | The version in the change token is the revision | The version in the change token, if there is one, is that of the file | That the open program is that file |
-| The change token did not move | The same | That nothing changed in memory |
+| The change token did not move, and there are no unsaved changes | The same. If there are some right after the open, the session goes on with `PROGRAM_NEEDS_UPGRADE` | That nothing changed in memory |
 
 Upstream says `shared: false` also for a project that belongs to a server,
 and Ghidra connects to that server while it opens the project. So the reader
@@ -235,7 +236,19 @@ properties and no `projectState`, because a saved window can connect too.
 
 Upstream saves a flag into a program that was never analyzed, when it opens
 it for the first time. So the reader remembers the state of a file after it
-is open, not before.
+is open, not before. Only the open of such a program may change a file.
+
+Ghidra converts a program of an older version in memory when it opens it.
+Then the program is not what was saved, so the reader closes it. It also
+closes a program whose file was renamed, because upstream names a program in
+its replies by the name in the program.
+
+**The program files** are all files in the folders of `NAME.rep`. The reader
+compares their size, their times and their inode. It leaves out what Ghidra
+writes for itself: the folder `user`, its index of the files, and the `.ps`
+files that come and go while a program is open. The version alone is not
+enough, because upstream lists a file that is checked out with the same
+version after a save.
 
 ## The research record
 

@@ -94,6 +94,27 @@ def _files(directory, name):
     return {path: found[path] for path in sorted(found, key=os.fsencode)}
 
 
+def _programs(folder, name):
+    """Return the state of each file of the copy that holds a part of a program.
+
+    Ghidra itself writes the others: the properties, what it keeps for a user, its index of the files, and
+    scratch files that come and go while a program is open.
+    """
+    top, found = str(folder / f"{name}.rep"), {}
+    for parent, folders, files in os.walk(top):
+        if parent == top:
+            folders[:] = [child for child in folders if child != "user"]
+            continue
+        for file in files:
+            if not file.startswith(("~index.", "~journal.")) and not file.endswith(".ps"):
+                path = join(parent, file)
+                try:
+                    found[path] = _state(os.lstat(path))
+                except FileNotFoundError:
+                    found[path] = None
+    return found
+
+
 def _read(path):
     return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb")
 
@@ -221,6 +242,8 @@ class Project:
         self.sha256 = sha256
         # How upstream listed each program right after it was opened.
         self.listed = {}
+        # The files of all programs, as start() finds them. Upstream may write only one flag into them.
+        self.files = None
 
     # For the backend.
 
@@ -238,6 +261,7 @@ class Project:
             raise ReaderError("PROJECT_NOT_OPENED") from None
         require(reply.get("project") == self.project and reply.get("local_project_dir") == str(self.folder)
                 and reply.get("shared") is False and "repository" not in reply, "PROJECT_NOT_OPENED")
+        self.files = _programs(self.folder, self.project)
 
     async def stop(self, upstream):
         """Nothing to do. The backend ends next, and then the copy goes."""
@@ -295,22 +319,42 @@ class Project:
         require(kinds == ["Program"], "NOT_A_PROGRAM")
 
     async def check(self, client, selection):
-        """find() has checked the file, and nobody else can change the copy."""
+        """Check that the program to open is still in the files that were copied. find() has checked its kind."""
+        self._unchanged()
 
-    def accepts(self, reply):
-        """Ghidra opens most programs of the copy for writing. The project itself is out of its reach."""
-        return True
+    def accepts(self, path, reply):
+        """Ghidra opens most programs of the copy for writing. The project itself is out of its reach.
 
-    async def _state(self, client, path):
+        opened() checks the name, because the program can be closed again there.
+        """
+
+    def _unchanged(self):
+        require(_programs(self.folder, self.project) == self.files, "UNSAFE_WORKING_COPY")
+
+    async def _row(self, client, path):
         view, _ = await self._list(client, dirname(path))
         row, = [row for row in view["files"] if row["path"] == path]
         return {key: row[key] for key in STATE}
 
-    async def opened(self, upstream, program):
-        """Remember the file as it is now. The first open of a program that was never analyzed saves a flag."""
-        path = program["program_path"]
-        self.listed[path] = await self._state(upstream, path)
+    async def opened(self, upstream, program, name):
+        """Remember the files as they are now, and refuse a program that is not as it was saved.
+
+        `name` is the name in the program. The first open of a program that was never analyzed saves a flag.
+        No other open may save anything.
+        """
+        path, before = program["program_path"], self.files
+        self.listed[path] = await self._row(upstream, path)
+        self.files = _programs(self.folder, self.project)
         program.update((await upstream.read("get_program_options", program=path, group="Program Information")).value)
+        require(self.files == before or not program["analyzed"], "UNSAFE_WORKING_COPY")
+        # Ghidra keeps the old name in the program when its file is renamed, and upstream answers with that one.
+        require(name == basename(path), "PROGRAM_RENAMED")
+        try:
+            await upstream.read("get_change_token", program=path)
+        except ReaderError as exc:
+            # Ghidra converts a program of an older version in memory when it opens it.
+            require(str(exc) != "UNSAFE_WORKING_COPY", "PROGRAM_NEEDS_UPGRADE")
+            raise
 
     def same_version(self, program, token):
         version = self.listed[program["program_path"]]["version"]
@@ -318,4 +362,5 @@ class Project:
 
     async def confirm(self, client, program):
         path = program["program_path"]
-        require(await self._state(client, path) == self.listed[path], "UNSAFE_WORKING_COPY")
+        require(await self._row(client, path) == self.listed[path], "UNSAFE_WORKING_COPY")
+        self._unchanged()
