@@ -1904,7 +1904,8 @@ def qualify_protocol_target(image: str, work: Path, out_root: Path, summary: dic
     finally:
         jobs.events.terminate()
         jobs.events.wait()
-        subprocess.run(["docker", "rm", "-f", "-v", *others], stdout=subprocess.DEVNULL, timeout=120, check=False)
+        subprocess.run(["docker", "rm", "-f", "-v", *others, f"qa-copy-{own}"], capture_output=True, timeout=120, check=False)
+        subprocess.run(["docker", "image", "rm", f"qa-copy-{own}"], capture_output=True, timeout=120, check=False)
         subprocess.run(["docker", "volume", "rm", f"qa-other-{own}", f"qa-named-{own}"], capture_output=True, timeout=120, check=False)
         subprocess.run(["docker", "network", "rm", f"qa-other-{own}"], capture_output=True, timeout=120, check=False)
 
@@ -1942,12 +1943,15 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
         "clumsy": jobs.start("protocol-target-clumsy", ping, line=jobs.line("-e", "MODE=clumsy")),
         "data": jobs.start("protocol-target-data", ping, "--target-reset-seconds", "1", line=jobs.line("-v", f"{work}/proto-target-data:/data")),
         # A target that hangs, and a healthy one that never answers some messages: the same from outside.
-        "hang": jobs.start("protocol-target-hang", jobs.campaign("hang", [["PING", "HANG"] + ["PING"] * 20], recv_timeout=0.3),
+        # The next values hang the new target before its first answer.
+        "hang": jobs.start("protocol-target-hang", jobs.campaign("hang", [["PING"] + ["HANG"] * 30], recv_timeout=0.3),
                            "--target-silence-seconds", "3"),
         "mute": jobs.start("protocol-target-mute", jobs.campaign("mute", [["PING"] + ["MUTE"] * 20], recv_timeout=0.3),
                            "--target-silence-seconds", "0"),
+        "paths": jobs.start("protocol-target-paths", ping, line=jobs.line("--security-opt", "systempaths=unconfined")),
+        "proc": jobs.start("protocol-target-proc", ping, line=jobs.line("-v", "/proc:/host:ro")),
     }
-    ended = {name: jobs.end(started, 1 if name == "bad" else 0) for name, started in running.items()}
+    ended = {name: jobs.end(started, 1 if name in ("bad", "proc") else 0) for name, started in running.items()}
 
     def rules(name: str) -> list[tuple[str, str]]:
         return sorted((finding["rule_id"], finding.get("attribution", {}).get("basis", "")) for finding in ended[name][2])
@@ -1968,39 +1972,53 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
     starts = (work / "proto-target-data/starts").read_text(encoding="utf-8").count("start")
     require(target["start_state"] == "unknown" and target["kept_data"] == ["bind at /data"] and starts == target["starts"] >= 2,
             f"kept data: {target}, {starts} starts in the file")
-    require(rules("hang") == [("target-not-answering", "silent")] and ended["hang"][1]["resets"] == {"not_answering": 1}, f"hang: {rules('hang')}")
+    count = ended["hang"][1]["resets"].get("not_answering", 0)
+    logs = [path.read_text(encoding="utf-8") for path in (running["hang"][1] / "results/protocol-fuzzing/raw/target").glob("log-*.txt")]
+    require(rules("hang") == [("target-not-answering", "silent")] and count >= 2 and logs == ["listening\n"] * (count + 1),
+            f"hang: {rules('hang')}, {ended['hang'][1]}, {logs}")
     require(rules("mute") == [] and ended["mute"][1]["starts"] == 1, f"the silence rule is off: {rules('mute')}")
+    require(ended["paths"][1]["start_state"] == "unknown" and ended["paths"][1]["kept_data"] == ["/proc/sys"], f"systempaths: {ended['paths'][1]}")
+    report, target, _ = ended["proc"]
+    require(report["error_code"] == "TARGET_REFUSED" and "/host" in report["message"] and target["starts"] == 0, f"/proc: {report['message']}")
 
-    # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job reports
-    # what the first had found, and removes what the second left, but nothing of the live one.
+    # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at
+    # once. It reports what the first had found, lets the second's fuzzer write its report, and removes what the second
+    # left, but nothing of the live one, and not a copy that a person made of the second's target.
     state = work / "proto-target-state"
     state.mkdir(mode=0o700)
     resume = ["--state-dir", str(state), "--resume"]
     long = jobs.campaign("long", [["PING", "ABORT"], ["PING"] * 2000], pause=0.05)
     live = jobs.start("protocol-target-live", jobs.campaign("live", [["PING"] * 2000], pause=0.05))
 
-    def wait_for(job: str, cases: int) -> str:
-        """The ID of the job's fuzzer container, once its session ran that many cases."""
+    def wait_for(job: str, cases: int, role: str = "fuzzer") -> str:
+        """The ID of the job's container with this role, once its session ran that many cases."""
         progress = jobs.out_root / job / "results/protocol-fuzzing/raw/boofuzz-results/progress.json"
         deadline = time.monotonic() + 60
         while not progress.is_file() or json.loads(progress.read_bytes())["test_case_count"] < cases:
             require(time.monotonic() < deadline, f"{job}: no {cases} cases")
             time.sleep(0.05)
         job_id = next(item for item in jobs.ids if item.startswith(f"qa-{job}-"))
-        return _docker("ps", "-q", "--filter", f"label={TARGET_LABEL}={job_id}", "--filter", "label=spt.qa-target.role=fuzzer")
+        return _docker("ps", "-q", "--filter", f"label={TARGET_LABEL}={job_id}", "--filter", f"label=spt.qa-target.role={role}")
 
     first = jobs.start("protocol-target-fuzzer-killed", long, *resume)
     _docker("kill", wait_for("protocol-target-fuzzer-killed", 30))
     report, target, _ = jobs.end(first, 1)
     require(report["error_code"] == "FUZZER_DIED" and target["ends"] == {"target-died-sigabrt": 1}, f"killed fuzzer: {report['message']}")
     second = jobs.start("protocol-target-command-killed", long)
-    wait_for("protocol-target-command-killed", 30)
+    _docker("commit", wait_for("protocol-target-command-killed", 30, "target"), f"qa-copy-{own}")  # which copies the labels
+    _docker("run", "-d", "--name", f"qa-copy-{own}", "--entrypoint", "sleep", f"qa-copy-{own}", "infinity")
     second[0].kill()
     second[0].communicate(timeout=30)
     report, _, findings = jobs.end(jobs.start("protocol-target-resumed", long, *resume, "--max-cases", "50"))
     theirs = [f for f in findings if f.get("carried_from", {}).get("reason") == "killed"]
     require(len(findings) == 1 and _crash_records(jobs.out_root / "protocol-target-resumed", theirs) == 1, f"resume after a killed fuzzer: {findings}")
-    require(jobs.ids[-2] not in _docker("ps", "-a", "--format", f'{{{{.Label "{TARGET_LABEL}"}}}}').split(), "a killed command's containers are left")
+    left = _docker("ps", "-a", "--filter", f"label={TARGET_LABEL}={jobs.ids[-2]}", "--format", "{{.Names}} {{.State}}")
+    require(left == f"qa-copy-{own} running", f"left of the killed command: {left}")
+    _docker("rm", "-f", "-v", f"qa-copy-{own}")
+    report = json.loads((second[1] / "job-report.json").read_bytes())
+    findings = json.loads((second[1] / "results/protocol-fuzzing/tool-result.json").read_bytes())["findings"]
+    require(report["target_container"]["stop"] == "not_confirmed" and [f["rule_id"] for f in findings] == ["target-died-sigabrt"],
+            f"killed command: {report['message']}, {findings}")
     require(live[0].poll() is None and wait_for("protocol-target-live", 1) != "", "the live job was disturbed")
     # Its session ends by the stop, as with docker stop.
     live[0].terminate()
