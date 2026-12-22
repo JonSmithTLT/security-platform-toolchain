@@ -115,7 +115,8 @@ To refresh, on a connected Linux x86-64 host with Python 3.11:
 The check compares the committed files with each other. Each lock header holds the
 SHA-256 of its input and of its ledger rows. So the check finds:
 
-- an input or a script setting that changed after the locks were written;
+- an input that changed after the locks were written, or another Python version,
+  resolver version or cutoff in the script;
 - a pin, a ledger row, a wheel name or a hash that was edited by hand;
 - a missing lock, a lock without an input, and a wheel that does not fit the target.
 
