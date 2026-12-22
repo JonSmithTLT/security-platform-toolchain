@@ -267,7 +267,7 @@ data are planned. These things change for you:
 - **Give `/tmp` 1 GB.** When it is full, Ghidra can leave out matches
   without a word, also after there is room again. If an answer says
   `short_scan`, make room, then close the program and open it again.
-- **Startup is stricter.** The bridge must offer the 18 upstream reads
+- **Startup is stricter.** The bridge must offer the 19 upstream reads
   that this mode pins for its tools, also those that no tool uses yet. Each must be marked read-only and not
   destructive, and have the exact input schema this reader was written
   for. Otherwise the session stops with `BRIDGE_INCOMPATIBLE`.
@@ -288,6 +288,10 @@ includes 0.5 GB for `/tmp`.
 
 Leave the option out for normal work. You can combine it with
 `--with-data`.
+
+**Without a server:** `mcp --research --local-project DIR` gives the same
+tools for a Ghidra project on your disk. See [read a local
+project](ghidra-local.md#read-a-local-project-with-an-agent).
 
 ### Find functions
 

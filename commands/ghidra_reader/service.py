@@ -2,18 +2,20 @@
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import re
 import signal
 import sys
 import tempfile
+import threading
 from builtins import BaseExceptionGroup
 from pathlib import Path
 
 from common.spt_export import InvalidExport, verify
 
-from . import config, diagnostics, research, routes, runtime, snapshot, transport
+from . import config, diagnostics, local_mcp, local_project, research, routes, runtime, snapshot, transport
 from .responses import output_schema, response
 from .session import Reader
 
@@ -27,6 +29,11 @@ RESEARCH = (" Experimental research mode is on. Up to four programs can be open.
             "skipped and why. left_out counts what the detail level leaves out. To get more, make the call in "
             "more.next as it is. If unknown says short_scan, or if reads keep failing, make room in /tmp, then close that "
             "program and open it again.")
+LOCAL = ("This server reads its own copy of one local Ghidra project, as it was when this session started. Find a "
+         "program with browse, starting at /, and use open_program with its path. Before you use a crash trace, compare "
+         "binary_sha256 with the file that crashed, if you can. If analyzed is false, Ghidra never analyzed the program, "
+         "so most functions and types are missing. "
+         "Keep program handles in this session. Check status before reading records.")
 RESEARCH_HEAP_MB = 2048
 
 
@@ -51,6 +58,8 @@ def arguments(commands):
     mcp.add_argument("--research", action="store_true",
                      help="experimental research mode: struct_layout, tools that find functions, and up to four "
                           "open programs")
+    mcp.add_argument("--local-project", type=Path, action=_Once, metavar="DIR",
+                     help="with --research: read a copy of the one Ghidra project in this folder, without a server")
     # --h and --he were unambiguous abbreviations before --heap-mb was added.
     mcp.add_argument("--h", "--he", action="help", help=argparse.SUPPRESS)
     mcp.add_argument("--heap-mb", type=int, action=_Once,
@@ -89,7 +98,8 @@ def selection(parser):
 
 
 def instructions(reader):
-    return INSTRUCTIONS + RESEARCH if reader.research else INSTRUCTIONS
+    text = LOCAL if reader.local else INSTRUCTIONS
+    return text + RESEARCH if reader.research else text
 
 
 def listing(reader):
@@ -98,9 +108,33 @@ def listing(reader):
     for name, (description, _) in reader.tools.items():
         investigates = reader.is_research(name)
         tools.append(dict(name=name, description=description,
-                          inputSchema=research.input_schema(name) if investigates else routes.input_schema(name),
-                          outputSchema=research.output_schema() if investigates else output_schema(name)))
+                          inputSchema=(research.input_schema(name) if investigates
+                                       else routes.input_schema(name, reader.local)),
+                          outputSchema=(research.output_schema() if investigates
+                                        else output_schema(name, reader.local))))
     return tools
+
+
+async def _lines():
+    """Read the client's messages without holding up a stop.
+
+    The SDK's own reader ends only when the client sends a line or goes away.
+    Until then a stopped session would keep its copy of the project.
+    """
+    loop, lines = asyncio.get_running_loop(), asyncio.Queue()
+
+    def read():
+        # After a stop the loop can be closed, and nobody needs these lines.
+        with contextlib.suppress(RuntimeError):
+            # An input that fails has ended too.
+            with contextlib.suppress(OSError), open(0, encoding="utf-8", errors="replace", closefd=False) as source:
+                for line in source:
+                    loop.call_soon_threadsafe(lines.put_nowait, line)
+            loop.call_soon_threadsafe(lines.put_nowait, None)
+
+    threading.Thread(target=read, daemon=True).start()
+    while (line := await lines.get()) is not None:
+        yield line
 
 
 async def serve(reader):
@@ -126,7 +160,7 @@ async def serve(reader):
             isError=result["status"] in ("partial", "error"),
         )
 
-    async with stdio_server() as (source, target):
+    async with stdio_server(stdin=_lines() if reader.local else None) as (source, target):
         await server.run(source, target, server.create_initialization_options())
 
 
@@ -153,7 +187,11 @@ async def run(home, args, spool=None, *, journal=None):
         routes.validate("browse", {"repository": args.repository, "path": args.path})
     heap = getattr(args, "heap_mb", None)
     config.require(heap is None or 512 <= heap <= 32768, "INVALID_ARGUMENT")
-    settings = config.load()
+    directory = getattr(args, "local_project", None)
+    if directory is None:
+        settings = config.load()
+    elif not args.research:
+        raise local_mcp.LocalMcpError("INVALID_ARGUMENT", "--local-project works only with --research.")
     if journal is not None:
         journal.bind(settings)
     loop = asyncio.get_running_loop()
@@ -167,8 +205,11 @@ async def run(home, args, spool=None, *, journal=None):
         link = {} if heap is None else {"heap_mb": heap}
         if getattr(args, "backend_log", None) is not None:
             log = link["log"] = transport.PrivateLog(args.backend_log)
+        local = {}
+        if directory is not None:
+            settings = local["project"] = local_project.prepare(directory, home)
         async with transport.connected(settings, home, **extra, **link) as client:
-            async with Reader(client, server=settings.id, **extra) as reader:
+            async with Reader(client, server=settings.id, **extra, **local) as reader:
                 if args.task == "mcp":
                     return await serve(reader)
                 if args.task == "read":
@@ -183,6 +224,9 @@ async def run(home, args, spool=None, *, journal=None):
                     return await reader.dispatch("repositories", {})
                 raise config.ReaderError("INVALID_ARGUMENT")
     finally:
+        if directory is not None:
+            # Before the handler goes, so that a second stop signal cannot end this too.
+            local_project.discard(home)
         loop.remove_signal_handler(signal.SIGTERM)
         if log is not None:
             log.close()

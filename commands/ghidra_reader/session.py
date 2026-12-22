@@ -14,7 +14,7 @@ from .responses import response
 
 # Input or handle errors. Nothing upstream changed, so the session goes on.
 _SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
-         "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "SESSION_ENDED"}
+         "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "PATH_NOT_FOUND", "NOT_A_PROGRAM", "SESSION_ENDED"}
 # Errors in one answered reply. The session goes on if a recheck of every
 # open program passes afterwards.
 _ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", *research_tools.REFUSALS}
@@ -96,8 +96,10 @@ class Reader:
     def __init__(self, upstream, server, *, with_data=False, research=False, project=None):
         """Read programs of `server`, or of the local_project.Project given as `project`."""
         self.place = project or saved.Server(server)
+        # Picks the inputs, the descriptions and the schemas of a local project.
+        self.local = self.place.local
         self.research = research
-        self.tools = routes.available(with_data, research)
+        self.tools = routes.available(with_data, research, self.local)
         if research:
             # Written so that a research tool with the name of another tool is a TypeError.
             self.tools = dict(**self.tools, **{name: (tool.description, tool.inputs)
@@ -172,7 +174,7 @@ class Reader:
         with self._changing():
             data = await self.client.call("open_program", path=path, auto_analyze=False)
             require(data["path"] == path and data["name"] == basename(path), "PROGRAM_MISMATCH")
-            require(place.cannot_save(data) and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
+            require(place.accepts(data) and data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
             total = data["function_count"]
             require(type(total) is int and 0 <= total <= 2147483647)
         handle = secrets.token_hex(16)
@@ -198,7 +200,7 @@ class Reader:
                 except Exception:
                     self.stopped = True
             raise
-        return response("open_program", [program], source=place.source(program))
+        return response("open_program", [program], source=place.source(program), local=self.local)
 
     async def _token(self, program):
         """Read the token that moves if anything changes the open program in memory."""
@@ -250,7 +252,7 @@ class Reader:
                     function_count=program["function_count"], import_count=program["import_count"])
         if rows:
             self.boundary[program_id] = (end, int(rows[-1]["address"], 16))
-        return response("functions", rows, source=self.place.source(program), page=page)
+        return response("functions", rows, source=self.place.source(program), page=page, local=self.local)
 
     async def _data(self, tool, program_id, **arguments):
         program = self.opened[program_id]
@@ -258,17 +260,17 @@ class Reader:
         await saved.verify_open(self.client, self.opened.values())
         if tool == "defined_data":
             result, boundary = await definitions.listing(
-                self.client, source, self.data_boundary.get(program_id), **arguments)
+                self.client, source, self.data_boundary.get(program_id), local=self.local, **arguments)
             self.data_boundary[program_id] = boundary
         else:
             try:
-                result = await definitions.layout(self.client, source, program_id=program_id,
+                result = await definitions.layout(self.client, source, program_id=program_id, local=self.local,
                                                   cache=self.types.setdefault(program_id, {}), **arguments)
             except ReaderError as exc:
                 if str(exc) not in {"TYPE_MATCH_LIMIT", "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT",
                                     "CURSOR_STALE"}:
                     raise
-                result = response(tool, source=source, error=str(exc), session="open")
+                result = response(tool, source=source, error=str(exc), session="open", local=self.local)
         programs = [program]
         if any(field.get("nested", {}).get("reason") == "lookup_failed"
                for row in result["records"] for field in row.get("fields", ())):
@@ -309,7 +311,7 @@ class Reader:
             return response(tool, [{"repository": name} for name in names], truncated=cut is not None)
         if tool == "browse":
             rows, cut = await self.place.browse(self.client, **arguments)
-            return response(tool, rows, truncated=cut is not None)
+            return response(tool, rows, truncated=cut is not None, local=self.local)
         if tool == "open_program":
             return await self._open(**arguments)
         if tool == "programs":
@@ -317,7 +319,7 @@ class Reader:
                 await saved.verify_open(self.client, self.opened.values())
                 for program in self.opened.values():
                     await self._confirm(program)
-            return response(tool, list(self.opened.values()))
+            return response(tool, list(self.opened.values()), local=self.local)
         if self.is_research(tool):
             return await self._investigate(tool, arguments, started)
         require(arguments["program_id"] in self.opened, "UNKNOWN_PROGRAM")
@@ -336,7 +338,7 @@ class Reader:
         if tool not in self.tools:
             raise ReaderError("UNKNOWN_TOOL")
         started, investigates = research_tools.clock(), self.is_research(tool)
-        owner, failed = (research_tools, research_tools.failure) if investigates else (routes, response)
+        failed = research_tools.failure if investigates else response
         try:
             async with asyncio.timeout(LOCK_SECONDS if investigates else None):
                 await self.lock.acquire()
@@ -346,7 +348,10 @@ class Reader:
         try:
             try:
                 require(not self.stopped, "SESSION_ENDED")
-                owner.validate(tool, arguments)
+                if investigates:
+                    research_tools.validate(tool, arguments)
+                else:
+                    routes.validate(tool, arguments, self.local)
                 with diagnostics.validating():
                     return await self._invoke(tool, arguments, started)
             except ReaderError as exc:

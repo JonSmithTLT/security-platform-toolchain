@@ -3,11 +3,14 @@
 The Rocky Linux 8.10 `ghidra-reader` image keeps all shared Ghidra Server
 operations (`repositories`, `browse`, `read`, `export`, `verify-export`, and
 `mcp`) **strictly read-only**. For local binaries you control, the same image
-provides explicit opt-in batch and interactive analyst modes.
+provides explicit opt-in batch and interactive analyst modes. An agent can
+also [read a local project](#read-a-local-project-with-an-agent) without
+changing it.
 
 ## Guardrail: no Ghidra Server env
 
-`analyze`, `run-script`, `export-verbose`, `headless`, and `bridge` refuse to run
+`analyze`, `run-script`, `export-verbose`, `headless`, `bridge` and
+`mcp --local-project` refuse to run
 (`SERVER_WRITE_FORBIDDEN`) if any `GHIDRA_SERVER_*` variable,
 `SPT_GHIDRA_CONFIG`, or `SPT_GHIDRA_SERVER_CONFIG` is set. Their child
 environments are strictly allowlisted, so server credentials cannot leak into a
@@ -99,3 +102,139 @@ podman run --rm -i --pull=never --network=container:spt-headless \
   -v "$PWD/project/.spt-headless-token:/run/token:ro,Z" \
   "$image" bridge --url http://127.0.0.1:8089 --auth-token-file /run/token
 ```
+
+## Read a local project with an agent
+
+`mcp --research --local-project DIR` lets an agent read programs from a
+Ghidra project on your disk. It needs no Ghidra Server. It is
+experimental, like the whole [research
+mode](ghidra-server.md#research-mode), and gives the same tools:
+`struct_layout`, `program_info`, `find_function` and `at_address`.
+
+**Your project is only read.** The reader copies it into its own folder in
+`/tmp`, opens the copy, and deletes the copy at the end. Nothing is saved.
+
+### Make the project
+
+`DIR` must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
+Use a project that Ghidra already made, or let this image make one:
+
+```bash
+mkdir -m 700 project out
+podman run --rm --pull=never --network=none --read-only \
+  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
+  --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
+  -v "$PWD/sample:/sample:ro,Z" \
+  -v "$PWD/project:/project:rw,Z" \
+  -v "$PWD/out:/artifacts:rw,Z" \
+  "$image" analyze /sample/program --output /artifacts \
+  --project-dir /project --project-name work
+```
+
+In the Ghidra desktop, make a **Non-Shared Project**, import the program,
+let Ghidra analyze it, save it and close the project. One project can hold
+several programs, for example a program and its libraries.
+
+### Start the session
+
+Let your MCP client run this command over stdio, with absolute host paths:
+
+```bash
+podman run --rm -i --pull=never --network=none --read-only \
+  --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
+  --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
+  -v "$PWD/project:/project:ro,Z" \
+  "$image" mcp --research --local-project /project
+```
+
+**Give `/tmp` twice the size of the project, plus 1 GB.** `du -sh project`
+shows the size. Ghidra writes each program that it opens a second time, so
+the size of the project alone is not enough. For a project of 527 MB with
+one program, a session used 1.3 GB. A `--tmpfs` counts as memory of the
+container. For a large project, mount a private folder of the host
+instead:
+
+```bash
+mkdir -m 700 scratch
+# In place of --tmpfs: -v "$PWD/scratch:/tmp:rw,Z"
+```
+
+The copy is deleted when the client ends the session, and also when you
+stop the container with `podman stop` or `docker stop`. If the container is
+**killed**, or runs out of memory, the copy stays in that folder. Then
+delete `scratch/reader-*` yourself.
+
+### Open a program
+
+| Tool | Example arguments | Result |
+|---|---|---|
+| `browse` | `{"path":"/"}` | Folders, programs and other files. There is no repository and no revision |
+| `open_program` | `{"program_path":"/temperature"}` | The handle for all other tools |
+
+`repositories` is not there. All other tools work as on a server, with up
+to four programs of the project.
+
+```json
+{
+  "program_id": "8fc11b2d054214ddd65aaaabd7f96abc",
+  "project": "work",
+  "program_path": "/temperature",
+  "project_sha256": "0929a4132083560a0c3d99f4bd4dc90d8d412b67eb326d0a48ff02d52382f3db",
+  "binary_sha256": "86f0a21e7901eae56d24926992dc1816dd2672edd110bd0049caa4a21a8dca4f",
+  "analyzed": true,
+  "function_count": 20,
+  "listed_function_count": 15,
+  "import_count": 5
+}
+```
+
+- **`binary_sha256`** is the hash of the file that was imported. Compare it
+  with `sha256sum` of the program that crashed. If they differ, addresses
+  and names can be wrong for it. It is `null` when Ghidra does not know it.
+- **`project_sha256`** is the hash of all saved files of the project. Two
+  answers with the same hash are about the same saved state. A change of
+  any program in the project changes it.
+- **`analyzed: false`** means that Ghidra never analyzed the program. You
+  can read it, but most functions and types are missing. Analyze it in
+  Ghidra, save it, and start the session again.
+
+A session reads the project as it was at the start. After you save
+something in Ghidra, start a new session to see it.
+
+A link in the project is listed as `other`, and the reader does not follow
+it. Open the program itself.
+
+To compute `project_sha256` yourself, run this in the folder of the project,
+with its name for `NAME`:
+
+```bash
+find NAME.gpr NAME.rep -type f ! -path NAME.rep/projectState -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+```
+
+`projectState` holds the open windows of the Ghidra desktop. The reader
+does not copy it.
+
+### If the session does not start
+
+The reader prints one line with a code on stderr, and exits with 1.
+
+| Code | What to do |
+|---|---|
+| `INVALID_ARGUMENT` | Add `--research`. |
+| `PROJECT_NOT_FOUND` | Mount the folder that holds `NAME.gpr` and `NAME.rep`, with one project in it. |
+| `PROJECT_OPEN` | Close the project in Ghidra. After a crash of Ghidra the lock files can stay. When you are sure that no Ghidra has the project open, delete `NAME.lock` and `NAME.lock~`. |
+| `PROJECT_ON_SERVER` | The project belongs to a Ghidra Server, and Ghidra would connect to it. [Read it from the server](ghidra-server.md). Or export the program in Ghidra as a `.gzf` file, and import that into a new non-shared project. |
+| `SERVER_WRITE_FORBIDDEN` | Remove the `GHIDRA_SERVER_*` and `SPT_GHIDRA_*` variables, and the reader settings mounted at `/run/spt`. |
+| `PROJECT_HAS_LINKS` | Copy the project with `cp -rL` and use the copy. A pipe, a socket or a device does not belong into a project. |
+| `PROJECT_UNREADABLE` | Let the user of the container read every file. See [container access](linux-container-access.md). |
+| `PROJECT_INVALID` | `NAME.rep/project.prp` is damaged. Open the project in Ghidra, or restore it. |
+| `NO_ROOM_FOR_COPY` | The message says how much room the start needs and how much is free. Give `/tmp` twice the size of the project, plus 1 GB. |
+| `PROJECT_CHANGED` | Something wrote into the project during the copy. Close Ghidra and start again. |
+| `COPY_FAILED` | The copy could not be written. Check the disk behind `/tmp`. |
+| `PROJECT_NOT_OPENED` | Ghidra did not open the copy. Open the project in the Ghidra desktop once. [Keep the raw output](ghidra-server.md#keep-raw-backend-output-for-yourself) to see why. |
+
+In a session, `PATH_NOT_FOUND` means that the project has no such folder or
+program, and `NOT_A_PROGRAM` that the path is a folder, a link or another
+kind of file. Use the paths from `browse`. The [other
+codes](ghidra-server.md#interpret-failures-and-coverage) are the same as on
+a server.

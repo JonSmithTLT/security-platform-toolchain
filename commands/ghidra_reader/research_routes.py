@@ -564,6 +564,22 @@ def _change_token(arguments, reply):
     return Reply({key: revision[key] for key in ("token", "file_version") if key in revision}, [])
 
 
+_SHA256 = _matches("[0-9a-f]{64}")
+
+
+def _program_options(arguments, reply):
+    """Keep two of the options: whether Ghidra analyzed the program, and the hash of the file it was imported from."""
+    _body(arguments, reply, {"group": _name, "count": _count, "options": _each(
+        {**dict.fromkeys(("name", "type", "value", "default_value"), _text),
+         "is_default": _flag, "registered": _flag}, {"description": _text})})
+    _expect(reply["group"] == arguments["group"] and reply["count"] == len(reply["options"]))
+    values = {row["name"]: row["value"] for row in reply["options"]}
+    digest = values.get("Executable SHA256")
+    # For Ghidra too, a program without the flag was never analyzed.
+    return Reply({"binary_sha256": digest if _SHA256(digest) else None,
+                  "analyzed": values.get("Analyzed") == "true"}, [])
+
+
 _OFFSETS = {"offset": _count, "limit": _positive}
 _PATTERN = {"operand_pattern": _name, "limit": _up_to(50000)}
 # The digests are of the input schemas that the pinned bridge advertises.
@@ -620,6 +636,10 @@ ROUTES = {
         "761c0001a379f970d99ddc312b843f90bec414b565321512951816f1d0ff026b", ({},), _change_token),
     "get_metadata": Route(
         "8865f7c28f7e05e26cb6aa9cd08976091516ae90f4f34d828b6740a11b2079cf", ({},), _metadata, "metadata"),
+    # Only a local project is asked for its options. A server program is known by its revision.
+    "get_program_options": Route(
+        "c52b8db9bcc9e85e1b8557eb6fb6730e69815e0e2bc0ee02ac0918192df27e2e",
+        ({"group": "Program Information"},), _program_options, "options"),
     "get_struct_layout": Route(
         "711aadb32bdc79d3ce480cafe6dcd9602da1204e3778679d90ebf203deb35e90",
         ({"struct_name": _name},), _layout, "fields"),

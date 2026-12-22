@@ -149,8 +149,8 @@ class Server:
         """Check the file of the project that open_program will open."""
         await working_copy(client, selection["repository"], selection["program_path"], selection["revision"])
 
-    def cannot_save(self, reply):
-        """True if the reply of open_program shows that nothing can be saved over the program."""
+    def accepts(self, reply):
+        """True if upstream opened the program in the way that is safe here. On a server that is read-only."""
         return reply["read_only"] is True
 
     async def opened(self, upstream, program):

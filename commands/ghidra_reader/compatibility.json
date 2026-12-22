@@ -1,11 +1,11 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.9.0-dev.1",
-  "previous": "0.8.0-dev.1",
+  "candidate": "0.10.0-dev.1",
+  "previous": "0.9.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Adds the first three research tools to the option mcp --research, which stays off by default and experimental: program_info, find_function and at_address. struct_layout and the limits of that mode stay as they were. The result schema stays spt.tool-result/2. Without the option, all tools keep their arguments and replies.",
+  "reason": "Adds the option --local-project to mcp --research, which stays off by default and experimental. It reads a private copy of one local Ghidra project, without a server. The source of such an answer has its own keys. On a server, struct_layout, program_info, find_function and at_address stay as they were. The result schema stays spt.tool-result/2. Without the option, all tools keep their arguments and replies.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
@@ -150,6 +150,7 @@
       "find_function",
       "at_address"
     ],
+    "local_project": "--local-project",
     "open_programs": 4,
     "heap_mb": {
       "min": 512,

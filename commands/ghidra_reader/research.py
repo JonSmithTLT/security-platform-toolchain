@@ -20,7 +20,8 @@ from typing import NamedTuple
 from .config import require
 from .definitions import _failed
 from .research_routes import ROUTES, Reply, about, missing, whole
-from .responses import _CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _SOURCE, _TEXT, _object, _optional, _Validator
+from .responses import (_CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _TEXT, _object, _optional, _Validator,
+                        source_schema)
 
 
 # Why a fact is not known. One fixed list for all research tools.
@@ -60,7 +61,6 @@ CURSOR = {"type": "string", "pattern": _CURSOR}
 _TOP = ("schema", "tool", "kind", "status", "source", "records", "page", "error")
 _KEYS = ("query", "basis", "answer", "programs", "rows", "searched", "unknown")
 _ANSWER = {"enum": ["found", "none", "unknown"]}
-_LISTED = _object(program=_TEXT, program_id=_TEXT, **_SOURCE["properties"])
 _MARKED = {"const": True}
 _UNKNOWN = _optional(["fact", "reason"], fact=_TEXT, reason={"enum": list(REASONS)}, program=_TEXT, subject=_TEXT,
                      address={"type": "string", "pattern": r"^0x[0-9a-f]{1,16}(?![\s\S])"}, untrusted_text=_MARKED)
@@ -111,18 +111,19 @@ def output_schema():
         "records": {"type": "array", "items": record}}})
 
 
-def strict_schema(name):
+def strict_schema(name, local=False):
     """Return the complete schema that the server checks each reply of one tool against."""
-    tool, arguments = TOOLS[name], input_schema(name)
+    tool, arguments, source = TOOLS[name], input_schema(name), source_schema(local)
+    listed = _object(program=_TEXT, program_id=_TEXT, **source["properties"])
     lists = {"rows": tool.rows, "searched": tool.searched, "unknown": _UNKNOWN, **tool.lists}
     record = _optional(
         [*_KEYS, *tool.lists], query=arguments, basis={"const": "live"}, answer=_ANSWER,
-        programs={"type": "array", "items": _LISTED, "minItems": 1},
+        programs={"type": "array", "items": listed, "minItems": 1},
         **{key: {"type": "array", "items": item} for key, item in lists.items()},
         more=_object(total={"anyOf": [_NULL, _POSITIVE]}, returned=_NUMBER,
                      next=_object(tool={"const": name}, arguments=arguments)))
     schema = _object(schema={"const": "spt.tool-result/2"}, tool={"const": name}, kind={"const": tool.kind},
-                     status={"enum": ["ok", "error"]}, source={"anyOf": [_NULL, _SOURCE]},
+                     status={"enum": ["ok", "error"]}, source={"anyOf": [_NULL, source]},
                      records={"type": "array", "items": record, "maxItems": 1}, page=_NULL,
                      error={"anyOf": [_NULL, _ERROR]})
     schema["$schema"] = "http://json-schema.org/draft-07/schema#"
@@ -620,8 +621,8 @@ def response(name, call, query, *, rows, searched, more=None, **lists):
     record.update({key: [_marked(item) for item in items] for key, items in {**shared, **lists}.items()})
     if more is not None:
         record["more"] = more
-    source = {key: programs[0][key] for key in _SOURCE["properties"]} if len(programs) == 1 else None
-    return _checked(name, status="ok", source=source, records=[record], error=None)
+    source = call.place.source(next(iter(call.touched.values()))) if len(programs) == 1 else None
+    return _checked(name, status="ok", source=source, records=[record], error=None, local=call.place.local)
 
 
 def failure(name, *, error, reason=None, session=None):
@@ -630,16 +631,16 @@ def failure(name, *, error, reason=None, session=None):
                     error={key: value for key, value in detail.items() if value is not None})
 
 
-def _checked(name, *, status, source, records, error):
+def _checked(name, *, status, source, records, error, local=False):
     result = {"schema": "spt.tool-result/2", "tool": name, "kind": TOOLS[name].kind, "status": status,
               "source": source, "records": records, "page": None, "error": error}
-    validate_result(name, result)
+    validate_result(name, result, local)
     return deepcopy(result)
 
 
-def validate_result(name, result):
+def validate_result(name, result, local=False):
     """Check the strict schema and the rules it cannot express."""
-    if not _Validator(strict_schema(name)).is_valid(result):
+    if not _Validator(strict_schema(name, local)).is_valid(result):
         raise ValueError("invalid reader result")
     if not result["records"]:
         return
