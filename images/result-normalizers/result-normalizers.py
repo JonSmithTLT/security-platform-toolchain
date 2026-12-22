@@ -137,6 +137,23 @@ def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
                 }
             ]
 
+        # Optional fields, for findings that name a place instead of a file: the place, how often the
+        # finding was seen in this run, and fingerprints that stay the same from one run to the next.
+        if finding.get("logical_locations"):
+            places = [
+                {
+                    "name": str(place["name"]),
+                    "fullyQualifiedName": str(place["fully_qualified_name"]),
+                    "kind": str(place["kind"]),
+                }
+                for place in finding["logical_locations"]
+            ]
+            sarif_result.setdefault("locations", [{}])[0]["logicalLocations"] = places
+        if finding.get("occurrences"):
+            sarif_result["occurrenceCount"] = finding["occurrences"]
+        if finding.get("partial_fingerprints"):
+            sarif_result["partialFingerprints"] = dict(finding["partial_fingerprints"])
+
         sarif_results.append(sarif_result)
 
     return {
