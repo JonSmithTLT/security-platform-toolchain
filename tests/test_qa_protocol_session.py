@@ -377,6 +377,7 @@ def test_the_session_child_command_parses_back_to_the_same_values(tmp_path, monk
         "campaign": tmp_path / "campaign.py", "host": "::1", "port": 4242, "protocol": "kv", "mode": "clean",
         "out_dir": tmp_path / "out", "index_start": 77, "max_cases": 0, "db_pass_cases": 50,
         "log_max_bytes": 123_456, "allow_non_loopback": allow_non_loopback,
+        "known_failures": tmp_path / "known.json" if allow_non_loopback else None,
     }
     cmd = qa_protocol._session_child_command(**values)
     assert cmd[:4] == [sys.executable, "-I", "-B", str(Path(qa_protocol.__file__).resolve())]
@@ -386,7 +387,7 @@ def test_the_session_child_command_parses_back_to_the_same_values(tmp_path, monk
         "campaign": args.campaign, "host": args.host, "port": args.port, "protocol": args.protocol,
         "mode": args.mode, "out_dir": args.out, "index_start": args.index_start, "max_cases": args.max_cases,
         "db_pass_cases": args.db_pass_cases, "log_max_bytes": args.log_max_bytes,
-        "allow_non_loopback": args.allow_non_loopback,
+        "allow_non_loopback": args.allow_non_loopback, "known_failures": args.known_failures,
     }
     assert parsed == values
 
@@ -426,8 +427,26 @@ def summary(cases, stopped, **extra):
         json.dump(data, fh)
 
 if behavior == "error":
-    summary(0, False, status="error", error_code="CAMPAIGN_HOOK_MISSING", message="no hook")
+    summary(0, False, status="error", error_code="CAMPAIGN_HOOK_MISSING", message="no hook", failure_count=0,
+            failing_case_ids=[], failing_cases=[], failure_groups=NO_FAILURES)
     sys.exit(1)
+if behavior in ("failures-then-error", "bad-groups-then-error"):
+    summary(900, False, status="error", error_code="BOOFUZZ_ERROR", message="boofuzz stopped: IndexError")
+    if behavior == "bad-groups-then-error":
+        summary(900, False, status="error", error_code="BOOFUZZ_ERROR", message="boofuzz stopped: IndexError",
+                failure_groups={"groups": "x"})
+        os.unlink(os.path.join(out, "run-boofuzz.db"))
+    sys.exit(1)
+if behavior == "pairs":
+    # Real grouping, like the session child's: only cases with two changed fields are left on a resume.
+    sys.path.insert(0, sys.argv[4])
+    import qa_protocol_findings as qpf
+    known = json.load(open(sys.argv[5])) if sys.argv[5] else []
+    groups = qpf.FailureGroups("spt-line", ("no reply",), known)
+    name = "kv:[kv.key:1]" if index_start == 1 else "kv:[kv.a:0, kv.key:1]"
+    groups.add("no reply", 1, index_start, name)
+    summary(3, False, failure_groups=groups.export())
+    sys.exit(0)
 if behavior == "done":
     summary(3, False)
     sys.exit(0)
@@ -449,7 +468,7 @@ if behavior == "groups-do-not-add-up":
     summary(3, False, failure_count=2, failing_case_ids=["case-0001", "case-0002"])
     sys.exit(0)
 if behavior == "unreachable":
-    summary(3, True, target_unreachable=True, connect_retries=12)
+    summary(3, True, target_unreachable=True, connect_retries=12, last_sent_case={"index": 3, "name": "kv:[kv.key:3]"})
     sys.exit(0)
 if behavior == "budget":
     def stop(_s, _f):
@@ -458,8 +477,8 @@ if behavior == "budget":
     signal.signal(signal.SIGTERM, stop)
 if behavior == "ignore":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-if behavior == "db-no-summary":
-    # A cancelled session that died before it wrote its summary: only boofuzz's DB says what failed.
+if behavior in ("db-no-summary", "db-then-killed", "db-then-stuck"):
+    # A session that died before it wrote its summary: only boofuzz's DB says what failed.
     import sqlite3
     conn = sqlite3.connect(os.path.join(out, "run-boofuzz.db"))
     conn.execute("CREATE TABLE cases (name TEXT, number INTEGER, timestamp TEXT)")
@@ -469,6 +488,12 @@ if behavior == "db-no-summary":
                      [(i, "fail", f"bad answer: secret-{i}") for i in range(1, 1501)] + [(2, "fail", "no reply")])
     conn.commit()
     conn.close()
+    if behavior == "db-then-killed":
+        os.kill(os.getpid(), signal.SIGKILL)
+    if behavior == "db-then-stuck":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        while True:
+            time.sleep(0.05)
     signal.signal(signal.SIGTERM, lambda _s, _f: os._exit(1))
     os.kill(os.getppid(), signal.SIGTERM)
     while True:
@@ -502,7 +527,8 @@ def fake_child(monkeypatch):
 
     def _command(**kwargs):
         calls.append(kwargs)
-        return [sys.executable, "-c", FAKE_CHILD, str(kwargs["out_dir"]), _command.behavior, str(kwargs["index_start"])]
+        return [sys.executable, "-c", FAKE_CHILD, str(kwargs["out_dir"]), _command.behavior, str(kwargs["index_start"]),
+                str(ROOT / "commands"), str(kwargs["known_failures"] or "")]
 
     _command.behavior = "done"
     monkeypatch.setattr(qa_protocol, "_session_child_command", _command)
@@ -561,6 +587,7 @@ def test_a_target_that_stopped_answering_is_reported(tmp_path, monkeypatch, fake
     result = json.loads((tmp_path / "art-0/results/protocol-fuzzing/tool-result.json").read_text(encoding="utf-8"))
     assert [f["rule_id"] for f in result["findings"]] == ["check-no-reply", "target-unreachable"]
     assert "12 failed connects" in result["findings"][1]["message"]
+    assert result["findings"][1]["last_case"] == {"id": "case-0003", "index": 3, "name": "kv:[kv.key:3]"}
     assert result["summary"]["high"] == result["summary"]["total"] == camp["finding_count"] == 2
 
 
@@ -620,6 +647,96 @@ def test_failures_without_matching_groups_are_an_error(tmp_path, monkeypatch, fa
     assert sarif is None and result["status"] == "error" and camp == {} and beats[-1]["state"] == "error"
 
 
+DB_SCRIPT = ("def check(log, reply):\n    log.log_fail(f'bad answer: {reply}')\n    log.log_fail('no reply')\n"
+             "def define_campaign(s, c): pass\n")
+
+
+@pytest.mark.parametrize(
+    ("behavior", "code", "rules", "cases", "failures"),
+    [
+        ("failures-then-error", "BOOFUZZ_ERROR", [("check-no-reply", 1)], 900, 1),
+        # Killed or stuck before it wrote a summary: boofuzz's DB has the failures.
+        ("db-then-killed", "BOOFUZZ_FAILED", [("check-bad-answer", 1500), ("check-no-reply", 1)], 1500, 1500),
+        ("db-then-stuck", "BOOFUZZ_STOP_TIMEOUT", [("check-bad-answer", 1500), ("check-no-reply", 1)], 1500, 1500),
+    ],
+)
+def test_a_job_that_ends_in_an_error_still_reports_its_failures(tmp_path, monkeypatch, fake_child, behavior, code,
+                                                                rules, cases, failures):
+    fake_child.behavior = behavior
+    state = tmp_path / "state"
+    state.mkdir()
+    rc, report, camp, beats = _run(tmp_path, monkeypatch, ["--timeout", "2", "--state-dir", str(state)],
+                                   script_text=DB_SCRIPT)
+    result, sarif = _results(tmp_path)
+    assert rc == 1 and report["error_code"] == code and result["status"] == "error"
+    assert [(f["rule_id"], f["occurrences"]) for f in result["findings"]] == rules
+    assert result["summary"]["high"] == result["summary"]["total"] == len(rules)
+    assert "secret-" not in json.dumps([result, report, beats])
+    assert (beats[-1]["state"], beats[-1]["test_case_count"], beats[-1]["failure_count"]) == ("error", cases, failures)
+    # No SARIF, no record and no state: the job is not a completed one, and a resume repeats its cases.
+    assert sarif is None and camp == {} and list(state.iterdir()) == []
+
+
+def test_failures_that_cannot_be_read_do_not_hide_the_error(tmp_path, monkeypatch, fake_child):
+    fake_child.behavior = "bad-groups-then-error"
+    rc, report, _camp, beats = _run(tmp_path, monkeypatch, [])
+    result, _sarif = _results(tmp_path)
+    assert rc == 1 and report["error_code"] == beats[-1]["error_code"] == "BOOFUZZ_ERROR" and result["findings"] == []
+    assert report["message"].startswith("boofuzz stopped: IndexError; failures found before this error could not be read")
+    assert "campaign-summary.json: no failure groups; run-boofuzz.db: not written" in report["message"]
+
+
+def test_a_script_error_before_any_case_has_no_finding_and_a_plain_message(tmp_path, monkeypatch, fake_child):
+    fake_child.behavior = "error"
+    _rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [])
+    assert report["message"] == "no hook" and _results(tmp_path)[0]["findings"] == []
+
+
+def test_a_resumed_job_keeps_the_finding_of_the_first_one(tmp_path, monkeypatch, fake_child):
+    fake_child.behavior = "pairs"
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    for _ in range(2):
+        rc, _report, camp, _beats = _run(tmp_path, monkeypatch, flags)
+        assert rc == 0 and camp["known_failures_dropped"] == 0
+    (first,), (later,) = _results(tmp_path, 0)[0]["findings"], _results(tmp_path, 1)[0]["findings"]
+    assert first["partial_fingerprints"] == later["partial_fingerprints"] and later["fields"] == ["kv.key"]
+    assert (first["cases_with_other_fields"], later["cases_with_other_fields"]) == (0, 1)
+    assert fake_child.calls[0]["known_failures"] is None and fake_child.calls[1]["known_failures"].is_file()
+    # A job without failures of its own keeps what is known, and so does a job past the end.
+    saved = json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))["known_failures"]
+    assert saved == list(first["partial_fingerprints"].values())
+    fake_child.behavior = "empty-exhausted"
+    for _ in range(2):
+        assert _run(tmp_path, monkeypatch, flags)[0] == 0
+        assert json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))["known_failures"] == saved
+
+
+@pytest.mark.parametrize("change", [{"known_failures": "x"}, {"known_failures": ["short"]}, {"known_failures_dropped": -1}])
+def test_a_state_with_malformed_known_failures_is_refused(tmp_path, monkeypatch, fake_child, change):
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    assert _run(tmp_path, monkeypatch, flags)[0] == 0
+    path = state / "protocol-state.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **change}), encoding="utf-8")
+    rc, report, _camp, _beats = _run(tmp_path, monkeypatch, flags)
+    assert rc == 1 and report["error_code"] == "STATE_CORRUPT" and len(fake_child.calls) == 1
+
+
+def test_a_state_from_before_known_failures_is_accepted(tmp_path, monkeypatch, fake_child):
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    assert _run(tmp_path, monkeypatch, flags)[0] == 0
+    path = state / "protocol-state.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    del old["known_failures"], old["known_failures_dropped"]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert _run(tmp_path, monkeypatch, flags)[0] == 0 and fake_child.calls[1]["known_failures"] is None
+
+
 def test_an_error_after_the_campaign_keeps_the_findings_but_leaves_no_sarif(tmp_path, monkeypatch, fake_child):
     def _full_disk(_findings):
         raise OSError("no space left")
@@ -639,9 +756,7 @@ def test_a_missing_sarif_writer_stops_the_job_before_the_campaign(tmp_path, monk
 
 def test_a_cancelled_run_without_a_summary_takes_its_findings_from_the_db(tmp_path, monkeypatch, fake_child):
     fake_child.behavior = "db-no-summary"
-    script = ("def check(log, reply):\n    log.log_fail(f'bad answer: {reply}')\n    log.log_fail('no reply')\n"
-              "def define_campaign(s, c): pass\n")
-    rc, _report, camp, _beats = _run(tmp_path, monkeypatch, [], script_text=script)
+    rc, _report, camp, _beats = _run(tmp_path, monkeypatch, [], script_text=DB_SCRIPT)
     result, sarif = _results(tmp_path)
     assert rc == 0 and camp["stop_reason"] == "cancelled" and camp["failure_count"] == 1500
     assert [(f["rule_id"], f["occurrences"]) for f in result["findings"]] == [
@@ -690,6 +805,44 @@ def test_a_forced_stop_waits_for_a_failure_being_counted(tmp_path, fake_boofuzz,
     rc, summary, _ = _child(tmp_path, CHECKING_SCRIPT)
     assert rc == 0 and summary["stopped_early"] is True
     assert summary["failure_count"] == summary["failure_groups"]["failed_checks"] == 1
+
+
+def test_a_second_stop_during_the_count_interrupts_a_slow_case_soon(tmp_path, fake_boofuzz, monkeypatch):
+    # The deferred forced stop must come right after the count, not STOP_FORCE_SECONDS later.
+    real_add = qa_protocol.qa_protocol_findings.FailureGroups.add
+
+    def _add(self, *args):
+        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGTERM)
+        real_add(self, *args)
+
+    monkeypatch.setattr(qa_protocol.qa_protocol_findings.FailureGroups, "add", _add)
+    monkeypatch.setattr(qa_protocol._CaseTracker, "_line", lambda *_args: time.sleep(30))
+    monkeypatch.setattr(qa_protocol, "STOP_FORCE_SECONDS", 10.0)
+    FakeSession.plan = [("set:[set.key:0]", ["no reply"]), "ok"]
+    started = time.monotonic()
+    rc, summary, _ = _child(tmp_path, CHECKING_SCRIPT)
+    assert time.monotonic() - started < 5 and rc == 0 and summary["forced_stop"] is True
+    assert summary["failure_count"] == summary["failure_groups"]["failed_checks"] == 1
+
+
+def test_session_child_uses_the_known_failures_and_refuses_malformed_ones(tmp_path, fake_boofuzz):
+    key = qa_protocol.qa_protocol_findings.fingerprint("kv", "check-no-reply", "set", ("set.value",))
+    known = tmp_path / "known.json"
+    known.write_text(json.dumps([key]), encoding="utf-8")
+    FakeSession.plan = [("set:[set.key:0, set.value:0]", ["no reply"])]
+    rc, summary, _ = _child(tmp_path, CHECKING_SCRIPT, extra=["--known-failures", str(known)])
+    group, = summary["failure_groups"]["groups"]
+    assert rc == 0 and group["key"] == key and group["fields"] == ["set.value"]
+    known.write_text('["short"]', encoding="utf-8")
+    rc, summary, _ = _child(tmp_path, CHECKING_SCRIPT, extra=["--known-failures", str(known)])
+    assert rc == 1 and summary["error_code"] == "KNOWN_FAILURES_INVALID" and summary["test_case_count"] == 0
+
+
+def test_session_child_records_the_last_case_that_sent_data(tmp_path, fake_boofuzz):
+    FakeSession.plan = ["ok", "ok", "down", "ok"]
+    _rc, summary, _ = _child(tmp_path, HOOK_SCRIPT)
+    assert summary["target_unreachable"] is True and summary["last_sent_case"] == {"index": 2, "name": "msg:2"}
 
 
 def test_a_used_artifacts_dir_still_ends_with_an_error_heartbeat(tmp_path, monkeypatch, fake_child):

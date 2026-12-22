@@ -49,6 +49,8 @@ CAMPAIGN_HOOK = "define_campaign"
 DB_NAME = "run-boofuzz.db"
 SUMMARY_NAME = "campaign-summary.json"
 PROGRESS_NAME = "progress.json"
+# What the run command writes there for the session child on a resume: failures that earlier jobs reported.
+KNOWN_FAILURES_NAME = "known-failures.json"
 
 # Limits. A job may run for a weekend; --max-cases 0 means no case limit, only the time budget.
 MAX_CASES_LIMIT = 1_000_000_000
@@ -191,6 +193,91 @@ def _failures_from_db(db_path: Path, groups: qa_protocol_findings.FailureGroups)
     return cases
 
 
+def _summary_counts(data: dict[str, Any], index_start: int) -> dict[str, Any]:
+    """The counts and checked failure groups of the session child's summary, or ValueError."""
+    cases = int(data.get("test_case_count", 0))
+    failing_ids = [str(x) for x in data.get("failing_case_ids", [])]
+    failures = int(data.get("failure_count", len(failing_ids)))
+    return {
+        "test_case_count": cases,
+        "failure_count": failures,
+        "last_case_index": int(data.get("last_case_index", index_start + cases - 1)),
+        "failing_case_ids": failing_ids,
+        "failing_cases": [
+            {"id": str(item.get("id", "")), "name": str(item.get("name", ""))}
+            for item in data.get("failing_cases", [])
+            if isinstance(item, dict)
+        ],
+        "failure_groups": qa_protocol_findings.checked_groups(data.get("failure_groups"), failures),
+    }
+
+
+def _db_counts(db_path: Path, index_start: int, protocol: str, campaign: Path, known: list[str]) -> dict[str, Any]:
+    """The same counts from boofuzz's DB, for a session child that ended before it wrote its summary."""
+    if db_path.is_symlink():
+        raise qa_tools.QAToolError("SYMLINK_REJECTED", "Refusing symlink Boofuzz results database")
+    cases, failures, failing_ids = _inspect_boofuzz_db(db_path)
+    groups = qa_protocol_findings.FailureGroups(protocol, qa_protocol_findings.check_literals(campaign), known)
+    failing_cases = _failures_from_db(db_path, groups) if failures else []
+    return {
+        "test_case_count": cases,
+        "failure_count": failures,
+        "last_case_index": index_start + cases - 1,
+        "failing_case_ids": failing_ids[:MAX_FAILING_IDS],
+        "failing_cases": failing_cases,
+        "failure_groups": qa_protocol_findings.checked_groups(groups.export(), failures),
+    }
+
+
+def _campaign_findings(counts: dict[str, Any], summary_data: dict[str, Any], protocol: str,
+                       target: str) -> list[dict[str, Any]]:
+    findings = qa_protocol_findings.build_findings(counts["failure_groups"], protocol)
+    if summary_data.get("target_unreachable"):
+        # Not yet a job failure (that needs a liveness check), but a reader of the status, the message or
+        # the findings must still see it.
+        findings.append(qa_protocol_findings.unreachable_finding(
+            protocol, target, int(summary_data.get("connect_retries", 0)), summary_data.get("last_sent_case")
+        ))
+    return findings
+
+
+def _findings_after_an_error(
+    *, summary_data: dict[str, Any], db_path: Path, index_start: int, protocol: str, campaign: Path,
+    known: list[str], target: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """(counts, findings) of a job whose session failed or was killed: from its summary, else from the DB.
+
+    ValueError when neither can be read, so that the caller can say so and keep the job's own error.
+    """
+    reasons = []
+    for source in (SUMMARY_NAME, DB_NAME):
+        try:
+            if source == SUMMARY_NAME:
+                if not summary_data:
+                    raise ValueError("not written")
+                counts = _summary_counts(summary_data, index_start)
+            else:
+                if not db_path.is_file():
+                    raise ValueError("not written")
+                counts = _db_counts(db_path, index_start, protocol, campaign, known)
+            return counts, _campaign_findings(counts, summary_data, protocol, target)
+        except (AttributeError, TypeError, ValueError, OSError, sqlite3.Error, qa_tools.QAToolError) as exc:
+            reasons.append(f"{source}: {exc}")
+    raise ValueError("; ".join(reasons))
+
+
+def _known_failures(state: dict[str, Any], state_file: Path) -> tuple[list[str], int]:
+    """(keys of the single-field failures that earlier jobs reported, how many the cap left out)."""
+    try:
+        known = qa_protocol_findings.checked_known_keys(state.get("known_failures", []))
+    except ValueError as exc:
+        raise qa_tools.QAToolError("STATE_CORRUPT", f"{state_file}: {exc}") from exc
+    dropped = state.get("known_failures_dropped", 0)
+    if not isinstance(dropped, int) or isinstance(dropped, bool) or dropped < 0:
+        raise qa_tools.QAToolError("STATE_CORRUPT", f"{state_file}: known_failures_dropped is not a count")
+    return known, dropped
+
+
 def _sarif_writer() -> dict[str, Any]:
     """The shared result writer: tool_result_to_sarif and summarize."""
     if not SARIF_WRITER.is_file():
@@ -323,6 +410,7 @@ class _CaseTracker:
         self.current_index: int | None = None
         self.current_name = ""
         self.current_sent = False
+        self.last_sent: tuple[int, str] | None = None
         self.current_connect_retries = 0
         self.connect_retries = 0
         self.case_open = False
@@ -379,6 +467,7 @@ class _CaseTracker:
 
     def log_send(self, data: Any) -> None:
         self.current_sent = True
+        self.last_sent = (self.current_index or 0, self.current_name)
 
     def log_fail(self, description: Any = "") -> None:
         self.counting = True
@@ -583,6 +672,7 @@ def run_session_child(args: argparse.Namespace) -> int:
     def _on_stop(_signum: int, _frame: Any) -> None:
         if stop["requested"]:
             _force_stop()  # a second signal: stop now
+            return  # only when a failure is being counted: the retry is already set
         stop["requested"] = True
         if "session" in holder:
             _request_session_stop(holder["session"], index_start)
@@ -626,8 +716,16 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if not 0 < value <= MAX_CONNECTION_TIMEOUT:
                     raise CampaignError("CAMPAIGN_OPTION_INVALID",
                                         f"CONNECTION_OPTIONS[{key!r}] must be above 0 and at most {MAX_CONNECTION_TIMEOUT}")
+            known: list[str] = []
+            if args.known_failures is not None:
+                try:
+                    known = qa_protocol_findings.checked_known_keys(
+                        json.loads(args.known_failures.read_text(encoding="utf-8"))
+                    )
+                except (OSError, ValueError) as exc:
+                    raise CampaignError("KNOWN_FAILURES_INVALID", f"{args.known_failures.name}: {exc}") from exc
             groups = qa_protocol_findings.FailureGroups(
-                args.protocol, qa_protocol_findings.check_literals(args.campaign)
+                args.protocol, qa_protocol_findings.check_literals(args.campaign), known
             )
             tracker = _make_case_logger(boofuzz.IFuzzLoggerBackend)(
                 sys.stdout, out_dir / PROGRESS_NAME, index_start, groups
@@ -711,6 +809,9 @@ def run_session_child(args: argparse.Namespace) -> int:
                 connect_retries=tracker.connect_retries,
                 target_unreachable=tracker.target_unreachable or lost["connection"],
             )
+            if tracker.last_sent is not None:
+                index, name = tracker.last_sent
+                summary["last_sent_case"] = {"index": index, "name": name[: tracker.NAME_CHARS]}
             tracker.write_progress(force=True)
         summary["stopped_early"] = stop["requested"]
         summary["forced_stop"] = stop["forced"]
@@ -749,6 +850,7 @@ def _session_child_command(
     db_pass_cases: int,
     log_max_bytes: int,
     allow_non_loopback: bool,
+    known_failures: Path | None = None,
 ) -> list[str]:
     return [
         sys.executable, "-I", "-B", str(Path(__file__).resolve()), "session-child",
@@ -756,6 +858,7 @@ def _session_child_command(
         "--mode", mode, "--out", str(out_dir), "--index-start", str(index_start),
         "--max-cases", str(max_cases), "--db-pass-cases", str(db_pass_cases), "--log-max-bytes", str(log_max_bytes),
         *(["--allow-non-loopback"] if allow_non_loopback else []),
+        *(["--known-failures", str(known_failures)] if known_failures is not None else []),
     ]
 
 
@@ -817,6 +920,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--db-pass-cases", type=int, default=0)
     child.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES)
     child.add_argument("--allow-non-loopback", action="store_true")
+    child.add_argument("--known-failures", type=Path, default=None)
 
     args = parser.parse_args(argv)
     args.job_id = os.environ.get("JOB_ID", "").strip()
@@ -1007,6 +1111,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
         heartbeat = hb.writer
         heartbeat.log_stream = log_stream
         final_hb: dict[str, Any] = {"state": "error", "test_case_count": 0, "failure_count": 0}
+        # Set once the session child is about to run: from then on, an error can leave failures behind.
+        session_started = False
+        summary_data: dict[str, Any] = {}
 
         try:
             _validate_run_args(args)
@@ -1015,6 +1122,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
             index_start = 1
             prev_state: dict[str, Any] = {}
+            known_failures: list[str] = []
+            known_dropped = 0
             # An earlier job of this campaign ran out of cases: a resume then has nothing left to run.
             already_exhausted = False
             state_file = args.state_dir / "protocol-state.json" if args.state_dir is not None else None
@@ -1053,6 +1162,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         f"Campaign script {campaign_script.name} changed since the state was written "
                         "(its case numbers would no longer mean the same messages)",
                     )
+                known_failures, known_dropped = _known_failures(prev_state, state_file)
                 index_start = int(prev_state.get("last_case_index", 0)) + 1
                 resumed = hb.resumed = True
                 already_exhausted = prev_state.get("exhausted") is True
@@ -1126,7 +1236,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if already_exhausted:
                 # No target, no session: the job ends as completed with 0 cases and exhausted: true.
                 rc, timed_out, sig, cancelled = 0, False, None, False
-                summary_data: dict[str, Any] = {
+                summary_data = {
                     "status": "ok", "test_case_count": 0, "failure_count": 0, "failing_case_ids": [],
                     "failure_groups": qa_protocol_findings.FailureGroups(args.protocol).export(),
                     "last_case_index": index_start - 1, "exhausted": True,
@@ -1134,6 +1244,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 print(f"--- campaign already exhausted at case {index_start - 1}: nothing left to run ---",
                       file=log_stream, flush=True)
             else:
+                known_path = boofuzz_out / KNOWN_FAILURES_NAME if known_failures else None
+                if known_path is not None:
+                    qa_tools.write_json(known_path, known_failures)
                 campaign_cmd = _session_child_command(
                     campaign=campaign_script,
                     host=args.host,
@@ -1146,7 +1259,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     db_pass_cases=args.db_pass_cases,
                     log_max_bytes=args.log_max_bytes,
                     allow_non_loopback=args.allow_non_loopback,
+                    known_failures=known_path,
                 )
+                session_started = True
                 hb.emit("running")
                 print(
                     f"--- run boofuzz ({args.protocol} {args.host}:{port}, resumed={resumed}, "
@@ -1187,30 +1302,15 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if db_path.is_symlink():
                 raise qa_tools.QAToolError("SYMLINK_REJECTED", "Refusing symlink Boofuzz results database")
             if summary_data:
-                test_case_count = int(summary_data.get("test_case_count", 0))
-                failing_ids = [str(x) for x in summary_data.get("failing_case_ids", [])]
-                failure_count = int(summary_data.get("failure_count", len(failing_ids)))
-                last_case_index = int(summary_data.get("last_case_index", index_start + test_case_count - 1))
-                failing_cases = [
-                    {"id": str(item.get("id", "")), "name": str(item.get("name", ""))}
-                    for item in summary_data.get("failing_cases", [])
-                    if isinstance(item, dict)
-                ]
-                group_data = summary_data.get("failure_groups")
+                try:
+                    counts = _summary_counts(summary_data, index_start)
+                except (TypeError, ValueError) as exc:
+                    raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
             else:
                 # Cancelled before the child wrote its summary: count what the DB holds.
-                test_case_count, failure_count, failing_ids = _inspect_boofuzz_db(db_path)
-                last_case_index = index_start + test_case_count - 1
-                groups = qa_protocol_findings.FailureGroups(
-                    args.protocol, qa_protocol_findings.check_literals(campaign_script)
-                )
-                failing_cases = _failures_from_db(db_path, groups) if failure_count else []
-                failing_ids = failing_ids[:MAX_FAILING_IDS]
-                group_data = groups.export()
-            try:
-                failure_groups = qa_protocol_findings.checked_groups(group_data, failure_count)
-            except ValueError as exc:
-                raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
+                counts = _db_counts(db_path, index_start, args.protocol, campaign_script, known_failures)
+            test_case_count, failure_count = counts["test_case_count"], counts["failure_count"]
+            failing_ids, failure_groups = counts["failing_case_ids"], counts["failure_groups"]
             if not db_path.is_file() and test_case_count > 0:
                 raise qa_tools.QAToolError("BOOFUZZ_DB_MISSING", f"Boofuzz did not write {DB_NAME}")
             exhausted = bool(summary_data.get("exhausted", False))
@@ -1222,16 +1322,10 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             budget_reached = bool(timed_out)
             stop_reason = "cancelled" if cancelled else "completed"
             duration = round(time.monotonic() - started, 3)
-            last_case_index = max(index_start - 1, last_case_index)
+            last_case_index = max(index_start - 1, counts["last_case_index"])
             # No liveness check yet: a target that stops accepting connections is only reported here.
             target_unreachable = bool(summary_data.get("target_unreachable", False))
-            findings = qa_protocol_findings.build_findings(failure_groups, args.protocol)
-            if target_unreachable:
-                # Not yet a job failure (that needs a liveness check), but a reader of the status, the
-                # message or the findings must still see it.
-                findings.append(qa_protocol_findings.unreachable_finding(
-                    args.protocol, f"{args.host}:{port}", int(summary_data.get("connect_retries", 0))
-                ))
+            findings = _campaign_findings(counts, summary_data, args.protocol, f"{args.host}:{port}")
             tool_result.update(summary=writer["summarize"](findings), findings=findings)
             final_hb = {
                 "state": stop_reason,
@@ -1242,6 +1336,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "exhausted": exhausted,
                 "target_unreachable": target_unreachable,
             }
+            known_failures, newly_dropped = qa_protocol_findings.merged_known_keys(known_failures, failure_groups)
+            known_dropped += newly_dropped
             if state_file is not None:
                 qa_tools.write_json_atomic(
                     state_file,
@@ -1256,6 +1352,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         "last_stop_reason": stop_reason,
                         # A later --resume of an exhausted campaign ends at once, as completed.
                         "exhausted": exhausted,
+                        # A later job counts its cases with several changed fields under these.
+                        "known_failures": known_failures,
+                        "known_failures_dropped": known_dropped,
                         "updated_at": qa_tools.utc_now(),
                     },
                 )
@@ -1274,12 +1373,13 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "test_case_count": test_case_count,
                 "failure_count": failure_count,
                 "failing_case_ids": failing_ids,
-                "failing_cases": failing_cases,
+                "failing_cases": counts["failing_cases"],
                 "failing_case_ids_truncated": failure_count > len(failing_ids),
                 "failed_check_count": failure_groups["failed_checks"],
                 "finding_count": len(findings),
                 "finding_limit": qa_protocol_findings.MAX_FINDINGS,
                 "failed_checks_beyond_finding_limit": failure_groups["beyond_limit"],
+                "known_failures_dropped": known_dropped,
                 "sarif_file": SARIF_NAME,
                 "error_count": int(summary_data.get("error_count", 0)),
                 "index_start": index_start,
@@ -1359,6 +1459,18 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 except subprocess.TimeoutExpired:
                     target_proc.kill()
                     target_proc.wait(timeout=3)
+        if report["status"] != "success" and session_started and not tool_result["findings"]:
+            # The job ends in an error, but its session may have found failures first: report them too.
+            try:
+                counts, findings = _findings_after_an_error(
+                    summary_data=summary_data, db_path=db_path, index_start=index_start, protocol=args.protocol,
+                    campaign=campaign_script, known=known_failures, target=f"{args.host}:{port}",
+                )
+            except ValueError as exc:
+                report["message"] += f"; failures found before this error could not be read ({exc})"
+            else:
+                tool_result.update(summary=writer["summarize"](findings), findings=findings)
+                final_hb.update({key: counts[key] for key in ("test_case_count", "failure_count")})
         if report["status"] != "success":
             final_hb = {
                 **final_hb,
