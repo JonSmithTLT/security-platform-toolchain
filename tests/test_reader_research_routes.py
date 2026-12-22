@@ -468,6 +468,8 @@ def test_a_token_that_does_not_match_its_parts_is_refused(part):
 # One item that upstream refuses.
 
 NO_FUNCTION = "Function not found: '{}' (no function at or containing that address, and no function has that name)"
+GAVE_UP = ("No complete response for GET /{}: timed out. The request may still be running in Ghidra and was not "
+           "retried.")
 
 
 @pytest.mark.parametrize("name,text,gap", [
@@ -516,14 +518,31 @@ def test_an_item_that_upstream_refuses_is_a_gap_with_a_reason(name, text, gap):
     ("functions", "Error in /find_functions: java.io.EOFException: Buffer index too large (8191 > 8189)"),
     ("text", "Program not found: /relayd Available programs: canary"),
     ("text", "Function name 'canary' is ambiguous: it matches 2 functions (00100380, 00100680)."),
-    ("pcode", "No complete response for GET /get_function_pcode: timed out. The request may still be running in "
-              "Ghidra and was not retried."),
+    # Close to what the bridge says when it gives up, but not its words.
+    ("pcode", GAVE_UP.format("get_function_pcode?function=0x4002f0") + " Try again."),
+    ("pcode", GAVE_UP.format("get_function_pcode").replace("GET", "POST")),
+    ("pcode", "Request aborted before send for GET /get_function_pcode. The request may still be running in Ghidra "
+              "and was not retried."),
+    ("token", GAVE_UP.format("get_change_token?program=%2Frelayd")),
     ("token", NO_FUNCTION.format("0x4002f0")), ("pcode", "Decompilation failed for " + "a" * 10000), ("pcode", ""),
 ])
 def test_every_other_failed_call_raises_without_its_text(name, text):
     with pytest.raises(wire.ProtocolError, match="^TOOL_ERROR$") as failure:
         failed(name, text)
     assert failure.value.reason == "mcp_tool_error" and failure.value.value is None
+
+
+@pytest.mark.parametrize("name", [name for name in SAMPLES if name != "token"])
+def test_the_bridge_giving_up_is_a_gap_on_every_route(name):
+    """The words are recorded from the pinned bridge. The request in them is made up."""
+    route, arguments = SAMPLES[name]["route"], SAMPLES[name]["arguments"]
+    query = route + "?program=%2Frelayd"
+    reply = failed(name, GAVE_UP.format(query))
+    gap, = reply.unknown
+    assert reply.value is None and (gap["fact"], gap["reason"]) == (ROUTES[route].fact, "bridge_gave_up")
+    assert gap.get("address") == arguments.get("function", arguments.get("address"))
+    # The request of a batch of 8,000 addresses is far longer than any other error text.
+    assert failed(name, GAVE_UP.format(query + "&addresses=" + "0x400d60%2C" * 8000)) == reply
 
 
 def test_a_refusal_counts_only_in_the_words_of_the_bridge():
@@ -543,8 +562,8 @@ def test_a_reply_that_is_too_large_is_a_gap():
         row = SAMPLES[name]
         assert research_routes.decode(row["route"], row["arguments"], large) == Reply(
             None, [{**gap, "reason": "response_too_large"}])
-    # Every route says what is then missing, apart from the two that describe the program itself.
-    assert {name for name, route in ROUTES.items() if route.fact is None} == {"get_change_token", "get_metadata"}
+    # Every route says what is then missing. Without the change token no answer can be used.
+    assert {name for name, route in ROUTES.items() if route.fact is None} == {"get_change_token"}
 
 
 # The reply as a whole.
