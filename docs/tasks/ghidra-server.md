@@ -255,12 +255,13 @@ version has none of those tools yet.** The tool list stays the same, and
 the server says so in its instructions. Two things change for you:
 
 - **Startup is stricter.** The bridge must offer the 18 upstream reads
-  that these tools will use. Each must be marked read-only and have the
-  exact input schema this reader was written for. Otherwise the session
-  stops with `BRIDGE_INCOMPATIBLE`.
+  that these tools will use. Each must be marked read-only and not
+  destructive, and have the exact input schema this reader was written
+  for. Otherwise the session stops with `BRIDGE_INCOMPATIBLE`.
 - **Each open program is watched more closely.** Ghidra gives every open
-  program a change token. The reader compares it after opening the
-  program and around every read. If it moves, or if the program has
+  program a change token. The reader takes it when it opens the program.
+  It compares it after each call that reads that program, and `programs`
+  compares it for every open program. If it moved, or if the program has
   unsaved changes, the session ends with `UNSAFE_WORKING_COPY`.
 
 Leave the option out for normal work. You can combine it with

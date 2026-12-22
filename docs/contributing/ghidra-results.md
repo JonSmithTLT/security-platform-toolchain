@@ -206,22 +206,35 @@ one record:
 | Key | Meaning |
 |---|---|
 | `query` | The arguments of the call |
-| `basis` | `live`: read from the open program during this call |
+| `basis` | `live`: read from the open program in this session |
 | `answer` | `found`; `none`, when nothing matched and nothing was skipped; or `unknown`, when nothing matched but something was skipped |
 | `programs` | The open programs this answer is about, with handle, server, repository, path and revision |
-| `rows` | What was found. Each row names its `program` from that table |
+| `rows` | What was found. Each row names its `program` from that table. So does every other key that ends in `program` |
 | `searched` | For each program, what the call covered |
-| `unknown` | What the call could not learn. Each item has a `fact`, one fixed `reason` and, where it applies, a `program` and an `address` |
-| `more` | Only when there is a next page: `total`, `returned` and the complete `next` call |
+| `unknown` | What the call could not learn. Each item has a `fact` and one fixed `reason`. Where it applies, it has a `program`, an `address` such as `0x400d60`, and a `subject`: the name or pattern it is about |
+| `more` | Only when there is more to get: `total`, `returned` and the complete `next` call. `total` is `null` while the search is not finished. Both numbers count what the tool pages, such as rows or lines |
 
 **Status `ok` means the record is valid, not that a list is complete.**
 Read `answer`, `unknown` and `more`. `source` is the program, or `null`
 when the answer covers several.
 
+A tool can add lists of its own. If one of them has items, `answer` is
+never `none`.
+
+A call with a cursor only pages through what an earlier call found. When
+a search is not finished, the last page leads to the call without a
+cursor, and that call goes on with the search.
+
 A decoder names every key of a reply and refuses any other. Upstream
 often answers a cut or failed read as a success, for example a
-decompile that ran out of time. The decoder turns each such part into an
-item of `unknown`, so it never looks like an empty answer.
+decompile that ran out of time. The decoder turns each part that
+upstream marks into an item of `unknown`. A few cases have no mark. The
+decoder module lists them, and the tools must handle them.
+
+Upstream also refuses single items, such as an address without a
+function, with an error for the whole call. For a few fixed texts the
+decoder returns no value and the reason. The tool then keeps its other
+rows. Any other upstream error fails the call.
 
 `tools/list` advertises one small output schema for all research tools.
 The server checks each reply against the full schema of its tool before

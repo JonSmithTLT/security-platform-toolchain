@@ -5,7 +5,7 @@
   "previous": "0.6.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Adds the option mcp --research, off by default and experimental. This version has no research tools, so with the option the session lists the same tools as without it. It then also requires the upstream routes that the research tools will read, and checks each open program's change token around every read. The result schema stays spt.tool-result/2. Without the option, all tools keep their arguments and replies.",
+  "reason": "Adds the option mcp --research, off by default and experimental. This version has no research tools, so with the option the session lists the same tools as without it. It then also requires the upstream routes that the research tools will read. It takes each program's change token when it opens the program, and compares it after each call that reads that program. The result schema stays spt.tool-result/2. Without the option, all tools keep their arguments and replies.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
