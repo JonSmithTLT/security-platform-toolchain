@@ -1360,8 +1360,9 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
             "dead-target run: the final heartbeat does not report the unreachable target")
     require(die_rep.get("target_unreachable") is True and "target unreachable" in die_rep.get("message", ""),
             f"dead-target run: the job report does not say the target was unreachable: {die_rep.get('message')}")
-    require(any(f["id"] == "target-unreachable" for f in _protocol_findings(die_out, die)),
-            "dead-target run: tool-result.json has no target-unreachable finding")
+    gone = [f for f in _protocol_findings(die_out, die) if f["id"] == "target-unreachable"]
+    require(len(gone) == 1 and ":[" in gone[0].get("last_case", {}).get("name", ""),
+            f"dead-target run: no target-unreachable finding that names the last case: {gone}")
     summary["protocol_template_dead_target"] = {"test_case_count": die["test_case_count"],
                                                 "duration_seconds": die["duration_seconds"],
                                                 "connect_retries": die["connect_retries"]}
@@ -1485,6 +1486,27 @@ def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Pat
                                               "last_case_index": ex1["last_case_index"],
                                               "duration_seconds": ex1["duration_seconds"],
                                               "resume_case_counts": chain}
+
+    # 25. The first job of a chain sees the planted bug with one changed field, the second only with two:
+    # both report it as the same finding.
+    pair_state = work / "proto-pair-state"
+    pair_state.mkdir(mode=0o700)
+    pair_mounts = ["-v", f"{pair_state}:/state:rw,Z"]
+    pair_bugs = []
+    for run, max_cases in ((1, "2000"), (2, "0")):
+        run_out, _run_rep, _ = _run_case(
+            f"protocol-template-chain{run}", engine, image, out_root, pair_mounts,
+            ["run", "--campaign", template, "--target-script", stand_in, "--max-cases", max_cases, "--timeout", "150",
+             "--state-dir", "/state", "--resume", "--db-pass-cases", "50"], expect_exit=0, timeout=240)
+        rec = json.loads((run_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+        require(rec["resumed"] is (run == 2), f"chain run {run}: resumed={rec['resumed']}")
+        pair_bugs.append(_planted_protocol_bug(_protocol_findings(run_out, rec), f"chain run {run}"))
+    one, two = pair_bugs
+    require(one["cases_with_other_fields"] == 0 and two["cases_with_other_fields"] == two["occurrences"],
+            f"chain: the second job did not see the bug with several changed fields only: {one} {two}")
+    require(one["partial_fingerprints"] == two["partial_fingerprints"],
+            f"chain: the planted bug changed its fingerprint: {one} {two}")
+    summary["protocol_template_chain"] = {"occurrences": [bug["occurrences"] for bug in pair_bugs]}
 
 
 def _make_writable_and_retry(_func, path, _exc_info) -> None:
