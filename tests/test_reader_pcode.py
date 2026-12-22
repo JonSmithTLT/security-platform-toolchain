@@ -388,8 +388,8 @@ def test_unknown_bases():
         10040c STORE const:1b1:4 uniq:200:8 reg:38:4
         100420 RETURN const:0:8""")
     assert [row[1:] for row in result.accesses] == [
-        (UNKNOWN, None, 8, "read", False, True), (UNKNOWN, None, 4, "write", False, True),
-        (UNKNOWN, None, 4, "write", False, True)]
+        (UNKNOWN, None, 8, "read", False, False), (UNKNOWN, None, 4, "write", False, False),
+        (UNKNOWN, None, 4, "write", False, False)]
     assert result.addresses == []
 
 
@@ -405,7 +405,7 @@ def test_plain_numbers():
     assert places(inside.addresses) == [(GLOBAL, 0x302064, False)]
     # A number that is no address in the program is neither an address nor an offset.
     outside = read(text.format("1c"))
-    assert places(outside.accesses) == [(UNKNOWN, None, True)]
+    assert places(outside.accesses) == [(UNKNOWN, None, False)]
     assert outside.addresses == []
 
 
@@ -671,7 +671,7 @@ def test_a_way_without_a_value():
     # Nothing that is known sets the register on the way past the second block.
     text = BRANCHES.format(target="100410", join="100410 reg:18:8 = MULTIEQUAL reg:18:8 reg:18:8")
     rows = read(text.replace("100400 reg:18:8 = PTRSUB reg:38:8 const:8:8", ""), 1).accesses
-    assert places(rows) == [(P0, 32, True), (UNKNOWN, None, True)]
+    assert places(rows) == [(P0, 32, True), (UNKNOWN, None, False)]
 
 
 def test_a_join_with_too_many_ways_in():
@@ -796,7 +796,7 @@ def test_too_many_places_are_unknown(count):
         f"reg:{0x100 + 8 * n:x}:8" for n in range(count)), "100604 STORE const:1b1:4 reg:18:8 const:1:4"]
     rows = places(read("\n".join(lines)).accesses)
     assert rows == ([(("result", 0x100200, 0x100400 + 8 * n), 0, True) for n in range(count)] if count == 8
-                    else [(UNKNOWN, None, True)])
+                    else [(UNKNOWN, None, False)])
 
 
 # Replies that are not whole, or hostile

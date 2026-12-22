@@ -26,7 +26,7 @@ from .wire import ProtocolError
 #   ("loaded", site)            the pointer that this instruction loads
 #   ("result", callee, site)    what this call returned; callee is None for an indirect call
 #   ("stack",)                  this function's own frame
-#   ("unknown",)                offset is None
+#   ("unknown",)                offset is None, and certain is always False
 # varying: a loop or an index adds to offset. A constant inside a 4-byte index is not seen.
 # certain: False when the reply allows another reading. True does not mean that the access always
 # happens: a pointer to one of two fields gives two certain rows.
@@ -722,7 +722,7 @@ def read(reply, memory, parameters=len(_ARGUMENTS)):
     accesses, addresses = [], []
 
     def access(op, places, width, kind):
-        accesses.extend(Access(op.site, p.base, p.offset, width, kind, p.varying, p.certain)
+        accesses.extend(Access(op.site, p.base, p.offset, width, kind, p.varying, p.certain and p.base != _UNKNOWN)
                         for p in sorted(places, key=repr))
 
     def address(op, use, places, callee=None, argument=None):
