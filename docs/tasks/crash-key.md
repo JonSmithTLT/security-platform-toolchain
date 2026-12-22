@@ -155,7 +155,8 @@ can then end without a crash while its log is full of errors. `fuzz-campaign.jso
 - Of a log over 17 MiB only parts are read: see [the reports of a log](#the-reports-of-a-log). They are in
   `raw/libfuzzer-read.log`, and `line` is the line there. `limitations` says so. If the search for errors stopped early,
   `runtime_error_count_is_minimum` is true and there can be more. If you stop a campaign, the search has 2 seconds, so
-  that the job can write its report before the container is killed.
+  that the job can write its report before the container is killed. The job then still reads the whole log once for the
+  SHA-256 in `manifest.json`. If a log can have many GB, allow more time, such as `podman stop -t 60`.
 - `crash_count`, `stop_reason` and the exit code do not change: a campaign that ran its time is `completed` and exits 0.
   The message of `job-report.json` gives the number of errors.
 - With AFL++ the count is `null`, which means "not known": AFL++ does not keep what the program prints. Replay its
