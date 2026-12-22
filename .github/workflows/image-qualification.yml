@@ -27,7 +27,7 @@ on:
       - images/eval-runner/**
       - images/intel-ingest/**
       - images/python-runtime/**
-      - images/python-wheelhouse-py311/**
+      - images/python-wheelhouse-py312/**
       - images/rag-indexer/**
       - images/result-normalizers/**
       - images/schema-validator/**
@@ -36,11 +36,15 @@ on:
       - requirements/py311/core-python.lock
       - requirements/py311/rag-light.lock
       - requirements/py311/security-research-python.lock
+      - requirements/py312-wheels.sha256
+      - requirements/py312/**
       - schemas/**
       - scripts/build_python_runtime.py
       - scripts/check_smoke_job.py
       - scripts/fetch_wheel_inputs.py
+      - scripts/fetch_wheelhouse.py
       - scripts/file_jobs.py
+      - scripts/lock_wheels.py
       - scripts/qualify_file_jobs.py
       - scripts/qualify_python_runtime.py
       - scripts/research_delivery.py
@@ -90,6 +94,6 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       - name: Build and restore both parents, then run the file jobs
         run: bash .github/ci/qualify-images.sh

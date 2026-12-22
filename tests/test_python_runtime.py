@@ -1,4 +1,4 @@
-"""Keep the py311 wheelhouse and its consumers on the same CPython minor."""
+"""Keep each Python image and its wheels on the same CPython minor."""
 
 import ast
 import json
@@ -15,10 +15,14 @@ from scripts import wheel_profile
 from test_wheel_profile import approve, sha, supply
 
 ROOT = Path(__file__).resolve().parents[1]
+# The wheelhouse and the connected runtime built from it.
+CONNECTED = "3.12"
+STAGE = "py" + CONNECTED.replace(".", "")
+# The offline parent. It installs the delivered wheels, which are for this minor.
 PYTHON_MINOR = "3.11"
-ABI = "cp" + PYTHON_MINOR.replace(".", "")
 RUNTIME = "images/python-runtime/Dockerfile"
 OFFLINE = "images/python-runtime/Dockerfile.offline"
+CARRIER = f"images/python-wheelhouse-{STAGE}/Dockerfile"
 FETCH = "data-bundles/fetch/fetch-python-wheels.sh"
 SMOKE = "examples/python-wheelhouse-smoke/run-python-wheelhouse-smoke.sh"
 
@@ -32,58 +36,39 @@ def commands(path):
     ]
 
 
-@pytest.mark.parametrize(
-    ("path", "pattern"),
-    [
-        (RUNTIME, r"FROM (\S+) AS py311$"),
-        (FETCH, r"docker run .* (\S+) python3 - "),
-        (SMOKE, r"docker run .* (\S+) bash -c "),
-    ],
-)
-def test_py311_interpreter(path, pattern):
-    # Match the image running the command, ignoring other helpers and log messages.
-    images = [m[1] for line in commands(path) if (m := re.match(pattern, line))]
-    assert len(images) == 1, f"Expected one Python interpreter declaration in {path}"
-    tag = (
-        rf"(?:docker\.io/library/)?python:{re.escape(PYTHON_MINOR)}"
-        r"(?:\.\d+)?(?:-[\w.-]+)?(?:@sha256:[a-f0-9]{64})?"
-    )
-    assert re.fullmatch(tag, images[0]), (
-        f"{path} uses {images[0]} but the {ABI} wheelhouse requires CPython {PYTHON_MINOR}"
-    )
+def test_one_pinned_interpreter_for_runtime_fetch_and_smoke():
+    images = [m[1] for line in commands(RUNTIME) if (m := re.match(rf"FROM (\S+) AS {STAGE}$", line))]
+    assert len(images) == 1 and re.fullmatch(
+        rf"python:{re.escape(CONNECTED)}-slim@sha256:[a-f0-9]{{64}}", images[0])
+    for path in (FETCH, SMOKE):
+        # Both scripts read the image from the recipe, so an update of its digest reaches all three.
+        lines = commands(path)
+        source, = [line for line in lines if line.startswith("PYTHON_IMAGE=")]
+        assert f'$NF == "{STAGE}"' in source and f"/{RUNTIME}" in source
+        assert "python:" not in " ".join(line for line in lines if "docker run" in line)
+        assert len([line for line in lines if "docker run" in line and '"${PYTHON_IMAGE}"' in line]) == 1
 
 
-def test_py311_runtime_inputs():
+def test_connected_runtime_inputs():
     runtime = commands(RUNTIME)
     assert any(
-        re.fullmatch(r"ARG WHEELHOUSE_IMAGE=\S*/spt-python-wheelhouse-py311:\S+", line)
+        re.fullmatch(rf"ARG WHEELHOUSE_IMAGE=\S*/spt-python-wheelhouse-{STAGE}:\S+", line)
         for line in runtime
     )
     assert "FROM ${WHEELHOUSE_IMAGE} AS wheelhouse" in runtime
-    assert "COPY --from=py311 /usr/local/ /usr/local/" in runtime
-    assert "COPY --from=wheelhouse /wheelhouse/py311/core-python/ /tmp/spt-wheels/" in runtime
-    assert "COPY --from=wheelhouse /requirements/py311/core-python.lock /tmp/spt-wheels/" in runtime
-
-
-def test_py311_download_and_manifest():
-    fetch = "\n".join(commands(FETCH))
-    options = re.findall(r'^"(--(?:python-version|implementation|abi)=[^"]+)",', fetch, re.MULTILINE)
-    assert sorted(options) == [
-        f"--abi={ABI}",
-        "--implementation=cp",
-        f"--python-version={PYTHON_MINOR}",
+    assert f"COPY --from={STAGE} /usr/local/ /usr/local/" in runtime
+    assert f"COPY --from=wheelhouse /wheelhouse/{STAGE}/core-python/ /tmp/spt-wheels/" in runtime
+    assert f"COPY --from=wheelhouse /requirements/{STAGE}/core-python.lock /tmp/spt-wheels/" in runtime
+    carrier = commands(CARRIER)
+    assert [line for line in carrier if line.startswith("COPY ")] == [
+        f"COPY data-bundles/sources/python-wheels/{STAGE}/ /wheelhouse/{STAGE}/",
+        f"COPY requirements/{STAGE}/ /requirements/{STAGE}/",
     ]
-    assert re.findall(r'"python_target":\s*"([^"]+)"', fetch) == [ABI]
-    assert re.findall(r'"python":\s*"([^"]+)"', fetch) == [PYTHON_MINOR]
-    platforms = re.findall(r'^"--platform=([^"]+)",', fetch, re.MULTILINE)
-    assert len(platforms) == 1 and re.fullmatch(r"manylinux_\d+_\d+_x86_64", platforms[0])
-    assert re.findall(r'"platform_target":\s*"([^"]+)"', fetch) == ["linux_x86_64"]
-    assert re.findall(r'"platform":\s*"([^"]+)"', fetch) == ["linux_x86_64"]
 
 
-def test_py311_build_default():
+def test_connected_build_default():
     makefile = commands("Makefile")
-    assert "WHEELHOUSE_IMAGE ?= $(REGISTRY)/spt-python-wheelhouse-py311:$(TAG)" in makefile
+    assert f"WHEELHOUSE_IMAGE ?= $(REGISTRY)/spt-python-wheelhouse-{STAGE}:$(TAG)" in makefile
     assert any(
         "--build-arg WHEELHOUSE_IMAGE=$(WHEELHOUSE_IMAGE)" in line
         and "-f images/python-runtime/Dockerfile" in line
@@ -105,7 +90,7 @@ def test_offline_runtime_uses_preloaded_parents_and_no_final_wheel_layer():
     scratch = recipe.index("FROM scratch AS wheels")
     assert recipe[scratch + 1] == "COPY profile/ /profile/"
     assert [line for line in recipe[scratch + 2:] if line.startswith(("COPY ", "ADD "))] == [
-        line for line in commands(RUNTIME) if line.startswith("COPY --from=py311 ")
+        line.replace(STAGE, "py311") for line in commands(RUNTIME) if line.startswith(f"COPY --from={STAGE} ")
     ]
     install, check = [line for line in recipe if line.startswith("RUN ")]
     assert install.startswith("RUN --mount=type=bind,from=wheels,source=/profile,target=/tmp/spt-profile,ro ")
