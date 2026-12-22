@@ -1,0 +1,100 @@
+{
+ "format": "reader-enum-key/1",
+ "about": "Expected answers of enum and type lookups, written by hand from the source. build.py checks every row against the compiler's debug information. An enum is named by its tag or its typedef. A member of an enum with neither starts with a dot.",
+ "programs": {
+  "en": {
+   "values": [
+    {"value": "737", "names": ["color.COLOR_VIOLET"]},
+    {"value": "5", "names": ["color.COLOR_BLUE"]},
+    {"value": "-5", "names": ["err.ERR_IO"]},
+    {"value": "0xfffffffb", "names": ["err.ERR_IO"]},
+    {"value": "0xff", "names": ["tiny_s.TS_NEG", "tiny_u.TU_HIGH"]},
+    {"value": "9", "names": ["state.ST_DONE", "state.ST_LAST"]},
+    {"value": "2", "names": ["mode.MODE_SAFE", "mode.MODE_TURBO", "perm.PERM_WRITE", "td_anon_t.TD_TWO"]},
+    {"value": "10", "names": ["Shade.SHADE_A"]},
+    {"value": "20", "names": ["SHADE.SHADE_UP_A"]},
+    {"value": "40", "names": [".ANON_X"]},
+    {"value": "0x8000000000000001", "names": ["wide.WIDE_TOP"]},
+    {"value": "77", "names": []},
+    {"value": "0x900", "names": []}
+   ],
+   "members": [
+    {"member": "ERR_AUTH", "values": {"err": "-13"}},
+    {"member": "MODE_TURBO", "values": {"mode": "2"}},
+    {"member": "PERM_RW", "values": {"perm": "3"}}
+   ],
+   "uses": [
+    {"function": "en_int", "names": ["color.COLOR_VIOLET", "err.ERR_AUTH", "err.ERR_BUSY"]},
+    {"function": "en_union", "names": ["color.COLOR_BLUE"]},
+    {"function": "en_alias", "names": ["color.COLOR_BLUE", "td_anon_t.TD_TWO", ".ANON_Y"]},
+    {"function": "en_state", "names": ["state.ST_ALIAS", "state.ST_DONE"]},
+    {"function": "en_mode_a", "names": ["mode.MODE_SAFE"]},
+    {"function": "en_mode_b", "names": ["mode.MODE_TURBO"]}
+   ],
+   "types": [
+    {"name": "msg", "kind": "struct", "size": 96},
+    {"name": "value", "kind": "union", "size": 8, "members": {"i": "int32_t", "f": "float", "raw": "char[8]", "c": "enum color"}},
+    {"name": "value_t", "kind": "typedef", "size": 8, "target": "union value"},
+    {"name": "color_alias_t", "kind": "typedef", "size": 4, "target": "enum color"},
+    {"name": "color_alias2_t", "kind": "typedef", "size": 4, "target": "color_alias_t"},
+    {"name": "port_t", "kind": "typedef", "size": 4, "target": "uint32_t"},
+    {"name": "handler_fn", "kind": "typedef", "size": 8, "target": "function *"}
+   ]
+  },
+  "en-dup": {
+   "values": [
+    {"value": "3", "names": ["subset.SB_C"]},
+    {"value": "30", "names": ["disjoint.DJ_C"]},
+    {"value": "70000", "names": ["sized.SZ_C"]},
+    {"value": "0xffffffff", "names": ["signs.SG_A", "signs.SG_C"]}
+   ],
+   "members": [
+    {"member": "SN_X", "values": {"same_names in d_a.c": "1", "same_names in d_b.c": "2"}},
+    {"member": "SG_C", "values": {"signs": "0xffffffff"}},
+    {"member": "KD_A", "values": {"kinds": "1"}}
+   ],
+   "uses": [
+    {"function": "a_same", "names": ["same_names.SN_X"]},
+    {"function": "b_same", "names": ["same_names.SN_X"]},
+    {"function": "a_signs", "names": ["signs.SG_A"]},
+    {"function": "b_signs", "names": ["signs.SG_C"]},
+    {"function": "a_local", "names": ["mode_l.LA_TWO"]},
+    {"function": "b_local", "names": ["mode_l.LB_TWO"]}
+   ],
+   "types": [
+    {"name": "kinds", "kind": "struct", "size": 4},
+    {"name": "kinds", "kind": "enum", "size": 4},
+    {"name": "sized", "kind": "enum", "size": 1},
+    {"name": "sized", "kind": "enum", "size": 4}
+   ]
+  },
+  "en-sign": {
+   "values": [
+    {"value": "0xffffffff", "names": ["s32.S_NEG", "u32.U_ALL"]},
+    {"value": "-1", "names": ["s32.S_NEG", "s64.L_NEG", "u32.U_ALL"]},
+    {"value": "0x80000000", "names": ["bits.B_C", "s32.S_MIN", "u32.U_HIGH"]}
+   ],
+   "members": [{"member": "L_BIG", "values": {"s64": "0x7fffffffffffffff"}}],
+   "uses": [
+    {"function": "s_int", "names": ["u32.U_HIGH"]},
+    {"function": "s_b", "names": ["u32.U_HIGH"]}
+   ],
+   "types": [{"name": "s64", "kind": "enum", "size": 8}]
+  },
+  "en-switch": {
+   "values": [{"value": "3", "names": ["op.OP_MUL"]}],
+   "members": [{"member": "OP_LAST", "values": {"op": "8"}}],
+   "uses": [{"function": "w_switch", "names": ["op.OP_NOP", "op.OP_MUL", "op.OP_OR"]}],
+   "types": []
+  },
+  "en-many": {
+   "values": [
+    {"value": "53", "names": ["many_0005.MANY_0005_3"]},
+    {"value": "14997", "names": ["big_one.BIG_4999", "many_1499.MANY_1499_7"]}
+   ],
+   "members": [{"member": "BIG_4999", "values": {"big_one": "14997"}}],
+   "uses": [],
+   "types": [{"name": "many_2999", "kind": "enum", "size": 4}]
+  }
+ }
+}
