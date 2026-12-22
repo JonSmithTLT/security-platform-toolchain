@@ -65,7 +65,7 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         llvm \
         llvm-devel \
         make \
-        python3.11 \
+        python3.12 \
         shadow-utils \
         strace \
         tar \
@@ -112,5 +112,5 @@ ENV HOME=/tmp/spt \
     AFL_NO_AFFINITY=1 \
     AFL_NO_UI=1
 USER 1001:1001
-ENTRYPOINT ["/usr/bin/python3.11", "-I", "-B", "/opt/spt/commands/qa_native.py"]
+ENTRYPOINT ["/usr/bin/python3.12", "-I", "-B", "/opt/spt/commands/qa_native.py"]
 CMD ["--help"]
