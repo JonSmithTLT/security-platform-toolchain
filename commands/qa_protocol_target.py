@@ -359,13 +359,27 @@ class Runner:
 
     def take_directory(self) -> None:
         """Claim the job directory. Until this is done, nothing may be written there: it can belong to another job."""
-        if not self.artifacts.is_dir() or any(self.artifacts.iterdir()):
-            raise qa_tools.QAToolError("ARTIFACTS_NOT_EMPTY", f"--artifacts-dir must be an empty directory: {self.artifacts}")
+        given = self.args.artifacts_dir
+        refused = qa_tools.QAToolError("ARTIFACTS_NOT_EMPTY", f"--artifacts-dir must be an empty directory, or not exist yet: {given}")
+        missing = not self.artifacts.exists()
+        # A symlink that leads nowhere is not a missing directory: SPT would make one wherever it points.
+        if given.is_symlink() if missing else not self.artifacts.is_dir() or any(self.artifacts.iterdir()):
+            raise refused
+        if not self.artifacts.parent.is_dir():
+            raise qa_tools.QAToolError("ARTIFACTS_PARENT_MISSING", f"The directory that holds --artifacts-dir does not exist: {given}")
         try:
             self.private.mkdir(mode=0o700)
         except FileExistsError:
             raise qa_tools.QAToolError("PRIVATE_DIR_EXISTS", f"{self.private} is there already: another command uses it, or one "
                                        "was killed and left what it knew of its target there. Look at it, then delete it") from None
+        if missing:  # only now: whoever has the private directory has the job
+            try:
+                self.artifacts.mkdir(mode=0o700)
+            except OSError as exc:
+                self.private.rmdir()
+                if isinstance(exc, FileExistsError):
+                    raise refused from None
+                raise
 
     def prepare(self, line_words: list[str]) -> None:
         """Everything that can be refused before the first container starts."""
@@ -739,7 +753,7 @@ def main(argv: list[str] | None = None) -> int:
     start = commands.add_parser("run", allow_abbrev=False, help="Run a campaign and its target container",
                                 usage="%(prog)s --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ...")
     start.add_argument("--fuzzer-image", required=True, help="The qa-protocol image, from the same SPT as this command")
-    start.add_argument("--artifacts-dir", type=Path, required=True, help="An empty directory of this host for the job's results")
+    start.add_argument("--artifacts-dir", type=Path, required=True, help="An empty directory of this host for the job's results. It is made if it does not exist")
     start.add_argument("--state-dir", type=Path, help="A directory of this host that keeps the campaign between jobs")
     start.add_argument("--workspace", type=Path, help="A directory of this host with the campaign script")
     start.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")

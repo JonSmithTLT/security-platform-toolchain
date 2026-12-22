@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -803,15 +804,53 @@ def test_a_workspace_that_reaches_the_socket_is_refused_too(bench):
     assert bench.report()["error_code"] == "FUZZER_REFUSED" and bench.left() == [] and len(bench.calls("start")) == 1
 
 
+def _only_a_file(bench):
+    bench.out.rmdir()
+    bench.out.touch()
+
+
+def _a_link_to_nothing(bench):
+    bench.out.rmdir()
+    bench.out.symlink_to(bench.base / "nowhere")
+
+
+def _no_parent(bench):
+    bench.out = bench.base / "nowhere/job"
+
+
 @pytest.mark.parametrize("prepare, code", [
-    (lambda bench: (bench.out / "old").touch(), "ARTIFACTS_NOT_EMPTY"), (lambda bench: bench.out.rmdir(), "ARTIFACTS_NOT_EMPTY"),
-    (lambda bench: bench.private.mkdir(), "PRIVATE_DIR_EXISTS"),
+    (lambda bench: (bench.out / "old").touch(), "ARTIFACTS_NOT_EMPTY"), (_only_a_file, "ARTIFACTS_NOT_EMPTY"), (_a_link_to_nothing, "ARTIFACTS_NOT_EMPTY"),
+    (_no_parent, "ARTIFACTS_PARENT_MISSING"), (lambda bench: bench.private.mkdir(), "PRIVATE_DIR_EXISTS"),
+    (lambda bench: (bench.out.rmdir(), bench.private.mkdir()), "PRIVATE_DIR_EXISTS"),
 ])
 def test_nothing_is_written_to_a_directory_that_can_be_another_jobs(bench, tmp_path, capfd, prepare, code):
     prepare(bench)
-    kept = [bench.private.exists(), *bench.base.glob("job/*")]
+    def there():
+        return sorted(path for name in ("job*", "job*/*", "nowhere*") for path in bench.base.glob(name))
+
+    kept = there()
     assert bench.run("", "--heartbeat-file", str(tmp_path / "hb")) == 1 and f"qa-protocol: {code}: " in capfd.readouterr().err
-    assert bench.calls() == [] and [bench.private.exists(), *bench.base.glob("job/*")] == kept and not (tmp_path / "hb").exists()
+    assert bench.calls() == [] and there() == kept and not (tmp_path / "hb").exists()
+
+
+def test_a_job_directory_that_does_not_exist_is_made(bench):
+    bench.out.rmdir()
+    assert bench.run("report()\n") == 0
+    assert stat.S_IMODE(bench.out.stat().st_mode) == 0o700 and (bench.out / "manifest.json").is_file() and not bench.private.exists()
+
+
+def test_a_job_directory_that_appears_meanwhile_is_not_taken(bench, monkeypatch, capfd):
+    bench.out.rmdir()
+    make = Path.mkdir
+
+    def _mkdir(path, *args, **kwargs):
+        make(path, *args, **kwargs)
+        if path == bench.private:
+            make(bench.out)
+
+    monkeypatch.setattr(Path, "mkdir", _mkdir)
+    assert bench.run("") == 1 and "qa-protocol: ARTIFACTS_NOT_EMPTY: " in capfd.readouterr().err
+    assert bench.calls() == [] and list(bench.out.iterdir()) == [] and not bench.private.exists()
 
 
 @pytest.mark.parametrize("prepare, code", [
