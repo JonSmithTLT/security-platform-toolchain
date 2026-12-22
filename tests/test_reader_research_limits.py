@@ -525,6 +525,25 @@ def test_two_lists_of_one_route_are_not_mixed(bench, sample):  # noqa: F811
     running(work, bench)
 
 
+def test_a_list_says_again_what_an_earlier_call_missed(bench, sample):  # noqa: F811
+    async def strings(call, handle, text):
+        found = await call.all_rows(handle, "search_strings", 2, search_term=".*", min_length=1)
+        assert (found.value is None) is bool(call.unfinished) and all(gap in call.unknown for gap in found.unknown)
+        return [{"address": row["address"], "text": row["value"]} for row in found.value or [] if row["value"] == text]
+
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        using(sample, strings)
+        lab.takes["search_strings"], lab.space = 11, 50 * MB
+        assert reasons(await ask(reader, [handle], "west"))[-1] == ("strings", "time_budget")
+        lab.takes.clear()
+        lab.space = 2 ** 30
+        result = await ask(reader, [handle], "west")
+        assert result["records"][0]["answer"] == "unknown" and reasons(result) == [("strings", "short_scan")]
+    bench.strings = ["north"] * 5
+    running(work, bench)
+
+
 @pytest.mark.parametrize("fits,limits,answer", [(3, [8, 4, 2, 2], "found"), (0, [8, 4, 2, 1], "unknown")])
 def test_a_list_is_read_in_smaller_pages_if_one_is_too_large(fits, limits, answer, bench, sample,
                                                              monkeypatch):  # noqa: F811
@@ -691,12 +710,60 @@ def test_a_search_with_little_disk_space_is_a_short_scan(route, bench, sample): 
     async def work(reader, lab):
         handle = await opened(reader, lab)
         using(sample, search)
-        fact = research_routes.ROUTES[route].fact
+        fact, original = research_routes.ROUTES[route].fact, lab.read
         for before, after, short in ((100 * MB, 100 * MB, False), (100 * MB - 1, 2 ** 30, True),
                                      (2 ** 30, 100 * MB - 1, True)):
-            space = [before, after]
-            lab.scans, lab.free = [4], lambda: space.pop(0) if space else before
+            async def timed(name, /, **kw):
+                # There is room at the first identity check, so only the looks around the search itself count.
+                try:
+                    return await original(name, **kw)
+                finally:
+                    lab.space = after if name == route else before
+            lab.scans, lab.read, lab.space = [4], timed, 2 ** 30
             assert reasons(await ask(reader, [handle])) == ([(fact, "short_scan")] if short else [])
+            lab.read, lab.space = original, 2 ** 30
+            assert (await reader.dispatch("close_program", {"program_id": handle}))["status"] == "ok"
+            handle = await opened(reader, lab)
+    running(work, bench)
+
+
+FULL = "java.io.IOException: No space left on device"
+
+
+@pytest.mark.parametrize("tool", ["search", "failed read", "functions", "struct_layout", "programs", "open_program"])
+def test_a_program_that_was_open_while_the_disk_was_full_stays_short_until_it_is_closed(tool, bench,
+                                                                                         sample):  # noqa: F811
+    async def search(call, handle, text):
+        if text == "failed read":
+            await call.read(handle, "disassemble_function", address="0x3000")
+        found = await call.read(handle, "search_byte_patterns", pattern="90")
+        return [{"address": row["address"], "text": text} for row in found.value["matches"]]
+
+    async def work(reader, lab):
+        first, second = await opened(reader, lab), await opened(reader, lab, SECOND)
+        using(sample, search)
+        assert reasons(await ask(reader, [first])) == []
+        lab.space, original = 0, lab.answer_disassemble_function
+        lab.answer_disassemble_function = lambda **kw: FULL
+        full = {"functions": page(first), "struct_layout": {"program_id": first, "name": "Config"}, "programs": {},
+                "open_program": selector(FLEET[2])}
+        if tool in full:
+            result = await reader.dispatch(tool, full[tool])
+            assert result["error"] is None
+        else:
+            assert (await ask(reader, [first], tool))["status"] == ("ok" if tool == "search" else "error")
+        # Ghidra's buffers stay damaged when there is room again. Nothing else in the reply would show it.
+        lab.space, lab.answer_disassemble_function = 2 ** 30, original
+        lab.answer_search_byte_patterns = lambda **kw: [{"note": "No matches found"}]
+        for handle in (first, first, second):
+            result = await ask(reader, [handle])
+            assert result["records"][0]["answer"] == "unknown" and reasons(result) == [("matches", "short_scan")]
+        for path, handle in ((FIRST, first), (SECOND, second)):
+            assert (await reader.dispatch("close_program", {"program_id": handle}))["status"] == "ok"
+            assert reasons(await ask(reader, [await opened(reader, lab, path)])) == []
+        assert not reader.past.low & {first, second}
+    bench.find_data_types = lambda program, pattern, kind, offset, limit: {
+        "program": basename(program), "data_types": [], "count": 0, "total": 0, "offset": offset, "limit": limit}
     running(work, bench)
 
 

@@ -47,7 +47,7 @@ clock = time.monotonic
 PAGE_BYTES = 24 * 1024
 # After the bridge gave up on a route, the route rests until this long after that call started.
 REST_SECONDS = 60
-# With less room than this in its temporary folder, upstream can leave out matches.
+# With less room than this in its temporary folder, upstream can leave out matches, also later.
 MIN_FREE = 100 * 1024 * 1024
 FUNCTION_PAGE = 20000
 BLOCK_PAGE = 1000
@@ -265,6 +265,17 @@ class Past:
         self.gave_up = 0
         # The most instructions that one search through the whole program has read, per handle.
         self.scans = {}
+        # The handles that were open while the disk was nearly full.
+        self.low = set()
+
+    def watch(self, upstream, opened):
+        """Remember the open programs if the disk is nearly full now.
+
+        Ghidra then cannot save its buffers of a program. After that, a search in this program can leave
+        out matches without a mark until it is closed, also when there is room again.
+        """
+        if upstream.free() < MIN_FREE:
+            self.low.update(opened)
 
 
 # An id or an address, and without a prefix perhaps a name such as add or dead.
@@ -363,18 +374,20 @@ class Call:
         if reason is not None:
             return missing(route, arguments, reason)
         start = clock()
-        searching = whole(route, arguments)
-        low = searching and self.upstream.free() < MIN_FREE
-        reply = await self.upstream.read(route, program=self.opened[handle]["program_path"], **arguments)
+        self.past.watch(self.upstream, self.opened)
+        try:
+            reply = await self.upstream.read(route, program=self.opened[handle]["program_path"], **arguments)
+        finally:
+            self.past.watch(self.upstream, self.opened)
         reasons = {gap["reason"] for gap in reply.unknown}
         if "bridge_gave_up" in reasons:
             self.past.rests[route] = start + REST_SECONDS
             self.past.gave_up += 1
             # Upstream has few workers, and nothing shows when one is free again.
             require(self.past.gave_up < 2, "BRIDGE_GAVE_UP")
-        if not searching or reply.value is None:
+        if not whole(route, arguments) or reply.value is None:
             return reply
-        short = low or self.upstream.free() < MIN_FREE
+        short = handle in self.past.low
         if route == "search_instructions" and "upstream_cap" not in reasons:
             # A full scan reads every instruction, so its count never changes.
             scanned, most = reply.value["instructions_scanned"], self.past.scans.get(handle, 0)

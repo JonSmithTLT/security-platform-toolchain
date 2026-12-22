@@ -207,6 +207,8 @@ class Reader:
 
     async def _token(self, program):
         """Read the token that moves if anything changes the open program in memory."""
+        # Every call that read a program comes here. So a disk that was full for a default tool counts too.
+        self.past.watch(self.upstream, self.opened)
         token = (await self.upstream.read("get_change_token", program=program["program_path"])).value
         require(token.get("file_version", program["revision"]) == program["revision"], "REVISION_MISMATCH")
         return token["token"]
@@ -232,6 +234,7 @@ class Reader:
         self.types.pop(program_id, None)
         self.kept.pop(program_id, None)
         self.past.scans.pop(program_id, None)
+        self.past.low.discard(program_id)
         self.tokens.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
         # Not its token: a read of a closed program would open it again.
