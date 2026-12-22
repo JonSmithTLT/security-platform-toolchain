@@ -174,16 +174,20 @@ def _signal_number(name: str) -> int:
     return int(name) if name.isdigit() else int(known or signal.SIGTERM)
 
 
-def _is_anonymous(mount: dict[str, Any]) -> bool:
-    return mount["Type"] == "volume" and re.fullmatch(r"[0-9a-f]{64}", mount.get("Name", "")) is not None
+def anonymous_volumes(facts: dict[str, Any]) -> list[str]:
+    """The volumes that the engine made up for this container. One that its line names is the user's, whatever its name."""
+    host = facts["HostConfig"]
+    named = {bind.split(":")[0] for bind in host["Binds"] or []} | {mount.get("Source") for mount in host.get("Mounts") or []}
+    return sorted(mount["Name"] for mount in facts["Mounts"] if mount["Type"] == "volume" and mount["Name"] not in named)
 
 
 def kept_data(facts: dict[str, Any]) -> list[str]:
     """What this target can hand on to the next one, by its place in the container. Nothing: each start is clean."""
+    anonymous = anonymous_volumes(facts)
     capabilities = {name.upper().removeprefix("CAP_") for name in facts["HostConfig"].get("CapAdd") or []}
     return sorted([
         *(f"{mount['Type']} at {mount['Destination']}" for mount in facts["Mounts"]
-          if mount["Type"] != "tmpfs" and mount["RW"] and not _is_anonymous(mount)),
+          if mount["Type"] != "tmpfs" and mount["RW"] and mount.get("Name") not in anonymous),
         *(f"device {device['PathInContainer']}" for device in facts["HostConfig"].get("Devices") or []),
         *(f"capability {name}" for name in capabilities & FAR_REACHING),
     ])
@@ -208,8 +212,8 @@ def output_end(container: str, path: Path) -> str:
     return "" if not proc.returncode else qa_protocol_findings.plain_text(kept.decode("utf-8", "replace"), 200)
 
 
-def remove(container: str, volumes: list[str] = []) -> None:  # noqa: B006 - never changed
-    """Remove a container and its anonymous volumes, and make sure that they are gone. EngineError otherwise."""
+def remove(container: str, volumes: list[str]) -> None:
+    """Remove a container and these volumes, which the engine made for it, and make sure of it. EngineError otherwise."""
     deadline = time.monotonic() + REMOVE_SECONDS
     while True:
         docker("rm", "-f", "-v", container, limit=REMOVE_SECONDS, ok=False)
@@ -218,8 +222,9 @@ def remove(container: str, volumes: list[str] = []) -> None:  # noqa: B006 - nev
         if time.monotonic() >= deadline:
             raise EngineError("TARGET_RESET_FAILED", f"The engine does not remove the container {container[:12]}")
         time.sleep(0.2)  # another command removes it already
-    if volumes and set(volumes) & set(docker("volume", "ls", "-q").split()):
-        raise EngineError("TARGET_RESET_FAILED", "An anonymous volume of the last target is still there")
+    left = sorted(set(volumes) & set(docker("volume", "ls", "-q").split())) if volumes else []
+    if left:  # something else removed the container without them
+        docker("volume", "rm", *left)
 
 
 def cleanup(job: str = "") -> list[str]:
@@ -254,7 +259,7 @@ def cleanup(job: str = "") -> list[str]:
                     output_end(facts["Id"], lock.parent / f"log-left-{role}.txt")
                     _add_line(lock.parent / handshake.STARTS_NAME, event="removed_after_a_kill", role=role,
                               was_running=facts["State"]["Running"], exit_code=facts["State"]["ExitCode"], oom=facts["State"]["OOMKilled"])
-                remove(facts["Id"])
+                remove(facts["Id"], anonymous_volumes(facts))
             except (ValueError, OSError) as exc:
                 left.append(f"{name}: {exc}")
                 continue
@@ -370,7 +375,7 @@ class Runner:
         wrong = check_target(facts, self.ids["holder"], self.image_id, labels, self.sockets)
         if wrong:
             raise qa_tools.QAToolError("TARGET_REFUSED", "The target container was not started: " + "; ".join(wrong))
-        self.volumes = [mount["Name"] for mount in facts["Mounts"] if _is_anonymous(mount)]
+        self.volumes = anonymous_volumes(facts)
         self.stop_signal = _signal_number(facts["Config"].get("StopSignal") or "TERM")
         kept = kept_data(facts)
         same = json.dumps([self.line.identity(), sorted(facts["Config"]["Env"] or [])], sort_keys=True)
@@ -548,13 +553,13 @@ class Runner:
                     if role == "target":
                         self.end_target(stop=True)
                     elif role in self.ids:
-                        remove(self.ids[role])
+                        remove(self.ids[role], [])
                         del self.ids[role]
                 except (ValueError, OSError) as exc:
                     left.append(f"{role}: {exc}")
             # An engine call that was given up can still have made a container.
             for container in docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}.lock={self.dir / handshake.LOCK_NAME}").split():
-                remove(container)
+                remove(container, [])
         except (ValueError, OSError) as exc:
             left.append(str(exc))
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))

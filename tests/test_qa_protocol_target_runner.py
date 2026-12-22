@@ -39,7 +39,7 @@ from pathlib import Path
 COMMANDS, HOME = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, COMMANDS)
 import qa_protocol_target_line as line
-args, C = sys.argv[3:], HOME / "containers"
+args, C, V = sys.argv[3:], HOME / "containers", HOME / "volumes"
 plan = json.loads((HOME / "plan.json").read_text())
 
 def fail(text, code=1):
@@ -66,15 +66,18 @@ def ended(name, code, **more):
         os.rename(path / "new", path / "exit")
 
 def make(options, image, command):
-    made, labels, mounts = {"Name": "x"}, {}, []
+    made, labels, mounts, binds = {"Name": "x"}, {}, [], []
     for name, value in options:
         if name == "label":
             labels.__setitem__(*value.split("=", 1))
         elif name == "volume":
             parts = value.split(":")
-            mounts.append({"Type": "bind" if parts[0].startswith("/") and len(parts) > 1 else "volume", "Source": parts[0],
-                           "Name": parts[0] if len(parts) > 1 else "f" * 64, "Destination": parts[min(1, len(parts) - 1)],
-                           "RW": parts[-1] != "ro"})
+            binds += [value] if len(parts) > 1 else []
+            parts = parts if len(parts) > 1 else [secrets.token_hex(32), *parts]
+            mounts.append({"Type": "bind", "Source": parts[0], "Destination": parts[1], "RW": parts[-1] != "ro"})
+            if not parts[0].startswith("/"):
+                mounts[-1].update(Type="volume", Name=parts[0], Source="/volumes/" + parts[0])
+                (V / parts[0]).touch()
         elif name == "mount":
             fields = dict((part + "=").split("=")[:2] for part in value.split(","))
             mounts.append({"Type": "bind", "Source": fields["source"], "Destination": fields["target"], "RW": "readonly" not in fields})
@@ -85,7 +88,7 @@ def make(options, image, command):
              "Config": {"Labels": labels, "Env": [v for n, v in options if n == "env"], "Healthcheck": {"Test": ["NONE"]}},
              "HostConfig": {"NetworkMode": made.get("network", ""), "PidMode": "", "UsernsMode": "", "IpcMode": "private",
                             "RestartPolicy": {"Name": made.get("restart", "no")}, "AutoRemove": False, "Init": "init" in made,
-                            "Privileged": False, "VolumesFrom": None, "CapAdd": None, "Devices": None}}
+                            "Privileged": False, "VolumesFrom": None, "CapAdd": None, "Devices": None, "Binds": binds}}
     if labels.get("spt.qa-target.role") == "target":
         found = merged(found, plan.get("target", {}))
     (C / ident).mkdir()
@@ -143,7 +146,10 @@ elif key == "container inspect":
 elif key == "volume inspect":
     print(json.dumps([{"Name": args[2], "Options": plan.get("volumes", {}).get(args[2])}]))
 elif key == "volume ls":
-    print("\n".join(plan.get("left_volumes", [])))
+    print("\n".join(path.name for path in V.iterdir()))
+elif key == "volume rm":
+    for name in args[2:]:
+        fail("volume is in use") if "volumes" in plan.get("stuck", []) else (V / name).unlink()
 elif args[0] == "ps":
     key, equals, value = args[-1].removeprefix("label=").partition("=")
     labels = {p.name: json.loads((p / "facts.json").read_text())["Config"]["Labels"] for p in C.iterdir()}
@@ -178,6 +184,9 @@ elif args[0] == "kill":
 elif args[0] == "rm":
     found = facts(args[-1])
     if found and found["Config"]["Labels"].get("spt.qa-target.role") not in plan.get("stuck", []):
+        for mount in found["Mounts"] if "-v" in args and "volumes" not in plan.get("stuck", []) else []:
+            if mount["Type"] == "volume" and not any(bind.startswith(mount["Name"] + ":") for bind in found["HostConfig"]["Binds"]):
+                (V / mount["Name"]).unlink()
         subprocess.run(["rm", "-rf", str(C / found["Id"])], check=True)
 elif args[0] == "compose":
     rest = args[1:]
@@ -248,6 +257,7 @@ class Bench:
     def __init__(self, base, monkeypatch):
         self.base, self.home, self.out = base, base / "docker", base / "job"
         (self.home / "containers").mkdir(parents=True)
+        (self.home / "volumes").mkdir()
         self.out.mkdir()
         self.private = base / "job.target"
         self.plan = {
@@ -493,9 +503,7 @@ except qa_tools.QAToolError as exc:
 
 
 @pytest.mark.parametrize("plan, code", [
-    ({"left_volumes": [VOLUME], "target": {"Mounts": [{"Type": "volume", "Name": VOLUME, "Source": "/x", "Destination": "/scratch", "RW": True}]}},
-     "TARGET_RESET_FAILED"),
-    ({"stuck": ["target"]}, "TARGET_RESET_FAILED"),
+    ({"stuck": ["volumes"]}, "TARGET_RESET_FAILED"), ({"stuck": ["target"]}, "TARGET_RESET_FAILED"),
 ])
 def test_a_reset_that_is_not_complete_starts_no_target(bench, monkeypatch, plan, code, capfd):
     monkeypatch.setattr(qpt, "REMOVE_SECONDS", 1)
@@ -509,11 +517,31 @@ except qa_tools.QAToolError as exc:
     assert exc.code == {code!r}, exc
     report()
 '''
-    result = bench.run(play)
+    result = bench.run(play, line=["docker", "run", "-v", "/scratch", APP])
     assert bench.report()["starts"] == 1, (bench.home / "play.log").read_text()
-    if "stuck" in plan:
+    if plan["stuck"] == ["target"]:
         assert result == 1 and [name.rsplit("-", 1)[1] for name in bench.left()] == ["target"]
         assert "are left" in capfd.readouterr().err and (bench.private / "runner/starts.jsonl").is_file()
+
+
+def test_a_target_that_something_else_removes_leaves_no_volume(bench):
+    play = '''
+import subprocess
+ask("reset", "first_start")
+subprocess.run(["docker", "rm", "-f", target().name], check=True)  # without -v
+assert "removed by something else" in until("exited")["end"]["note"]
+ask("reset", "target_died")
+ask("stop", "session_ended")
+report()
+'''
+    assert bench.run(play, line=["docker", "run", "-v", "/scratch", "-v", "data:/data", APP]) == 0, (bench.home / "play.log").read_text()
+    assert bench.report()["ends"] == {"target-died-sigkill": 1} and [path.name for path in (bench.home / "volumes").iterdir()] == ["data"]
+
+
+def test_a_volume_that_the_line_names_is_the_users_whatever_its_name(bench):
+    assert bench.run(GO_ON, line=["docker", "run", "-v", f"{VOLUME}:/data", APP]) == 0, (bench.home / "play.log").read_text()
+    assert bench.report()["starts"] == 3 and bench.report()["kept_data"] == ["volume at /data"]
+    assert [path.name for path in (bench.home / "volumes").iterdir()] == [VOLUME] and bench.calls("volume", "rm") == []
 
 
 def test_a_malformed_request_ends_the_job(bench):
@@ -750,13 +778,16 @@ def test_every_way_to_the_socket_is_found(bench, tmp_path):
 
 def test_what_can_outlive_a_target():
     def kept(*mounts, **host):
-        return qpt.kept_data({"Mounts": list(mounts), "HostConfig": host})
+        return qpt.kept_data({"Mounts": list(mounts), "HostConfig": {"Binds": ["db:/db"], **host}})
 
     assert kept({"Type": "bind", "Destination": "/etc/app", "RW": False}, {"Type": "tmpfs", "Destination": "/t", "RW": True},
                 {"Type": "volume", "Name": VOLUME, "Destination": "/scratch", "RW": True}, CapAdd=["SYS_PTRACE"]) == []
     assert kept({"Type": "bind", "Destination": "/data", "RW": True}, {"Type": "volume", "Name": "db", "Destination": "/db", "RW": True},
                 Devices=[{"PathInContainer": "/dev/sdx"}], CapAdd=["CAP_NET_ADMIN", "all"]) == [
         "bind at /data", "capability ALL", "capability NET_ADMIN", "device /dev/sdx", "volume at /db"]
+    # Compose names its volumes in another place.
+    volumes = [{"Type": "volume", "Name": name, "Destination": f"/{name[0]}", "RW": True} for name in (VOLUME, "db")]
+    assert kept(*volumes, Binds=None, Mounts=[{"Type": "volume", "Source": "db", "Target": "/d"}, {"Type": "volume", "Target": "/f"}]) == ["volume at /d"]
 
 
 def test_a_start_with_kept_data_is_not_called_clean(bench, tmp_path):
