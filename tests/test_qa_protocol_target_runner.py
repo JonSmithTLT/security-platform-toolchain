@@ -289,6 +289,8 @@ class Bench:
 @pytest.fixture
 def bench(tmp_path, monkeypatch):
     before = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    for number in before:
+        signal.signal(number, signal.SIG_DFL)  # a shell's & starts pytest with SIGINT ignored
     old_mask = os.umask(0o022)
     yield Bench(tmp_path, monkeypatch)
     shutil.rmtree(tmp_path / "docker/containers")  # ends every stand-in that still waits for one
