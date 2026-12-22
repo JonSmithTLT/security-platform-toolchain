@@ -1301,7 +1301,6 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "replay_command": f"qa-protocol run --protocol {args.protocol} --host {args.host} --port {port}",
             }
             qa_tools.write_json(normalized_dir / "protocol-campaign.json", campaign_record)
-            qa_tools.write_json(normalized_dir / SARIF_NAME, writer["tool_result_to_sarif"](tool_result))
             summary_md = "\n".join(
                 [
                     "# Protocol Fuzzing Summary",
@@ -1324,6 +1323,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 ]
             )
             (report_dir / "protocol-summary.md").write_text(summary_md, encoding="utf-8")
+            # Last, and whole or not at all: a job that ends in an error leaves no SARIF file.
+            qa_tools.write_json_atomic(normalized_dir / SARIF_NAME, writer["tool_result_to_sarif"](tool_result))
             report["campaign"] = campaign_record
             report["cancelled"] = cancelled
             report["stop_reason"] = stop_reason

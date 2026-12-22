@@ -582,7 +582,7 @@ def _results(tmp_path, run=0):
 def test_a_failure_becomes_a_finding_and_a_sarif_result(tmp_path, monkeypatch, fake_child):
     rc, report, camp, _beats = _run(tmp_path, monkeypatch, [])
     result, sarif = _results(tmp_path)
-    assert rc == 0 and report["status"] == "success"
+    assert rc == 0 and report["status"] == "success" and report["campaign"]["finding_count"] == 1
     finding, = result["findings"]
     assert result["summary"] == {"total": 1, "critical": 0, "high": 1, "medium": 0, "low": 0, "info": 0}
     assert finding["occurrences"] == 1 and finding["first_case"]["id"] == "case-0001"
@@ -618,6 +618,17 @@ def test_failures_without_matching_groups_are_an_error(tmp_path, monkeypatch, fa
     assert rc == 1 and report["error_code"] == "BOOFUZZ_FAILED" and "malformed" in report["message"]
     # A failed job has no SARIF file: an empty one would read as a clean run.
     assert sarif is None and result["status"] == "error" and camp == {} and beats[-1]["state"] == "error"
+
+
+def test_an_error_after_the_campaign_keeps_the_findings_but_leaves_no_sarif(tmp_path, monkeypatch, fake_child):
+    def _full_disk(_findings):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(qa_protocol, "_findings_markdown", _full_disk)
+    rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [])
+    result, sarif = _results(tmp_path)
+    assert rc == 1 and report["status"] == result["status"] == "error" and sarif is None
+    assert result["summary"]["total"] == len(result["findings"]) == 1
 
 
 def test_a_missing_sarif_writer_stops_the_job_before_the_campaign(tmp_path, monkeypatch, fake_child):
