@@ -85,11 +85,12 @@ _U32 = 0xFFFFFFFF
 
 FILE_HEADER, SEGMENT_START, SEGMENT_END, CASE_BEGIN, CASE_END = 1, 2, 3, 4, 5
 OPEN, OPEN_FAILED, CLOSE, SEND, RECV, IO_ERROR = 6, 7, 8, 9, 10, 11
-FAIL, ERROR, GAP, PART_END = 12, 13, 14, 15
+FAIL, ERROR, GAP, PART_END, TARGET_END = 12, 13, 14, 15, 16
 KIND_NAMES = {
     FILE_HEADER: "file-header", SEGMENT_START: "segment-start", SEGMENT_END: "segment-end",
     CASE_BEGIN: "case-begin", CASE_END: "case-end", OPEN: "open", OPEN_FAILED: "open-failed", CLOSE: "close",
     SEND: "send", RECV: "recv", IO_ERROR: "io-error", FAIL: "fail", ERROR: "error", GAP: "gap", PART_END: "part-end",
+    TARGET_END: "target-end",
 }
 # Whose traffic a record is: a case's unfuzzed message, its fuzzed message, a script callback, SPT's own probe.
 NO_TRAFFIC, PREP, FUZZ, CALLBACK, PROBE = 0, 1, 2, 3, 4
@@ -104,7 +105,9 @@ FLAG_NAMES = {
 _RAW_BODIES = {SEND, RECV, FAIL, ERROR}
 
 EXTERNAL = "external_target"
-START_REASONS = ("started_by_spt", EXTERNAL, "port_already_open", "exited_before_ready")
+# The last two are for a target container: a new one, and one with data that outlives it.
+START_REASONS = ("started_by_spt", EXTERNAL, "port_already_open", "exited_before_ready", "container_started_by_spt",
+                 "container_with_kept_data")
 
 _SEGMENT_DIR_RE = re.compile(r"seg-([0-9]{6,})")
 _PART_FILE_RE = re.compile(r"part-([0-9]{6,})\.spr")
@@ -611,7 +614,8 @@ def _check_block(block: Any, what: str) -> None:
     if not isinstance(cases, list) or len(cases) > MAX_FAILING_CASES:
         raise ValueError(f"{what} has no list of failing cases")
     for case in cases:
-        if not (isinstance(case, dict) and isinstance(case.get("id"), str) and isinstance(case.get("name"), str)):
+        if not (isinstance(case, dict) and isinstance(case.get("id"), str) and isinstance(case.get("name"), str)
+                and case.get("target_end", "later") in qa_protocol_findings.END_BASES):
             raise ValueError(f"{what} has a malformed failing case")
         error = qa_protocol_findings.evidence_error(case["evidence"]) if "evidence" in case else ""
         if error:
@@ -951,6 +955,30 @@ def case_evidence(segment: dict[str, Any], case: dict[str, Any], last: int) -> d
         "sequence_from": case["first"], "sequence": "case_only", "clean_start": segment["start"]["state"],
         "gaps": _segment_gaps(segment),
     }
+
+
+def last_sent_evidence(segment: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The reference to the last case that sent this segment's target data, up to the last record. The segment then
+    counts one more failure."""
+    if segment is None or segment["last_sent"] is None:
+        return None
+    segment["failures"] += 1
+    return case_evidence(segment, segment["last_sent"], segment["last_record"])
+
+
+def count_end(block: dict[str, Any], groups: qa_protocol_findings.FailureGroups, end: dict[str, Any],
+              evidence: dict[str, Any] | None) -> None:
+    """Count the end of a target that names no case (FailureGroups.add), in a job's counts and list of failing cases."""
+    block["failure_count"] += 1
+    if len(block["failing_cases"]) < MAX_FAILING_CASES:
+        block["failing_cases"].append(ended_case(end, evidence))
+    groups.add(qa_protocol_findings.end_text(end), None, end["last_case"], end["last_name"], evidence, end)
+
+
+def ended_case(end: dict[str, Any], evidence: dict[str, Any] | None) -> dict[str, Any]:
+    """How the list of failing cases shows a target's end that names no case: by the last case that it got."""
+    return {"id": f"case-{end['last_case']:04d}", "name": end["last_name"][:qa_protocol_findings.NAME_CHARS],
+            "target_end": end["basis"], **({"evidence": evidence} if evidence is not None else {})}
 
 
 def settle_evidence(segment: dict[str, Any], refs: list[dict[str, Any]], last: int) -> None:
@@ -1359,9 +1387,31 @@ class CampaignStore:
         if seq:
             case.update(segment=segment["id"], first=seq, part=part, offset=offset, begun=True)
 
-    def fail(self, text: Any) -> dict[str, Any] | None:
-        """Record a failed check. Returns the reference to the case's records, which case_end completes."""
-        return self._op(self._fail, text)
+    def fail(self, text: Any, end: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Record a failed check. Returns the reference to the case's records, which case_end completes.
+
+        end: the case's failure is the end of the target (qa_protocol_findings.checked_end)."""
+        return self._op(self._fail, FAIL if end is None else TARGET_END, _text_body(text) if end is None else _json_body(**end))
+
+    def target_end(self, end: dict[str, Any]) -> dict[str, Any] | None:
+        """Record the end of a target that names no case. Returns the reference to the last case that it got. Call
+        settle_end once the end is counted."""
+        return self._op(self._target_end, end)
+
+    def _target_end(self, end: dict[str, Any]) -> dict[str, Any] | None:
+        self._settle_traffic()
+        self._frame(TARGET_END, _json_body(**end))
+        return last_sent_evidence(self._segment)
+
+    def settle_end(self, ref: dict[str, Any]) -> None:
+        self._op(self._settle_last_sent, ref)
+
+    def _settle_last_sent(self, ref: dict[str, Any]) -> None:
+        segment = self._segment
+        assert segment is not None
+        self._settle_case(segment, ref)
+        # Once more: making room for the copy can have taken a part of what led to it.
+        settle_evidence(segment, [ref], segment["last_record"])
 
     def keep_case(self) -> None:
         """Say that a list names the open case as failed. Only such a case is copied and keeps what led to it:
@@ -1369,14 +1419,14 @@ class CampaignStore:
         if self._case is not None:
             self._case["keep"] = True
 
-    def _fail(self, text: Any) -> dict[str, Any] | None:
+    def _fail(self, kind: int, body: bytes) -> dict[str, Any] | None:
         case = self._case
         self._want_checkpoint = True
         if case is None:
             return None
         self._settle_traffic()
         self._before_record()
-        seq = self._frame(FAIL, _text_body(text))
+        seq = self._frame(kind, body)
         case["failed"] = True
         segment, part = self._segment, self._part
         if not case["begun"] or segment is None:
@@ -1442,14 +1492,10 @@ class CampaignStore:
 
     def _target_lost(self) -> dict[str, Any] | None:
         self._settle_traffic()
-        segment = self._segment
-        if self.error or segment is None or segment["last_sent"] is None:
+        segment, ref = self._segment, None if self.error else last_sent_evidence(self._segment)
+        if ref is None:
             return None
-        ref = case_evidence(segment, segment["last_sent"], segment["last_record"])
-        segment["failures"] += 1
-        self._settle_case(segment, ref)
-        # Once more: making room for the copy can have taken a part of what led to it.
-        settle_evidence(segment, [ref], segment["last_record"])
+        self._settle_last_sent(ref)
         return {"index": segment["last_sent"]["index"], "name": segment["last_sent"]["name"], "evidence": ref}
 
     # ---- traffic, from the connection ----
@@ -1898,6 +1944,8 @@ class _Recovery:
             case["failed_opens"] += repeated if _is_int(repeated) else 1
         elif frame.kind == FAIL and case is not None:
             self._failure(segment, part, case, frame)
+        elif frame.kind == TARGET_END:
+            self._target_end(segment, part, case, frame)
         elif frame.kind == CASE_END and case is not None:
             info = frame.info()
             next_index = info.get("next")
@@ -1923,7 +1971,26 @@ class _Recovery:
         refs = [item["evidence"] for item in [*examples, *self._job["failing_cases"]] if "evidence" in item]
         return [ref for ref in refs if ref["segment"] == segment["id"] and ref["records"][0] == case["first"]]
 
-    def _failure(self, segment: dict[str, Any], part: dict[str, Any], case: dict[str, Any], frame: Frame) -> None:
+    def _target_end(self, segment: dict[str, Any], part: dict[str, Any], case: dict[str, Any] | None, frame: Frame) -> None:
+        try:
+            end = qa_protocol_findings.checked_end(frame.info())
+        except ValueError as exc:
+            raise qa_tools.QAToolError("STATE_CORRUPT", f"Record {frame.seq} of segment {segment['id']}: {exc}") from exc
+        self._job["ended_start"] = end["start"]
+        if end["basis"] == "in_flight" and case is not None:
+            self._failure(segment, part, case, frame, end)
+        else:
+            evidence = last_sent_evidence(segment)
+            count_end(self._job, self._groups, end, evidence)
+            if evidence is not None:
+                self._settle_refs(segment, [evidence], frame.seq)
+        # It is why the connects before it failed, so the job did not also lose its target.
+        self._unsent = 0
+        if case is not None:
+            case["failed_opens"] = 0
+
+    def _failure(self, segment: dict[str, Any], part: dict[str, Any], case: dict[str, Any], frame: Frame,
+                 end: dict[str, Any] | None = None) -> None:
         refs = self._refs(segment, case)
         evidence = refs[0] if refs else case_evidence(segment, case, frame.seq)
         evidence["records"][1] = frame.seq
@@ -1937,7 +2004,8 @@ class _Recovery:
                     "id": f"case-{frame.case:04d}", "name": case["name"][:qa_protocol_findings.NAME_CHARS],
                     "evidence": evidence})
         case["failed"] = True
-        self._groups.add(frame.text(), self._job["opened"], frame.case, case["name"], evidence)
+        text = frame.text() if end is None else qa_protocol_findings.end_text(end)
+        self._groups.add(text, self._job["opened"], frame.case, case["name"], evidence, end)
 
     def _settle(self, segment: dict[str, Any], case: dict[str, Any], last: int) -> None:
         refs = self._refs(segment, case)
@@ -1970,10 +2038,9 @@ class _Recovery:
             opens = lost["connect_retries"]
         # Only a job that kept records has a segment of its own, and it is the last one then.
         segment = self.doc["segments"][-1] if job["case_file"] and self.doc["segments"] else None
-        if segment is not None and segment["last_sent"] is not None:
+        ref = last_sent_evidence(segment)
+        if segment is not None and ref is not None:
             last = segment["last_sent"]
-            ref = case_evidence(segment, last, segment["last_record"])
-            segment["failures"] += 1
             self._settle_refs(segment, [ref], segment["last_record"])
             named = {"index": last["index"], "name": last["name"], "evidence": ref}
         job["target_lost"] = {"connect_retries": opens, "last_case": named}

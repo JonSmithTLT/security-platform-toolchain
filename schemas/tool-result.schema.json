@@ -125,6 +125,25 @@
             "records": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }
           }
         },
+        "attribution": {
+          "type": "object",
+          "description": "What is known of the cause of a target's end, for a protocol target whose container SPT runs. The cases are those of the first time.",
+          "required": ["basis", "first_case", "last_case", "cases_since_start", "clean_start", "exit_code", "start"],
+          "properties": {
+            "basis": {
+              "type": "string",
+              "enum": ["in_flight", "silent", "later"],
+              "description": "in_flight: exactly one case was unanswered, and it is the likely cause. silent: several were, and the first of them or the one before it is the likely cause. later: every message was answered, so any case since the start can be the cause."
+            },
+            "first_case": { "type": "integer", "minimum": 0, "description": "The first case that can be the cause." },
+            "last_case": { "type": "integer", "minimum": 0, "description": "The last case that the target got." },
+            "cases_since_start": { "type": "integer", "minimum": 0 },
+            "clean_start": { "type": "string", "enum": ["clean", "unknown"] },
+            "answered": { "type": "boolean", "description": "The target had answered at least once since it started." },
+            "exit_code": { "type": ["integer", "null"], "minimum": 0, "description": "null when the target still ran but no longer answered." },
+            "start": { "type": "integer", "minimum": 1, "description": "Which start of the container it was. raw/target/ has what is known of it." }
+          }
+        },
         "carried_from": {
           "type": "object",
           "description": "The earlier job that found this but could not report it.",

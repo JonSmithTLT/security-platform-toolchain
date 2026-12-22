@@ -27,6 +27,7 @@
         "properties": {
           "id": { "type": "string" },
           "name": { "type": "string" },
+          "target_end": { "type": "string", "enum": ["silent", "later"], "description": "The target container ended and this was the last case that it got. The case need not be the cause: see the finding." },
           "evidence": { "$ref": "#/definitions/Evidence" }
         }
       }
@@ -105,7 +106,11 @@
           "type": ["object", "null"],
           "properties": {
             "state": { "type": "string", "enum": ["clean", "unknown"] },
-            "reason": { "type": "string", "enum": ["started_by_spt", "external_target", "port_already_open", "exited_before_ready"] }
+            "reason": {
+              "type": "string",
+              "enum": ["started_by_spt", "external_target", "port_already_open", "exited_before_ready", "container_started_by_spt", "container_with_kept_data"],
+              "description": "container_with_kept_data: SPT started a new container, but it has data that outlives it, so the start is not known to be clean."
+            }
           }
         },
         "segments": { "type": "integer", "minimum": 0 },
@@ -171,7 +176,7 @@
         "records": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2, "description": "The first and the last record of the case." },
         "sequence_from": { "type": "integer", "minimum": 1, "description": "The first record that was kept of what led to the case." },
         "sequence": { "type": "string", "enum": ["complete", "window", "case_only"], "description": "complete: every record since the segment started. window: the records just before the case. case_only: the case alone." },
-        "clean_start": { "type": "string", "enum": ["clean", "unknown"], "description": "clean only when SPT started the target process itself and saw it take the port." },
+        "clean_start": { "type": "string", "enum": ["clean", "unknown"], "description": "clean only when SPT started the target itself, saw it take the port, and knows of no data that it took over." },
         "gaps": { "type": "integer", "minimum": 0, "description": "Known gaps in the segment's records, such as the time between two jobs." },
         "file": { "type": "string", "description": "The copy in this job's artifacts, below results/protocol-fuzzing. Empty when there is none." },
         "file_sha256": { "type": "string" },

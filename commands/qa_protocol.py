@@ -220,6 +220,8 @@ def _failing_case(item: dict[str, Any]) -> dict[str, Any]:
         if error:
             raise ValueError(error)
         case["evidence"] = item["evidence"]
+    if "target_end" in item:
+        case["target_end"] = str(item["target_end"])
     return case
 
 
@@ -498,6 +500,12 @@ class _CaseTracker:
         self.interrupted_index: int | None = None
         self.forced_stop = False
         self._current_failed = False
+        # While log_fail counts the end of a target container: what is known of it (qa_protocol_findings.checked_end).
+        self._end: dict[str, Any] | None = None
+        # The last start of a target container whose end is counted.
+        self.ended_start = 0
+        # What watches the target container, when there is one (qa_protocol_watch.TargetWatch).
+        self.watch: Any = None
         # Set at the end of a session whose target no longer accepted connections.
         self.target_lost: dict[str, Any] | None = None
         # The last case that a resume need not run again, and whether the latest opened case is one of them.
@@ -534,6 +542,7 @@ class _CaseTracker:
             "case_keys": self.groups.case_keys(self.cases),
             # As it looks now. The records of a killed job say what followed.
             "target_lost": self.target_lost or (self._loss(None) if self.target_unreachable else None),
+            **({"ended_start": self.ended_start} if self.ended_start else {}),
         }
 
     def _loss(self, last_case: dict[str, Any] | None) -> dict[str, Any]:
@@ -607,17 +616,50 @@ class _CaseTracker:
         return
 
     def log_recv(self, data: Any) -> None:
-        return
+        if self.watch is not None and data:
+            self.watch.answered()
 
     def log_send(self, data: Any) -> None:
         self.current_sent = True
         self.last_sent = (self.current_index or 0, self.current_name)
+        if self.watch is not None:
+            self.watch.sent()
+
+    def target_ended(self, end: dict[str, Any]) -> None:
+        """Count the end of the target container: as a failed check of the open case if that is the one unanswered
+        case, else as one more failing case that names no message or field."""
+        text = qa_protocol_findings.end_text(end)
+        # It is why the connects before it failed.
+        self.current_connect_retries = 0
+        if end["basis"] == "in_flight":
+            self._end = end
+            try:
+                # Through boofuzz, which gives up a field after it failed a few times.
+                self.session._fuzz_data_logger.log_fail(text)
+            finally:
+                self._end, self.ended_start = None, end["start"]
+            return
+        self.counting = True
+        try:
+            evidence = self.store.target_end(end) if self.store is not None else None
+            self.failures += 1
+            if len(self.failing_ids) < MAX_FAILING_IDS:
+                case = qa_protocol_record.ended_case(end, evidence)
+                self.failing_ids.append(case["id"])
+                self.failing_cases.append(case)
+            self.groups.add(text, None, end["last_case"], end["last_name"], evidence, end)
+            self.ended_start = end["start"]
+        finally:
+            self.counting = False
+        if evidence is not None and self.store is not None:
+            self.store.settle_end(evidence)
+        self._line("TARGET", f"{text}, last case {end['last_case']}, {end['basis']}", 0)
 
     def log_fail(self, description: Any = "") -> None:
         self.counting = True
         record = 0
         try:
-            evidence = self.store.fail(description) if self.store is not None else None
+            evidence = self.store.fail(description, self._end) if self.store is not None else None
             record = evidence["records"][1] if evidence is not None else 0
             listed = False
             if not self._current_failed:
@@ -631,7 +673,8 @@ class _CaseTracker:
                     listed = True
             # By position, and without the reference when there is none: it is not part of a failure's identity.
             listed = bool(self.groups.add(description, self.cases, self.current_index or 0, self.current_name,
-                                          *([evidence] if evidence is not None else []))) or listed
+                                          *([evidence] if evidence is not None else []),
+                                          **({"end": self._end} if self._end is not None else {}))) or listed
             if listed and self.store is not None:
                 self.store.keep_case()
         finally:
