@@ -98,13 +98,14 @@ In a `.in` file, write one package name per line, with version limits if you nee
 The script refuses options, URLs, paths and `@` references, because they could change
 the index or the kind of file it accepts. It also refuses a name that ends like an
 archive, such as `.whl` or `.tar.gz`, because the resolver can read it as a path.
-Give a version cap a comment with its reason.
-The resolver already passes over releases without a usable wheel, so a missing wheel
-is not a reason.
+Give a version cap a comment with its reason. The resolver already passes over
+releases without a usable wheel, so a missing wheel is not a reason.
 
 The script fixes the resolver version, the Python patch release and a cutoff date.
 The same inputs give the same bytes, as long as PyPI still offers the same files.
-To refresh, on a connected Linux x86-64 host with Python 3.11:
+To refresh them, use a connected Linux x86-64 host with Python 3.11. The script does
+not pass proxy or certificate variables to the resolver, so the host must reach PyPI
+directly.
 
 1. Set `CUTOFF` to at least seven days ago. If a security fix is newer, name the
    package, its own cutoff and the advisory in `LATER`. The lock records both.
