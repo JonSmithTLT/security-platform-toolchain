@@ -1048,6 +1048,7 @@ def test_the_crash_triage_image_keeps_the_text_that_the_line_numbers_are_for(ins
     assert (raw / "sanitizer.log").read_bytes() == log
 
 
+@pytest.mark.skipif(not shutil.which("jq"), reason="uses the Linux image's bash and jq interface")
 @pytest.mark.parametrize("job_id", ["-x", "triage-2"])
 def test_a_crash_triage_job_ends_with_a_report(installed, tmp_path, job_id):
     # clang's UBSan: a member call on a null pointer to Delim<'"'>.
