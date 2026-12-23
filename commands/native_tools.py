@@ -448,6 +448,8 @@ def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Pat
         path = Path(directory or "/", name)
         return path.resolve() if os.path.isfile(path) and _may_have_line(path, last_line) else None
     # GCC 8 does not record where it ran. Make usually runs it in the object's folder or in one above it.
+    # Later versions can record a relative folder, with -ffile-prefix-map. Then it is known up to its start.
+    name = os.path.join(directory or "", name)
     for folder in gcda.resolve().parents:
         if not folder.is_relative_to(root):
             break

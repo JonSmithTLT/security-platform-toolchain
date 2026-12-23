@@ -73,6 +73,7 @@ def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
                     (directory, "../outside.c", "../outside.gcda", 1)) == ["src/c.c", "lib/c.c", "src/c.c", None, None]
         # A nearer file that is too short is another one.
         assert find((directory, "c.c", "lib/c.gcda", 9)) == ["c.c"]
+    assert find(("./lib", "c.c", "obj/lib/c.gcda", 1), ("./lib", "gone.c", "obj/g.gcda", 1)) == ["lib/c.c", None]
 
 
 def test_only_a_compile_database_of_this_project_is_used(tmp_path):
