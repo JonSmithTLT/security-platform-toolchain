@@ -42,9 +42,9 @@ def test_pilot_contract_and_existing_sender_examples():
 def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     plan = delivery.plan(["saved-jobs", "source-search"])
     old = plan["comparison"]
-    assert len(old["make_images"]) == len(set(old["make_images"])) == 21
+    assert len(old["make_images"]) == len(set(old["make_images"])) == 18
     assert set(old["make_images"]) == {p.parent.name for p in ROOT.glob("images/*/Dockerfile")}
-    assert old["make_prerequisites"]["ghidra-mcp"] == ["ghidra-base"]
+    assert old["make_prerequisites"]["symbolic"] == ["python-runtime"]
     assert old["make_prerequisites"]["python-runtime"] == ["base", "python-wheelhouse-image"]
     assert old["alternate_recipes"] == ["images/base/Dockerfile.rocky8",
                                         "images/c-cpp-analysis/Dockerfile.rocky8",
@@ -140,7 +140,7 @@ def test_cli_is_offline_read_only_and_deterministic(tree):
     human = cli(tree, *args)
     assert human.returncode == 0 and not human.stderr
     assert "preview only" in human.stdout
-    assert "Selected image roles: 0 | Make inventory: 21" in human.stdout
+    assert "Selected image roles: 0 | Make inventory: 18" in human.stdout
     assert "Combined media still carries all five components" in human.stdout
     assert "Requires reporting 1" in human.stdout
     assert snapshot() == before
@@ -166,8 +166,8 @@ def test_cli_does_not_fall_back_to_another_selection(args, code):
     ("Makefile", "base python-wheelhouse-py312", "other python-wheelhouse-py312"),
     ("Makefile", "base python-wheelhouse-py312", "python-wheelhouse-py312 base"),
     ("Makefile", "IMAGES     :=", "IMAGES += foo\nIMAGES     :="),
-    ("Makefile", "ghidra-mcp: ghidra-base", "ghidra-mcp: $(PARENT)"),
-    ("Makefile", "ghidra-mcp: ghidra-base", "ghidra-mcp: base\nghidra-mcp: ghidra-base"),
+    ("Makefile", "symbolic: python-runtime", "symbolic: $(PARENT)"),
+    ("Makefile", "symbolic: python-runtime", "symbolic: base\nsymbolic: python-runtime"),
     (".github/ci/qualify-frontend.sh", "playwright@sha256:", "playwright:"),
     ("scripts/collect-release-evidence.sh", "/spt-sbom:", "/spt-other:"),
 ])

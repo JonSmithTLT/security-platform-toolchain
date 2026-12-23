@@ -6,13 +6,9 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara semgrep codeql symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
-GHIDRA_VERSION ?= 12.0.4
-GHIDRA_DATE    ?= 20260303
-GHIDRA_MCP_REPO ?= https://github.com/bethington/ghidra-mcp.git
-GHIDRA_MCP_REF  ?= v5.5.0
 HONGGFUZZ_REPO ?= https://github.com/google/honggfuzz.git
 HONGGFUZZ_REF  ?= master
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
@@ -104,7 +100,7 @@ COSIGN_KEY          ?=
 REQUIRE_IMAGE_SIGNATURES ?= 0
 TOOL_CATALOG_OUT ?= artifacts/tool-catalog
 PIPELINE_FILE ?= examples/pipelines/pipeline-smoke.yaml
-PIPELINE_PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml examples/pipelines/qa-native-rocky8.yaml examples/pipelines/re-export-rag.yaml
+PIPELINE_PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml examples/pipelines/qa-native-rocky8.yaml
 PLATFORM_HANDOFF_DIR ?= artifacts/platform-handoff
 PLATFORM_HANDOFF_TAR ?= $(PLATFORM_HANDOFF_DIR)/spt-platform-handoff-$(TAG).tar
 ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
@@ -197,15 +193,6 @@ image-scanner: base ## Build spt-image-scanner (Grype)
 
 yara: base ## Build spt-yara
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-yara:$(TAG) -f images/yara/Dockerfile .
-
-ghidra-base: base ## Build spt-ghidra-base
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GHIDRA_VERSION=$(GHIDRA_VERSION) --build-arg GHIDRA_DATE=$(GHIDRA_DATE) -t $(REGISTRY)/spt-ghidra-base:$(TAG) -f images/ghidra-base/Dockerfile .
-
-ghidra-exporter: ghidra-base ## Build spt-ghidra-exporter
-	$(DOCKER_BUILD) --build-arg GHIDRA_BASE_IMAGE=$(REGISTRY)/spt-ghidra-base:$(TAG) -t $(REGISTRY)/spt-ghidra-exporter:$(TAG) -f images/ghidra-exporter/Dockerfile .
-
-ghidra-mcp: ghidra-base ## Build spt-ghidra-mcp
-	$(DOCKER_BUILD) --build-arg GHIDRA_BASE_IMAGE=$(REGISTRY)/spt-ghidra-base:$(TAG) --build-arg GHIDRA_VERSION=$(GHIDRA_VERSION) --build-arg GHIDRA_MCP_REPO=$(GHIDRA_MCP_REPO) --build-arg GHIDRA_MCP_REF=$(GHIDRA_MCP_REF) -t $(REGISTRY)/spt-ghidra-mcp:$(TAG) -f images/ghidra-mcp/Dockerfile .
 
 semgrep: base ## Build spt-semgrep
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-semgrep:$(TAG) -f images/semgrep/Dockerfile .

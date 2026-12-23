@@ -294,10 +294,6 @@ there is a concrete workflow that needs them.
   - Start a disposable Ghidra Server with a tiny saved fixture program.
   - Open it read-only through `mcp`, page the full listing and close it.
   - Assert expected fixture output, revision and a saved annotation.
-- Add `ghidra-exporter` smoke for all export modes.
-  - `GHIDRA_EXPORT_MODE=headless-basic`
-  - `GHIDRA_EXPORT_MODE=direct-script`
-  - `GHIDRA_EXPORT_MODE=mcp-scripted`
 - Validate existing Ghidra server/project workflows.
   - Record provenance difference between fresh local binary analysis and analyst-enriched server/project state.
 

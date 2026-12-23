@@ -167,7 +167,7 @@ make functional-smoke \
 ```bash
 INTERNAL_REGISTRY=registry.internal.example.com:5000
 
-for img in base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic; do
+for img in base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara semgrep codeql symbolic; do
     docker tag registry.internal/security-platform/spt-${img}:1.2.3 \
                ${INTERNAL_REGISTRY}/spt-${img}:1.2.3
     docker push ${INTERNAL_REGISTRY}/spt-${img}:1.2.3

@@ -15,7 +15,7 @@ SMOKE = (
     "harness-builder-afl", "harness-builder-libfuzzer", "fuzz-afl", "fuzz-libfuzzer",
     "protocol-fuzzing", "coverage-tools", "yara",
     "re-lightweight", "intel-ingest", "rag-indexer", "diff-impact", "dependency-review",
-    "eval-runner", "ghidra-mcp", "symbolic",
+    "eval-runner", "symbolic",
 )
 
 

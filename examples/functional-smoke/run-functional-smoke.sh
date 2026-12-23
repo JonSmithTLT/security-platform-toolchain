@@ -127,14 +127,11 @@ covered:
   osv-scanner
   image-scanner
   yara
-  ghidra-base
-  ghidra-mcp
   semgrep
   symbolic
 
 not-covered-in-functional-smoke:
   codeql
-  ghidra-exporter
 
 covered-by-file-jobs-in-python-runtime:
   normalizers (convert)
@@ -147,8 +144,7 @@ covered-by-file-jobs-in-python-runtime:
   schema-validator (validate, for every job above)
 
 notes:
-  ghidra-base is exercised indirectly through ghidra-mcp.
-  codeql and ghidra-exporter are intentionally heavier than the default functional smoke.
+  codeql is intentionally heavier than the default functional smoke.
   osv-scanner runs against a one-record fixture database, not the full OSV data.
 TXT
 }
@@ -572,20 +568,6 @@ log "The eval file job checks file content"
 file_job eval-runner eval --cases "${OUT_DIR}/eval/cases.jsonl"
 assert_contract eval-runner "${OUT_DIR}/eval-runner"
 assert_file "${OUT_DIR}/eval-runner/results/eval-runner/raw/eval-results.json"
-
-log "Ghidra MCP exposes bundled MCP runtime metadata"
-mkdir -p "${OUT_DIR}/ghidra-mcp"
-docker run --rm --network none \
-    -e JOB_ID=functional-ghidra-mcp \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e GHIDRA_MCP_MODE=smoke \
-    -v "${OUT_DIR}/ghidra-mcp:/artifacts" \
-    "$(image ghidra-mcp)"
-finalize_artifacts ghidra-mcp "${OUT_DIR}/ghidra-mcp"
-assert_contract ghidra-mcp "${OUT_DIR}/ghidra-mcp"
-assert_file "${OUT_DIR}/ghidra-mcp/results/ghidra-mcp/raw/environment.json"
-assert_file "${OUT_DIR}/ghidra-mcp/results/ghidra-mcp/raw/bridge-help.txt"
-assert_file "${OUT_DIR}/ghidra-mcp/results/ghidra-mcp/raw/python-mcp-sdk.txt"
 
 log "Symbolic image runs angr against a tiny binary"
 mkdir -p "${OUT_DIR}/symbolic"

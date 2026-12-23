@@ -16,7 +16,7 @@ file fails. An image needs a separate post-transfer check before use.
 | Which guide fits my delivery or session? | [Start with what you received](../../README.md#start-with-what-you-received) covers image archives, component deliveries, interactive readers and local application jobs |
 | How do I select files and their prerequisites? | [Component setup](../tasks/component-setup.md) and the [launcher](../../scripts/spt) read a delivery catalog. Activation selects verified files. Loading and testing a runtime are separate steps. |
 | Where do I see commands, expected results and recovery steps? | [Task guides](../tasks/) and [sample input](../../examples/) |
-| Which versions should move together? | [Version records](../../catalog/versions/) and [release input checks](../contributing/version-inputs.md) for the families covered |
+| Which versions should move together? | The [reader profile](../../catalog/versions/ghidra-reader.json) and [how to change it](../contributing/ghidra-reader.md) |
 | What builds and starts the image? | [Make](../../Makefile), [Compose](../../docker-compose.yml) and the Dockerfile and wrapper under [images](../../images/) |
 | Which behavior is shared? | [Runtime conventions](../contributing/image-runtime.md), [common helpers](../../common/) and [artifact schemas](../../schemas/) |
 | How can another tool reuse and cite records? | [Draft evidence export](../contributing/evidence-export.md) with a writer and offline verifier |

@@ -2,7 +2,8 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
-replaced by file jobs, three images replaced by `qa-native`, GitNexus's
+replaced by file jobs, three images replaced by `qa-native`, three Ghidra
+images replaced by `ghidra-reader`, GitNexus's
 removal with no replacement, Python 3.12 in the wheelhouse,
 `python-runtime` and Rocky 8 build images, and the Ghidra reader's changed
 results. A file job is a command that runs on ordinary files with CPython
@@ -217,11 +218,11 @@ The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
 
-Three example pipelines in `examples/pipelines/` are removed, because the
+Four example pipelines in `examples/pipelines/` are removed, because the
 images they ran are retired: `dependency-triage.yaml`,
-`release-validation.yaml` and `release-evidence-review.yaml`. Their
-validation step checked no files and passed. `re-export-rag.yaml` now runs
-only `ghidra-exporter`, on the file that you put in its input folder. See
+`release-validation.yaml`, `release-evidence-review.yaml` and
+`re-export-rag.yaml`. The validation step of the first three checked no files
+and passed. See
 [using file jobs alongside the image pipelines](examples/pipelines/README.md).
 
 ## Images that qa-native replaces
@@ -315,6 +316,86 @@ The example pipeline `fuzz-crash-replay.yaml` is removed. Use
 fuzzes, triages, replays and removes duplicates. `protocol-fuzzing.yaml` no
 longer has a triage step. The `--smoke` names `crash-triage`,
 `replay-runner` and `corpus-tools` of `"${jobs[@]}" validate` are removed.
+
+## Images that ghidra-reader replaces
+
+`ghidra-base`, `ghidra-exporter` and `ghidra-mcp` are no longer built. One
+Rocky Linux 8 image, `ghidra-reader`, does their work with Ghidra 12.2 and
+Java 25. The old images had Ghidra 12.0.4 and Java 21. Make and Compose have
+no target for it, and the offline image bundle does not hold it.
+[Build it and transfer it yourself](docs/tasks/ghidra-reader.md#build-and-transfer-a-candidate).
+A copy of an old image that you changed at your site keeps working. SPT no
+longer builds the images that it starts from, so keep those too.
+
+| v0.1.2 command | 1.0 command |
+|---|---|
+| `analyzeHeadless` in `spt-ghidra-base` | [Run Ghidra directly](#run-your-own-ghidra-script) in `ghidra-reader` |
+| `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=headless-basic` | `analyze FILE --output DIR` |
+| `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=direct-script` and `GHIDRA_POST_SCRIPT` | `run-script FILE --output DIR --script-dir DIR --post-script NAME.java` |
+| `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=mcp-scripted` | `export`. The old mode only checked that a port answered, and exported nothing |
+| `run-ghidra-mcp` with `GHIDRA_MCP_MODE=headless` | `headless --project-dir DIR`, for a local project only |
+| `run-ghidra-mcp` with `GHIDRA_MCP_MODE=bridge` | `bridge --url URL`, for an address on the same host only |
+| `run-ghidra-mcp` in its default `smoke` mode | `doctor` |
+
+To read programs on a Ghidra Server, use [the read-only `mcp`
+session](docs/tasks/ghidra-server.md). There is no command that writes to a
+server. The commands for local files are in
+[local Ghidra workflows](docs/tasks/ghidra-local.md).
+
+`ghidra-base` and `ghidra-exporter` could not start Ghidra as SPT built them.
+They had only a Java runtime, and Ghidra stops without a full JDK. The
+exporter still exited 0, with `status` set to `failure` in its job report.
+
+What changes for `ghidra-exporter`:
+
+- Name one file. The old image also took a folder and used the first
+  executable file in it.
+- The analysis limit is 300 seconds, not 120. Set it with `--timeout-seconds`.
+- A failed run exits 1. A script that fails is the exception: see below.
+- Results are directly in the output folder, not in
+  `results/ghidra-exporter/`. Ghidra's log is `raw/analyzeHeadless.log`.
+
+### Run your own Ghidra script
+
+`run-script` takes one Java script from your folder. Any script works. There
+is no fixed list. Let the script write its files to a path that you pass with
+`--script-arg`:
+
+```bash
+mkdir out
+docker run --rm --pull=never --network=none --read-only --user "$(id -u):$(id -g)" \
+    --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
+    -v "$PWD/sample:/sample:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/out:/artifacts" \
+    "$image" run-script /sample/program --output /artifacts \
+    --script-dir /scripts --post-script ListFns.java --script-arg /artifacts/functions.txt
+grep 'SCRIPT ERROR' out/raw/analyzeHeadless.log
+```
+
+**Check the log.** Ghidra ends normally when a script fails, so `run-script`
+exits 0 and reports success. The `grep` must print nothing.
+
+`run-script` copies only the named script. It cannot use a second class file
+from your folder, run a script before the analysis, run several scripts, or
+pass an argument that starts with `-`. For those, start Ghidra directly:
+
+```bash
+docker run --rm --pull=never --network=none --read-only --user "$(id -u):$(id -g)" \
+    --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
+    -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp \
+    -v "$PWD/sample:/sample:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/out:/artifacts" \
+    --entrypoint /opt/ghidra/support/analyzeHeadless \
+    "$image" /tmp project -import /sample/program -scriptPath /scripts \
+    -preScript Before.java -postScript ListFns.java /artifacts/functions.txt -deleteProject
+```
+
+This way writes no SPT reports. With rootless Podman, use `podman` and
+`--userns=keep-id:uid=1001,gid=1001` in place of `docker` and `--user`, and
+add `,Z` to each `-v`.
+
+- **Python scripts do not run** in either way, although `run-script` accepts
+  a `.py` name. They need PyGhidra, which the image does not have. The old
+  images could not run them either. Rewrite them in Java.
+- A script can need a change for Ghidra 12.2.
 
 ## Replay results
 

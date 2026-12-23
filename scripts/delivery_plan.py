@@ -14,7 +14,7 @@ MAKE_IMAGES = tuple("""
     base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime
     c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing
     sbom osv-scanner secrets image-scanner yara
-    ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
+    semgrep codeql symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 ALTERNATES = (
@@ -112,7 +112,7 @@ def comparison(root):
         if name not in MAKE_IMAGES:
             continue
         deps = line.partition("#")[0].split()
-        if name in prerequisites or set(deps) - {"base", "ghidra-base", "python-runtime", "python-wheelhouse-image"}:
+        if name in prerequisites or set(deps) - {"base", "python-runtime", "python-wheelhouse-image"}:
             raise PlanError("INVENTORY_DRIFT", f"Review the single literal {name} rule in Makefile.")
         prerequisites[name] = deps
     if set(prerequisites) != set(MAKE_IMAGES):

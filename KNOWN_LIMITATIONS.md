@@ -41,20 +41,17 @@ distribution.
 
 ## Ghidra
 
-- `ghidra-exporter` supports mode-based wrappers for headless and MCP-scripted
-  workflows, but slow/full binary analysis is not part of the default functional
-  smoke.
-- Superseded for saved-program reads: `ghidra-mcp` smoke validates runtime and
-  installed MCP metadata. It does not validate a full analyst session against a
-  production Ghidra server.
-  - The opt-in [Ghidra reader](docs/tasks/ghidra-reader.md) replaces it for
-    reading saved programs.
-  - The [reader qualification job](docs/ci.md#reader-qualification) loads the
-    image into an empty store and imports a local example. It opens no MCP
-    session and connects to no Ghidra Server.
-  - Offline tests use a simulated upstream, not a real Ghidra Server. Server
-    compatibility needs [separate acceptance](docs/contributing/ghidra-reader.md#acceptance-before-switching).
-- Ghidra version changes require rebuilding/tagging the affected Ghidra images.
+- The `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images are removed. The
+  [Ghidra reader](docs/tasks/ghidra-reader.md) replaces them. See
+  [the migration guide](MIGRATING-1.0.md#images-that-ghidra-reader-replaces).
+- `run-script` reports success when the script fails, because Ghidra ends
+  normally. Look for `SCRIPT ERROR` in `raw/analyzeHeadless.log`.
+- Python scripts do not run. They need PyGhidra, which the image does not have.
+- The [reader qualification job](docs/ci.md#reader-qualification) loads the
+  image into an empty store and imports a local example. It opens no MCP
+  session and connects to no Ghidra Server.
+- Offline tests use a simulated upstream, not a real Ghidra Server. Server
+  compatibility needs [separate acceptance](docs/contributing/ghidra-reader.md#acceptance-before-switching).
 
 ## OSV Offline Matching
 
