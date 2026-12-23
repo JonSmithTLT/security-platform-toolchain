@@ -12,12 +12,12 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import importlib.util
-import ipaddress
 import json
 import os
 import platform
 import re
 import runpy
+import shlex
 import shutil
 import signal
 import socket
@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,10 @@ import qa_protocol_hangs  # noqa: E402
 from qa_protocol_handshake import HANG_SKIP  # noqa: E402
 import qa_protocol_record  # noqa: E402
 import qa_protocol_replay  # noqa: E402
+import qa_protocol_state  # noqa: E402
+import qa_protocol_transport  # noqa: E402
 import qa_protocol_watch  # noqa: E402
+from qa_protocol_transport import TCP, TRANSPORTS, Transport, is_loopback_host  # noqa: E402
 import qa_tools  # noqa: E402
 
 BUILTIN_PROTOCOL_EXAMPLES = ROOT / "examples/qa/protocol"
@@ -77,6 +81,8 @@ SESSION_STOP_GRACE_SECONDS = 10.0
 # It stays below the 5-second grace qa_tools.run_managed gives a cancelled child.
 STOP_FORCE_SECONDS = 3.0
 PROGRESS_INTERVAL_SECONDS = 1.0
+# A stop this close to the end of the time budget is that of the budget: the session starts a little after it.
+BUDGET_END_SECONDS = 2.0
 # boofuzz's own words, logged as info, each time it cannot connect to the target and retries.
 DEFAULT_CONN_RETRY_TEXT = "Cannot connect to target; retrying."
 # boofuzz logs this error when a KeyboardInterrupt (a forced stop) ends its main loop.
@@ -128,39 +134,33 @@ def _os_release() -> str:
     return values.get("PRETTY_NAME") or values.get("NAME") or platform.platform()
 
 
-def is_loopback_host(host: str) -> bool:
-    cleaned = host.strip().lower()
-    if cleaned == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(cleaned).is_loopback
-    except ValueError:
-        return False
-
-
-def _pick_free_port(host: str) -> int:
+def _pick_free_port(host: str, transport: Transport = TCP) -> int:
     family = socket.AF_INET6 if ":" in host and host != "localhost" else socket.AF_INET
     bind_host = "127.0.0.1" if host.strip().lower() == "localhost" else host
-    with socket.socket(family, socket.SOCK_STREAM) as sock:
+    with socket.socket(family, socket.SOCK_DGRAM if transport.name == "udp" else socket.SOCK_STREAM) as sock:
         sock.bind((bind_host, 0))
         return int(sock.getsockname()[1])
 
 
-def _wait_for_tcp(host: str, port: int, timeout: float = 10.0) -> bool:
+def _wait_for_port(host: str, port: int, timeout: float = 10.0, transport: Transport = TCP) -> str:
+    """Empty once the target can be reached, else why it cannot."""
     deadline = time.monotonic() + timeout
+    problem: OSError | None = None
     while time.monotonic() < deadline:
         try:
-            with socket.create_connection((host, port), timeout=0.25):
-                return True
-        except OSError:
+            transport.check(host, port, 0.25)
+            return ""
+        except OSError as exc:
+            problem = exc
             time.sleep(0.1)
-    return False
+    return transport.problem(problem, port) or "nothing answered there"
 
 
-def _port_answers(host: str, port: int) -> bool:
+def _port_answers(host: str, port: int, transport: Transport) -> bool:
     try:
-        with socket.create_connection((host, port), timeout=0.25):
-            return True
+        # Whether something else has the port already. Of a TLS server this does not need the handshake.
+        (transport if transport.name == "udp" else TCP).check(host, port, 0.25)
+        return True
     except OSError:
         return False
 
@@ -366,7 +366,7 @@ def _sarif_writer() -> dict[str, Any]:
     return runpy.run_path(str(SARIF_WRITER))
 
 
-def _start_pcap(host: str, port: int, pcap_path: Path, err_log: Path) -> subprocess.Popen[bytes] | None:
+def _start_pcap(host: str, port: int, pcap_path: Path, err_log: Path, transport: Transport) -> subprocess.Popen[bytes] | None:
     tcpdump = shutil.which("tcpdump")
     if not tcpdump:
         err_log.write_text("tcpdump not installed\n", encoding="utf-8")
@@ -375,7 +375,7 @@ def _start_pcap(host: str, port: int, pcap_path: Path, err_log: Path) -> subproc
     err_fh = err_log.open("wb")
     try:
         proc = subprocess.Popen(
-            [tcpdump, "-i", iface, "-U", "-w", str(pcap_path), f"tcp port {port}"],
+            [tcpdump, "-i", iface, "-U", "-w", str(pcap_path), f"{'udp' if transport.name == 'udp' else 'tcp'} port {port}"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=err_fh,
@@ -416,14 +416,17 @@ class CampaignError(Exception):
 class CampaignContext:
     """What define_campaign(session, ctx) learns about the run. Read-only by convention."""
 
-    def __init__(self, *, host: str, port: int, protocol: str, mode: str) -> None:
+    def __init__(self, *, host: str, port: int, protocol: str, mode: str, transport: str = "tcp") -> None:
         self.host = host
         self.port = port
         self.protocol = protocol
         self.mode = mode
+        # tcp, udp or tls. Over UDP, a message without an answer is normal for many servers.
+        self.transport = transport
 
     def __repr__(self) -> str:
-        return f"CampaignContext(host={self.host!r}, port={self.port}, protocol={self.protocol!r}, mode={self.mode!r})"
+        return (f"CampaignContext(host={self.host!r}, port={self.port}, protocol={self.protocol!r}, mode={self.mode!r}, "
+                f"transport={self.transport!r})")
 
 
 class _LogBudget:
@@ -661,7 +664,8 @@ class _CaseTracker:
                 self.failing_ids.append(case["id"])
                 self.failing_cases.append(case)
             self.groups.add(text, None, end["last_case"], end["last_name"], evidence, end)
-            self.ended_start = end["start"]
+            if not end["rule_id"].startswith(qa_protocol_findings.STATE_RULES):  # that target still runs
+                self.ended_start = end["start"]
         finally:
             self.counting = False
         if evidence is not None and self.store is not None:
@@ -788,6 +792,17 @@ def _load_campaign(path: Path) -> Any:
     return module
 
 
+def _target_gone(connection: Any, stopped_after: float | None, budget: float) -> bool:
+    """Whether a UDP target ended, for the end of a session: no later connection tells whether the last case did it.
+
+    stopped_after: when the session was told to stop. Before its budget was used up that was a person, whose Ctrl-C can have
+    ended the target too. Then only a refused message counts.
+    """
+    if not isinstance(connection, qa_protocol_transport.UDPConnection):
+        return False
+    return connection.refused if stopped_after is not None and stopped_after < budget - BUDGET_END_SECONDS else connection.gone()
+
+
 def _request_session_stop(session: Any, index_start: int) -> None:
     """Make boofuzz stop after the case in flight (boofuzz 0.4.2 has no stop control of its own).
 
@@ -799,6 +814,45 @@ def _request_session_stop(session: Any, index_start: int) -> None:
     session._index_end = max(index_start, current)
     session.restart_timeout = 1e-6
     session.restart_sleep_time = 0
+
+
+class _NoLog:
+    """In the place of boofuzz's loggers while SPT sends the campaign's own messages: they are no case."""
+
+    def __getattr__(self, name: str) -> Any:
+        return lambda *_args, **_kwargs: None
+
+
+def _normal_messages(session: Any, boofuzz: Any) -> Iterator[tuple[str, Callable[[], None]]]:
+    """Each message of the campaign with nothing in it changed: (its path, what sends it and those that lead to it)."""
+    from boofuzz.mutation_context import MutationContext  # noqa: PLC0415 - only the session child needs boofuzz
+
+    def _sender(path: list[Any]) -> Callable[[], None]:
+        def _send() -> None:
+            target, logger = session.targets[0], session._fuzz_data_logger
+            quiet = _NoLog()
+            session._fuzz_data_logger = quiet
+            target.set_fuzz_data_logger(quiet)
+            try:
+                target.open()
+                session._pre_send(target)  # as before each case: it can hold a login
+                context = MutationContext(message_path=path, mutations={})
+                for edge in path:
+                    node = session.nodes[edge.dst]
+                    context.protocol_session = boofuzz.ProtocolSession(previous_message=session.nodes[edge.src], current_message=node)
+                    data = session._callback_current_node(node=node, edge=edge, test_case_context=context.protocol_session)
+                    session.transmit_normal(target, node, edge, callback_data=data, mutation_context=context)
+            except Exception:  # noqa: BLE001 - only what it does to the target counts here, and the state checks ask for that
+                pass
+            finally:
+                target.close()
+                session._fuzz_data_logger = logger
+                target.set_fuzz_data_logger(logger)
+
+        return _send
+
+    for path in session._iterate_protocol_message_paths():
+        yield session._message_path_to_str(path), _sender(list(path))
 
 
 def _watch_connection_failures(session: Any, boofuzz: Any, lost: dict[str, bool]) -> None:
@@ -870,6 +924,7 @@ def run_session_child(args: argparse.Namespace) -> int:
         "log_truncated": False,
     }
     stop = {"requested": False, "forced": False}
+    began, stopped_after = time.monotonic(), None  # type: float, float | None
     lost = {"connection": False}
     holder: dict[str, Any] = {}
     store: qa_protocol_record.CampaignStore | None = None
@@ -889,10 +944,11 @@ def run_session_child(args: argparse.Namespace) -> int:
         raise KeyboardInterrupt
 
     def _on_stop(_signum: int, _frame: Any) -> None:
+        nonlocal stopped_after
         if stop["requested"]:
             _force_stop()  # a second signal: stop now
             return  # only when a failure is being counted: the retry is already set
-        stop["requested"] = True
+        stop["requested"], stopped_after = True, time.monotonic() - began
         if "session" in holder:
             _request_session_stop(holder["session"], index_start)
         signal.signal(signal.SIGALRM, _force_stop)
@@ -910,6 +966,7 @@ def run_session_child(args: argparse.Namespace) -> int:
         qa_protocol_record.stop_with_parent(args.parent_pid)
     tracker: Any = None
     session: Any = None
+    connection: Any = None
     try:
         try:
             # The run command checks this too; session-child can also be started directly.
@@ -937,6 +994,13 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if not 0 < value <= MAX_CONNECTION_TIMEOUT:
                     raise CampaignError("CAMPAIGN_OPTION_INVALID",
                                         f"CONNECTION_OPTIONS[{key!r}] must be above 0 and at most {MAX_CONNECTION_TIMEOUT}")
+            try:
+                checks = qa_protocol_state.checked(getattr(module, "STATE_CHECKS", None))
+            except ValueError as exc:
+                raise CampaignError("CAMPAIGN_OPTION_INVALID", str(exc)) from exc
+            if checks and session_options.get("reuse_target_connection"):
+                raise CampaignError("CAMPAIGN_OPTION_INVALID", "STATE_CHECKS need connections of their own, so they do not work with "
+                                    "SESSION_OPTIONS reuse_target_connection")
             known: list[str] = []
             if args.known_failures is not None:
                 try:
@@ -957,8 +1021,9 @@ def run_session_child(args: argparse.Namespace) -> int:
                 sys.stdout, out_dir / PROGRESS_NAME, index_start, groups, store
             )
             holder["tracker"] = tracker
-            connection = boofuzz.TCPSocketConnection(
-                args.host, args.port, **{**DEFAULT_CONNECTION_SETTINGS, **connection_options}
+            transport = Transport(args.transport, args.tls_server_name)
+            connection = qa_protocol_transport.connection(
+                boofuzz, transport, args.host, args.port, {**DEFAULT_CONNECTION_SETTINGS, **connection_options}
             )
             settings: dict[str, Any] = {**DEFAULT_SESSION_SETTINGS, **session_options}
             settings.update(
@@ -984,7 +1049,8 @@ def run_session_child(args: argparse.Namespace) -> int:
 
             session.fuzz = _no_fuzz
             try:
-                hook(session, CampaignContext(host=args.host, port=args.port, protocol=args.protocol, mode=args.mode))
+                hook(session, CampaignContext(host=args.host, port=args.port, protocol=args.protocol, mode=args.mode,
+                                              transport=args.transport))
             except CampaignError:
                 raise
             except Exception as exc:  # noqa: BLE001 - any error in the operator's script is reported
@@ -1000,10 +1066,14 @@ def run_session_child(args: argparse.Namespace) -> int:
             if not getattr(session, "edges", None):
                 raise CampaignError("CAMPAIGN_EMPTY",
                                     f"{CAMPAIGN_HOOK} added no messages: call session.connect(s_get(...))")
-            if args.target_container is not None:
+            if checks and args.target_container is None:
+                summary["state_checks"] = {"active": False, "messages_untried": 0, "checks": {}}
+            elif args.target_container is not None:
                 qa_protocol_watch.TargetWatch(
-                    qa_protocol_watch.TargetClient(args.target_container), tracker, session, store, args.port,
-                    lambda: stop["requested"]).install()
+                    qa_protocol_watch.TargetClient(args.target_container, transport), tracker, session, store, args.port,
+                    lambda: stop["requested"], qa_protocol_state.Checks(
+                        checks, args.port, connection_options.get("recv_timeout", DEFAULT_CONNECTION_SETTINGS["recv_timeout"]),
+                        store if store is not None and store.recording else None, out_dir, transport) if checks else None).install()
             _watch_connection_failures(session, boofuzz, lost)
             if store is not None and not stop["requested"]:
                 store.facts = tracker.state_facts
@@ -1014,12 +1084,21 @@ def run_session_child(args: argparse.Namespace) -> int:
                 except qa_tools.QAToolError as exc:
                     raise CampaignError(exc.code, str(exc)) from exc
             if not stop["requested"]:
+                if tracker.watch is not None:
+                    try:
+                        tracker.watch.begin(_normal_messages(session, boofuzz), qa_protocol_state.NORMAL_SHARE * args.timeout)
+                    except qa_tools.QAToolError as exc:
+                        raise CampaignError(exc.code, str(exc)) from exc
                 print(f"--- fuzzing from case {index_start} to {index_end or 'the end'} ---", flush=True)
                 fuzzing_since = time.monotonic()
                 try:
                     session.fuzz()
+                    if tracker.watch is not None and not stop["requested"]:
+                        tracker.watch.finish(False)
                 except KeyboardInterrupt:
                     stop["requested"] = True
+                except qa_protocol_transport.UnusableTargetError as exc:
+                    raise CampaignError("TARGET_UNUSABLE", f"No {transport.name} connection to {args.host}:{args.port} is possible: {exc}") from exc
                 except qa_tools.QAToolError as exc:
                     # Only SPT's own text: the target container could not be replaced.
                     raise CampaignError(exc.code, str(exc)) from exc
@@ -1045,7 +1124,11 @@ def run_session_child(args: argparse.Namespace) -> int:
             signal.signal(signal.SIGALRM, prev_alrm)
         if tracker is not None and tracker.case_open:
             tracker.end_case()
-        if tracker is not None and (tracker.target_unreachable or lost["connection"]):
+        if summary["status"] == "ok" and stop["requested"] and tracker is not None and tracker.watch is not None:
+            tracker.watch.finish(True)
+        # A watch knows more.
+        if tracker is not None and (tracker.target_unreachable or lost["connection"]
+                                    or (tracker.watch is None and _target_gone(connection, stopped_after, args.timeout))):
             tracker.lose_target()
         if store is not None:
             store.finish()
@@ -1073,6 +1156,9 @@ def run_session_child(args: argparse.Namespace) -> int:
             if tracker.watch is not None:
                 summary.update(ended_start=tracker.ended_start, target_seen=tracker.watch.seen(),
                                cases_skipped=tracker.watch.cases_skipped)
+                if tracker.watch.checks is not None:
+                    summary["state_checks"] = {"active": True, "messages_untried": tracker.watch.checks.messages_untried,
+                                               "checks": tracker.watch.checks.facts}
                 if tracker.watch.hangs is not None:
                     summary["hangs"] = tracker.watch.hangs.export()
             tracker.write_progress(force=True)
@@ -1118,17 +1204,21 @@ def _session_child_command(
     record_plan: Path | None = None,
     parent_pid: int = 0,
     target_container: Path | None = None,
+    transport: Transport = TCP,
+    timeout: int = 45,
 ) -> list[str]:
     return [
         sys.executable, "-I", "-B", str(Path(__file__).resolve()), "session-child",
         "--campaign", str(campaign), "--host", host, "--port", str(port), "--protocol", protocol,
-        "--mode", mode, "--out", str(out_dir), "--index-start", str(index_start),
+        "--transport", transport.name, "--mode", mode, "--out", str(out_dir), "--index-start", str(index_start),
         "--max-cases", str(max_cases), "--db-pass-cases", str(db_pass_cases), "--log-max-bytes", str(log_max_bytes),
+        *([f"--tls-server-name={transport.server_name}"] if transport.server_name else []),
         *(["--allow-non-loopback"] if allow_non_loopback else []),
         *(["--known-failures", str(known_failures)] if known_failures is not None else []),
         *(["--record-plan", str(record_plan)] if record_plan is not None else []),
         *(["--parent-pid", str(parent_pid)] if parent_pid else []),
         *(["--target-container", str(target_container)] if target_container is not None else []),
+        "--timeout", str(timeout),
     ]
 
 
@@ -1150,7 +1240,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run = subparsers.add_parser("run", help="Run a Boofuzz protocol QA campaign")
     run.add_argument("--protocol", default="spt-line")
     run.add_argument("--host", default="127.0.0.1")
-    run.add_argument("--port", type=int, default=0, help="Target TCP port (0 picks an ephemeral port)")
+    run.add_argument("--port", type=int, default=0, help="Target port (0 picks an ephemeral port)")
     run.add_argument("--allow-non-loopback", action="store_true", help="Explicitly allow non-loopback target hosts")
     run.add_argument("--builtin-benign", action="store_true", help="Run built-in benign TCP target + Boofuzz campaign")
     run.add_argument("--mode", choices=["fault", "clean"], default="fault",
@@ -1167,6 +1257,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                      help="Keep only this many passing cases before each failure in the boofuzz DB (0 keeps all)")
     run.add_argument("--log-max-bytes", type=int, default=DEFAULT_LOG_MAX_BYTES,
                      help="Cap on the campaign's own log (raw/boofuzz.log), in characters")
+    run.add_argument("--transport", choices=TRANSPORTS, default="tcp",
+                     help="How the target is reached. tls: the messages go inside a TLS connection (default tcp)")
+    run.add_argument("--tls-server-name", default="", metavar="NAME", help="The server name that TLS asks for (SNI; default: none)")
     run.add_argument("--pcap", action="store_true", help="Attempt optional loopback pcap capture")
     run.add_argument("--require-pcap", action="store_true", help="Fail if pcap capture is unavailable")
     run.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
@@ -1197,6 +1290,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     replay.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
     replay.add_argument("--port", type=int, required=True, help=argparse.SUPPRESS)
     replay.add_argument("--protocol", required=True, help=argparse.SUPPRESS)
+    replay.add_argument("--transport", choices=TRANSPORTS, default="tcp", help=argparse.SUPPRESS)
+    replay.add_argument("--tls-server-name", default="", help=argparse.SUPPRESS)
     for option in ("--from-job", "--target-container"):
         replay.add_argument(option, type=Path, required=True, help=argparse.SUPPRESS)
     for option in ("--from-state-dir", "--heartbeat-file"):
@@ -1210,6 +1305,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--host", required=True)
     child.add_argument("--port", type=int, required=True)
     child.add_argument("--protocol", default="spt-line")
+    child.add_argument("--transport", choices=TRANSPORTS, default="tcp")
+    child.add_argument("--tls-server-name", default="")
     child.add_argument("--mode", default="fault")
     child.add_argument("--out", type=Path, required=True)
     child.add_argument("--index-start", type=int, default=1)
@@ -1221,6 +1318,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--record-plan", type=Path, default=None)
     child.add_argument("--parent-pid", type=int, default=0)
     child.add_argument("--target-container", type=Path, default=None)
+    child.add_argument("--timeout", type=int, default=45, help="The time budget of the campaign. The session does not end itself")
 
     records = subparsers.add_parser("records", help="List the traffic records of one .spr file as JSON lines",
                                     allow_abbrev=False)
@@ -1294,6 +1392,10 @@ def _validate_run_args(args: argparse.Namespace) -> None:
             "LOCAL_TARGET_ONLY",
             f"Refusing non-loopback host {args.host!r} without --allow-non-loopback",
         )
+    if args.transport != "tcp" and args.builtin_benign:
+        raise qa_tools.QAToolError("TRANSPORT_CONFLICT", "--builtin-benign has a TCP target. Leave out --transport")
+    if args.tls_server_name and args.transport != "tls":
+        raise qa_tools.QAToolError("TRANSPORT_CONFLICT", "--tls-server-name needs --transport tls")
     if args.target_container is not None:
         refused = [option for option, used in (
             ("--host", args.host != qa_protocol_watch.HOST), ("--port 0", not args.port),
@@ -1357,7 +1459,7 @@ class _JobHeartbeat:
 
 
 def _target_start(target_script: Path | None, port: int, *, was_open: bool = False, exited: bool = False,
-                  ready_at: str = "") -> dict[str, Any]:
+                  ready_at: str = "", transport: Transport = TCP) -> dict[str, Any]:
     """What a segment says about the start of its target. Clean only when SPT saw a new process take the port."""
     reason = (qa_protocol_record.EXTERNAL if target_script is None else "port_already_open" if was_open
               else "exited_before_ready" if exited else "started_by_spt")
@@ -1367,7 +1469,7 @@ def _target_start(target_script: Path | None, port: int, *, was_open: bool = Fal
         "port": port,
         "at": qa_tools.utc_now(),
         "target_sha256": qa_tools.hash_regular_file(target_script) if target_script is not None else "",
-        "probes": [{"purpose": "ready", "at": ready_at}] if ready_at else [],
+        "probes": transport.probes(ready_at) if ready_at else [],
     }
 
 
@@ -1562,7 +1664,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
         recorded: dict[str, Any] = {}
         state_ended = False
         # The target container, when the host command runs one, and how it ended after the session.
-        container = qa_protocol_watch.TargetClient(args.target_container) if args.target_container is not None else None
+        transport = Transport(args.transport, args.tls_server_name)
+        container = qa_protocol_watch.TargetClient(args.target_container, transport) if args.target_container is not None else None
         last_end: dict[str, Any] | None = None
 
         try:
@@ -1583,14 +1686,15 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             script_sha256 = qa_tools.hash_regular_file(campaign_script)
 
             if not 0 <= args.port <= 65535:
-                raise qa_tools.QAToolError("BAD_PORT", f"Invalid TCP port: {args.port}")
+                raise qa_tools.QAToolError("BAD_PORT", f"Invalid port: {args.port}")
 
             # Everything that gives a case number its meaning, or the target its identity. Python without its patch
             # level: a rebuilt image must be able to go on with a campaign.
             identity = {
                 "protocol": args.protocol, "mode": args.mode, "script_sha256": script_sha256,
                 "boofuzz_version": _pkg_version("boofuzz"), "python": ".".join(platform.python_version_tuple()[:2]),
-                "transport": "tcp", "host": args.host, "port": args.port, "numbering": CASE_NUMBERING,
+                "transport": transport.name, "host": args.host, "port": args.port, "numbering": CASE_NUMBERING,
+                **({"tls_server_name": transport.server_name} if transport.server_name else {}),
             }
             if container is not None:
                 facts = container.state()["container"]
@@ -1619,7 +1723,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
             hb.emit("starting")
 
-            port = args.port if args.port else _pick_free_port(args.host)
+            port = args.port if args.port else _pick_free_port(args.host, transport)
             if not already_exhausted:
                 state.check_room(external=target_script is None and container is None)
                 if state.active:
@@ -1634,7 +1738,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             target_log = raw_dir / "target.log"
             if target_script is not None and not already_exhausted:
                 target_env = qa_tools.clean_env(raw_dir)
-                was_open = _port_answers(args.host, port)
+                was_open = _port_answers(args.host, port, transport)
                 with target_log.open("wb") as target_fh:
                     target_proc = subprocess.Popen(
                         [sys.executable, "-I", "-B", str(target_script), "--host", args.host, "--port", str(port)],
@@ -1643,14 +1747,15 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         stderr=subprocess.STDOUT,
                         env=target_env,
                     )
-                if not _wait_for_tcp(args.host, port, timeout=10.0):
+                problem = _wait_for_port(args.host, port, 10.0, transport)
+                if problem:
                     raise qa_tools.QAToolError(
                         "TARGET_START_FAILED",
-                        f"Protocol target failed to listen on {args.host}:{port}",
+                        f"Protocol target failed to listen on {args.host}:{port} ({transport.name}): {problem}",
                     )
                 ready_at = qa_tools.utc_now()
                 target_start = _target_start(target_script, port, was_open=was_open,
-                                             exited=target_proc.poll() is not None, ready_at=ready_at)
+                                             exited=target_proc.poll() is not None, ready_at=ready_at, transport=transport)
 
             if container is not None and not already_exhausted:
                 next_line = time.monotonic() + args.heartbeat_interval
@@ -1666,7 +1771,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 target_start = container.start("first_start", port, tries=1, cancelled=_cancelled) or target_start
 
             if (args.pcap or args.require_pcap) and not already_exhausted:
-                pcap_proc = _start_pcap(args.host, port, pcap_file, pcap_err)
+                pcap_proc = _start_pcap(args.host, port, pcap_file, pcap_err, transport)
                 time.sleep(0.25)
                 if pcap_proc is None:
                     pcap_status = _classify_pcap_error(qa_tools.read_bounded_text(pcap_err))
@@ -1738,11 +1843,13 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     record_plan=plan_path,
                     parent_pid=os.getpid(),
                     target_container=args.target_container,
+                    transport=transport,
+                    timeout=args.timeout,
                 )
                 session_started = True
                 hb.emit("running")
                 print(
-                    f"--- run boofuzz ({args.protocol} {args.host}:{port}, resumed={resumed}, "
+                    f"--- run boofuzz ({args.protocol} {transport.name} {args.host}:{port}, resumed={resumed}, "
                     f"index_start={index_start}, max_cases={args.max_cases or 'none'}, budget={args.timeout}s) ---",
                     file=log_stream,
                     flush=True,
@@ -1814,6 +1921,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             try:
                 hangs = qa_protocol_hangs.checked(summary_data.get("hangs") or state.doc.get("hangs") or {"values": [], "fields": []})
                 cases_skipped = int(summary_data.get("cases_skipped", 0))
+                state_checks = qa_protocol_state.checked_facts(summary_data.get("state_checks"))
             except (TypeError, ValueError) as exc:
                 raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
             # With hang-skip off, the job left no value out. The state keeps them for a later job.
@@ -1879,6 +1987,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "protocol": args.protocol,
                 "target_host": args.host,
                 "target_port": port,
+                "transport": transport.name,
+                "tls_server_name": transport.server_name,
                 "boofuzz_script": campaign_script.name,
                 "script_sha256": script_sha256,
                 "boofuzz_version": str(summary_data.get("boofuzz_version") or _pkg_version("boofuzz")),
@@ -1921,9 +2031,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "db_file": DB_NAME if db_path.is_file() else "",
                 "db_pass_cases": args.db_pass_cases,
                 "log_truncated": bool(summary_data.get("log_truncated", False)),
-                "replay_command": f"qa-protocol run --protocol {args.protocol} --host {args.host} --port {port}",
+                "replay_command": f"qa-protocol run --protocol {args.protocol} --host {args.host} --port {port}"
+                                  + (f" --transport {transport.name}" if transport.name != "tcp" else "")
+                                  + (f" --tls-server-name {shlex.quote(transport.server_name)}" if transport.server_name else ""),
                 **({"target_container": container.summary(), "cases_skipped": cases_skipped, "given_up": given_up}
                    if container is not None else {}),
+                **({"state_checks": state_checks} if state_checks is not None else {}),
             }
             qa_tools.write_json(normalized_dir / "protocol-campaign.json", campaign_record)
             summary_md = "\n".join(
@@ -1931,7 +2044,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     "# Protocol Fuzzing Summary",
                     "",
                     f"- Protocol: {args.protocol}",
-                    f"- Target: {args.host}:{port}",
+                    f"- Target: {args.host}:{port} ({transport.name})",
                     f"- Campaign script: {campaign_script.name} (sha256 {script_sha256})",
                     f"- Boofuzz: {campaign_record['boofuzz_version']}",
                     f"- Stop reason: {stop_reason}" + (" (time budget reached)" if budget_reached else ""),
@@ -1951,6 +2064,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     *([f"- Target container: {container.sentence()}",
                        f"- Cases skipped, because a value in them kept hanging the target: {cases_skipped}"]
                       if container is not None else []),
+                    *(f"- {note[0].upper()}{note[1:]}" for note in qa_protocol_state.notes(state_checks)),
                     f"- Pcap status: {pcap_status}",
                     f"- Duration: {duration}s of {args.timeout}s",
                     *_findings_markdown(findings),
@@ -1973,6 +2087,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 notes.append("target unreachable at the end: it stopped accepting connections")
             if container is not None:
                 notes.append(f"target container: {container.sentence()}")
+            notes += qa_protocol_state.notes(state_checks)
             if recording["stopped"]:
                 why = "the limit is reached" if recording["stopped"] == "limit" else "the disk is nearly full"
                 notes.append(f"no room for more traffic records ({why}): "

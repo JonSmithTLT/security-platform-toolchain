@@ -128,6 +128,9 @@ def _validate_script_args(script_args: list[str]) -> list[str]:
     return script_args
 
 
+SCRIPT_ERROR = b"ERROR REPORT SCRIPT ERROR:"
+
+
 def _child_env(scratch_root: Path) -> dict[str, str]:
     # Strict allowlist: never forward GHIDRA_SERVER_* or unrelated credentials.
     return {
@@ -435,6 +438,10 @@ def _run_headless(
 
         if status != 0:
             raise batch.BatchError("Ghidra analysis failed")
+        # Ghidra also exits 0 when a script throws, does not compile or cannot be loaded. Only its log says so.
+        with log_path.open("rb") as lines:
+            if any(line.startswith(SCRIPT_ERROR) for line in lines):
+                raise batch.BatchError("a Ghidra script failed; see raw/analyzeHeadless.log")
 
         program, timed_out = batch._metadata(report_file, file.name, expected_sha256)
         program["analysis"] = "disabled" if no_analysis else "enabled"

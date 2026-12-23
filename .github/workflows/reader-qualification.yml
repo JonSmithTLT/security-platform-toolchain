@@ -10,6 +10,7 @@ on:
       - .gitattributes
       - .github/workflows/reader-qualification.yml
       - .github/ci/qualify-reader.sh
+      - .github/ci/qualify-reader-server.sh
       - catalog/versions/ghidra-reader.json
       - commands/ghidra_reader/**
       - commands/listing_client.py
@@ -42,6 +43,7 @@ on:
       - scripts/image_config_id.py
       - scripts/reader_component.py
       - scripts/spt
+      - tests/fixtures/ghidra-server/**
       - tests/image_engine.py
       - tests/test_image_config_id.py
       - tests/test_reader_build.py
@@ -63,7 +65,7 @@ jobs:
   docker-reader:
     name: Linux Docker reader
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -87,3 +89,7 @@ jobs:
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader.sh receive
+      - name: Read and export from a real Ghidra Server
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: bash .github/ci/qualify-reader-server.sh "$(jq -er .result.image_id "$RUNNER_TEMP/spt-reader/loaded.json")"

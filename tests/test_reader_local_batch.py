@@ -48,7 +48,8 @@ def fake_headless(tmp_path, monkeypatch):
                 "GHIDRA_SERVER_PASSWORD", "SPT_GHIDRA_CONFIG", "SPT_GHIDRA_SERVER_CONFIG"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("UNRELATED_SECRET", "do-not-leak")
-    state = SimpleNamespace(calls=[], staged_scripts={}, record=RECORD, child=MagicMock(), returncode=0)
+    state = SimpleNamespace(calls=[], staged_scripts={}, record=RECORD, child=MagicMock(), returncode=0,
+                            log=b"headless log line\n")
     state.child.__enter__.return_value = state.child
     state.child.wait.side_effect = lambda timeout: state.returncode
     state.child.pid = 4321
@@ -64,7 +65,8 @@ def fake_headless(tmp_path, monkeypatch):
         assert "UNRELATED_SECRET" not in options["env"]
         assert options["stdin"] == subprocess.DEVNULL
         assert options["stderr"] == subprocess.STDOUT
-        options["stdout"].write(b"headless log line\n")
+        options["stdout"].write(state.log)
+        options["stdout"].flush()
         script_path = Path(command[command.index("-scriptPath") + 1])
         for entry in script_path.iterdir():
             if entry.is_file():
@@ -160,6 +162,28 @@ def test_run_script_allowlisted_and_hashed(tmp_path, fake_headless, script_name)
     script_path = Path(command[command.index("-scriptPath") + 1])
     assert script_path != script_dir.resolve()
     assert fake_headless.staged_scripts[script_name] == script_file.read_bytes()
+
+
+@pytest.mark.parametrize("line,fails", [
+    (b"ERROR REPORT SCRIPT ERROR:  (HeadlessAnalyzer) java.lang.IllegalStateException: boom", True),
+    (b"ERROR REPORT SCRIPT ERROR: Probe.java : The class could not be found.", True),
+    # What a script prints itself has its name in front.
+    (b"INFO  Probe.java> ERROR REPORT SCRIPT ERROR: quoted (GhidraScript)", False),
+])
+def test_a_failed_script_is_not_a_success(tmp_path, fake_headless, line, fails):
+    """Ghidra exits 0 for a script that throws, does not compile or cannot be loaded."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "Probe.java").write_text("// benign\n", encoding="utf-8")
+    fake_headless.log = b"INFO  before\n" + line + b"\nINFO  after\n"
+    args = _make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java",
+                      script_arg=[])
+    if not fails:
+        assert local_batch.execute(args)["post_script"] == "Probe.java"
+        return
+    with pytest.raises(batch.BatchError, match="script failed; see raw/analyzeHeadless.log"):
+        local_batch.execute(args)
+    assert (args.output / "raw/analyzeHeadless.log").read_bytes() == fake_headless.log
+    assert not (args.output / "tool-result.json").exists()
 
 
 @pytest.mark.parametrize("bad_script", [

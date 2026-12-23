@@ -73,6 +73,10 @@ def leaf(name):
             and "/" not in name and "\\" not in name)
 
 
+def file_path(value):
+    return value.startswith("/") and all(leaf(s) for s in value[1:].split("/"))
+
+
 def validate(tool, arguments, local=False):
     require(tool in available(True, local=local)
             and Draft7Validator(input_schema(tool, local)).is_valid(arguments), "INVALID_ARGUMENT")
@@ -84,4 +88,4 @@ def validate(tool, arguments, local=False):
         elif key in ("path", "program_path"):
             if key == "path" and value == "/":
                 continue
-            require(value.startswith("/") and all(leaf(s) for s in value[1:].split("/")), "INVALID_ARGUMENT")
+            require(file_path(value), "INVALID_ARGUMENT")

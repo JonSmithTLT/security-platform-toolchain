@@ -1532,7 +1532,7 @@ class CampaignStore:
             self.counts["outcomes_unknown"] += 1
             self._frame(kind, body, traffic=self._label() if kind in (SEND, RECV) else NO_TRAFFIC, conn=conn,
                         flags=FLAG_UNKNOWN, requested=len(body) if kind == SEND else 0)
-            if kind == SEND:
+            if kind == SEND and self._label() != PROBE:
                 self._mark_sent()
         self._write_fold()
         self._fold = None
@@ -1623,7 +1623,8 @@ class CampaignStore:
         self._before_record()
         body = _as_bytes(data)
         known = _is_int(count) and count <= len(body)
-        self._mark_sent()
+        if self._label() != PROBE:
+            self._mark_sent()
         self.counts["sends_partial"] += known and count < len(body)
         self.counts["outcomes_unknown"] += not known
         self._message(SEND, body[:count] if known else body, conn, count if known else 0, len(body), elapsed_us,
@@ -1943,7 +1944,7 @@ class _Recovery:
             self._job["counted"] = False
             self._case = {"index": frame.case, "name": str(frame.info().get("name", "")), "sent": False, "failed": False,
                           "failed_opens": 0, **here}
-        elif frame.kind == SEND and case is not None:
+        elif frame.kind == SEND and frame.traffic != PROBE and case is not None:
             _mark_sent(segment, case)
         elif frame.kind == OPEN and case is not None:
             case["failed_opens"] = 0
@@ -1984,7 +1985,8 @@ class _Recovery:
             end = qa_protocol_findings.checked_end(frame.info())
         except ValueError as exc:
             raise qa_tools.QAToolError("STATE_CORRUPT", f"Record {frame.seq} of segment {segment['id']}: {exc}") from exc
-        self._job["ended_start"] = end["start"]
+        if not end["rule_id"].startswith(qa_protocol_findings.STATE_RULES):  # that target still ran
+            self._job["ended_start"] = end["start"]
         if end["basis"] == "in_flight" and case is not None:
             self._failure(segment, part, case, frame, end)
         else:

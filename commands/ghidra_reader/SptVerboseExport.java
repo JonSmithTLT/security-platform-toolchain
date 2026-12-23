@@ -939,6 +939,7 @@ public class SptVerboseExport extends HeadlessScript {
         info.put("processor", p.getLanguage().getProcessor().toString());
         info.put("image_base", p.getImageBase().toString());
         info.put("function_count", p.getFunctionManager().getFunctionCount());
+        info.put("analyzed", p.getOptions(Program.PROGRAM_INFO).getBoolean(Program.ANALYZED_OPTION_NAME, false));
         // Recorded by the analysis launch; this launch opens the saved program without analysis.
         info.put("analysis_timed_out", Boolean.parseBoolean(config.getProperty("analysis_timed_out")));
         Map<String, Object> tools = new TreeMap<>();
