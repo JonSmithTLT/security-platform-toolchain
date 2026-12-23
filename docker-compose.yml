@@ -161,15 +161,6 @@ services:
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
 
-  crash-triage:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-crash-triage:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/crash-triage/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
   semgrep:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-semgrep:${TAG:-latest}
@@ -240,41 +231,6 @@ services:
       - JOB_ID=${JOB_ID:-local}
       - ARTIFACTS_DIR=/artifacts
       - TARGET_REPO=/workspace
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - artifacts:/artifacts
-
-  corpus-tools:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-corpus-tools:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/corpus-tools/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - CORPUS_DIR=${CORPUS_DIR:-/workspace/corpus}
-    volumes:
-      - ${WORKSPACE:-.}:/workspace
-      - artifacts:/artifacts
-
-  replay-runner:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-replay-runner:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/replay-runner/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - REPLAY_TARGET=${REPLAY_TARGET:-}
-      - CRASH_DIR=${CRASH_DIR:-/workspace/crashes}
     volumes:
       - ${WORKSPACE:-.}:/workspace:ro
       - artifacts:/artifacts

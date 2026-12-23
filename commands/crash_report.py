@@ -1,8 +1,7 @@
 """Read a crash log: its reports, the hashes SPT always had, a crash key, and findings.
 
-Used by commands/qa_tools.py (fuzz, triage-log and replay), by the conversion of saved reports
-(images/result-normalizers) and by the crash-triage and replay-runner images. It reads what AddressSanitizer,
-UBSan, ThreadSanitizer, MemorySanitizer, LeakSanitizer, libFuzzer, Valgrind and gdb print.
+Used by commands/qa_tools.py (fuzz, triage-log and replay) and by the conversion of saved reports
+(images/result-normalizers). It reads what AddressSanitizer, UBSan, ThreadSanitizer, MemorySanitizer, LeakSanitizer, libFuzzer, Valgrind and gdb print.
 
 A log can hold several reports. Each becomes an event with its own crash key. The key names the kind of
 failure and the first functions of the program on the crash stack. It holds no address, path or line

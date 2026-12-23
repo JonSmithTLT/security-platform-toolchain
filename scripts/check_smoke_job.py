@@ -37,7 +37,7 @@ def expect(report, **fields):
 
 
 # These fixtures deliberately produce failed jobs.
-EXPECTED_FAILURES = ("secrets", "replay-runner", "osv-scanner", "image-scanner")
+EXPECTED_FAILURES = ("secrets", "osv-scanner", "image-scanner")
 # These wrappers exit 10 on findings, and their fixtures have findings.
 FINDINGS_EXIT = ("secrets", "osv-scanner", "image-scanner")
 
@@ -92,12 +92,6 @@ def check_fixture(name, root, report):
                 "missing fixture inputs from inventory")
         expect(impact, mode="inventory", changed_file_count=len(names))
         expect(report, mode="inventory", changed_file_count=len(names))
-    elif name == "replay-runner":
-        expect(report, crashes_total=1, crashes_reproduced=1)
-        replay = read(root / "results/replay-runner/normalized/replay-result.json")
-        expect(replay, status="still_repro")
-        row, = replay["results"]
-        expect(row, input="/crashes/crash-1", status="still_repro", timeout=False, exit_code=134)
     elif name == "eval-runner":
         expect(report, pass_count=1, fail_count=0)
         evaluation = read(root / "results/eval-runner/raw/eval-results.json")

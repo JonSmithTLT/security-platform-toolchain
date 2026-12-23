@@ -246,31 +246,6 @@ def test_expected_failures_need_their_own_evidence(tmp_path):
         smoke.check_fixture("image-scanner", tmp_path, scanner)
     assert smoke.expected_exit_code("image-scanner") == 10 and "image-scanner" in smoke.EXPECTED_FAILURES
 
-    result = tmp_path / "results/replay-runner/normalized/replay-result.json"
-    result.parent.mkdir(parents=True)
-    report = {"crashes_total": 1, "crashes_reproduced": 1}
-    row = {"input": "/crashes/crash-1", "status": "still_repro", "timeout": False, "exit_code": 134}
-    result.write_text(json.dumps({"status": "still_repro", "results": [row]}), encoding="utf-8")
-    smoke.check_fixture("replay-runner", tmp_path, report)
-    row["exit_code"] = 124
-    result.write_text(json.dumps({"status": "still_repro", "results": [row]}), encoding="utf-8")
-    with pytest.raises(ValueError, match="exit_code=134"):
-        smoke.check_fixture("replay-runner", tmp_path, report)
-
-
-def test_triage_starts_with_empty_output(tmp_path, installed):
-    log = tmp_path / "sample.log"
-    log.write_text("ERROR: AddressSanitizer: example\n  #0 sample /workspace/demo.c:42:3\n",
-                   encoding="utf-8")
-    out = tmp_path / "blank"
-    out.mkdir()
-    installed("run-crash-triage", out, "fixture", CRASH_LOG=str(log),
-              CRASH_BINARY=str(tmp_path / "absent"), CRASH_INPUT=str(tmp_path / "absent"))
-    assert (out / "logs/crash-triage.log").is_file()
-    assert smoke.read(out / "job-report.json")["status"] == "success"
-    result = smoke.read(out / "results/crash-triage/normalized/crash-triage.json")
-    assert result["source_location"] == "/workspace/demo.c:42:3"
-
 
 def test_normalizer_preserves_original_results(tmp_path):
     producer = tmp_path / "semgrep"

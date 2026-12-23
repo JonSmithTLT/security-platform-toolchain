@@ -2,10 +2,11 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
-replaced by file jobs, GitNexus's removal with no replacement, Python 3.12
-in the images, wheels and file jobs, and the Ghidra reader's changed
-results. A file job is a command that runs on ordinary files with
-CPython 3.12 and the reporting wheels. It needs no container.
+replaced by file jobs, three images replaced by `qa-native`, GitNexus's
+removal with no replacement, Python 3.12 in the images, wheels and file
+jobs, and the Ghidra reader's changed results. A file job is a command that
+runs on ordinary files with CPython 3.12 and the reporting wheels. It needs
+no container.
 
 The guide grows as more changes land on `main`.
 
@@ -223,17 +224,105 @@ validation step checked no files and passed. `re-export-rag.yaml` now runs
 only `ghidra-exporter`, on the file that you put in its input folder. See
 [using file jobs alongside the image pipelines](examples/pipelines/README.md).
 
+## Images that qa-native replaces
+
+`crash-triage`, `replay-runner` and `corpus-tools` are no longer built, and
+their folders are gone. One Rocky Linux 8 image, `qa-native`, does their
+work. Make and Compose have no target for it, and the offline image bundle
+does not hold it. Build it on a connected host from the repository root,
+because the build downloads packages and AFL++, and transfer it yourself:
+
+```bash
+docker build -t spt-qa-native -f images/fuzzing/Dockerfile.rocky8 .
+```
+
+| v0.1.2 command | 1.0 command |
+|---|---|
+| `run-crash-triage` or `triage-crash` in `spt-crash-triage`, with `CRASH_LOG`, `CRASH_BINARY` and `CRASH_INPUT` | `triage-log --log FILE [--binary FILE --input FILE] [--repro-timeout SECONDS]` |
+| `parse-asan`, `parse-msan`, `parse-tsan`, `parse-ubsan` and `parse-valgrind` in `spt-crash-triage` | `python3.11 commands/crash_report.py LOG` in a checkout, without a container |
+| `hash-crash` in `spt-crash-triage` | `python3.11 commands/crash_report.py --hash JSON` in a checkout |
+| `reproduce-crash` in `spt-crash-triage`, with `REPRO_COMMAND` | `triage-log --log FILE --binary FILE --input FILE --require-repro`. It runs the program with the input as its only argument. There is no flag for another command, so put other arguments in a small script |
+| `symbolize-stack` in `spt-crash-triage` | None. It only printed the file it was given |
+| `run-replay` in `spt-replay-runner`, with `REPLAY_TARGET`, `CRASH_DIR`, `REPLAY_TIMEOUT` and `REPLAY_USE_VALGRIND` | `replay --target FILE --cases DIR [--timeout SECONDS] [--valgrind] [--baseline FILE]` |
+| `manage-corpus` in `spt-corpus-tools`, with `CORPUS_MODE`, `CORPUS_DIR` and `CORPUS_TARGET` | `fixtures --mode deduplicate\|merge\|minimise --input DIR [--input DIR ...] [--target FILE] [--timeout SECONDS]` |
+
+For example, to replay the crashes below `work`:
+
+```bash
+mkdir "$PWD/replay-1"
+docker run --rm --network=none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 -e ARTIFACTS_DIR=/artifacts \
+    -v "${work:?}:/workspace:ro" -v "$PWD/replay-1:/artifacts" \
+    spt-qa-native replay --target /workspace/app --cases /workspace/crashes
+```
+
+What changes for all three:
+
+- **Rebuild your programs.** A program built on Ubuntu 24.04 can need a
+  newer C library than Rocky Linux 8 has (glibc 2.28), and then it does not
+  start. Build it in `qa-native` or on Rocky Linux 8.
+- `JOB_ID` is required, and `ARTIFACTS_DIR` must be a new or empty folder
+  that the user of the container can write to. No input has a default path.
+- Do not give symbolic links. The job refuses most of them. If `--binary` of
+  `triage-log` is one, the job succeeds but does not run or hash the program.
+- **Your program gets none of the container's environment variables.** The
+  sanitizer options are fixed. Set what the program needs in a small script
+  that starts it.
+
+What changes for each:
+
+- **triage-log.** With `--binary` and `--input` it runs the program, and once
+  more under gdb if it crashes. The old image only hashed these files. It
+  waits 15 seconds, not 30. An empty log or one with binary data fails the
+  job. Findings are one for each error, not one `Crash triaged`. The report
+  also lists every error of the log and has a crash key.
+- **replay.** The exit code is not 0 if an input crashed, ran into the time
+  limit or could not be run. The old image exited 0. To see whether an input
+  crashed, read `replay.reproduced_count` in `job-report.json`. An input that
+  runs into the time limit is `environment_error`. The old image called it
+  `fixed`. The limit is 15 seconds for each input, not 30, and at most 600. A
+  folder with no inputs is an error. More counts as a crash: any report of a
+  sanitizer or of Valgrind, also if the program went on to its end or exited
+  with 1.
+- **fixtures.** There is no `CORPUS_OUT`: the result is in
+  `results/corpus-tools/corpus-out/` below `ARTIFACTS_DIR`. All files are in
+  that one folder, and names can change: special characters are replaced or
+  dropped, a name that is taken gets its hash in front, and `minimise` puts a
+  number in front of each. The old `merge` kept subfolders. `minimise` fails
+  after 120 seconds unless you give `--timeout`. The old one had no limit.
+  Empty input is an error.
+
+The results keep their folders, file names and schemas, so
+`"${jobs[@]}" validate` reads old and new ones. Scripts that read these
+fields need a change:
+
+| File | v0.1.2 | 1.0 |
+|---|---|---|
+| `job-report.json` of a replay | `crashes_total`, `crashes_reproduced` | `replay.case_count`, `replay.reproduced_count` |
+| `replay-result.json` | `input` is a path, such as `/crashes/crash-1` | `input` is a name inside `--cases`, such as `crash-1` |
+| `replay-result.json` | `exit_code` of a crash is 128 and the signal, such as 134 | It is the signal with a minus, such as -6 |
+| `replay-result.json` | `status` is `fixed` or `still_repro` | It can also be `mixed` or `environment_error` |
+| `crash-triage.json` | `input` and `binary` are paths | They are file names |
+| `evidence/` of a replay | `crash-1` | `0001-crash-1`, numbered by input |
+| `raw/replay-results.json` of a replay | `crash`, `reproduced` | `case`, `status` |
+| `raw/replay-results.json` of a replay | `output` | The output is in `raw/case-0001.stdout.log` and `raw/case-0001.stderr.log`, numbered by input |
+| `job-report.json` of a corpus job | `corpus_size`, `corpus_mode` | `fixtures`, an object |
+| Corpus manifests | Text from `sha256sum` | JSON with `files` |
+| Output of the program in a triage job | `logs/reproduce.stdout`, `logs/reproduce.stderr` | `raw/repro.log` |
+| `raw/` of a triage job | `sanitizer.log`, the whole log | `crash.log`, the first 16 MiB and the last 1 MiB of a log over 17 MiB |
+
+The example pipeline `fuzz-crash-replay.yaml` is removed. Use
+[qa-native-rocky8.yaml](examples/pipelines/qa-native-rocky8.yaml), which
+fuzzes, triages, replays and removes duplicates. `protocol-fuzzing.yaml` no
+longer has a triage step. The `--smoke` names `crash-triage`,
+`replay-runner` and `corpus-tools` of `"${jobs[@]}" validate` are removed.
+
 ## Replay results
 
-`replay-runner` now writes a `crash_key` and a `comparison` for each input.
-The values of `status` are the same as before. `matched_prior_crash` and
-`signature_changed` are still always false in this image, because it takes
-no earlier result.
-
-The replay job of the newer `qa-native` image fills these fields. In
-builds of `main` before 1.0 its `matched_prior_crash` was true for every
-input that crashed. It is now true only if the crash is the same as in the
-file given with `--baseline`. To see whether an input crashed, read
+`qa-native replay` writes a `crash_key` and a `comparison` for each input,
+and fills `matched_prior_crash` and `signature_changed`, which v0.1.2 left
+false. In builds of `main` before 1.0 its `matched_prior_crash` was true for
+every input that crashed. It is now true only if the crash is the same as in
+the file given with `--baseline`. To see whether an input crashed, read
 `status`. The `summary` of its `fuzz` and `replay` jobs counted crashes and
 now counts findings: several crashes of one bug are one finding, and an
 error that did not stop the program is one too. See
@@ -265,7 +354,7 @@ Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 5 and
-the `report-directory` file job is revision 4.
+the `report-directory` file job is revision 5.
 
 ## Python 3.12
 

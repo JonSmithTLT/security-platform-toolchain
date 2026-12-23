@@ -1,11 +1,10 @@
 # Compare two crashes
 
-`triage-log` of the [`qa-native` image](qa-rocky8.md) and the `crash-triage` image read a crash log and write
-`crash-triage.json`. This page describes four things in it: the reports of the log, the crash key, the origin of the
-crash and the old hashes. The `fuzz` and `replay` jobs, the `replay-runner` image and the
-[conversion of saved reports](file-conversion.md) read logs in the same way. This page also describes the findings of
-these jobs, the errors that did not stop a campaign, and how a replay is compared with an earlier job. All of them use
-the same code, `commands/crash_report.py`. It also runs alone:
+`triage-log` of the [`qa-native` image](qa-rocky8.md) reads a crash log and writes `crash-triage.json`. This page
+describes four things in it: the reports of the log, the crash key, the origin of the crash and the old hashes. The
+`fuzz` and `replay` jobs and the [conversion of saved reports](file-conversion.md) read logs in the same way. This page
+also describes the findings of these jobs, the errors that did not stop a campaign, and how a replay is compared with
+an earlier job. All of them use the same code, `commands/crash_report.py`. It also runs alone:
 
 ```bash
 python3 commands/crash_report.py crash.log --binary ./app
@@ -36,8 +35,7 @@ kind, top frame, source line and crash key.
 - A log over 17 MiB is read at both ends: the first 16 MiB and the last 1 MiB. Between them only the first report of
   each error that UBSan or ThreadSanitizer let pass is read, for at most 500 errors and 30 seconds. `limitations` says
   so, and also if the search stopped early. `occurrences` then counts only what was read.
-- `line` is the line of `raw/crash.log`, which holds what was read of the log. In the `crash-triage` image
-  `raw/sanitizer.log` is the whole log.
+- `line` is the line of `raw/crash.log`, which holds what was read of the log.
 - The text of the log is trusted. If your program prints a whole sanitizer report, for example from a file it reads,
   that report is listed too and can become the main one.
 - A line such as `script.lua:3: runtime error: ...`, which some interpreters print, is not a report. UBSan's line counts
@@ -207,8 +205,6 @@ harmless error that every run prints. So all errors of both runs are compared, w
 - A crash is looked at in the log of its run. If the log has only a harmless error and the program ended with `SIGABRT`,
   `replay` runs the input once more under gdb to see whether UBSan stopped it. If not, the finding names the function in
   which gdb stopped the program. gdb's output is in `raw/case-NNNN.stderr.gdb.log`.
-- The `replay-runner` image writes `crash_key` and `reports` too, but takes no baseline. Its `comparison` is always
-  `no_baseline`.
 
 ## Where the crash came from
 
@@ -233,15 +229,15 @@ the key of the crash that ended a libFuzzer campaign. It is `null` for the input
 ## The old hashes
 
 `stack_hash`, `dedup_hash` and `similarity_key` keep their names and rules. They hold addresses and paths, so they
-differ between two runs of one bug. Never compare them with a crash key. `hash-crash` of the `crash-triage` image prints
-the hashes that a record of `parse-*` or `triage-crash` already has. It computes them only for JSON without hashes.
+differ between two runs of one bug. Never compare them with a crash key. `python3 commands/crash_report.py --hash JSON`
+prints the hashes that a record of `triage-log` already has. It computes them only for JSON without hashes.
 
 Their values change in these cases only:
 
 - **Logs with libFuzzer's status lines** (`#2	INITED cov: 5`). These lines counted as frames.
 - **Logs with colour codes** (`color=always`). The codes hid frames and are now left out.
-- **The `crash-triage` image.** It kept no frames for UBSan, ThreadSanitizer, MemorySanitizer and Valgrind, and called a
-  double free `attempting`. It now uses the code of `triage-log`.
+- **Results of the retired `crash-triage` image.** It kept no frames for UBSan, ThreadSanitizer, MemorySanitizer and
+  Valgrind, and called a double free `attempting`.
 
 These fields can name something else than before:
 
