@@ -1058,7 +1058,8 @@ def test_heartbeat_failure_does_not_abort_the_campaign(tmp_path):
     threading.Thread(target=_swap_for_symlink, daemon=True).start()
     camp, status = _fuzz_libfuzzer(tmp_path, "h1", target, heartbeat_file=hb, heartbeat_interval=0.5)
     assert status == "success" and camp["stop_reason"] == "completed"
-    assert camp["heartbeat_error"].startswith("SYMLINK_REJECTED")
+    # The second code is for a link that lands between the writer's check and its open.
+    assert camp["heartbeat_error"].startswith(("SYMLINK_REJECTED", "HEARTBEAT_ERROR"))
     assert (tmp_path / "elsewhere.jsonl").read_text(encoding="utf-8") == ""
 
 

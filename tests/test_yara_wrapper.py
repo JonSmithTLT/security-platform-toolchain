@@ -1,6 +1,7 @@
 """Run the YARA wrapper with a stand-in scanner, without a container daemon."""
 
 import json
+import os
 import shutil
 import sys
 
@@ -30,6 +31,7 @@ while [ $# -gt 1 ]; do
     done
     shift
 done
+[ -z "${FAKE_UNREADABLE:-}" ] || echo "error scanning $target/private: could not open file" >&2
 """
 
 
@@ -40,14 +42,16 @@ def scan(tmp_path, installed):
     fake.chmod(0o700)
     rules = tmp_path / "rules"
     rules.mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
 
-    def run(**files):
+    def run(env=None, **files):
         for name, text in files.items():
             path = rules / name.replace("__", "/").replace("_", ".")
             path.parent.mkdir(exist_ok=True)
             path.write_text(text, encoding="utf-8")
         out = tmp_path / "out"
-        installed("run-yara", out, "fixture", YARA_RULES=str(rules), YARA_TARGET="/target")
+        installed("run-yara", out, "fixture", **{"YARA_RULES": str(rules), "YARA_TARGET": str(target), **(env or {})})
         report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
         return report, (out / "logs/yara.log")
 
@@ -75,4 +79,32 @@ def test_a_rule_error_fails_the_job_and_is_not_a_finding(scan):
     report, log = scan(a_yar="rule Twice {}\nrule Twice {}\n")
     assert report["status"] == "failure"
     assert "duplicated identifier" in log.read_text(encoding="utf-8")
-    assert not any("error" in row["message"] for row in report["results"]["findings"])
+    assert not any("duplicated" in row["message"] for row in report["results"]["findings"])
+
+
+def test_a_file_that_yara_cannot_open_fails_the_job(scan):
+    # yara itself exits 0 here. The other matches stay in the result.
+    report, log = scan({"FAKE_UNREADABLE": "1"}, a_yar="rule Match {}\n")
+    assert report["status"] == "failure" and report["finding_count"] == 1
+    assert "could not open file" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="root can read every folder")
+@pytest.mark.parametrize("name", ["rules", "target"])
+def test_a_folder_that_cannot_be_read_fails_the_job(scan, tmp_path, name):
+    closed = tmp_path / name / "closed"
+    closed.mkdir()
+    closed.chmod(0)
+    try:
+        report, log = scan(a_yar="rule Match {}\n")
+    finally:
+        closed.chmod(0o700)
+    assert report["status"] == "failure" and report["finding_count"] == 1
+    assert "closed" in log.read_text(encoding="utf-8")
+
+
+def test_a_missing_rules_folder_fails_and_one_rule_file_works(scan, tmp_path):
+    report, _ = scan({"YARA_RULES": str(tmp_path / "absent")})
+    assert report["status"] == "failure" and report["finding_count"] == 0
+    report, _ = scan({"YARA_RULES": str(tmp_path / "rules/a.yar")}, a_yar="rule Match {}\n")
+    assert report["status"] == "success" and report["finding_count"] == 1

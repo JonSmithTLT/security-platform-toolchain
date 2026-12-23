@@ -235,7 +235,7 @@ make offline-egress-audit \
 
 Each run replaces `artifacts/functional-smoke`. The [fixture guide](examples/functional-smoke/README.md)
 explains how to inspect the original producer report, separate schema validation,
-two expected negative controls and the limits of each kind of check.
+expected negative controls and the limits of each kind of check.
 
 Smoke test levels:
 

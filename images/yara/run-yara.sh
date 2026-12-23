@@ -17,6 +17,14 @@ mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
 START_TIME=$(date +%s)
 STATUS=success
 RAW_OUT="${RAW_DIR}/yara.txt"
+LOG_FILE="${ARTIFACTS_DIR}/logs/yara.log"
+: > "${LOG_FILE}"
+
+# A scan that skipped rules or files must not look clean.
+incomplete() {
+    STATUS=failure
+    log_warn "$*"
+}
 
 log_info "Running YARA"
 log_info "  Rules  : ${YARA_RULES}"
@@ -25,11 +33,13 @@ log_info "  Target : ${YARA_TARGET}"
 # yara takes rule files, not a folder. Give each file its own namespace, so that
 # two files can use the same rule name.
 RULES=()
-if [[ -d "${YARA_RULES}" ]]; then
-    while IFS= read -r -d '' file; do
-        RULES+=("r${#RULES[@]}:${file}")
-    done < <(find "${YARA_RULES}" \( -name '*.yar' -o -name '*.yara' \) -type f -print0 | sort -z)
-fi
+RULE_LIST="$(mktemp)"
+trap 'rm -f "${RULE_LIST}"' EXIT
+find "${YARA_RULES}" \( -name '*.yar' -o -name '*.yara' \) -type f -print0 2>> "${LOG_FILE}" \
+    | sort -z > "${RULE_LIST}" || incomplete "Could not read all of ${YARA_RULES}"
+while IFS= read -r -d '' file; do
+    RULES+=("r${#RULES[@]}:${file}")
+done < "${RULE_LIST}"
 
 if (( ${#RULES[@]} == 0 )); then
     log_warn "No YARA rules found; writing empty result"
@@ -37,10 +47,15 @@ if (( ${#RULES[@]} == 0 )); then
 else
     log_info "  Rule files: ${#RULES[@]}"
     # Only matches are findings. Warnings and errors go to the log.
-    yara -r "${RULES[@]}" "${YARA_TARGET}" 2> "${ARTIFACTS_DIR}/logs/yara.log" | tee "${RAW_OUT}" \
-        || { STATUS=failure; log_warn "yara exited non-zero"; }
-    cat "${ARTIFACTS_DIR}/logs/yara.log" >&2
+    yara -r "${RULES[@]}" "${YARA_TARGET}" 2>> "${LOG_FILE}" | tee "${RAW_OUT}" \
+        || incomplete "yara exited non-zero"
+    # yara exits 0 when it cannot open a file, and says nothing about a folder it cannot open.
+    if grep -q '^error scanning ' "${LOG_FILE}"; then
+        incomplete "yara could not scan every file"
+    fi
+    find "${YARA_TARGET}" > /dev/null 2>> "${LOG_FILE}" || incomplete "Could not read all of ${YARA_TARGET}"
 fi
+cat "${LOG_FILE}" >&2
 
 FINDING_COUNT=$(grep -cve '^[[:space:]]*$' "${RAW_OUT}" || true)
 
