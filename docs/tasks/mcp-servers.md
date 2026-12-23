@@ -7,6 +7,7 @@ crash and after a reboot. Agents need no access to Docker.
 | Server | Address | What agents can do |
 |---|---|---|
 | `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, with commit, file and line |
+| `spt-ghidra` | `http://127.0.0.1:8802/mcp` | [Research saved programs](ghidra-research.md) on your Ghidra Server. Only if you [add it](#add-your-ghidra-server) |
 
 ## Set it up
 
@@ -50,6 +51,54 @@ setup says what to remove.
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
 starts when you sign in.
+
+## Add your Ghidra Server
+
+You need the image of the [Ghidra reader](reader-component.md) and a folder
+with `server.json`, `password` and `ca.crt`, as the
+[server guide](ghidra-server.md) describes. Your own user must be able to
+read them. Use an account that may only read. Then run the setup with two
+more options:
+
+```bash
+python3.12 mcp-servers/setup.py --projects ~/code \
+  --ghidra ~/.config/spt-ghidra --ghidra-image localhost/spt-ghidra-reader:TAG
+```
+
+Give both options again each time that you run the setup. Without them it
+takes the server away, but its entries in Codex and Claude Code stay until
+you remove them. In `server.json` give the name of the server and not
+`localhost`, because that means the container itself.
+
+`spt-ghidra` takes up to 7 GB of memory, 3 GB of it for Java.
+
+- **Each client has its own programs**, up to four from one repository, and
+  sees and closes only those. The agents of one session share them. A
+  client that does not repeat the `Mcp-Session-Id` header that it gets
+  shares its programs with all other clients that do not.
+- **Calls run one after the other**, and clients take turns. A call that
+  waits longer than 45 seconds gets `BUSY`. If an agent stops a call that
+  waits, it is dropped. One that already runs ends as usual.
+- **Ghidra has six programs open at a time.** The one that nobody used for
+  the longest time makes room and comes back when it is needed. Two
+  programs with the same file name, such as two versions, also take turns.
+  An agent that asks for the next page after such a change gets
+  `CURSOR_STALE` and asks the question again.
+- **`STARTING`** means that Ghidra is not ready yet. Try again after some
+  seconds.
+- **`UNKNOWN_PROGRAM`** comes after a restart of the container. The agent
+  then opens the program again.
+- **`REVISION_MISMATCH`** means that somebody saved a newer revision, or
+  moved or deleted the program. The agent closes it and opens what `browse`
+  shows. An answer about its other programs can say `newer_revision`, with
+  the name of the one that was left out.
+
+If the server cannot sign in, every call gets the reason, such as
+`LOGIN_REFUSED`, and `docker compose logs ghidra` has it too. The
+[server guide](ghidra-server.md#interpret-failures-and-coverage) says what
+to do. The server tries again by itself, after a refused login only every 5
+minutes so that the account is not locked. After you corrected the password,
+run `docker compose restart ghidra` to go on at once.
 
 ## What agents see
 
@@ -103,7 +152,7 @@ Each server listens on `127.0.0.1` only, so other machines cannot connect.
 Other users of the same machine can reach the address but not use it without
 the token. The token gives access to all servers in this setup. Treat it as a
 password, and give each person their own setup. The second person on one
-machine needs another port, such as `--source-port 8811`.
+machine needs other ports, such as `--source-port 8811 --ghidra-port 8812`.
 
 ## Not checked yet
 
