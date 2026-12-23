@@ -43,16 +43,27 @@ DATA_TOOLS = {
                        "cursor": {"type": "string", "pattern": r"^[0-9]{1,10}\.[0-9a-f]{16}(?![\s\S])"},
                        "nested": {"type": "boolean"}}),
 }
+# These take the place of the server's tools on a local project. It has no repositories and no revisions.
+LOCAL_TOOLS = {
+    "browse": ("List one folder of the project by canonical absolute path, starting at /.", {"path": TEXT}),
+    "open_program": ("Open one program of the project by its path in browse. "
+                     "Use the returned program_id in this session.", {"program_path": TEXT}),
+}
 # Omitting these keeps the original request and reply.
 OPTIONAL = {"cursor", "nested"}
 
 
-def available(with_data=False):
-    return {**TOOLS, **DATA_TOOLS} if with_data else TOOLS
+def available(with_data=False, research=False, local=False):
+    if local:
+        tools = available(with_data, research)
+        return {name: LOCAL_TOOLS.get(name, tool) for name, tool in tools.items() if name != "repositories"}
+    if with_data:
+        return {**TOOLS, **DATA_TOOLS}
+    return {**TOOLS, "struct_layout": DATA_TOOLS["struct_layout"]} if research else TOOLS
 
 
-def input_schema(tool):
-    fields = deepcopy(available(True)[tool][1])
+def input_schema(tool, local=False):
+    fields = deepcopy(available(True, local=local)[tool][1])
     return {"type": "object", "properties": fields, "additionalProperties": False,
             "required": [key for key in fields if key not in OPTIONAL]}
 
@@ -62,8 +73,9 @@ def leaf(name):
             and "/" not in name and "\\" not in name)
 
 
-def validate(tool, arguments):
-    require(tool in available(True) and Draft7Validator(input_schema(tool)).is_valid(arguments), "INVALID_ARGUMENT")
+def validate(tool, arguments, local=False):
+    require(tool in available(True, local=local)
+            and Draft7Validator(input_schema(tool, local)).is_valid(arguments), "INVALID_ARGUMENT")
     for key, value in arguments.items():
         if key in ("revision", "limit", "offset"):
             require(type(value) is int, "INVALID_ARGUMENT")

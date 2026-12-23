@@ -1,0 +1,52 @@
+>>> found
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 1
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+INFO:        1 files found in /src/in/seeds
+INFO: -max_len is not provided; libFuzzer will not generate inputs larger than 4096 bytes
+INFO: seed corpus: files: 1 min: 5b max: 5b total: 5b rss: 30Mb
+#2	INITED cov: 10 ft: 10 corp: 1/5b exec/s: 0 rss: 31Mb
+#4	NEW    cov: 11 ft: 11 corp: 2/10b lim: 5 exec/s: 0 rss: 31Mb L: 5/5 MS: 2 ChangeBinInt-ShuffleBytes-
+#5	NEW    cov: 12 ft: 12 corp: 3/11b lim: 5 exec/s: 0 rss: 31Mb L: 1/5 MS: 1 CrossOver-
+#18	REDUCE cov: 12 ft: 12 corp: 3/9b lim: 5 exec/s: 0 rss: 31Mb L: 3/5 MS: 3 CopyPart-EraseBytes-ChangeBit-
+#35	REDUCE cov: 12 ft: 12 corp: 3/7b lim: 5 exec/s: 0 rss: 31Mb L: 3/3 MS: 2 CopyPart-EraseBytes-
+#81	REDUCE cov: 14 ft: 14 corp: 4/10b lim: 5 exec/s: 0 rss: 31Mb L: 3/3 MS: 1 ChangeBit-
+#305	REDUCE cov: 18 ft: 18 corp: 5/14b lim: 7 exec/s: 0 rss: 31Mb L: 4/4 MS: 4 EraseBytes-CrossOver-ChangeBinInt-CopyPart-
+#370	REDUCE cov: 18 ft: 18 corp: 5/13b lim: 7 exec/s: 0 rss: 31Mb L: 3/3 MS: 5 ChangeByte-ChangeBit-EraseBytes-ChangeBit-InsertByte-
+#866	NEW    cov: 20 ft: 20 corp: 6/16b lim: 9 exec/s: 0 rss: 31Mb L: 3/3 MS: 1 ChangeBinInt-
+#1067	REDUCE cov: 23 ft: 23 corp: 7/19b lim: 9 exec/s: 0 rss: 31Mb L: 3/3 MS: 1 ChangeBit-
+#1173	NEW    cov: 24 ft: 24 corp: 8/26b lim: 9 exec/s: 0 rss: 31Mb L: 7/7 MS: 1 InsertRepeatedBytes-
+#1214	REDUCE cov: 24 ft: 24 corp: 8/23b lim: 9 exec/s: 0 rss: 32Mb L: 4/4 MS: 1 EraseBytes-
+#1652	REDUCE cov: 24 ft: 24 corp: 8/22b lim: 12 exec/s: 0 rss: 32Mb L: 3/3 MS: 3 ChangeBinInt-ChangeBit-EraseBytes-
+#2291	NEW    cov: 26 ft: 26 corp: 9/26b lim: 18 exec/s: 0 rss: 32Mb L: 4/4 MS: 4 CopyPart-InsertByte-ChangeByte-ShuffleBytes-
+#2627	NEW    cov: 28 ft: 28 corp: 10/30b lim: 18 exec/s: 0 rss: 32Mb L: 4/4 MS: 1 ShuffleBytes-
+#3000	REDUCE cov: 28 ft: 28 corp: 10/29b lim: 18 exec/s: 0 rss: 32Mb L: 3/4 MS: 3 EraseBytes-ChangeBit-InsertByte-
+#3161	REDUCE cov: 30 ft: 30 corp: 11/32b lim: 18 exec/s: 0 rss: 32Mb L: 3/4 MS: 1 ChangeBinInt-
+#6672	REDUCE cov: 30 ft: 30 corp: 11/31b lim: 49 exec/s: 0 rss: 32Mb L: 3/3 MS: 1 EraseBytes-
+#15610	REDUCE cov: 32 ft: 32 corp: 12/34b lim: 137 exec/s: 0 rss: 32Mb L: 3/3 MS: 3 ChangeBit-CopyPart-ChangeBinInt-
+#15612	NEW    cov: 34 ft: 34 corp: 13/38b lim: 137 exec/s: 0 rss: 32Mb L: 4/4 MS: 2 ShuffleBytes-CrossOver-
+#17128	REDUCE cov: 34 ft: 34 corp: 13/37b lim: 151 exec/s: 0 rss: 33Mb L: 3/3 MS: 1 EraseBytes-
+#17707	NEW    cov: 36 ft: 36 corp: 14/40b lim: 151 exec/s: 0 rss: 33Mb L: 3/3 MS: 4 InsertByte-ShuffleBytes-ShuffleBytes-EraseBytes-
+==1505== ERROR: libFuzzer: deadly signal
+    #0 0x0000004e8a31 in __sanitizer_print_stack_trace (/src/bin/planted_fuzz+0x4e8a31) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #1 0x000000437522 in fuzzer::PrintStackTrace() (/src/bin/planted_fuzz+0x437522) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #2 0x00000041d3c3 in fuzzer::Fuzzer::CrashCallback() (/src/bin/planted_fuzz+0x41d3c3) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #3 0x767e31baad1f  (/lib64/libpthread.so.0+0x12d1f) (BuildId: 513a782a4b36636c4defcbd60eb6f75d2352c1e2)
+    #4 0x767e30c5252e in raise (/lib64/libc.so.6+0x4e52e) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #5 0x767e30c25e64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #6 0x000000400c37 in spt_abort /src/app/./campaign_bugs.h:92:5
+    #7 0x000000520ea6 in spt_campaign_one_input /src/app/./campaign_bugs.h:137:18
+    #8 0x000000520ea6 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #9 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #10 0x00000041e085 in fuzzer::Fuzzer::RunOne(unsigned char const*, unsigned long, bool, fuzzer::InputInfo*, bool, bool*) (/src/bin/planted_fuzz+0x41e085) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #11 0x00000041fab9 in fuzzer::Fuzzer::MutateAndTestOne() (/src/bin/planted_fuzz+0x41fab9) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #12 0x000000420635 in fuzzer::Fuzzer::Loop(std::vector<fuzzer::SizedFile, std::allocator<fuzzer::SizedFile>>&) (/src/bin/planted_fuzz+0x420635) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #13 0x00000040cdcc in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cdcc) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #14 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #15 0x767e30c3e7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #16 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+NOTE: libFuzzer has rudimentary signal handlers.
+      Combine libFuzzer with AddressSanitizer or similar for better crash reports.
+SUMMARY: libFuzzer: deadly signal

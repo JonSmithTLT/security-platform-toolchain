@@ -1,0 +1,106 @@
+>>> load-noexcept
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  load
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==605==ERROR: AddressSanitizer: ABRT on unknown address 0x03e80000025d (pc 0x72cd83e7b52f bp 0x72cd841fe7c0 sp 0x7ffe52289370 T0)
+    #0 0x72cd83e7b52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x72cd83e4ee64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x40e36b in __gnu_cxx::__verbose_terminate_handler() [clone .cold.1] (/src/bin/gcc_static+0x40e36b)
+    #3 0x41216b in __cxxabiv1::__terminate(void (*)()) (/src/bin/gcc_static+0x41216b)
+    #4 0x417ce8 in __cxa_call_terminate (/src/bin/gcc_static+0x417ce8)
+    #5 0x411a27 in __gxx_personality_v0 (/src/bin/gcc_static+0x411a27)
+    #6 0x42707a in _Unwind_RaiseException_Phase2 (/src/bin/gcc_static+0x42707a)
+    #7 0x42791f in _Unwind_RaiseException (/src/bin/gcc_static+0x42791f)
+    #8 0x41243a in __cxa_throw (/src/bin/gcc_static+0x41243a)
+    #9 0x40f5df in fail_load() /src/app/bugs.cc:67
+    #10 0x40f655 in load_noexcept() /src/app/bugs.cc:69
+    #11 0x410558 in main /src/app/bugs.cc:140
+    #12 0x72cd83e677e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #13 0x40e52d in _start (/src/bin/gcc_static+0x40e52d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> save-noexcept
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  save
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==618==ERROR: AddressSanitizer: ABRT on unknown address 0x03e80000026a (pc 0x70275fcf852f bp 0x70276007b7c0 sp 0x7ffde173f450 T0)
+    #0 0x70275fcf852e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x70275fccbe64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x40e36b in __gnu_cxx::__verbose_terminate_handler() [clone .cold.1] (/src/bin/gcc_static+0x40e36b)
+    #3 0x41216b in __cxxabiv1::__terminate(void (*)()) (/src/bin/gcc_static+0x41216b)
+    #4 0x417ce8 in __cxa_call_terminate (/src/bin/gcc_static+0x417ce8)
+    #5 0x411a27 in __gxx_personality_v0 (/src/bin/gcc_static+0x411a27)
+    #6 0x42707a in _Unwind_RaiseException_Phase2 (/src/bin/gcc_static+0x42707a)
+    #7 0x42791f in _Unwind_RaiseException (/src/bin/gcc_static+0x42791f)
+    #8 0x41243a in __cxa_throw (/src/bin/gcc_static+0x41243a)
+    #9 0x40f62f in fail_save() /src/app/bugs.cc:68
+    #10 0x40f663 in save_noexcept() /src/app/bugs.cc:70
+    #11 0x410562 in main /src/app/bugs.cc:141
+    #12 0x70275fce47e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #13 0x40e52d in _start (/src/bin/gcc_static+0x40e52d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> fail-load
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  load
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==631==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000277 (pc 0x7ae283e3052f bp 0x7ae2841b37c0 sp 0x7fffc508c550 T0)
+    #0 0x7ae283e3052e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7ae283e03e64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x40e36b in __gnu_cxx::__verbose_terminate_handler() [clone .cold.1] (/src/bin/gcc_static+0x40e36b)
+    #3 0x41216b in __cxxabiv1::__terminate(void (*)()) (/src/bin/gcc_static+0x41216b)
+    #4 0x4121c6 in std::terminate() (/src/bin/gcc_static+0x4121c6)
+    #5 0x412447 in __cxa_throw (/src/bin/gcc_static+0x412447)
+    #6 0x40f5df in fail_load() /src/app/bugs.cc:67
+    #7 0x4104a7 in main /src/app/bugs.cc:137
+    #8 0x7ae283e1c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #9 0x40e52d in _start (/src/bin/gcc_static+0x40e52d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> fail-save
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  save
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==644==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000284 (pc 0x712982d1f52f bp 0x7129830a27c0 sp 0x7ffd182097f0 T0)
+    #0 0x712982d1f52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x712982cf2e64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x40e36b in __gnu_cxx::__verbose_terminate_handler() [clone .cold.1] (/src/bin/gcc_static+0x40e36b)
+    #3 0x41216b in __cxxabiv1::__terminate(void (*)()) (/src/bin/gcc_static+0x41216b)
+    #4 0x4121c6 in std::terminate() (/src/bin/gcc_static+0x4121c6)
+    #5 0x412447 in __cxa_throw (/src/bin/gcc_static+0x412447)
+    #6 0x40f62f in fail_save() /src/app/bugs.cc:68
+    #7 0x4104d1 in main /src/app/bugs.cc:138
+    #8 0x712982d0b7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #9 0x40e52d in _start (/src/bin/gcc_static+0x40e52d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> bad-index
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  vector::_M_range_check: __n (which is 5) >= this->size() (which is 2)
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==657==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000291 (pc 0x7eaa53a3d52f bp 0x7eaa53dc07c0 sp 0x7ffc59321a80 T0)
+    #0 0x7eaa53a3d52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7eaa53a10e64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x40e36b in __gnu_cxx::__verbose_terminate_handler() [clone .cold.1] (/src/bin/gcc_static+0x40e36b)
+    #3 0x41216b in __cxxabiv1::__terminate(void (*)()) (/src/bin/gcc_static+0x41216b)
+    #4 0x4121c6 in std::terminate() (/src/bin/gcc_static+0x4121c6)
+    #5 0x412447 in __cxa_throw (/src/bin/gcc_static+0x412447)
+    #6 0x40e0c3 in std::__throw_out_of_range_fmt(char const*, ...) [clone .cold.5] (/src/bin/gcc_static+0x40e0c3)
+    #7 0x40f970 in std::vector<int, std::allocator<int> >::_M_range_check(unsigned long) const /usr/include/c++/8/bits/stl_vector.h:960
+    #8 0x40f970 in std::vector<int, std::allocator<int> >::at(unsigned long) /usr/include/c++/8/bits/stl_vector.h:981
+    #9 0x40f970 in bad_index() /src/app/bugs.cc:71
+    #10 0x410483 in main /src/app/bugs.cc:139
+    #11 0x7eaa53a297e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #12 0x40e52d in _start (/src/bin/gcc_static+0x40e52d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise

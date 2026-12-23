@@ -128,6 +128,9 @@ reader=("${base_run[@]}" --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m
 cd "$reader_dir"
 ```
 
+The experimental [research mode](ghidra-server.md#research-mode) needs a
+larger `/tmp` and more memory.
+
 Continue with [browse and read](ghidra-server.md#find-and-check-the-exact-file).
 Verify one known annotation at its exact saved revision. From the same
 shell you can [compare two programs](ghidra-data.md) or

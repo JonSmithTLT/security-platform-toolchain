@@ -1,0 +1,6 @@
+>>> first
+a/util.c:1:29: runtime error: signed integer overflow: 2 + 2147483647 cannot be represented in type 'int'
+>>> second
+a/util.c:3:30: runtime error: signed integer overflow: 2 + 2147483646 cannot be represented in type 'int'
+>>> third
+b/util.c:1:29: runtime error: signed integer overflow: 2 + 2147483647 cannot be represented in type 'int'

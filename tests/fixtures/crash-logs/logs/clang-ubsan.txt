@@ -1,0 +1,306 @@
+>>> o
+values.c:12:44: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+    #0 0x0000004e7e16 in add /src/app/values.c:12:44
+    #1 0x0000004e79e9 in main /src/app/values.c:46:34
+    #2 0x79015060f7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:12:44 
+>>> s
+values.c:15:46: runtime error: shift exponent 32 is too large for 32-bit type 'int'
+    #0 0x0000004e7e4b in shift /src/app/values.c:15:46
+    #1 0x0000004e7a1a in main /src/app/values.c:47:34
+    #2 0x7ddd379947e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:15:46 
+>>> t
+values.c:16:39: runtime error: index 5 out of bounds for type 'int[4]'
+    #0 0x0000004e7eb5 in look_up /src/app/values.c:16:39
+    #1 0x0000004e7a4b in main /src/app/values.c:48:34
+    #2 0x7e986a4687e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:16:39 
+=================================================================
+==919==ERROR: AddressSanitizer: global-buffer-overflow on address 0x000000ea52b4 at pc 0x0000004e7ec9 bp 0x7ffd0e2ff6d0 sp 0x7ffd0e2ff6c8
+READ of size 4 at 0x000000ea52b4 thread T0
+    #0 0x0000004e7ec8 in look_up /src/app/values.c:16:39
+    #1 0x0000004e7a4b in main /src/app/values.c:48:34
+    #2 0x7e986a4687e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x000000ea52b4 is located 4 bytes after global variable 'table' defined in '/src/app/values.c:9' (0x000000ea52a0) of size 16
+SUMMARY: AddressSanitizer: global-buffer-overflow /src/app/values.c:16:39 in look_up
+>>> P
+=================================================================
+==932==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6df6c3de0018 at pc 0x0000004e7f39 bp 0x7ffc39002920 sp 0x7ffc39002918
+READ of size 1 at 0x6df6c3de0018 thread T0
+    #0 0x0000004e7f38 in read_past /src/app/values.c:17:44
+    #1 0x0000004e7a74 in main /src/app/values.c:49:27
+    #2 0x71d6c4b677e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x6df6c3de0018 is located 0 bytes after 8-byte region [0x6df6c3de0010,0x6df6c3de0018)
+allocated by thread T0 here:
+    #0 0x0000004a4979 in calloc (/src/bin/values_clang+0x4a4979) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7984 in main /src/app/values.c:43:13
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:17:44 in read_past
+>>> F
+=================================================================
+==945==ERROR: AddressSanitizer: heap-use-after-free on address 0x7ae29dfe0011 at pc 0x0000004e7f96 bp 0x7fff9d8899d0 sp 0x7fff9d8899c8
+READ of size 1 at 0x7ae29dfe0011 thread T0
+    #0 0x0000004e7f95 in read_freed /src/app/values.c:22:54
+    #1 0x0000004e7a97 in main /src/app/values.c:50:27
+    #2 0x7ec29eca47e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x7ae29dfe0011 is located 1 bytes inside of 8-byte region [0x7ae29dfe0010,0x7ae29dfe0018)
+freed by thread T0 here:
+    #0 0x0000004a4506 in free (/src/bin/values_clang+0x4a4506) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7f53 in read_freed /src/app/values.c:22:38
+
+previously allocated by thread T0 here:
+    #0 0x0000004a4979 in calloc (/src/bin/values_clang+0x4a4979) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7984 in main /src/app/values.c:43:13
+
+SUMMARY: AddressSanitizer: heap-use-after-free /src/app/values.c:22:54 in read_freed
+>>> 1
+=================================================================
+==958==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6dab78de0018 at pc 0x0000004e802b bp 0x7ffe23c5c410 sp 0x7ffe23c5c408
+READ of size 1 at 0x6dab78de0018 thread T0
+    #0 0x0000004e802a in read_either /src/app/values.c
+    #1 0x0000004e7abc in main /src/app/values.c:51:27
+    #2 0x718b79b0d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x6dab78de0018 is located 0 bytes after 8-byte region [0x6dab78de0010,0x6dab78de0018)
+allocated by thread T0 here:
+    #0 0x0000004a4979 in calloc (/src/bin/values_clang+0x4a4979) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7984 in main /src/app/values.c:43:13
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c in read_either
+>>> 2
+=================================================================
+==971==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6e9fa29e0019 at pc 0x0000004e802b bp 0x7ffde2915730 sp 0x7ffde2915728
+READ of size 1 at 0x6e9fa29e0019 thread T0
+    #0 0x0000004e802a in read_either /src/app/values.c
+    #1 0x0000004e7ae4 in main /src/app/values.c:52:27
+    #2 0x727fa36677e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x6e9fa29e0019 is located 1 bytes after 8-byte region [0x6e9fa29e0010,0x6e9fa29e0018)
+allocated by thread T0 here:
+    #0 0x0000004a4979 in calloc (/src/bin/values_clang+0x4a4979) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7984 in main /src/app/values.c:43:13
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c in read_either
+>>> 3
+=================================================================
+==984==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6d1f291e0018 at pc 0x0000004e84db bp 0x7fff7068f750 sp 0x7fff7068f748
+READ of size 1 at 0x6d1f291e0018 thread T0
+    #0 0x0000004e84da in read_at /src/app/values.c:31:49
+    #1 0x0000004e847d in read_row /src/app/values.c:32:43
+    #2 0x0000004e845d in read_page /src/app/values.c:33:44
+    #3 0x0000004e8042 in show_page /src/app/values.c:34:37
+    #4 0x0000004e7b07 in main /src/app/values.c:53:27
+    #5 0x70ff29f777e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #6 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x6d1f291e0018 is located 0 bytes after 8-byte region [0x6d1f291e0010,0x6d1f291e0018)
+allocated by thread T0 here:
+    #0 0x0000004a4979 in calloc (/src/bin/values_clang+0x4a4979) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7984 in main /src/app/values.c:43:13
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:31:49 in read_at
+>>> 4
+=================================================================
+==1000==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x76e63b3e0019 at pc 0x0000004e84db bp 0x7ffd41fbb560 sp 0x7ffd41fbb558
+READ of size 1 at 0x76e63b3e0019 thread T0
+    #0 0x0000004e84da in read_at /src/app/values.c:31:49
+    #1 0x0000004e847d in read_row /src/app/values.c:32:43
+    #2 0x0000004e845d in read_page /src/app/values.c:33:44
+    #3 0x0000004e8062 in print_page /src/app/values.c:35:38
+    #4 0x0000004e7b2a in main /src/app/values.c:54:27
+    #5 0x7ac63c02d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #6 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x76e63b3e0019 is located 1 bytes after 8-byte region [0x76e63b3e0010,0x76e63b3e0018)
+allocated by thread T0 here:
+    #0 0x0000004a4979 in calloc (/src/bin/values_clang+0x4a4979) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7984 in main /src/app/values.c:43:13
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:31:49 in read_at
+>>> n
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1013==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x0000004e808b bp 0x000000000002 sp 0x7ffcfde4ffa0 T0)
+==1013==The signal is caused by a READ memory access.
+==1013==Hint: address points to the zero page.
+    #0 0x0000004e808b in load /src/app/values.c:14:46
+    #1 0x0000004e7b5a in main /src/app/values.c:55:34
+    #2 0x7181714ee7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+>>> d
+values.c:13:47: runtime error: division by zero
+    #0 0x0000004e80ca in divide /src/app/values.c:13:47
+    #1 0x0000004e7b8b in main /src/app/values.c:56:34
+    #2 0x710f698567e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:13:47 
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1026==ERROR: AddressSanitizer: FPE on unknown address 0x0000004e80b4 (pc 0x0000004e80b4 bp 0x000000000002 sp 0x7ffdb3ceb6e0 T0)
+    #0 0x0000004e80b4 in divide /src/app/values.c:13:47
+    #1 0x0000004e7b8b in main /src/app/values.c:56:34
+    #2 0x710f698567e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+>>> oP
+values.c:12:44: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+    #0 0x0000004e7e16 in add /src/app/values.c:12:44
+    #1 0x0000004e79e9 in main /src/app/values.c:46:34
+    #2 0x7b6c913fa7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:12:44 
+=================================================================
+==1039==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x778c907e0018 at pc 0x0000004e7f39 bp 0x7ffc6d170220 sp 0x7ffc6d170218
+READ of size 1 at 0x778c907e0018 thread T0
+    #0 0x0000004e7f38 in read_past /src/app/values.c:17:44
+    #1 0x0000004e7a74 in main /src/app/values.c:49:27
+    #2 0x7b6c913fa7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x778c907e0018 is located 0 bytes after 8-byte region [0x778c907e0010,0x778c907e0018)
+allocated by thread T0 here:
+    #0 0x0000004a4979 in calloc (/src/bin/values_clang+0x4a4979) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7984 in main /src/app/values.c:43:13
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/values.c:17:44 in read_past
+>>> oF
+values.c:12:44: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+    #0 0x0000004e7e16 in add /src/app/values.c:12:44
+    #1 0x0000004e79e9 in main /src/app/values.c:46:34
+    #2 0x7d5ad3bff7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:12:44 
+=================================================================
+==1052==ERROR: AddressSanitizer: heap-use-after-free on address 0x797ad2fe0011 at pc 0x0000004e7f96 bp 0x7ffe9b5b9e20 sp 0x7ffe9b5b9e18
+READ of size 1 at 0x797ad2fe0011 thread T0
+    #0 0x0000004e7f95 in read_freed /src/app/values.c:22:54
+    #1 0x0000004e7a97 in main /src/app/values.c:50:27
+    #2 0x7d5ad3bff7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+0x797ad2fe0011 is located 1 bytes inside of 8-byte region [0x797ad2fe0010,0x797ad2fe0018)
+freed by thread T0 here:
+    #0 0x0000004a4506 in free (/src/bin/values_clang+0x4a4506) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7f53 in read_freed /src/app/values.c:22:38
+
+previously allocated by thread T0 here:
+    #0 0x0000004a4979 in calloc (/src/bin/values_clang+0x4a4979) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #1 0x0000004e7984 in main /src/app/values.c:43:13
+
+SUMMARY: AddressSanitizer: heap-use-after-free /src/app/values.c:22:54 in read_freed
+>>> gn
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1065==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000429 (pc 0x70d93c72052f bp 0x000000000002 sp 0x7ffd0b4d9060 T0)
+    #0 0x70d93c72052f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x70d93c6f3e64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004005e7 in give_up /src/app/values.c:23:43
+    #3 0x70d93c7205af  (/lib64/libc.so.6+0x4e5af) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #4 0x0000004e808a in load /src/app/values.c:14:46
+    #5 0x0000004e7b5a in main /src/app/values.c:55:34
+    #6 0x70d93c70c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #7 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+>>> gd
+values.c:13:47: runtime error: division by zero
+    #0 0x0000004e80ca in divide /src/app/values.c:13:47
+    #1 0x0000004e7b8b in main /src/app/values.c:56:34
+    #2 0x7a069ba547e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:13:47 
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1078==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000436 (pc 0x7a069ba6852f bp 0x000000000002 sp 0x7fff4e254e20 T0)
+    #0 0x7a069ba6852f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x7a069ba3be64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004005e7 in give_up /src/app/values.c:23:43
+    #3 0x7a069ba685af  (/lib64/libc.so.6+0x4e5af) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #4 0x0000004e80b3 in divide /src/app/values.c:13:47
+    #5 0x0000004e7b8b in main /src/app/values.c:56:34
+    #6 0x7a069ba547e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #7 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+>>> u
+values.c:37:82: runtime error: load of null pointer of type 'int'
+    #0 0x0000004e8645 in compare /src/app/values.c:37:82
+    #1 0x000000476a3c in qsort_r (/src/bin/values_clang+0x476a3c) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #2 0x0000004e81c4 in sort_users /src/app/values.c:38:65
+    #3 0x0000004e7bb4 in main /src/app/values.c:57:27
+    #4 0x6ffd9b0367e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #5 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:37:82 
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1091==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x0000004e85a1 bp 0x7ffe1da83a30 sp 0x7ffe1da831b0 T0)
+==1091==The signal is caused by a READ memory access.
+==1091==Hint: address points to the zero page.
+    #0 0x0000004e85a1 in compare /src/app/values.c:37:82
+    #1 0x000000476a3c in qsort_r (/src/bin/values_clang+0x476a3c) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #2 0x0000004e81c4 in sort_users /src/app/values.c:38:65
+    #3 0x0000004e7bb4 in main /src/app/values.c:57:27
+    #4 0x6ffd9b0367e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #5 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+>>> r
+values.c:37:82: runtime error: load of null pointer of type 'int'
+    #0 0x0000004e8645 in compare /src/app/values.c:37:82
+    #1 0x000000476a3c in qsort_r (/src/bin/values_clang+0x476a3c) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #2 0x0000004e8387 in sort_groups /src/app/values.c:39:66
+    #3 0x0000004e7bd7 in main /src/app/values.c:58:27
+    #4 0x70ff869047e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #5 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:37:82 
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1107==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x0000004e85a1 bp 0x7fff5b5564d0 sp 0x7fff5b555c50 T0)
+==1107==The signal is caused by a READ memory access.
+==1107==Hint: address points to the zero page.
+    #0 0x0000004e85a1 in compare /src/app/values.c:37:82
+    #1 0x000000476a3c in qsort_r (/src/bin/values_clang+0x476a3c) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+    #2 0x0000004e8387 in sort_groups /src/app/values.c:39:66
+    #3 0x0000004e7bd7 in main /src/app/values.c:58:27
+    #4 0x70ff869047e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #5 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+>>> c
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1123==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000463 (pc 0x7570b9b3b52f bp 0x000000000002 sp 0x7ffc70ea6000 T0)
+    #0 0x7570b9b3b52f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x7570b9b0ee64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004e7c33 in main /src/app/values.c
+    #3 0x7570b9b277e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #4 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+>>> e
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1145==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000479 (pc 0x7405a530b52f bp 0x000000000002 sp 0x7ffed33e4dc0 T0)
+    #0 0x7405a530b52f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x7405a52dee64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004e7c33 in main /src/app/values.c
+    #3 0x7405a52f77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #4 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+

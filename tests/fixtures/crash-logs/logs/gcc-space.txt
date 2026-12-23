@@ -1,0 +1,55 @@
+>>> visit3
+=================================================================
+==670==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000401a7d bp 0x7fffb4d33be0 sp 0x7fffb4d33bd0
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x401a7c in visit(int, char*) /src/my dir/app/bugs.cc:19
+    #1 0x401a72 in visit(int, char*) /src/my dir/app/bugs.cc:19
+    #2 0x401a72 in visit(int, char*) /src/my dir/app/bugs.cc:19
+    #3 0x401a72 in visit(int, char*) /src/my dir/app/bugs.cc:19
+    #4 0x40339a in main /src/my dir/app/bugs.cc:115
+    #5 0x71cbc3a837e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x4016cd in _start (/src/bin/gcc_space+0x4016cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x71cbc4a5dbb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/my dir/app/bugs.cc:112
+    #2 0x71cbc3a837e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/my dir/app/bugs.cc:19 in visit(int, char*)
+>>> read-msg
+=================================================================
+==682==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x000000403b41 bp 0x7ffc1c4751c0 sp 0x7ffc1c4751b0
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x403b40 in deep::Msg::operator bool() const /src/my dir/app/bugs.cc:34
+    #1 0x401f5c in read_msg() /src/my dir/app/bugs.cc:51
+    #2 0x4034d0 in main /src/my dir/app/bugs.cc:126
+    #3 0x7ba9019af7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_space+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x7ba90298b9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x401f3b in read_msg() /src/my dir/app/bugs.cc:51
+    #2 0x4034d0 in main /src/my dir/app/bugs.cc:126
+    #3 0x7ba9019af7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/my dir/app/bugs.cc:34 in deep::Msg::operator bool() const
+>>> copy-name
+=================================================================
+==694==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000034 at pc 0x7fbea7de2a2d bp 0x7ffe291f7ee0 sp 0x7ffe291f7688
+WRITE of size 11 at 0x602000000034 thread T0
+    #0 0x7fbea7de2a2c  (/lib64/libasan.so.5+0x40a2c)
+    #1 0x4026b5 in copy_name(char const*) /src/my dir/app/bugs.cc:63
+    #2 0x40362f in main /src/my dir/app/bugs.cc:135
+    #3 0x7fbea6eb77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_space+0x4016cd)
+
+0x602000000034 is located 0 bytes to the right of 4-byte region [0x602000000030,0x602000000034)
+allocated by thread T0 here:
+    #0 0x7fbea7e91bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x40269c in copy_name(char const*) /src/my dir/app/bugs.cc:63
+    #2 0x40362f in main /src/my dir/app/bugs.cc:135
+    #3 0x7fbea6eb77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow (/lib64/libasan.so.5+0x40a2c) 

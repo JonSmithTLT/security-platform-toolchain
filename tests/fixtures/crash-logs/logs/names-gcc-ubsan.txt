@@ -1,0 +1,21 @@
+>>> cast-nan
+names.cc:68:39: runtime error: -nan is outside the range of representable values of type 'int'
+    #0 0x4021b9 in to_int(double) /src/app/names.cc:68
+    #1 0x402ad8 in main /src/app/names.cc:104
+    #2 0x74963739c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x40154d in _start (/src/bin/names_gcc_cast+0x40154d)
+
+>>> cast-inf
+names.cc:68:39: runtime error: inf is outside the range of representable values of type 'int'
+    #0 0x4021b9 in to_int(double) /src/app/names.cc:68
+    #1 0x402b02 in main /src/app/names.cc:105
+    #2 0x7084cb4397e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x40154d in _start (/src/bin/names_gcc_cast+0x40154d)
+
+>>> cast-big
+names.cc:68:39: runtime error: 1e+20 is outside the range of representable values of type 'int'
+    #0 0x4021b9 in to_int(double) /src/app/names.cc:68
+    #1 0x402b1a in main /src/app/names.cc:106
+    #2 0x70e18956d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x40154d in _start (/src/bin/names_gcc_cast+0x40154d)
+

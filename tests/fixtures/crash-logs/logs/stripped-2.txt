@@ -1,0 +1,34 @@
+>>> P
+=================================================================
+==1295==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000400bdf bp 0x7ffc3c910660 sp 0x7ffc3c910650
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x400bde  (/src/bin/one/stripped+0x400bde)
+    #1 0x4011fd  (/src/bin/one/stripped+0x4011fd)
+    #2 0x712af75db7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x400aad  (/src/bin/one/stripped+0x400aad)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x712af7a66dc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x401140  (/src/bin/one/stripped+0x401140)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow (/src/bin/one/stripped+0x400bde) 
+>>> F
+=================================================================
+==1320==ERROR: AddressSanitizer: heap-use-after-free on address 0x602000000011 at pc 0x000000400dc1 bp 0x7ffedf56cf70 sp 0x7ffedf56cf60
+READ of size 1 at 0x602000000011 thread T0
+    #0 0x400dc0  (/src/bin/one/stripped+0x400dc0)
+    #1 0x401217  (/src/bin/one/stripped+0x401217)
+    #2 0x772ba24a07e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x400aad  (/src/bin/one/stripped+0x400aad)
+
+0x602000000011 is located 1 bytes inside of 8-byte region [0x602000000010,0x602000000018)
+freed by thread T0 here:
+    #0 0x772ba292b7f0 in __interceptor_free (/lib64/libasan.so.5+0xef7f0)
+    #1 0x400d8f  (/src/bin/one/stripped+0x400d8f)
+
+previously allocated by thread T0 here:
+    #0 0x772ba292bdc0 in calloc (/lib64/libasan.so.5+0xefdc0)
+    #1 0x401140  (/src/bin/one/stripped+0x401140)
+
+SUMMARY: AddressSanitizer: heap-use-after-free (/src/bin/one/stripped+0x400dc0) 

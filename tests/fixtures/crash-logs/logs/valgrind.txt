@@ -1,0 +1,288 @@
+>>> visit3
+==812== Memcheck, a memory error detector
+==812== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==812== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==812== Command: /src/bin/gcc_plain visit3
+==812== 
+==812== Invalid read of size 1
+==812==    at 0x40119E: visit(int, char*) (bugs.cc:19)
+==812==    by 0x4011AE: visit(int, char*) (bugs.cc:19)
+==812==    by 0x4011AE: visit(int, char*) (bugs.cc:19)
+==812==    by 0x4011AE: visit(int, char*) (bugs.cc:19)
+==812==    by 0x401AC8: main (bugs.cc:115)
+==812==  Address 0x5d82c88 is 0 bytes after a block of size 8 alloc'd
+==812==    at 0x4C39185: malloc (vg_replace_malloc.c:442)
+==812==    by 0x401EE3: main (bugs.cc:112)
+==812== 
+==812== 
+==812== HEAP SUMMARY:
+==812==     in use at exit: 8 bytes in 1 blocks
+==812==   total heap usage: 2 allocs, 1 frees, 72,712 bytes allocated
+==812== 
+==812== LEAK SUMMARY:
+==812==    definitely lost: 0 bytes in 0 blocks
+==812==    indirectly lost: 0 bytes in 0 blocks
+==812==      possibly lost: 0 bytes in 0 blocks
+==812==    still reachable: 8 bytes in 1 blocks
+==812==         suppressed: 0 bytes in 0 blocks
+==812== Reachable blocks (those to which a pointer was found) are not shown.
+==812== To see them, rerun with: --leak-check=full --show-leak-kinds=all
+==812== 
+==812== For lists of detected and suppressed errors, rerun with: -s
+==812== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)
+>>> read-msg
+==818== Memcheck, a memory error detector
+==818== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==818== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==818== Command: /src/bin/gcc_plain read-msg
+==818== 
+==818== Invalid read of size 4
+==818==    at 0x401FDD: deep::Msg::operator bool() const (bugs.cc:34)
+==818==    by 0x40145B: read_msg() (bugs.cc:51)
+==818==    by 0x401B7F: main (bugs.cc:126)
+==818==  Address 0x5d82cd8 is 0 bytes after a block of size 8 alloc'd
+==818==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==818==    by 0x40144C: read_msg() (bugs.cc:51)
+==818==    by 0x401B7F: main (bugs.cc:126)
+==818== 
+==818== 
+==818== HEAP SUMMARY:
+==818==     in use at exit: 16 bytes in 2 blocks
+==818==   total heap usage: 3 allocs, 1 frees, 72,720 bytes allocated
+==818== 
+==818== 8 bytes in 1 blocks are definitely lost in loss record 2 of 2
+==818==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==818==    by 0x40144C: read_msg() (bugs.cc:51)
+==818==    by 0x401B7F: main (bugs.cc:126)
+==818== 
+==818== LEAK SUMMARY:
+==818==    definitely lost: 8 bytes in 1 blocks
+==818==    indirectly lost: 0 bytes in 0 blocks
+==818==      possibly lost: 0 bytes in 0 blocks
+==818==    still reachable: 8 bytes in 1 blocks
+==818==         suppressed: 0 bytes in 0 blocks
+==818== Reachable blocks (those to which a pointer was found) are not shown.
+==818== To see them, rerun with: --leak-check=full --show-leak-kinds=all
+==818== 
+==818== For lists of detected and suppressed errors, rerun with: -s
+==818== ERROR SUMMARY: 2 errors from 2 contexts (suppressed: 0 from 0)
+>>> copy-name
+==824== Memcheck, a memory error detector
+==824== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==824== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==824== Command: /src/bin/gcc_plain copy-name
+==824== 
+==824== Invalid write of size 1
+==824==    at 0x4C461A4: memmove (vg_replace_strmem.c:1410)
+==824==    by 0x4015E9: copy_name(char const*) (bugs.cc:63)
+==824==    by 0x401CD1: main (bugs.cc:135)
+==824==  Address 0x5d82cd4 is 0 bytes after a block of size 4 alloc'd
+==824==    at 0x4C39185: malloc (vg_replace_malloc.c:442)
+==824==    by 0x4015C0: copy_name(char const*) (bugs.cc:63)
+==824==    by 0x401CD1: main (bugs.cc:135)
+==824== 
+==824== 
+==824== HEAP SUMMARY:
+==824==     in use at exit: 8 bytes in 1 blocks
+==824==   total heap usage: 3 allocs, 2 frees, 72,716 bytes allocated
+==824== 
+==824== LEAK SUMMARY:
+==824==    definitely lost: 0 bytes in 0 blocks
+==824==    indirectly lost: 0 bytes in 0 blocks
+==824==      possibly lost: 0 bytes in 0 blocks
+==824==    still reachable: 8 bytes in 1 blocks
+==824==         suppressed: 0 bytes in 0 blocks
+==824== Reachable blocks (those to which a pointer was found) are not shown.
+==824== To see them, rerun with: --leak-check=full --show-leak-kinds=all
+==824== 
+==824== For lists of detected and suppressed errors, rerun with: -s
+==824== ERROR SUMMARY: 7 errors from 1 contexts (suppressed: 0 from 0)
+>>> mutual-item
+==830== Memcheck, a memory error detector
+==830== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==830== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==830== Command: /src/bin/gcc_plain mutual-item
+==830== 
+==830== Stack overflow in thread #1: can't grow stack to 0x1ffef01000
+==830== 
+==830== Process terminating with default action of signal 11 (SIGSEGV)
+==830==  Access not within mapped region at address 0x1FFEF01FC0
+==830== Stack overflow in thread #1: can't grow stack to 0x1ffef01000
+==830==    at 0x401292: parse_list(int) (bugs.cc:25)
+==830==  If you believe this happened as a result of a stack
+==830==  overflow in your program's main thread (unlikely but
+==830==  possible), you can try to increase the size of the
+==830==  main thread stack using the --main-stacksize= flag.
+==830==  The main thread stack size used in this run was 1048576.
+==830== 
+==830== HEAP SUMMARY:
+==830==     in use at exit: 72,712 bytes in 2 blocks
+==830==   total heap usage: 2 allocs, 0 frees, 72,712 bytes allocated
+==830== 
+==830== LEAK SUMMARY:
+==830==    definitely lost: 0 bytes in 0 blocks
+==830==    indirectly lost: 0 bytes in 0 blocks
+==830==      possibly lost: 0 bytes in 0 blocks
+==830==    still reachable: 72,712 bytes in 2 blocks
+==830==         suppressed: 0 bytes in 0 blocks
+==830== Reachable blocks (those to which a pointer was found) are not shown.
+==830== To see them, rerun with: --leak-check=full --show-leak-kinds=all
+==830== 
+==830== For lists of detected and suppressed errors, rerun with: -s
+==830== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
+>>> signal-raise
+==836== Memcheck, a memory error detector
+==836== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==836== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==836== Command: /src/bin/gcc_plain signal-raise
+==836== 
+==836== Invalid read of size 1
+==836==    at 0x401142: on_signal(int) (bugs.cc:74)
+==836==    by 0x59E95AF: ??? (in /usr/lib64/libc-2.28.so)
+==836==    by 0x4E5EBBE: raise (in /usr/lib64/libpthread-2.28.so)
+==836==    by 0x401764: work_raise() (bugs.cc:75)
+==836==    by 0x401D8D: main (bugs.cc:142)
+==836==  Address 0x5d82c88 is 0 bytes after a block of size 8 alloc'd
+==836==    at 0x4C39185: malloc (vg_replace_malloc.c:442)
+==836==    by 0x401EE3: main (bugs.cc:112)
+==836== 
+==836== 
+==836== HEAP SUMMARY:
+==836==     in use at exit: 8 bytes in 1 blocks
+==836==   total heap usage: 2 allocs, 1 frees, 72,712 bytes allocated
+==836== 
+==836== LEAK SUMMARY:
+==836==    definitely lost: 0 bytes in 0 blocks
+==836==    indirectly lost: 0 bytes in 0 blocks
+==836==      possibly lost: 0 bytes in 0 blocks
+==836==    still reachable: 8 bytes in 1 blocks
+==836==         suppressed: 0 bytes in 0 blocks
+==836== Reachable blocks (those to which a pointer was found) are not shown.
+==836== To see them, rerun with: --leak-check=full --show-leak-kinds=all
+==836== 
+==836== For lists of detected and suppressed errors, rerun with: -s
+==836== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)
+>>> fail-load
+==842== Memcheck, a memory error detector
+==842== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==842== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==842== Command: /src/bin/gcc_plain fail-load
+==842== 
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  load
+==842== 
+==842== Process terminating with default action of signal 6 (SIGABRT)
+==842==    at 0x59E952F: raise (in /usr/lib64/libc-2.28.so)
+==842==    by 0x59BCE64: abort (in /usr/lib64/libc-2.28.so)
+==842==    by 0x50FC09A: ??? (in /usr/lib64/libstdc++.so.6.0.25)
+==842==    by 0x510254B: ??? (in /usr/lib64/libstdc++.so.6.0.25)
+==842==    by 0x51025A6: std::terminate() (in /usr/lib64/libstdc++.so.6.0.25)
+==842==    by 0x5102807: __cxa_throw (in /usr/lib64/libstdc++.so.6.0.25)
+==842==    by 0x40167B: fail_load() (bugs.cc:67)
+==842==    by 0x401CE4: main (bugs.cc:137)
+==842== 
+==842== HEAP SUMMARY:
+==842==     in use at exit: 72,885 bytes in 4 blocks
+==842==   total heap usage: 5 allocs, 1 frees, 72,917 bytes allocated
+==842== 
+==842== 144 bytes in 1 blocks are possibly lost in loss record 3 of 4
+==842==    at 0x4C39185: malloc (vg_replace_malloc.c:442)
+==842==    by 0x5101323: __cxa_allocate_exception (in /usr/lib64/libstdc++.so.6.0.25)
+==842==    by 0x401659: fail_load() (bugs.cc:67)
+==842==    by 0x401CE4: main (bugs.cc:137)
+==842== 
+==842== LEAK SUMMARY:
+==842==    definitely lost: 0 bytes in 0 blocks
+==842==    indirectly lost: 0 bytes in 0 blocks
+==842==      possibly lost: 144 bytes in 1 blocks
+==842==    still reachable: 72,741 bytes in 3 blocks
+==842==                       of which reachable via heuristic:
+==842==                         stdstring          : 29 bytes in 1 blocks
+==842==         suppressed: 0 bytes in 0 blocks
+==842== Reachable blocks (those to which a pointer was found) are not shown.
+==842== To see them, rerun with: --leak-check=full --show-leak-kinds=all
+==842== 
+==842== For lists of detected and suppressed errors, rerun with: -s
+==842== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)
+>>> leak-small
+==848== Memcheck, a memory error detector
+==848== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==848== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==848== Command: /src/bin/gcc_plain leak-small
+==848== 
+==848== 
+==848== HEAP SUMMARY:
+==848==     in use at exit: 32 bytes in 2 blocks
+==848==   total heap usage: 3 allocs, 1 frees, 72,736 bytes allocated
+==848== 
+==848== 24 bytes in 1 blocks are definitely lost in loss record 2 of 2
+==848==    at 0x4C39185: malloc (vg_replace_malloc.c:442)
+==848==    by 0x401939: leak_small() (bugs.cc:106)
+==848==    by 0x401E97: main (bugs.cc:152)
+==848== 
+==848== LEAK SUMMARY:
+==848==    definitely lost: 24 bytes in 1 blocks
+==848==    indirectly lost: 0 bytes in 0 blocks
+==848==      possibly lost: 0 bytes in 0 blocks
+==848==    still reachable: 8 bytes in 1 blocks
+==848==         suppressed: 0 bytes in 0 blocks
+==848== Reachable blocks (those to which a pointer was found) are not shown.
+==848== To see them, rerun with: --leak-check=full --show-leak-kinds=all
+==848== 
+==848== For lists of detected and suppressed errors, rerun with: -s
+==848== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)
+>>> uninit
+==854== Memcheck, a memory error detector
+==854== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==854== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==854== Command: /src/bin/gcc_uninit
+==854== 
+==854== Conditional jump or move depends on uninitialised value(s)
+==854==    at 0x400619: branch_on (uninit.c:3)
+==854==    by 0x400656: use_unset (uninit.c:4)
+==854==    by 0x400673: main (uninit.c:5)
+==854== 
+==854== 
+==854== HEAP SUMMARY:
+==854==     in use at exit: 0 bytes in 0 blocks
+==854==   total heap usage: 1 allocs, 1 frees, 4 bytes allocated
+==854== 
+==854== All heap blocks were freed -- no leaks are possible
+==854== 
+==854== Use --track-origins=yes to see where uninitialised values come from
+==854== For lists of detected and suppressed errors, rerun with: -s
+==854== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)
+>>> n
+==1526== Memcheck, a memory error detector
+==1526== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==1526== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==1526== Command: /src/bin/values_plain n
+==1526== 
+==1526== Invalid read of size 4
+==1526==    at 0x108A74: main (values.c:55)
+==1526==  Address 0x0 is not stack'd, malloc'd or (recently) free'd
+==1526== 
+==1526== 
+==1526== Process terminating with default action of signal 11 (SIGSEGV)
+==1526==  Access not within mapped region at address 0x0
+==1526==    at 0x108A74: main (values.c:55)
+==1526==  If you believe this happened as a result of a stack
+==1526==  overflow in your program's main thread (unlikely but
+==1526==  possible), you can try to increase the size of the
+==1526==  main thread stack using the --main-stacksize= flag.
+==1526==  The main thread stack size used in this run was 1048576.
+==1526== 
+==1526== HEAP SUMMARY:
+==1526==     in use at exit: 8 bytes in 1 blocks
+==1526==   total heap usage: 1 allocs, 0 frees, 8 bytes allocated
+==1526== 
+==1526== LEAK SUMMARY:
+==1526==    definitely lost: 0 bytes in 0 blocks
+==1526==    indirectly lost: 0 bytes in 0 blocks
+==1526==      possibly lost: 0 bytes in 0 blocks
+==1526==    still reachable: 8 bytes in 1 blocks
+==1526==         suppressed: 0 bytes in 0 blocks
+==1526== Rerun with --leak-check=full to see details of leaked memory
+==1526== 
+==1526== For lists of detected and suppressed errors, rerun with: -s
+==1526== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)

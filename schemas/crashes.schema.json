@@ -19,6 +19,8 @@
           "sha256": { "type": "string", "minLength": 1 },
           "engine": { "type": "string" },
           "kind": { "type": "string", "enum": ["crash", "hang", "failure", "unknown"] },
+          "file_time": { "type": "string", "format": "date-time", "description": "When the engine wrote the crash file. Not when the bug was found first." },
+          "crash_key": { "type": ["object", "null"], "required": ["version", "value", "basis", "kind"], "description": "The crash key of the report that libFuzzer printed about this input, or null. See crash_key in crash-triage.schema.json." },
           "replay_command": { "type": "string" }
         }
       }

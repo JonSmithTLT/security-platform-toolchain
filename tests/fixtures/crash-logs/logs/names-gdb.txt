@@ -1,0 +1,105 @@
+>>> need-name
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+
+Program received signal SIGABRT, Aborted.
+0x0000783e2153d52f in raise () from /lib64/libc.so.6
+#0  0x0000783e2153d52f in raise () from /lib64/libc.so.6
+#1  0x0000783e21510e65 in abort () from /lib64/libc.so.6
+#2  0x0000783e21510d39 in __assert_fail_base.cold.0 () from /lib64/libc.so.6
+#3  0x0000783e21535e86 in __assert_fail () from /lib64/libc.so.6
+#4  0x0000000000401ead in need (ok=<optimized out>) at names.cc:56
+#5  0x0000000000401ed4 in need_name () at names.cc:57
+#6  0x000000000040273b in main (argc=<optimized out>, argv=<optimized out>) at names.cc:97
+>>> need-size
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+
+Program received signal SIGABRT, Aborted.
+0x00007d66169e052f in raise () from /lib64/libc.so.6
+#0  0x00007d66169e052f in raise () from /lib64/libc.so.6
+#1  0x00007d66169b3e65 in abort () from /lib64/libc.so.6
+#2  0x00007d66169b3d39 in __assert_fail_base.cold.0 () from /lib64/libc.so.6
+#3  0x00007d66169d8e86 in __assert_fail () from /lib64/libc.so.6
+#4  0x0000000000401ead in need (ok=<optimized out>) at names.cc:56
+#5  0x0000000000401ef4 in need_size () at names.cc:58
+#6  0x0000000000402742 in main (argc=<optimized out>, argv=<optimized out>) at names.cc:98
+>>> close-in
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+double free or corruption (top)
+
+Program received signal SIGABRT, Aborted.
+0x00007bb6bfa1b52f in raise () from /lib64/libc.so.6
+#0  0x00007bb6bfa1b52f in raise () from /lib64/libc.so.6
+#1  0x00007bb6bf9eee65 in abort () from /lib64/libc.so.6
+#2  0x00007bb6bfa5c727 in __libc_message () from /lib64/libc.so.6
+#3  0x00007bb6bfa63a2c in malloc_printerr () from /lib64/libc.so.6
+#4  0x00007bb6bfa65a8c in _int_free () from /lib64/libc.so.6
+#5  0x0000000000401f9c in release (p=p@entry=0x10581eb0 "") at names.cc:60
+#6  0x0000000000401fc9 in close_in () at names.cc:61
+#7  0x000000000040278e in main (argc=<optimized out>, argv=<optimized out>) at names.cc:100
+>>> close-out
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+double free or corruption (top)
+
+Program received signal SIGABRT, Aborted.
+0x000072889b1a752f in raise () from /lib64/libc.so.6
+#0  0x000072889b1a752f in raise () from /lib64/libc.so.6
+#1  0x000072889b17ae65 in abort () from /lib64/libc.so.6
+#2  0x000072889b1e8727 in __libc_message () from /lib64/libc.so.6
+#3  0x000072889b1efa2c in malloc_printerr () from /lib64/libc.so.6
+#4  0x000072889b1f1a8c in _int_free () from /lib64/libc.so.6
+#5  0x0000000000401f9c in release (p=p@entry=0x21b1feb0 "") at names.cc:60
+#6  0x0000000000401fe9 in close_out () at names.cc:62
+#7  0x0000000000402795 in main (argc=<optimized out>, argv=<optimized out>) at names.cc:101
+>>> turn
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+
+Program received signal SIGSEGV, Segmentation fault.
+0x000000000040207d in spin (n=4664, n@entry=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+75	NI int spin(int n) { volatile char pad[300]; pad[n % 100] = 1; return turn(n + 1) + pad[3]; }
+#0  0x000000000040207d in spin (n=4664, n@entry=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#1  0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#2  0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#3  0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#4  0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#5  0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#6  0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#7  0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#8  0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#9  0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#10 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#11 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#12 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#13 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#14 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#15 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#16 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#17 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#18 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#19 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#20 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#21 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#22 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#23 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#24 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#25 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#26 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#27 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#28 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#29 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#30 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#31 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#32 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#33 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#34 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#35 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#36 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#37 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
+#38 0x0000000000402089 in spin (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:75
+#39 0x00000000004020c8 in turn (n=<error reading variable: DWARF-2 expression error: Loop detected (257).>) at names.cc:74
