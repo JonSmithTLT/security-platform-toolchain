@@ -91,7 +91,8 @@ jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].
     "$work/check/attempt.json" "$work/doctor.json"
 
 mkdir "$work/input"
-cc -g -O0 -o "$work/input/temperature" "$reader_dir/temperature.c"
+# The checks of the local project compare addresses with nm, which counts from 0 only in such a program.
+cc -g -O0 -fPIE -pie -o "$work/input/temperature" "$reader_dir/temperature.c"
 mount=(-v "$work/input:/sample:ro,Z")
 
 # The runner's UID may equal the image default. A working runtime under
@@ -202,6 +203,110 @@ fi
 jq -e '.status == "ok" and .result.runs == 3 and .result.timeouts == 0' "$work/verbose-resumed.json"
 jq -e '[.runs[].analysis != null] == [false, true, false]' "$work/verbose/killed/manifest.json"
 cmp <(cat "$work"/verbose/functions/records/function-*.jsonl) <(cat "$work"/verbose/killed/records/function-*.jsonl)
+
+echo "Checking the research tools on a local project against nm, objdump and the verbose export"
+mkdir -m 700 "$work/local" "$work/local-out"
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/local:/project:rw,Z" \
+    -v "$work/local-out:/artifacts:rw,Z" "$image" analyze /sample/temperature --output /artifacts \
+    --project-dir /project --project-name sample > "$work/local-made.json"
+jq -e '.status == "ok" and .result.program.analysis_timed_out == false' "$work/local-made.json"
+project_state() (
+    cd "$work/local"
+    find . -printf '%P %y %m %s %T@\n' | LC_ALL=C sort
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+)
+project_state > "$work/local.before"
+nm "$work/input/temperature" > "$work/nm.txt"
+objdump -h "$work/input/temperature" > "$work/sections.txt"
+objdump -d --no-show-raw-insn "$work/input/temperature" > "$work/code.txt"
+# A frame inside fahrenheit, and one in main after its call of fahrenheit, as a crash trace has them.
+inside=$(awk '$3 == "fahrenheit" {print $1}' "$work/nm.txt")
+after=$(awk '/call.*<fahrenheit>/ {getline; sub(":", "", $1); print $1}' "$work/code.txt")
+calls=$(jq -nc --arg inside "$(printf '0x%x' $((16#$inside + 4)))" --arg after "0x$after" '[
+    ["browse", {path: "/"}],
+    ["open_program", {program_path: "/temperature"}],
+    ["program_info", {program_id: "HANDLE", detail: "full"}],
+    ["find_function", {program_ids: ["HANDLE"]}],
+    ["at_address", {frames: [{module: "temperature", offset: $inside}, {module: "temperature", offset: $after}],
+                    modules: [{name: "temperature", program_id: "HANDLE"}]}]]')
+if ! "${runner[@]}" --user "$operator" -v "$work/local:/project:ro,Z" \
+    -v "$reader_dir/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
+    "$image" /run/local_session.py "$calls" > "$work/local-replies.json"; then
+    cat "$work/local-replies.json" >&2 || true
+    exit 1
+fi
+project_state | diff "$work/local.before" -
+python3.11 -I - "$work" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+
+
+def require(condition, label):
+    if not condition:
+        raise SystemExit(f"Local project check failed for {label}")
+
+
+replies = json.loads((work / "local-replies.json").read_bytes())
+failed = [(reply["tool"], reply["error"]) for reply in replies if reply["status"] != "ok"]
+require(not failed, f"status: {failed}")
+replies = {reply["tool"]: reply for reply in replies}
+require([row["path"] for row in replies["browse"]["records"]] == ["/temperature"], "browse")
+source, project = replies["open_program"]["source"], work / "local"
+files = sorted(path for part in ("sample.gpr", "sample.rep/**/*") for path in project.glob(part)
+               if path.is_file() and path != project / "sample.rep/projectState")
+lines = [f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(project)}\n" for path in files]
+require(source == {
+    "project": "sample", "program_path": "/temperature",
+    "project_sha256": hashlib.sha256("".join(lines).encode()).hexdigest(),
+    "binary_sha256": hashlib.sha256((work / "input/temperature").read_bytes()).hexdigest(),
+}, "source")
+require(replies["open_program"]["records"][0]["analyzed"] is True, "analysis")
+info, found, trace = (replies[tool]["records"][0] for tool in ("program_info", "find_function", "at_address"))
+require(all(replies[tool]["source"] == source for tool in ("program_info", "find_function", "at_address")), "sources")
+
+base = int(info["rows"][0]["image_base"], 16)
+loaded = {row["name"]: (int(row["start"], 16) - base, row["size"]) for row in info["rows"][0]["segments"]}
+sections = [line.split() for line in (work / "sections.txt").read_text().splitlines() if line.split()[:1]]
+sections = {row[1]: (int(row[3], 16), int(row[2], 16)) for row in sections if row[0].isdigit()}
+sections = {name: place for name, place in sections.items() if place[0] and place[1]}
+require(".text" in sections.keys() & loaded.keys()
+        and all(loaded[name] == place for name, place in sections.items() if name in loaded), "segments")
+
+symbols = [line.split() for line in (work / "nm.txt").read_text().splitlines()]
+symbols = {row[2]: int(row[0], 16) for row in symbols if len(row) == 3}
+rows = [row for row in found["rows"] if not row.get("is_external") and not row.get("is_thunk")]
+require({"_start", "fahrenheit", "main"} <= {row["name"] for row in rows}, "function names")
+# Ghidra can also find a function that has no symbol.
+require(all(row["id"] == f"function:{base + symbols[row['name']]:08x}" for row in rows if row["name"] in symbols),
+        "function addresses")
+records = [json.loads(line) for part in sorted((work / "verbose/functions/records").glob("function-*.jsonl"))
+           for line in part.read_text().splitlines()]
+# The export also has Ghidra's placeholder for each import. It has no instruction, and find_function does not list it.
+functions = [row for row in records if row["is_external"] or row["instruction_count"]]
+counts = info["rows"][0]
+require((len(records), len(functions)) == (counts["function_count"], counts["listed_function_count"])
+        and "more" not in found and not found["unknown"]
+        and sorted((row["id"], row["name"]) for row in found["rows"])
+        == sorted((row["id"], row["name"]) for row in functions), "function ids")
+
+frames = [(row["name"], row["kind"], int(row["address"], 16) - base) for row in trace["rows"]]
+calls = [line.split(":")[0].strip() for line in (work / "code.txt").read_text().splitlines()
+         if "call" in line and line.endswith("<fahrenheit>")]
+require(frames[0] == ("fahrenheit", "fault", symbols["fahrenheit"] + 4) and frames[1][:2] == ("main", "return")
+        and [f"{int(trace['rows'][1]['call']['address'], 16) - base:x}"] == calls, "trace")
+print(f"Verified {len(functions)} function ids, {len(sections)} sections and two frames of a local project")
+PY
+
+rc=0
+"${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \
+    -v "$work/local:/project:ro,Z" "$image" mcp --research --local-project /project \
+    > /dev/null 2> "$work/local-guard.json" < /dev/null || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "SERVER_WRITE_FORBIDDEN"' "$work/local-guard.json"
 
 rc=0
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \

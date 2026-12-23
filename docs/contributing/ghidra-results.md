@@ -192,13 +192,78 @@ status, `INCONSISTENT_RESULT` for the other marks and for a reply that
 is too large. A mark inside a row is a `nested_marker` and is not asked
 again.
 
+## The source of a local project
+
+`mcp --research --local-project DIR` [reads a project on
+disk](../tasks/ghidra-local.md#read-a-local-project-with-an-agent). Its
+results have the same shape, but another `source`:
+
+| Key | Meaning |
+|---|---|
+| `project` | The name of the project |
+| `program_path` | The path of the program in it |
+| `project_sha256` | The hash of the saved files, taken while the reader copied them |
+| `binary_sha256` | The hash of the file that was imported, as Ghidra stored it, or `null` |
+
+There is no `server`, no `repository` and no `revision`, and no key takes
+their place under the same name. So a local answer about a program never
+passes the strict schema of a server answer. An answer about no program,
+such as an error or an empty list, looks the same in both modes. The short
+schema that `tools/list` shows for a research tool is the same too. The
+records that name a program differ in the same way as `source`.
+`open_program` and `programs` also have `analyzed`, and no `read_only`,
+because Ghidra opens its copy for writing. A row of `browse` has only
+`name`, `path` and `kind`, and its answer does not name the project.
+Everything else is the same in both modes.
+
+**One object holds the difference.** The session asks it how a program is
+found, identified and checked. For a server that is
+[`saved.Server`](../../commands/ghidra_reader/saved.py), and for a project on
+disk [`local_project.Project`](../../commands/ghidra_reader/local_project.py):
+
+| On a server | On a local project | What it proves |
+|---|---|---|
+| The settings name one server, and the sign-in must reach it | No server setting may exist, and upstream must report no connection and no credentials | Which place is read |
+| The repository is visible | The folder holds one project, with no lock and no server in its properties, and upstream opens only the copy | Which project is read, and that nobody else has it open |
+| The server has the asked revision of the program | The hash of all files, taken from the same bytes that were copied | Which saved state is read |
+| The file is versioned, not checked out and at that revision | The file is a program that is reached without a link, and the program files of the copy are as they were when Ghidra opened the project | That the path means one program of this project, as it was saved |
+| Upstream opened the program under the name of its file | The same, but the session goes on with `PROGRAM_RENAMED` | That replies name this program |
+| Upstream opened the program read-only | Nothing is asked: the copy is thrown away | That the original cannot change |
+| After each read, the file and the revision on the server are the same | After each read, the file has the same version and checkout state as after it was opened, and the program files of the copy are the same | That upstream saved nothing over a program |
+| The version in the change token is the revision | The version in the change token, if there is one, is that of the file | That the open program is that file |
+| The change token did not move, and there are no unsaved changes | The same. If there are some right after the open, the session goes on with `PROGRAM_NEEDS_UPGRADE` | That nothing changed in memory |
+
+Upstream says `shared: false` also for a project that belongs to a server,
+and Ghidra connects to that server while it opens the project. So the reader
+looks at the files itself, before Ghidra does. The copy also gets fixed
+properties and no `projectState`, because a saved window can connect too.
+
+**The program files** are all files in the folders of `NAME.rep`. The reader
+compares their size, their times and their inode. It leaves out what Ghidra
+writes for itself: the folder `user`, its index of the files, and the `.ps`
+files that come and go while a program is open. The version alone is not
+enough, because upstream lists a file that is checked out with the same
+version after a save.
+
+Upstream saves a flag into a program that was never analyzed, when it opens
+it for the first time. So the reader remembers the state of a file after it
+is open, not before. Only the open of such a program may change a file.
+
+Ghidra converts a program of an older version in memory when it opens it.
+Then the program is not what was saved, so the reader closes it. It also
+closes a program whose file was renamed, because upstream names a program in
+its replies by the name in the program.
+
 ## The research record
 
 `mcp --research` offers `struct_layout`, which keeps its own record and
-page. It has no research tools yet. Their shared parts are in place: the
-[record, its schemas and the limits](../../commands/ghidra_reader/research.py)
-and the [decoders](../../commands/ghidra_reader/research_routes.py) for
-the upstream reads.
+page, and [three research tools](../tasks/ghidra-server.md#find-functions):
+`program_info`, `find_function` and `at_address`. The [tools
+module](../../commands/ghidra_reader/research_find.py) has only what each
+tool does. They share the [record, its schemas and the
+limits](../../commands/ghidra_reader/research.py) and the
+[decoders](../../commands/ghidra_reader/research_routes.py) for the
+upstream reads.
 
 A research result uses the same eight top-level fields and
 `spt.tool-result/2`. Its status is only `ok` or `error`, and `ok` has
@@ -209,7 +274,7 @@ one record:
 | `query` | The arguments of the call |
 | `basis` | `live`: read from the open program in this session |
 | `answer` | `found`; `none`, when nothing matched and nothing was skipped; or `unknown`, when nothing matched but something was skipped |
-| `programs` | The open programs this answer is about, with handle, server, repository, path and revision |
+| `programs` | The open programs this answer is about, with handle and the keys of `source`: server, repository, path and revision, or those of a [local project](#the-source-of-a-local-project) |
 | `rows` | What was found. Each row names its `program` from that table. So does every other key that ends in `program` |
 | `searched` | For each program, what the call covered |
 | `unknown` | What the call could not learn. Each item has a `fact` and one fixed `reason`. Where it applies, it has a `program`, an `address` such as `0x400d60`, and a `subject`: the name or pattern it is about |
@@ -221,6 +286,22 @@ when the answer covers several.
 
 A tool can add lists of its own. If one of them has items, `answer` is
 never `none`.
+
+A tool can have the detail levels `brief`, `standard` and `full`. **A
+level changes how much is shown, never a fact, its key or its id.** For
+each program `searched.left_out` counts what the level leaves out, such
+as `{"signature": 45}`.
+
+One answer can cover several programs. If a reply about one of them
+cannot be used, `unknown` has the fact `program` with the reason
+`upstream_error`, and the rows of the others stay. `Call.attempt()` does
+that. It reads nothing more from that program in this call. Afterwards
+the reader checks every open program, as after any answered error. An
+error that leaves the session in doubt, such as a timeout, still ends the
+call. A program whose list takes too long has `time_budget` instead. The
+tools read the shortest list first, so a long one takes no time from the
+others. `find_function` reads the exports of all programs last, because
+they only add other names.
 
 A call with a cursor only pages through what an earlier call found. When
 a search is not finished, the last page leads to the call without a
@@ -318,8 +399,8 @@ with the new number. A search that stopped at its limit is not compared.
 - **A name with its class is only a hint.** C shows `Level::reset`, but
   the function list mostly has only `reset`. So all functions called
   `reset` are candidates, even if there is only one.
-- **The name of an import gives `external_library`.** Its code is in
-  another file.
+- **The name or the id of an import gives `external_library`.** Its code
+  is in another file.
 - **A call can say which name it expects.** If the function has another
   name, the error is `NAME_MISMATCH`.
 - **Ids are** `function:<entry>`, `global:<address>`,
@@ -328,6 +409,27 @@ with the new number. A search that stopped at its limit is not compared.
   gets no id, and `unknown` says `ambiguous_space`. So does a data item in
   a block that is not loaded, or that shares the address with another
   block, because upstream does not say which space it is in.
+- **An import has an id too,** such as `function:EXTERNAL:00000004`. It
+  names the import in this program, not the function in the library.
+- **The ids are those of the [verbose
+  export](../tasks/ghidra-verbose-export.md)** of the same analysis. A test
+  compares every function, import, global, string and type of a small
+  program with a recorded export. The reader gives fewer ids: none in
+  another address space, and none for the placeholders of the imports. It
+  also lists types that the export does not write, such as pointers and
+  arrays.
+- **An import is matched to a program that exports the name.** Upstream
+  lists an exported C++ function by its linker name and again by its short
+  name. Only the linker name counts, so the C function `read` is not taken
+  for a method `read`. A C function that shares its address with a method
+  still counts, unless it has the short name of that method.
+- **The exports of an executable are only candidates.** With a symbol
+  table upstream lists every global symbol of it. Such a program lists
+  `_start`, and a library does not.
+- **The list of exports also gives other names of a function.** An address
+  in it has no address space. So a name counts only if one loaded block
+  has that address. The names of symbol versions are at address 0 and do
+  not count.
 
 ### Text from the program is data
 
@@ -356,6 +458,9 @@ The [decoder cases](../../tests/test_ghidra_wire.py),
 [result examples](../../tests/test_ghidra_responses.py),
 [error cases](../../tests/test_reader_errors.py),
 [research decoder cases](../../tests/test_reader_research_routes.py),
-[research record cases](../../tests/test_reader_research.py) and
-[research limit cases](../../tests/test_reader_research_limits.py) run
-offline.
+[research record cases](../../tests/test_reader_research.py),
+[research limit cases](../../tests/test_reader_research_limits.py),
+[local project cases](../../tests/test_reader_local_project.py) and
+[cases of the tools that find functions](../../tests/test_reader_research_find.py)
+run offline. The last ones use replies and export ids that were recorded
+from two fixtures of this repository.
