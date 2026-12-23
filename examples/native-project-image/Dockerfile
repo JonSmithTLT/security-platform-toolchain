@@ -32,12 +32,12 @@ RUN echo "${VENDOR_SHA256}  lib/libvendorsum.a" | sha256sum --check --strict - \
     && install -D -m 0644 lib/libvendorsum.a /opt/project/vendor/lib/libvendorsum.a \
     && install -D -m 0644 include/vendorsum.h /opt/project/vendor/include/vendorsum.h
 
-# Python tools. The image has no pip module, but python3.11 -m venv installs pip into the environment.
+# Python tools. The image has no pip module, but python3.12 -m venv installs pip into the environment.
 COPY tools.txt /src/tools.txt
 RUN --mount=type=bind,from=wheels,target=/run/wheels \
     found=$(ls -A /run/wheels) \
     && if [ -n "$found" ]; then set -- --no-index --find-links /run/wheels; fi \
-    && python3.11 -m venv /opt/project/tools \
+    && python3.12 -m venv /opt/project/tools \
     && /opt/project/tools/bin/pip install --no-cache-dir --disable-pip-version-check "$@" \
         --require-hashes --only-binary=:all: -r /src/tools.txt
 

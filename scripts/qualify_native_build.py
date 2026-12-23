@@ -103,7 +103,7 @@ set -euo pipefail
 [[ -d $HOME && $HOME != "$PWD" ]]
 touch "$HOME/probe" /tmp/probe
 [[ -n $USER && -n $LOGNAME ]]
-[[ $(python3.11 -c 'import getpass; print(getpass.getuser())') == "$LOGNAME" ]]
+[[ $(python3.12 -c 'import getpass; print(getpass.getuser())') == "$LOGNAME" ]]
 cmake --preset debug
 cmake --build --preset debug
 ctest --preset debug --no-tests=error
@@ -503,7 +503,7 @@ def check_offline_rebuild(runner):
         require_success(made, "the prebuilt library")
         wheels = runner.project("offline-wheels", runner.me)
         shutil.copyfile(context / "tools.txt", wheels / "tools.txt")
-        fetch = ("python3.11 -m venv /tmp/pip && /tmp/pip/bin/pip download --quiet --only-binary=:all: "
+        fetch = ("python3.12 -m venv /tmp/pip && /tmp/pip/bin/pip download --quiet --only-binary=:all: "
                  "--require-hashes -r tools.txt -d . && rm tools.txt")
         fetched = runner.build(wheels, runner.me, "bash", "-c", fetch, image=offline)
         require_success(fetched, "downloading the wheels")
