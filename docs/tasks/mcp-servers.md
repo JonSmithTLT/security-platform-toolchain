@@ -69,11 +69,17 @@ Code. It then prints commands for PowerShell, with your own names and folders
 filled in:
 
 ```powershell
+$env:Path += ";$env:USERPROFILE\.local\bin"
 $t = wsl.exe -d 'NAME' -u 'YOU' -- cat '/home/YOU/.config/spt-mcp/token'
 claude mcp add --transport http --scope user spt-source http://127.0.0.1:8801/mcp --header "Authorization: Bearer $t"
 claude mcp add --transport http --scope user spt-search http://127.0.0.1:8803/mcp --header "Authorization: Bearer $t"
 claude mcp list
 ```
+
+If PowerShell does not find `claude`, install the command first with
+`irm https://claude.ai/install.ps1 | iex`, and run the commands again. The Claude
+desktop app does not bring this command. It uses the servers that you add with
+it, once you have quit the app and opened it again.
 
 Both servers must show as connected. Windows reaches servers in WSL at the same
 address. This keeps a copy of the token in your settings on Windows. After

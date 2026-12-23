@@ -285,12 +285,15 @@ def windows_steps(home, urls):
     distro = os.environ.get("WSL_DISTRO_NAME")
     if not distro:
         return ""
-    lines = [f"$t = wsl.exe -d '{distro}' -u '{getpass.getuser()}' -- cat '{home / 'token'}'"]
+    lines = ['$env:Path += ";$env:USERPROFILE\\.local\\bin"',
+             f"$t = wsl.exe -d '{distro}' -u '{getpass.getuser()}' -- cat '{home / 'token'}'"]
     for name, url in urls.items():
         lines.append(f'claude mcp add --transport http --scope user {name} {url} --header "Authorization: Bearer $t"')
     return "\n".join([
         "", "The servers run in WSL. If you use Claude Code on Windows, run this in PowerShell there:", "",
         *(f"  {line}" for line in [*lines, "claude mcp list"]), "",
+        "If PowerShell does not find claude, install the command there first. The desktop app does not bring it:", "",
+        "  irm https://claude.ai/install.ps1 | iex", "",
         'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
 
 
