@@ -32,6 +32,9 @@ SETTLE_SECONDS = 0.5
 # How long after the listener is gone, and after a refused connect, the engine may take to say that the target ended.
 END_AFTER_LISTENER_SECONDS = 5.0
 END_AFTER_REFUSAL_SECONDS = 1.0
+# The listener of a crashed server can outlive its connection by some ms, while a thread of it still waits in accept().
+# How long to look for that after a case without an answer, and how much of this a job may spend on targets that live.
+LISTENER_GONE_SECONDS, LISTENER_GONE_BUDGET = 0.02, 2.0
 NO_CONNECT_SECONDS = 10.0
 SILENT_CASES = 10
 DEFAULT_RESET_SECONDS = 600
@@ -288,6 +291,7 @@ class TargetWatch:
         self._cases = 0
         self._silent_cases = 0
         self._no_connect_since = 0.0
+        self._gone_budget = LISTENER_GONE_BUDGET
 
     def install(self) -> None:
         """Take the places in boofuzz's Session where a case starts, was sent, and where it restarts its target."""
@@ -351,11 +355,23 @@ class TargetWatch:
     def _around_check(self, check: Callable[..., Any]) -> Callable[..., Any]:
         def _check(target: Any, failure_already_detected: bool = False) -> Any:
             # After a case without an answer: does the target still listen? Nothing is sent for this.
-            if not self._ended and (failure_already_detected or self._unanswered is not None) and not listens(self._port):
+            if not self._ended and (failure_already_detected or self._unanswered is not None) and self._listener_gone():
                 self._count_exit(END_AFTER_LISTENER_SECONDS)
             return check(target=target, failure_already_detected=failure_already_detected)
 
         return _check
+
+    def _listener_gone(self) -> bool:
+        if not listens(self._port):
+            return True
+        began = now = time.monotonic()
+        while self._unanswered is not None and now - began < min(LISTENER_GONE_SECONDS, self._gone_budget):
+            time.sleep(LISTENER_GONE_SECONDS / 20)
+            if not listens(self._port):
+                return True
+            now = time.monotonic()
+        self._gone_budget -= now - began
+        return False
 
     def _around_restart(self, restart: Callable[..., Any]) -> Callable[..., Any]:
         """boofuzz wants a restart after each failing case and each failed connect. A failed check alone is no reason."""
