@@ -543,28 +543,53 @@ def test_a_close_behind_unread_bytes_is_seen(world, first, reply):
     assert said["verdict"] == "changed" and said["attempts"][-1]["messages_not_sent"]
 
 
-@pytest.mark.parametrize("closed_after", [0.0003, 0.15, None])
-def test_a_connection_that_was_closed_in_the_campaign_too_is_the_same(world, closed_after):
-    job, error = world.job, closed_after is None  # then only the next answer showed it
-    _on_one_connection(job, [(b"PING\n", b"OK\r\n")], [(b"BAD\n", closed_after), (b"MORE\n", None)])
-    begin = job.seq + 1
-    data = b""
-    if error:
-        data += job.frame(qpr.IO_ERROR, b'{"operation":"recv","type":"ConnectionResetError"}', case=2)
-    job.conn = 2
-    data += job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=3) + job.frame(qpr.SEND, b"FIRE\n", case=3, transferred=5, requested=5)
-    job.ranges[3] = [begin + error, job.seq]
-    job.findings.clear()
-    job.add(data, begin, 2 if error else 3, 3).finding("target-died-sigabrt", 3)
+def test_a_lost_message_before_the_case_is_said(world):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [(b"BAD\n", 0.0003), (b"MORE\n", None)])
+    world.job.findings.clear()
+    world.job.part((b"FIRE\n", None), first_case=3).finding("target-died-sigabrt", 3)
 
     def _fixed(server, line):
         if line == "BAD":
-            time.sleep(closed_after or 0)
             server.conns[-1].shutdown(socket.SHUT_RDWR)
             return b""
         return None
     (said,) = world.replay(_fixed, attempts=1)
-    assert (said["verdict"], said["reason"]) == ("not_reproduced", "")
+    # The records do not say whether it was lost in the campaign too.
+    assert said["verdict"] == "not_reproduced" and "before 1 of the messages were sent" in said["reason"]
+
+
+@pytest.mark.parametrize("last", ["reset", b"", "after a guess"])
+def test_a_case_that_did_not_arrive_is_never_a_silent_negative(world, last):
+    job = world.job
+    lead = [(b"NONCE\n", b"" if last == "after a guess" else b"OK\r\n")], [(b"LOGIN\n", b"OK\r\n")]
+    _on_one_connection(job, *lead, [(b"ABORT\n", None if last == "reset" else b"")])
+    if last == "reset":  # as a crash is often recorded
+        begin = job.seq + 1
+        job.add(job.frame(qpr.IO_ERROR, b'{"operation":"recv","type":"ConnectionResetError"}', case=3), begin, 3, 3)
+        job.ranges[3][1] = job.seq
+        job.findings.clear()
+        job.finding("target-died-sigabrt", 3)
+
+    def _refuse(server, line):
+        if line == "NONCE":
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+        return b""
+    (said,) = world.replay(_refuse, attempts=1)
+    assert said["verdict"] == "changed" and "before 2 of the messages were sent" in said["reason"]
+
+
+def test_a_close_is_seen_also_after_all_waits(world):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [*[(b"P\n", b"OK 1\r\n")] * 25, (b"LAST\n", b"OK 1\r\n"), (b"ABORT\n", b"")])
+
+    def _refuse(server, line):
+        if line == "LAST":
+            server.conns[-1].sendall(b"NO 1\r\n")
+            time.sleep(0.005)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            return b""
+        return b"OK 2\r\n" if line == "P" else None
+    (said,) = world.replay(_refuse, attempts=1)
+    assert said["verdict"] == "changed" and "before 1 of the messages were sent" in said["reason"]
 
 
 def test_other_answers_do_not_slow_a_long_case(world):

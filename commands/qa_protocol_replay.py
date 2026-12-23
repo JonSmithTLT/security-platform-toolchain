@@ -48,9 +48,6 @@ MAX_NESTING = 20
 CLOSE_AFTER_SECONDS = 0.05
 # How often an attempt waits for that. A protocol whose answers always differ would else be slow.
 CLOSE_WAITS = 20
-# The records do not tell an empty answer after a timeout from a closed connection. When the target closes it now, it was
-# closed then too if that answer took no longer than this, or than twice the time that the close takes now.
-CLOSED_THEN_SECONDS = 0.05
 # How many targets without traffic are tried when the log of one could not be read.
 UNREAD_CONTROLS = 3
 # How much longer than the attempts a target without traffic is watched.
@@ -324,8 +321,7 @@ class Link:
         self.sock = sock
         self.due = self.got = 0  # bytes that the campaign had by now, and bytes that came
         self.strayed = False  # the last answer was another one than in the campaign
-        self.closed_then = False  # the target had closed it here in the campaign too
-        self.unsent = 0
+        self.doubt = False  # the last message was sent without the wait for a close
         self.compared: tuple[Side, Side] | None = None
 
     def closed_by_peer(self, seconds: float) -> bool:
@@ -342,7 +338,10 @@ class Player:
     def __init__(self, port: int, ended: Callable[[], bool], stopping: Callable[[], bool], *, recorded_pace: bool = False) -> None:
         self._port, self._ended, self._stopping, self._paced = port, ended, stopping, recorded_pace
         self._links: dict[int, Link] = {}
-        self.sent = self.unsent = self.cause_sent = self.answers = self._waits = 0
+        # unsent: messages that the target cannot have got, because it had closed the connection. Whether it had in the campaign
+        # too is not in the records, so they are always counted. unsent_of_case: those of the case.
+        self.unsent = self.unsent_of_case = 0
+        self.sent = self.cause_sent = self.answers = self._waits = 0
         self.unreachable = self.finished = False
         # Of each connection in the compared range: what the campaign had and what the replay has.
         self.sides: list[tuple[Side, Side]] = []
@@ -383,6 +382,8 @@ class Player:
                     return
             if not self._step(frame, frame.seq >= first, frame.seq >= cause):
                 return
+        late = sum(link.doubt and link.closed_by_peer(0) for link in self._links.values())
+        self.unsent, self.unsent_of_case = self.unsent + late, self.unsent_of_case + late
         self.finished = True
 
     def _open(self, conn: int) -> bool:
@@ -416,8 +417,6 @@ class Player:
             link.due = link.got  # an answer that was longer or shorter before the case is not counted here
             self.sides.append(link.compared)
         sides = link.compared if of_case else None
-        if failed:  # the messages just before it did not arrive in the campaign either
-            self.unsent, link.unsent, link.closed_then = self.unsent - link.unsent, 0, True
         if failed and sides is not None:
             sides[0].errors.append(operation)
         if frame.kind == record.RECV or operation == "recv":
@@ -426,19 +425,20 @@ class Player:
         body = frame.body().partition(b"\n")[2] if failed else frame.body()
         wait = of_case and link.strayed and self._waits < CLOSE_WAITS
         self._waits += wait
-        link.strayed = False
-        lost = not link.closed_then and link.closed_by_peer(CLOSE_AFTER_SECONDS if wait else 0)
+        lost = link.closed_by_peer(CLOSE_AFTER_SECONDS if wait else 0)
+        link.doubt, link.strayed = of_case and link.strayed and not wait and not lost, False
         try:
             link.sock.settimeout(CONNECT_SECONDS)
             link.sock.sendall(body)
             self.sent += 1
             self.cause_sent += can_be_cause
         except OSError:
-            lost = not link.closed_then
+            lost = True
             if sides is not None:
                 sides[1].errors.append("send")
-        self.unsent += lost
-        link.unsent += lost
+        if not failed:  # else it did not work in the campaign either
+            self.unsent += lost
+            self.unsent_of_case += lost and of_case
         return True
 
     def _receive(self, link: Link, frame: record.Frame, failed: bool, sides: tuple[Side, Side] | None) -> None:
@@ -450,8 +450,7 @@ class Player:
         if link.got >= link.due and frame.transferred:
             return  # it came with an earlier part
         limit = max(ANSWER_SECONDS, SLOWER * took) if expected or failed else took + SILENCE_MARGIN_SECONDS
-        began, came = time.monotonic(), b""
-        deadline = began + limit
+        deadline, came = time.monotonic() + limit, b""
         link.strayed = True  # until it came
         while not self._stopping():
             left = min(deadline - time.monotonic(), 0.2)
@@ -467,10 +466,9 @@ class Player:
                     sides[1].errors.append("recv")
                 return
             if not chunk:
-                link.closed_then = link.closed_then or (not failed and not frame.transferred and took <= max(
-                    CLOSED_THEN_SECONDS, 2 * (time.monotonic() - began)))
                 return
             link.got += len(chunk)
+            link.doubt = False
             came = (came + chunk)[:frame.transferred + 1]
             self.answers += 1
             if sides is not None:
@@ -575,7 +573,7 @@ class Replay:
             if plan.rule.startswith(findings_of.LOG_RULE) and unread:
                 said.update(verdict="not_replayable", reason=f"the target's log could not be read in full: {unread}")
             elif unsent:
-                said["reason"] = f"the target had closed the connection before {unsent} of the messages were sent"
+                said["reason"] = f"the target had closed the connection before {unsent} of the messages were sent, so a part of the cause can be missing"
             elif not plan.whole or plan.sequence != "complete" or plan.gaps:
                 said["reason"] = "not all that led to the case is in the records, so a part of the cause can be missing"
         return said
@@ -686,7 +684,7 @@ class Replay:
         """Whether the finding came back. changed: something else went wrong, or a check's case had another answer."""
         rule, wrong = seen["ended"], bool(seen["ended"]) or silent or player.unreachable
         # The case alone can miss a login. That says nothing when all that led to it is sent next.
-        wrong = wrong or (player.unsent > 0 and (scope == "sequence" or not plan.more))
+        wrong = wrong or (player.unsent_of_case > 0 and (scope == "sequence" or not plan.more))
         if plan.is_check:
             # A check of the script cannot run without its session. The same answers would fail it again.
             good = player.compared() == "same"
