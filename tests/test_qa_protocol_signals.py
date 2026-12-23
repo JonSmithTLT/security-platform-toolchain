@@ -228,6 +228,37 @@ while not ended():
     assert found["counts"] == {"word-fatal": 6} and found["sources"]["output"]["gaps"] == []
 
 
+def test_a_stream_that_hangs_is_given_up_and_its_command_ends(docker, monkeypatch):
+    monkeypatch.setattr(qps, "END_SECONDS", 0.3)
+    docker("""
+say(f"{stamp(1)} fatal\\n")
+(HOME / "pid").write_text(str(os.getpid()))
+time.sleep(600)  # as an engine does that misses the end of the container
+""")
+    signals = qps.Signals(plan(off=["threads"]), "c", qps.KEPT_BYTES)
+    found = whole_start(docker, signals, lambda: signals.counts.get("word-fatal") == 1)
+    assert found["counts"] == {"word-fatal": 1} and "not read within" in found["sources"]["output"]["unread"]
+    assert not any(thread.is_alive() for thread in signals._threads)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((docker.home / "pid").read_text()), 0)
+
+
+def test_a_stream_that_is_away_is_not_asked_again_after_the_end(docker, monkeypatch):
+    monkeypatch.setattr(qps, "AGAIN_SECONDS", 0.05)
+    docker("""
+with (HOME / "calls").open("a") as calls:
+    calls.write("x")
+sys.exit("Cannot connect to the Docker daemon")
+""")
+    signals = qps.Signals(plan(off=["threads"]), "c", qps.KEPT_BYTES)
+    signals.started()
+    until(lambda: (docker.home / "calls").exists())
+    signals.close()
+    calls = (docker.home / "calls").read_text()
+    time.sleep(0.3)
+    assert (docker.home / "calls").read_text() == calls and not any(thread.is_alive() for thread in signals._threads)
+
+
 def test_a_stream_that_stays_broken_is_a_gap(docker, monkeypatch):
     monkeypatch.setattr(qps, "AGAIN_SECONDS", 0.05)
     docker("""
