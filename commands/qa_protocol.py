@@ -144,12 +144,14 @@ def _wait_for_port(host: str, port: int, timeout: float = 10.0, transport: Trans
     """Empty once the target can be reached, else why it cannot."""
     deadline = time.monotonic() + timeout
     problem: OSError | None = None
-    while time.monotonic() < deadline:
+    patience = 0.25
+    while (left := deadline - time.monotonic()) > 0:
         try:
-            transport.check(host, port, 0.25)
+            transport.check(host, port, min(patience, max(0.25, left)))
             return ""
         except OSError as exc:
             problem = exc
+            patience = transport.longer(patience, exc)
             time.sleep(0.1)
     return transport.problem(problem, port) or "nothing answered there"
 
@@ -1081,6 +1083,8 @@ def run_session_child(args: argparse.Namespace) -> int:
                         tracker.watch.finish(False)
                 except KeyboardInterrupt:
                     stop["requested"] = True
+                except qa_protocol_transport.UnusableTargetError as exc:
+                    raise CampaignError("TARGET_UNUSABLE", f"No {transport.name} connection to {args.host}:{args.port} is possible: {exc}") from exc
                 except qa_tools.QAToolError as exc:
                     # Only SPT's own text: the target container could not be replaced.
                     raise CampaignError(exc.code, str(exc)) from exc

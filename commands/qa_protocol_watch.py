@@ -162,7 +162,7 @@ class TargetClient:
         """Empty once this start of the target can be reached, else why it cannot."""
         what = f"{'UDP ' if self.transport.name == 'udp' else ''}port {port}"
         start, limit = state["start"], state["container"]["settings"]["ready_seconds"]
-        deadline, answered = time.monotonic() + limit, 0.0
+        deadline, answered, patience = time.monotonic() + limit, 0.0, 0.25
         while not cancelled():
             now, state = time.monotonic(), self.state()
             if state["start"] != start or state["state"] != "running":
@@ -176,10 +176,11 @@ class TargetClient:
                 return ""
             if not answered:
                 try:
-                    self.transport.check(HOST, port, 0.25)
+                    self.transport.check(HOST, port, min(patience, max(0.25, deadline - now)))
                     answered = time.monotonic()
                     continue
                 except OSError as exc:
+                    patience = self.transport.longer(patience, exc)
                     if now >= deadline:
                         hint = self.transport.problem(exc, port)
                         return (f"it runs, but {what} {'was not open' if self.transport.name == 'udp' else 'did not answer'} within {limit} s "
@@ -374,6 +375,8 @@ class TargetWatch:
         session = self._session
         session._fuzz_current_case = self._around_case(session._fuzz_current_case)
         session.transmit_fuzz = self._around_send(session.transmit_fuzz)
+        if self._reads is not None:
+            session.transmit_normal = self._around_lead(session.transmit_normal)
         session._check_for_passively_detected_failures = self._around_check(session._check_for_passively_detected_failures)
         session._restart_target = self._around_restart(session._restart_target)
         self._tracker.watch = self
@@ -504,11 +507,22 @@ class TargetWatch:
 
     def _around_send(self, send: Callable[..., Any]) -> Callable[..., Any]:
         def _send(*args: Any, **kwargs: Any) -> Any:
+            if self._reads is not None:
+                self._reads.look()  # the next message would hide that the one before was read
             self._sending, self._sent_at = True, time.monotonic()
             try:
                 return send(*args, **kwargs)
             finally:
                 self._sending = False
+
+        return _send
+
+    def _around_lead(self, send: Callable[..., Any]) -> Callable[..., Any]:
+        """Of the messages that only lead to the changed one, note what a UDP target read before each."""
+        def _send(*args: Any, **kwargs: Any) -> Any:
+            assert self._reads is not None
+            self._reads.look()
+            return send(*args, **kwargs)
 
         return _send
 
@@ -701,7 +715,7 @@ class TargetWatch:
         wrong = {name: item for name, item in wrong.items() if item[0] == qa_protocol_state.CHANGED or (
             item[0] == qa_protocol_state.NO_ANSWER and not last)}
         if self._reads is not None:  # a UDP target hangs only when it does not even read the question
-            quiet = quiet and self._reads.look() and self._reads.left > 0
+            quiet = self._reads.look() and self._reads.left > 0
         if quiet and not heard and self._settings["silence_seconds"] and not any(said == qa_protocol_state.CHANGED for said, _ in wrong.values()):
             self._mute = True  # it hangs, or seems to: that rule knows which case to blame
             self._unread_check = self._reads is not None

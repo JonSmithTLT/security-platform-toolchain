@@ -32,6 +32,8 @@ MAX_DATAGRAM = 65507
 RECV_BYTES = 65536
 # A handshake gets at least this long. A server that hangs takes the connection and then says nothing.
 HANDSHAKE_SECONDS = 2.0
+# When it did not, the next try takes twice as long, up to this. A stop of the job waits for it.
+MAX_HANDSHAKE_SECONDS = 30.0
 # After a datagram to a port that was closed just then: how long the kernel may take to say that it was refused.
 REFUSAL_SECONDS = 0.05
 # The same for another host.
@@ -161,6 +163,12 @@ class Transport(NamedTuple):
         """How long to wait for a connection where this long is enough for an answer. A handshake can take longer."""
         return max(seconds, HANDSHAKE_SECONDS) if self.name == "tls" else seconds
 
+    def longer(self, seconds: float, exc: OSError) -> float:
+        """How long the next try may take when one of this length failed. A slow handshake must get to its end once."""
+        if self.name == "tls" and isinstance(exc, TimeoutError):
+            return min(2 * self.patience(seconds), MAX_HANDSHAKE_SECONDS)
+        return seconds
+
     def probes(self, at: str) -> list[dict[str, str]]:
         """What the target saw of a check that went well, for the traffic records. UDP sends nothing."""
         return [] if self.name == "udp" else [{"purpose": "ready", "at": at}]
@@ -276,7 +284,8 @@ class UdpReads:
             self._since, self._cases, self.exact, self.any, self.at = 0.0, 0, False, True, self._looked
         if not left and arrived and self._last is not None and (self.read != self._last or not self.exact):
             self._since, self._cases, self.read, self.exact, self.any, self.at = 0.0, 0, self._last, True, True, self._looked
-        if left and not self.left:
+        if left and (not self.left or left < self.left):
+            # After a read, what still waits gets its own time: it can be of the message that the target ends in.
             self._waits_since = self._looked
         self.left = left
 
@@ -312,6 +321,20 @@ class UdpReads:
 # --------------------------------------------------------------------------------------------------
 
 
+class UnusableTargetError(Exception):
+    """No connection to this target can come about, however often it is tried."""
+
+
+def _hopeless(exc: OSError) -> bool:
+    """Whether the first connection of a session failed for a reason that stays: a wrong name, or no TLS there."""
+    if isinstance(exc, socket.gaierror):
+        return exc.errno != socket.EAI_AGAIN
+    if isinstance(exc, ssl.SSLError):
+        # A server that starts or ends can cut a handshake off.
+        return not isinstance(exc, (ssl.SSLEOFError, ssl.SSLZeroReturnError, ssl.SSLSyscallError))
+    return isinstance(exc.__cause__, ValueError)
+
+
 class _Connection:
     """What boofuzz's Target needs. errors: boofuzz's exception module."""
 
@@ -320,6 +343,7 @@ class _Connection:
         self._errors, self._transport = errors, transport
         self._send_timeout, self._recv_timeout = send_timeout, recv_timeout
         self._sock: Any = None
+        self._connected = self._told = False
 
     @property
     def info(self) -> str:
@@ -328,7 +352,15 @@ class _Connection:
     def _connect(self, seconds: float) -> None:
         try:
             self._sock = self._transport.connect(self.host, self.port, seconds)
+            self._connected = True
         except OSError as exc:
+            if not self._connected:
+                why = self._transport.problem(exc, self.port) if isinstance(exc, ssl.SSLError) else ""
+                if _hopeless(exc):
+                    raise UnusableTargetError(why or str(exc)) from exc
+                if not self._told:  # once: boofuzz tries again until its time is up, and does not say why
+                    self._told = True
+                    print(f"--- no {self._transport.name} connection yet: {why or exc} ---", flush=True)
             raise self._lost(exc, self._errors.BoofuzzTargetConnectionFailedError) from exc
 
     def _lost(self, exc: OSError, kind: Any = None) -> Exception:

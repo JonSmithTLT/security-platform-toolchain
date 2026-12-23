@@ -374,6 +374,7 @@ class Watched(Held):
 
         session._fuzz_data_logger = types.SimpleNamespace(log_fail=log_fail)
         session._fuzz_current_case, session.transmit_fuzz = self._run_case, self._transmit
+        session.transmit_normal = lambda: None
         session._check_for_passively_detected_failures = lambda target, failure_already_detected=False: self._checks()
         session._restart_target = pause
         if watch:

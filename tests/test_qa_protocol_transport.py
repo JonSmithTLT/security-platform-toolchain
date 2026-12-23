@@ -439,6 +439,28 @@ def test_a_read_that_is_seen_only_as_an_empty_socket_is_known(monkeypatch):
     assert reads.read == (200, "m") and reads.exact and not reads.unread
 
 
+def test_a_second_message_does_not_hide_that_the_first_was_read(monkeypatch):
+    clock, waits = types.SimpleNamespace(monotonic=lambda: clock.now, now=100.0), types.SimpleNamespace(left=0)
+    monkeypatch.setattr(qpx, "time", clock)
+    monkeypatch.setattr(qpx, "udp_unread", lambda _port: waits.left)
+    reads = qpx.UdpReads(9)
+    for left in (700, 300):  # a message that is seen before the target reads it, then the next one, shorter
+        waits.left = left
+        reads.sent((10, "m"))
+        clock.now += 1
+    waits.left = None  # it read that one and ended
+    assert not reads.look() and not reads.unread
+
+
+def test_what_a_udp_target_read_is_noted_before_each_message_of_a_case(world):
+    world.case()
+    seen, look = [], world.job.watch._reads.look
+    world.job.watch._reads.look = lambda: seen.append(world.queue.unread) or look()
+    world.job.session.transmit_normal()
+    world.job.session.transmit_fuzz()
+    assert len(seen) == 2
+
+
 def test_the_last_sign_of_life_of_a_udp_target_is_what_it_read(world):
     for _ in range(50):
         world.case()
@@ -617,6 +639,19 @@ def test_a_state_check_that_is_not_read_does_not_shift_the_blame(checked):
     assert checked.job.client.asked == ["not_answering"] and checked.job.ends()[0][1] == stuck
 
 
+def test_a_udp_target_that_answers_and_then_hangs_is_left_to_the_rule_for_hangs(checked):
+    checked.job.client.settings["silence_seconds"] = 0.3
+    for _ in range(3):
+        checked.case(b"OK")
+    stuck = checked.case(b"OK", during=lambda: setattr(checked.keeper, "hung", True))
+    for _ in range(20):
+        if checked.job.client.asked:
+            break
+        checked.case()
+    assert checked.job.client.asked == ["not_answering"] and checked.job.ends()[0][1] == stuck
+    assert checked.facts["found"] == 0
+
+
 def test_state_checks_go_on_when_a_busy_udp_target_reads_again(checked):
     checked.case()
     checked.case(during=lambda: setattr(checked.keeper, "hung", True))
@@ -627,6 +662,65 @@ def test_state_checks_go_on_when_a_busy_udp_target_reads_again(checked):
     checked.case(during=lambda: setattr(checked.keeper, "kept", b"lost"))
     checked.case()
     assert checked.job.client.asked == ["state_changed"]
+
+
+def test_a_start_waits_longer_for_a_handshake_that_did_not_come_to_its_end(tcp, server_context, monkeypatch):
+    monkeypatch.setattr(qpx, "HANDSHAKE_SECONDS", 0.2)
+
+    def _slow():
+        while True:
+            try:
+                conn = tcp.accept()[0]
+                time.sleep(0.6)
+                server_context.wrap_socket(conn, server_side=True).close()
+            except TimeoutError:
+                return
+            except OSError:
+                pass  # the client gave up
+    server = in_thread(_slow)
+    tcp.settimeout(1)
+    assert qa_protocol._wait_for_port("127.0.0.1", port_of(tcp), 8, TLS) == ""
+    server.join(3)
+    assert TLS.longer(25, TimeoutError()) == qpx.MAX_HANDSHAKE_SECONDS and UDP.longer(0.25, TimeoutError()) == 0.25
+
+
+@pytest.mark.parametrize("transport, host", [(UDP, "::1"), (UDP, "no.such.name.invalid"), (TLS, "::1")])
+def test_a_host_that_cannot_be_used_ends_the_session_with_its_reason(transport, host, monkeypatch):
+    def _lookup(*_args, **_more):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    monkeypatch.setattr(socket, "getaddrinfo", _lookup)
+    monkeypatch.setattr(qpx, "is_this_host", lambda _host: False)
+    conn = qpx.connection(BOOFUZZ, transport, host, 9, OPTIONS)
+    if transport is UDP and host != "::1":  # the kernel's own lookup, which needs a name server
+        monkeypatch.setattr(qpx.Transport, "connect", _lookup)
+    with pytest.raises(qpx.UnusableTargetError, match="."):
+        conn.open()
+
+
+def test_a_server_without_tls_ends_the_session_but_not_once_tls_worked(tcp):
+    def _plain():
+        for _ in range(2):
+            with tcp.accept()[0] as conn:
+                conn.recv(4096)
+                conn.sendall(b"220 hello, this is no TLS\r\n")
+    server = in_thread(_plain)
+    conn = qpx.connection(BOOFUZZ, TLS, "127.0.0.1", port_of(tcp), OPTIONS)
+    with pytest.raises(qpx.UnusableTargetError, match="Does the target speak TLS"):
+        conn.open()
+    conn._connected = True
+    with pytest.raises(Failed):
+        conn.open()
+    server.join(2)
+
+
+def test_the_first_reason_for_no_connection_is_shown_once(tcp, capsys):
+    port = port_of(tcp)
+    tcp.close()
+    conn = qpx.connection(BOOFUZZ, TLS, "127.0.0.1", port, OPTIONS)
+    for _ in range(2):
+        with pytest.raises(Failed):
+            conn.open()
+    assert capsys.readouterr().out.count("no tls connection yet") == 1
 
 
 def test_a_slow_handshake_is_waited_for_by_a_state_check(tcp, server_context):
