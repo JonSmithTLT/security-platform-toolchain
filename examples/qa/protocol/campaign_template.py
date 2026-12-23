@@ -37,6 +37,9 @@ CONNECTION_OPTIONS = {
 def check_reply(target, fuzz_data_logger, session, **_kwargs) -> None:
     """Runs after each case. Call fuzz_data_logger.log_fail(...) to record a failure.
 
+    Start its text with fixed words, written inside the call: they name the check in the findings. What
+    follows them may quote the target. It stays in raw/ and is not copied into the findings or the logs.
+
     Return values are ignored. An exception raised here is logged as an error, not a failure.
     """
     _ = target

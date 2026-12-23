@@ -95,7 +95,7 @@ identity, and final deduplication belong in platform/importer contracts.
     checksums.
   - [x] Artifact cache maintenance commands: list entries, show size by type,
     prune old entries, and verify all cached checksums.
-- [x] **`spt-dependency-review`** — full image in `images/dependency-review/`; in `IMAGES` list; uses CVE index
+- [x] **Dependency review** — the `candidates` [file job](docs/tasks/file-candidates.md) replaced the `dependency-review` image; uses a dated snapshot of the CVE index
 - [x] **EPSS/KEV enrichment** — enrich observations with CVSS score/vector, EPSS probability/percentile, KEV presence, advisory aliases, fix version; part of the intelligence index path, not a separate subsystem
 - [x] **Candidate finding correlation adapter** — `make candidate-correlations` via `generate-candidate-correlations.py`; emits `candidate-correlations.json` alongside tool artifacts
 - [x] **Thin YAML pipeline runner (`spt-pipeline`)** — chains containers and passes artifact directories; no scheduler, no mini-Airflow; good scope is `steps[]: image, command, inputs, outputs, env, depends_on, expected_artifacts, schema_validation`
@@ -115,8 +115,7 @@ there is a concrete workflow that needs them.
 #### Tier 4A — Near-term polish on existing contracts
 
 - [x] **Offline analyst playbooks** — curated `spt-pipeline` YAML workflows for
-  dependency triage, release evidence review, fuzz crash replay,
-  reverse-engineering export, and protocol fuzzing; no platform authority or
+  fuzz crash replay, reverse-engineering export, and protocol fuzzing; no platform authority or
   canonical finding writes
 - [x] **Interactive local TUI for release operations** — thin terminal UI over
   the release stage ledger for viewing step status, logs, artifacts, and safe
@@ -212,7 +211,7 @@ there is a concrete workflow that needs them.
   - YAML-driven step runner that chains tool containers and passes artifact directories between steps.
   - No external workflow engine required; just `docker run` sequences with artifact handoff.
   - FastAPI wheelhouse group is the natural runtime for the orchestrator.
-- Add `spt-dependency-review` image.
+- Extend dependency review, now the `candidates` [file job](docs/tasks/file-candidates.md).
   - Accepts repo lockfiles (requirements.txt, package-lock.json, go.sum, Cargo.lock, pom.xml).
   - Scores them against the CVE cross-reference index offline.
   - Distinct from image scanning; covers source-level dependency risk.
@@ -253,7 +252,6 @@ there is a concrete workflow that needs them.
 ## Missing Tools
 
 - **Trivy** — evaluated for v0.1.2 Tier 3 and deferred. Add later only if IaC/container misconfiguration coverage becomes a real lane and the offline Trivy DB/cache/update pattern is specified.
-- **`spt-dependency-review`** — described above under Analysis Pipeline.
 - **Nuclei** — web/API vulnerability scanner; offline template bundle follows existing fetch pattern. Useful for API and web app security research workflows.
 - **Container structure test** (Google) — owned by Tier 2 Platform Self-Security; listed here only as a candidate implementation.
 - **Bandit** — Python-specific security linting; may be redundant given semgrep coverage but worth evaluating.
