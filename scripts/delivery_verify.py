@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I
+#!/usr/bin/env -S python3.12 -I
 """Check a selected research installation against an independently trusted inventory."""
 
 import argparse

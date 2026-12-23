@@ -32,11 +32,6 @@ on:
       - images/result-normalizers/**
       - images/schema-validator/**
       - images/tools-base/**
-      - requirements/py311-wheels.sha256
-      - requirements/py311/core-python.in
-      - requirements/py311/core-python.lock
-      - requirements/py311/rag-light.lock
-      - requirements/py311/security-research-python.lock
       - requirements/py312-wheels.sha256
       - requirements/py312/**
       - schemas/**
@@ -84,7 +79,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       - name: Stage approved wheels, build from local parents and exercise consumers
         run: bash .github/ci/qualify-python.sh
 

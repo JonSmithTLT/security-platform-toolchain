@@ -4,7 +4,7 @@ The YAML examples run images. File jobs take ordinary paths and run
 locally. They replace three of the four pipelines whose images are retired. Pick the required tasks in the
 [offline file guide](../../docs/tasks/file-jobs.md), complete the
 return checks, then use the verified `jobs` array. For a trusted source
-checkout use `jobs=(python3.11 -I -B "$PWD/scripts/file_jobs.py")`
+checkout use `jobs=(python3.12 -I -B "$PWD/scripts/file_jobs.py")`
 from the repository root with the reporting wheels installed.
 
 | Pipeline | File consumer | Evidence to keep |

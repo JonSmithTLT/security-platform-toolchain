@@ -2,7 +2,7 @@
   "format": "spt.file-jobs/1",
   "roles": {
     "reporting": {
-      "version": 1,
+      "version": 2,
       "title": "Validate a job report with six pinned wheels",
       "requires": {},
       "guide": "docs/tasks/reporting-component.md",
@@ -16,10 +16,10 @@
       ]
     },
     "job-output": {
-      "version": 2,
+      "version": 3,
       "title": "Shared file job support only (select a task to run)",
       "requires": {
-        "reporting": 1
+        "reporting": 2
       },
       "guide": "docs/tasks/file-runner.md",
       "files": [
@@ -29,10 +29,10 @@
       ]
     },
     "report-convert": {
-      "version": 2,
+      "version": 3,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
-        "job-output": 2
+        "job-output": 3
       },
       "guide": "docs/tasks/file-conversion.md",
       "module": "commands/file_jobs/convert.py",
@@ -45,10 +45,10 @@
       ]
     },
     "documents": {
-      "version": 2,
+      "version": 3,
       "title": "Export text, build a local index or reopen a cited result",
       "requires": {
-        "job-output": 2
+        "job-output": 3
       },
       "guide": "docs/tasks/file-documents.md",
       "module": "commands/file_jobs/documents.py",
@@ -65,10 +65,10 @@
       ]
     },
     "source-diff": {
-      "version": 2,
+      "version": 3,
       "title": "Compare local commits, a worktree or a source-only folder",
       "requires": {
-        "job-output": 2
+        "job-output": 3
       },
       "guide": "docs/tasks/file-diff.md",
       "module": "commands/file_jobs/diff.py",
@@ -80,10 +80,10 @@
       ]
     },
     "qa-checks": {
-      "version": 2,
+      "version": 3,
       "title": "Run file and text assertions with per-case results",
       "requires": {
-        "job-output": 2
+        "job-output": 3
       },
       "guide": "docs/tasks/file-evaluation.md",
       "module": "commands/file_jobs/evaluate.py",
@@ -95,10 +95,10 @@
       ]
     },
     "report-directory": {
-      "version": 4,
+      "version": 5,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
-        "job-output": 2
+        "job-output": 3
       },
       "guide": "docs/tasks/file-validation.md",
       "module": "commands/file_jobs/validate.py",
@@ -125,10 +125,10 @@
       ]
     },
     "candidate-lookup": {
-      "version": 2,
+      "version": 3,
       "title": "Look up package names against a separate dated index",
       "requires": {
-        "job-output": 2
+        "job-output": 3
       },
       "guide": "docs/tasks/file-candidates.md",
       "module": "commands/file_jobs/candidates.py",
@@ -143,10 +143,10 @@
       ]
     },
     "file-inventory": {
-      "version": 2,
+      "version": 3,
       "title": "Record and verify file sets, sizes and hashes",
       "requires": {
-        "job-output": 2
+        "job-output": 3
       },
       "guide": "docs/tasks/file-inventory.md",
       "module": "commands/file_jobs/inventory.py",

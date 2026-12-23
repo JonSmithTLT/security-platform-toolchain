@@ -47,7 +47,7 @@ TASKS = {
     "reporting": Task(
         "reporting-component", "Validator, samples, schemas and six reporting wheels", ("venv", "jq"),
         "Accept the valid report and reject the invalid one.",
-        ("docs/tasks/saved-job-components.md", "scripts/wheel_profile.py", "requirements/py311/core-python.lock",
+        ("docs/tasks/saved-job-components.md", "scripts/wheel_profile.py", "requirements/py312/core-python.lock",
          "images/schema-validator/schema-validator.py"),
     ),
     "saved-jobs": Task(
@@ -70,7 +70,7 @@ TASKS = {
          "commands/ghidra_reader/build.py", "images/base/Dockerfile.rocky8", READER),
     ),
 }
-REQUIRES = {"saved-jobs": {"reporting": 1}}
+REQUIRES = {"saved-jobs": {"reporting": 2}}
 
 
 class PlanError(ValueError):
@@ -86,8 +86,8 @@ def pilot_ids() -> tuple[str, ...]:
 
 def pilot_versions(*, verify_version: int = 1, reader_version: int = 1) -> dict[str, int]:
     """Component revisions, distinct from tool versions and content digests."""
-    versions = {"verify": verify_version, "reporting": 1, "saved-jobs": 4,
-                "source-search": 4, "ghidra-reader": reader_version}
+    versions = {"verify": verify_version, "reporting": 2, "saved-jobs": 5,
+                "source-search": 5, "ghidra-reader": reader_version}
     for name, value in versions.items():
         if type(value) is not int or not 0 < value < 2**31:
             raise PlanError("VERSION", f"Choose a {name} revision from 1 through 2147483647.")
@@ -158,7 +158,7 @@ def plan(selected, *, verify_version=1, reader_version=None, root=ROOT):
             included.add(dep)
     baseline = comparison(root)
     components, sources, checks = {}, {}, {}
-    needs = ["Linux x86-64", "Bash", "CPython 3.11", "private local storage"]
+    needs = ["Linux x86-64", "Bash", "CPython 3.12", "private local storage"]
     for name in pilot_ids():
         if name not in included:
             continue

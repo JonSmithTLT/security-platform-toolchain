@@ -12,8 +12,8 @@ listing and questions first. Use local keyword search if they must stay here.
 
 ## Check a destination
 
-Use the approved saved-job Python environment, CPython 3.11 on Linux.
-Use [saved-jobs version 4](saved-job-components.md) or the matching
+Use the approved saved-job Python environment, CPython 3.12 on Linux.
+Use [saved-jobs version 5](saved-job-components.md) or the matching
 [client sources](saved-program-jobs.md#exercise-a-scheduled-delivery-offline).
 For an end-to-end job, see the [operator guide](program-job.md).
 Start at the directory containing `commands/`. Put the following JSON outside
@@ -44,7 +44,7 @@ PEM files. The key must be usable without a password prompt.
 
 ```bash
 read -rp 'Absolute path to the trusted JSON file > ' config
-python3.11 -B -E -s -m commands.embedding_client --config "$config"
+python3.12 -B -E -s -m commands.embedding_client --config "$config"
 ```
 
 Expect `status=ok`, two inputs, the configured width and a profile digest.
@@ -99,7 +99,7 @@ the ranking. No similarity threshold is assumed.
   same model string. Check its revision with the operator.
 * Requests go directly to the configured HTTPS host using the supplied CA
   and client identity. The client reloads the files for each request. See
-  [Python TLS verification](https://docs.python.org/3.11/library/ssl.html#ssl.PROTOCOL_TLS_CLIENT).
+  [Python TLS verification](https://docs.python.org/3.12/library/ssl.html#ssl.PROTOCOL_TLS_CLIENT).
   There are no redirects, proxy discovery or automatic retries. Allow
   1–32 texts per request and 1–1,048,576 bytes per input. A lower limit
   from a tokenizer or server still applies. No client-side truncation.

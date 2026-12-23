@@ -6,7 +6,7 @@ The optional browser check opens the compiled files after the build
 container is gone. The two products share a version number. A stale answer
 can look plausible until you compare the build and the source revision.
 
-Use Linux x86-64, Bash, Python 3.11 and Docker or rootless Podman as a
+Use Linux x86-64, Bash, Python 3.12 and Docker or rootless Podman as a
 non-root user. Use the same engine for a given transfer. These commands
 assume trusted, independently verified inputs and a private output
 filesystem supporting executable files. The fixture uses SPT's committed
@@ -36,7 +36,7 @@ node=localhost/spt-ui:example-1
 FRONTEND_ENGINE="$engine" bash data-bundles/fetch/fetch-frontend-npm-cache.sh
 "$engine" build --network=none -f images/frontend-node-toolchain/Dockerfile -t "$node" .
 "$engine" image save -o "$delivery/node.tar" "$node"
-python3.11 scripts/image_config_id.py < "$delivery/node.tar" > "$delivery/node.id"
+python3.12 scripts/image_config_id.py < "$delivery/node.tar" > "$delivery/node.id"
 git archive -o "$delivery/receiver.tar" HEAD -- scripts/qualify_frontend.py \
     scripts/check_runtime_mounts.py scripts/image_config_id.py examples/frontend-build requirements/frontend \
     images/frontend-node-toolchain docs/frontend-node-toolchain.md \
@@ -54,7 +54,7 @@ browser=localhost/spt-ui-browser:example-1
 "$engine" pull "$runtime"
 "$engine" tag "$("$engine" image inspect --format '{{.Id}}' "$runtime")" "$browser"
 "$engine" image save -o "$delivery/browser.tar" "$browser"
-python3.11 scripts/image_config_id.py < "$delivery/browser.tar" > "$delivery/browser.id"
+python3.12 scripts/image_config_id.py < "$delivery/browser.tar" > "$delivery/browser.id"
 (cd "$delivery" && sha256sum browser.tar browser.id > browser.sha256)
 ```
 
@@ -84,8 +84,8 @@ mkdir -m 700 receiver
 tar -xf receiver.tar -C receiver
 "$engine" image load -i node.tar
 node_id=$("$engine" image inspect --format '{{.Id}}' "$node")
-"$engine" image save "$node_id" | python3.11 receiver/scripts/image_config_id.py | cmp - node.id
-python3.11 receiver/scripts/qualify_frontend.py --engine "$engine" --output build "$node_id" > install.json
+"$engine" image save "$node_id" | python3.12 receiver/scripts/image_config_id.py | cmp - node.id
+python3.12 receiver/scripts/qualify_frontend.py --engine "$engine" --output build "$node_id" > install.json
 cat install.json
 ```
 
@@ -112,7 +112,7 @@ their file bytes. Engine-reported image sizes can include shared layers.
 For a manual look, serve just the current build on loopback.
 
 ```bash
-python3.11 -m http.server 8000 --bind 127.0.0.1 --directory build/proof/current
+python3.12 -m http.server 8000 --bind 127.0.0.1 --directory build/proof/current
 ```
 
 Open [the local inspector](http://127.0.0.1:8000), choose each product,
@@ -132,8 +132,8 @@ browser=localhost/spt-ui-browser:example-1
 sha256sum --check browser.sha256
 "$engine" image load -i browser.tar
 browser_id=$("$engine" image inspect --format '{{.Id}}' "$browser")
-"$engine" image save "$browser_id" | python3.11 receiver/scripts/image_config_id.py | cmp - browser.id
-python3.11 receiver/scripts/qualify_frontend.py --engine "$engine" --output build \
+"$engine" image save "$browser_id" | python3.12 receiver/scripts/image_config_id.py | cmp - browser.id
+python3.12 receiver/scripts/qualify_frontend.py --engine "$engine" --output build \
     --browser "$browser_id" > interaction.json
 cat interaction.json
 ```

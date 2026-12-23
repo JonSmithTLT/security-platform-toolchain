@@ -14,7 +14,7 @@ without vector files or an encoder.
 ## Transfer the optional files
 
 From the matching source root on the sender, prepare a separate package
-for CPython 3.11 with SQLite and the [reporting wheels](../contributing/wheel-profiles.md).
+for CPython 3.12 with SQLite and the [reporting wheels](../contributing/wheel-profiles.md).
 Use the same [reader build and profile](ghidra-reader.md) as the export.
 For a received reader image you can also use its Python interpreter with
 the [non-root flags](linux-container-access.md#use-the-exact-flags-that-passed),
@@ -43,7 +43,7 @@ Clients that used this format can keep using the same state directory
 with no new options.
 
 **To share bytes across revisions of one program**, choose `--shared-vectors`
-on a client whose `python3.11 -B -m commands.saved_vectors sync --help`
+on a client whose `python3.12 -B -m commands.saved_vectors sync --help`
 lists that option. Start with an empty, private state directory. Include
 the flag on **every** operation for that directory, including status,
 search and rollback. For the example below, insert `options+=(--shared-vectors)`
@@ -103,7 +103,7 @@ cat > "$exchange/profile.json" <<'JSON'
   "max_input_bytes": 4096
 }
 JSON
-vector=(python3.11 -B -E -s -m commands.saved_vectors)
+vector=(python3.12 -B -E -s -m commands.saved_vectors)
 options=(--state "$state" --profile "$exchange/profile.json")
 first=(--job first --store "$store" --receipt "$jobs/import.json" "$jobs/reading-001")
 "${vector[@]}" inputs "${options[@]}" "${first[@]}" --out "$exchange/requests.jsonl"
@@ -152,7 +152,7 @@ queries on your encoder. A model that collides on the control may require a
 different independently known first hit.
 
 ```bash
-expected=$(python3.11 - "$exchange" "$jobs/page.json" <<'PY'
+expected=$(python3.12 - "$exchange" "$jobs/page.json" <<'PY'
 import json, sys
 from pathlib import Path
 root, page = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_bytes())
@@ -168,7 +168,7 @@ PY
 )
 query=(--vector "$exchange/query.json" --limit 1)
 "${vector[@]}" query "${options[@]}" --job first "${query[@]}" --expect "$expected" > "$exchange/hit.json"
-python3.11 - "$exchange/hit.json" "$jobs/page.json" "$jobs/reading-001/evidence/source.bin" <<'PY'
+python3.12 - "$exchange/hit.json" "$jobs/page.json" "$jobs/reading-001/evidence/source.bin" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 result = json.loads(Path(sys.argv[1]).read_bytes())["result"]
@@ -324,5 +324,5 @@ destination is new. For a restart, restore its matching ledger and point
 store together and verify the published revision and job ID.
 
 For the synthetic crash, consistency and transfer controls in a full
-source copy, run `python3.11 -m pytest -q tests/test_saved_vectors.py tests/test_vector_recovery.py tests/test_shared_vectors.py`
+source copy, run `python3.12 -m pytest -q tests/test_saved_vectors.py tests/test_vector_recovery.py tests/test_shared_vectors.py`
 in the [Linux CI environment](../ci.md#reproduce-locally).

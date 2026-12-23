@@ -7,7 +7,7 @@ check. This component contains one reader image, its release profile
 and receipt, receiver tools, a small C example, guides and listing
 search sources. It needs no other installed component.
 
-Use Linux x86-64, Bash, Python 3.11, jq and the same engine on each
+Use Linux x86-64, Bash, Python 3.12, jq and the same engine on each
 side. Run as your ordinary user with a local Docker daemon or rootless
 Podman supporting `keep-id:uid=1001,gid=1001`. The example needs `cc`.
 Use private directories on persistent local storage. Reserve space for
@@ -43,7 +43,7 @@ read -rp 'Trusted catalog SHA-256 > ' catalog_sha
 [[ $launcher_sha =~ ^[0-9a-f]{64}$ && $catalog_sha =~ ^[0-9a-f]{64}$ ]]
 install -m 0600 spt "$launcher"
 printf '%s  %s\n' "$launcher_sha" "$launcher" "$catalog_sha" "$PWD/catalog.json" | sha256sum --check -
-python3.11 -I "$launcher" init "$PWD" --root "$state" --select ghidra-reader --sha256 "$catalog_sha"
+python3.12 -I "$launcher" init "$PWD" --root "$state" --select ghidra-reader --sha256 "$catalog_sha"
 ```
 
 ## Load the active image
@@ -56,9 +56,9 @@ verified files. Check `status` before using any installed code.
 ```bash
 set -euo pipefail
 umask 077
-python3.11 -I "$launcher" status --root "$state" --json > "$tools/selection.json"
+python3.12 -I "$launcher" status --root "$state" --json > "$tools/selection.json"
 reader_dir=$(jq -er '.result.active["ghidra-reader"].path' "$tools/selection.json")
-python3.11 -B -E -s "$reader_dir/scripts/reader_component.py" load \
+python3.12 -B -E -s "$reader_dir/scripts/reader_component.py" load \
   --engine "$engine" --launcher "$launcher" --root "$state" | tee "$tools/loaded.json"
 image=$(jq -er 'select(.status == "ok") | .result.image_id' "$tools/loaded.json")
 ```
@@ -91,7 +91,7 @@ if [[ $engine == podman ]]; then
   mode=mapped
   identity=(--userns=keep-id:uid=1001,gid=1001)
 fi
-python3.11 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" \
+python3.12 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" \
   --engine "$engine" --mode "$mode" --parent "$tools" "$image"
 base_run=("$engine" run --rm --pull=never --read-only "${identity[@]}"
   --cap-drop=ALL --security-opt=no-new-privileges)
@@ -164,13 +164,13 @@ when reusing the installed launcher. This replaces the selected reader
 as one unit, including its image. Other components stay selected.
 
 ```bash
-python3.11 -I "$launcher" update "$media" --root "$state" \
+python3.12 -I "$launcher" update "$media" --root "$state" \
   --sha256 "$catalog_sha" --select ghidra-reader
 ```
 
 Repeat [Load the active image](#load-the-active-image) and the local proof.
 A failed load leaves the file selection in place. To undo the most recent
-selection change, review `python3.11 -I "$launcher" rollback --root "$state"`
+selection change, review `python3.12 -I "$launcher" rollback --root "$state"`
 and type `apply` only for the intended previous selection. Recheck `status`
 and reload if it contains the reader. Rollback changes selected files
 only. Engine tags, site settings and data have their own lifecycles.
@@ -185,7 +185,7 @@ only. Engine tags, site settings and data have their own lifecycles.
 
 ## Prepare a delivery on the sender
 
-Use a reviewed source checkout on a connected builder with pip. Keep the
+Use a reviewed source checkout on a connected builder with CPython 3.11 and pip. Keep the
 matching profile, build inputs and original build receipt. To change
 versions first follow the repository's compatibility procedure in
 `docs/contributing/ghidra-reader.md` and set `READER_PROFILE`. The

@@ -221,8 +221,8 @@ def test_transferred_scheduled_example(tmp_path, state, sources):
     # by the documented sender without executing commands from the guide.
     guide = (ROOT / "docs/tasks/saved-job-components.md").read_text(encoding="utf-8")
     spec = json.loads(guide.split("<<'JSON'\n", 1)[1].split("\nJSON\n", 1)[0])
-    assert spec["saved-jobs"]["version"] == 4
-    assert spec["reporting"]["version"] == 1 and spec["saved-jobs"]["requires"] == {"reporting": 1}
+    assert spec["saved-jobs"]["version"] == 5
+    assert spec["reporting"]["version"] == 2 and spec["saved-jobs"]["requires"] == {"reporting": 2}
     manifests = guide.split("mapfile -t files < <(cat ", 1)[1].split(")", 1)[0].split()
     assert manifests == ["commands/saved_search.files", "commands/saved_vectors.files", "commands/saved_jobs.files"]
     for manifest in manifests:

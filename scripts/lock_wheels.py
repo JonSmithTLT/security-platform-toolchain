@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I -B
+#!/usr/bin/env -S python3.12 -I -B
 """Resolve the Python wheel groups for Rocky Linux 8, or check the committed result without a network.
 
 Each requirements/pyXYZ/GROUP.in becomes GROUP.lock with one name==version pin per package. The ledger
@@ -28,8 +28,8 @@ from zipfile import ZipFile
 
 REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements"
 # The Python releases of Rocky Linux 8. The patch level decides Requires-Python and version markers.
-# Give "pip download --python-version" the same full version. A bare 3.11 means 3.11.0, which some pins refuse.
-PYTHONS = {"3.11": "3.11.13", "3.12": "3.12.16"}
+# Give "pip download --python-version" the same full version. A bare 3.12 means 3.12.0, which some pins refuse.
+PYTHONS = {"3.12": "3.12.16"}
 # Leave at least seven days between a release and its use. Later uploads do not exist for the resolver.
 CUTOFF = "2026-12-14T00:00:00Z"
 # A security fix can need a later release. Name it here: {"package": ("its own cutoff", "the advisory it fixes")}.
@@ -146,7 +146,7 @@ def rows_line(rows):
 
 def sources(folder):
     """The input of each group as LF bytes, so that a Windows checkout gives the same result."""
-    # Name the folder in each message: py311 and py312 hold the same file names.
+    # Name the folder in each message: py312 and a later folder can hold the same file names.
     groups = {path.stem: path.read_bytes().replace(b"\r\n", b"\n") for path in sorted(folder.glob("*.in"))}
     require(groups, f"no .in files in {folder}")
     for group, source in groups.items():

@@ -8,7 +8,7 @@ bytes. It makes no claim about runtime behavior.
 
 ## Transfer a worked example
 
-Use Linux, Bash, CPython 3.11, Git under `/usr/bin` or `/bin` and a writable
+Use Linux, Bash, CPython 3.12, Git under `/usr/bin` or `/bin` and a writable
 `/tmp` outside the repository. The reader uses only the standard library.
 From a clean trusted SPT source checkout, prepare the two Python files,
 this guide and a small [sample history](../../scripts/source_sample.py).
@@ -20,7 +20,7 @@ umask 077
 delivery=$(mktemp -d)
 git archive HEAD -- commands/source_git.py commands/source_search.py docs/tasks/source-search.md |
     tar -x -C "$delivery"
-python3.11 -B -S - "$delivery" <<'PY'
+python3.12 -B -S - "$delivery" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
 from scripts.source_sample import history
@@ -48,7 +48,7 @@ repo="$work/meter"
 git clone --quiet --branch main "$PWD/meter.bundle" "$repo"
 a=$(git -C "$repo" rev-parse HEAD^)
 b=$(git -C "$repo" rev-parse HEAD)
-find_text=(python3.11 -B -S -m commands.source_search --repo "$repo" --repository spt-meter)
+find_text=(python3.12 -B -S -m commands.source_search --repo "$repo" --repository spt-meter)
 "${find_text[@]}" --commit "$a" --query meter_report
 "${find_text[@]}" --commit "$a" --path src/meter.c --query 'return scale_reading(x);'
 "${find_text[@]}" --commit "$b" --path src/meter.c --query 'return scale_reading(x);'
@@ -172,7 +172,7 @@ Try two one-row pages from the same receiver shell. This example checks the
 known sample count and positions and cannot repeat a page indefinitely.
 
 ```bash
-python3.11 -B -S - "$repo" "$a" <<'PY'
+python3.12 -B -S - "$repo" "$a" <<'PY'
 import sys
 from commands.source_search import search_source
 
