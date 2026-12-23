@@ -1,0 +1,537 @@
+"""Offline tests for the memory watch of qa-protocol (commands/qa_protocol_memory.py).
+
+The host's side reads one real process. For the fuzzer's side the readings are written by hand, with a clock that the test
+moves, so each test says exactly what the memory did while which case ran.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+import qa_protocol_findings as qpf  # noqa: E402
+import qa_protocol_memory as qpm  # noqa: E402
+import qa_protocol_replay as qprp  # noqa: E402
+import qa_protocol_watch as qpw  # noqa: E402
+from test_qa_protocol_replay import world  # noqa: E402, F401
+from test_qa_protocol_target import Client, Clock, Watched, clock, report  # noqa: E402, F401
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+
+MIB = 1 << 10  # in KiB
+
+
+def status(size=100, peak=None, used=10, used_peak=None, files=4, private=50):
+    """A /proc/PID/status, in MiB."""
+    return (f"Name:\tsrv\nVmPeak:\t{(peak or size) * MIB} kB\nVmSize:\t{size * MIB} kB\nVmHWM:\t{(used_peak or used + files) * MIB} kB\n"
+            f"RssAnon:\t{used * MIB} kB\nRssFile:\t{files * MIB} kB\nRssShmem:\t0 kB\nVmData:\t{private * MIB} kB\nThreads:\t1\n").encode()
+
+
+def totals(*looks):
+    """What each look gives, in MiB. looks: {pid: status} each."""
+    made = qpm.Totals()
+    return [tuple(value >> 10 for value in made.add({pid: qpm.parse(data) for pid, data in look.items()})) for look in looks]
+
+
+# --------------------------------------------------------------------------------------------------
+# What counts as memory of the target.
+# --------------------------------------------------------------------------------------------------
+
+
+def test_a_process_that_is_ending_has_no_memory():
+    assert qpm.parse(b"Name:\tsrv\nState:\tZ (zombie)\nThreads:\t1\n") is None
+
+
+def test_memory_that_was_given_back_at_once_is_seen():
+    _, now = totals({1: status()}, {1: status(peak=3100, used_peak=514)})
+    assert now == (10, 510, 50, 3050)  # used, most used, reserved, most reserved
+
+
+def test_mapped_files_and_address_space_without_access_do_not_count():
+    _, now = totals({1: status()}, {1: status(size=5100, files=2004)})
+    assert now == (10, 10, 50, 50)
+
+
+def test_a_fork_does_not_count_what_it_inherited_but_what_it_takes_then():
+    assert totals({1: status()}, {1: status(), 2: status()}, {1: status(), 2: status(size=2100, private=2050)})[1:] == [
+        (10, 10, 50, 50), (10, 10, 2050, 2050)]
+
+
+def test_another_program_in_the_same_process_begins_anew():
+    big, small = status(size=9000, private=8000, used=700), status(size=300, private=200, used=100)
+    assert totals({1: status()}, {1: big}, {1: small})[2] == (0, 0, 0, 0)
+
+
+def test_the_shadow_of_a_sanitizer_does_not_count():
+    shadow = 20 << 20
+    assert totals({1: status()}, {1: status(size=100 + shadow, private=50 + shadow)})[1] == (10, 10, 0, 0)
+    first, now = totals({1: status(size=100 + shadow, private=50)}, {1: status(size=100 + shadow, peak=3100 + shadow, private=50)})
+    assert now == (10, 10, 50, 3050)
+
+
+CHILD = """
+import mmap, sys
+kept = []
+for line in sys.stdin:
+    word, size = line.split()
+    area = mmap.mmap(-1, int(size) << 20, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    if word == "fill":
+        for _ in range(int(size)):
+            area.write(bytes(1 << 20))
+        kept.append(area)
+    else:
+        area.close()
+    print("done", flush=True)
+"""
+
+
+@pytest.fixture
+def child(tmp_path):
+    proc = subprocess.Popen([sys.executable, "-c", CHILD], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def tell(word, size):
+        proc.stdin.write(f"{word} {size}\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline() == "done\n"
+
+    tell("reserve", 1)
+    (tmp_path / "cgroup.procs").write_text(f"{proc.pid}\n")
+    yield types.SimpleNamespace(tell=tell, pids=tmp_path / "cgroup.procs", proc=proc)
+    proc.stdin.close()
+    proc.wait()
+    proc.stdout.close()
+
+
+def test_a_real_process_is_read_all_the_time(tmp_path, child):
+    place = tmp_path / "memory.bin"
+    place.touch()
+    sampler, watch = qpm.Sampler(place, 3), qpm.Watch(place, 256)
+    sampler.begin(lambda: child.pids)
+    try:
+        deadline = time.monotonic() + 10
+        watch.new_target(3)
+        while not watch.known() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        watch.ready()
+        watch.sent((1, "small"))
+        child.tell("reserve", 100)
+        watch.answered()
+        watch.fresh()
+        assert watch.look() is None
+        watch.sent((2, "huge"))
+        child.tell("reserve", 2000)
+        watch.answered()
+        watch.fresh()
+        jump = watch.look()
+        assert 1900 * MIB < jump.reserved < 2100 * MIB and jump.used < 20 * MIB and (2, "huge") in jump.cases
+        watch.sent((3, "full"))
+        child.tell("fill", 80)
+        watch.answered()
+        watch.fresh()
+        jump = watch.look()
+        assert 60 * MIB < jump.used < 90 * MIB and jump.cases[-1] == (3, "full")
+    finally:
+        sampler.end()
+    assert sampler.unread == "" and sampler.most_reserved > 1900 * MIB
+
+
+@pytest.mark.parametrize("find, said", [(lambda: None, "ended first"), (lambda: Path("/proc/self/mem"), "Error")])
+def test_memory_that_cannot_be_read_is_said_and_ends_nothing(tmp_path, find, said):
+    (tmp_path / "memory.bin").touch()
+    sampler = qpm.Sampler(tmp_path / "memory.bin", 1)
+    sampler.begin(find)
+    sampler._thread.join(5)
+    sampler.end()
+    assert said in sampler.unread and sampler.number == 0
+
+
+# --------------------------------------------------------------------------------------------------
+# Which case gets the blame.
+# --------------------------------------------------------------------------------------------------
+
+
+class Meter:
+    """The host's side, played by hand: a new reading each time that the clock moves."""
+
+    def __init__(self, path):
+        path.touch()
+        self.path, self.place = path, os.open(path, os.O_RDWR)
+        self.number, self.start, self.born = 0, 1, Clock.now
+        self.used = self.reserved = 10 * MIB
+        self.most_used = self.most_reserved = 0
+        self.silent = False
+        self.alone = None  # what happens to a target of some age: (seconds, MiB)
+
+    def restart(self):
+        self.start, self.born, self.used, self.reserved = self.start + 1, Clock.now, 10 * MIB, 10 * MIB
+        self.most_used = self.most_reserved = 0
+
+    def read(self):
+        if self.silent:
+            return
+        if self.alone is not None and Clock.now - self.born >= self.alone[0]:
+            self.reserved = self.alone[1] * MIB
+        self.number += 1
+        qpm.write(self.place, qpm.Reading(self.number, self.start, self.born, Clock.now, Clock.now, self.used, max(self.used, self.most_used),
+                                          self.reserved, max(self.reserved, self.most_reserved)))
+        self.most_used = self.most_reserved = 0
+
+    def tick(self, seconds=0.002):
+        Clock.now += seconds
+        self.read()
+
+    def brief(self, mib):
+        """Asked for and given back between two readings."""
+        self.most_reserved = self.reserved + mib * MIB
+
+
+@pytest.fixture
+def meter(tmp_path, monkeypatch, clock):  # noqa: F811
+    made = Meter(tmp_path / "memory.bin")
+    monkeypatch.setattr(qpm, "time", types.SimpleNamespace(monotonic=lambda: Clock.now, sleep=made.tick))
+    monkeypatch.setattr(qpw, "time", types.SimpleNamespace(monotonic=lambda: Clock.now, sleep=made.tick))
+    made.read()
+    yield made
+    os.close(made.place)
+
+
+@pytest.fixture
+def seen(meter):
+    watch = qpm.Watch(meter.path, 1024)
+    watch.new_target(1)
+    watch.ready()
+    return watch
+
+
+def case(watch, meter, number, during=lambda: None, seconds=0.004):
+    watch.sent((number, f"m{number}"))
+    meter.tick(seconds / 2)
+    during()
+    meter.tick(seconds / 2)
+    watch.answered()
+    Clock.now += 0.0001
+
+
+def test_a_jump_names_the_case_that_ran(meter, seen):
+    for number in range(1, 5):
+        case(seen, meter, number)
+        assert seen.look() is None
+    case(seen, meter, 5, lambda: meter.brief(3000))
+    jump = seen.look()
+    assert (jump.used, jump.reserved >> 10, jump.cases) == (0, 3000, ((5, "m5"),))
+    case(seen, meter, 6)
+    assert seen.look() is None
+
+
+def test_a_reading_that_comes_late_leaves_both_cases_as_suspects(meter, seen):
+    case(seen, meter, 1)
+    meter.tick()
+    seen.sent((2, "m2"))
+    meter.brief(3000)
+    seen.answered()
+    Clock.now += 0.001
+    seen.sent((3, "m3"))  # sent before the next reading
+    meter.tick()
+    assert seen.look().cases == ((2, "m2"), (3, "m3"))
+
+
+def test_used_memory_counts_from_a_quarter_of_the_limit_on(meter, seen):
+    case(seen, meter, 1, lambda: setattr(meter, "used", meter.used + 250 * MIB))
+    assert seen.look() is None
+    for _ in range(100):
+        meter.tick(0.01)
+    case(seen, meter, 2, lambda: setattr(meter, "used", meter.used + 260 * MIB))
+    jump = seen.look()
+    assert jump.used == 260 * MIB and jump.cases == ((2, "m2"),)
+
+
+def test_memory_that_fills_over_seconds_within_one_case_is_one_jump(meter, seen):
+    def fill():
+        for _ in range(50):
+            meter.used += 10 * MIB
+            meter.tick(0.1)
+
+    case(seen, meter, 1)
+    case(seen, meter, 2, fill)
+    jump = seen.look()
+    assert jump.used >= 490 * MIB and jump.cases == ((2, "m2"),)
+
+
+def test_slow_growth_over_many_cases_is_none(meter, seen):
+    for number in range(1, 200):
+        case(seen, meter, number, lambda: setattr(meter, "used", meter.used + 8 * MIB), 0.05)
+        assert seen.look() is None
+    assert meter.used > 1500 * MIB
+
+
+def test_the_same_request_with_each_case_does_not_add_up(meter, seen):
+    for number in range(1, 100):
+        case(seen, meter, number, lambda: meter.brief(900))
+        assert seen.look() is None
+
+
+def test_more_readings_than_the_file_keeps_are_no_error(meter, seen):
+    seen.sent((1, "m1"))
+    for _ in range(qpm.PLACES + 100):
+        meter.tick()
+    meter.reserved += 2000 * MIB
+    meter.tick()
+    assert seen.look().cases == ((1, "m1"),)
+
+
+def test_a_malformed_file_is_an_error(meter, seen):
+    meter.silent = True
+    os.pwrite(meter.place, b"\xff" * 20, 0)
+    with pytest.raises(ValueError, match="malformed"):
+        seen.look()
+
+
+# --------------------------------------------------------------------------------------------------
+# In a session.
+# --------------------------------------------------------------------------------------------------
+
+
+class Metered(Client):
+    """The host command's side, with a target whose memory the test sets."""
+
+    def __init__(self, meter, limit=1024, **settings):
+        super().__init__(memory_mb=limit, **settings)
+        self.meter = meter
+
+    def memory(self, limit_mb, window=qpm.WINDOW_SECONDS):
+        return qpm.Watch(self.meter.path, limit_mb, window)
+
+    def start(self, why, port, *, cancelled=None):
+        if cancelled is not None and cancelled():
+            return None
+        said = super().start(why, port)
+        self.meter.restart()
+        self.meter.tick(0.1)
+        return said
+
+
+@pytest.fixture
+def job(tmp_path, meter):
+    made = Watched(tmp_path, "a", Metered(meter), resume=False)
+    made.watch.begin(iter(()), 0)
+    made.meter = meter
+
+    def fuzz(during=lambda: None, **more):
+        def step():
+            meter.tick()
+            during()
+            meter.tick()
+        return Watched.fuzz(made, during=step, **more)
+
+    made.fuzz = fuzz
+    return made
+
+
+def finding_of(tmp_path, job):
+    counts, _ = job.end()
+    (finding,) = report(tmp_path, counts)
+    return finding
+
+
+def test_a_jump_is_a_finding_with_its_message_and_the_target_is_replaced(tmp_path, job):
+    job.fuzz()
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    assert job.ends() == [("by_memory", 2, 2, 1)] and job.client.asked == ["memory_jump"] and job.segments() == ["memory_jump", None]
+    facts = job.watch.judge.facts
+    assert (facts["jumps"], facts["by_itself"], facts["like_normal"], facts["not_compared"]) == (1, 0, 0, 0)
+    finding = finding_of(tmp_path, job)
+    assert (finding["rule_id"], finding["severity"], finding["confidence"], finding["cwe"], finding["fields"]) == (
+        "target-huge-allocation", "high", "medium", ["CWE-789"], ["kv.key"])
+    assert "asked for 3000 MiB more and used none of that" in finding["message"] and "did not do that within" in finding["message"]
+
+
+def test_a_second_jump_is_found_on_the_new_target(job):
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    assert [end[:3] for end in job.ends()] == [("by_memory", 1, 1), ("by_memory", 2, 2)]
+
+
+def test_a_target_that_does_it_by_itself_gives_no_finding(tmp_path, job):
+    job.meter.alone = (2, 3000)
+    for _ in range(300):
+        Clock.now += 0.02
+        job.fuzz()
+    assert job.ends() == [] and job.watch.judge.facts["by_itself"] >= 1 and job.client.asked == ["memory_jump"]
+
+
+def test_what_a_good_message_needs_too_is_no_finding(job):
+    def good():
+        job.meter.brief(2900)
+        job.meter.tick()
+
+    job.watch.normal = lambda: iter([("m", good)])
+    for _ in range(3):
+        job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    facts = job.watch.judge.facts
+    assert job.ends() == [] and (facts["like_normal"], facts["normal_reserved_mb"]) == (3, 2900) and job.client.asked == ["memory_jump"]
+    job.fuzz(lambda: job.meter.brief(9000))  # far more than a good one needs
+    job.fuzz()
+    assert [end[:3] for end in job.ends()] == [("by_memory", 5, 5)]
+
+
+def test_a_jump_before_the_end_of_the_target_is_a_finding_besides_the_crash(job):
+    def dies():
+        job.meter.brief(3000)
+        job.meter.tick()
+        job.meter.silent = True
+        job.client.dies()
+
+    job.fuzz()
+    job.fuzz(dies)
+    job.meter.silent = False
+    job.fuzz()
+    assert sorted(end[:3] for end in job.ends()) == [("by_memory", 2, 2), ("in_flight", 2, 2)]
+
+
+def test_a_target_that_is_busy_with_its_memory_does_not_hang(tmp_path, meter):
+    job = Watched(tmp_path, "a", Metered(meter, silence_seconds=30), resume=False)
+    job.watch.begin(iter(()), 0)
+    job.fuzz()
+    meter.tick()
+
+    def fill():
+        meter.used += 600 * MIB
+        meter.tick()
+
+    job.fuzz(during=fill, reply=b"")
+    Clock.now += 100
+    job.fuzz(reply=b"")
+    assert job.ends() == [("by_memory", 2, 2, 1)] and job.client.asked == ["memory_jump"]
+
+
+def test_a_jump_of_the_last_case_is_counted_at_the_end(tmp_path, job):
+    job.fuzz()
+    job.fuzz()
+    job.meter.brief(3000)
+    job.stopping = True
+    job.meter.tick()
+    job.watch.finish(True)
+    assert job.ends() == [("by_memory", 2, 2, 1)] and job.client.asked == []
+    finding = finding_of(tmp_path, job)
+    assert finding["confidence"] == "low" and "not compared with a new target" in finding["message"]
+
+
+def test_a_file_that_breaks_ends_the_watch_and_not_the_campaign(job, capsys):
+    job.fuzz()
+    os.pwrite(job.meter.place, b"\xff" * 20, 0)
+    job.meter.silent = True
+    job.fuzz()
+    job.fuzz()
+    assert job.watch.memory is None and "no longer watched" in capsys.readouterr().out
+
+
+def test_without_a_limit_nothing_is_read(tmp_path, meter):
+    job = Watched(tmp_path, "a", Metered(meter, limit=0), resume=False)
+    assert job.watch.memory is None
+    job.fuzz(during=lambda: meter.brief(9000))
+    job.fuzz()
+    assert job.ends() == []
+
+
+def test_the_facts_of_a_session_are_checked():
+    good = dict(qpm.Judge(1024).facts)
+    assert qpm.checked_facts(good) == good and qpm.checked_facts(None) is None and qpm.notes(good) == []
+    for bad in ([], {**good, "jumps": -1}, {**good, "jumps": True}, {**good, "more": 1}, {**good, "jumps": None}):
+        with pytest.raises(ValueError):
+            qpm.checked_facts(bad)
+    assert "by itself" not in " ".join(qpm.notes({**good, "by_itself": 2})) and len(qpm.notes({**good, "by_itself": 1, "like_normal": 1})) == 2
+
+
+# --------------------------------------------------------------------------------------------------
+# Replay.
+# --------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def replayed(world, tmp_path, monkeypatch):  # noqa: F811
+    """Replays a job with a memory finding, against a server whose memory is played."""
+    place, state = tmp_path / "memory.bin", {"on": True, "number": 0}
+    place.touch()
+    handle = os.open(place, os.O_RDWR)
+
+    def read(client, reserved=0):
+        state["number"] += 1
+        now = time.monotonic()
+        qpm.write(handle, qpm.Reading(state["number"], client.starts, now, now, time.monotonic(), 0, 0, 0, reserved * MIB))
+
+    def go(act, *, limit=1024, own=1024, alone=0, **options):
+        def setup(client):
+            state["client"], before = client, client.state
+            begin = client.start
+
+            def start(*args, **more):
+                said = begin(*args, **more)
+                read(client)
+                state["asked"] = 0
+                return said
+
+            def asked():
+                said = before()
+                said["container"]["settings"] = {"memory_mb": own}
+                if client.starts and state["on"]:
+                    state["asked"] = state.get("asked", 0) + 1
+                    read(client, alone if state["asked"] == 3 else 0)
+                return said
+
+            client.state, client.start = asked, start
+            client.memory = lambda limit_mb: qpm.Watch(place, limit_mb)
+
+        def served(server, line):
+            size = act(server, line)
+            read(state["client"], size or 0)
+
+        monkeypatch.setattr(qprp.SourceJob, "memory_mb", lambda self: limit)
+        monkeypatch.setattr(qpm, "FRESH_SECONDS", 0.02)
+        return world.replay(served, setup=setup, **options)
+
+    yield go
+    os.close(handle)
+
+
+def _found(world, case, first=None):  # noqa: F811
+    world.job.finding(qpf.MEMORY_RULE, case, first=first, basis="by_memory")
+
+
+def test_a_replay_brings_the_jump_back_and_names_its_case(world, replayed):  # noqa: F811
+    world.job.part((b"PING\n", b"OK\r\n"), (b"PING\n", b"OK\r\n"), (b"HUGE\n", b"OK\r\n"), (b"PONG\n", b"OK\r\n"))
+    _found(world, 4, first=2)
+    (said,) = replayed(lambda server, line: 3000 if line == "HUGE" else 0)
+    assert (said["verdict"], said["needs"], said["reproduced"], said["damaged_by"]["index"]) == ("reproduced", "case", 3, 3)
+    assert said["attempts"][0]["memory_grew"][0]["reserved_mb"] == 3000
+    text = qprp.confirmed({"title": "T", "rule_id": qpf.MEMORY_RULE, "severity": "high"}, said, "found")
+    assert "the memory grew after case 3" in text["message"] and text["confidence"] == "high" and text["cwe"] == ["CWE-789"]
+
+
+def test_a_jump_that_needs_an_earlier_message_needs_the_sequence(world, replayed):  # noqa: F811
+    world.job.part((b"ARM\n", b"OK\r\n"), (b"FIRE\n", b"OK\r\n"))
+    _found(world, 2)
+    (said,) = replayed(lambda server, line: 3000 if line == "FIRE" and "ARM" in server.lines else 0, attempts=2)
+    assert (said["verdict"], said["needs"], said["damaged_by"]["index"]) == ("reproduced", "sequence", 2)
+
+
+@pytest.mark.parametrize("size, alone, own, verdict", [
+    (0, 0, 1024, "not_reproduced"), (900, 0, 1024, "not_reproduced"), (3000, 3000, 1024, "not_replayable"), (3000, 0, 0, "not_replayable")])
+def test_what_does_not_confirm_a_jump(world, replayed, size, alone, own, verdict):  # noqa: F811
+    world.job.part((b"PING\n", b"OK\r\n"), (b"HUGE\n", b"OK\r\n"))
+    _found(world, 2)
+    (said,) = replayed(lambda server, line: size if line == "HUGE" else 0, alone=alone, own=own, attempts=1)
+    assert said["verdict"] == verdict, json.dumps(said)

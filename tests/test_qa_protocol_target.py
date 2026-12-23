@@ -44,6 +44,10 @@ def an_end(basis="in_flight", first=1, last=1, *, rule="target-died-sigabrt", co
     if basis == "since_check":
         return qpf.checked_end({**an_end("later", first, last, start=start), "basis": basis, "rule_id": "target-state-changed-flag", "exit_code": None,
                                 "untouched": "kept", "untouched_seconds": 2.0, "age_seconds": 2.0, "also": []})
+    if basis == "by_memory":
+        return qpf.checked_end({**an_end("later", first, last, start=start), "basis": basis, "rule_id": qpf.MEMORY_RULE, "exit_code": None,
+                                "untouched": "kept", "untouched_seconds": 2.0, "age_seconds": 2.0, "used_mb": 3, "reserved_mb": 3000,
+                                "limit_mb": 1024, "grew_seconds": 0.004, "same_field": True})
     return qpf.checked_end({
         "rule_id": rule, "exit_code": code, "basis": basis, "first_case": first, "last_case": last,
         "last_name": f"kv:[kv.key:{last}]", "cases_since_start": last, "clean_start": "clean", "start": start,
@@ -246,7 +250,7 @@ def test_a_killed_job_hands_on_the_end_of_its_target_once(tmp_path, basis, close
     for _ in range(3):
         job.case()
     index = job.case(close=False)
-    end = an_end(basis, {"silent": 3, "since_check": 3, "later": 1}.get(basis, index), index)
+    end = an_end(basis, {"silent": 3, "since_check": 3, "by_memory": 3, "later": 1}.get(basis, index), index)
     job.tracker.target_ended(end)
     live = json.loads(json.dumps(job.tracker.state_facts()))
     if closed:
@@ -791,7 +795,7 @@ class Host:
         self.container = {
             "image": "app:1", "image_id": "sha256:" + "1" * 64, "options_sha256": "2" * 64, "start_state": "clean", "kept_data": [],
             "starts": 0, "ends": {}, "signals_sha256": "3" * 64, "signals": {"off": [], "log_lines": 0, "sources": {}, "threads": None},
-            "settings": {"reset_seconds": None, "ready_seconds": 2, "stop_seconds": 1, "silence_seconds": 30, **settings}}
+            "settings": {"reset_seconds": None, "ready_seconds": 2, "stop_seconds": 1, "silence_seconds": 30, "memory_mb": 0, **settings}}
         self.now = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None, "error_code": "", "error": ""}
         self.put()
         self.listener, self.running = None, True
