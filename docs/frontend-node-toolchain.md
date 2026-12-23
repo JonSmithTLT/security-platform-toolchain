@@ -131,8 +131,8 @@ Resolve the difference on the connected side before transfer.
 - Validation must use the internal npm registry/cache only.
 - Do not allow public npm fallback in CI.
 - Commit and enforce the lockfile in the real frontend app.
-- Playwright package dependencies are included, but browser binaries require a
-  separate offline cache/import strategy.
+- Playwright package dependencies are included, but the browsers are in a
+  separate [browser image](../images/frontend-browser/README.md).
   Use the [offline release selector](tasks/frontend-browser-smoke.md)
   to verify a staged package and browser pair and detect a stale UI result.
 - Raw artifact HTML should never be rendered directly; markdown/code/JSON

@@ -102,13 +102,6 @@
       "source": {"type": "npm", "package": "playwright"}
     },
     {
-      "name": "Playwright (browser image)",
-      "file": ".github/ci/qualify-frontend.sh",
-      "pattern": "Playwright ([0-9.]+) Noble image\\.\\nruntime=mcr\\.microsoft\\.com/playwright@sha256:[0-9a-f]{64}$",
-      "source": {"type": "npm", "package": "playwright"},
-      "note": "read from the comment above the image digest; update both together"
-    },
-    {
       "name": "TypeScript (frontend npm lock)",
       "file": "requirements/frontend/package-lock.json",
       "pattern": "\"node_modules/typescript\": \\{\\s*\"version\": \"([^\"]+)\"",

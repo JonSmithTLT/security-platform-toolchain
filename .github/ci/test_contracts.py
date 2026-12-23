@@ -164,6 +164,7 @@ def test_dependabot_ignores_only_the_planned_platform_moves():
         else:
             assert "ignore:" not in block, block
     assert ignored == {
+        ("docker", "/images/frontend-browser"): {"library/rockylinux": [">= 9"]},
         ("docker", "/images/frontend-node-toolchain"): {"library/rockylinux": [">= 9"]},
         ("docker", "/images/base"): {"library/rockylinux": [">= 9"]},
         ("docker", "/images/tools-base"): {"library/rockylinux": [">= 9"]},

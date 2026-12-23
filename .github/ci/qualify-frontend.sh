@@ -5,8 +5,6 @@ umask 077
 work="${RUNNER_TEMP:?}/spt-ui"
 carrier=localhost/spt-frontend-build:1
 browser=localhost/spt-frontend-browser:1
-# Linux amd64 manifest of the Playwright 1.59.1 Noble image.
-runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
 
 pack() {
     local name=$1
@@ -24,6 +22,7 @@ if [[ $1 == send ]]; then
     # COPY retains input modes. Exercise owner-only originals.
     stage="$work/stage"
     for file in requirements/frontend/package{,-lock}.json images/frontend-node-toolchain/Dockerfile \
+                images/frontend-browser/{Dockerfile.rocky8,check.cjs} \
                 data-bundles/fetch/fetch-frontend-npm-cache.sh; do
         install -D -m 0600 "$file" "$stage/$file"
     done
@@ -33,8 +32,8 @@ if [[ $1 == send ]]; then
         [[ $(stat -c %a "$input") == 600 ]]
     done
     pack frontend-build
-    docker pull "$runtime"
-    docker tag "$(docker image inspect --format '{{.Id}}' "$runtime")" "$browser"
+    # The build starts Chromium and Firefox once each. The receiver checks the saved UI with Chromium.
+    docker build -t "$browser" -f "$stage/images/frontend-browser/Dockerfile.rocky8" "$stage"
     pack frontend-browser --build-version 1
     exit 0
 fi

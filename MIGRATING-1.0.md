@@ -122,6 +122,10 @@ start other programs in it:
 - glibc is 2.28. A prebuilt native npm module that needs a newer one does
   not load.
 
+The optional browser image for the saved UI is now built from
+`images/frontend-browser` on Rocky Linux 8.10. It replaces Microsoft's
+Ubuntu Playwright image. It has Chromium and Firefox, and no WebKit.
+
 ## Retired images and their file jobs
 
 These images are no longer built. Make and Compose have no target for

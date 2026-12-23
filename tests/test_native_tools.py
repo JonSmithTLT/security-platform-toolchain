@@ -610,6 +610,7 @@ UPGRADED_RECIPES = {
     "images/protocol-fuzzing/Dockerfile.rocky8": ("", "qa-protocol"),
     "images/tools-base/Dockerfile": ("", "tools-base"),
     "images/frontend-node-toolchain/Dockerfile": ("", "frontend-node"),
+    "images/frontend-browser/Dockerfile.rocky8": ("", "frontend-browser"),
 }
 
 

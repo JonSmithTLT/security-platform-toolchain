@@ -71,14 +71,13 @@ installed files, build output and the engine's own storage and scratch.
 
 ## Send the optional browser when needed
 
-Use the same reviewed source and sender settings. This Linux amd64 runtime
-matches the example's Playwright 1.59.1 lock. Chromium revision 1217 is the
-only browser checked. The image contains other browsers too.
+Use the same reviewed source and sender settings. The [browser image](../../images/frontend-browser/README.md)
+matches the Playwright version in the example's lock. It has Chromium and
+Firefox on Rocky Linux 8. The build starts both. The receiver checks the
+saved UI with Chromium.
 
 ```bash
-runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
-"$engine" pull "$runtime"
-"$engine" tag "$("$engine" image inspect --format '{{.Id}}' "$runtime")" localhost/spt-frontend-browser:1
+"$engine" build -f images/frontend-browser/Dockerfile.rocky8 -t localhost/spt-frontend-browser:1 .
 "${pack[@]}" frontend-browser --engine "$engine" --version 1 --build-version 1 \
     --delivery "$out/browser" | tee "$out/browser.json"
 ```

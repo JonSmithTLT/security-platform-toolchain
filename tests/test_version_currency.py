@@ -36,7 +36,6 @@ PINNED = {
     "mcp (Ghidra reader bridge)": "1.30.0",
     "mcp (CI checks)": "1.30.0",
     "Playwright (frontend npm lock)": "1.59.1",
-    "Playwright (browser image)": "1.59.1",
     "TypeScript (frontend npm lock)": "5.9.3",
     "ESLint (frontend npm lock)": "9.39.4",
     "Node (frontend toolchain)": "22",
@@ -114,7 +113,6 @@ def test_report_on_recorded_answers():
         "mcp (Ghidra reader bridge)": vc.HELD,
         "mcp (CI checks)": vc.HELD,
         "Playwright (frontend npm lock)": vc.BEHIND,
-        "Playwright (browser image)": vc.BEHIND,
         "TypeScript (frontend npm lock)": vc.HELD,
         "ESLint (frontend npm lock)": vc.HELD,
         "Node (frontend toolchain)": vc.BEHIND,
@@ -128,7 +126,7 @@ def test_report_on_recorded_answers():
     assert all(url.startswith("https://") for url in fetch.calls)
 
     text, findings = vc.report(list(rows.values()), holds, DAY)
-    assert findings == 7
+    assert findings == 6
     assert "- Node (frontend toolchain): behind" in text
     # Every row shows its notes, including the limits of rows that need no attention.
     lock = "`requirements/frontend/package-lock.json`"
@@ -140,8 +138,6 @@ def test_report_on_recorded_answers():
         "newer versions below 10 are not checked |",
         "| Node (frontend toolchain) | `images/frontend-node-toolchain/Dockerfile` | 22 | 26.15.1 | behind | "
         "newest LTS, compared by major version |",
-        "| Playwright (browser image) | `.github/ci/qualify-frontend.sh` | 1.59.1 | 1.66.1 | behind | "
-        "read from the comment above the image digest; update both together |",
     ):
         assert f"\n{line}\n" in text
     assert "(expired)" not in text

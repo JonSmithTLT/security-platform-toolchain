@@ -44,15 +44,14 @@ git archive -o "$delivery/receiver.tar" HEAD -- scripts/qualify_frontend.py \
 (cd "$delivery" && sha256sum node.tar node.id receiver.tar > node.sha256)
 ```
 
-For the optional Linux amd64 Playwright 1.59.1 runtime, stage Chromium
-revision 1217 together with its OS libraries and fonts. The image contains
-additional browsers. Only Chromium is exercised.
+For the optional browser check, build the [browser image](../../images/frontend-browser/README.md)
+for the Playwright version in the lock. It has Chromium, Firefox, their OS
+libraries and fonts on Rocky Linux 8. The build starts both browsers. The
+check on the receiver uses Chromium.
 
 ```bash
-runtime=mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
 browser=localhost/spt-ui-browser:example-1
-"$engine" pull "$runtime"
-"$engine" tag "$("$engine" image inspect --format '{{.Id}}' "$runtime")" "$browser"
+"$engine" build -f images/frontend-browser/Dockerfile.rocky8 -t "$browser" .
 "$engine" image save -o "$delivery/browser.tar" "$browser"
 python3.12 scripts/image_config_id.py < "$delivery/browser.tar" > "$delivery/browser.id"
 (cd "$delivery" && sha256sum browser.tar browser.id > browser.sha256)

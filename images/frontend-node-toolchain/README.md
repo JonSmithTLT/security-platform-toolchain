@@ -59,5 +59,5 @@ Resolve the difference on the connected side before transfer.
   internal npm/Artifactory setups.
 - `pnpm` is included in the dependency pack for future use, but the project
   should bless one install path before its CI is finalized.
-- Playwright package dependencies are included, but browser binaries still need
-  a separate internal/offline cache strategy.
+- Playwright package dependencies are included, but the browsers are in the
+  separate [browser image](../frontend-browser/README.md).

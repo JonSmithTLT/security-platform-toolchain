@@ -11,6 +11,7 @@ Check the files changed by a PR before deciding which verification applies.
 |---|---:|---|
 | Frontend npm lock in `requirements/frontend/` | 5 | Check the resolved versions, peer requirements and the offline build. |
 | Rocky base in `images/frontend-node-toolchain/` | 1 | Refetch the cache and rebuild with the same base. Node itself comes from Rocky's `nodejs:22` stream. |
+| Rocky base in `images/frontend-browser/` | 1 | Rebuild the image. The build starts both browsers. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
 | Dockerfiles in `images/base`, `images/tools-base` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
@@ -30,7 +31,8 @@ The npm limit of 5 leaves room for one open PR per group.
 Dependabot ignores two platform moves. Each needs its own planned change:
 
 - Rocky Linux 9 or later for the Rocky 8 images in `images/base`,
-  `images/tools-base` and `images/frontend-node-toolchain`.
+  `images/tools-base`, `images/frontend-node-toolchain` and
+  `images/frontend-browser`.
 - Python 3.13 or later for the Python runtime image. Its wheels are for 3.12.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
@@ -51,9 +53,8 @@ runs every Monday and by hand. It runs [`scripts/version_currency.py`](../script
   each with a reason and a review-by date, and flags any hold past that date;
 - writes the result to the job summary.
 
-Most pins are read from the build input itself. The Playwright browser image
-is read from the comment above its digest, so update both together.
-The Notes column of the report shows such limits for each pin.
+Pins are read from the build input itself. The Playwright browser image has no
+pin of its own: it takes the version from the npm lock. The Notes column of the report shows such limits for each pin.
 
 A hold with `below` caps the version: the report shows the pin as held
 when only versions at or above the cap are newer. For PyPI it still reports
@@ -167,8 +168,8 @@ approve. A release that PyPI removed or yanked in the meantime is one possible r
 
    The build uses the fetched data in the Docker context. The smoke
    installs with networking disabled. Follow the [frontend guide](frontend-node-toolchain.md)
-   and exercise the changed tool on a small application. Check browser binaries
-   separately when changing Playwright.
+   and exercise the changed tool on a small application. When changing
+   Playwright, [rebuild the browser image](../images/frontend-browser/README.md#change-the-version).
 4. After merge, verify the default-branch run and GitHub's current dependency
    graph. A green PR check alone does not establish the state of a release image.
 
