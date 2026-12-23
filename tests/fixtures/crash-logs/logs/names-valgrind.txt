@@ -1,0 +1,351 @@
+>>> sort-recs
+==2633== Memcheck, a memory error detector
+==2633== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==2633== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==2633== Command: /src/bin/names_plain sort-recs
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x40366C: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x40366C: __move_median_to_first<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:81)
+==2633==    by 0x40366C: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1921)
+==2633==    by 0x40366C: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d82d28 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x403563: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x403563: __move_median_to_first<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:90)
+==2633==    by 0x403563: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1921)
+==2633==    by 0x403563: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d82d28 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x403589: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x403589: __move_median_to_first<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:92)
+==2633==    by 0x403589: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1921)
+==2633==    by 0x403589: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d83648 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x4035D7: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x4035D7: __unguarded_partition<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1902)
+==2633==    by 0x4035D7: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1923)
+==2633==    by 0x4035D7: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d82d28 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x4035F0: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x4035F0: __unguarded_partition<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1905)
+==2633==    by 0x4035F0: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1923)
+==2633==    by 0x4035F0: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d83648 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x40366C: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x40366C: __move_median_to_first<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:81)
+==2633==    by 0x40366C: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1921)
+==2633==    by 0x40366C: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x403612: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1954)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d835f8 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x403563: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x403563: __move_median_to_first<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:90)
+==2633==    by 0x403563: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1921)
+==2633==    by 0x403563: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x403612: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1954)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d835f8 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x403589: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x403589: __move_median_to_first<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:92)
+==2633==    by 0x403589: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1921)
+==2633==    by 0x403589: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x403612: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1954)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d831e8 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x4035D7: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x4035D7: __unguarded_partition<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1902)
+==2633==    by 0x4035D7: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1923)
+==2633==    by 0x4035D7: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x403612: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1954)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d835f8 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x4035F0: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x4035F0: __unguarded_partition<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1905)
+==2633==    by 0x4035F0: __unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1923)
+==2633==    by 0x4035F0: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1953)
+==2633==    by 0x403612: void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1954)
+==2633==    by 0x40226A: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1968)
+==2633==    by 0x40226A: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40226A: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d831e8 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x403317: operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:143)
+==2633==    by 0x403317: void std::__insertion_sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1847)
+==2633==    by 0x40228B: __final_insertion_sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1885)
+==2633==    by 0x40228B: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1971)
+==2633==    by 0x40228B: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40228B: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d83698 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x40329F: operator()<Rec, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:215)
+==2633==    by 0x40329F: void std::__unguarded_linear_insert<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Val_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Val_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1828)
+==2633==    by 0x403330: void std::__insertion_sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1855)
+==2633==    by 0x40228B: __final_insertion_sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1885)
+==2633==    by 0x40228B: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1971)
+==2633==    by 0x40228B: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x40228B: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d83698 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== Invalid read of size 4
+==2633==    at 0x40152D: by_id(Rec const&, Rec const&) (names.cc:52)
+==2633==    by 0x40329F: operator()<Rec, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> > > (predefined_ops.h:215)
+==2633==    by 0x40329F: void std::__unguarded_linear_insert<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Val_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Val_comp_iter<bool (*)(Rec const&, Rec const&)>) (stl_algo.h:1828)
+==2633==    by 0x4022C7: __unguarded_insertion_sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1867)
+==2633==    by 0x4022C7: __final_insertion_sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1886)
+==2633==    by 0x4022C7: __sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(const Rec&, const Rec&)> > (stl_algo.h:1971)
+==2633==    by 0x4022C7: sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec> >, bool (*)(const Rec&, const Rec&)> (stl_algo.h:4866)
+==2633==    by 0x4022C7: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633==  Address 0x5d83d88 is 0 bytes after a block of size 8 alloc'd
+==2633==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2633==    by 0x402219: sort_recs() (names.cc:53)
+==2633==    by 0x4026DD: main (names.cc:95)
+==2633== 
+==2633== 
+==2633== HEAP SUMMARY:
+==2633==     in use at exit: 320 bytes in 40 blocks
+==2633==   total heap usage: 48 allocs, 8 frees, 74,040 bytes allocated
+==2633== 
+==2633== LEAK SUMMARY:
+==2633==    definitely lost: 320 bytes in 40 blocks
+==2633==    indirectly lost: 0 bytes in 0 blocks
+==2633==      possibly lost: 0 bytes in 0 blocks
+==2633==    still reachable: 0 bytes in 0 blocks
+==2633==         suppressed: 0 bytes in 0 blocks
+==2633== Rerun with --leak-check=full to see details of leaked memory
+==2633== 
+==2633== For lists of detected and suppressed errors, rerun with: -s
+==2633== ERROR SUMMARY: 143 errors from 13 contexts (suppressed: 0 from 0)
+>>> start-reader
+==2639== Memcheck, a memory error detector
+==2639== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==2639== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==2639== Command: /src/bin/names_plain start-reader
+==2639== 
+==2639== Thread 2:
+==2639== Invalid read of size 4
+==2639==    at 0x4015FC: operator() (names.cc:44)
+==2639==    by 0x4015FC: __invoke_impl<void, start_reader()::<lambda()> > (invoke.h:60)
+==2639==    by 0x4015FC: __invoke<start_reader()::<lambda()> > (invoke.h:95)
+==2639==    by 0x4015FC: _M_invoke<0> (thread:244)
+==2639==    by 0x4015FC: operator() (thread:253)
+==2639==    by 0x4015FC: std::thread::_State_impl<std::thread::_Invoker<std::tuple<start_reader()::{lambda()#1}> > >::_M_run() (thread:196)
+==2639==    by 0x512EB22: ??? (in /usr/lib64/libstdc++.so.6.0.25)
+==2639==    by 0x4E541C9: start_thread (in /usr/lib64/libpthread-2.28.so)
+==2639==    by 0x59D48D2: clone (in /usr/lib64/libc-2.28.so)
+==2639==  Address 0x5d82c90 is 0 bytes after a block of size 16 alloc'd
+==2639==    at 0x4C3B0B3: operator new[](unsigned long) (vg_replace_malloc.c:725)
+==2639==    by 0x401AE3: start_reader() (names.cc:44)
+==2639==    by 0x40267D: main (names.cc:91)
+==2639== 
+==2639== 
+==2639== HEAP SUMMARY:
+==2639==     in use at exit: 16 bytes in 1 blocks
+==2639==   total heap usage: 4 allocs, 3 frees, 73,024 bytes allocated
+==2639== 
+==2639== LEAK SUMMARY:
+==2639==    definitely lost: 16 bytes in 1 blocks
+==2639==    indirectly lost: 0 bytes in 0 blocks
+==2639==      possibly lost: 0 bytes in 0 blocks
+==2639==    still reachable: 0 bytes in 0 blocks
+==2639==         suppressed: 0 bytes in 0 blocks
+==2639== Rerun with --leak-check=full to see details of leaked memory
+==2639== 
+==2639== For lists of detected and suppressed errors, rerun with: -s
+==2639== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)
+>>> need-name
+==2646== Memcheck, a memory error detector
+==2646== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==2646== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==2646== Command: /src/bin/names_plain need-name
+==2646== 
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+==2646== 
+==2646== Process terminating with default action of signal 6 (SIGABRT)
+==2646==    at 0x59E952F: raise (in /usr/lib64/libc-2.28.so)
+==2646==    by 0x59BCE64: abort (in /usr/lib64/libc-2.28.so)
+==2646==    by 0x59BCD38: __assert_fail_base.cold.0 (in /usr/lib64/libc-2.28.so)
+==2646==    by 0x59E1E85: __assert_fail (in /usr/lib64/libc-2.28.so)
+==2646==    by 0x401EAC: need(int) (names.cc:56)
+==2646==    by 0x401ED3: need_name() (names.cc:57)
+==2646==    by 0x40273A: main (names.cc:97)
+==2646== 
+==2646== HEAP SUMMARY:
+==2646==     in use at exit: 72,704 bytes in 1 blocks
+==2646==   total heap usage: 3 allocs, 2 frees, 72,880 bytes allocated
+==2646== 
+==2646== LEAK SUMMARY:
+==2646==    definitely lost: 0 bytes in 0 blocks
+==2646==    indirectly lost: 0 bytes in 0 blocks
+==2646==      possibly lost: 0 bytes in 0 blocks
+==2646==    still reachable: 72,704 bytes in 1 blocks
+==2646==         suppressed: 0 bytes in 0 blocks
+==2646== Rerun with --leak-check=full to see details of leaked memory
+==2646== 
+==2646== For lists of detected and suppressed errors, rerun with: -s
+==2646== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
+>>> need-size
+==2652== Memcheck, a memory error detector
+==2652== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==2652== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==2652== Command: /src/bin/names_plain need-size
+==2652== 
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+==2652== 
+==2652== Process terminating with default action of signal 6 (SIGABRT)
+==2652==    at 0x59E952F: raise (in /usr/lib64/libc-2.28.so)
+==2652==    by 0x59BCE64: abort (in /usr/lib64/libc-2.28.so)
+==2652==    by 0x59BCD38: __assert_fail_base.cold.0 (in /usr/lib64/libc-2.28.so)
+==2652==    by 0x59E1E85: __assert_fail (in /usr/lib64/libc-2.28.so)
+==2652==    by 0x401EAC: need(int) (names.cc:56)
+==2652==    by 0x401EF3: need_size() (names.cc:58)
+==2652==    by 0x402741: main (names.cc:98)
+==2652== 
+==2652== HEAP SUMMARY:
+==2652==     in use at exit: 72,704 bytes in 1 blocks
+==2652==   total heap usage: 3 allocs, 2 frees, 72,880 bytes allocated
+==2652== 
+==2652== LEAK SUMMARY:
+==2652==    definitely lost: 0 bytes in 0 blocks
+==2652==    indirectly lost: 0 bytes in 0 blocks
+==2652==      possibly lost: 0 bytes in 0 blocks
+==2652==    still reachable: 72,704 bytes in 1 blocks
+==2652==         suppressed: 0 bytes in 0 blocks
+==2652== Rerun with --leak-check=full to see details of leaked memory
+==2652== 
+==2652== For lists of detected and suppressed errors, rerun with: -s
+==2652== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
+>>> turn
+==2658== Memcheck, a memory error detector
+==2658== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==2658== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==2658== Command: /src/bin/names_plain turn
+==2658== 
+==2658== Stack overflow in thread #1: can't grow stack to 0x1ffef01000
+==2658== 
+==2658== Process terminating with default action of signal 11 (SIGSEGV)
+==2658==  Access not within mapped region at address 0x1FFEF01F0A
+==2658== Stack overflow in thread #1: can't grow stack to 0x1ffef01000
+==2658==    at 0x40207D: spin(int) (names.cc:75)
+==2658==  If you believe this happened as a result of a stack
+==2658==  overflow in your program's main thread (unlikely but
+==2658==  possible), you can try to increase the size of the
+==2658==  main thread stack using the --main-stacksize= flag.
+==2658==  The main thread stack size used in this run was 1048576.
+==2658== 
+==2658== HEAP SUMMARY:
+==2658==     in use at exit: 72,704 bytes in 1 blocks
+==2658==   total heap usage: 1 allocs, 0 frees, 72,704 bytes allocated
+==2658== 
+==2658== LEAK SUMMARY:
+==2658==    definitely lost: 0 bytes in 0 blocks
+==2658==    indirectly lost: 0 bytes in 0 blocks
+==2658==      possibly lost: 0 bytes in 0 blocks
+==2658==    still reachable: 72,704 bytes in 1 blocks
+==2658==         suppressed: 0 bytes in 0 blocks
+==2658== Rerun with --leak-check=full to see details of leaked memory
+==2658== 
+==2658== For lists of detected and suppressed errors, rerun with: -s
+==2658== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)

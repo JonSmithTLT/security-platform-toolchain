@@ -1,6 +1,7 @@
 """The decoders and startup checks of the research routes, on replies recorded from the pinned bridge.
 
-The samples come from the trace-bench program relayd. A test that needs a
+The samples come from the trace-bench program relayd, and that of the program
+options from a small program of a local project. A test that needs a
 case the program does not give changes a sample and says so.
 """
 

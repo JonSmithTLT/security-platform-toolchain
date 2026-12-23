@@ -1,0 +1,48 @@
+>>> count-hits
+==================
+WARNING: ThreadSanitizer: data race (pid=2604)
+  Write of size 4 at 0x00000189e868 by thread T2:
+    #0 std::thread::_State_impl<std::thread::_Invoker<std::tuple<count_hits()::$_0>>>::_M_run() names.cc (names_clang_tsan+0x4bcd23) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+    #1 <null> <null> (libstdc++.so.6+0xc2b22) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+
+  Previous write of size 4 at 0x00000189e868 by thread T1:
+    #0 std::thread::_State_impl<std::thread::_Invoker<std::tuple<count_hits()::$_0>>>::_M_run() names.cc (names_clang_tsan+0x4bcd23) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+    #1 <null> <null> (libstdc++.so.6+0xc2b22) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+
+  Location is global 'hits' of size 4 at 0x00000189e868 (names_clang_tsan+0x189e868)
+
+  Thread T2 (tid=2607, running) created by main thread at:
+    #0 pthread_create <null> (names_clang_tsan+0x434eea) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State>>, void (*)()) <null> (libstdc++.so.6+0xc2e08) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+    #2 main <null> (names_clang_tsan+0x4bc3d4) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+
+  Thread T1 (tid=2606, finished) created by main thread at:
+    #0 pthread_create <null> (names_clang_tsan+0x434eea) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State>>, void (*)()) <null> (libstdc++.so.6+0xc2e08) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+    #2 main <null> (names_clang_tsan+0x4bc3d4) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+
+SUMMARY: ThreadSanitizer: data race names.cc in std::thread::_State_impl<std::thread::_Invoker<std::tuple<count_hits()::$_0>>>::_M_run()
+>>> count-misses
+==================
+WARNING: ThreadSanitizer: data race (pid=2623)
+  Write of size 4 at 0x00000189e86c by thread T2:
+    #0 std::thread::_State_impl<std::thread::_Invoker<std::tuple<count_misses()::$_0>>>::_M_run() names.cc (names_clang_tsan+0x4bcda3) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+    #1 <null> <null> (libstdc++.so.6+0xc2b22) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+
+  Previous write of size 4 at 0x00000189e86c by thread T1:
+    #0 std::thread::_State_impl<std::thread::_Invoker<std::tuple<count_misses()::$_0>>>::_M_run() names.cc (names_clang_tsan+0x4bcda3) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+    #1 <null> <null> (libstdc++.so.6+0xc2b22) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+
+  Location is global 'misses' of size 4 at 0x00000189e86c (names_clang_tsan+0x189e86c)
+
+  Thread T2 (tid=2626, running) created by main thread at:
+    #0 pthread_create <null> (names_clang_tsan+0x434eea) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State>>, void (*)()) <null> (libstdc++.so.6+0xc2e08) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+    #2 main <null> (names_clang_tsan+0x4bc408) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+
+  Thread T1 (tid=2625, finished) created by main thread at:
+    #0 pthread_create <null> (names_clang_tsan+0x434eea) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State>>, void (*)()) <null> (libstdc++.so.6+0xc2e08) (BuildId: eec2aee84670a2bbe123dc4230f29027d380ef54)
+    #2 main <null> (names_clang_tsan+0x4bc408) (BuildId: 6555aa5f5b2db041cd578c6d81ad998cd751bf60)
+
+SUMMARY: ThreadSanitizer: data race names.cc in std::thread::_State_impl<std::thread::_Invoker<std::tuple<count_misses()::$_0>>>::_M_run()

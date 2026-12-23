@@ -1,0 +1,27 @@
+>>> thread-null
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+[New Thread 0x76139da0c700 (LWP 1659)]
+[New Thread 0x76139c8ca700 (LWP 1660)]
+
+Thread 3 "gcc_plain" received signal SIGSEGV, Segmentation fault.
+[Switching to Thread 0x76139c8ca700 (LWP 1660)]
+0x00000000004017d1 in load_null () at bugs.cc:84
+84	NI int load_null() { return *nowhere; }
+
+Thread 3 (Thread 0x76139c8ca700 (LWP 1660)):
+#0  0x00000000004017d1 in load_null () at bugs.cc:84
+#1  0x00000000004017e7 in null_reader () at bugs.cc:85
+#2  0x000076139d5d81ca in start_thread () from /lib64/libpthread.so.0
+#3  0x000076139c9048d3 in clone () from /lib64/libc.so.6
+
+Thread 2 (Thread 0x76139da0c700 (LWP 1659)):
+#0  0x000076139d5e2362 in pause () from /lib64/libpthread.so.0
+#1  0x0000000000401198 in sleeper () at bugs.cc:86
+#2  0x000076139d5d81ca in start_thread () from /lib64/libpthread.so.0
+#3  0x000076139c9048d3 in clone () from /lib64/libc.so.6
+
+Thread 1 (Thread 0x76139da0d740 (LWP 1655)):
+#0  0x000076139d5d96cd in __pthread_timedjoin_ex () from /lib64/libpthread.so.0
+#1  0x00000000004018b6 in start_two (f=f@entry=0x40118f <sleeper(void*)>, g=g@entry=0x4017d4 <null_reader(void*)>) at bugs.cc:98
+#2  0x0000000000401dba in main (argc=<optimized out>, argv=<optimized out>) at bugs.cc:146

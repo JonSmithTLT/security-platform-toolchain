@@ -1,0 +1,30 @@
+>>> leak-small
+
+=================================================================
+==706==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 24 byte(s) in 1 object(s) allocated from:
+    #0 0x7cf4a3357bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x402f10 in leak_small() /src/app/bugs.cc:106
+    #2 0x40389b in main /src/app/bugs.cc:152
+    #3 0x7cf4a237d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: 24 byte(s) leaked in 1 allocation(s).
+>>> leak-both
+
+=================================================================
+==713==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 4000 byte(s) in 1 object(s) allocated from:
+    #0 0x72bc46953bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x402f32 in leak_large() /src/app/bugs.cc:107
+    #2 0x4038a5 in main /src/app/bugs.cc:153
+    #3 0x72bc459797e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+Direct leak of 24 byte(s) in 1 object(s) allocated from:
+    #0 0x72bc46953bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x402f10 in leak_small() /src/app/bugs.cc:106
+    #2 0x4038aa in main /src/app/bugs.cc:153
+    #3 0x72bc459797e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: 4024 byte(s) leaked in 2 allocation(s).

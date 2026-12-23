@@ -20,19 +20,18 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
     # A 0.x preview candidate takes a minor step, also for a breaking change.
-    assert expected["previous"] == "0.7.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.8.0-dev.1"
+    assert expected["previous"] == "0.9.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.10.0-dev.1"
     assert expected["backend_log"] == {
         "stability": "experimental", "default": False, "enable": "--backend-log",
         "commands": ["mcp", "repositories", "browse", "read", "export"],
         "max_bytes": transport.PrivateLog.MAX_BYTES,
     }
     assert expected["legacy_impact"] == "additive"
-    # The reason must say that the option is off by default, and what it adds.
+    # The reason must say that the option is off by default, and what changes.
     assert all(text in expected["reason"] for text in (
-        "mcp --research", "off by default", "experimental", "struct_layout", "four open programs",
-        "no research tools of its own yet", "mcp --heap-mb", "stays spt.tool-result/2",
-        "Without these options, all tools keep their arguments and replies"))
+        "mcp --research", "--local-project", "off by default", "experimental", *research.TOOLS, "stays spt.tool-result/2",
+        "Without the option, all tools keep their arguments and replies"))
     assert expected["contracts"]["tool_result"] == "spt.tool-result/2"
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"
@@ -109,9 +108,11 @@ def test_data_tools_declaration_matches_the_routes():
 def test_research_declaration_matches_the_registry_and_its_code_ships():
     info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["research_tools"]
     assert info == {"stability": "experimental", "default": False, "enable": "mcp --research",
-                    "tools": ["struct_layout", *research.TOOLS], "open_programs": 4,
+                    "tools": ["struct_layout", *research.TOOLS], "local_project": "--local-project",
+                    "open_programs": 4,
                     "heap_mb": {"min": 512, "default": service.RESEARCH_HEAP_MB, "max": 32768}}
-    assert {"commands/ghidra_reader/research.py", "commands/ghidra_reader/research_routes.py"} <= set(build.SOURCES)
+    assert {f"commands/ghidra_reader/{name}.py" for name in ("research", "research_find", "research_routes",
+                                                       "local_project")} <= set(build.SOURCES)
 
 
 def test_result_schema_is_two_and_one_is_gone():

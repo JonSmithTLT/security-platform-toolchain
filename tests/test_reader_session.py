@@ -70,8 +70,8 @@ class Station:
     def open_program(self, path, auto_analyze):
         assert auto_analyze is False
         self.opened.append(path)
-        return {"name": basename(path), "path": path, "function_count": len(self.addresses),
-                "read_only": self.fault != "writable", "auto_analyzed": False}
+        return {"name": "other" if self.fault == "renamed" else basename(path), "path": path,
+                "function_count": len(self.addresses), "read_only": self.fault != "writable", "auto_analyzed": False}
 
     def list_open_programs(self):
         programs = [{"name": basename(path), "path": path, "function_count": len(self.addresses),
@@ -235,6 +235,17 @@ def test_require_pinned_saved_read_only_revision(fault):
                 request["revision"] = 3
             rejected(await reader.dispatch("open_program", request))
         assert not station.opened
+
+    asyncio.run(exercise())
+
+
+def test_a_server_program_that_opens_under_another_name_ends_the_session():
+    async def exercise():
+        station = Station()
+        station.fault = "renamed"
+        async with Reader(station, server="example") as reader:
+            result = await reader.dispatch("open_program", selector())
+            assert result["error"] == {"code": "PROGRAM_MISMATCH", "session": "ended"}
 
     asyncio.run(exercise())
 

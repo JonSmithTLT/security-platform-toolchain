@@ -172,6 +172,7 @@ def execute(args, job):
         normalized.append({"input": str(path), "output": str(output), "tool": tool,
                            "findings": len(result["findings"])})
         findings.extend(dict(item, raw_source=str(path)) for item in result["findings"])
+    findings = worker["join_crashes"](findings)
 
     counts = dict(normalized_count=len(normalized), finding_count=len(findings), error_count=len(errors))
     _write(job.raw / "normalization-summary.json", {

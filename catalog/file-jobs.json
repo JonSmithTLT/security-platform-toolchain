@@ -40,6 +40,7 @@
         "convert": "result-normalizers"
       },
       "files": [
+        "commands/crash_report.py",
         "images/result-normalizers/result-normalizers.py"
       ]
     },

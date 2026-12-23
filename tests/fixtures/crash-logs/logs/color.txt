@@ -1,0 +1,46 @@
+>>> leak-small
+
+=================================================================
+\e[1m\e[31m==2800==ERROR: LeakSanitizer: detected memory leaks
+\e[1m\e[0m
+\e[1m\e[34mDirect leak of 24 byte(s) in 1 object(s) allocated from:
+\e[1m\e[0m    #0 0x79a1432fdbb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x402f10 in leak_small() /src/app/bugs.cc:106
+    #2 0x40389b in main /src/app/bugs.cc:152
+    #3 0x79a1423237e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: 24 byte(s) leaked in 1 allocation(s).
+>>> race-fast-slow
+==================
+\e[1m\e[31mWARNING: ThreadSanitizer: data race (pid=2807)
+\e[1m\e[0m\e[1m\e[34m  Read of size 4 at 0x00000060520c by thread T2:
+\e[1m\e[0m    #0 add_slow() /src/app/bugs.cc:89 (gcc_tsan+0x402234)
+    #1 slow(void*) /src/app/bugs.cc:92 (gcc_tsan+0x402278)
+    #2 <null> <null> (libtsan.so.0+0x2a68d)
+
+\e[1m\e[34m  Previous write of size 4 at 0x00000060520c by thread T1:
+\e[1m\e[0m    #0 add_fast() /src/app/bugs.cc:88 (gcc_tsan+0x4021e2)
+    #1 fast(void*) /src/app/bugs.cc:91 (gcc_tsan+0x40220c)
+    #2 <null> <null> (libtsan.so.0+0x2a68d)
+
+\e[1m\e[32m  Location is global 'counter' of size 4 at 0x00000060520c (gcc_tsan+0x00000060520c)
+
+\e[1m\e[0m\e[1m\e[36m  Thread T2 (tid=2810, running) created by main thread at:
+\e[1m\e[0m    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:97 (gcc_tsan+0x40234e)
+    #2 main /src/app/bugs.cc:147 (gcc_tsan+0x402bcb)
+
+\e[1m\e[36m  Thread T1 (tid=2809, finished) created by main thread at:
+\e[1m\e[0m    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:96 (gcc_tsan+0x40232c)
+    #2 main /src/app/bugs.cc:147 (gcc_tsan+0x402bcb)
+
+SUMMARY: ThreadSanitizer: data race /src/app/bugs.cc:89 in add_slow()
+>>> o
+\e[1mvalues.c:12:44:\e[1m\e[31m runtime error: \e[1m\e[0m\e[1msigned integer overflow: 2147483647 + 2 cannot be represented in type 'int'\e[1m\e[0m
+    #0 0x0000004e7e16 in add /src/app/values.c:12:44
+    #1 0x0000004e79e9 in main /src/app/values.c:46:34
+    #2 0x7a548e01e7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #3 0x00000040069d in _start (/src/bin/values_clang+0x40069d) (BuildId: 4f1bfde58841d7dd320fe740d6f97a5da4914f30)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior values.c:12:44 

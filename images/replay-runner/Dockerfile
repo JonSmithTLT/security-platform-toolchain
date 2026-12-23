@@ -18,8 +18,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         valgrind \
         strace
 
+COPY commands/crash_report.py /usr/local/lib/spt/crash_report.py
 COPY images/replay-runner/run-replay.sh /usr/local/bin/run-replay
-RUN sed -i 's/\r$//' /usr/local/bin/run-replay \
+RUN sed -i 's/\r$//' /usr/local/lib/spt/crash_report.py /usr/local/bin/run-replay \
     && chmod +x /usr/local/bin/run-replay
 
 USER spt

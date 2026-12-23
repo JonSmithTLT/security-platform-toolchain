@@ -177,17 +177,14 @@ def _environment(home):
 
 
 def _command(s, home, token, port, heap_mb=HEAP_MB):
-    shared = home / "projects"
-    shared.mkdir()
-    env = dict(_environment(home), GHIDRA_SERVER_HOST=s.host, GHIDRA_SERVER_PORT=str(s.port),
-               GHIDRA_SERVER_USER=s.username, GHIDRA_SERVER_PASSWORD=s.password,
-               GHIDRA_MCP_SHARED_PROJECT_DIR=str(shared), GHIDRA_MCP_AUTH_TOKEN=token,
+    extra, options = s.backend(home)
+    env = dict(_environment(home), **extra, GHIDRA_MCP_AUTH_TOKEN=token,
                GHIDRA_MCP_ALLOW_SCRIPTS="false", GHIDRA_MCP_BIND_ADDRESS=LOOPBACK)
     command = [
         str(runtime.JDK / "bin/java"), f"-Xmx{heap_mb}m", "-XX:ActiveProcessorCount=2",
         "-Djava.awt.headless=true", "-Djava.net.preferIPv4Stack=true",
         f"-Djava.io.tmpdir={home}", f"-Duser.home={home}", f"-Dghidra.home={runtime.GHIDRA}",
-        f"-Dghidra.cacerts={s.ca}", "-Dapplication.name=GhidraMCP",
+        *options, "-Dapplication.name=GhidraMCP",
         "-cp", runtime.classpath(), profile.MAIN_CLASS, "--bind", LOOPBACK, "--port", str(port),
     ]
     return command, env
@@ -301,9 +298,9 @@ async def connected(settings, home, *, with_data=False, research=False, log=None
                                         home=home, heap_mb=heap_mb)
                     await _discover(upstream)
                     with diagnostics.validating():
-                        await upstream.connect()
+                        await settings.start(upstream)
                     try:
                         yield upstream
                     finally:
                         with diagnostics.validating():
-                            await upstream.disconnect()
+                            await settings.stop(upstream)

@@ -124,6 +124,18 @@ distribution.
 - The bundle is not intended to contain live malware samples, real credentials,
   proprietary target data, or private incident data.
 
+## Crash keys
+
+- A crash key is a hint, never proof. One bug can get two keys, and two bugs
+  can get one. The known cases are listed in
+  [Compare two crashes](docs/tasks/crash-key.md#known-misses).
+- AFL++ keeps no output of the program, so its crashes have no crash key and
+  errors that did not stop the campaign are not counted. Replay the inputs
+  against a build with sanitizers to get both.
+- `fixed` in a replay means "did not crash this time". It is no proof that
+  the bug is fixed.
+- The conversion of Valgrind text reports uses no crash keys.
+
 ## CI Scope
 
 - The current strongest validation is local Docker smoke testing.

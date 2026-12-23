@@ -18,8 +18,10 @@ from posixpath import basename
 from typing import NamedTuple
 
 from .config import require
+from .definitions import _failed
 from .research_routes import ROUTES, Reply, about, missing, whole
-from .responses import _CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _SOURCE, _TEXT, _object, _optional, _Validator
+from .responses import (_CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _TEXT, _object, _optional, _Validator,
+                        source_schema)
 
 
 # Why a fact is not known. One fixed list for all research tools.
@@ -43,6 +45,8 @@ REFUSALS = frozenset({"CURSOR_STALE", "NAME_MISMATCH"})
 # The reasons for work that a later call can still do.
 LATER = frozenset({"time_budget", "lookup_budget", "bridge_gave_up", "backend_busy"})
 clock = time.monotonic
+# How many programs one session can have open.
+PROGRAMS = 4
 # The most that the rows of one page take as JSON. One row can be larger.
 PAGE_BYTES = 24 * 1024
 # After the bridge gave up on a route, the route rests until this long after that call started.
@@ -57,7 +61,6 @@ CURSOR = {"type": "string", "pattern": _CURSOR}
 _TOP = ("schema", "tool", "kind", "status", "source", "records", "page", "error")
 _KEYS = ("query", "basis", "answer", "programs", "rows", "searched", "unknown")
 _ANSWER = {"enum": ["found", "none", "unknown"]}
-_LISTED = _object(program=_TEXT, program_id=_TEXT, **_SOURCE["properties"])
 _MARKED = {"const": True}
 _UNKNOWN = _optional(["fact", "reason"], fact=_TEXT, reason={"enum": list(REASONS)}, program=_TEXT, subject=_TEXT,
                      address={"type": "string", "pattern": r"^0x[0-9a-f]{1,16}(?![\s\S])"}, untrusted_text=_MARKED)
@@ -77,7 +80,7 @@ class Tool(NamedTuple):
     run: object
 
 
-# Later changes add the tools.
+# The session adds the tools of research_find.
 TOOLS = {}
 
 
@@ -99,26 +102,28 @@ def validate(name, arguments):
 def output_schema():
     """Return the one small schema advertised for every research tool. Each strict reply satisfies it.
 
-    A client gets a copy with every tool, so it holds only what a reader needs first.
+    A client gets a copy with every tool, so it holds only what a reader needs first. strict_schema() also
+    says which keys are always there.
     """
-    record = {"type": "object", "required": list(_KEYS), "properties": {"answer": _ANSWER}}
-    return deepcopy({"type": "object", "required": list(_TOP), "properties": {
+    record = {"type": "object", "properties": {"answer": _ANSWER}}
+    return deepcopy({"type": "object", "required": ["status", "records"], "properties": {
         "schema": {"const": "spt.tool-result/2"}, "status": {"enum": ["ok", "error"]},
         "records": {"type": "array", "items": record}}})
 
 
-def strict_schema(name):
+def strict_schema(name, local=False):
     """Return the complete schema that the server checks each reply of one tool against."""
-    tool, arguments = TOOLS[name], input_schema(name)
+    tool, arguments, source = TOOLS[name], input_schema(name), source_schema(local)
+    listed = _object(program=_TEXT, program_id=_TEXT, **source["properties"])
     lists = {"rows": tool.rows, "searched": tool.searched, "unknown": _UNKNOWN, **tool.lists}
     record = _optional(
         [*_KEYS, *tool.lists], query=arguments, basis={"const": "live"}, answer=_ANSWER,
-        programs={"type": "array", "items": _LISTED, "minItems": 1},
+        programs={"type": "array", "items": listed, "minItems": 1},
         **{key: {"type": "array", "items": item} for key, item in lists.items()},
         more=_object(total={"anyOf": [_NULL, _POSITIVE]}, returned=_NUMBER,
                      next=_object(tool={"const": name}, arguments=arguments)))
     schema = _object(schema={"const": "spt.tool-result/2"}, tool={"const": name}, kind={"const": tool.kind},
-                     status={"enum": ["ok", "error"]}, source={"anyOf": [_NULL, _SOURCE]},
+                     status={"enum": ["ok", "error"]}, source={"anyOf": [_NULL, source]},
                      records={"type": "array", "items": record, "maxItems": 1}, page=_NULL,
                      error={"anyOf": [_NULL, _ERROR]})
     schema["$schema"] = "http://json-schema.org/draft-07/schema#"
@@ -259,15 +264,18 @@ class Blocks:
             return row["address_space"] not in self.dropped
         return _within(row, self.ranges)
 
+    def loaded_at(self, address):
+        """Return how many loaded blocks have this address. More than one means that its space is not sure."""
+        return sum(start <= address <= end for start, end in self.ranges)
+
     def default_space(self, row):
         """True if the address of a data_items row surely lies in the default space.
 
         Upstream gives such a row its block, but drops the address space. A block that is not loaded can have
         its own space, and so can one of two loaded blocks that share an address.
         """
-        address = int(row["address"], 16)
         return (self.holds(row) and not _within(row, self.dropped_named.get(row["block"], ()))
-                and sum(start <= address <= end for start, end in self.ranges) == 1)
+                and self.loaded_at(int(row["address"], 16)) == 1)
 
 
 class Functions:
@@ -315,6 +323,8 @@ class Past:
 
 # An id or an address, and without a prefix perhaps a name such as add or dead.
 _PLACE = re.compile(r"(function:|0x)?([0-9a-f]{1,16})", re.IGNORECASE)
+# The id of an import. Its code is in another library.
+_IMPORT_ID = re.compile(r"function:EXTERNAL:[0-9a-f]{1,16}", re.IGNORECASE)
 # The ids of other kinds. string::append is a name.
 _OTHER_ID = re.compile(r"(global|string):[0-9a-f]{1,16}|data_type:/.*", re.IGNORECASE | re.DOTALL)
 
@@ -322,9 +332,10 @@ _OTHER_ID = re.compile(r"(global|string):[0-9a-f]{1,16}|data_type:/.*", re.IGNOR
 class Call:
     """The upstream reads of one tool call: the programs they touch and what they left out."""
 
-    def __init__(self, upstream, server, opened, kept, unmoved, past, started, paging=False):
+    def __init__(self, upstream, place, opened, kept, unmoved, past, started, paging=False):
         self.upstream = upstream
-        self.server = server
+        # The saved.Server of the session, or its local_project.Project.
+        self.place = place
         self.opened = opened
         self.kept = kept
         self.unmoved = unmoved
@@ -335,6 +346,8 @@ class Call:
         self.paging = paging
         self.touched = {}
         self.unknown = []
+        # The programs that attempt() gave up in this call.
+        self.failed = set()
 
     async def program(self, handle):
         """Return the label of one open program. The record then lists that program."""
@@ -344,6 +357,29 @@ class Call:
             await self.unmoved(program)
             self.touched[handle] = program
         return basename(program["program_path"])
+
+    async def attempt(self, handle, work, *arguments):
+        """Return what `await work(self, handle, *arguments)` gives for one of several programs, or None.
+
+        If a reply about this program cannot be used, `unknown` says so and the other programs still count.
+        This call then attempts nothing more in it, and the session checks every open program afterwards.
+        An error that leaves the session in doubt, such as a timeout, still ends the whole call.
+        """
+        label = await self.program(handle)
+        if handle in self.failed:
+            return None
+        try:
+            return await work(self, handle, *arguments)
+        except Exception as exc:
+            if not _failed(exc):
+                raise
+            # A list that is not whole can hold the reply that failed. all_rows() keeps it under a tuple.
+            kept = self.cache(handle)
+            for key in [key for key in kept if type(key) is tuple]:
+                del kept[key]
+            self.failed.add(handle)
+            self.miss("program", "upstream_error", program=label)
+            return None
 
     def cache(self, handle):
         """Return the dict in which the tools keep facts about one open program until it is closed.
@@ -497,7 +533,11 @@ class Call:
         Only the reader's own list is searched. Never send the text upstream, where add is also an address.
         """
         require(not _OTHER_ID.fullmatch(text), "INVALID_ARGUMENT")
-        label, functions = await self.program(handle), await self.functions(handle)
+        label = await self.program(handle)
+        if _IMPORT_ID.fullmatch(text):
+            self.miss("function", "external_library", subject=text, program=label)
+            return None, []
+        functions = await self.functions(handle)
         if functions is None:
             return None, []
         match = _PLACE.fullmatch(text)
@@ -571,8 +611,7 @@ class Call:
 def response(name, call, query, *, rows, searched, more=None, **lists):
     """Build the checked result of one call. `answer` follows from the rows and from what is unknown."""
     unknown = list({json.dumps(gap, sort_keys=True): gap for gap in call.unknown}.values())
-    programs = [{"program": basename(program["program_path"]), "program_id": handle, "server": call.server,
-                 **{key: program[key] for key in ("repository", "program_path", "revision")}}
+    programs = [{"program": basename(program["program_path"]), "program_id": handle, **call.place.source(program)}
                 for handle, program in call.touched.items()]
     record = {"query": query, "basis": "live", "answer": "found" if rows else "unknown" if unknown else "none",
               "programs": programs}
@@ -582,8 +621,8 @@ def response(name, call, query, *, rows, searched, more=None, **lists):
     record.update({key: [_marked(item) for item in items] for key, items in {**shared, **lists}.items()})
     if more is not None:
         record["more"] = more
-    source = {key: programs[0][key] for key in _SOURCE["properties"]} if len(programs) == 1 else None
-    return _checked(name, status="ok", source=source, records=[record], error=None)
+    source = call.place.source(next(iter(call.touched.values()))) if len(programs) == 1 else None
+    return _checked(name, status="ok", source=source, records=[record], error=None, local=call.place.local)
 
 
 def failure(name, *, error, reason=None, session=None):
@@ -592,16 +631,16 @@ def failure(name, *, error, reason=None, session=None):
                     error={key: value for key, value in detail.items() if value is not None})
 
 
-def _checked(name, *, status, source, records, error):
+def _checked(name, *, status, source, records, error, local=False):
     result = {"schema": "spt.tool-result/2", "tool": name, "kind": TOOLS[name].kind, "status": status,
               "source": source, "records": records, "page": None, "error": error}
-    validate_result(name, result)
+    validate_result(name, result, local)
     return deepcopy(result)
 
 
-def validate_result(name, result):
+def validate_result(name, result, local=False):
     """Check the strict schema and the rules it cannot express."""
-    if not _Validator(strict_schema(name)).is_valid(result):
+    if not _Validator(strict_schema(name, local)).is_valid(result):
         raise ValueError("invalid reader result")
     if not result["records"]:
         return

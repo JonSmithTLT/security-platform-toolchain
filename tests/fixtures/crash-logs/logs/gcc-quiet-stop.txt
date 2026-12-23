@@ -1,0 +1,18 @@
+>>> total
+total.c:6:56: runtime error: signed integer overflow: 2 + 2147483647 cannot be represented in type 'int'
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==2823==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000b07 (pc 0x7d926068c52f bp 0x7d92617350d8 sp 0x7fff38776900 T0)
+    #0 0x7d926068c52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7d926065fe64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x7d9260a2fd81  (/lib64/libubsan.so.1+0x1bd81)
+    #3 0x7d9260a386ab  (/lib64/libubsan.so.1+0x246ab)
+    #4 0x7d9260a1f278 in __ubsan_handle_add_overflow_abort (/lib64/libubsan.so.1+0xb278)
+    #5 0x5d44cea00c10 in total /src/app/total.c:6
+    #6 0x5d44cea00c66 in LLVMFuzzerTestOneInput /src/app/total.c:8
+    #7 0x5d44cea00c83 in main /src/app/total.c:12
+    #8 0x7d92606787e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #9 0x5d44cea00b2d in _start (/src/bin/total_gcc+0xb2d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise

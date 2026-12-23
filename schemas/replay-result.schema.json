@@ -8,6 +8,17 @@
   "properties": {
     "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
     "status": { "type": "string", "enum": ["fixed", "still_repro", "flaky", "environment_error", "mixed"] },
+    "baseline": {
+      "type": ["object", "null"],
+      "description": "The file of the earlier job that the crashes were compared with, or null.",
+      "required": ["file", "sha256", "input_count"],
+      "properties": {
+        "file": { "type": "string" },
+        "sha256": { "type": "string" },
+        "input_count": { "type": "integer", "minimum": 0, "description": "How many inputs with a crash the file has." }
+      }
+    },
+    "comparison_counts": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
     "results": {
       "type": "array",
       "items": {
@@ -24,8 +35,29 @@
           "timeout": { "type": "boolean" },
           "stdout": { "type": "string" },
           "stderr": { "type": "string" },
-          "matched_prior_crash": { "type": "boolean" },
-          "signature_changed": { "type": "boolean" },
+          "crash_key": { "type": ["object", "null"], "required": ["version", "value", "basis", "kind"], "description": "The crash key of this run, or null if it did not crash. See crash_key in crash-triage.schema.json." },
+          "reports": {
+            "type": "array",
+            "description": "The errors that this run reported, each once. A later replay compares them if no report ended the program.",
+            "items": {
+              "type": "object",
+              "required": ["fatal", "crash_key"],
+              "properties": {
+                "fatal": { "type": "boolean", "description": "Whether the program ended at this report." },
+                "occurrences": { "type": "integer", "minimum": 1 },
+                "crash_key": { "type": "object", "required": ["version", "value", "basis", "kind"] }
+              }
+            }
+          },
+          "reports_omitted": { "type": "integer", "minimum": 0, "description": "How many reports of this run are not in reports." },
+          "comparison": {
+            "type": "string",
+            "enum": ["same", "changed", "not_comparable", "not_reproduced", "no_baseline"],
+            "description": "This run compared with the crash of the same input in the baseline. same and changed go by the crash keys, so they are hints. not_reproduced: no crash this time, which is no proof that the bug is fixed. no_baseline: no baseline, or it has no crash of this input."
+          },
+          "comparison_reason": { "type": "string" },
+          "matched_prior_crash": { "type": "boolean", "description": "Whether comparison is same." },
+          "signature_changed": { "type": "boolean", "description": "Whether comparison is changed." },
           "status": { "type": "string", "enum": ["fixed", "still_repro", "flaky", "environment_error"] }
         }
       }

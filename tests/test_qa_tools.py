@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -922,6 +923,32 @@ chmod +x "$out"
 """
 
 
+def test_a_triage_record_leads_to_the_job_the_input_and_the_binary_of_the_campaign(tmp_path, monkeypatch):
+    target = _fake_libfuzzer(tmp_path, "T", extra='printf boom > "${prefix}crash-abc"')
+    campaign, _status = _fuzz_libfuzzer(tmp_path, "fuzz", target)
+    assert (campaign["job_id"], campaign["target_build_id"]) == ("job-fuzz", "")
+    Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(campaign)
+    (crash,) = (tmp_path / "fuzz/ev/crashes").iterdir()
+    (tmp_path / "crash.txt").write_text(
+        "==1==ERROR: AddressSanitizer: SEGV on unknown address 0x1\n    #0 0x1 in load /src/app/a.c:3\n", encoding="utf-8"
+    )
+    out = tmp_path / "artifacts"
+    out.mkdir()
+    monkeypatch.setenv("JOB_ID", "triage-7")
+    qa_native.main([
+        "triage-log", "--log", "crash.txt", "--binary", target.name, "--input", str(crash), "--campaign", "fuzz/norm",
+        "--no-gdb", "--workspace", str(tmp_path), "--artifacts-dir", str(out),
+    ])
+    triage = json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
+    identity = triage["identity"]
+    assert (identity["triage_job_id"], identity["campaign"]["job_id"]) == ("triage-7", "job-fuzz")
+    assert identity["campaign"]["started_at"] == campaign["started_at"]
+    assert identity["campaign"]["target_match"] == "match"
+    found = identity["campaign"]["crash"]
+    assert (found["path"], found["sha256"]) == (crash.as_posix(), triage["input_sha256"])
+    assert found["file_time"] >= campaign["started_at"]
+
+
 @pytest.mark.parametrize("engine", ["libfuzzer", "afl"])
 def test_build_source_campaign_resumes_until_its_source_changes(tmp_path, monkeypatch, engine):
     bindir = tmp_path / "bin"
@@ -1181,8 +1208,16 @@ def test_afl_resume_reports_only_this_jobs_findings(tmp_path, monkeypatch):
 
 def test_afl_resume_reports_findings_a_killed_job_never_reported(tmp_path, monkeypatch):
     state, target = _previous_afl_job(tmp_path, monkeypatch, last_stop="running", fake_afl=FAKE_AFL_RESUME)
+    (old,) = (state / "afl-state/default/crashes").iterdir()
+    os.utime(old, (1767323045, 1767323045))
     campaign, found = _afl_job(tmp_path, "j2", target, state)
     assert (campaign["crash_count"], found) == (2, [b"NEWCRASH", b"OLDCRASH"])
+    # file_time is the time of the engine's file, not of the copy.
+    crashes = json.loads((tmp_path / "j2/norm/crashes.json").read_text(encoding="utf-8"))
+    Draft7Validator(_load_schema("crashes.schema.json")).validate(crashes)
+    times = {Path(item["path"]).read_bytes(): item["file_time"] for item in crashes["crashes"]}
+    assert times[b"OLDCRASH"] == "2026-01-02T03:04:05+00:00"
+    assert times[b"NEWCRASH"] >= campaign["started_at"]
     names = sorted(p.name for p in (tmp_path / "j2" / "raw" / "afl-out" / "default" / "crashes").iterdir())
     assert any(name.endswith(",from-killed-job") for name in names)
 

@@ -1,0 +1,602 @@
+>>> play-wav
+=================================================================
+==1860==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x00000040c935 bp 0x7ffc68437250 sp 0x7ffc68437240
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x40c934 in decode /src/app/wav.c:2
+    #1 0x40c89b in decode_with /src/app/player.c:6
+    #2 0x40c8c9 in play /src/app/player.c:7
+    #3 0x40783a in main /src/app/names.cc:79
+    #4 0x76e99a41d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x76e99b3f7bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x40c891 in decode_with /src/app/player.c:6
+    #2 0x40c8c9 in play /src/app/player.c:7
+    #3 0x40783a in main /src/app/names.cc:79
+    #4 0x76e99a41d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/wav.c:2 in decode
+>>> play-gif
+=================================================================
+==1886==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x60200000001c at pc 0x00000040c838 bp 0x7fff792f78c0 sp 0x7fff792f78b0
+READ of size 4 at 0x60200000001c thread T0
+    #0 0x40c837 in decode /src/app/gif.c:2
+    #1 0x40c89b in decode_with /src/app/player.c:6
+    #2 0x40c8c9 in play /src/app/player.c:7
+    #3 0x4069c8 in main /src/app/names.cc:80
+    #4 0x7439d41787e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x60200000001c is located 4 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7439d5152bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x40c891 in decode_with /src/app/player.c:6
+    #2 0x40c8c9 in play /src/app/player.c:7
+    #3 0x4069c8 in main /src/app/names.cc:80
+    #4 0x7439d41787e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/gif.c:2 in decode
+>>> load-head
+=================================================================
+==1912==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x0000004023e0 bp 0x7ffd2f826f00 sp 0x7ffd2f826ef0
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x4023df in load(Head const&) /src/app/names.cc:20
+    #1 0x4024f4 in load_all(int) /src/app/names.cc:22
+    #2 0x4069ed in main /src/app/names.cc:81
+    #3 0x7c3e975d57e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7c3e985b19a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x4024d3 in load_all(int) /src/app/names.cc:22
+    #2 0x4069ed in main /src/app/names.cc:81
+    #3 0x7c3e975d57e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:20 in load(Head const&)
+>>> load-body
+=================================================================
+==1938==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x603000000058 at pc 0x000000402432 bp 0x7ffd133a43b0 sp 0x7ffd133a43a0
+READ of size 4 at 0x603000000058 thread T0
+    #0 0x402431 in load(Body const&) /src/app/names.cc:21
+    #1 0x402583 in load_all(int) /src/app/names.cc:22
+    #2 0x406a0c in main /src/app/names.cc:82
+    #3 0x7513919827e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x603000000058 is located 0 bytes to the right of 24-byte region [0x603000000040,0x603000000058)
+allocated by thread T0 here:
+    #0 0x75139295e9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x402562 in load_all(int) /src/app/names.cc:22
+    #2 0x406a0c in main /src/app/names.cc:82
+    #3 0x7513919827e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:21 in load(Body const&)
+>>> check-head
+=================================================================
+==1964==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000402619 bp 0x7fffea7f8540 sp 0x7fffea7f8530
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x402618 in void check<Head>(Head const&) /src/app/names.cc:24
+    #1 0x40272d in check_all(int) /src/app/names.cc:26
+    #2 0x406a2b in main /src/app/names.cc:83
+    #3 0x7f4d8de6a7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7f4d8ee469a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x40270c in check_all(int) /src/app/names.cc:26
+    #2 0x406a2b in main /src/app/names.cc:83
+    #3 0x7f4d8de6a7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:24 in void check<Head>(Head const&)
+>>> check-body
+=================================================================
+==1990==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x603000000058 at pc 0x00000040266b bp 0x7ffd865cf5d0 sp 0x7ffd865cf5c0
+READ of size 4 at 0x603000000058 thread T0
+    #0 0x40266a in void check<Body>(Body const&) /src/app/names.cc:25
+    #1 0x4027bc in check_all(int) /src/app/names.cc:26
+    #2 0x406a4a in main /src/app/names.cc:84
+    #3 0x7bffbab167e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x603000000058 is located 0 bytes to the right of 24-byte region [0x603000000040,0x603000000058)
+allocated by thread T0 here:
+    #0 0x7bffbbaf29a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x40279b in check_all(int) /src/app/names.cc:26
+    #2 0x406a4a in main /src/app/names.cc:84
+    #3 0x7bffbab167e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:25 in void check<Body>(Body const&)
+>>> print-head
+=================================================================
+==2016==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000402859 bp 0x7ffdea050e20 sp 0x7ffdea050e10
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x402858 in operator<<(std::ostream&, Head const&) /src/app/names.cc:27
+    #1 0x403027 in print_all(int) /src/app/names.cc:29
+    #2 0x406a69 in main /src/app/names.cc:85
+    #3 0x7c05201327e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7c052110e9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x402ff6 in print_all(int) /src/app/names.cc:29
+    #2 0x406a69 in main /src/app/names.cc:85
+    #3 0x7c05201327e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:27 in operator<<(std::ostream&, Head const&)
+>>> print-body
+=================================================================
+==2042==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x603000000058 at pc 0x0000004028b2 bp 0x7fff55382fe0 sp 0x7fff55382fd0
+READ of size 4 at 0x603000000058 thread T0
+    #0 0x4028b1 in operator<<(std::ostream&, Body const&) /src/app/names.cc:28
+    #1 0x4030bc in print_all(int) /src/app/names.cc:29
+    #2 0x406a88 in main /src/app/names.cc:86
+    #3 0x730db00067e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x603000000058 is located 0 bytes to the right of 24-byte region [0x603000000040,0x603000000058)
+allocated by thread T0 here:
+    #0 0x730db0fe29a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x40308b in print_all(int) /src/app/names.cc:29
+    #2 0x406a88 in main /src/app/names.cc:86
+    #3 0x730db00067e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:28 in operator<<(std::ostream&, Body const&)
+>>> pack
+=================================================================
+==2068==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x60200000003c at pc 0x000000401d9d bp 0x7ffec4f2bb80 sp 0x7ffec4f2bb70
+READ of size 4 at 0x60200000003c thread T0
+    #0 0x401d9c in run /src/app/names.cc:32
+    #1 0x4035e2 in run_steps(std::vector<Step*, std::allocator<Step*> >) /src/app/names.cc:35
+    #2 0x406b7f in main /src/app/names.cc:87
+    #3 0x71484a4567e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x60200000003c is located 0 bytes to the right of 12-byte region [0x602000000030,0x60200000003c)
+allocated by thread T0 here:
+    #0 0x71484b4329a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x406afa in Pack /src/app/names.cc:32
+    #2 0x406afa in main /src/app/names.cc:87
+    #3 0x71484a4567e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:32 in run
+>>> seal
+=================================================================
+==2094==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x603000000054 at pc 0x000000401df8 bp 0x7fff68bffef0 sp 0x7fff68bffee0
+READ of size 4 at 0x603000000054 thread T0
+    #0 0x401df7 in run /src/app/names.cc:33
+    #1 0x4035e2 in run_steps(std::vector<Step*, std::allocator<Step*> >) /src/app/names.cc:35
+    #2 0x406ce8 in main /src/app/names.cc:88
+    #3 0x72579c3777e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x603000000054 is located 0 bytes to the right of 20-byte region [0x603000000040,0x603000000054)
+allocated by thread T0 here:
+    #0 0x72579d3539a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x406c63 in Seal /src/app/names.cc:33
+    #2 0x406c63 in main /src/app/names.cc:88
+    #3 0x72579c3777e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:33 in run
+>>> queue-head
+=================================================================
+==2120==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000020 at pc 0x000000401ed4 bp 0x7ffc2eac4620 sp 0x7ffc2eac4610
+READ of size 4 at 0x602000000020 thread T0
+    #0 0x401ed3 in operator() /src/app/names.cc:42
+    #1 0x401ed3 in _M_invoke /usr/include/c++/8/bits/std_function.h:297
+    #2 0x40800c in std::function<void ()>::operator()() const /usr/include/c++/8/bits/std_function.h:687
+    #3 0x40800c in Queue::drain() /src/app/names.cc:40
+    #4 0x406f4a in main /src/app/names.cc:89
+    #5 0x7a330043d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000020 is located 0 bytes to the right of 16-byte region [0x602000000010,0x602000000020)
+allocated by thread T0 here:
+    #0 0x7a33014199a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x4059b4 in queue_head(Queue&) /src/app/names.cc:42
+    #2 0x406f3e in main /src/app/names.cc:89
+    #3 0x7a330043d7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:42 in operator()
+>>> queue-body
+=================================================================
+==2146==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x604000000034 at pc 0x000000401fad bp 0x7ffd950d69d0 sp 0x7ffd950d69c0
+READ of size 4 at 0x604000000034 thread T0
+    #0 0x401fac in operator() /src/app/names.cc:43
+    #1 0x401fac in _M_invoke /usr/include/c++/8/bits/std_function.h:297
+    #2 0x40800c in std::function<void ()>::operator()() const /usr/include/c++/8/bits/std_function.h:687
+    #3 0x40800c in Queue::drain() /src/app/names.cc:40
+    #4 0x407126 in main /src/app/names.cc:90
+    #5 0x72e1073627e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x604000000034 is located 0 bytes to the right of 36-byte region [0x604000000010,0x604000000034)
+allocated by thread T0 here:
+    #0 0x72e10833e9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x405bdc in queue_body(Queue&) /src/app/names.cc:43
+    #2 0x40711d in main /src/app/names.cc:90
+    #3 0x72e1073627e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:43 in operator()
+>>> start-reader
+=================================================================
+==2172==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000020 at pc 0x000000402125 bp 0x7d5cc6e0fe40 sp 0x7d5cc6e0fe30
+READ of size 4 at 0x602000000020 thread T1
+    #0 0x402124 in operator() /src/app/names.cc:44
+    #1 0x402124 in __invoke_impl<void, start_reader()::<lambda()> > /usr/include/c++/8/bits/invoke.h:60
+    #2 0x402124 in __invoke<start_reader()::<lambda()> > /usr/include/c++/8/bits/invoke.h:95
+    #3 0x402124 in _M_invoke<0> /usr/include/c++/8/thread:244
+    #4 0x402124 in operator() /usr/include/c++/8/thread:253
+    #5 0x402124 in _M_run /usr/include/c++/8/thread:196
+    #6 0x7d5cc5778b22  (/lib64/libstdc++.so.6+0xc2b22)
+    #7 0x7d5cc5a531c9 in start_thread (/lib64/libpthread.so.0+0x81c9)
+    #8 0x7d5cc4d7f8d2 in __GI___clone (/lib64/libc.so.6+0x398d2)
+
+0x602000000020 is located 0 bytes to the right of 16-byte region [0x602000000010,0x602000000020)
+allocated by thread T0 here:
+    #0 0x7d5cc5d5c9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x40381c in start_reader() /src/app/names.cc:44
+    #2 0x407170 in main /src/app/names.cc:91
+    #3 0x7d5cc4d807e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+Thread T1 created by T0 here:
+    #0 0x7d5cc5cbdeb3 in __interceptor_pthread_create (/lib64/libasan.so.5+0x52eb3)
+    #1 0x7d5cc5778e08 in std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) (/lib64/libstdc++.so.6+0xc2e08)
+    #2 0x407170 in main /src/app/names.cc:91
+    #3 0x7d5cc4d807e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:44 in operator()
+>>> start-writer
+=================================================================
+==2202==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x60300000005c at pc 0x0000004020ce bp 0x754c401e1e40 sp 0x754c401e1e30
+READ of size 4 at 0x60300000005c thread T1
+    #0 0x4020cd in operator() /src/app/names.cc:45
+    #1 0x4020cd in __invoke_impl<void, start_writer()::<lambda()> > /usr/include/c++/8/bits/invoke.h:60
+    #2 0x4020cd in __invoke<start_writer()::<lambda()> > /usr/include/c++/8/bits/invoke.h:95
+    #3 0x4020cd in _M_invoke<0> /usr/include/c++/8/thread:244
+    #4 0x4020cd in operator() /usr/include/c++/8/thread:253
+    #5 0x4020cd in _M_run /usr/include/c++/8/thread:196
+    #6 0x754c3eb4ab22  (/lib64/libstdc++.so.6+0xc2b22)
+    #7 0x754c3ee251c9 in start_thread (/lib64/libpthread.so.0+0x81c9)
+    #8 0x754c3e1518d2 in __GI___clone (/lib64/libc.so.6+0x398d2)
+
+0x60300000005c is located 0 bytes to the right of 28-byte region [0x603000000040,0x60300000005c)
+allocated by thread T0 here:
+    #0 0x754c3f12e9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x403cd3 in start_writer() /src/app/names.cc:45
+    #2 0x40718a in main /src/app/names.cc:92
+    #3 0x754c3e1527e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+Thread T1 created by T0 here:
+    #0 0x754c3f08feb3 in __interceptor_pthread_create (/lib64/libasan.so.5+0x52eb3)
+    #1 0x754c3eb4ae08 in std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) (/lib64/libstdc++.so.6+0xc2e08)
+    #2 0x40718a in main /src/app/names.cc:92
+    #3 0x754c3e1527e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:45 in operator()
+>>> sort-recs
+=================================================================
+==2232==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000058 at pc 0x000000401e78 bp 0x7ffc61afe3d0 sp 0x7ffc61afe3c0
+READ of size 4 at 0x602000000058 thread T0
+    #0 0x401e77 in by_id(Rec const&, Rec const&) /src/app/names.cc:52
+    #1 0x40c649 in bool __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>::operator()<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > > >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >) /usr/include/c++/8/bits/predefined_ops.h:143
+    #2 0x40c649 in void std::__move_median_to_first<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) /usr/include/c++/8/bits/stl_algo.h:81
+    #3 0x40c649 in __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > > std::__unguarded_partition_pivot<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) /usr/include/c++/8/bits/stl_algo.h:1921
+    #4 0x40c649 in void std::__introsort_loop<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) /usr/include/c++/8/bits/stl_algo.h:1953
+    #5 0x406437 in void std::__sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)> >(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__ops::_Iter_comp_iter<bool (*)(Rec const&, Rec const&)>) /usr/include/c++/8/bits/stl_algo.h:1968
+    #6 0x406437 in void std::sort<__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, bool (*)(Rec const&, Rec const&)>(__gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, __gnu_cxx::__normal_iterator<Rec*, std::vector<Rec, std::allocator<Rec> > >, bool (*)(Rec const&, Rec const&)) /usr/include/c++/8/bits/stl_algo.h:4866
+    #7 0x406437 in sort_recs() /src/app/names.cc:53
+    #8 0x4071d8 in main /src/app/names.cc:95
+    #9 0x763d8140f7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #10 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000058 is located 0 bytes to the right of 8-byte region [0x602000000050,0x602000000058)
+allocated by thread T0 here:
+    #0 0x763d823eb9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x406241 in sort_recs() /src/app/names.cc:53
+    #2 0x4071d8 in main /src/app/names.cc:95
+    #3 0x763d8140f7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:52 in by_id(Rec const&, Rec const&)
+>>> sort-keys
+=================================================================
+==2258==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000402160 bp 0x7ffd3c533b20 sp 0x7ffd3c533b10
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x40215f in by_key(void const*, void const*) /src/app/names.cc:54
+    #1 0x7a456e797f23 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4ff23)
+    #2 0x7a456e797ce0 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4fce0)
+    #3 0x7a456e7981f5 in qsort_r (/lib64/libc.so.6+0x501f5)
+    #4 0x404fd8 in sort_keys() /src/app/names.cc:55
+    #5 0x4071f2 in main /src/app/names.cc:96
+    #6 0x7a456e7827e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #7 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7a456f75e9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x402132 in by_key(void const*, void const*) /src/app/names.cc:54
+    #2 0x7a456e797f23 in msort_with_tmp.part.0 (/lib64/libc.so.6+0x4ff23)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:54 in by_key(void const*, void const*)
+>>> need-name
+names_gcc: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==2284==ERROR: AddressSanitizer: ABRT on unknown address 0x03e8000008ec (pc 0x7bf12a81d52f bp 0x7bf12a9699c0 sp 0x7ffc2af3d890 T0)
+    #0 0x7bf12a81d52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7bf12a7f0e64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x7bf12a7f0d38 in __assert_fail_base.cold.0 (/lib64/libc.so.6+0x21d38)
+    #3 0x7bf12a815e85 in __GI___assert_fail (/lib64/libc.so.6+0x46e85)
+    #4 0x4050b2 in need(int) /src/app/names.cc:56
+    #5 0x4050d6 in need_name() /src/app/names.cc:57
+    #6 0x40723d in main /src/app/names.cc:97
+    #7 0x7bf12a8097e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #8 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> need-size
+names_gcc: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==2310==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000906 (pc 0x71bcc0c5a52f bp 0x71bcc0da69c0 sp 0x7ffcbeb87a60 T0)
+    #0 0x71bcc0c5a52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x71bcc0c2de64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x71bcc0c2dd38 in __assert_fail_base.cold.0 (/lib64/libc.so.6+0x21d38)
+    #3 0x71bcc0c52e85 in __GI___assert_fail (/lib64/libc.so.6+0x46e85)
+    #4 0x4050b2 in need(int) /src/app/names.cc:56
+    #5 0x4050f3 in need_size() /src/app/names.cc:58
+    #6 0x407244 in main /src/app/names.cc:98
+    #7 0x71bcc0c467e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #8 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> close-in
+=================================================================
+==2336==ERROR: AddressSanitizer: attempting double-free on 0x622000000100 in thread T0:
+    #0 0x705c371b17f0 in __interceptor_free (/lib64/libasan.so.5+0xef7f0)
+    #1 0x4054f8 in release(char*) /src/app/names.cc:60
+    #2 0x40552a in close_in() /src/app/names.cc:61
+    #3 0x407296 in main /src/app/names.cc:100
+    #4 0x705c361d77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x622000000100 is located 0 bytes inside of 5000-byte region [0x622000000100,0x622000001488)
+freed by thread T0 here:
+    #0 0x705c371b17f0 in __interceptor_free (/lib64/libasan.so.5+0xef7f0)
+    #1 0x4054f8 in release(char*) /src/app/names.cc:60
+    #2 0x405522 in close_in() /src/app/names.cc:61
+    #3 0x407296 in main /src/app/names.cc:100
+    #4 0x705c361d77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+previously allocated by thread T0 here:
+    #0 0x705c371b1bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x405517 in close_in() /src/app/names.cc:61
+    #2 0x407296 in main /src/app/names.cc:100
+    #3 0x705c361d77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: double-free (/lib64/libasan.so.5+0xef7f0) in __interceptor_free
+>>> close-out
+=================================================================
+==2362==ERROR: AddressSanitizer: attempting double-free on 0x622000000100 in thread T0:
+    #0 0x75eb258e67f0 in __interceptor_free (/lib64/libasan.so.5+0xef7f0)
+    #1 0x4054f8 in release(char*) /src/app/names.cc:60
+    #2 0x405557 in close_out() /src/app/names.cc:62
+    #3 0x40729d in main /src/app/names.cc:101
+    #4 0x75eb2490c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x622000000100 is located 0 bytes inside of 5000-byte region [0x622000000100,0x622000001488)
+freed by thread T0 here:
+    #0 0x75eb258e67f0 in __interceptor_free (/lib64/libasan.so.5+0xef7f0)
+    #1 0x4054f8 in release(char*) /src/app/names.cc:60
+    #2 0x40554f in close_out() /src/app/names.cc:62
+    #3 0x40729d in main /src/app/names.cc:101
+    #4 0x75eb2490c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+previously allocated by thread T0 here:
+    #0 0x75eb258e6bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x405544 in close_out() /src/app/names.cc:62
+    #2 0x40729d in main /src/app/names.cc:101
+    #3 0x75eb2490c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: double-free (/lib64/libasan.so.5+0xef7f0) in __interceptor_free
+>>> early
+=================================================================
+==2388==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000014 at pc 0x000000408118 bp 0x7ffcc6f36130 sp 0x7ffcc6f36120
+READ of size 4 at 0x602000000014 thread T0
+    #0 0x408117 in Early::Early(char const*) /src/app/names.cc:63
+    #1 0x4078ff in __static_initialization_and_destruction_0 /src/app/names.cc:64
+    #2 0x4078ff in _GLOBAL__sub_I__Z4loadRK4Head /src/app/names.cc:111
+    #3 0x40c9bc in __libc_csu_init (/src/bin/names_gcc+0x40c9bc)
+    #4 0x7abed496e777 in __libc_start_main (/lib64/libc.so.6+0x3a777)
+    #5 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000014 is located 0 bytes to the right of 4-byte region [0x602000000010,0x602000000014)
+allocated by thread T0 here:
+    #0 0x7abed594a9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x4080e4 in Early::Early(char const*) /src/app/names.cc:63
+    #2 0x4078ff in __static_initialization_and_destruction_0 /src/app/names.cc:64
+    #3 0x4078ff in _GLOBAL__sub_I__Z4loadRK4Head /src/app/names.cc:111
+    #4 0x40c9bc in __libc_csu_init (/src/bin/names_gcc+0x40c9bc)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:63 in Early::Early(char const*)
+>>> item-near
+=================================================================
+==2414==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x603000000060 at pc 0x000000405598 bp 0x7fff822bf3f0 sp 0x7fff822bf3e0
+READ of size 4 at 0x603000000060 thread T0
+    #0 0x405597 in item(int const*, long) /src/app/names.cc:67
+    #1 0x4072ac in main /src/app/names.cc:102
+    #2 0x7889d0f707e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x603000000060 is located 0 bytes to the right of 32-byte region [0x603000000040,0x603000000060)
+allocated by thread T0 here:
+    #0 0x7889d1f4c9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x40728f in main /src/app/names.cc:102
+    #2 0x7889d0f707e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:67 in item(int const*, long)
+>>> item-far
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==2440==ERROR: AddressSanitizer: SEGV on unknown address 0x643000000040 (pc 0x00000040558c bp 0x7ffe4a1b2480 sp 0x7ffe4a1b20e8 T0)
+==2440==The signal is caused by a READ memory access.
+    #0 0x40558b in item(int const*, long) /src/app/names.cc:67
+    #1 0x4072e3 in main /src/app/names.cc:103
+    #2 0x7dcfee0457e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #3 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV /src/app/names.cc:67 in item(int const*, long)
+>>> log-in
+=================================================================
+==2466==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x0000004008bc bp 0x7ffc7d6b7ce0 sp 0x7ffc7d6b7cd0
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x4008bb in first /src/app/cnames.c:7
+    #1 0x4008c4 in message /src/app/cnames.c:8
+    #2 0x40094e in log_in /src/app/cnames.c:9
+    #3 0x4009f5 in main /src/app/cnames.c:17
+    #4 0x7d52e3bb77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x4007cd in _start (/src/bin/cnames_gcc+0x4007cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7d52e4042bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x400946 in log_in /src/app/cnames.c:9
+    #2 0x4009f5 in main /src/app/cnames.c:17
+    #3 0x7d52e3bb77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/cnames.c:7 in first
+>>> log-out
+=================================================================
+==2478==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x0000004008bc bp 0x7ffdf6b22730 sp 0x7ffdf6b22720
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x4008bb in first /src/app/cnames.c:7
+    #1 0x4008c4 in message /src/app/cnames.c:8
+    #2 0x40096c in log_out /src/app/cnames.c:10
+    #3 0x400a11 in main /src/app/cnames.c:18
+    #4 0x771eb2ca07e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x4007cd in _start (/src/bin/cnames_gcc+0x4007cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x771eb312bbb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x400964 in log_out /src/app/cnames.c:10
+    #2 0x400a11 in main /src/app/cnames.c:18
+    #3 0x771eb2ca07e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/cnames.c:7 in first
+>>> copy-list
+=================================================================
+==2490==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x60200000001c at pc 0x000000400903 bp 0x7ffc6e84ab90 sp 0x7ffc6e84ab80
+READ of size 4 at 0x60200000001c thread T0
+    #0 0x400902 in clone /src/app/cnames.c:11
+    #1 0x40098d in copy_list /src/app/cnames.c:12
+    #2 0x400a56 in main /src/app/cnames.c:19
+    #3 0x79df7ef807e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4007cd in _start (/src/bin/cnames_gcc+0x4007cd)
+
+0x60200000001c is located 4 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x79df7f40bbb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x400985 in copy_list /src/app/cnames.c:12
+    #2 0x400a56 in main /src/app/cnames.c:19
+    #3 0x79df7ef807e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/cnames.c:11 in clone
+>>> flush
+=================================================================
+==2502==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000400939 bp 0x7ffe2bece2b0 sp 0x7ffe2bece2a0
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x400938 in _send /src/app/cnames.c:13
+    #1 0x4009ae in flush /src/app/cnames.c:14
+    #2 0x400a63 in main /src/app/cnames.c:20
+    #3 0x784041fc77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4007cd in _start (/src/bin/cnames_gcc+0x4007cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x784042452bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4009a6 in flush /src/app/cnames.c:14
+    #2 0x400a63 in main /src/app/cnames.c:20
+    #3 0x784041fc77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/cnames.c:13 in _send
+>>> lose-name
+
+=================================================================
+==2553==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 20 byte(s) in 1 object(s) allocated from:
+    #0 0x7133f0e66bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4055a5 in new_text(unsigned long) /src/app/names.cc:69
+    #2 0x4055d4 in lose_name() /src/app/names.cc:71
+    #3 0x4074d3 in main /src/app/names.cc:107
+    #4 0x7133efe8c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: 20 byte(s) leaked in 1 allocation(s).
+>>> lose-page
+
+=================================================================
+==2574==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 5000 byte(s) in 1 object(s) allocated from:
+    #0 0x74ce86c39bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4055a5 in new_text(unsigned long) /src/app/names.cc:69
+    #2 0x4055f6 in lose_page() /src/app/names.cc:72
+    #3 0x4074dd in main /src/app/names.cc:108
+    #4 0x74ce85c5f7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: 5000 byte(s) leaked in 1 allocation(s).
+>>> turn
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==2664==ERROR: AddressSanitizer: stack-overflow on address 0x7fff80861f60 (pc 0x0000004057d4 bp 0x7fff80862050 sp 0x7fff80861f60 T0)
+    #0 0x4057d3 in turn(int) /src/app/names.cc:74
+    #1 0x4056da in spin(int) /src/app/names.cc:75
+    #2 0x40586e in turn(int) /src/app/names.cc:74
+    #3 0x4056da in spin(int) /src/app/names.cc:75
+    #4 0x40586e in turn(int) /src/app/names.cc:74
+    #5 0x4056da in spin(int) /src/app/names.cc:75
+    #6 0x40586e in turn(int) /src/app/names.cc:74
+    #7 0x4056da in spin(int) /src/app/names.cc:75
+    #8 0x40586e in turn(int) /src/app/names.cc:74
+    #9 0x4056da in spin(int) /src/app/names.cc:75
+    #10 0x40586e in turn(int) /src/app/names.cc:74
+    #11 0x4056da in spin(int) /src/app/names.cc:75
+    #12 0x40586e in turn(int) /src/app/names.cc:74
+    #13 0x4056da in spin(int) /src/app/names.cc:75
+    #14 0x40586e in turn(int) /src/app/names.cc:74
+    #15 0x4056da in spin(int) /src/app/names.cc:75
+    #16 0x40586e in turn(int) /src/app/names.cc:74
+    #17 0x4056da in spin(int) /src/app/names.cc:75
+    #18 0x40586e in turn(int) /src/app/names.cc:74
+    #19 0x4056da in spin(int) /src/app/names.cc:75
+    #20 0x40586e in turn(int) /src/app/names.cc:74
+    #21 0x4056da in spin(int) /src/app/names.cc:75
+    #22 0x40586e in turn(int) /src/app/names.cc:74
+    #23 0x4056da in spin(int) /src/app/names.cc:75
+    #24 0x40586e in turn(int) /src/app/names.cc:74
+    #25 0x4056da in spin(int) /src/app/names.cc:75
+    #26 0x40586e in turn(int) /src/app/names.cc:74
+    #27 0x4056da in spin(int) /src/app/names.cc:75
+    #28 0x40586e in turn(int) /src/app/names.cc:74
+    #29 0x4056da in spin(int) /src/app/names.cc:75
+    #30 0x40586e in turn(int) /src/app/names.cc:74
+    #31 0x4056da in spin(int) /src/app/names.cc:75
+    #32 0x40586e in turn(int) /src/app/names.cc:74
+    #33 0x4056da in spin(int) /src/app/names.cc:75
+    #34 0x40586e in turn(int) /src/app/names.cc:74
+    #35 0x4056da in spin(int) /src/app/names.cc:75
+    #36 0x40586e in turn(int) /src/app/names.cc:74
+    #37 0x4056da in spin(int) /src/app/names.cc:75
+    #38 0x40586e in turn(int) /src/app/names.cc:74
+    #39 0x4056da in spin(int) /src/app/names.cc:75
+
+SUMMARY: AddressSanitizer: stack-overflow /src/app/names.cc:74 in turn(int)

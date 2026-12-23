@@ -1,0 +1,24 @@
+# requirements/py312/security-parsers.in
+# CPython 3.12 / Rocky 8-compatible linux_x86_64 — parsers for security artifacts
+construct
+construct-typing
+bitstruct
+filetype
+python-magic
+olefile
+oletools
+msoffcrypto-tool
+pdfminer.six
+pypdf
+python-docx
+python-pptx
+openpyxl
+xlsxwriter
+lxml
+beautifulsoup4
+defusedxml
+xmltodict
+ijson
+ujson
+msgpack
+cbor2

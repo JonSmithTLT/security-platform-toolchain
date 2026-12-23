@@ -1,0 +1,86 @@
+>>> need-name
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+
+Program received signal SIGABRT, Aborted.
+__GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+50	  return ret;
+#0  __GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+#1  0x00007500d00f9ee5 in __GI_abort () at abort.c:79
+#2  0x00007500d00f9db9 in __assert_fail_base (fmt=0x7500d0272358 "%s%s%s:%u: %s%sAssertion `%s' failed.\n%n", assertion=0x4037f9 "ok && \"need\"", file=0x4037f0 "names.cc", line=56, function=<optimized out>) at assert.c:94
+#3  0x00007500d0107c66 in __GI___assert_fail (assertion=assertion@entry=0x4037f9 "ok && \"need\"", file=file@entry=0x4037f0 "names.cc", line=line@entry=56, function=function@entry=0x403980 <need(int)::__PRETTY_FUNCTION__> "void need(int)") at assert.c:103
+#4  0x0000000000401ead in need (ok=<optimized out>) at names.cc:56
+#5  0x0000000000401ed4 in need_name () at names.cc:57
+#6  0x000000000040273b in main (argc=<optimized out>, argv=<optimized out>) at names.cc:97
+>>> need-size
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+
+Program received signal SIGABRT, Aborted.
+__GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+50	  return ret;
+#0  __GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+#1  0x000079642f1f5ee5 in __GI_abort () at abort.c:79
+#2  0x000079642f1f5db9 in __assert_fail_base (fmt=0x79642f36e358 "%s%s%s:%u: %s%sAssertion `%s' failed.\n%n", assertion=0x4037f9 "ok && \"need\"", file=0x4037f0 "names.cc", line=56, function=<optimized out>) at assert.c:94
+#3  0x000079642f203c66 in __GI___assert_fail (assertion=assertion@entry=0x4037f9 "ok && \"need\"", file=file@entry=0x4037f0 "names.cc", line=line@entry=56, function=function@entry=0x403980 <need(int)::__PRETTY_FUNCTION__> "void need(int)") at assert.c:103
+#4  0x0000000000401ead in need (ok=<optimized out>) at names.cc:56
+#5  0x0000000000401ef4 in need_size () at names.cc:58
+#6  0x0000000000402742 in main (argc=<optimized out>, argv=<optimized out>) at names.cc:98
+>>> close-in
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+double free or corruption (top)
+
+Program received signal SIGABRT, Aborted.
+__GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+50	  return ret;
+#0  __GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+#1  0x000073f820ef4ee5 in __GI_abort () at abort.c:79
+#2  0x000073f820f4c277 in __libc_message (action=action@entry=do_abort, fmt=fmt@entry=0x73f82106c771 "%s\n") at ../sysdeps/posix/libc_fatal.c:182
+#3  0x000073f820f534dc in malloc_printerr (str=str@entry=0x73f82106e4b8 "double free or corruption (top)") at malloc.c:5449
+#4  0x000073f820f5553c in _int_free (av=0x73f8212a3bc0 <main_arena>, p=0x1bad0ea0, have_lock=<optimized out>) at malloc.c:4387
+#5  0x0000000000401f9c in release (p=p@entry=0x1bad0eb0 "") at names.cc:60
+#6  0x0000000000401fc9 in close_in () at names.cc:61
+#7  0x000000000040278e in main (argc=<optimized out>, argv=<optimized out>) at names.cc:100
+>>> close-out
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+double free or corruption (top)
+
+Program received signal SIGABRT, Aborted.
+__GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+50	  return ret;
+#0  __GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+#1  0x000074eab664bee5 in __GI_abort () at abort.c:79
+#2  0x000074eab66a3277 in __libc_message (action=action@entry=do_abort, fmt=fmt@entry=0x74eab67c3771 "%s\n") at ../sysdeps/posix/libc_fatal.c:182
+#3  0x000074eab66aa4dc in malloc_printerr (str=str@entry=0x74eab67c54b8 "double free or corruption (top)") at malloc.c:5449
+#4  0x000074eab66ac53c in _int_free (av=0x74eab69fabc0 <main_arena>, p=0x11285ea0, have_lock=<optimized out>) at malloc.c:4387
+#5  0x0000000000401f9c in release (p=p@entry=0x11285eb0 "") at names.cc:60
+#6  0x0000000000401fe9 in close_out () at names.cc:62
+#7  0x0000000000402795 in main (argc=<optimized out>, argv=<optimized out>) at names.cc:101
+>>> in-thread
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+[New Thread 0x70c51a06f700 (LWP 220)]
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+
+Thread 2 "names_plain" received signal SIGABRT, Aborted.
+[Switching to Thread 0x70c51a06f700 (LWP 220)]
+__GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+50	  return ret;
+#0  __GI_raise (sig=sig@entry=6) at ../sysdeps/unix/sysv/linux/raise.c:50
+#1  0x000070c518f4fee5 in __GI_abort () at abort.c:79
+#2  0x000070c518f4fdb9 in __assert_fail_base (fmt=0x70c5190c8358 "%s%s%s:%u: %s%sAssertion `%s' failed.\n%n", assertion=0x4037f9 "ok && \"need\"", file=0x4037f0 "names.cc", line=56, function=<optimized out>) at assert.c:94
+#3  0x000070c518f5dc66 in __GI___assert_fail (assertion=assertion@entry=0x4037f9 "ok && \"need\"", file=file@entry=0x4037f0 "names.cc", line=line@entry=56, function=function@entry=0x403980 <need(int)::__PRETTY_FUNCTION__> "void need(int)") at assert.c:103
+#4  0x0000000000401ead in need (ok=<optimized out>) at names.cc:56
+#5  0x0000000000401ec0 in <lambda()>::operator() (__closure=<optimized out>) at names.cc:59
+#6  std::__invoke_impl<void, in_thread()::<lambda()> > (__f=...) at /usr/include/c++/8/bits/invoke.h:60
+#7  std::__invoke<in_thread()::<lambda()> > (__fn=...) at /usr/include/c++/8/bits/invoke.h:95
+#8  std::thread::_Invoker<std::tuple<in_thread()::<lambda()> > >::_M_invoke<0> (this=<optimized out>) at /usr/include/c++/8/thread:244
+#9  std::thread::_Invoker<std::tuple<in_thread()::<lambda()> > >::operator() (this=<optimized out>) at /usr/include/c++/8/thread:253
+#10 std::thread::_State_impl<std::thread::_Invoker<std::tuple<in_thread()::<lambda()> > > >::_M_run(void) (this=<optimized out>) at /usr/include/c++/8/thread:196
+#11 0x000070c519960b23 in execute_native_thread_routine () from /lib64/libstdc++.so.6
+#12 0x000070c519c3b1ca in start_thread (arg=<optimized out>) at pthread_create.c:479
+#13 0x000070c51902c7d3 in clone () at ../sysdeps/unix/sysv/linux/x86_64/clone.S:95

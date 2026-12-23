@@ -48,7 +48,7 @@ def _page(reply, key, path, offset, limit):
     return rows, total
 
 
-async def listing(client, source, previous, offset, limit):
+async def listing(client, source, previous, offset, limit, *, local=False):
     """Validate one bounded page against the address cursors from the previous page.
 
     Each block keeps one cursor: the highest address read in it. A cursor is
@@ -65,7 +65,7 @@ async def listing(client, source, previous, offset, limit):
     result = response("defined_data", rows, source=source, page={
         "offset": offset, "limit": limit, "returned": len(rows), "total": total,
         "next_offset": end if end < total else None,
-    })
+    }, local=local)
     # Update the cursors in place, so a page costs only its own rows. If the
     # page fails, put back the few cursors it touched.
     cursors = previous[2] if previous is not None and previous[1] == offset else {}
@@ -272,13 +272,13 @@ def _digest(record):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-async def layout(client, source, name, *, program_id, cache, cursor=None, nested=False):
+async def layout(client, source, name, *, program_id, cache, cursor=None, nested=False, local=False):
     # The upstream layout route only accepts a short name. Never use a first
     # match when the type inventory could contain another exact definition.
     path = source["program_path"]
     candidates = await _search(client, path, cache, name)
     if not candidates:
-        return response("struct_layout", [], source=source)
+        return response("struct_layout", [], source=source, local=local)
     require(len(candidates) == 1, "AMBIGUOUS_TYPE")
     match, = candidates
     require(match["name"] == name and match["kind"] in ("struct", "union"), "UNSUPPORTED_TYPE")
@@ -316,4 +316,4 @@ async def layout(client, source, name, *, program_id, cache, cursor=None, nested
     union = record.get("type_kind") == "union"
     return response("struct_layout", [{**record, "fields": chosen, "field_total": None if union else len(rows),
                                        "fields_complete": not union and len(chosen) == len(rows)}],
-                    source=source, page=page)
+                    source=source, page=page, local=local)
