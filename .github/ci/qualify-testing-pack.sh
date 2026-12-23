@@ -34,7 +34,9 @@ usermod -aG docker tester
 # machine. Here, move the processes to a group of their own first, as Docker's own docker:dind image does.
 if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
     mkdir /sys/fs/cgroup/init
-    xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || true
+    mapfile -t running < /sys/fs/cgroup/cgroup.procs
+    # One that has ended since cannot be moved.
+    for process in "${running[@]}"; do echo "$process" > /sys/fs/cgroup/init/cgroup.procs || true; done
     sed 's/ / +/g; s/^/+/' /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
 fi
 # A container has no systemd. Docker's data must not be on the container's own overlay.
