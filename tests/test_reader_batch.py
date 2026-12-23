@@ -14,7 +14,7 @@ from commands.ghidra_reader import batch
 
 DATA = b"offline fixture"
 SHA = hashlib.sha256(DATA).hexdigest()
-RECORD = f"temperature\n{SHA}\nx86\n0\n".encode()
+RECORD = f"temperature\n{SHA}\nx86\n0\nfalse\n".encode()
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_import_identity_and_fresh_project(staged):
         "function_count": 0, "analysis": "disabled",
     }
     assert batch.describe(staged.source) == expected
-    staged.record = f"temperature\n{SHA.upper()}\nx86\n7\n".encode()
+    staged.record = f"temperature\n{SHA.upper()}\nx86\n7\nfalse\n".encode()
     assert batch.describe(staged.source) == {**expected, "function_count": 7}
     assert len(set(staged.roots)) == 2
     assert staged.source.read_bytes() == DATA
@@ -86,7 +86,8 @@ def test_input_rejected_before_launch(staged, tmp_path, monkeypatch):
     None, RECORD * 2, RECORD.rstrip(), b"\xff\n", b"x" * 1025,
     RECORD.replace(b"temperature", b"unrelated"),
     RECORD.replace(SHA.encode(), b"a" * 64),
-    RECORD.replace(b"x86", b" "), RECORD[:-2] + b"-1\n",
+    RECORD.replace(b"x86", b" "), RECORD.replace(b"\n0\n", b"\n-1\n"),
+    RECORD.replace(b"false", b"maybe"), RECORD.replace(b"\nfalse\n", b"\n"),
 ])
 def test_zero_exit_alone_does_not_prove_import(staged, record):
     staged.record = record

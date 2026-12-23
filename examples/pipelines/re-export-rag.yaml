@@ -11,31 +11,16 @@ runtime:
 artifacts_root: ../../artifacts/pipelines/re-export-rag
 
 steps:
-  - id: re-lightweight
-    image: spt-re-lightweight
-    command: ["run-re-lightweight"]
-    required: true
-    mounts:
-      - source: ../..
-        target: /workspace
-        mode: ro
-      - source: ../../artifacts/pipelines/re-export-rag/steps/01-re-lightweight
-        target: /artifacts
-        mode: rw
-    expected_artifacts:
-      - /artifacts/job-report.json
-
+  # Put one executable file in artifacts/pipelines/re-export-rag/input first.
   - id: ghidra-exporter
-    depends_on: [re-lightweight]
     image: spt-ghidra-exporter
     command: ["run-ghidra-exporter"]
-    required: false
-    continue_on_failure: true
+    required: true
     mounts:
-      - source: ../../artifacts/pipelines/re-export-rag/steps/01-re-lightweight
+      - source: ../../artifacts/pipelines/re-export-rag/input
         target: /workspace
         mode: ro
-      - source: ../../artifacts/pipelines/re-export-rag/steps/02-ghidra-exporter
+      - source: ../../artifacts/pipelines/re-export-rag/steps/01-ghidra-exporter
         target: /artifacts
         mode: rw
     expected_artifacts:

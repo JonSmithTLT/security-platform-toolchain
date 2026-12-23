@@ -18,7 +18,7 @@ mkdir -p "${OUT_DIR}"
 
 PROBES=(
     "base|python|none|python3 --version"
-    "schema-validator|jsonschema|none|python3 -c 'import importlib.metadata as m; print(m.version(\"jsonschema\"))'"
+    "python-runtime|jsonschema|none|python3 -c 'import importlib.metadata as m; print(m.version(\"jsonschema\"))'"
     "semgrep|semgrep|none|semgrep --version"
     "codeql|codeql|CODEQL_VERSION|codeql version"
     "sbom|syft|SYFT_VERSION|syft version"

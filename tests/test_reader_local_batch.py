@@ -15,7 +15,7 @@ from commands.ghidra_reader import batch, local_batch
 
 DATA = b"local batch binary fixture"
 SHA = hashlib.sha256(DATA).hexdigest()
-RECORD = f"sample\n{SHA}\nx86\n3\n".encode()
+RECORD = f"sample\n{SHA}\nx86\n3\nfalse\n".encode()
 
 
 def _make_args(tmp_path, **overrides):
@@ -85,7 +85,7 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert result["project_state"] == "fresh_headless_analysis"
     assert result["program"] == {
         "name": "sample", "sha256": SHA, "processor": "x86",
-        "function_count": 3, "analysis": "enabled",
+        "function_count": 3, "analysis": "enabled", "analysis_timed_out": False,
     }
     command, _ = fake_headless.calls[0]
     assert "-noanalysis" not in command
@@ -107,6 +107,20 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert "tool-result.json" in manifest_paths
     assert "job-report.json" in manifest_paths
     assert "raw/analyzeHeadless.log" in manifest_paths
+
+
+def test_analyze_reports_analysis_cut_by_the_time_limit(tmp_path, fake_headless):
+    # Ghidra stops analysis at the limit, runs the post-script and exits 0.
+    fake_headless.record = RECORD.replace(b"false", b"true")
+    args = _make_args(tmp_path)
+    result = local_batch.execute(args)
+    assert result["program"]["analysis"] == "enabled" and result["program"]["analysis_timed_out"] is True
+    export = json.loads((args.output / "normalized/ghidra-export.json").read_text(encoding="utf-8"))
+    assert export["program"]["analysis_timed_out"] is True
+    summary = (args.output / "reports/ghidra-export-summary.md").read_text(encoding="utf-8")
+    assert "- Analysis timed out: yes, partial analysis" in summary
+    job_report = json.loads((args.output / "job-report.json").read_text(encoding="utf-8"))
+    assert job_report["analysis_timed_out"] is True
 
 
 def test_analyze_no_analysis_and_persistent_project(tmp_path, fake_headless):
