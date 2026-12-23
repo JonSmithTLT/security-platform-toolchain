@@ -524,7 +524,7 @@ def test_handshakes_that_fail_count_for_the_case_that_hung_the_target(tmp_path, 
     job = Watched(tmp_path, "a", Client(transport=TLS, silence_seconds=30), resume=False)
     blamed = []
     monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda _port, _proc: [])
-    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, opened: blamed.append(list(silent)))
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open, _own: blamed.append(list(silent)))
     job.watch._silent, job.watch._handshakes = [(7, "kv:[kv.key:7]", 4000)], 2
     job.watch._blame()
     assert blamed == [[(7, 4000), (0, 0), (0, 0)]]
@@ -759,7 +759,7 @@ def test_a_state_check_whose_handshake_failed_is_known_as_a_connection_of_spt(tc
     assert qps.exchange(check, check.ask, port_of(tcp), 0.2, transport=TLS) is None
     conn, peer = tcp.accept()
     conn.close()
-    assert qps.OWN_PORTS[-1] == peer[1]  # so it is not taken for that of a case
+    assert peer[1] in qps.OWN_PORTS  # so it is not taken for that of a case
 
 
 def test_a_udp_target_that_hangs_in_the_last_case_is_found_at_the_end(checked):

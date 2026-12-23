@@ -48,9 +48,12 @@ def open_connections(port: int, proc_net: Path) -> list[int]:
     return found
 
 
-def stuck_case(silent: list[tuple[int, int]], still_open: list[int]) -> int | None:
-    """The case where the target got stuck. silent: (case, client's port) of each case since the last answer, in order."""
-    if len(still_open) < LEAST_OPEN or len(still_open) > 2 * len(silent):
+def stuck_case(silent: list[tuple[int, int]], still_open: list[int], own: int = 0) -> int | None:
+    """The case where the target got stuck. silent: (case, client's port) of each case since the last answer, in order.
+
+    own: how many more connections are open that were SPT's own. They show too that the target closes none now, and they take
+    the room of cases in its queue."""
+    if len(still_open) + own < LEAST_OPEN or len(still_open) > 2 * len(silent):
         return None  # or the target never closes a connection
     ports = set(still_open)
     return next((case for case, port in silent if port in ports), None)

@@ -474,7 +474,7 @@ def test_the_time_for_the_checks_is_no_silence(tmp_path, monkeypatch, target):
 @pytest.mark.parametrize("whole", [True, False])
 def test_an_answered_case_is_a_suspect_unless_the_checks_went_silent_only_after_it(tmp_path, monkeypatch, target, whole, every):
     job, blamed = Checked(tmp_path, target, {**FLAG, "every": every}, silence_seconds=30), []
-    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, *_: silent[0][0])
     monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before))
     job.fuzz(fails=["bad reply"])  # so it is followed by the check, however seldom that is due
     job.fuzz(reply=b"", during=lambda: setattr(target, "answer", (lambda _: None) if whole else None))
@@ -483,20 +483,35 @@ def test_an_answered_case_is_a_suspect_unless_the_checks_went_silent_only_after_
     assert [before and before[0] for before in blamed] == [None if whole else 1]
 
 
-def test_connections_of_spt_do_not_count_for_a_stuck_case(tmp_path, monkeypatch, target):
-    job, seen = Checked(tmp_path, target, silence_seconds=30), []
-    own = list(qps.OWN_PORTS)[-3:]
-    assert len(own) == 3
-    monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda *_args: [*own, 7, 8])
-    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda _silent, still_open: seen.append(still_open))
-    job.watch._silent = [(1, "a", own[0])]  # a case can have got the port of an old request
-    job.watch._blame()
-    assert seen == [[own[0], 7, 8]]
+def test_connections_of_spt_are_no_cases_but_show_that_none_is_closed(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target)
+    blamed = []
+    monkeypatch.setattr(job.watch.hangs, "blame", lambda case, *_: blamed.append(case))
+    monkeypatch.setattr(job.watch, "_client_port", lambda: 7)
+    monkeypatch.setattr(qps, "OWN_PORTS", {7, 101, 102, 103})
+    job.watch._sending = True
+    job.watch.sent()  # this case got the port of an old request
+    assert qps.OWN_PORTS == {101, 102, 103}
+    job.watch._silent = [(1, "a", 7), (2, "a", 8)]
+    for still_open in ([7, 8, 101, 102, 103], [7, 101, 102], [*range(201, 206), 101]):
+        monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda *_args, ports=still_open: ports)
+        job.watch._blame()
+    # Too few in the second. In the third the target closed no connection of earlier cases either.
+    assert blamed == [1]
+
+
+def test_the_ports_of_an_earlier_target_are_forgotten(tmp_path, target):
+    job = Checked(tmp_path, target)
+    job.fuzz()
+    qps.OWN_PORTS.add(-1)
+    job.client.dies()
+    job.fuzz()
+    assert qps.OWN_PORTS and -1 not in qps.OWN_PORTS
 
 
 def test_a_cleared_case_is_no_suspect_also_when_the_engine_does_not_answer(tmp_path, monkeypatch, target):
     job, blamed = Checked(tmp_path, target, silence_seconds=30), []
-    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, *_: silent[0][0])
     monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before))
 
     def gone(_cancelled):
@@ -574,7 +589,7 @@ def test_damage_is_counted_once_when_a_stop_comes_before_the_new_target(tmp_path
 @pytest.mark.parametrize("error", [KeyboardInterrupt, None])
 def test_a_stop_while_a_suspect_is_looked_at_keeps_the_hang_and_the_suspect(tmp_path, monkeypatch, target, error):
     job, blamed = Checked(tmp_path, target, {**FLAG, "every": 1000}, silence_seconds=30), []
-    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, *_: silent[0][0])
     monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before[0]))
 
     def stopped(*_args, **_more):
