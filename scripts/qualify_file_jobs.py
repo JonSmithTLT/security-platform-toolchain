@@ -12,15 +12,18 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 # Copy only what the file jobs load in a checkout. Never mount the checkout itself.
 FILES = ("scripts/file_jobs.py", "scripts/spt", "catalog/file-jobs.json",
-         "common/emit-job-report.py", "common/emit-artifact-manifest.py")
-FOLDERS = ("commands/file_jobs", "schemas", "images/result-normalizers", "images/intel-ingest",
-           "images/rag-indexer", "images/diff-impact", "images/eval-runner")
+         "common/emit-job-report.py", "common/emit-artifact-manifest.py",
+         "scripts/check_smoke_job.py", "scripts/candidate_data.py", "scripts/cve-index-smoke.py")
+FOLDERS = ("commands/file_jobs", "schemas", "images/schema-validator", "images/result-normalizers",
+           "images/intel-ingest", "images/rag-indexer", "images/diff-impact", "images/eval-runner")
+SAMPLES = ROOT / "examples/validate-job-report"
 DATASET, VERSION = "bulletins", "issue-7"
 SOURCES = {
     "releases/notes.md": "The cobalt ferry resumes service on Tuesday.",
@@ -29,6 +32,15 @@ SOURCES = {
 }
 CHANGED = ["added folder/new.txt", "changed file.txt", "removed.txt"]
 WORKING = ["changed file.txt", "drafts/new note.txt"]
+# Use the image's own report writer, schemas, shell helpers and jq, not the staged copies.
+HELPERS = """
+source /usr/local/lib/spt/logging.sh
+log_info "Checking the installed helpers"
+mkdir -p "$ARTIFACTS_DIR/results/sample"
+jq -n '{schema_version: "1.0.0", tool: "sample", findings: []}' > "$ARTIFACTS_DIR/results/sample/tool-result.json"
+emit-job-report --tool sample --results-file "$ARTIFACTS_DIR/results/sample/tool-result.json" "$@"
+emit-artifact-manifest
+"""
 
 
 def require(condition, reason):
@@ -104,22 +116,28 @@ def stage(code):
 
 
 class Runner:
+    program = ("python3", "-I", "-B", "/spt/scripts/file_jobs.py")
+
     def __init__(self, engine, image, code, work):
         identity = (["--userns=keep-id"] if engine == "podman" else ["--user", f"{os.getuid()}:{os.getgid()}"])
         self.command = [
             engine, "run", "--rm", "--pull=never", "--network=none", "--read-only", *identity,
             "--cap-drop=ALL", "--security-opt=no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec",
             "-v", f"{code}:/spt:ro,Z", "-v", f"{work}:/work:rw,Z", "-w", "/work", image,
-            "python3", "-I", "-B", "/spt/scripts/file_jobs.py",
         ]
         self.work = work
 
-    def __call__(self, job_id, *arguments, code=0):
-        proc = subprocess.run([*self.command[:5], "-e", f"JOB_ID={job_id}", *self.command[5:], *arguments],
+    def start(self, job_id, *command, code=0, **env):
+        """Run any command in the image, with the same limits and mounts as a file job."""
+        settings = [part for key, value in {"JOB_ID": job_id, **env}.items() for part in ("-e", f"{key}={value}")]
+        proc = subprocess.run([*self.command[:5], *settings, *self.command[5:], *command],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
         require(proc.returncode == code, f"{job_id}: expected exit {code}, got {proc.returncode}: "
                 + proc.stderr[-800:].decode(errors="replace") + proc.stdout[-800:].decode(errors="replace"))
-        return json.loads(proc.stdout)
+        return proc
+
+    def __call__(self, job_id, *arguments, code=0):
+        return json.loads(self.start(job_id, *self.program, *arguments, code=code).stdout)
 
     def job(self, job_id, folder, tool, *arguments, fail=False):
         """Run a job that writes a report, and check the report against its exit code."""
@@ -221,6 +239,98 @@ def documents(run, work):
     return hit
 
 
+def check_validation(out, target, bad):
+    """Check the evidence for one job report, not only the validator's exit code."""
+    folder = out / "results/schema-validator"
+    result = json.loads(read(folder / "tool-result.json"))
+    report = json.loads(read(out / "job-report.json"))
+    raw = json.loads(read(folder / "raw/validation-summary.json"))
+    high = int(bad)
+    expect(result, schema_version="1.0.0", tool="schema-validator", target=target)
+    expect(result["summary"], total=high, critical=0, high=high, medium=0, low=0, info=0)
+    expect(report, schema_version="1.0.0", results=result)
+    for counts in (report, raw):
+        expect(counts, mode="schemas", validated_count=1, skipped_count=0, error_count=high)
+    expect(raw, contract_errors=[])
+    row, = raw["validations"]
+    expect(row, path=target, schema="job-report.schema.json", valid=not bad)
+    if not bad:
+        expect(row, errors=[])
+        expect(result, findings=[])
+        return
+    finding, = result["findings"]
+    expect(finding, severity="high", rule_id=row["schema"], location={"file": target}, message=row["errors"][0])
+    # The message names the field and the rule. It never repeats the value it found.
+    require("$.status" in finding["message"] and "enum" in finding["message"],
+            "expected the status field and its enum rule")
+
+
+def validate(run, work):
+    for name, status in (("valid", "failure"), ("invalid", "finished")):
+        bad = name == "invalid"
+        source = work / "reports" / name / "job-report.json"
+        source.parent.mkdir(parents=True)
+        shutil.copyfile(SAMPLES / name / "job-report.json", source)
+        expect(json.loads(source.read_bytes()), status=status)
+        target = f"/work/reports/{name}/job-report.json"
+        _, out = run.job(f"report-{name}", f"report-{name}", "schema-validator", "validate",
+                         "--input", target, fail=bad)
+        check_validation(out, target, bad)
+    # Check a whole job from another process. The wrong identity must fail.
+    for name, tool in (("whole", "schema-validator"), ("whole-bad", "eval-runner")):
+        bad = name == "whole-bad"
+        data, _ = run.job(name, name, "schema-validator", "validate", "--input", "/work/report-valid",
+                          "--expect-job-id", "report-valid", "--expect-tool", tool, fail=bad)
+        expect(data, mode="job", validated_count=3, error_count=int(bad))
+
+
+def helpers(run, work):
+    """The image's installed report writer accepts a valid report and refuses an invalid one."""
+    shell = ("/bin/bash", "-euo", "pipefail", "-c", HELPERS, "helpers")
+    for name, options, code in (("helpers", (), 0), ("helpers-bad", ("--extra", "status=finished"), 1)):
+        (work / name).mkdir()
+        proc = run.start(name, *shell, *options, code=code, ARTIFACTS_DIR=f"/work/{name}")
+        report = work / name / "job-report.json"
+        if code:
+            require(b"finished" in proc.stderr and not report.exists(), "expected a refused job report")
+            continue
+        expect(json.loads(read(report)), job_id=name, tool="sample", status="success",
+               results={"schema_version": "1.0.0", "tool": "sample", "findings": []})
+        files = {row["path"] for row in json.loads(read(work / name / "manifest.json"))["artifacts"]}
+        require(files == {"job-report.json", "results/sample/tool-result.json"}, "incomplete manifest")
+
+
+def candidates(run, work):
+    proc = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/candidate_data.py", "fixture",
+                           "--output", work / "snapshot"], check=True, capture_output=True, timeout=30)
+    digest = json.loads(proc.stdout)["result"]["data_sha256"]
+    (work / "names.txt").write_text("spt-sample==1.2.3\nspt-absent\n")
+    lookup = ("candidates", "--input", "/work/names.txt", "--data", "/work/snapshot", "--max-age-days", "1")
+    data, out = run.job("lookup", "lookup", "dependency-review", *lookup, "--data-sha256", digest)
+    expect(data, lookup_status="candidates", package_count=2, candidate_count=1, version_evaluated=False)
+    row, = json.loads(read(out / "results/dependency-review/raw/enrichment-candidates.json"))["candidates"]
+    expect(row, cve="demo-1", input_locator="line 1", match_status="candidate", version_evaluated=False)
+    data, _ = run.job("lookup-bad", "lookup-bad", "dependency-review", *lookup, "--data-sha256", sha(b"stale"),
+                      fail=True)
+    expect(data, lookup_status="failed", error_code="DATA_MISMATCH")
+
+
+def inventory(run, work):
+    data, out = run.job("send", "send", "re-lightweight", "inventory", "--input", "/work/documents")
+    expect(data, file_count=len(SOURCES), inspected=False)
+    listed = read(out / "results/re-lightweight/raw/inventory.jsonl")
+    rows = {row["path"]: row["sha256"] for row in map(json.loads, listed.splitlines())}
+    require(rows == {name: sha((text + "\n").encode()) for name, text in SOURCES.items()}, "wrong inventory")
+    shutil.copytree(work / "documents", work / "received")
+    check = ("verify", "--input", "/work/received", "--inventory-sha256", data["inventory_sha256"],
+             "--inventory", "/work/send/results/re-lightweight/raw/inventory.jsonl")
+    data, _ = run.job("receive", "receive", "re-lightweight", *check)
+    expect(data, verified=True, file_count=len(SOURCES))
+    (work / "received/cobalt.txt").write_text("changed\n")
+    data, _ = run.job("receive-bad", "receive-bad", "re-lightweight", *check, fail=True)
+    expect(data, verified=False, file_count=0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("docker", "podman"), required=True)
@@ -244,6 +354,10 @@ def main():
         evaluate(run, work)
         diff(run, work)
         hit = documents(run, work)
+        validate(run, work)
+        helpers(run, work)
+        candidates(run, work)
+        inventory(run, work)
     except (KeyError, IndexError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         raise SystemExit(f"File job qualification failed: {exc}") from exc
     print(f"Verified {hit['source_path']} ({VERSION}) | {hit['text']}")

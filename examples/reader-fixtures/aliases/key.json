@@ -1,0 +1,24 @@
+{
+ "format": "reader-field-key/1",
+ "about": "Every access to a field of vt_main, written by hand from the source. build.py checks the rows against GCC's GIMPLE dump and adds the field positions from the compiler.",
+ "global": "vt_main",
+ "pointers": [],
+ "accesses": [
+  {"function": "vt_set_soft", "path": "limits.soft", "kind": "write", "pattern": "typedef"},
+  {"function": "vt_count_up", "path": "stats.count", "kind": "rmw", "pattern": "typedef"},
+  {"function": "vt_hard", "path": "limits.hard", "kind": "read", "pattern": "typedef, nested pointer"},
+  {"function": "vt_add_kind", "path": "stats.kind", "kind": "rmw", "pattern": "typedef, nested pointer"},
+  {"function": "vt_sum_history", "path": "history[*].soft", "kind": "read", "pattern": "typedef, loop"},
+  {"function": "vd_set_flags", "path": "stats.flags", "kind": "write", "pattern": "typedef, direct"},
+  {"function": "vt_set_word", "path": "local.word", "kind": "write", "pattern": "union"},
+  {"function": "vt_port", "path": "local.parts.port", "kind": "read", "pattern": "union"},
+  {"function": "vt_set_host", "path": "remote.parts.host", "kind": "write", "pattern": "union, nested pointer"},
+  {"function": "vt_upper_half", "path": "remote.half[1]", "kind": "read", "pattern": "union, nested pointer"},
+  {"function": "vt_seq_high", "path": "seq.words.high", "kind": "read", "pattern": "union"},
+  {"function": "vd_next_seq", "path": "seq.all", "kind": "rmw", "pattern": "union, direct"}
+ ],
+ "queries_without_access": ["id", "remote.parts.net"],
+ "rules": {
+  "union": "Members of one union share bytes. A row names the member that the source uses. The same function is also right for another member when its bytes overlap: the write of local.word also changes local.parts.port."
+ }
+}

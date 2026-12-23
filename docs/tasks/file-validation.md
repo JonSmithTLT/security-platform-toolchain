@@ -88,7 +88,7 @@ cannot establish a pass.
 
 Use `--mode schemas` explicitly for an incomplete directory. This checks
 recognized files without claiming job completion. It accepts no producer
-expectations. Standalone files use the same filename mapping as the image.
+expectations. The file name selects the schema, for one file as for a directory.
 Directory selection includes the top-level report, manifest and
 `platform-handoff-contract.json`, tool results in `results/*/` and supported
 JSON under `results/*/normalized/`. The `skipped` list names other JSON,

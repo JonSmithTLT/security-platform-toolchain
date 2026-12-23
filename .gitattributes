@@ -22,6 +22,7 @@ commands/saved_vectors.files text eol=lf
 commands/saved_jobs.files text eol=lf
 examples/frontend-build/** text eol=lf
 examples/native-project-image/** text eol=lf
+examples/reader-fixtures/** text eol=lf
 examples/trace-bench/** text eol=lf
 tests/fixtures/source-graph/** text eol=lf
 *.md text eol=lf
