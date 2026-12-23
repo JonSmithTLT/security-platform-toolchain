@@ -32,7 +32,7 @@ else
 fi
 
 # The Grype database is about 244 MB. Fetch it once a month for the image scanner.
-if [[ "${INCLUDE_GRYPE_DB:-0}" != "0" ]]; then
+if [[ "${INCLUDE_GRYPE_DB:-1}" != "0" ]]; then
     bash "${SCRIPT_DIR}/fetch-grype-db.sh" "${OUT_ROOT}"
 else
     printf '==> Skipping the Grype database (INCLUDE_GRYPE_DB=0)\n'

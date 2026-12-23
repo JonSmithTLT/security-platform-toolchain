@@ -99,10 +99,10 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v /opt/spt-data/sources/osv:/osv-db:ro \
   -v "$PWD/project:/workspace:ro" \
   -v "$PWD/artifacts:/artifacts" \
-  "$REGISTRY/spt-osv-scanner:$TAG"
+  "$REGISTRY/spt-scanners:$TAG" run-osv-scanner
 ```
 
-The osv-scanner image exits 0 clean, 10 with findings and 20 when it did not
+`run-osv-scanner` exits 0 clean, 10 with findings and 20 when it did not
 scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/README.md).
 
 ## Recommended Sources
@@ -119,7 +119,7 @@ scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/REA
 | GitHub Advisory DB | Ecosystem advisories |
 | Vendor advisories | Product-specific vulnerability intelligence |
 | Frontend npm cache | Offline Node/React/Vite dependency cache for the downstream web UI |
-| Grype database | Vulnerability database for the image-scanner image, fetched monthly (opt-in) |
+| Grype database | Vulnerability database for `run-image-scanner`, fetched monthly |
 
 Keep raw source metadata, dataset version, fetch date, checksum, and license
 notes with each dataset.
@@ -142,8 +142,8 @@ sources can be overridden through environment variables.
 | `EPSS_URL` | Override EPSS URL |
 | `NVD_FEED_BASE_URL` | Override NVD feed base URL |
 | `GHSA_REPO_URL` | Override GitHub Advisory Database repo URL |
-| `INCLUDE_GRYPE_DB` | Set `1` to fetch the Grype database with `make data-fetch`. Default: `0` |
-| `GRYPE_DB_GRYPE_VERSION` | The Grype version the database is for. Default: `GRYPE_VERSION` in `images/image-scanner/Dockerfile` |
+| `INCLUDE_GRYPE_DB` | Set `0` to leave the Grype database out of `make data-fetch`. Default: `1` |
+| `GRYPE_DB_GRYPE_VERSION` | The Grype version the database is for. Default: `GRYPE_VERSION` in `images/scanners/Dockerfile` |
 | `GRYPE_DB_BASE_URL` | Override the Grype database address. Default: `https://grype.anchore.io/databases/v6`. It is written into the bundle and the log, so it must not hold a user name or password: the fetcher refuses one that does |
 
 ## CVE Cross-Reference Index
@@ -171,7 +171,7 @@ The API opens SQLite read-only and serves `/healthz`, `/metadata`,
 ## OSV Offline Cache
 
 The OSV fetcher downloads OSV ecosystem zip databases directly into the cache
-layout of OSV Scanner 2.3 and earlier. The osv-scanner image also reads it:
+layout of OSV Scanner 2.3 and earlier. `run-osv-scanner` also reads it:
 
 ```text
 data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
@@ -179,18 +179,18 @@ data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
 
 Set `OSV_FETCH_MODE=scanner` to use a locally installed `osv-scanner` instead.
 Scanner mode needs OSV Scanner 2.3 or earlier and lockfiles in the current
-folder. With the osv-scanner image, use the default direct mode.
+folder. With `run-osv-scanner`, use the default direct mode.
 
 ## Grype Database
 
-The image-scanner image needs a Grype database that is less than 90 days old,
+The scanners image has no Grype database. `run-image-scanner` needs one that is less than 90 days old,
 and warns after 35 days. Fetch a new one once a month on a connected machine:
 
 ```bash
 make data-fetch-grype-db DATA_DIR=data-bundles/sources
 ```
 
-`make data-fetch` skips it unless `INCLUDE_GRYPE_DB=1` is set. The fetcher
+`make data-fetch` fetches it too, unless `INCLUDE_GRYPE_DB=0` is set. The fetcher
 reads Grype's schema 6 list, downloads the newest archive (about 244 MB) and
 checks the sha256 that the list publishes. It writes:
 
@@ -205,7 +205,7 @@ data-bundles/sources/grype-db/
 
 `grype-db-manifest.json` gives the archive's `archive_sha256`, the `built`
 date, the `schema_version`, the `grype_version` it pairs with and
-`fetched_at`. The Grype version comes from `images/image-scanner/Dockerfile`;
+`fetched_at`. The Grype version comes from `images/scanners/Dockerfile`;
 set `GRYPE_DB_GRYPE_VERSION` to change it. The cache key holds the listed build,
 its checksum and the day, so an older database is never restored from the
 cache. A cached copy is checked against the listing's sha256 again before use.
@@ -217,7 +217,7 @@ cache keeps one of about 244 MB. A failed run keeps the last good folder.
 of the build context, and `data-check-freshness` skips hidden folders.
 
 On the offline side, import the folder with the image's `import-grype-db` and
-mount the result read-only. See
+mount the result read-only at `/grype-db`. See
 [Check a build image for fixes offline](../docs/tasks/vulnerability-check.md).
 
 ## Sanitized Bundles

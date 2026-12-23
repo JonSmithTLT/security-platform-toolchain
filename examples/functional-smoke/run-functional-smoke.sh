@@ -121,10 +121,7 @@ covered:
   coverage-tools
   harness-builder
   protocol-fuzzing
-  sbom
-  secrets
-  osv-scanner
-  image-scanner
+  scanners (run-sbom, run-secrets, run-osv-scanner, run-image-scanner)
 
 covered-by-file-jobs-in-python-runtime:
   normalizers (convert)
@@ -141,7 +138,15 @@ notes:
 TXT
 }
 
-trap repair_artifact_ownership EXIT
+[[ -f "${DATA_DIR}/grype-db/grype-db-manifest.json" ]] \
+    || fail "no Grype database in ${DATA_DIR}/grype-db: run make data-fetch-grype-db DATA_DIR=${DATA_DIR} on a connected machine"
+
+GRYPE_DB=""
+cleanup() {
+    [[ -z "${GRYPE_DB}" ]] || rm -rf -- "${GRYPE_DB}"
+    repair_artifact_ownership
+}
+trap cleanup EXIT
 repair_artifact_ownership
 rm -rf "${OUT_DIR}"
 mkdir -p "${FIXTURE_DIR}"
@@ -236,20 +241,20 @@ assert_contract normalizers "${OUT_DIR}/normalizers"
 assert_file "${OUT_DIR}/normalizers/results/semgrep/tool-result.json"
 assert_json_number_gt "${OUT_DIR}/normalizers/results/semgrep/tool-result.json" "len(data.get('findings', []))" 0
 
-log "SBOM image generates a CycloneDX SBOM"
+log "run-sbom generates a CycloneDX SBOM"
 mkdir -p "${OUT_DIR}/sbom"
 docker run --rm --network none \
     -e JOB_ID=functional-sbom \
     -e ARTIFACTS_DIR=/artifacts \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/sbom:/artifacts" \
-    "$(image sbom)"
+    "$(image scanners)" run-sbom
 finalize_artifacts sbom "${OUT_DIR}/sbom"
 assert_contract sbom "${OUT_DIR}/sbom"
 assert_file "${OUT_DIR}/sbom/sbom/sbom.cyclonedx.json"
 assert_json_number_gt "${OUT_DIR}/sbom/sbom/sbom.cyclonedx.json" "len(data.get('components', []))" 0
 
-log "Secrets image executes Gitleaks offline"
+log "run-secrets executes Gitleaks offline"
 mkdir -p "${OUT_DIR}/secrets"
 # The planted sample must give the findings code: 0 is clean, 20 did not scan.
 set +e
@@ -259,11 +264,11 @@ docker run --rm --network none \
     -e SECRETS_TOOLS=gitleaks \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/secrets:/artifacts" \
-    "$(image secrets)"
+    "$(image scanners)" run-secrets
 secrets_status=$?
 set -e
 if [[ "${secrets_status}" != 10 ]]; then
-    fail "secrets image exited ${secrets_status}; expected 10 for the planted sample"
+    fail "run-secrets exited ${secrets_status}; expected 10 for the planted sample"
 fi
 finalize_artifacts secrets "${OUT_DIR}/secrets"
 assert_contract secrets "${OUT_DIR}/secrets"
@@ -294,11 +299,11 @@ docker run --rm --network none \
     -v "${OSV_FIXTURE}/workspace:/workspace:ro" \
     -v "${OSV_FIXTURE}/db:/osv-db:ro" \
     -v "${OUT_DIR}/osv-scanner:/artifacts" \
-    "$(image osv-scanner)"
+    "$(image scanners)" run-osv-scanner
 osv_status=$?
 set -e
 if [[ "${osv_status}" != 10 ]]; then
-    fail "osv-scanner image exited ${osv_status}; expected 10 for the fixture database"
+    fail "run-osv-scanner exited ${osv_status}; expected 10 for the fixture database"
 fi
 # GODEBUG makes Go print every host lookup. An offline scan makes none.
 if grep -q "hostLookupOrder" "${OUT_DIR}/osv-scanner/logs/osv-scanner.log"; then
@@ -307,11 +312,19 @@ fi
 finalize_artifacts osv-scanner "${OUT_DIR}/osv-scanner"
 assert_contract osv-scanner "${OUT_DIR}/osv-scanner"
 
-log "Image scanner executes Grype offline"
+log "Image scanner imports the Grype database and scans offline"
+# The database is in a temporary folder, not in the evidence: it takes about 4.3 GB.
 mkdir -p "${OUT_DIR}/image-scanner"
+GRYPE_DB="$(mktemp -d)"
+docker run --rm --network none --user "${HOST_UID}:${HOST_GID}" \
+    -v "${DATA_DIR}/grype-db:/in:ro" \
+    -v "${GRYPE_DB}:/grype-db" \
+    "$(image scanners)" import-grype-db /in
+# Grype makes the database private to the user that imports it. The scan runs as spt.
+chmod -R a+rX "${GRYPE_DB}"
 # The fixture's requirements.txt pins requests 2.31.0, which has known
 # advisories, so it must give the findings code 10. 0 is a clean scan. 20 means
-# Grype did not scan, for example because the baked database is more than 90
+# Grype did not scan, for example because the database is more than 90
 # days old; the job report gives the reason. After 35 days it still scans and
 # the job report has a warning.
 set +e
@@ -321,9 +334,10 @@ docker run --rm --network none \
     -e IMAGE_SCAN_TARGET=/workspace \
     -e GRYPE_DB_AUTO_UPDATE=false \
     -e GRYPE_CHECK_FOR_APP_UPDATE=false \
+    -v "${GRYPE_DB}:/grype-db:ro" \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/image-scanner:/artifacts" \
-    "$(image image-scanner)"
+    "$(image scanners)" run-image-scanner
 scanner_status=$?
 set -e
 if [[ "${scanner_status}" != 10 ]]; then

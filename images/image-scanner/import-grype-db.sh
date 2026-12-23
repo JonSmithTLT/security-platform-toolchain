@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # images/image-scanner/import-grype-db.sh
 # Imports a Grype database bundle from data-bundles/fetch/fetch-grype-db.sh
-# into GRYPE_DB_CACHE_DIR, a folder that the caller owns and can write.
+# into GRYPE_DB_CACHE_DIR (/grype-db in the image), a folder that the caller
+# owns, can write and mounts there.
 #
 #   import-grype-db [BUNDLE_DIR]    (default /in)
 #
@@ -21,9 +22,6 @@ fail() {
 }
 
 [[ -n "${GRYPE_DB_CACHE_DIR:-}" ]] || fail "set GRYPE_DB_CACHE_DIR to the folder to import into"
-# Compare the resolved path, so that /opt/grype/db/ or a link to it is caught too.
-[[ "$(realpath -m -- "${GRYPE_DB_CACHE_DIR}")" != /opt/grype/db ]] \
-    || fail "the image's own database folder is read-only; mount a folder of your own and set GRYPE_DB_CACHE_DIR to it"
 [[ -d "${GRYPE_DB_CACHE_DIR}" && -w "${GRYPE_DB_CACHE_DIR}" ]] \
     || fail "${GRYPE_DB_CACHE_DIR} is not a folder that this user can write (run as its owner with --user)"
 [[ -f "${MANIFEST}" ]] || fail "no grype-db-manifest.json in ${BUNDLE}"
@@ -65,4 +63,4 @@ REPORTED=$(jq -r '.built // ""' <<< "${STATUS}" 2> /dev/null || true)
 
 AGE_DAYS=$(( ( $(date -u +%s) - $(date -u -d "${BUILT}" +%s) ) / 86400 ))
 printf 'Imported: built %s (%s days ago), schema %s, archive sha256 %s\n' "${BUILT}" "${AGE_DAYS}" "${SCHEMA}" "${SHA256}"
-printf 'Mount %s read-only and set GRYPE_DB_CACHE_DIR to it for every scan.\n' "${GRYPE_DB_CACHE_DIR}"
+printf 'Mount this folder read-only at /grype-db for every scan.\n'

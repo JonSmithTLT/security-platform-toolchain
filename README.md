@@ -77,10 +77,11 @@ security-platform-toolchain/
 │   ├── harness-builder/        # generate/build/smoke harnesses
 │   ├── fuzzing/                # recipe of the Rocky Linux 8 qa-native image
 │   ├── protocol-fuzzing/       # boofuzz protocol/session fuzzing
-│   ├── sbom/                   # Syft (CycloneDX / SPDX)
-│   ├── osv-scanner/            # OSV dependency scanning
-│   ├── secrets/                # Gitleaks secret scanning
-│   ├── image-scanner/          # Grype image/filesystem scanning
+│   ├── scanners/               # one image with the four checks below
+│   ├── sbom/                   # run-sbom: Syft (CycloneDX / SPDX)
+│   ├── osv-scanner/            # run-osv-scanner: OSV dependency scanning
+│   ├── secrets/                # run-secrets: Gitleaks secret scanning
+│   ├── image-scanner/          # run-image-scanner: Grype image/filesystem scanning
 │   ├── intel-ingest/           # worker for the export file job (image retired)
 │   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
 │   ├── diff-impact/            # worker for the diff file job (image retired)
@@ -153,7 +154,7 @@ docker run --rm \
   -e JOB_ID=dev-001 \
   -v $(pwd):/workspace:ro \
   -v $(pwd)/artifacts:/artifacts \
-  registry.internal/security-platform/spt-sbom:0.1.0
+  registry.internal/security-platform/spt-scanners:0.1.0 run-sbom
 ```
 
 ### Run the full stack with docker-compose
@@ -424,7 +425,7 @@ they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
 1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `protocol-fuzzing`
-2. `sbom`, `osv-scanner`, `secrets`, `image-scanner`
+2. `scanners`
 
 File jobs replace the retired `result-normalizers`, `intel-ingest`,
 `rag-indexer`, `diff-impact`, `eval-runner`, `schema-validator`,

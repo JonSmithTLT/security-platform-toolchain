@@ -1,5 +1,6 @@
-# osv-scanner
+# run-osv-scanner
 
+A command of the [scanners image](../scanners/README.md).
 Checks a folder's dependency lockfiles for known vulnerabilities with
 **OSV Scanner**. It works offline only, against an OSV database that you mount
 at `/osv-db`.
@@ -12,7 +13,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
     -v "$PWD/src:/workspace:ro" \
     -v /opt/spt-data/sources/osv:/osv-db:ro \
     -v "$PWD/artifacts/osv-scanner:/artifacts" \
-    registry.internal/security-platform/spt-osv-scanner:latest
+    registry.internal/security-platform/spt-scanners:latest run-osv-scanner
 echo "exit code: $?"
 ```
 
@@ -58,7 +59,7 @@ the top-level `examples/` only), `g:` globs (`g:**/fixtures` skips every
 Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 "did not scan".
 
-The [scanner qualification](../../docs/ci.md#scanner-qualification) builds this
+The [scanners qualification](../../docs/ci.md#scanners-qualification) builds this
 image and checks these codes on each relevant pull request and every night.
 
 The image gives 20 when:

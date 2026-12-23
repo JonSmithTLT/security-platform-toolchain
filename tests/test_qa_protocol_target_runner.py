@@ -189,6 +189,7 @@ elif args[0] == "wait":
         if broken.exists():
             sys.exit(1)
         time.sleep(0.01)
+    time.sleep(plan.get("wait_lag", 0))
 elif args[0] == "logs" and "-f" in args:
     # A line is [time, text]; without a time it is written at once. The stream ends with the container.
     since = args[args.index("--since") + 1] if "--since" in args else ""
@@ -351,10 +352,12 @@ def bench(tmp_path, monkeypatch):
         signal.signal(number, signal.SIG_DFL)  # a shell's & starts pytest with SIGINT ignored
     old_mask = os.umask(0o022)
     yield Bench(tmp_path, monkeypatch)
+    followers = [thread for thread in threading.enumerate() if "Signals" in getattr(getattr(thread, "_target", None), "__qualname__", "")]
     shutil.rmtree(tmp_path / "docker/containers")  # ends every stand-in that still waits for one
     os.umask(old_mask)
     for number, handler in before.items():
         signal.signal(number, handler)
+    assert followers == []  # one that goes on would call the docker of the next test
 
 
 GO_ON = '''
@@ -418,6 +421,22 @@ report()
     assert calls == ["cp", "start", "cp", "cp", "kill", "cp", "cp", "start", "cp", "stop", "cp"], calls
     assert first != second and made[0][3] == qpt.qa_protocol_signals.WORD_BYTES > made[1][3]
     assert bench.report()["signals"]["file"] is True
+
+
+def test_the_log_file_is_read_when_the_target_after_a_hang_is_ready(bench, monkeypatch):
+    monkeypatch.setattr(qpt.qa_protocol_signals, "FIRST_FILE_SECONDS", 3600)
+    play = '''
+ask("reset", "first_start")
+client.check_end(lambda: False)
+ask("reset", "not_answering")
+ask("look", "not_answering")
+ask("stop", "session_ended")
+report()
+'''
+    assert bench.run(play, "--target-log-file", "/log", "--target-signal-off", "threads") == 0, (bench.home / "play.log").read_text()
+    calls = [call[0] for call in bench.calls() if call[0] in ("cp", "start", "kill", "stop") and call[-1] != "-" or call[0] == "cp"]
+    # The question whether the first still runs does not read its file.
+    assert calls[calls.index("cp"):] == ["cp", "start", "cp", "kill", "cp", "cp", "start", "cp", "cp", "stop", "cp"], calls
 
 
 def test_a_target_with_nothing_to_tell_gets_no_line(bench):
@@ -503,6 +522,27 @@ def test_the_end_of_a_target_during_its_stop(bench):
 def test_a_child_that_ran_out_of_memory_is_not_the_end_of_the_target(bench, exit_code, ends):
     bench.save(stop_exit=exit_code, child_oom=True)  # the engine's mark stays for the life of the container
     assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 0 and bench.report()["ends"] == ends
+
+
+def test_an_end_that_the_engine_tells_late_is_known_before_a_silence_is_a_hang(bench):
+    bench.save(wait_lag=2)
+    play = '''
+ask("reset", "first_start")
+client.check_end(lambda: False)
+assert client.state()["state"] == "running"
+die(134)
+time.sleep(0.2)
+assert client.state()["state"] == "running"
+client.check_end(lambda: False)
+end = client.state()["end"]
+assert client.state()["state"] == "exited" and (end["start"], end["exit_code"], end["by_itself"]) == (1, 134, True), end
+client.check_end(lambda: False)
+ask("reset", "target_died")
+ask("stop", "session_ended")
+report()
+'''
+    assert bench.run(play) == 0, (bench.home / "play.log").read_text()
+    assert bench.report()["ends"] == {"target-died-sigabrt": 1} and [end["by_itself"] for end in bench.events() if end["event"] == "end"] == [True, False]
 
 
 def test_the_output_of_a_target_that_hung_is_kept(bench):
@@ -752,6 +792,14 @@ report()
         assert time.monotonic() < deadline
         time.sleep(0.01)
     assert bench.report()["starts"] == 1
+
+
+def test_an_engine_that_fails_while_the_signals_are_read_leaves_no_follower(bench, monkeypatch):
+    def _away(self, signals, start, why):
+        raise qpt.EngineError("ENGINE_FAILED", "away")
+    monkeypatch.setattr(qpt.Runner, "_read_signals", _away)
+    # The bench fails the test when a thread is left.
+    assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 1
 
 
 def test_a_stop_before_the_fuzzer_runs_starts_nothing_more(bench, monkeypatch):

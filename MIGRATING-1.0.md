@@ -4,7 +4,8 @@ This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, four images replaced by `qa-native`, three Ghidra
 images replaced by `ghidra-reader`, the removal of GitNexus and of the
-Semgrep, YARA, CodeQL and angr images with no replacement, scanner and frontend images on Rocky Linux 8,
+Semgrep, YARA, CodeQL and angr images with no replacement, one scanners
+image in place of four, scanner and frontend images on Rocky Linux 8,
 Python 3.12 in the images, wheels and file jobs, and the Ghidra reader's
 changed results. A file job is a command that runs on ordinary files with
 CPython 3.12 and the reporting wheels. It needs no container.
@@ -61,8 +62,9 @@ there, replace the last item with `"$PWD/scripts/candidate_data.py"`.
 | `secrets` | Always 0 | 0 clean, 10 findings, 20 did not scan |
 | `osv-scanner` | Always 0 | 0 clean, 10 findings, 20 did not scan |
 | `image-scanner` | Always 0 | 0 clean, 10 findings, 20 did not scan |
+| `sbom` | Always 0 | 0 list written, 20 no list |
 
-In v0.1.2 these three wrappers caught a failed scanner and ended with the
+In v0.1.2 these four wrappers caught a failed scanner and ended with the
 report writer, so they exited 0 whether the scan was clean, found
 something or failed. Only `status` in `job-report.json` told them apart.
 In 1.0, gate on the exit code. Treat any other code, such as Docker's
@@ -96,10 +98,33 @@ other tools of that image, install the Rocky 8 packages `file` and
 
 ## Rocky Linux 8 scanner and frontend images
 
-`secrets`, `osv-scanner` and `image-scanner` run on Rocky Linux 8.10. In
-v0.1.2 they ran on Ubuntu 24.04. The commands, settings, mounts, user
-(1001:1001), reports and exit codes are the same on both. This matters only
-if you build on these images or start other programs in them:
+One image, `spt-scanners`, replaces `spt-secrets`, `spt-osv-scanner`,
+`spt-image-scanner` and `spt-sbom`. It runs on Rocky Linux 8.10. In v0.1.2 the
+four ran on Ubuntu 24.04. Name the check after the image:
+
+| v0.1.2 image | 1.0 command |
+|---|---|
+| `spt-secrets` | `spt-scanners run-secrets` |
+| `spt-osv-scanner` | `spt-scanners run-osv-scanner` |
+| `spt-image-scanner` | `spt-scanners run-image-scanner`, with a Grype database mounted at `/grype-db` |
+| `spt-sbom` | `spt-scanners run-sbom` |
+
+- Without a command the image scans nothing and exits 20.
+- `spt-image-scanner` had a Grype database inside. `spt-scanners` has none, so a
+  scan without one exits 20. Fetch it with `make data-fetch-grype-db` and
+  [import it](docs/tasks/vulnerability-check.md#the-monthly-routine).
+  `make data-fetch` now fetches it too. Set `INCLUDE_GRYPE_DB=0` to skip it.
+- `run-sbom` exits 20 when Syft fails. It exited 0 before. `component_count` is
+  in its job report only for `cyclonedx-json`. Syft is 1.58.0; it was 1.4.1.
+- `make scanners` builds it. The Make targets `secrets`, `osv-scanner`,
+  `image-scanner` and `sbom` are gone. The Compose services keep their names, but
+  only `secrets` builds the image: run `docker compose build secrets`.
+- `run-image-scanner` and `run-sbom` exit 20 when the target folder is empty or
+  not readable in full. Both reported success before.
+
+The user (1001:1001), the names in the reports and the settings are the same,
+except that `GRYPE_DB_CACHE_DIR` is now `/grype-db`.
+The rest matters only if you build on this image or start other programs in it:
 
 - Install packages with `dnf`, not `apt-get`.
 - These are not installed: `wget`, `unzip`, `perl`, `diff`, `ps`,
@@ -108,8 +133,8 @@ if you build on these images or start other programs in them:
 - `python3` is Rocky's Python 3.12. It does not find the installed modules
   when it runs with `-I`.
 
-Their parent is `spt-tools-base`, not `spt-base`. If you pass `BASE_IMAGE`
-to `make`, pass `TOOLS_BASE_IMAGE` for these three.
+Its parent is `spt-tools-base`, not `spt-base`. If you pass `BASE_IMAGE`
+to `make`, pass `TOOLS_BASE_IMAGE` for it.
 
 `frontend-node-toolchain` also runs on Rocky Linux 8.10. In v0.1.2 it ran on
 Debian. It has Node 22 and npm from Rocky's packages. If you build on it or

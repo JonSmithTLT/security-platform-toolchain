@@ -57,9 +57,9 @@ distribution.
 
 ## OSV Offline Matching
 
-- The osv-scanner image scans offline only, against the OSV database mounted
+- `run-osv-scanner` scans offline only, against the OSV database mounted
   at `/osv-db`. It exits 0 clean, 10 with findings and 20 when it did not scan.
-  See the [image README](images/osv-scanner/README.md).
+  See its [README](images/osv-scanner/README.md).
 - An ecosystem missing from the database gives 20, even when the other
   ecosystems were checked.
 - OSV Scanner reads lockfiles and some manifests by name. Files with other
@@ -105,18 +105,16 @@ distribution.
 
 ## Package Lists and Vulnerability Scans
 
-- The sbom wrapper exits 0 even when Syft fails. Read `status` in
-  `job-report.json`.
-- The image-scanner wrapper exits 10 on any Grype match, whatever its severity
+- `run-image-scanner` exits 10 on any Grype match, whatever its severity
   and whether it has a fix. A build image nearly always gives 10. For an
   answer on fixable rows only, read `results.fixable`, or run Grype directly
   with `--only-fixed --fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
-- The image-scanner wrapper exits 0 when Grype finds no packages, for example
-  in an empty folder. It cannot tell that from a clean scan.
-- The Grype database must come across once a month. The image-scanner wrapper
+- `run-image-scanner` exits 0 when Grype finds no packages, for example
+  in a folder with only source files. It cannot tell that from a clean scan.
+- The Grype database must come across once a month. `run-image-scanner`
   warns when it is over 35 days old and does not scan (exit 20) when it is over
-  90 days old, including the database baked into the image. The warning is the
+  90 days old. The scanners image has no database of its own. The warning is the
   only reminder: nothing fetches a new database by itself. Grype run directly
   in the image accepts up to 90 days and does not warn.
 - Static libraries linked into your own files are invisible to Syft and Grype.

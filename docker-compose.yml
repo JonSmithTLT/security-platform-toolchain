@@ -61,26 +61,25 @@ services:
 
   osv-scanner:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-osv-scanner:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-osv-scanner
     network_mode: none
     volumes:
       - workspace:/workspace
       - artifacts:/artifacts
       - ${OSV_DB_DIR:-./data-bundles/sources/osv}:/osv-db:ro
-    build:
-      context: .
-      dockerfile: images/osv-scanner/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
 
   image-scanner:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-image-scanner:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/image-scanner/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-image-scanner
+    network_mode: none
+    volumes:
+      - workspace:/workspace
+      - artifacts:/artifacts
+      # A folder that import-grype-db filled. Only the user who imported it can read it, so run
+      # chmod -R a+rX on it once. See docs/tasks/vulnerability-check.md.
+      - ${GRYPE_DB_DIR:-./artifacts/grype-db}:/grype-db:ro
 
   harness-builder:
     <<: *common
@@ -102,12 +101,8 @@ services:
 
   sbom:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-sbom:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/sbom/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-sbom
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - JOB_ID=${JOB_ID:-local}
@@ -118,13 +113,15 @@ services:
       - ${WORKSPACE:-.}:/workspace:ro
       - artifacts:/artifacts
 
+  # secrets builds the image that sbom, osv-scanner and image-scanner also use.
   secrets:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-secrets:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-secrets
     network_mode: none
     build:
       context: .
-      dockerfile: images/secrets/Dockerfile
+      dockerfile: images/scanners/Dockerfile
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
     environment:

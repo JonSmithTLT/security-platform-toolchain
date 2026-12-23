@@ -5,7 +5,8 @@
     {
       "id": "spt-secrets",
       "description": "Scan source code and its git history for hardcoded secrets with Gitleaks. Values are redacted. Exit code 0 is clean, 10 secrets found, 20 did not scan.",
-      "image": "${REGISTRY}/spt-secrets:${TAG}",
+      "image": "${REGISTRY}/spt-scanners:${TAG}",
+      "command": ["run-secrets"],
       "network_mode": "none",
       "user": "${SPT_UID}:${SPT_GID}",
       "exit_codes": { "0": "clean", "10": "secrets found", "20": "did not scan or error" },
@@ -27,7 +28,8 @@
     {
       "id": "spt-sbom",
       "description": "Generate a Software Bill of Materials (CycloneDX or SPDX).",
-      "image": "${REGISTRY}/spt-sbom:${TAG}",
+      "image": "${REGISTRY}/spt-scanners:${TAG}",
+      "command": ["run-sbom"],
       "environment": {
         "JOB_ID":        "${JOB_ID}",
         "TARGET_REPO":   "/workspace",

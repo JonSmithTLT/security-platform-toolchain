@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAKE_IMAGES = tuple("""
     base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search
     c-cpp-analysis coverage-tools harness-builder protocol-fuzzing
-    sbom osv-scanner secrets image-scanner
+    scanners
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 BROWSER = "images/frontend-browser/Dockerfile.rocky8"
@@ -26,7 +26,7 @@ ALTERNATES = (
     "images/protocol-fuzzing/Dockerfile.rocky8",
     "images/python-runtime/Dockerfile.offline",
 )
-EVIDENCE = ("sbom", "image-scanner", "secrets", "osv-scanner")
+EVIDENCE = ("scanners",)
 DUTIES = (".github/workflows/ci.yml", "make test", "make verify-offline")
 
 

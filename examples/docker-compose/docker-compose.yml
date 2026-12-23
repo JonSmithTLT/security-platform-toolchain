@@ -24,7 +24,8 @@ services:
   # Run it on its own with "run --rm secrets" to read its exit code.
   secrets:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-secrets:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-secrets
     network_mode: none
     user: "${SPT_UID:-1000}:${SPT_GID:-1000}"
     volumes:
@@ -33,7 +34,8 @@ services:
 
   sbom:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-sbom:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-sbom
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - JOB_ID=${JOB_ID:-local-scan}
