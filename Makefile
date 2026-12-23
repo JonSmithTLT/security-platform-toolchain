@@ -10,7 +10,9 @@ TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
 # A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
 SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder protocol-fuzzing sbom osv-scanner secrets image-scanner
+# The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
+SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing sbom osv-scanner secrets image-scanner
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
@@ -164,6 +166,15 @@ base: ## Build spt-base
 
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
 	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
+
+search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8)
+	@if [ ! -d "$(SEARCH_WHEELS)" ]; then \
+	    [ "$(origin SEARCH_WHEELS)" = file ] || { echo "There is no folder $(SEARCH_WHEELS)." >&2; exit 1; }; \
+	    mkdir -p "$(dir $(patsubst %/,%,$(dir $(SEARCH_WHEELS))))" \
+	        && python3.12 -I -B scripts/fetch_wheelhouse.py --group core-python "$(patsubst %/,%,$(dir $(SEARCH_WHEELS)))"; \
+	fi
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) --build-context wheels="$(SEARCH_WHEELS)" \
+	    -t $(REGISTRY)/spt-search:$(TAG) -f images/search/Dockerfile .
 
 c-cpp-analysis: base ## Build spt-c-cpp-analysis
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .

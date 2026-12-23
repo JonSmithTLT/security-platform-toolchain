@@ -61,7 +61,8 @@ def check_runtime(engine, image, digest):
     pins = dict(line.split("==") for line in raw.decode().splitlines() if line and not line.lstrip().startswith("#"))
     aliases = {"pyyaml": "yaml", "python-dotenv": "dotenv", "python-dateutil": "dateutil"}
     direct = (ROOT / LOCK).with_suffix(".in").read_text(encoding="utf-8").splitlines()
-    modules = [aliases.get(name, name.replace("-", "_")) for name in direct if name and not name.startswith("#")]
+    names = [line.split("==")[0] for line in direct if line and not line.startswith("#")]
+    modules = [aliases.get(name, name.replace("-", "_")) for name in names]
     proc = run([*command(engine), image, "python3", "-I", "-B", "-c", PROBE, json.dumps([list(pins), modules])])
     data = json.loads(proc.stdout)
     expect(data, uid=1001, gid=1001, implementation="cpython", imports=modules, fts5=["quiet ferry"])
