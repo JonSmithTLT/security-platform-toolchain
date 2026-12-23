@@ -285,7 +285,8 @@ verified reader pair and its matching request. Start again without a cursor.
 
 ## Follow callers and plan tests
 
-SPT has [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph). Text
+For C code, [trace the field or function](source-trace.md) first. For other
+languages SPT has [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph). Text
 search still narrows the question. Search the callee's name, then reopen
 each hit at its cited line and decide whether it is a call, a declaration
 or a comment. Use `--path` to tell apart files that define the same name.

@@ -36,7 +36,7 @@ reply = json.load(sys.stdin)
 if reply["status"] != "ok":
     raise SystemExit(reply["error"]["message"])
 task = reply["result"]["active"].get("source-search")
-if not task or task["version"] != 6:
+if not task or task["version"] != 7:
     raise SystemExit("Select source-search or open the guide for its active version.")
 print(task["path"])
 '
@@ -192,10 +192,39 @@ Review unrelated components before applying. Reopen the active guide and
 repeat the sample. The launcher's `rollback` command reviews restoring the
 previous selection as a whole. Project data stays separate.
 
+## Trace a C field
+
+To find what changes a counter or another field of C code, and under which
+conditions, run the tracer of the same component. It needs no build. In the
+shell where you ran the first block and set `project`, `project_id` and
+`revision`:
+
+    trace_field() (
+        reader=$(source_dir) || exit 1
+        cd -- "$reader" || exit 1
+        python3.12 -B -E -s -S -m commands.source_trace --repo "$project" \
+            --repository "$project_id" --commit "$revision" "$@"
+    )
+    trace_field --name g_stats.tcp.drop
+    trace_field --at src/tcp_in.c:432
+    trace_field --function tcp_input
+
+- `--name` takes a field, its end, a global, `struct NAME.field` or a key
+  from a counter dump. `ambiguous` lists `candidates` to choose from.
+- `--at` lists every condition around one line and where the values in each
+  condition come from. `--function` lists callers, calls and field uses.
+- `empty` means that no such use exists. `unknown` means that something in
+  `gaps` could hide one. `sure: false` marks a possible use.
+- C++ and other languages are not traced. Conditions and call paths come
+  from the text. They do not prove that code ran.
+
+The SPT guide `docs/tasks/source-trace.md` explains each key of the answer.
+
 ## Connect an agent
 
 Revision 2 adds `commands/source_mcp.py`. It is a read-only stdio MCP
-server with one tool, `search_source`, for one repository at one commit.
+server with two tools, `search_source` and [`trace_source`](#trace-a-c-field),
+for one repository at one commit.
 Attach only clients allowed to see all searchable text at that commit.
 The server needs the MCP Python SDK in a separate CPython **3.11**
 environment, because the SDK wheels are still for 3.11. The search and
@@ -239,13 +268,15 @@ and 3. Revision 5 runs on CPython 3.12. The reader, the server and their
 answers stay the same. Revision 6 also searches submodules, and accepts a
 linked worktree or a submodule's checkout as the project. A project with
 submodules gets more rows than before, and `submodule` and
-`coverage.submodules` in the answer. After an update, create the launch script again.
+`coverage.submodules` in the answer. Revision 7 adds
+[C field tracing](#trace-a-c-field) to the reader and the server. Search
+answers stay the same. After an update, create the launch script again.
 
 ## Prepare the delivery on the sender
 
 Use a clean, trusted SPT source root. The fixture helper creates a small
 local Git history with fixed author, time and files. Only its bundle, the
-two reader modules, the agent server, this guide and the license enter
+reader and tracing modules, the agent server, this guide and the license enter
 the component.
 
 ```bash
@@ -256,7 +287,8 @@ src="$work/source"
 task="$src/source-search"
 mkdir -p "$task"
 cp --parents -- LICENSE commands/source_git.py commands/source_search.py \
-    commands/source_mcp.py docs/tasks/source-component.md "$task/"
+    commands/source_mcp.py commands/source_c.py commands/source_index.py \
+    commands/source_trace.py docs/tasks/source-component.md "$task/"
 python3.12 -B -E -s -S - "$task/meter.bundle" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
@@ -271,7 +303,7 @@ PY
 cat > "$src/components.json" <<'JSON'
 {
   "source-search": {
-    "version": 6, "title": "Find exact text and cite the Git commit, file and line",
+    "version": 7, "title": "Find exact text and cite the Git commit, file and line",
     "requires": {}, "guide": "docs/tasks/source-component.md"
   }
 }
