@@ -73,10 +73,11 @@ def is_this_host(host: str) -> bool:
         return True
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.bind((host, 0))
+            sock.connect((host, 9))  # sends nothing
+            # What goes to an address of this host also comes from it.
+            return sock.getsockname()[0] == sock.getpeername()[0]
     except OSError:
         return False
-    return True
 
 
 @functools.lru_cache(maxsize=16)

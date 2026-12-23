@@ -203,6 +203,10 @@ def test_an_address_of_this_host_that_is_not_loopback_can_be_looked_at(udp):
     port = port_of(udp)
     udp.close()
     assert not qpx.is_this_host("203.0.113.1") and qpx.is_this_host("0.0.0.0")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        with contextlib.suppress(OSError):  # a machine without a network has only loopback
+            sock.connect(("203.0.113.1", 9))
+            assert qpx.is_this_host(sock.getsockname()[0])
     with pytest.raises(ConnectionRefusedError):
         UDP.check("0.0.0.0", port, 0.1)
 
