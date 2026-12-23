@@ -9,6 +9,9 @@ crash and after a reboot. Agents need no access to Docker.
 | `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, with commit, file and line |
 | `spt-search` | `http://127.0.0.1:8803/mcp` | [Search every program that you exported from Ghidra](program-search.md), with revision and address |
 
+To [trace a C field or function](source-trace.md), use
+[one pinned session](source-agent.md). This server does not have that tool yet.
+
 ## Set it up
 
 You need Linux x86-64, Docker 25 or later with Compose, Python 3.12, and access

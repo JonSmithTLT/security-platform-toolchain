@@ -21,11 +21,14 @@ distribution.
   `--smoke gitnexus` option of `validate`, and the LadybugDB extensions in
   data bundles.
 - For exact text, use [source-search](docs/tasks/source-search.md).
-- For callers and impact until a replacement lands, search names with the
-  `search_source` agent tool, follow a function with `git log -L`, and
-  compare two commits with the `diff` command of the
-  [`source-diff`](docs/tasks/file-diff.md) file job.
-  These read Git text only. None of them proves a call.
+- For C code, [source tracing](docs/tasks/source-trace.md) lists the callers
+  of a function, the calls that lead to a line and the uses of a field. It
+  names the lines that it could not follow. It reads the text of one commit, so
+  it does not prove that a call ran.
+- Nothing replaces it for other languages, C++ included, or for the impact of
+  a change. Search names with the `search_source` agent tool, follow a
+  function with `git log -L`, and compare two commits with the `diff` command
+  of the [`source-diff`](docs/tasks/file-diff.md) file job.
 
 ## No general source scan, YARA or symbolic execution
 
