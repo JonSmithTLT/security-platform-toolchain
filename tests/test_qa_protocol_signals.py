@@ -349,6 +349,61 @@ def test_the_file_is_read_just_before_a_stop(docker, log_file, monkeypatch):
     assert one["at"] <= stop <= two["at"]
 
 
+def test_the_read_at_the_first_case_is_known_and_a_dead_reader_costs_no_time(docker, log_file, monkeypatch):
+    monkeypatch.setattr(qps, "FIRST_FILE_SECONDS", 3600)
+    log_file.before_start()
+    log_file.started()
+    log_file.put(b"fatal one\n")
+    log_file.ready()
+    log_file.put(b"fatal one\nfatal two\nfatal end")
+    log_file.look()
+    log_file.put(b"fatal one\nfatal two\nfatal end\n")
+    monkeypatch.setattr(log_file, "_read_file", lambda _lines: 1 / 0)
+    began = time.monotonic()
+    assert log_file.look() is False and log_file.look() is False and time.monotonic() - began < 2
+    log_file.finish()
+    found = log_file.facts(docker.home / "marked.txt")
+    one, two = found["marks"]
+    assert one["since"] < found["ready_at"] == two["since"] < two["at"]
+
+
+def test_a_last_line_without_a_newline_has_the_time_when_it_was_read(docker, log_file):
+    log_file.before_start()
+    log_file.started()
+    log_file.put(b"fatal")
+    until(lambda: log_file.sources["file"]["bytes"] == 5)
+    time.sleep(0.05)
+    before_stop = qps.now()
+    log_file.look()
+    log_file.finish()
+    (found,) = log_file.facts(docker.home / "marked.txt")["marks"]
+    assert found["since"] <= found["at"] <= before_stop
+
+
+def test_a_slow_look_does_not_hide_a_stop(docker, log_file, monkeypatch):
+    monkeypatch.setattr(qps, "FIRST_FILE_SECONDS", 3600)
+    monkeypatch.setattr(qps, "LOOK_SECONDS", 0.05)
+    docker("time.sleep(0.5)\n" + FILE)
+    log_file.started()
+    log_file.put(b"fatal one\n")
+    assert log_file.look() is False
+    stop = qps.now()
+    log_file.finish()
+    (found,) = log_file.facts(docker.home / "marked.txt")["marks"]
+    assert found["since"] <= stop < found["at"]
+
+
+def test_a_start_is_read_more_often_at_first(docker, log_file, monkeypatch):
+    monkeypatch.setattr(qps, "FILE_SECONDS", 3600)
+    monkeypatch.setattr(qps, "FIRST_FILE_SECONDS", 0.05)
+    log_file.before_start()
+    log_file.started()
+    for number in range(1, 4):
+        log_file.put(b"fatal\n" * number)
+        until(lambda number=number: log_file.counts.get("word-fatal") == number)
+    log_file.finish()
+
+
 def test_bare_words_leave_room_for_the_exact_texts(docker):
     docker("say(''.join(f'{stamp(n)} fatal {n}\\n' for n in range(9)) + f'{stamp(20)} free(): invalid pointer\\n')")
     signals = qps.Signals(plan(off=["threads"]), "c", 10_000, 100)
@@ -447,11 +502,12 @@ def mark(name, seconds, since=None, *, line=1, source="output"):
     return {"name": name, "source": source, "since": at(seconds if since is None else since), "at": at(seconds), "line": line}
 
 
-def signals_of(*marks, start=1, more=None, threads=None):
+def signals_of(*marks, start=1, more=None, threads=None, ready=None):
     counts = dict(more or {})
     for item in marks:
         counts[item["name"]] = counts.get(item["name"], 0) + 1
-    return qpf.checked_signals({"start": start, "counts": counts, "marks": list(marks), "sources": {}, "threads": threads})
+    return qpf.checked_signals({"start": start, "counts": counts, "marks": list(marks), "sources": {}, "threads": threads,
+                                "ready_at": at(ready) if ready is not None else ""})
 
 
 def times(*starts):
@@ -551,6 +607,23 @@ def test_a_line_of_a_file_at_the_first_case_or_at_the_stop_is_no_finding():
                               ends={1: ended("session_ended", 63, by_itself=False, stop=61)})
     assert report.lines == {"lock-error": {"before_first_case": 1, "after_stop": 1}, "terminate": {"counted": 1}}
     assert [item["rule_id"] for item in findings] == ["target-log-terminate"]
+
+
+def test_with_a_read_just_before_the_first_case_its_lines_are_found():
+    marks = [mark("lock-error", 9.8, 8, source="file"), mark("terminate", 9.9, 9.8, source="file"), mark("heap-corruption", 12, 9.8, source="file")]
+    report, (finding,) = judged([signals_of(*marks, ready=9.8)])
+    assert report.lines == {"lock-error": {"before_first_case": 1}, "terminate": {"before_first_case": 1}, "heap-corruption": {"counted": 1}}
+    assert finding["rule_id"] == "target-log-heap-corruption" and finding["attribution"]["first_case"] == 1
+    # A target that crashes on its first cases still says why.
+    report, _none = judged([signals_of(mark("assertion-failed", 10.6, 9.8, source="file"), ready=9.8)], times((10, 10, 1)), {1: ended(second=10.4)})
+    end = an_end_finding()
+    assert report.explain_ends("kv", [end]) == [] and [item["name"] for item in end["target_log_at_end"]] == ["assertion-failed"]
+
+
+def test_the_first_of_the_lines_too_many_to_keep_comes_before_the_last_kept_ones():
+    marks = [mark("heap-corruption", second) for second in [5] * 10 + [55] * 10]
+    _report, (finding,) = judged([signals_of(*marks, more={"heap-corruption": 10})])
+    assert (finding["attribution"]["first_case"], finding["occurrences"]) == (1, 20)
 
 
 @pytest.mark.parametrize("seconds, lines, found", [

@@ -214,6 +214,7 @@
           "description": "What was read of the target's log and of its thread count.",
           "properties": {
             "off": { "type": "array", "items": { "type": "string" } },
+            "file": { "type": "boolean", "description": "Whether SPT also read a log file (--target-log-file)." },
             "log_lines": { "type": "integer", "minimum": 0, "description": "Lines with a text that SPT looks for, in all starts that have ended." },
             "lines": {
               "type": "object",

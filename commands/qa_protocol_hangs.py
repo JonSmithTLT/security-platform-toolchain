@@ -22,7 +22,8 @@ LEAST_OPEN = 5
 HANGS, HANGS_AFTER_ANSWER = 2, 3
 # So many values of a field give the field up, unless this many of its cases were answered between one and the next, or it
 # has as many values that did not hang the target.
-FIELD_VALUES, FIELD_ANSWERS = 3, 10
+# With so many bad ones in a row it goes all the same: then its good values hang the target together with others.
+FIELD_VALUES, FIELD_ANSWERS, FIELD_MOST = 6, 10, 20
 # Of what is not given up, only the latest stay.
 MAX_OPEN_ENTRIES = 200
 # So many values that did not hang the target are remembered, those of the latest cases.
@@ -127,6 +128,8 @@ class HangRule:
         entry["hangs"] += 1
         entry["direct"] = entry["direct"] or direct
         entry["given_up"] = entry["given_up"] or entry["hangs"] >= (HANGS if entry["direct"] else HANGS_AFTER_ANSWER)
+        if entry["given_up"]:
+            self._good.pop(value, None)
         if entry["given_up"] or (direct and alone):
             self._count_field(field, number, entry)
 
@@ -140,8 +143,8 @@ class HangRule:
         if number not in entry["values"]:
             entry["values"].append(number)
         entry["hangs"] = sum(self._values[field, item]["hangs"] for item in entry["values"] if (field, item) in self._values)
-        entry["given_up"] = entry["given_up"] or len(entry["values"]) >= max(
-            FIELD_VALUES, 1 + sum(name == field for name, _ in self._good))
+        entry["given_up"] = entry["given_up"] or len(entry["values"]) >= min(FIELD_MOST, max(
+            FIELD_VALUES, 1 + sum(name == field for name, _ in self._good)))
 
     def skips(self, values: list[Value]) -> bool:
         """Whether a case with these values is not to run. It is counted then."""

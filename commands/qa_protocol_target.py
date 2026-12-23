@@ -415,7 +415,8 @@ class Runner:
             "started_with": self.line.kind, "dropped_options": self.line.dropped, "services_not_started": self.line.not_started,
             "starts": 0, "ends": {}, "resets": {}, "reset_seconds_total": 0.0, "reset_seconds_max": 0.0, "logs_not_kept": 0,
             "engine": engine, "core_dumps": core_dumps(), "settings": settings, "signals_sha256": self.plan.sha256,
-            "signals": {"off": sorted(self.args.target_signal_off), "log_lines": 0, "sources": {}, "threads": None},
+            "signals": {"off": sorted(self.args.target_signal_off), "file": self.plan.log and self.plan.log_file is not None,
+                        "log_lines": 0, "sources": {}, "threads": None},
         }
 
     def put(self, **changes: Any) -> None:
@@ -605,6 +606,11 @@ class Runner:
         began = time.monotonic()
         try:
             wait_for_engine()
+            if request["want"] == "look":
+                if self.signals is not None:
+                    self.signals.ready()
+                self.put(answered=request["n"])
+                return
             self.end_target(request["why"])
             if request["want"] == "stop":
                 self.put(state="stopped", answered=request["n"])
@@ -756,7 +762,8 @@ class Runner:
             message += (f". Times that the target container ended by itself: {deaths}. No finding is reported here"
                         + ("; a job with --resume reports what this one found" if self.args.state_dir is not None else ""))
         beats = self.beats
-        if beats is not None and any(path.is_symlink() for path in beats.parents if path.is_relative_to(self.artifacts)):
+        shared = (self.artifacts, *([self.args.state_dir] if self.args.state_dir is not None else []))  # the fuzzer can write there
+        if beats is not None and any(path.is_symlink() for path in beats.parents if any(map(path.is_relative_to, shared))):
             beats = None  # as below: the link can lead anywhere. The file itself is checked where it is opened.
         qa_tools.HeartbeatWriter(beats, {
             "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,

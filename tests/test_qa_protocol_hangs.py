@@ -107,12 +107,12 @@ def test_a_server_that_answers_and_hangs_then_is_understood(tmp_path, monkeypatc
 
 
 def test_a_field_with_only_bad_values_is_given_up(tmp_path, monkeypatch):
-    job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if INNER in values else ""), monkeypatch).go()
-    assert (INNER, None) in job.given and len(job.client.asked) <= 5 and all(field == INNER for field, _ in job.given)
+    job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if INNER in values else ""), monkeypatch, inner=200).go()
+    assert (INNER, None) in job.given and len(job.client.asked) <= qph.FIELD_VALUES and all(field == INNER for field, _ in job.given)
 
 
 @pytest.mark.parametrize("bad, lost", [
-    ((5, 6), 1), ((5, 7), 0), ((5, 20), 0), ((5, 21), 0), ((5, 20, 21), 0), (range(5, 31), 1), (range(5, 45), 1)])
+    ((5, 6), 1), ((5, 7), 0), ((5, 20), 0), ((5, 21), 0), ((5, 20, 21), 0), ((1, 16, 31), 0), ((5, 20, 35, 50), 0), (range(5, 31), 1), (range(5, 45), 1)])
 def test_values_that_are_neighbours_or_a_silence_apart_take_no_good_ones_with_them(tmp_path, monkeypatch, bad, lost):
     job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if values.get(INNER) in bad else ""), monkeypatch, outer=12, inner=100).go()
     # The value just before two bad ones looks like one that is answered and hangs the target then.
@@ -120,6 +120,35 @@ def test_values_that_are_neighbours_or_a_silence_apart_take_no_good_ones_with_th
     assert (INNER, None) not in job.given and len(job.client.asked) <= 2 * len(bad)
     good = [values for values in job.all if values.get(INNER) not in (*bad, 4)]
     assert [values for values in good if values not in job.ran and values != {INNER: values.get(INNER)}] == []
+
+
+@pytest.mark.parametrize("size", [12, 60, 120])
+def test_two_fields_that_hang_the_target_only_together_cost_no_more_with_more_values(tmp_path, monkeypatch, size):
+    job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if len(values) == 2 else ""), monkeypatch, outer=size, inner=size).go()
+    assert len(job.client.asked) <= 2 * qph.FIELD_MOST and len(job.ran) + job.watch.cases_skipped == len(job.all)
+
+
+def test_only_bad_values_with_few_answers_between_them_speak_against_a_field():
+    def given(answers, *other):
+        rule = qph.HangRule()
+        for number in range(1, qph.FIELD_VALUES + 1):
+            rule.blame(number, [("kv.arg", number), *other], None)
+            for _ in range(answers):
+                rule.answered([("kv.arg", 100)])
+        return [item["given_up"] for item in rule.export()["fields"] if item["field"] == "kv.arg"]
+
+    assert given(qph.FIELD_ANSWERS - 1) == [True] and given(qph.FIELD_ANSWERS) == [False]
+    # A first hang in a case with another changed field can be the fault of that one.
+    assert given(0, ("kv.verb", 1)) == []
+
+
+def test_a_value_that_was_given_up_is_no_good_one_anymore():
+    rule = qph.HangRule()
+    rule.clear([("kv.arg", number) for number in range(1, 9)])
+    for number in range(1, 7):
+        for _ in range(qph.HANGS):
+            rule.blame(number, [("kv.arg", number)], None)
+    assert [item["given_up"] for item in rule.export()["fields"]] == [True] and rule.export()["good"] == [["kv.arg", 7], ["kv.arg", 8]]
 
 
 def test_neighbours_of_the_outer_field_go_alone(tmp_path, monkeypatch):

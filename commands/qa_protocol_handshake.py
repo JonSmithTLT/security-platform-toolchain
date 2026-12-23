@@ -39,7 +39,8 @@ MAX_REQUEST_BYTES = 4096
 MAX_LINES_BYTES = 1 << 30
 MAX_STATE_BYTES = 1 << 20
 
-WANTS = ("reset", "stop")
+# look: read the log file of the target now, which is ready and gets its first case next.
+WANTS = ("reset", "stop", "look")
 WHY = ("first_start", "start_failed", "target_died", "not_answering", "schedule", "session_ended")
 # failed: the host command can start no more targets, and error says why.
 STATES = ("waiting", "running", "exited", "stopped", "failed")

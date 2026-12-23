@@ -132,6 +132,8 @@ class TargetClient:
             problem = self._wait_for_port(state, port, SETTLE_SECONDS if why == "first_start" else 0, cancelled)
             if not problem:
                 container = state["container"]
+                if container["signals"].get("file") and self._ask("look", why, RESET_LIMIT_SECONDS, cancelled) is None:
+                    return None
                 clean, at = container["start_state"] == "clean", qa_tools.utc_now()
                 return {
                     "state": container["start_state"],
