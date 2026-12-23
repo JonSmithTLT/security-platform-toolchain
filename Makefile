@@ -6,6 +6,7 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
+TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
 IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql corpus-tools symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
@@ -166,7 +167,7 @@ base: ## Build spt-base
 	$(DOCKER_BUILD) -t $(REGISTRY)/spt-base:$(TAG) -f images/base/Dockerfile .
 
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
-	$(DOCKER_BUILD) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
+	$(DOCKER_BUILD) -t $(TOOLS_BASE_IMAGE) -f images/tools-base/Dockerfile .
 
 c-cpp-analysis: base ## Build spt-c-cpp-analysis
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .
@@ -302,9 +303,9 @@ python-runtime-offline: ## Build only the staged Python parent from verified loc
 	    --profile-sha256 "$$WHEEL_PROFILE_SHA256" --tag "$$OFFLINE_TAG" \
 	    --base "$$OFFLINE_BASE" --base-id "$$OFFLINE_BASE_ID"
 
-python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
+python-runtime: tools-base python-wheelhouse-image ## Build spt-python-runtime (Rocky Linux 8)
 	$(DOCKER_BUILD) \
-	    --build-arg BASE_IMAGE=$(BASE_IMAGE) \
+	    --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) \
 	    --build-arg WHEELHOUSE_IMAGE=$(WHEELHOUSE_IMAGE) \
 	    -t $(PYTHON_RUNTIME_IMAGE) \
 	    -f images/python-runtime/Dockerfile .
