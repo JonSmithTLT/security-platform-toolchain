@@ -38,6 +38,12 @@ _CUT_PAGE = _object(returned=_NUMBER, total=_NULL, truncated_by={"const": "upstr
 _PROGRAM = _object(program_id=_TEXT, repository=_TEXT, program_path=_TEXT,
                    revision=_POSITIVE, function_count=_NUMBER, listed_function_count=_NUMBER,
                    import_count=_NUMBER, read_only={"type": "boolean", "const": True})
+# A program of a local project. It has no revision, and no key says that a server was read.
+_SHA256 = {"type": "string", "pattern": r"^[0-9a-f]{64}(?![\s\S])"}
+_LOCAL_SOURCE = _object(project=_TEXT, program_path=_TEXT, project_sha256=_SHA256,
+                        binary_sha256={"anyOf": [_NULL, _SHA256]})
+_LOCAL_PROGRAM = _object(program_id=_TEXT, **_LOCAL_SOURCE["properties"], analyzed={"type": "boolean"},
+                         function_count=_NUMBER, listed_function_count=_NUMBER, import_count=_NUMBER)
 _ADDRESS = {"type": "string", "pattern": r"^[A-Fa-f0-9]{1,64}(?![\s\S])"}
 _NAME = {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])", "maxLength": 128}
 _LABEL = {**_TEXT, "maxLength": 1024}
@@ -97,6 +103,12 @@ _TOOLS = {
     "defined_data": ("defined_data", _DATA),
     "struct_layout": ("structure", _LAYOUT),
 }
+# The records that differ for a local project.
+_LOCAL_TOOLS = {
+    "browse": ("entry", _object(name=_TEXT, path=_TEXT, kind={"enum": ["folder", "program", "other"]})),
+    "open_program": ("program", _LOCAL_PROGRAM),
+    "programs": ("program", _LOCAL_PROGRAM),
+}
 
 # Draft 7 treats 1.0 as an integer. Emit integer tokens for revisions and paging.
 _Validator = validators.extend(
@@ -105,11 +117,15 @@ _Validator = validators.extend(
 )
 
 
-def output_schema(tool):
+def source_schema(local):
+    return _LOCAL_SOURCE if local else _SOURCE
+
+
+def output_schema(tool, local=False):
     """Return a fresh Draft 7 schema for the complete structured response."""
     if not isinstance(tool, str) or tool not in _TOOLS:
         raise ValueError("unknown reader tool")
-    kind, record = _TOOLS[tool]
+    kind, record = local and _LOCAL_TOOLS.get(tool) or _TOOLS[tool]
     single = tool in ("open_program", "close_program")
     records = {"type": "array", "items": record}
     if single or tool == "struct_layout":
@@ -125,7 +141,7 @@ def output_schema(tool):
     schema = _object(
         schema={"const": "spt.tool-result/2"}, tool={"const": tool}, kind={"const": kind},
         status={"enum": ["ok", "empty", "partial", "error", *(["truncated"] if cut else [])]},
-        source={"anyOf": [_NULL, _SOURCE]}, records=records, page=page,
+        source={"anyOf": [_NULL, source_schema(local)]}, records=records, page=page,
         error={"anyOf": [_NULL, _ERROR]},
     )
     success = {"error": _NULL}
@@ -154,10 +170,11 @@ def output_schema(tool):
 
 
 def response(tool, records=None, *, source=None, page=None, error=None, partial=False,
-             reason=None, session=None, truncated=False):
+             reason=None, session=None, truncated=False, local=False):
     """Build a validated result. Failed and incomplete calls must withhold all rows.
 
     truncated marks rows that upstream cut short, on a route that cannot page.
+    local is for an answer about a local project.
     """
     if not isinstance(tool, str) or tool not in _TOOLS:
         raise ValueError("unknown reader tool")
@@ -183,17 +200,18 @@ def response(tool, records=None, *, source=None, page=None, error=None, partial=
         "schema": "spt.tool-result/2", "tool": tool, "kind": _TOOLS[tool][0], "status": status,
         "source": source, "records": rows, "page": page, "error": detail,
     }
-    validate_result(tool, result)
+    validate_result(tool, result, local)
     return deepcopy(result)
 
 
-def validate_result(tool, result):
+def validate_result(tool, result, local=False):
     """Enforce the same schema and semantic checks on either side of the wire."""
-    if not _Validator(output_schema(tool)).is_valid(result):
+    if not _Validator(output_schema(tool, local)).is_valid(result):
         raise ValueError("invalid reader result")
     rows, source, page = result["records"], result["source"], result["page"]
     if tool == "open_program" and rows:
-        if any(rows[0][key] != source[key] for key in ("repository", "program_path", "revision")):
+        # The record of a program has every key of its source, but not the name of the server.
+        if any(rows[0][key] != value for key, value in source.items() if key != "server"):
             raise ValueError("program and source disagree")
     if tool in ("open_program", "programs"):
         for row in rows:

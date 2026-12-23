@@ -1,6 +1,6 @@
 """What keeps a research call short, complete and safe to read: time, load, names, blocks and hidden text.
 
-No research tool uses these parts yet. Small sample tools stand in for the tools to come.
+Small sample tools stand in for the real ones, so that each limit is easy to reach.
 """
 
 import argparse
@@ -946,6 +946,17 @@ def test_an_input_names_one_function_or_its_candidates(text, addresses, gaps, be
         assert all(re.fullmatch("0x[0-9a-f]+", kw["address"]) for route, kw in lab.sent
                    if route == "disassemble_function")
         assert text.startswith("0x") or text not in [value for _, kw in lab.sent for value in kw.values()]
+    running(work, bench)
+
+
+def test_the_id_of_an_import_says_that_its_code_is_elsewhere(bench, sample):  # noqa: F811
+    async def work(reader, lab):
+        handle = await opened(reader, lab)
+        resolving(sample)
+        record, = (await ask(reader, [handle], "function:EXTERNAL:00000001"))["records"]
+        assert record["answer"] == "unknown" and record["unknown"] == [
+            {"fact": "function", "reason": "external_library", "subject": "function:EXTERNAL:00000001", "program": "compass"}]
+        assert reads(lab) == []
     running(work, bench)
 
 

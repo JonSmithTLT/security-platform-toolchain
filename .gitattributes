@@ -23,6 +23,7 @@ examples/native-project-image/** text eol=lf
 examples/reader-fixtures/** text eol=lf
 examples/trace-bench/** text eol=lf
 tests/fixtures/crash-logs/** text eol=lf
+tests/fixtures/reader-overlay/** text eol=lf
 tests/fixtures/reader-pcode/** text eol=lf
 tests/fixtures/source-graph/** text eol=lf
 *.md text eol=lf

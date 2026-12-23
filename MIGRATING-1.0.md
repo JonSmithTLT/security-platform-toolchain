@@ -240,8 +240,9 @@ preview builds from `main`. Candidate `0.5.0-dev.1` steps the MCP result
 schema from `spt.tool-result/1` to `spt.tool-result/2`. Candidate
 `0.6.0-dev.1` changes `struct_layout`, which only `mcp --with-data`
 offers, and keeps `/2`. Both can break a caller of an earlier candidate.
-Candidates `0.7.0-dev.1` and `0.8.0-dev.1` only add options that are off
-by default.
+Candidates `0.7.0-dev.1`, `0.8.0-dev.1`, `0.9.0-dev.1` and
+`0.10.0-dev.1` only add options that are off by default, or tools behind
+them.
 See [structured results](docs/contributing/ghidra-results.md).
 
 | Change | From candidate | Earlier candidates | Now |
@@ -254,11 +255,13 @@ See [structured results](docs/contributing/ghidra-results.md).
 | Local `analyze` | `0.5.0-dev.1` | No timeout field | `analysis_timed_out` |
 | `struct_layout` record keys | `0.6.0-dev.1` | No field count | Every record has `field_total` and `fields_complete`. Both are required |
 | `struct_layout` over 256 fields | `0.6.0-dev.1` | Refused with `UNSUPPORTED_LAYOUT` | Status `ok` with one page of fields. `page.next_cursor` continues it |
-| Research mode | `0.7.0-dev.1` | Not available | Experimental, with `mcp --research`. It has no research tools of its own yet. The six default tools are unchanged |
+| Research mode | `0.7.0-dev.1` | Not available | Experimental, with `mcp --research`. The six default tools are unchanged |
 | `struct_layout` | `0.8.0-dev.1` | With `mcp --with-data` | Also with `mcp --research`, same schema and same replies |
 | Open programs | `0.8.0-dev.1` | 2 | 2 by default, 4 with `mcp --research` |
 | Java memory | `0.8.0-dev.1` | 768 MB | 768 MB by default, 2048 MB with `mcp --research`. Set it with `mcp --heap-mb` |
 | Suggested `/tmp` size | `0.8.0-dev.1` | 768 MB | 768 MB by default, 1 GB with `mcp --research` |
+| `program_info`, `find_function`, `at_address` | `0.9.0-dev.1` | Not available | Experimental, with `mcp --research`. They [find functions](docs/tasks/ghidra-server.md#find-functions) by name or from a crash trace |
+| Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --research --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
 
 **Later rows go here.** Add a row when a reader change on `main` changes
 these results.
@@ -279,7 +282,9 @@ What a caller must do:
   [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
 
 To roll back, go back to an earlier reader delivery. Candidate
-`0.7.0-dev.1` has the same results, but its research mode adds no tool.
+`0.9.0-dev.1` has the same results, but cannot read a local project.
+`0.8.0-dev.1` has the same results too, but its research mode adds only
+`struct_layout`. In `0.7.0-dev.1` that mode adds no tool.
 `0.6.0-dev.1` has the same results without research mode.
 `0.5.0-dev.1` returns `/2` without the `struct_layout` changes. Earlier
 ones return `/1`.

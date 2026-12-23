@@ -33,8 +33,10 @@ resume from.
    earlier record; the same guide lists it.
    Candidate `0.7.0-dev.1` adds the experimental option `mcp --research`.
    Candidate `0.8.0-dev.1` adds `struct_layout`, four open programs and
-   more Java memory to it, and the option `mcp --heap-mb`. Without these
-   options nothing changes.
+   more Java memory to it, and the option `mcp --heap-mb`. Candidate
+   `0.9.0-dev.1` adds the first three research tools to it. Candidate
+   `0.10.0-dev.1` adds the option `mcp --research --local-project`. Without
+   these options nothing changes.
    Exports and progress events keep their shape. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions
