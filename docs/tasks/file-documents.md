@@ -8,7 +8,7 @@ querying require Python SQLite with FTS5. No container is required.
 Use the verified file-job launcher and reporting environment from setup.
 Keep its Bash array `jobs` for the examples below. When working in a
 trusted checkout instead, from its root with the reporting environment
-active, set `jobs=(python3.11 -I -B scripts/file_jobs.py)`. This example
+active, set `jobs=(python3.12 -I -B scripts/file_jobs.py)`. This example
 uses Linux, Bash, GNU coreutils, `jq` and a private working directory.
 
 ## Export without a database
@@ -121,4 +121,4 @@ lookup, so include verification in timing large collections.
   a known hit and miss pass on the replacement. Roll back by selecting
   the previous pair and database. These jobs replace the retired
   `run-intel-ingest` and `run-rag-indexer` images and their
-  `search-documents` command. See [MIGRATING-1.0.md](../../MIGRATING-1.0.md).
+  `search-documents` command. See `MIGRATING-1.0.md` in the source checkout.

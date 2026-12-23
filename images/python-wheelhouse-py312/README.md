@@ -11,9 +11,8 @@ The [wheelhouse guide](../../docs/python-wheelhouse.md) explains the build,
 the checks and the system libraries that some packages need.
 
 For a smaller transfer of the reporting, security research or RAG wheels, use
-the [wheel components](../../docs/tasks/wheel-components.md). They and the
-[offline Python parent](../../docs/tasks/offline-python-runtime.md) are still
-for CPython 3.11, so do not mix them with these wheels.
+the [wheel components](../../docs/tasks/wheel-components.md). They hold the
+same files.
 
 ## Groups
 

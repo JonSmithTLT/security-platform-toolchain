@@ -15,11 +15,9 @@ from scripts import wheel_profile
 from test_wheel_profile import approve, sha, supply
 
 ROOT = Path(__file__).resolve().parents[1]
-# The wheelhouse and the connected runtime built from it.
-CONNECTED = "3.12"
-STAGE = "py" + CONNECTED.replace(".", "")
-# The offline parent. It installs the delivered wheels, which are for this minor.
-PYTHON_MINOR = "3.11"
+# The wheelhouse, the connected runtime built from it, and the offline parent with the delivered wheels.
+PYTHON_MINOR = "3.12"
+STAGE = "py" + PYTHON_MINOR.replace(".", "")
 RUNTIME = "images/python-runtime/Dockerfile"
 OFFLINE = "images/python-runtime/Dockerfile.offline"
 CARRIER = f"images/python-wheelhouse-{STAGE}/Dockerfile"
@@ -39,7 +37,7 @@ def commands(path):
 def test_one_pinned_interpreter_for_runtime_fetch_and_smoke():
     images = [m[1] for line in commands(RUNTIME) if (m := re.match(rf"FROM (\S+) AS {STAGE}$", line))]
     assert len(images) == 1 and re.fullmatch(
-        rf"python:{re.escape(CONNECTED)}-slim@sha256:[a-f0-9]{{64}}", images[0])
+        rf"python:{re.escape(PYTHON_MINOR)}-slim@sha256:[a-f0-9]{{64}}", images[0])
     for path in (FETCH, SMOKE):
         # Both scripts read the image from the recipe, so an update of its digest reaches all three.
         lines = commands(path)
@@ -81,18 +79,20 @@ def test_offline_runtime_uses_preloaded_parents_and_no_final_wheel_layer():
     assert not re.search(r"^#\s*syntax\s*=", (ROOT / OFFLINE).read_text(), re.MULTILINE)
     assert [line for line in recipe if line.startswith(("ARG ", "FROM "))] == [
         "ARG BASE_IMAGE",
-        "ARG PYTHON_IMAGE",
         "FROM scratch AS wheels",
-        "FROM ${PYTHON_IMAGE} AS py311",
         "FROM ${BASE_IMAGE}",
         "ARG PROFILE_SHA256",
     ]
     scratch = recipe.index("FROM scratch AS wheels")
     assert recipe[scratch + 1] == "COPY profile/ /profile/"
-    assert [line for line in recipe[scratch + 2:] if line.startswith(("COPY ", "ADD "))] == [
-        line.replace(STAGE, "py311") for line in commands(RUNTIME) if line.startswith(f"COPY --from={STAGE} ")
-    ]
+    # The interpreter is the base's own. Nothing else is copied in.
+    assert not [line for line in recipe[scratch + 2:] if line.startswith(("COPY ", "ADD "))]
     install, check = [line for line in recipe if line.startswith("RUN ")]
+    # Rocky's Python does not look in /usr/local with -I, so the packages have an environment of their own.
+    environment = next(line for line in recipe if line.startswith("ENV "))
+    folder = re.search(r"VIRTUAL_ENV=(\S+)", environment)[1]
+    assert f"PATH={folder}/bin:$PATH" in environment
+    assert install.index('-m venv "$VIRTUAL_ENV"') < install.index("-m pip ")
     assert install.startswith("RUN --mount=type=bind,from=wheels,source=/profile,target=/tmp/spt-profile,ro ")
     assert {
         "--no-cache-dir", "--no-index", "--only-binary=:all:", "--require-hashes",
@@ -112,7 +112,7 @@ def test_offline_runtime_uses_preloaded_parents_and_no_final_wheel_layer():
     }
     aliases = {"python-dotenv": "dotenv", "python-dateutil": "dateutil", "pyyaml": "yaml"}
     assert {"attr", "ssl", "sqlite3"} <= imports
-    for name in commands("requirements/py311/core-python.in"):
+    for name in commands("requirements/py312/core-python.in"):
         assert aliases.get(name, name.replace("-", "_")) in imports
     assert "USING fts5(" in check
 
@@ -124,7 +124,7 @@ def test_offline_runtime_uses_preloaded_parents_and_no_final_wheel_layer():
 def test_offline_runtime_integrity_before_install(tmp_path, case):
     # Exercise only the read-only checks in the Dockerfile, with metadata-only wheels.
     recipe = (ROOT / OFFLINE).read_text(encoding="utf-8").replace("\\\n", "")
-    checks, marker, _ = recipe.split("cd /tmp/spt-profile;", 1)[1].partition("printf '/usr/local/lib/")
+    checks, marker, _ = recipe.split("cd /tmp/spt-profile;", 1)[1].partition("python3 -I -B -c ")
     assert marker and "\n" not in checks and "pip " not in checks
     source, pins = supply(tmp_path, "core-python")
     profile = tmp_path / "profile"
@@ -136,7 +136,7 @@ def test_offline_runtime_integrity_before_install(tmp_path, case):
     elif case == "wrong-target":
         manifest = profile / "wheel-profile.json"
         data = json.loads(manifest.read_bytes())
-        data["target"] = data["target"].replace("cp311", "cp312")
+        data["target"] = data["target"].replace("cp312", "cp311")
         manifest.write_text(json.dumps(data))
         digest = sha(manifest)
     elif case == "requirements":

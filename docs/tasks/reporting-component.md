@@ -2,7 +2,9 @@
 
 Use this when you only need to validate job reports. The component
 includes the SPT validator, three schemas, two sample reports and six
-verified reporting wheels. It needs Linux x86-64, CPython 3.11 with `venv`, Bash and `jq`.
+verified reporting wheels. It needs Linux x86-64 with glibc 2.28 or newer,
+such as Rocky Linux 8, CPython 3.12 with `venv`, Bash and `jq`. The launcher
+stops before it writes anything if you run it with another Python.
 It runs locally without the saved-job client, a package index or an
 image engine.
 
@@ -25,16 +27,16 @@ device=$(mktemp -d "$HOME/report-tools.XXXXXXXX")
 echo "$device"
 install -m 0600 spt "$device/spt"
 printf '%s  %s\n' "$launcher_sha" "$device/spt" "$catalog_sha" "$PWD/catalog.json" | sha256sum --check -
-spt=(python3.11 -I "$device/spt")
+spt=(python3.12 -I "$device/spt")
 request=(init "$PWD" --root "$device/components" --select reporting --sha256 "$catalog_sha" --json)
 "${spt[@]}" "${request[@]}" | tee "$device/preview.json"
 ```
 
-Confirm the destination and that `reporting` version 1 is the only
+Confirm the destination and that `reporting` version 2 is the only
 change. Stop if the plan differs. Then approve that exact preview.
 
 ```bash
-plan=$(jq -er 'select(.result.changes == {"reporting":[null,1]}) | .result.plan_sha256' "$device/preview.json")
+plan=$(jq -er 'select(.result.changes == {"reporting":[null,2]}) | .result.plan_sha256' "$device/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan"
 launcher="$device/spt"
 root="$device/components"
@@ -54,12 +56,12 @@ virtual environment. Save its path if you want to use the wheels again.
 set -euo pipefail
 umask 077
 [[ ${profile_sha:?} =~ ^[0-9a-f]{64}$ ]]
-python3.11 -I "${launcher:?}" status --root "${root:?}" --json > "${device:?}/reporting.json"
+python3.12 -I "${launcher:?}" status --root "${root:?}" --json > "${device:?}/reporting.json"
 deps=$(jq -er '.result.active.reporting.path' "$device/reporting.json")
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --check -
 env_dir=$(mktemp -d "$device/reporting-env.XXXXXXXX")
 echo "$env_dir"
-python3.11 -I -m venv "$env_dir"
+python3.12 -I -m venv "$env_dir"
 py="$env_dir/bin/python"
 pip=("$py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir)
 "${pip[@]}" install --no-index --only-binary=:all: --require-hashes \
@@ -107,6 +109,7 @@ failed check. Inspect the reported path and errors before retrying.
 This exercise covers job reports only. Use the full source distribution
 for other artifact types.
 
-For a replacement use a new environment and repeat both checks before
+An environment made for `reporting` version 1 uses CPython 3.11 and cannot
+take these wheels. For a replacement use a new environment and repeat both checks before
 switching applications. Rolling back the component selection leaves
 existing virtual environments in place.

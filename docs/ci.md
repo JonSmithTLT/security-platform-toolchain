@@ -33,7 +33,7 @@ made from that example, and their answers are compared with `nm`,
 `objdump` and the verbose export.
 The job publishes no images or artifacts.
 
-On a disposable Linux x86-64 Docker host with CPython 3.11, pip, jq,
+On a disposable Linux x86-64 Docker host with CPython 3.11 and 3.12, pip, jq,
 a C compiler with binutils and internet access, run `bash .github/ci/qualify-reader.sh`
 as a non-root user. This one-daemon variant rechecks the existing image
 and leaves local images on the builder. Use the hosted workflow to prove
@@ -98,8 +98,8 @@ parents and a same-engine round trip. Qualify the actual transfer and
 receiving user separately.
 
 Also check **Offline Python parent and file jobs** on applicable pull requests.
-The [staged build](../.github/ci/qualify-python.sh) prepares both inputs
-on a connected host, exercises a wheel transfer through `spt init`, rejects
+The [staged build](../.github/ci/qualify-python.sh) prepares the wheels and the
+[Rocky 8 tools base](../images/tools-base/README.md) on a connected host, exercises a wheel transfer through `spt init`, rejects
 an incorrect image ID, then uses local images and disables networking for
 build steps and job containers. Verification reads the full image IDs from
 the immediate build receipt and checks real results and invalid cases.
@@ -110,9 +110,9 @@ image remains unqualified.
 
 Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
 x86-64 Docker host as a non-root user with the default BuildKit builder,
-Buildx, Bash, Make, Git, jq, CPython 3.11, venv, pip and sender internet
+Buildx, Bash, Make, Git, jq, CPython 3.12, venv, pip and sender internet
 access. It leaves local images and a private temporary evidence directory.
-For an actual disconnected builder, transfer the two input images and
+For an actual disconnected builder, transfer the input image and
 follow the [offline procedure](tasks/offline-python-runtime.md).
 
 ## Secrets qualification
@@ -286,11 +286,11 @@ python3 scripts/check_agent_text.py
 python3 scripts/check_agent_text.py --commits origin/main..HEAD
 ```
 
-For the contract checks use Linux, CPython 3.11 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository. Use pip 23.0.1 or newer in it. With glibc 2.34 or newer, pip 22.3.1 picks a `cryptography` wheel whose hash is not pinned and stops.
+For the contract checks use Linux, CPython 3.12 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository. Use pip 23.0.1 or newer in it. With glibc 2.34 or newer, pip 22.3.1 picks a `cryptography` wheel whose hash is not pinned and stops.
 
 ```bash
 venv=$(mktemp -d)
-python3.11 -m venv "$venv"
+python3.12 -m venv "$venv"
 "$venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
 "$venv/bin/python" -m pip check
 tests=(.github/ci/test_contracts.py)
@@ -305,7 +305,7 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 - [Evidence export tests](../tests/test_evidence_export.py) cover the [draft snapshot contract](contributing/evidence-export.md). Recompute the inventory when testing a semantic error so a stale checksum cannot mask it.
 - [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions, a sample definition and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
 - The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
-- The [Python runtime contract](../tests/test_python_runtime.py) checks that the wheelhouse and the connected runtime are for CPython 3.12, and the offline parent for CPython 3.11. It reads the current Dockerfile, Makefile and script syntax without running them. The [wheelhouse tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
+- The [Python runtime contract](../tests/test_python_runtime.py) checks that the wheelhouse, the connected runtime and the offline parent are for CPython 3.12. It reads the current Dockerfile, Makefile and script syntax without running them. The [wheelhouse tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).

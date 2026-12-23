@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I -B
+#!/usr/bin/env -S python3.12 -I -B
 """Pack approved CPython inputs for offline spt init or update on Linux x86-64."""
 
 import json
@@ -25,7 +25,7 @@ GUIDE = "docs/tasks/wheel-components.md"
 VOCAB_FILENAME = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
 VOCAB_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
 COMPONENTS = {
-    "runtime": ("runtime-wheels", "Build the Python 3.11 parent from the core lock"),
+    "runtime": ("runtime-wheels", "Build the Python 3.12 parent from the core lock"),
     "security-research": ("research-wheels", "Install research libraries with system libmagic"),
     "rag": ("rag-wheels", "Install local ranking and the cl100k_base vocabulary"),
 }
@@ -34,7 +34,7 @@ COMPONENTS = {
 def prepare(profile, source, target, vocabulary):
     target.mkdir()
     digest = wheel_profile.assemble(profile, source, target / "profile", CHECKSUMS)
-    lock = Path("requirements/py311") / f"{wheel_profile.GROUPS[profile]}.lock"
+    lock = Path("requirements/py312") / f"{wheel_profile.GROUPS[profile]}.lock"
     (target / lock.parent).mkdir(parents=True)
     (target / lock).write_bytes((ROOT / lock).read_bytes().replace(b"\r\n", b"\n"))
     manifest = spt.read(target / "profile/wheel-profile.json", digest)
@@ -57,8 +57,8 @@ def prepare(profile, source, target, vocabulary):
 
 def compose(args):
     spt.require(sys.platform == "linux" and platform.machine() == "x86_64"
-                and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11),
-                "UNSUPPORTED", "Use Linux x86-64 and CPython 3.11.")
+                and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12),
+                "UNSUPPORTED", "Use Linux x86-64 and CPython 3.12.")
     selected = sorted(set(args.select))
     spt.require(selected and len(selected) == len(args.select) and set(selected) <= COMPONENTS.keys(),
                 "SELECTION", "Select one or more distinct wheel profiles.")
@@ -76,7 +76,7 @@ def compose(args):
         for profile in selected:
             name, title = COMPONENTS[profile]
             profiles[profile] = prepare(profile, source, inputs / name, args.vocabulary)
-            entries[name] = {"title": title, "version": 1, "guide": GUIDE, "requires": {}}
+            entries[name] = {"title": title, "version": 2, "guide": GUIDE, "requires": {}}
         (inputs / "components.json").write_bytes(spt.encode(entries))
         receipt = spt.pack(inputs, packed, 32 * spt.BLOCK)
         parts, split = spt.receive(packed, receipt["sha256"])
@@ -100,7 +100,7 @@ class Parser(spt.Parser):
 def main():
     os.umask(0o077)
     parser = Parser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--source", type=Path, action=spt.Once, required=True, help="py311 download root")
+    parser.add_argument("--source", type=Path, action=spt.Once, required=True, help="py312 download root")
     parser.add_argument("--delivery", type=Path, action=spt.Once, required=True, help="new output directory")
     parser.add_argument("--select", nargs="+", choices=COMPONENTS, action=spt.Once, required=True)
     parser.add_argument("--vocabulary", type=Path, action=spt.Once, help="cl100k_base file for rag")

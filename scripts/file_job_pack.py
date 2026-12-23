@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I -B
+#!/usr/bin/env -S python3.12 -I -B
 """Prepare selected offline file jobs from a trusted Linux checkout and approved reporting wheels."""
 
 import json
@@ -49,8 +49,8 @@ def copy_role(source, name, item):
 
 def compose(args):
     spt.require(sys.platform == "linux" and platform.machine() in ("x86_64", "amd64")
-                and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11),
-                "UNSUPPORTED", "Use Linux x86-64 with CPython 3.11.")
+                and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12),
+                "UNSUPPORTED", "Use Linux x86-64 with CPython 3.12.")
     destination = args.delivery.absolute()
     spt.directory(destination.parent)
     profile = spt.directory(args.profile.absolute())

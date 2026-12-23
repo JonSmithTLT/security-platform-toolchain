@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I -B
+#!/usr/bin/env -S python3.12 -I -B
 """Build a local Python parent from a verified wheel profile."""
 
 import json
@@ -62,17 +62,17 @@ def check_inputs(args, tag):
                     and default_driver(),
                     "BUILDER", "Use the default Docker daemon builder with BuildKit and preloaded images.")
     check_tag(args.engine, tag)
-    for ref, digest in ((args.base, args.base_id), (args.python, args.python_id)):
-        spt.require(REF.fullmatch(ref) and ID.fullmatch(digest), "USAGE",
-                    "Supply local repository:tag references and full image configuration IDs.")
-        spt.require(identity(args.engine, ref) == "sha256:" + ID.fullmatch(digest)[1],
-                    "IMAGE_ID", f"Check the trusted configuration ID and local tag for {ref}.")
+    digest = ID.fullmatch(args.base_id)
+    spt.require(REF.fullmatch(args.base) and digest, "USAGE",
+                "Supply a local repository:tag reference and a full image configuration ID.")
+    spt.require(identity(args.engine, args.base) == "sha256:" + digest[1],
+                "IMAGE_ID", f"Check the trusted configuration ID and local tag for {args.base}.")
 
 
 def build(args, completed):
     spt.require(sys.platform == "linux" and platform.machine() == "x86_64"
-                and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11),
-                "UNSUPPORTED", "Use CPython 3.11 on Linux x86-64.")
+                and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12),
+                "UNSUPPORTED", "Use CPython 3.12 on Linux x86-64.")
     spt.require(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", args.tag) and args.tag != "latest",
                 "USAGE", "Use a new lowercase tag suffix other than latest.")
     tag = f"localhost/spt-{PARENT}:{args.tag}"
@@ -87,13 +87,12 @@ def build(args, completed):
         approved = wheel_profile.approvals(wheel_profile.CHECKSUMS)
         for wheel in spt.read(profile / "wheel-profile.json", args.profile_sha256)["wheels"]:
             name = "core-python/" + wheel["filename"]
-            spt.require(approved.get(name) == wheel["sha256"], "WHEEL_APPROVAL", f"Check py311-wheels.sha256 for {name}.")
+            spt.require(approved.get(name) == wheel["sha256"], "WHEEL_APPROVAL", f"Check py312-wheels.sha256 for {name}.")
         check_inputs(args, tag)
         pull = "--pull=never" if args.engine == "podman" else "--pull=false"
         options = ["--format=docker"] if args.engine == "podman" else ["--builder", "default"]
         print(f"Building {tag} from {args.base}", file=sys.stderr, flush=True)
         engine(args.engine, "build", pull, "--platform=linux/amd64", "--network=none", *options,
-               "--build-arg", "PYTHON_IMAGE=" + args.python,
                "--build-arg", "PROFILE_SHA256=" + args.profile_sha256,
                "--build-arg", "BASE_IMAGE=" + args.base,
                "-t", tag, "-f", str(RECIPE), str(stage / PARENT), build=True)
@@ -111,7 +110,7 @@ def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--engine", choices=("docker", "podman"), required=True, action=spt.Once)
     parser.add_argument("--profile", required=True, type=Path, action=spt.Once)
-    for key in ("profile-sha256", "base", "base-id", "python", "python-id", "tag"):
+    for key in ("profile-sha256", "base", "base-id", "tag"):
         parser.add_argument("--" + key, required=True, action=spt.Once)
     completed = {}
     try:

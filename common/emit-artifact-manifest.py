@@ -12,6 +12,16 @@ import os
 from pathlib import Path
 
 
+# Python's own table without the host's mime.types files, and one answer for the types that differ between
+# Python releases. The same artifacts then get the same manifest types in every image and on every host.
+TYPES = mimetypes.MimeTypes()
+for suffix, mime in {
+    ".js": "text/javascript", ".mjs": "text/javascript",
+    ".md": "text/markdown", ".markdown": "text/markdown", ".rst": "text/x-rst",
+}.items():
+    TYPES.add_type(mime, suffix)
+
+
 def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -67,7 +77,7 @@ def main() -> int:
         if not path.is_file() or path == output:
             continue
         relative = path.relative_to(artifacts_dir).as_posix()
-        mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        mime_type = TYPES.guess_type(path.name)[0] or "application/octet-stream"
         entry = {
             "path": relative,
             "sha256": sha256(path),

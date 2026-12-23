@@ -21,7 +21,7 @@ def test_profile_binds_approved_bytes_lock_imports_and_installed_versions(monkey
     digest = receiver.sha(manifest.encode())
     installed = {**pins, "pip": "25.2"}
     observed = dict(manifest=manifest, requirements=requirements, versions=installed, uid=1001, gid=1001,
-                    python="3.11.15", implementation="cpython", ssl="OpenSSL 3", fts5=["quiet ferry"])
+                    python="3.12.16", implementation="cpython", ssl="OpenSSL 3", fts5=["quiet ferry"])
 
     def probe(argv):
         assert "--user" not in argv and "--network=none" in argv and "--pull=never" in argv

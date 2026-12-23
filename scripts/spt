@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I
+#!/usr/bin/env -S python3.12 -I
 """Pack, preview and activate verified components on a disconnected Linux host."""
 
 import argparse
@@ -27,7 +27,7 @@ SHA = re.compile(r"[0-9a-f]{64}")
 BAD = "Invalid component metadata. Request a corrected delivery."
 START = """# Welcome to SPT
 
-Use Bash on Linux x86-64 with Python 3.11 as your ordinary user. Start in
+Use Bash on Linux x86-64 with Python 3.12 as your ordinary user. Start in
 the received folder. Obtain the SHA-256 values for `spt` and `catalog.json`
 over an independent trusted channel. Verify both before running any code.
 Keep the launcher in a separate private directory for later visits.
@@ -44,7 +44,7 @@ install -m 0600 spt "$launcher"
 (cd "$tools" && printf '%s  spt\\n' "$launcher_sha" | sha256sum --check -)
 printf '%s  catalog.json\\n' "$catalog_sha" | sha256sum --check -
 echo "Keep this launcher     $launcher"
-python3.11 -I "$launcher" init . --sha256 "$catalog_sha"
+python3.12 -I "$launcher" init . --sha256 "$catalog_sha"
 ```
 
 Choose tasks by number or ID. Include only the tasks you want. Setup
@@ -53,21 +53,21 @@ before typing `apply`. Enter alone cancels. The default root is `$HOME/.spt`.
 For a different private installation add `--root DIR` to every command.
 
 Save the printed launcher path. On a later visit restore `launcher` to that
-absolute path. Run `python3.11 -I "$launcher" tasks` to check the installed
+absolute path. Run `python3.12 -I "$launcher" tasks` to check the installed
 files and find each guide. Follow the guide to try a real task. Setup never
 loads images or starts services. Keep results and settings outside the root.
-For an already selected frontend use `python3.11 -I "$launcher" tasks
+For an already selected frontend use `python3.12 -I "$launcher" tasks
 --guide frontend` to build or check the saved sites without transfer media.
 
 For the next delivery, open its directory and get the new trusted catalog
 digest. Use the retained launcher. Each command prompts for that digest.
 
-    python3.11 -I "$launcher" tasks .
-    python3.11 -I "$launcher" update .
+    python3.12 -I "$launcher" tasks .
+    python3.12 -I "$launcher" update .
 
 The first compares tasks without installing anything. The second lets you
 choose changes for review. To review undoing the last file selection, run
-`python3.11 -I "$launcher" rollback`. This leaves application data in place.
+`python3.12 -I "$launcher" rollback`. This leaves application data in place.
 """
 
 # This return path travels with the launcher. Repacking the same frontend
@@ -75,7 +75,7 @@ choose changes for review. To review undoing the last file selection, run
 FRONTEND_GUIDE = r"""# Use the selected frontend
 
 Keep the same verified launcher, installation root and local engine store.
-Use Bash, jq and Python 3.11 as your ordinary user. Keep the selection
+Use Bash, jq and Python 3.12 as your ordinary user. Keep the selection
 stable during a check. These instructions run no commands by themselves.
 
 ## Start each visit here
@@ -92,11 +92,11 @@ read -rp 'Existing installation root > ' root
 read -rp 'Engine (docker or podman) > ' engine
 visit=$(mktemp -d "$HOME/spt-ui.XXXXXXXX")
 echo "Visit directory    $visit"
-python3.11 -I "$launcher" status --root "$root" --json > "$visit/selection.json"
+python3.12 -I "$launcher" status --root "$root" --json > "$visit/selection.json"
 node_dir=$(jq -er '.result.active["frontend-build"].path' "$visit/selection.json")
-load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
+load=(python3.12 -B -E -s "$node_dir/scripts/frontend_component.py" load
       --engine "$engine" --launcher "$launcher" --root "$root")
-check=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine")
+check=(python3.12 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine")
 ```
 
 ## Build the example once
@@ -412,6 +412,23 @@ def resolve(active, entries, selection):
                 require(entries[dep] == target[dep], "VERSION_CONFLICT",
                         f"{dep} changed without a version increase. Request a new version.")
     return target, requested, seen - requested.keys()
+
+
+def check_python(requested):
+    """Refuse a package that has compiled wheels only for another CPython, before anything is written."""
+    here = f"cp{sys.version_info[0]}{sys.version_info[1]}"
+    for name, c in sorted(requested.items()):
+        packages = {}
+        for path in sorted(c["files"]):
+            if path.endswith(".whl"):
+                built = re.search(r"-(cp3[0-9]+)-\1-[^/]+$", path)
+                packages.setdefault(path.rpartition("/")[2].partition("-")[0], set()).add(built and built[1])
+        for tags in packages.values():
+            # None is a wheel that is not tied to one CPython version.
+            if not tags & {here, None}:
+                needed = "3." + max(tags, key=lambda tag: int(tag[3:]))[3:]
+                raise Problem("PYTHON", f"{name} needs CPython {needed}. This is {platform.python_version()}. "
+                              f"Run spt with python{needed}. Nothing changed.")
 
 
 def location(root, name, c):
@@ -764,6 +781,7 @@ def execute(args):
         require(set(entries) == set(args.select), "USAGE", "Supply a delivery containing only the selected client.")
         require(args.select[0] in active, "INACTIVE_COMPONENT", "Select an already installed client.")
     target, requested, reused = resolve(active, descriptors, args.select)
+    check_python(requested)
     validate(target)
     binding = checked_update(args, root, delivery, target, reused) if args.command == "update-checked" else None
     return review(args, root, before, target, incoming, requested, binding=binding)

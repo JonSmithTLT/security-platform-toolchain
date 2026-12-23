@@ -353,7 +353,8 @@ def test_check_command_needs_no_network_and_reports_missing_and_stray_files(fold
     (folder / "alpha.lock").unlink()
     assert locks.main(command) == 1
     assert "py312/alpha.lock is missing" in capsys.readouterr().err
-    assert locks.main(["--requirements", str(folder.parent), "--python", "3.11", "--check"]) == 1
+    monkeypatch.setitem(locks.PYTHONS, "3.13", "3.13.0")
+    assert locks.main(["--requirements", str(folder.parent), "--python", "3.13", "--check"]) == 1
     assert "no .in files" in capsys.readouterr().err
 
 

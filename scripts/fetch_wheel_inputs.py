@@ -1,5 +1,5 @@
-#!/usr/bin/env -S python3.11 -I -B
-"""Download selected, hash-approved CPython 3.11 wheels on a connected Linux sender."""
+#!/usr/bin/env -S python3.12 -I -B
+"""Download selected, hash-approved CPython 3.12 wheels on a connected Linux sender."""
 
 import json
 import os
@@ -35,7 +35,7 @@ def requirements(profile, approved):
             continue
         name, version, _, tags = parse_wheel_filename(filename)
         spt.require(name not in rows and pins.get(name) == str(version) and tags & wheel_profile.TAGS,
-                    "INVALID_SOURCE", f"Check duplicate, version or target in py311-wheels.sha256 for {path}.")
+                    "INVALID_SOURCE", f"Check duplicate, version or target in py312-wheels.sha256 for {path}.")
         rows[name] = f"{name}=={version} --hash=sha256:{digest}\n"
     spt.require(rows.keys() == selected, "INVALID_SOURCE", f"Match {group} checksums to its full lock.")
     return "".join(rows[name] for name in sorted(rows))
@@ -60,8 +60,8 @@ def download(pins, folder):
     command = [
         sys.executable, "-I", "-B", "-m", "pip", "--isolated", "--no-input",
         "--disable-pip-version-check", "--no-cache-dir", "download", "--index-url", "https://pypi.org/simple",
-        "--platform", "manylinux_2_17_x86_64", "--platform", "manylinux2014_x86_64",
-        "--python-version", "3.11", "--implementation", "cp", "--abi", "cp311",
+        *(part for name in wheel_profile.PLATFORMS for part in ("--platform", name)),
+        "--python-version", wheel_profile.PYTHON, "--implementation", "cp", "--abi", "cp312",
         "--no-deps", "--require-hashes", "--only-binary=:all:", "--dest", folder, "-r", pins,
     ]
     # Ignore sender pip configuration, including system indexes and find-links.
@@ -77,8 +77,8 @@ def download(pins, folder):
 
 def fetch(destination, requested):
     spt.require(sys.platform == "linux" and platform.machine() in ("x86_64", "amd64")
-                and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11),
-                "UNSUPPORTED", "Use Linux x86-64 with CPython 3.11.")
+                and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12),
+                "UNSUPPORTED", "Use Linux x86-64 with CPython 3.12.")
     spt.require(requested and len(set(requested)) == len(requested) and set(requested) <= set(PROFILES),
                 "SELECTION", "Select one or more wheel profiles, each only once.")
     destination = destination.absolute()
@@ -88,7 +88,7 @@ def fetch(destination, requested):
     plans = {profile: requirements(profile, approved) for profile in requested}
     result = {}
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
-        stage = Path(tmp) / "py311"
+        stage = Path(tmp) / "py312"
         for profile, rows in plans.items():
             group = wheel_profile.GROUPS[profile]
             folder = stage / group
@@ -110,7 +110,7 @@ class Parser(spt.Parser):
 
 def main(argv=None):
     parser = Parser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("destination", type=Path, help="new py311 source directory")
+    parser.add_argument("destination", type=Path, help="new py312 source directory")
     parser.add_argument("--select", required=True, nargs="+", choices=PROFILES, action=spt.Once)
     try:
         args = parser.parse_args(argv)
@@ -118,7 +118,7 @@ def main(argv=None):
     except spt.Problem as exc:
         code, message = exc.code, str(exc)
     except (ValueError, BadZipFile) as exc:
-        code, message = "INVALID_SOURCE", f"Check py311-wheels.sha256, locks and downloaded wheels. {exc}"
+        code, message = "INVALID_SOURCE", f"Check py312-wheels.sha256, locks and downloaded wheels. {exc}"
     except (RuntimeError, OSError) as exc:
         code, message = "IO_ERROR", f"Check source files, space and atomic publication support. {exc}"
     else:

@@ -258,11 +258,10 @@ data-bundle-smoke: ## Verify data bundle integrity
 ## ── Python Wheelhouse (CPython 3.12 / linux_x86_64) ────────────────────────
 
 python-runtime-offline: ## Build only the staged Python parent from verified local inputs
-	@"$${VERIFY_PY:-python3.11}" -I -B scripts/build_python_runtime.py \
+	@"$${VERIFY_PY:-python3.12}" -I -B scripts/build_python_runtime.py \
 	    --engine "$${OFFLINE_ENGINE:-docker}" --profile "$$WHEEL_PROFILE" \
 	    --profile-sha256 "$$WHEEL_PROFILE_SHA256" --tag "$$OFFLINE_TAG" \
-	    --base "$$OFFLINE_BASE" --base-id "$$OFFLINE_BASE_ID" \
-	    --python "$$OFFLINE_PYTHON" --python-id "$$OFFLINE_PYTHON_ID"
+	    --base "$$OFFLINE_BASE" --base-id "$$OFFLINE_BASE_ID"
 
 python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
 	$(DOCKER_BUILD) \
@@ -272,10 +271,10 @@ python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
 	    -f images/python-runtime/Dockerfile .
 
 python-wheel-locks: ## Resolve every CPython 3.12 wheel group for Rocky 8 and write the locks and checksums (requires internet)
-	@python3.11 -I -B scripts/lock_wheels.py --python 3.12
+	@python3.12 -I -B scripts/lock_wheels.py --python 3.12
 
 python-wheel-locks-check: ## Check offline that the CPython 3.12 wheel inputs, locks and checksums agree
-	@python3.11 -I -B scripts/lock_wheels.py --python 3.12 --check
+	@python3.12 -I -B scripts/lock_wheels.py --python 3.12 --check
 
 python-wheelhouse-fetch: ## Download the CPython 3.12 wheels that the checksum file approves (requires internet + Docker)
 	@bash data-bundles/fetch/fetch-python-wheels.sh "$(DATA_DIR)"

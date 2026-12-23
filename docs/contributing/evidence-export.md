@@ -9,7 +9,7 @@ and verify an export with the same writer and verifier used here.
 
 ## Try a complete snapshot
 
-Use Linux with Python 3.11, `jsonschema` from the [CI environment](../ci.md)
+Use Linux with Python 3.12, `jsonschema` from the [CI environment](../ci.md)
 and the source tree. If you just created the CI environment, run
 `source "$venv/bin/activate"` in that shell. Work from the repository root in Bash.
 The [example producer](../../examples/evidence_export.py) writes two records

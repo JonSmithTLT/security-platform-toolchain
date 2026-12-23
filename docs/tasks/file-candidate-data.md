@@ -8,7 +8,7 @@ or statement of coverage follows from the presence or absence of a name.
 
 ## Sender
 
-Use a trusted Linux checkout, CPython 3.11 with SQLite and `packaging`
+Use a trusted Linux checkout, CPython 3.12 with SQLite and `packaging`
 and an existing private working directory. Set `verify_py` to that
 interpreter. For an existing source bundle, set `sources` to its directory
 and `closed_index` to a new, unused output path. The builder replaces
@@ -16,7 +16,7 @@ existing files. Run
 `"$verify_py" -I -B scripts/build-cve-index.py --data-dir "${sources:?}" --out "${closed_index:?}"`.
 The optional legacy
 `make cve-index-smoke` invokes `python3` by name. On Rocky 8, check
-`python3 -V` and put your Python 3.11 environment first on `PATH`
+`python3 -V` and put your Python 3.12 environment first on `PATH`
 before using the Make target. The system Python 3.6 cannot run it.
 
 Pick a **new** directory `snapshot` in an existing parent

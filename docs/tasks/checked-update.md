@@ -2,8 +2,10 @@
 
 Use `spt update-checked` on Linux x86-64 when you have a client-only
 transfer and must verify the **exact installed prerequisites**. The example
-upgrades `saved-jobs` 3 to 4 while keeping `reporting` 1, its environment
-and the original data. It needs Python 3.11, Bash, GNU coreutils and `jq`.
+upgrades `saved-jobs` while keeping `reporting`, its environment
+and the original data. The first such update starts from `saved-jobs` 5,
+because earlier clients need `reporting` 1. To leave those, [move to
+version 5](saved-job-components.md#move-from-version-1-2-3-or-4). It needs Python 3.12, Bash, GNU coreutils and `jq`.
 
 An integer can match even when two copies contain different files. The
 full catalog supplies the expected descriptors for the new client and
@@ -58,7 +60,8 @@ echo "$send"
 Pause jobs. Set `media` to the absolute transferred folder and `root` to
 the existing component selection root. Restore `launcher_sha`, `client_sha`
 and `full_sha` from the trusted channel. Keep the current environment and
-a consistent backup of the original state outside the installation.
+a consistent backup of the original state outside the installation. Set
+`new` to the approved version of the client.
 Save the printed `visit` path. Use one Bash shell through approval.
 
 ```bash
@@ -71,7 +74,7 @@ visit=$(mktemp -d "$HOME/checked.XXXXXXXX")
 echo "$visit"
 install -m 0600 "${media:?}/spt" "$visit/spt"
 printf '%s  %s\n' "$launcher_sha" "$visit/spt" | sha256sum --check -
-spt=(python3.11 -I "$visit/spt")
+spt=(python3.12 -I "$visit/spt")
 "${spt[@]}" status --root "${root:?}" --json > "$visit/before.json"
 request=(update-checked "$media/client" --root "$root" --select saved-jobs
          --sha256 "$client_sha" --reference "$media/full-catalog.json"
@@ -80,33 +83,34 @@ request=(update-checked "$media/client" --root "$root" --select saved-jobs
 ```
 
 Review the proposed paths, digests and changes. Expect only `saved-jobs`
-3 to 4 and the exact `reporting` descriptor already in `before.json`.
+to change, to version `new`, and the exact `reporting` descriptor already
+in `before.json`.
 Run the next block only after approving that preview.
 
 ```bash
 plan=$(jq -er --slurpfile before "$visit/before.json" --arg exe "$launcher_sha" \
-    --arg client "$client_sha" --arg full "$full_sha" '
-    $before[0].result.active.reporting as $dep |
-    .result | select(.command == "update-checked" and .changes == {"saved-jobs":[3,4]}
+    --arg client "$client_sha" --arg full "$full_sha" --argjson new "${new:?}" '
+    $before[0].result.active as $active | $active.reporting as $dep |
+    .result | select(.command == "update-checked" and .changes == {"saved-jobs":[$active["saved-jobs"].version,$new]}
       and .launcher_sha256 == $exe and .catalog_sha256 == $client and .reference_sha256 == $full
-      and .proposed.reporting == $dep and .reused == {"reporting":{"version":1,"sha256":$dep.sha256}})
+      and .proposed.reporting == $dep and .reused == {"reporting":{"version":$dep.version,"sha256":$dep.sha256}})
     | .plan_sha256' "$visit/preview.json")
 printf '%s  %s\n' "$launcher_sha" "$visit/spt" | sha256sum --check -
 "${spt[@]}" "${request[@]}" --apply "$plan" | tee "$visit/after.json"
 ```
 
-Disconnect the transfer. In a fresh shell restore `visit`, `root` and the
-trusted `launcher_sha`. Recheck the installed files and the selection.
+Disconnect the transfer. In a fresh shell restore `visit`, `root`, `new`
+and the trusted `launcher_sha`. Recheck the installed files and the selection.
 
 ```bash
 set -euo pipefail
 [[ ${launcher_sha:?} =~ ^[0-9a-f]{64}$ ]]
 printf '%s  %s\n' "$launcher_sha" "${visit:?}/spt" | sha256sum --check -
-spt=(python3.11 -I "$visit/spt")
+spt=(python3.12 -I "$visit/spt")
 "${spt[@]}" status --root "${root:?}" --json > "$visit/reopened.json"
-client=$(jq -er --slurpfile before "$visit/before.json" '
+client=$(jq -er --argjson new "${new:?}" --slurpfile before "$visit/before.json" '
     select(.result.active.reporting == $before[0].result.active.reporting
-        and .result.active["saved-jobs"].version == 4) |
+        and .result.active["saved-jobs"].version == $new) |
     .result.active["saved-jobs"].path' "$visit/reopened.json")
 (cd "$client" && sha256sum --check SHA256SUMS)
 ```

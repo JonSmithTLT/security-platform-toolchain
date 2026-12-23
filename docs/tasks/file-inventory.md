@@ -8,7 +8,7 @@ executes input files.
 
 Use the verified Bash array `jobs` from file jobs setup. In a trusted
 development checkout with the reporting environment active, run from
-the checkout root with `jobs=(python3.11 -I -B scripts/file_jobs.py)`.
+the checkout root with `jobs=(python3.12 -I -B scripts/file_jobs.py)`.
 The examples use Bash, standard Linux utilities and `jq`. Keep the
 same shell open. Use private, stable copies and a new artifact
 directory outside the inputs for each run. Job reports and logs can
