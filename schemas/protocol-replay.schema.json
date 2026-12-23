@@ -44,6 +44,14 @@
       "minimum": 1,
       "maximum": 65535
     },
+    "transport": {
+      "enum": [
+        "tcp",
+        "udp",
+        "tls"
+      ],
+      "description": "How the target was reached: as in the job that found them."
+    },
     "attempts_wanted": {
       "type": "integer",
       "minimum": 1,

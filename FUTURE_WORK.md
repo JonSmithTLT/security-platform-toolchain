@@ -307,8 +307,9 @@ there is a concrete workflow that needs them.
 
 ## Source graph
 
-- Add an SPT-owned source graph for callers and impact, built offline from
-  Git, so the call checks can return. See
+- [Source tracing](docs/tasks/source-trace.md) reads callers, conditions and
+  field uses of C code from Git. Still to add: the impact of a change and the
+  tests it affects, ranking the sites of a whole counter dump, and C++. See
   [Known Limitations](KNOWN_LIMITATIONS.md#no-call-graph).
 
 ## Platform Quality

@@ -31,6 +31,7 @@ import qa_protocol_findings as findings_of
 import qa_protocol_handshake as handshake
 import qa_protocol_record as record
 import qa_protocol_state as state_of
+import qa_protocol_transport as transport_of
 import qa_protocol_watch as watch
 import qa_tools
 
@@ -118,6 +119,8 @@ class SourceJob:
             self.target: dict[str, Any] = target
             campaign = report.get("campaign")
             self.protocol = str(campaign["protocol"]) if isinstance(campaign, dict) else str(result["target"])
+            # A job from before there were others has TCP.
+            self.transport = str(campaign.get("transport", "tcp")) if isinstance(campaign, dict) else "tcp"
             self.findings = [_checked_finding(item) for item in result["findings"]]
             index = _read_json(self._raw / record.INDEX_NAME) if (self._raw / record.INDEX_NAME).exists() else {}
             self._segments = {item["id"]: item for item in index.get("segments", [])}
@@ -291,20 +294,24 @@ class Plan:
             raise NotReplayableError("the records of its case are not in the job's directory, or it sent nothing")
         if any(map(_cut_short, self.frames("case"))):
             raise NotReplayableError("a message of its case was not recorded in full")
-        if any(frame.kind == record.OPEN and frame.info().get("connection") != "TCPSocketConnection" for frame in self.frames("case")):
-            raise NotReplayableError("its connection was not a TCP one")
+        kind = transport_of.CONNECTION_CLASSES.get(source.transport)
+        if any(frame.kind == record.OPEN and frame.info().get("connection") != kind for frame in self.frames("case")):
+            raise NotReplayableError(f"its connection was not a {source.transport.upper()} one")
         # SPT's own requests, to a target that was replaced within the case, are sent again but are no part of it.
         own = [frame for frame in self.frames("case") if frame.seq >= self.first and frame.traffic != record.PROBE]
         self.waits = _waits(frame for frame in self.frames("case") if frame.traffic != record.PROBE)
         self.is_check = not self.rule.startswith("target-")
         if self.is_check and not any(frame.kind in (record.RECV, record.IO_ERROR) for frame in own):
             raise NotReplayableError("its case has no recorded answer to compare with")
+        # A UDP target that hung no longer read its messages. So it is asked to read one, which needs no answer.
+        self.by_reads = self.rule == findings_of.NOT_ANSWERING_RULE and end.get("unread_after") is True and source.transport == "udp"
         self.known_good = self._known_good()
         # Only a silence or a lost connection: a target that never answers would give the same.
         if self.is_check and any(frame.kind == record.RECV and frame.transferred for frame in own):
             self.known_good = []
         elif (self.is_check or self.rule == findings_of.NOT_ANSWERING_RULE) and not self.known_good:
-            raise NotReplayableError("no recorded message of that target had an answer, so a hang could not be told from silence")
+            raise NotReplayableError("that target got no message before its case, so there is none to ask a new target with" if self.by_reads
+                                     else "no recorded message of that target had an answer, so a hang could not be told from silence")
         # Whether there is anything to send besides the case.
         self.more = False
         for frame in source.frames(self.segment, self.begin, self.case_first - 1):
@@ -342,7 +349,8 @@ class Plan:
         return self._source.frames(self.segment, first, self.last)
 
     def _known_good(self) -> list[record.Frame]:
-        """The first connection that had an answer, with what its case did before it, to ask a target whether it still answers."""
+        """The first connection that had an answer, or got a message at all (by_reads), with what its case did before it, to ask a
+        target whether it still answers."""
         kept: list[record.Frame] = []
         case, size, answered = 0, 0, False
         for frame in self._source.frames(self.segment, self.begin, self.case_first - 1):
@@ -353,7 +361,7 @@ class Plan:
             if frame.kind in _PLAYED and size <= KNOWN_GOOD_BYTES:
                 kept.append(frame)
                 size += frame.size
-            answered = answered or (frame.kind == record.RECV and frame.transferred > 0)
+            answered = answered or (frame.kind == record.RECV and frame.transferred > 0) or (self.by_reads and frame.kind == record.SEND)
             if answered and frame.kind == record.CLOSE and size <= KNOWN_GOOD_BYTES:
                 return kept
         return kept if answered and size <= KNOWN_GOOD_BYTES else []
@@ -379,16 +387,19 @@ class Side:
 
 
 class Link:
-    """A connection of the replay. TCP can cut an answer anywhere, so only the bytes of a whole connection are compared."""
+    """A connection of the replay. TCP and TLS can cut an answer anywhere, so only the bytes of a whole connection are compared."""
 
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
         self.due = self.got = 0  # bytes that the campaign had by now, and bytes that came
+        self.fresh = True  # it got no message yet
         self.compared: tuple[Side, Side] | None = None
 
     def closed_by_peer(self, seconds: float) -> bool:
         """Whether the target has closed it, also behind bytes that nobody read. The first message after that can still be
-        sent, but nobody gets it."""
+        sent, but nobody gets it. UDP has no close."""
+        if self.sock.type == socket.SOCK_DGRAM:
+            return False
         events = select.poll()
         events.register(self.sock, select.POLLRDHUP)
         return bool(events.poll(seconds * 1000))
@@ -397,7 +408,9 @@ class Link:
 class Player:
     """Sends recorded traffic to one target and notes what comes back."""
 
-    def __init__(self, port: int, ended: Callable[[], bool], stopping: Callable[[], bool], *, recorded_pace: bool = False) -> None:
+    def __init__(self, port: int, ended: Callable[[], bool], stopping: Callable[[], bool], *, recorded_pace: bool = False,
+                 transport: transport_of.Transport = transport_of.TCP) -> None:
+        self._transport = transport
         self._port, self._ended, self._stopping, self._paced = port, ended, stopping, recorded_pace
         self._links: dict[int, Link] = {}
         # unsent: messages that the target cannot have got, because it had closed the connection. Whether it had in the campaign
@@ -413,7 +426,7 @@ class Player:
     def close(self) -> None:
         for link in self._links.values():
             with contextlib.suppress(OSError):
-                link.sock.close()
+                transport_of.hang_up(link.sock)
         self._links.clear()
 
     def compared(self) -> str:
@@ -451,9 +464,11 @@ class Player:
             self._read = _read_before(self._read, frame)
         self.finished = True
 
-    def _open(self, conn: int) -> bool:
+    def _open(self, conn: int, took: float = 0.0) -> bool:
+        """took: the seconds that the campaign needed for it."""
         try:
-            self._links[conn] = Link(socket.create_connection((watch.HOST, self._port), timeout=CONNECT_SECONDS))
+            self._links[conn] = Link(self._transport.connect(watch.HOST, self._port,
+                                                            self._transport.patience(max(CONNECT_SECONDS, SLOWER * took))))
         except OSError:
             deadline = time.monotonic() + END_AFTER_REFUSAL_SECONDS
             while not self._ended() and time.monotonic() < deadline:
@@ -465,7 +480,7 @@ class Player:
     def _step(self, frame: record.Frame, of_case: bool, can_be_cause: bool, wait: bool) -> bool:
         """Play one record. False when the target takes no more connections."""
         if frame.kind == record.OPEN:
-            return self._open(frame.conn)
+            return self._open(frame.conn, frame.elapsed_us / 1e6)
         if frame.conn not in self._links:  # it was opened before the first record that is played
             if frame.kind != record.SEND:
                 return True
@@ -473,7 +488,7 @@ class Player:
                 return False
         link = self._links[frame.conn]
         if frame.kind == record.CLOSE:
-            self._links.pop(frame.conn).sock.close()
+            transport_of.hang_up(self._links.pop(frame.conn).sock)
             return True
         failed = frame.kind == record.IO_ERROR
         operation = str(frame.info().get("operation")) if failed else ""
@@ -488,12 +503,18 @@ class Player:
             self._receive(link, frame, failed, sides)
             return True
         body = frame.body().partition(b"\n")[2] if failed else frame.body()
+        udp = self._transport.name == "udp"
+        if udp and (link.fresh or self._read):
+            self.wait_until_read()  # the campaign did too, before each case
+        link.fresh = False
         began = time.monotonic()
         lost = link.closed_by_peer(CLOSE_AFTER_SECONDS if wait else 0)
         self._held += time.monotonic() - began
         try:
             link.sock.settimeout(CONNECT_SECONDS)
             link.sock.sendall(body)
+            if udp and transport_of.refused(link.sock, self._port, True):
+                raise ConnectionRefusedError("the datagram was refused")
             self.sent += 1
             self.cause_sent += can_be_cause and not lost
         except OSError:
@@ -503,6 +524,10 @@ class Player:
         self.unsent += lost
         self.unsent_of_case += lost and of_case and not failed  # else it did not work in the campaign either
         return True
+
+    def wait_until_read(self, seconds: float = transport_of.READ_SECONDS) -> bool:
+        """Whether a UDP target read all that it got."""
+        return transport_of.wait_until_read(self._port, seconds, lambda: self._stopping() or self._ended())
 
     def _receive(self, link: Link, frame: record.Frame, failed: bool, sides: tuple[Side, Side] | None) -> None:
         """Read until this connection has as many bytes as the campaign had then, or as long as it had waited."""
@@ -540,7 +565,9 @@ class Player:
 class Replay:
     """All attempts of one job."""
 
-    def __init__(self, client: watch.TargetClient, source: SourceJob, args: Any, runner_dir: Path, raw: Path, stopping: Callable[[], bool]) -> None:
+    def __init__(self, client: watch.TargetClient, source: SourceJob, args: Any, runner_dir: Path, raw: Path, stopping: Callable[[], bool],
+                 transport: transport_of.Transport = transport_of.TCP) -> None:
+        self._transport = transport
         self._client, self._source, self._args, self._runner, self._raw = client, source, args, runner_dir, raw
         self._stopping = stopping
         self.attempts = self.controls = 0
@@ -549,7 +576,7 @@ class Replay:
         # What targets did without any traffic, and whether they then answered a message: each with the seconds that it had.
         self._idle: list[tuple[float, dict[str, Any], dict[str, float]]] = []
         self._failed_after: dict[str, float] = {}
-        self._answering: dict[int, list[tuple[float, bool]]] = {}
+        self._answering: dict[tuple[int, int, bool], list[tuple[float, bool]]] = {}
         # For each state check, how long each target without traffic was watched before it gave the same answer again.
         self._kept: dict[str, list[float]] = {}
 
@@ -699,7 +726,8 @@ class Replay:
             nonlocal player, silent, seconds, state
             began = time.monotonic()
             known = self._prepared(plan) if plan.state is not None else ()
-            player = Player(self._args.port, ended, self._stopping, recorded_pace=self._args.pace == "recorded")
+            player = Player(self._args.port, ended, self._stopping, recorded_pace=self._args.pace == "recorded",
+                            transport=self._transport)
             try:
                 player.play(plan.frames(scope), plan.first, plan.cause, plan.waits)
                 plan.check_records()  # a file that is gone is skipped
@@ -707,7 +735,7 @@ class Replay:
                     player.unreachable = player.unreachable or not self._connects()
                 if plan.rule == findings_of.NOT_ANSWERING_RULE and (player.finished or player.unreachable) and not ended():
                     player.close()  # a server can serve one connection at a time
-                    if not self._answers(plan.known_good, ended):
+                    if not self._answers(plan, ended):
                         self._client.check_end(self._stopping)  # the engine can say late that it died
                         silent = not ended()
                 if not silent:
@@ -734,14 +762,15 @@ class Replay:
         """What a new target answers to the state check before any traffic."""
         assert plan.state is not None
         try:
-            return state_of.baseline(plan.state, self._args.port, plan.state_seconds)[1]
+            return state_of.baseline(plan.state, self._args.port, plan.state_seconds, transport=self._transport)[1]
         except state_of.UnusableError as exc:
             raise NotReplayableError(f"its state check cannot be asked: {exc}") from exc
 
     def _state_of(self, plan: Plan, known: state_of.Answer, ended: Callable[[], bool]) -> str:
         """What the state check says now: the start of a rule ID, "unreachable", or empty when the answer is right."""
         assert plan.state is not None
-        said, _got, wrong = state_of.differs(plan.state, self._args.port, plan.state_seconds, known, stop=self._stopping)
+        said, _got, wrong = state_of.differs(plan.state, self._args.port, plan.state_seconds, known, stop=self._stopping,
+                                             transport=self._transport)
         if said == state_of.SAME or wrong <= len(state_of.PAUSES):
             return ""
         self._client.check_end(self._stopping)  # the engine can say late that it died
@@ -769,7 +798,7 @@ class Replay:
         def _step(ended: Callable[[], bool]) -> None:
             nonlocal found
             known, case = self._prepared(plan), None  # type: state_of.Answer, dict[str, Any] | None
-            player = Player(self._args.port, ended, self._stopping)
+            player = Player(self._args.port, ended, self._stopping, transport=self._transport)
             try:
                 for index, group in itertools.groupby(plan.frames(scope), lambda frame: frame.case):
                     frames = list(group)
@@ -794,18 +823,19 @@ class Replay:
 
     def _connects(self) -> bool:
         try:
-            socket.create_connection((watch.HOST, self._args.port), timeout=CONNECT_SECONDS).close()
+            # A handshake can be slow. A port that is closed says so at once.
+            self._transport.check(watch.HOST, self._args.port, 5 * CONNECT_SECONDS)
         except OSError:
             return False
         return True
 
-    def _answers(self, known_good: list[record.Frame], ended: Callable[[], bool]) -> bool:
-        """Whether a target answers a message that one like it answered in the campaign."""
+    def _answers(self, plan: Plan, ended: Callable[[], bool]) -> bool:
+        """Whether a target answers a message that one like it answered in the campaign, or for by_reads: reads it."""
         for _ in range(KNOWN_GOOD_TRIES):
-            probe = Player(self._args.port, ended, self._stopping)
+            probe = Player(self._args.port, ended, self._stopping, transport=self._transport)
             try:
-                probe.play(iter(known_good))
-                if probe.answers:
+                probe.play(iter(plan.known_good))
+                if probe.answers or (plan.by_reads and probe.sent and probe.wait_until_read(ANSWER_SECONDS)):
                     return True
             finally:
                 probe.close()
@@ -863,13 +893,14 @@ class Replay:
         if plan.is_check or plan.rule == findings_of.NOT_ANSWERING_RULE:
             if not plan.known_good:
                 return ""
-            seen = self._answering.setdefault(plan.known_good[0].seq + (plan.segment << 40), [])
+            seen = self._answering.setdefault((plan.segment, plan.known_good[0].seq, plan.by_reads), [])
             while True:
                 if not all(answered for seconds, answered in seen if seconds <= need):  # after more time it can have failed later
-                    return "a new target does not answer a message that the one of the campaign answered, so its silence says nothing"
+                    return (f"a new target does not {'read' if plan.by_reads else 'answer'} a message that the one of the campaign "
+                            f"{'read' if plan.by_reads else 'answered'}, so its silence says nothing")
                 if sum(answered and seconds >= need for seconds, answered in seen) >= wanted:
                     return ""
-                answered = self._new_target_answers(plan.known_good, need)
+                answered = self._new_target_answers(plan, need)
                 if answered is None:
                     return "no control"
                 seen.append((need, answered))
@@ -914,13 +945,13 @@ class Replay:
             return plan.rule.removeprefix(findings_of.LOG_RULE) in idle["target_log"]
         return bool(idle["ended"]) if plan.rule == findings_of.UNREACHABLE_RULE else idle["ended"] == plan.rule
 
-    def _new_target_answers(self, known_good: list[record.Frame], seconds: float) -> bool | None:
+    def _new_target_answers(self, plan: Plan, seconds: float) -> bool | None:
         answers = False
 
         def _ask(ended: Callable[[], bool]) -> None:
             nonlocal answers
             self._settle(ended, seconds)
-            answers = self._answers(known_good, ended)
+            answers = self._answers(plan, ended)
 
         self.controls += 1
         return answers if self._with_target(_ask) is not None else None
@@ -993,7 +1024,8 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
                                    "summary": {name: 0 for name in ("total", "critical", "high", "medium", "low", "info")}}
     cancel = threading.Event()
     before = {number: signal.signal(number, lambda _signum, _frame: cancel.set()) for number in (signal.SIGTERM, signal.SIGINT)}
-    client = watch.TargetClient(args.target_container)
+    transport = transport_of.Transport(args.transport, args.tls_server_name)
+    client = watch.TargetClient(args.target_container, transport)
     deadline, next_beat = beats.started + args.timeout, 0.0
     results: list[dict[str, Any]] = []
 
@@ -1014,10 +1046,12 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
             validate(args)
             writer = sarif_writer()
             source = SourceJob(args.from_job, args.from_state_dir)
+            if source.transport != transport.name:
+                raise qa_tools.QAToolError("REPLAY_SOURCE_INVALID", "The host command and the job do not name the same transport")
             todo = chosen(source.findings, args.finding)
             if not todo:
                 raise qa_tools.QAToolError("REPLAY_NO_FINDINGS", f"Job {findings_of.plain_text(source.job_id, 200)} has no finding to replay")
-            replay = Replay(client, source, args, args.target_container / handshake.RUNNER_DIR, raw, _stopping)
+            replay = Replay(client, source, args, args.target_container / handshake.RUNNER_DIR, raw, _stopping, transport)
             for finding in todo:
                 results.append(replay.finding(finding))
             now_over = time.monotonic() >= deadline
@@ -1025,7 +1059,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
             stop = "cancelled" if cancel.is_set() else "completed"
             result = {
                 "schema_version": qa_tools.SCHEMA_VERSION, "job_id": args.job_id, "source_job_id": source.job_id, "protocol": source.protocol,
-                "target_port": args.port, "attempts_wanted": args.attempts, "settle_seconds": args.settle_seconds, "pace": args.pace,
+                "target_port": args.port, "transport": transport.name, "attempts_wanted": args.attempts, "settle_seconds": args.settle_seconds, "pace": args.pace,
                 # Not reproduced on another image can mean that the bug is fixed there.
                 "same_image": target["image_id"] == source.target.get("image_id"),
                 "same_options": target["options_sha256"] == source.target.get("options_sha256"),

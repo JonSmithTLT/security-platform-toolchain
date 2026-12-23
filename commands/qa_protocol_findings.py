@@ -190,6 +190,7 @@ def checked_end(value: Any) -> dict[str, Any]:
 
     start: the number of the container's start. first_case, last_case: the cases that can be the cause. last_name: the
     name of the last one. answered: whether this target ever answered. exit_code: None when it still ran.
+    unread_after: only for UDP, true when the target did not read all that came after first_case.
     For a state check also: untouched, what a new target answered, untouched_seconds, for how long that was watched, age_seconds,
     how old the target was, and also, the other checks that it answered wrongly.
     """
@@ -197,6 +198,7 @@ def checked_end(value: Any) -> dict[str, Any]:
             and value.get("basis") in END_BASES and value.get("clean_start") in START_STATES
             and all(_is_count(value.get(name)) for name in ("start", "first_case", "last_case", "cases_since_start"))
             and isinstance(value.get("last_name"), str) and isinstance(value.get("answered"), bool)
+            and value.get("unread_after", True) is True
             and (value.get("exit_code", "") is None or _is_count(value["exit_code"]))):
         raise ValueError("the end of a target is malformed")
     if value["rule_id"].startswith(STATE_RULES) != (value["basis"] == "since_check"):
@@ -525,6 +527,9 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
         cause = ("The cause is this case or an earlier one, because a late effect looks the same."
                  if end["answered"] else
                  "The target had not answered since it started, so an earlier case can be the cause as well.")
+    elif end.get("unread_after"):
+        cause = (f"The target read {first}, but not all messages after it, up to {last}. The cause is likely {first} or a case "
+                 "just before or after it.")
     elif end["basis"] == "silent":
         cause = (f"The last answers came before {first}, and the target got messages up to {last}. The cause is likely "
                  f"{first} or the case before it.")

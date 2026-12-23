@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import socket
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -20,6 +19,7 @@ import qa_protocol_hangs
 import qa_protocol_record
 import qa_protocol_state
 import qa_tools
+from qa_protocol_transport import TCP, Transport, UdpReads
 
 HOST = "127.0.0.1"
 # A reset takes about a second. This is for an engine that hangs: the session ends then.
@@ -78,7 +78,8 @@ def listens(port: int) -> bool:
 class TargetClient:
     """Speaks with the host command through its private directory."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, transport: Transport = TCP) -> None:
+        self.transport = transport
         self._runner = directory / handshake.RUNNER_DIR
         self._request = directory / handshake.FUZZER_DIR / handshake.REQUEST_NAME
         self._times = directory / handshake.FUZZER_DIR / handshake.TIMES_NAME
@@ -143,7 +144,7 @@ class TargetClient:
                 return {
                     "state": container["start_state"],
                     "reason": "container_started_by_spt" if clean else "container_with_kept_data",
-                    "port": port, "at": at, "target_sha256": "", "probes": [{"purpose": "ready", "at": at}],
+                    "port": port, "at": at, "target_sha256": "", "probes": self.transport.probes(at),
                     "container_start": state["start"],
                 }
             if cancelled():
@@ -158,7 +159,8 @@ class TargetClient:
         self._ask("check", "not_answering", RESET_LIMIT_SECONDS, cancelled)
 
     def _wait_for_port(self, state: dict[str, Any], port: int, settle: float, cancelled: Callable[[], bool]) -> str:
-        """Empty once this start of the target accepts connections, else why it does not."""
+        """Empty once this start of the target can be reached, else why it cannot."""
+        what = f"{'UDP ' if self.transport.name == 'udp' else ''}port {port}"
         start, limit = state["start"], state["container"]["settings"]["ready_seconds"]
         deadline, answered = time.monotonic() + limit, 0.0
         while not cancelled():
@@ -167,18 +169,21 @@ class TargetClient:
                 self.check_runner()  # it can be the host command that failed
                 end = state["end"] or {}
                 return (f"it ended with exit code {end.get('exit_code', 'unknown')} "
-                        + ("after a connection without data" if answered else f"before port {port} answered")
+                        + (("after its port was open" if self.transport.name == "udp" else "after a connection without data") if answered
+                           else f"before {what} {'was open' if self.transport.name == 'udp' else 'answered'}")
                         + (f" ({end['note']})" if end.get("note") else ""))
             if answered and now >= answered + settle:
                 return ""
             if not answered:
                 try:
-                    socket.create_connection((HOST, port), timeout=0.25).close()
+                    self.transport.check(HOST, port, 0.25)
                     answered = time.monotonic()
                     continue
-                except OSError:
+                except OSError as exc:
                     if now >= deadline:
-                        return f"it runs, but port {port} did not answer within {limit} s (--target-ready-seconds)"
+                        hint = self.transport.problem(exc, port)
+                        return (f"it runs, but {what} {'was not open' if self.transport.name == 'udp' else 'did not answer'} within {limit} s "
+                                "(--target-ready-seconds)" + (f": {hint}" if hint else ""))
             time.sleep(0.1 if not answered else POLL_SECONDS)
         return "cancelled"
 
@@ -313,6 +318,8 @@ class TargetWatch:
         self._idle_ends = 0
         self._look = 0.0
         self._sending, self._sent_at = False, 0.0
+        # What a UDP target reads. Its silence says nothing, because many servers drop a wrong message without a word.
+        self._reads = UdpReads(port) if client.transport.name == "udp" else None
         # Whether any target of this session answered. After a hang, the next value often hangs the new target at once.
         # Whether a target of this job ever answered: anything, and a case.
         self._answers = self._cases_answered = False
@@ -349,8 +356,14 @@ class TargetWatch:
         # The last answered case, and each case since then with the port of its connection.
         self._answered_case: tuple[int, str] | None = None
         self._silent: list[tuple[int, str, int]] = []
+        self._handshakes = 0  # TLS connections since then that did not come about
+        if self._reads is not None:
+            self._reads.new_target()
         # A case failed, so its state is worth a look. Or: it answers nothing at all, which the silence rule decides.
         self._suspect = self._mute = False
+        # Of a UDP target: it is only _mute because it did not read a state check. The last read case that hangs knows of.
+        self._unread_check = False
+        self._followed: tuple[int, str] | None = None
         # The client's ports of SPT's own connections from before the last answer.
         self._old_ports: set[int] = set()
         # It is damaged and counted, and only waits for its replacement.
@@ -381,6 +394,8 @@ class TargetWatch:
         session = self._session
         session._fuzz_current_case = self._around_case(session._fuzz_current_case)
         session.transmit_fuzz = self._around_send(session.transmit_fuzz)
+        if self._reads is not None:
+            session.transmit_normal = self._around_lead(session.transmit_normal)
         session._check_for_passively_detected_failures = self._around_check(session._check_for_passively_detected_failures)
         session._restart_target = self._around_restart(session._restart_target)
         self._tracker.watch = self
@@ -388,6 +403,8 @@ class TargetWatch:
     # ---- what the case logger tells ----
 
     def sent(self) -> None:
+        if self._reads is not None:
+            self._reads.sent((self._tracker.current_index or 0, self._tracker.current_name))
         if not self._sending:
             return  # a message that only leads to the changed one
         case = (self._tracker.current_index or 0, self._tracker.current_name)
@@ -399,7 +416,7 @@ class TargetWatch:
             port = self._client_port()
             for own in (qa_protocol_state.OWN_PORTS, self._old_ports):
                 own.discard(port)  # the kernel gives a port again
-            if self.hangs is not None and len(self._silent) < MAX_SILENT_PORTS:
+            if self.hangs is not None and self._reads is None and len(self._silent) < MAX_SILENT_PORTS:
                 self._silent.append((*case, port))
         self._idle_ends = 0
         self._first, self._last = self._first or case, case
@@ -419,7 +436,7 @@ class TargetWatch:
 
     def answered(self) -> None:
         case = (self._tracker.current_index or 0, self._tracker.current_name)
-        if self.hangs is not None and self._answered_case != case:
+        if self.hangs is not None and self._reads is None and self._answered_case != case:
             if self._answered_case is not None and (self._unanswered is None or self._unanswered[0][0] == case[0]):
                 self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
             self.hangs.answered(qa_protocol_findings.changed_values(case[1]))
@@ -443,6 +460,7 @@ class TargetWatch:
 
     def _heard(self) -> None:
         """The target answered, so no case until now hung it."""
+        self._handshakes = 0
         self._answers = self._answered_ever = True
         self._mute = False
         self._old_ports |= qa_protocol_state.OWN_PORTS
@@ -461,13 +479,14 @@ class TargetWatch:
                 if now >= self._look:
                     self._client.check_runner()
                     self._look = now + 1
+                self._follow()  # before a state check is sent, which would hide what was read
                 if self.checks is not None and not self._ended and not self._mute and not self._leaving:
                     self._ask(self.checks.due(self._suspect))
                     now, before = time.monotonic(), now
                     self._asking = min(self._asking + now - before, now - self._last_byte)
-                silence = self._settings["silence_seconds"]
-                if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
-                        and now - self._last_byte - self._asking >= silence and (self._cases_answered or not self._lives()) and not self._stopping()):
+                # Of a UDP target that does not read, a state check knows more than that its cases had answers once.
+                if (not self._ended and self._silence(now) and ((self._cases_answered and self._reads is None) or not self._lives())
+                        and not self._stopping()):
                     self._late += 1
                     if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
                         self._hangs_in_row = 0
@@ -493,8 +512,45 @@ class TargetWatch:
 
         return _case
 
+    def _silence(self, now: float) -> bool:
+        """Whether the target has been silent for so long that it hangs."""
+        silence = self._settings["silence_seconds"]
+        if self._reads is None:
+            return bool(silence and self._answers and self._silent_cases >= SILENT_CASES
+                        and now - self._last_byte - self._asking >= silence)
+        if self._last is None:
+            return False
+        self._follow()
+        return bool(silence) and self._reads.hangs(silence, SILENT_CASES)
+
+    def _follow(self) -> None:
+        """Give a UDP target the time to read its last message, and note what it has read."""
+        reads = self._reads
+        if reads is None or self._last is None or self._ended:
+            return
+        reads.wait(self._stopping)
+        self._last_byte = max(self._last_byte, reads.at)
+        if not reads.stuck:
+            self._late = 0
+            if self._unread_check:
+                self._mute = self._unread_check = False
+        read, before = reads.read, self._followed
+        if self.hangs is not None and read is not None and read != before:
+            # It went on to read the next case, so the one before did not hang it. For TCP, answers say this.
+            if before is not None:
+                self.hangs.clear(qa_protocol_findings.changed_values(before[1]))
+            self.hangs.answered(qa_protocol_findings.changed_values(read[1]))
+            self._answered_since += 1
+            self._followed = read
+
+    def _closed(self) -> bool:
+        """Whether nothing has the target's port open. Sends nothing."""
+        return not (listens(self._port) if self._reads is None else self._reads.look())
+
     def _around_send(self, send: Callable[..., Any]) -> Callable[..., Any]:
         def _send(*args: Any, **kwargs: Any) -> Any:
+            if self._reads is not None:
+                self._reads.look()  # the next message would hide that the one before was read
             self._sending, self._sent_at = True, time.monotonic()
             try:
                 return send(*args, **kwargs)
@@ -503,22 +559,32 @@ class TargetWatch:
 
         return _send
 
+    def _around_lead(self, send: Callable[..., Any]) -> Callable[..., Any]:
+        """Of the messages that only lead to the changed one, note what a UDP target read before each."""
+        def _send(*args: Any, **kwargs: Any) -> Any:
+            assert self._reads is not None
+            self._reads.look()
+            return send(*args, **kwargs)
+
+        return _send
+
     def _around_check(self, check: Callable[..., Any]) -> Callable[..., Any]:
         def _check(target: Any, failure_already_detected: bool = False) -> Any:
-            # After a case without an answer: does the target still listen? Nothing is sent for this.
+            # After a case without an answer: is the target's port still open? Nothing is sent for this.
             if not self._ended and (failure_already_detected or self._unanswered is not None) and self._listener_gone():
                 self._count_exit(END_AFTER_LISTENER_SECONDS)
+            self._follow()  # before the script's own callbacks send something
             return check(target=target, failure_already_detected=failure_already_detected)
 
         return _check
 
     def _listener_gone(self) -> bool:
-        if not listens(self._port):
+        if self._closed():
             return True
         began = now = time.monotonic()
         while self._unanswered is not None and now - began < min(LISTENER_GONE_SECONDS, self._gone_budget):
             time.sleep(LISTENER_GONE_SECONDS / 20)
-            if not listens(self._port):
+            if self._closed():
                 return True
             now = time.monotonic()
         self._gone_budget -= now - began
@@ -533,10 +599,13 @@ class TargetWatch:
             if not self._ended:
                 self._count_exit(END_AFTER_REFUSAL_SECONDS if connecting and not stopping else 0.0)
             if not self._ended and connecting and not stopping:
+                self._handshakes += self._client.transport.name == "tls"
                 self._client.check_runner()
                 now = time.monotonic()
                 self._no_connect_since = self._no_connect_since or now
-                if now - self._no_connect_since >= NO_CONNECT_SECONDS:
+                # Of a TLS target that hangs, the connections that stay open tell which case did it, so enough are needed.
+                if now - self._no_connect_since >= NO_CONNECT_SECONDS and (
+                        self._client.transport.name != "tls" or self._handshakes >= qa_protocol_hangs.LEAST_OPEN - 1):
                     self._count_silence()
             if not self._ended:
                 restart(target)  # which only pauses, as without a target container
@@ -592,8 +661,18 @@ class TargetWatch:
     def _count(self, rule_id: str, exit_code: int | None) -> None:
         tracker, end, basis = self._tracker, self.seen(), "later"
         open_case = tracker.current_index if tracker.case_open else None
-        silent = self._unanswered if rule_id == qa_protocol_findings.NOT_ANSWERING_RULE else self._unproved
-        if silent is not None:
+        silent, reads = self._unanswered if rule_id == qa_protocol_findings.NOT_ANSWERING_RULE else self._unproved, self._reads
+        if reads is not None and reads.read is not None and reads.unread:
+            # What the target did not read cannot be the cause.
+            basis, end["first_case"], end["unread_after"] = "silent", reads.read[0], True
+        elif reads is not None and reads.read is not None and silent is not None:
+            last = silent[1]
+            if (reads.caught_up and not reads.waited) or reads.read == last:  # it read all that came before this one, answered or not
+                basis, end["first_case"] = "in_flight" if last[0] == open_case else "silent", last[0]
+            else:
+                # The finding also names the case before the first one, in which it can have been stuck after its answer.
+                basis, end["first_case"] = "silent", max(reads.read[0], silent[0][0])
+        elif silent is not None:
             first, last = silent[0][0], silent[1][0]
             if not self._answered_ever:
                 first = last  # without a single answer, a silence says nothing: only the open case can be meant
@@ -603,6 +682,10 @@ class TargetWatch:
                 basis = "silent"
             if basis != "later":
                 end["first_case"] = first
+        if reads is not None and reads.read is not None and reads.read[0] > end["last_case"]:
+            # It read a message that only leads to the changed one of a later case, so that case can have ended it too.
+            basis, end["first_case"] = "silent", min(end["first_case"], end["last_case"]) if silent is not None else reads.read[0]
+            end["last_case"], end["last_name"] = reads.read[0], reads.read[1][: tracker.NAME_CHARS]
         self._ended = "not_answering" if rule_id == qa_protocol_findings.NOT_ANSWERING_RULE else "target_died"
         self._idle_ends += not self._cases
         if self._ended == "not_answering" and self.hangs is not None:
@@ -617,6 +700,14 @@ class TargetWatch:
     def _blame(self) -> None:
         """Find the case where the target got stuck, and count it against the values that this case changed."""
         assert self.hangs is not None
+        if self._reads is not None:
+            # A server that closed its port gives no such sign.
+            if self._reads.stuck and self._reads.exact and self._reads.read is not None:
+                index, name = self._reads.read
+                self.hangs.blame(index, qa_protocol_findings.changed_values(name), None)
+            return
+        # A case whose handshake failed sent nothing, so it is not blamed, but its connection stays open like the others.
+        cases = [*((index, port) for index, _, port in self._silent), *[(0, 0)] * self._handshakes]
         still_open = qa_protocol_hangs.open_connections(self._port, PROC_NET)
         new = qa_protocol_state.OWN_PORTS.intersection(still_open)
         old = self._old_ports.intersection(still_open) - new  # the kernel gives a port again
@@ -627,7 +718,7 @@ class TargetWatch:
         of_cases = [port for port in still_open if port not in new and port not in old]
         # Only when the checks have no answer either. Else these are connections that the target closes late, or never.
         own = len(new) if self._mute else 0
-        stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent], of_cases, own)
+        stuck = qa_protocol_hangs.stuck_case(cases, of_cases, own)
         if stuck is not None:
             name = next(name for index, name, _ in self._silent if index == stuck)
             before = None
@@ -705,8 +796,11 @@ class TargetWatch:
         # A target without a listener is the matter of the next connect.
         wrong = {name: item for name, item in wrong.items() if item[0] == qa_protocol_state.CHANGED or (
             item[0] == qa_protocol_state.NO_ANSWER and not last)}
+        if self._reads is not None:  # a UDP target hangs only when it does not even read the question
+            quiet = self._reads.look() and self._reads.left > 0
         if quiet and not heard and self._settings["silence_seconds"] and not any(said == qa_protocol_state.CHANGED for said, _ in wrong.values()):
             self._mute = True  # it hangs, or seems to: that rule knows which case to blame
+            self._unread_check = self._reads is not None
             return
         if wrong:
             self._damaged(wrong, last)
@@ -778,6 +872,7 @@ class TargetWatch:
         """Ask all checks before the target is replaced or the session ends. Nothing else would tell of a hang then."""
         if self.checks is None or self._leaving:
             return
+        self._follow()  # a UDP target that was busy can have read all that it got since then
         if self._mute and not self._lives():  # it can have been busy when it was asked last
             hangs = True
         else:
