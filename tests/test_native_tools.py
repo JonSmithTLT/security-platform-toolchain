@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -64,12 +65,41 @@ def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
     assert find("gone.c", str(tmp_path / "lib"), "obj/c.gcda") is None
     # The project was built at another path.
     assert find("src/c.c", "/elsewhere/project", "obj/c.gcda") == "src/c.c"
+    (tmp_path.parent / "elsewhere").mkdir()
+    assert find("src/c.c", str(tmp_path.parent / "elsewhere"), "obj/c.gcda") == "src/c.c"
+    assert find("src/c.c", ".", "obj/c.gcda") == "src/c.c"  # -ffile-prefix-map
     # GCC 8 does not: a separate object folder, a recursive make, and a build folder with ../ paths.
     assert find("src/c.c", None, "obj/c.gcda") == "src/c.c"
     assert find("c.c", None, "lib/c.gcda") == "lib/c.c"
     assert find("../src/c.c", None, "build/c.gcda") == "src/c.c"
     assert find("gone.c", None, "build/c.gcda") is None
+    # A nearer file that is too short is another one.
+    (tmp_path / "c.c").write_text("int x;\n" * 9)
+    assert native_tools._find_covered_source("c.c", None, tmp_path / "lib/c.gcda", tmp_path, 9) == tmp_path / "c.c"
     assert find("outside.c", None, "build/c.gcda") is None
+
+
+def test_a_compile_database_of_another_path_is_not_used(tmp_path):
+    (tmp_path / "a.c").write_text("int a;\n")
+    database = tmp_path / "compile_commands.json"
+    for directory, file, expected in ((str(tmp_path), "a.c", True), ("/", str(tmp_path / "a.c"), True),
+                                      ("/elsewhere", "a.c", False), (str(tmp_path), "/etc/passwd", False)):
+        database.write_text(json.dumps([{"directory": directory, "file": file, "arguments": ["cc", file]}]))
+        assert native_tools._names_a_source(tmp_path, tmp_path) is expected
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a user who is not root")
+def test_a_folder_that_cannot_be_read_is_an_error(tmp_path):
+    (tmp_path / "locked").mkdir(mode=0)
+    try:
+        with pytest.raises(PermissionError):
+            native_tools._collect_source_files(tmp_path)
+        with pytest.raises(PermissionError), (tmp_path / "log").open("w") as log:
+            native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
+        absolute = str(tmp_path / "locked/a.h")
+        assert native_tools._find_covered_source(absolute, None, tmp_path / "a.gcda", tmp_path) is None
+    finally:
+        (tmp_path / "locked").chmod(0o700)
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not shutil.which("gcc") or not shutil.which("gcov"),
@@ -222,7 +252,7 @@ def test_run_source_analysis_runs_clang_tidy_and_skips_build_dir(tmp_path, monke
     (src_root / "build").mkdir(parents=True)
     (src_root / "app.c").write_text("int main(void){return 0;}\n", encoding="utf-8")
     (src_root / "build/generated.c").write_text("int g(void){return 0;}\n", encoding="utf-8")
-    (src_root / "build/compile_commands.json").write_text("[]", encoding="utf-8")
+    (src_root / "build/compile_commands.json").write_text('[{"directory": "..", "file": "app.c"}]', encoding="utf-8")
     seen_tidy = []
     headers = Path("/opt/rh/gcc-toolset-16/root/usr/lib/gcc/x86_64-redhat-linux/16")
 

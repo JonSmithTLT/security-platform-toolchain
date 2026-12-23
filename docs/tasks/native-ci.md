@@ -359,7 +359,7 @@ They replace the retired Ubuntu images `c-cpp-analysis`, `coverage-tools` and
   folder where the compiler ran. GCC 8.5 does not record that folder, and a
   project can be mounted at another path than it was built at. Then the
   `.gcda` file's folder is tried first and then each one above it. If two of
-  them hold a file of that name, the nearest counts.
+  them hold a file of that name, the nearest that is long enough counts.
 - Sources that are gone or were built at another path are left out. The report
   counts them in `sources_not_found`, and `coverage.json` names them. For
   `collect-coverage`, build with the project at `/workspace` or with relative
@@ -369,7 +369,9 @@ They replace the retired Ubuntu images `c-cpp-analysis`, `coverage-tools` and
   configured default, the GCC 15 headers.
 - `analyze-source` reads the project in place, so that each file gets its own
   flags from `compile_commands.json`. It exits 1 when cppcheck or clang-tidy
-  fails, for example on a file that Clang cannot parse.
+  fails, for example on a file that Clang cannot parse, or when it may not read
+  a folder. A `compile_commands.json` that names no file in the project counts
+  as missing, because it was made at another path.
 - Standalone `analyze-source` treats a missing `compile_commands.json` as
   `completeness="incomplete"` (`status="error"`). A project without CMake
   can [record one](native-build.md#record-compile_commandsjson). Pass

@@ -41,10 +41,11 @@ def expand(arguments, directory, depth=0):
     """Replace @FILE with the arguments in the file, if it still exists."""
     result = []
     for argument in arguments:
-        if argument.startswith("@") and depth < 10:
+        path = os.path.join(directory, argument[1:])
+        # os.path.isfile also says no for a name that is too long. A pipe could be read only once.
+        if argument.startswith("@") and depth < 10 and os.path.isfile(path):
             try:
-                text = Path(directory, argument[1:]).read_text(encoding="utf-8", errors="surrogateescape")
-                inner = shlex.split(text)
+                inner = shlex.split(Path(path).read_text(encoding="utf-8", errors="surrogateescape"))
             except (OSError, ValueError):
                 result.append(argument)
                 continue

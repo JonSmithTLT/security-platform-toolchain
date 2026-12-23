@@ -468,7 +468,7 @@ docker run --rm --network=none --user "$(id -u):$(id -g)" -e JOB_ID=checks-1 \
 What changes:
 
 - `compile_commands.json` must have been made with the project at
-  `/workspace`, as in the old image.
+  `/workspace`, as in the old image. With other paths `analyze-source` fails.
 - Results are in `results/native-ci/` in place of `results/c-cpp-analysis/`
   and `results/coverage-tools/`. Each job needs an empty output folder.
 - `analyze-source` exits 1 when cppcheck or clang-tidy fails, for example on a

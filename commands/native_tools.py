@@ -136,6 +136,14 @@ def _is_excluded(path: Path, source_root: Path, exclude_dirs: tuple[Path, ...]) 
     return "build" in rel.parts
 
 
+def _walk_files(root: Path) -> list[Path]:
+    """List the files below root. A folder that cannot be read is an error, so that nothing is left out unseen."""
+    def fail(error):
+        raise error
+
+    return sorted(Path(folder, name) for folder, _, names in os.walk(root, onerror=fail) for name in names)
+
+
 def _collect_source_files(
     source_root: Path,
     *,
@@ -143,7 +151,7 @@ def _collect_source_files(
     limit: int = MAX_ANALYSIS_FILES,
 ) -> tuple[list[Path], int, bool]:
     all_files: list[Path] = []
-    for path in sorted(source_root.rglob("*")):
+    for path in _walk_files(source_root):
         if path.is_symlink() or not path.is_file():
             continue
         if _is_excluded(path, source_root, exclude_dirs):
@@ -209,6 +217,20 @@ def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> Pa
         if found.is_file() and not found.is_symlink():
             return found.parent
     return None
+
+
+def _names_a_source(db_dir: Path, source_root: Path) -> bool:
+    """Tell whether the compile database is of this folder, and not of one that was mounted elsewhere."""
+    root = source_root.resolve()
+    entries = json.loads((db_dir / "compile_commands.json").read_text(encoding="utf-8", errors="surrogateescape"))
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) and isinstance(entry.get("file"), str)
+                                                for entry in entries):
+        raise ValueError("compile_commands.json is not a compile database")
+    for entry in entries:
+        path = os.path.join(db_dir, str(entry.get("directory", "")), entry["file"])
+        if os.path.isfile(path) and Path(path).resolve().is_relative_to(root):
+            return True
+    return False
 
 
 def _count_clang_tidy_diagnostics(text: str) -> int:
@@ -282,6 +304,13 @@ def run_source_analysis(
 
         db_dir = _find_compile_commands(source_root, compile_db_dir)
         clang_tidy_status = "skipped_missing_compile_commands"
+        compile_commands = "missing" if db_dir is None else "present"
+        reason = "compile_commands.json not found"
+        if db_dir is not None and not _names_a_source(db_dir, source_root):
+            # clang-tidy would guess, and take the flags of a file with a similar name.
+            db_dir, compile_commands = None, "other_paths"
+            clang_tidy_status = "skipped_other_paths"
+            reason = f"compile_commands.json names no file in {source_root}; record it with the project at that path"
         clang_tidy_exit: int | None = None
         clang_tidy_count = 0
         completeness = "complete"
@@ -294,7 +323,7 @@ def run_source_analysis(
         if db_dir is None:
             completeness = "incomplete" if require_compile_commands else "partial"
             print(
-                f"compile_commands.json missing; clang-tidy skipped (completeness={completeness})",
+                f"{reason}; clang-tidy skipped (completeness={completeness})",
                 file=log,
                 flush=True,
             )
@@ -339,7 +368,7 @@ def run_source_analysis(
         "cppcheck": "ran" if cpp_exit == 0 else f"exit_{cpp_exit}",
         "cppcheck_exit_code": cpp_exit,
         "cppcheck_findings": len(findings),
-        "compile_commands": "present" if db_dir is not None else "missing",
+        "compile_commands": compile_commands,
         "clang_tidy": clang_tidy_status,
         "clang_tidy_exit_code": clang_tidy_exit,
         "clang_tidy_diagnostics": clang_tidy_count,
@@ -350,7 +379,7 @@ def run_source_analysis(
         raise ValueError(f"cppcheck failed with exit code {cpp_exit}")
     if db_dir is None and require_compile_commands:
         raise AnalysisIncompleteError(
-            "compile_commands.json not found; pass --allow-missing-compile-commands for cppcheck-only analysis"
+            f"{reason}; pass --allow-missing-compile-commands for cppcheck-only analysis"
         )
     if clang_tidy_exit is not None and clang_tidy_exit != 0:
         raise ValueError(f"clang-tidy failed with exit code {clang_tidy_exit}")
@@ -380,17 +409,25 @@ def parse_gcov(data: bytes, compressed: bool) -> tuple[str | None, dict[str, dic
     return None, files
 
 
-def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Path) -> Path | None:
+def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Path, last_line: int = 1) -> Path | None:
     """Find a source as the compiler named it. root is the resolved source root."""
-    if os.path.isabs(name) or directory is not None and os.path.isdir(directory):
-        path = Path(directory or "/", name)
-        return path.resolve() if path.is_file() else None
-    # GCC 8 does not record where it ran, and the project may have moved since. Make usually runs it in the object's folder or in one above it.
+    # os.path.isfile also says no for a path that this user may not read, such as one in /root.
+    if os.path.isabs(name):
+        return Path(name).resolve() if os.path.isfile(name) else None
+    if directory is not None and os.path.isabs(directory):
+        if os.path.isfile(os.path.join(directory, name)):
+            return Path(directory, name).resolve()
+        if os.path.isdir(directory) and Path(directory).resolve().is_relative_to(root):
+            return None
+    # GCC 8 does not record where it ran, and the project may have moved since. Make usually runs the
+    # compiler in the object's folder or in one above it. A file with too few lines is another one.
     for folder in gcda.resolve().parents:
         if not folder.is_relative_to(root):
             break
-        if (folder / name).is_file():
-            return (folder / name).resolve()
+        if os.path.isfile(folder / name):
+            with (folder / name).open("rb") as handle:
+                if sum(1 for _ in handle) >= last_line:
+                    return (folder / name).resolve()
     return None
 
 
@@ -511,10 +548,7 @@ def _write_cobertura(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
 
 def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, log) -> dict:
     raw_dir.mkdir(parents=True, exist_ok=True)
-    gcda_files = sorted(
-        p for p in search_root.rglob("*.gcda")
-        if p.is_file() and not p.is_symlink()
-    )
+    gcda_files = [p for p in _walk_files(search_root) if p.suffix == ".gcda" and p.is_file() and not p.is_symlink()]
     if not gcda_files:
         raise CoverageMissingError("no .gcda coverage measurements found; enable --coverage instrumentation")
 
@@ -556,7 +590,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
                 for name, line_map in files.items():
                     if not line_map or name.startswith(("/usr/", "<")):
                         continue
-                    found = _find_covered_source(name, directory, gcda, resolved_root)
+                    found = _find_covered_source(name, directory, gcda, resolved_root, max(line_map))
                     if found is None:
                         not_found.add(name.encode("utf-8", "replace").decode())
                         continue

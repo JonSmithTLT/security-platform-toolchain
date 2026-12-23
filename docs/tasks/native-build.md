@@ -116,8 +116,8 @@ and the [source census](source-census.md) read it. The build runs as usual and i
 succeeds and the file cannot be written is it 1.
 
 - The file holds the paths of the build. [`analyze-source`](native-ci.md#analysis-coverage-and-fixture-packaging) reads
-  the project at `/workspace`, so for it, record with `-v "$PWD:/workspace" -w /workspace`. With other paths clang-tidy
-  stops with an error.
+  the project at `/workspace`, so for it, record with `-v "$PWD:/workspace" -w /workspace`. It refuses
+  a file with other paths.
 - Only what the build compiles is recorded. After a build of a few changed files, `--append` keeps the other entries.
   If nothing was compiled, the old file stays and a note says so.
 - It sees `gcc`, `cc`, `clang` and their C++ forms, also with a full path, a prefix such as `arm-none-eabi-` or a

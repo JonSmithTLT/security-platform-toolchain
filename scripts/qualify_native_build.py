@@ -472,6 +472,19 @@ def check_make_project(runner):
             reports[job] = json.loads(done.stdout.splitlines()[-1])
         require(reports["analyze-source"]["analysis"]["clang_tidy"] == "ran", "clang-tidy did not run")
         coverage = reports["collect-coverage"]["coverage"]
+        done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/mnt:Z", "-w", "/mnt",
+                                       "-e", f"CC={compiler}"], "build", "--", "bash", "-c",
+                                "rm -r obj compile_commands.json; mkdir obj; record-compile-commands sh -e run.sh")
+        require_success(done, "the plain build at another path")
+        moved = {}
+        for job, code in (("analyze-source", 1), ("collect-coverage", 0)):
+            results = runner.project(f"plain-{name}-moved-{job}", DEVELOPER)
+            done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
+                                           "-v", f"{results}:/artifacts:Z", "-e", f"JOB_ID=moved-{job}"], job)
+            require(done.returncode == code, f"{job} of a moved project exited {done.returncode}: {done.stderr}")
+            moved[job] = json.loads(done.stdout.splitlines()[-1])
+        require("names no file in /workspace" in moved["analyze-source"]["message"], "wrong refusal of other paths")
+        require(moved["collect-coverage"]["coverage"] == coverage, "a moved project has other coverage")
         require((coverage["files"], coverage["lines_missed"], coverage["sources_not_found"]) == (3, 1, 0),
                 f"wrong coverage of the plain build: {coverage}")
 

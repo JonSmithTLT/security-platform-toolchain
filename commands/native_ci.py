@@ -274,7 +274,7 @@ def execute_collect_coverage(args, raw, log, report, result):
     cov = native_tools.collect_gcov_coverage(target, WORKSPACE, raw, log)
     report["coverage"] = result["coverage"] = cov
     report.update(status="success", exit_code=0, message="coverage collected" + (
-        f", without {cov['sources_not_found']} sources that were not found" if cov["sources_not_found"] else ""))
+        f"; sources not found: {cov['sources_not_found']}" if cov["sources_not_found"] else ""))
 
 
 def execute_package_fixture(args, raw, normalized, log, report, result):
