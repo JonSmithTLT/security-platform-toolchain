@@ -19,12 +19,9 @@ mkdir -p "${OUT_DIR}"
 PROBES=(
     "base|python|none|python3 --version"
     "python-runtime|jsonschema|none|python3 -c 'import importlib.metadata as m; print(m.version(\"jsonschema\"))'"
-    "semgrep|semgrep|none|semgrep --version"
-    "codeql|codeql|CODEQL_VERSION|codeql version"
     "scanners|syft|SYFT_VERSION|syft version"
     "scanners|grype|GRYPE_VERSION|grype version"
     "scanners|gitleaks|GITLEAKS_VERSION|gitleaks version"
-    "yara|yara|YARA_VERSION|yara --version"
     "scanners|osv-scanner|OSV_SCANNER_VERSION|osv-scanner --version"
 )
 

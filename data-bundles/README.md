@@ -22,9 +22,6 @@ data-bundles/
 │   ├── osv/
 │   ├── epss/
 │   ├── github-advisory-db/
-│   ├── yara-rules/
-│   ├── semgrep-rules/
-│   ├── codeql-packs/
 │   └── vendor-advisories/
 └── out/
     ├── spt-data-bundle-<TAG>.tar
@@ -90,7 +87,7 @@ The data bundle is optional. Import the image bundle by itself for image-only
 or fixture-based smoke tests. Import the data bundle when full offline
 vulnerability/intelligence coverage is required.
 
-Full data bundles may trigger AV/DLP because public advisory and rule datasets
+Full data bundles may trigger AV/DLP because public advisory datasets
 can include PoC strings, exploit commands, webshell snippets, suspicious
 indicators, and scanner fixtures. See `SECURITY_NOTES.md`.
 
@@ -120,9 +117,6 @@ scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/REA
 | OSV | Open source vulnerability database |
 | EPSS | Exploit prediction scores |
 | GitHub Advisory DB | Ecosystem advisories |
-| YARA rules | File and malware triage rules |
-| Semgrep rules | SAST rules |
-| CodeQL packs | CodeQL queries/packs |
 | Vendor advisories | Product-specific vulnerability intelligence |
 | Frontend npm cache | Offline Node/React/Vite dependency cache for the downstream web UI |
 | Grype database | Vulnerability database for `run-image-scanner`, fetched monthly |
@@ -132,18 +126,12 @@ notes with each dataset.
 
 ## Fetch Configuration
 
-Most public sources have default URLs. Organization-specific rule/advisory
+Most public sources have default URLs. Organization-specific advisory
 sources can be overridden through environment variables.
 
 | Variable | Purpose |
 |----------|---------|
 | `NVD_YEARS` | NVD feeds to fetch. Default: `modified recent`. Example: `2024 2025 modified recent` |
-| `YARA_RULES_REPO_URL` | Optional Git repo for approved YARA rules. If unset, fetches YARA Forge |
-| `YARA_FORGE_RULESET` | YARA Forge ruleset to fetch when `YARA_RULES_REPO_URL` is unset. Default: `extended` |
-| `SEMGREP_RULES_REPO_URL` | Semgrep rules repo. Default: `https://github.com/semgrep/semgrep-rules.git` |
-| `CODEQL_PACKS` | CodeQL packs to download with `codeql pack download`. Default: `codeql/cpp-queries codeql/python-queries codeql/rust-queries` |
-| `CODEQL_IMAGE` | CodeQL image used for pack downloads. Default: `$REGISTRY/spt-codeql:$TAG` |
-| `CODEQL_USE_DOCKER` | Use Docker for CodeQL pack downloads when available. Default: `auto`; set `0` to force local `codeql` |
 | `OSV_FETCH_MODE` | OSV DB fetch mode. Default: `direct`; set `scanner` to use local `osv-scanner` |
 | `OSV_ECOSYSTEMS` | Optional comma-separated OSV ecosystems to fetch, for example `PyPI,npm`. Names can contain spaces, such as `Rocky Linux`. Default: all ecosystems from OSV |
 | `VENDOR_ADVISORY_URLS` | Space-separated vendor advisory URLs to fetch |
@@ -231,13 +219,6 @@ of the build context, and `data-check-freshness` skips hidden folders.
 On the offline side, import the folder with the image's `import-grype-db` and
 mount the result read-only at `/grype-db`. See
 [Check a build image for fixes offline](../docs/tasks/vulnerability-check.md).
-
-## Rule Defaults
-
-The default data fetch pulls YARA Forge Extended, public Semgrep rules, and CodeQL
-packs for C/C++, Python, and Rust. Override `YARA_RULES_REPO_URL`,
-`YARA_FORGE_RULESET`, `SEMGREP_RULES_REPO_URL`, or `CODEQL_PACKS` to use an
-organization-approved mirror or a narrower language set.
 
 ## Sanitized Bundles
 

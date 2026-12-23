@@ -141,7 +141,6 @@ Expected result:
   `INCLUDE_GITHUB_ADVISORY_DB=1` or `make data-fetch-full` is used.
 - The Grype database is present in `grype-db`. The functional smoke test and the
   release evidence need it, and it must be less than 90 days old.
-- YARA, Semgrep, and CodeQL data are present.
 
 ## 3. Build And Validate Images
 

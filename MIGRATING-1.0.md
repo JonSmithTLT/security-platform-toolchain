@@ -3,9 +3,9 @@
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, four images replaced by `qa-native`, three Ghidra
-images replaced by `ghidra-reader`, GitNexus's
-removal with no replacement, one scanners image in place of four, scanner and
-frontend images on Rocky Linux 8,
+images replaced by `ghidra-reader`, the removal of GitNexus and of the
+Semgrep, YARA, CodeQL and angr images with no replacement, one scanners
+image in place of four, scanner and frontend images on Rocky Linux 8,
 Python 3.12 in the images, wheels and file jobs, and the Ghidra reader's
 changed results. A file job is a command that runs on ordinary files with
 CPython 3.12 and the reporting wheels. It needs no container.
@@ -558,6 +558,39 @@ error that did not stop the program is one too. See
 
 ## Removed with no replacement
 
+### Semgrep, YARA, CodeQL and angr
+
+These images have no known users, so SPT no longer builds them.
+
+| v0.1.2 | 1.0 |
+|---|---|
+| `run-semgrep` in `spt-semgrep`, and the starter rules in `rules/semgrep/` | Removed |
+| `run-yara` in `spt-yara` | Removed |
+| `run-codeql` in `spt-codeql`, and the starter queries in `queries/codeql/` | Removed |
+| `run-symbolic` in `spt-symbolic`, which ran angr | Removed |
+| `make semgrep`, `make yara`, `make codeql` and `make symbolic`, and the Compose services | Removed |
+| `yara-rules/`, `semgrep-rules/` and `codeql-packs/` in data bundles, set with `YARA_*`, `SEMGREP_RULES_REPO_URL` and `CODEQL_*` | Removed. `make data-fetch` no longer fetches them |
+| The rule check in `make lint`, which needed Semgrep | Removed |
+
+If you still need one of them:
+
+- Run the tool outside SPT. To get its results in SPT's format, save the
+  report as `semgrep.json` or as SARIF and use `"${jobs[@]}" convert`. It
+  still reads both. See [convert saved
+  reports](docs/tasks/file-conversion.md).
+- For YARA from Python, `yara-python` is in the
+  `security-research-python` wheels.
+- The starter rules, queries and image recipes are in the
+  [v0.1.2 source](https://github.com/JonSmithTLT/security-platform-toolchain/tree/v0.1.2).
+- Delete the three rule folders from your own data folder. Nothing reads
+  them any more, but a new data bundle would still include them.
+
+If you installed components from a later build, the `report-directory`
+file job is now revision 8. `"${jobs[@]}" validate --smoke` no longer
+accepts `semgrep`, `yara` or `symbolic`.
+
+### GitNexus
+
 GitNexus is removed. Its licence is noncommercial, and the LadybugDB
 search extensions it needs can no longer be fetched. SPT has
 [no call graph](KNOWN_LIMITATIONS.md#no-call-graph).
@@ -581,8 +614,7 @@ Instead:
 Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
-components from a later build, `source-search` is now revision 6 and
-the `report-directory` file job is revision 7.
+components from a later build, `source-search` is now revision 6.
 
 ## Python 3.12
 
@@ -600,7 +632,6 @@ native images still call `python3.11`.
 |---|---|---|
 | Wheelhouse image | `spt-python-wheelhouse-py311`, CPython 3.11 wheels under `/wheelhouse/py311` | `spt-python-wheelhouse-py312`, CPython 3.12 wheels under `/wheelhouse/py312`. Wheels tagged `cp311-cp311` do not install on 3.12, and wheels tagged `cp312` do not install on 3.11 |
 | `python-runtime` image | CPython 3.11 on Ubuntu 24.04 | CPython 3.12 on Rocky Linux 8, from `spt-tools-base` |
-| `symbolic` image | CPython 3.11 on Ubuntu 24.04 | CPython 3.12 on Rocky Linux 8 |
 | `orjson` in the wheelhouse | In `api-future-fastapi`. Later builds from `main` also had it in `large-artifact-compression` and `security-parsers` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
 
 - **Change the names in your scripts.** The Make target is
@@ -610,9 +641,9 @@ native images still call `python3.11`.
   data folder any more, but a new data bundle would still include it.
 - **Check glibc on the target.** The wheels need glibc 2.28 or newer, such
   as Rocky Linux 8. The v0.1.2 wheels needed 2.17.
-- **Build your own images again** if they start from `python-runtime` or
-  `symbolic`. Python 3.12 has no `distutils` module, and `python-runtime`
-  no longer has `setuptools` or `wheel`. Use `dnf` in place of `apt-get`,
+- **Build your own images again** if they start from `python-runtime`.
+  Python 3.12 has no `distutils` module, and the image no longer has
+  `setuptools` or `wheel`. Use `dnf` in place of `apt-get`,
   with Rocky's package names. The Python packages are in `/opt/spt/python`,
   which is first on `PATH`. `/usr/bin/python3` does not have them.
 
@@ -665,7 +696,7 @@ finish running exports with the old image first.
 | `reporting` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `runtime-wheels`, `research-wheels`, `rag-wheels` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `saved-jobs` | Revision 4 or lower. Needs `reporting` 1 | Revision 5. Needs `reporting` 2 |
-| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 7, `documents` 4, the others 3) and needs `reporting` 2 |
+| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 8, `documents` 4, the others 3) and needs `reporting` 2 |
 | Base of the [offline Python parent](docs/tasks/offline-python-runtime.md) | Two inputs: the Ubuntu `spt-base` image and a Debian Python image | One input: the Rocky Linux 8 image `spt-tools-base` |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 

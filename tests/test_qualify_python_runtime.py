@@ -81,7 +81,7 @@ def test_only_complete_build_receipts_with_a_full_image_id(tmp_path, case):
 
 @pytest.mark.skipif(os.name != "posix", reason="Linux mount paths")
 @pytest.mark.parametrize("engine", ["docker", "podman"])
-def test_offline_default_jobs_and_explicit_hold(tmp_path, monkeypatch, capsys, engine):
+def test_offline_default_jobs(tmp_path, monkeypatch, capsys, engine):
     monkeypatch.setattr(os, "getuid", lambda: 2001, raising=False)
     monkeypatch.setattr(receiver, "check_runtime", lambda *args: {"pins": 1})
     scripts = []
@@ -94,36 +94,25 @@ def test_offline_default_jobs_and_explicit_hold(tmp_path, monkeypatch, capsys, e
 
     monkeypatch.setattr(subprocess, "run", run)
     output = tmp_path / "new"
-    args = arguments(output, engine) + ["--defer-symbolic"]
+    args = arguments(output, engine)
     assert receiver.main(args) == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary == json.loads((output / "qualification.json").read_text())
-    assert summary["status"] == "ok" and summary["symbolic"] == "legacy-hold"
-    assert "profile/symbolic" not in summary["checks"]
+    assert summary["status"] == "ok" and "profile/python-runtime" in summary["checks"]
     assert scripts == ["qualify_file_jobs.py"] and summary["checks"]["file-jobs"] == "passed"
     with pytest.raises(SystemExit):
         receiver.main(args)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Linux mount paths")
-def test_explicit_symbolic_scope_and_failure_stage(tmp_path, monkeypatch, capsys):
+def test_a_failed_check_records_its_stage(tmp_path, monkeypatch, capsys):
+    def check(*args):
+        raise ValueError("wrong Python or SSL")
+
     monkeypatch.setattr(os, "getuid", lambda: 2001, raising=False)
-    monkeypatch.setattr(receiver, "check_runtime", lambda engine, ref, digest, extra: {"extra": extra})
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
-    with pytest.raises(SystemExit):
-        receiver.main(arguments(tmp_path / "unset"))
-    assert not (tmp_path / "unset").exists()
-
-    def missing_input(argv, code):
-        assert argv[-3:] == ["-e", "TARGET_BINARY=", "f" * 64] and code == 1
-        return subprocess.CompletedProcess(argv, 1, b"", diagnostic)
-
-    monkeypatch.setattr(receiver, "run", missing_input)
-    for diagnostic, code in ((b"engine unavailable", 1), (b"TARGET_BINARY must be set", 0)):
-        assert receiver.main(arguments(tmp_path / str(code)) + ["--symbolic", "f" * 64]) == code
-        report = json.loads(capsys.readouterr().out)
-        assert report["checks"]["profile/symbolic"]["extra"] is True
-        if code:
-            assert report["stage"] == "symbolic-missing-input" and report["status"] == "error"
-        else:
-            assert report["symbolic"] == "imports-and-missing-input-only"
+    monkeypatch.setattr(receiver, "check_runtime", check)
+    assert receiver.main(arguments(tmp_path / "new")) == 1
+    summary = json.loads(capsys.readouterr().out)
+    assert summary == json.loads((tmp_path / "new/qualification.json").read_text())
+    assert summary["status"] == "error" and summary["error"] == "wrong Python or SSL"
+    assert summary["stage"] == "profile/python-runtime" and summary["checks"] == {}

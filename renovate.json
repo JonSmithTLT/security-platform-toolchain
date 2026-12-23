@@ -73,17 +73,6 @@
         "^images/.+/Dockerfile$"
       ],
       "matchStrings": [
-        "ARG CODEQL_VERSION=(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "github/codeql-action",
-      "datasourceTemplate": "github-releases"
-    },
-    {
-      "customType": "regex",
-      "fileMatch": [
-        "^images/.+/Dockerfile$"
-      ],
-      "matchStrings": [
         "ARG GITLEAKS_VERSION=(?<currentValue>\\S+)"
       ],
       "depNameTemplate": "gitleaks/gitleaks",

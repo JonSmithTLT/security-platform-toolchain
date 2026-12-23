@@ -193,11 +193,11 @@ ownership and SELinux support where applicable.
 ```bash
 python3.12 -I -B scripts/qualify_python_runtime.py --engine "$OFFLINE_ENGINE" \
     --build-receipt "$run/build.json" --profile-sha256 "$WHEEL_PROFILE_SHA256" \
-    --output "$run/qualification" --defer-symbolic
-jq '{status, stage, symbolic, jobs: (.checks | keys)}' "$run/qualification/qualification.json"
+    --output "$run/qualification"
+jq '{status, stage, jobs: (.checks | keys)}' "$run/qualification/qualification.json"
 ```
 
-Expect `status=ok`, `stage=complete` and `symbolic=legacy-hold`. Inspect
+Expect `status=ok` and `stage=complete`. Inspect
 `checks["profile/python-runtime"].installed_versions` for the complete
 interpreter inventory. The image must retain the core versions, imports,
 profile identity, FTS5 and default user. The harness checks the exit code
@@ -216,20 +216,6 @@ and the results of each job.
 
 The file jobs run inside the parent itself, from a read-only copy of
 their files in the checkout. See [file jobs](file-jobs.md).
-
-The other Make consumer, `symbolic`, installs more OS and Python packages
-on a connected builder. To check it, build it on this same parent:
-
-```bash
-"$OFFLINE_ENGINE" build -t localhost/spt-symbolic:batch1 \
-    --build-arg BASE_IMAGE="localhost/spt-python-runtime:$OFFLINE_TAG" \
-    -f images/symbolic/Dockerfile .
-```
-
-Then replace `--defer-symbolic` with `--symbolic ID`, using its full local ID
-without the `sha256:` prefix. This checks imports and the missing-input
-diagnostic only. The check refuses the image from `make symbolic`, because
-that image does not come from this staged parent.
 
 ## Recovery and extraction
 

@@ -3,7 +3,7 @@
 Repeatable Docker toolchain for offline security analysis. Build the images on a
 connected machine, export them as a bundle, then load and run them in an
 air-gapped network without internet access. The repo provides pinned images,
-wrappers, schemas, rules, queries, and examples so external tools emit
+wrappers, schemas, and examples so external tools emit
 consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 
 **Try a task** · [Check a job report](docs/tasks/file-validation.md)
@@ -82,23 +82,13 @@ security-platform-toolchain/
 │   ├── osv-scanner/            # run-osv-scanner: OSV dependency scanning
 │   ├── secrets/                # run-secrets: Gitleaks secret scanning
 │   ├── image-scanner/          # run-image-scanner: Grype image/filesystem scanning
-│   ├── yara/                   # YARA scanning
 │   ├── intel-ingest/           # worker for the export file job (image retired)
 │   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
 │   ├── diff-impact/            # worker for the diff file job (image retired)
 │   ├── ghidra-mcp/             # recipe of the Rocky 8 Ghidra reader (old image retired)
-│   ├── eval-runner/            # worker for the eval file job (image retired)
-│   ├── semgrep/                # Semgrep SAST
-│   ├── codeql/                 # CodeQL CLI
-│   └── symbolic/               # angr / KLEE symbolic execution
+│   └── eval-runner/            # worker for the eval file job (image retired)
 │
 ├── mcp-servers/                # setup and Compose file for the always-running MCP servers
-│
-├── rules/
-│   └── semgrep/                # security.yml — starter Semgrep rules
-│
-├── queries/
-│   └── codeql/                 # security-queries.ql + qlpack.yml
 │
 ├── examples/
 │   ├── jenkins/Jenkinsfile     # declarative pipeline
@@ -164,7 +154,7 @@ docker run --rm \
   -e JOB_ID=dev-001 \
   -v $(pwd):/workspace:ro \
   -v $(pwd)/artifacts:/artifacts \
-  registry.internal/security-platform/spt-semgrep:0.1.0
+  registry.internal/security-platform/spt-scanners:0.1.0 run-sbom
 ```
 
 ### Run the full stack with docker-compose
@@ -243,12 +233,12 @@ Smoke test levels:
 |--------|---------|
 | `make verify-offline` | Image-only startup check. Every image starts with Docker networking disabled. |
 | `make functional-smoke` | Selected offline jobs with small fixtures and output checks. |
-| `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV, YARA, Semgrep, CodeQL, and intel datasets. |
+| `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV and intel datasets. |
 | `make offline-egress-audit` | Optional observable-egress audit. Re-runs offline functional smoke and scans generated logs for outbound attempt indicators, then writes audit evidence under `artifacts/offline-egress-audit/<TAG>/`. |
 
 ### Create an offline data bundle
 
-Stage vulnerability intelligence and rule data under `data-bundles/sources/`,
+Stage vulnerability intelligence under `data-bundles/sources/`,
 then bundle it separately from the Docker images:
 
 ```bash
@@ -266,8 +256,7 @@ make candidate-correlations
 ```
 
 Use this for OSV databases, CWE, CAPEC, MITRE ATT&CK, CVE/NVD, CISA KEV,
-EPSS, advisory databases, YARA rules, Semgrep rules, CodeQL packs, and vendor
-advisories.
+EPSS, advisory databases, and vendor advisories.
 
 `make data-bundle-cache-store` caches the data bundle tarball, checksum,
 manifest, source checksums, and split parts by bundle SHA-256. Restore with
@@ -275,9 +264,9 @@ manifest, source checksums, and split parts by bundle SHA-256. Restore with
 
 Normal users can import and run the image bundle without importing the data
 bundle. The data bundle is optional, but required for full offline
-vulnerability, advisory, rule, and intelligence coverage.
+vulnerability, advisory, and intelligence coverage.
 
-Full data bundles may trigger AV/DLP because upstream advisory and rule sources
+Full data bundles may trigger AV/DLP because upstream advisory sources
 can contain PoC strings, exploit commands, webshell snippets, suspicious
 indicators, or scanner fixtures. See [`SECURITY_NOTES.md`](SECURITY_NOTES.md)
 before distributing the data bundle.
@@ -431,15 +420,12 @@ The example uses a local folder and requires no running service.
 
 ## Planned image phases
 
-The current platform spine is `base` and `semgrep`. The
-newer images have first-pass implementations so
+The images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
 1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `protocol-fuzzing`
 2. `scanners`
-3. `yara`
-4. `codeql`, `symbolic`
 
 File jobs replace the retired `result-normalizers`, `intel-ingest`,
 `rag-indexer`, `diff-impact`, `eval-runner`, `schema-validator`,
@@ -447,7 +433,8 @@ File jobs replace the retired `result-normalizers`, `intel-ingest`,
 [`qa-native` image](docs/tasks/qa-rocky8.md) replaces the retired
 `fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images, and the
 [`ghidra-reader` image](docs/tasks/ghidra-reader.md) the retired
-`ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images. See
+`ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images. The `semgrep`,
+`yara`, `codeql` and `symbolic` images are retired with no replacement. See
 [MIGRATING-1.0.md](MIGRATING-1.0.md).
 
 For Ghidra work, follow the
