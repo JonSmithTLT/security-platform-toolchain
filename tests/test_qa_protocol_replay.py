@@ -717,6 +717,44 @@ def test_the_waits_for_a_close_do_not_shorten_a_recorded_pause(world):
     assert said["verdict"] == "reproduced"
 
 
+def _own_connections(job, *cases):
+    """Each case is a list of (message, answer) on a connection of its own."""
+    begin, data = job.seq + 1, b""
+    for case, messages in enumerate(cases, 1):
+        job.conn += 1
+        first = job.seq + 1
+        data += job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=case)
+        for message, answer in messages:
+            data += job.frame(qpr.SEND, message, case=case, transferred=len(message), requested=len(message))
+            data += job.frame(qpr.RECV, answer, case=case, transferred=len(answer), requested=100, elapsed_us=300)
+        data += job.frame(qpr.CLOSE, b"{}", case=case)
+        job.ranges[case] = [first, job.seq]
+    job.add(data, begin, 1, len(cases))
+
+
+def test_the_waits_do_not_slow_a_finding_of_many_cases(world):
+    _own_connections(world.job, *[[(b"LOGIN\n", b"OK\r\n"), (b"X\n", b"OK\r\n")]] * 200)
+    world.job.finding("target-log-lock-error", 200, first=1, basis="by_time")
+    del world.job.findings[0]["evidence"]
+    (said,) = world.replay(lambda server, line: None, attempts=1)
+    assert said["verdict"] == "not_reproduced" and said["attempts"][-1]["seconds"] < 5  # with a wait in each case more than 10
+
+
+def test_a_close_in_an_earlier_case_of_a_silence_is_said(world):
+    _own_connections(world.job, [(b"PING\n", b"OK\r\n")], [(b"LOGIN\n", b"OK\r\n"), (b"HANG\n", b"")], [(b"NEXT\n", b"")])
+    world.job.finding(qpf.NOT_ANSWERING_RULE, 3, first=2, basis="silent")
+
+    def _closes(server, line):
+        if line == "LOGIN":
+            server.conns[-1].sendall(b"OK\r\n")
+            time.sleep(0.005)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            return b""
+        return None
+    (said,) = world.replay(_closes, attempts=1)
+    assert said["verdict"] in ("changed", "not_reproduced") and "of the messages were sent" in said["reason"]
+
+
 def test_a_crash_without_the_lost_case_is_no_reproduction(world):
     _on_one_connection(world.job, [(b"NONCE\n", b"OK\r\n")], [(b"ABORT\n", b"")])
 
