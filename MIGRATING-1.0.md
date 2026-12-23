@@ -471,6 +471,10 @@ What changes:
   `/workspace`, as in the old image.
 - Results are in `results/native-ci/` in place of `results/c-cpp-analysis/`
   and `results/coverage-tools/`. Each job needs an empty output folder.
+- `analyze-source` exits 1 when cppcheck or clang-tidy fails, for example on a
+  file that Clang cannot parse. `run-analysis` wrote `failure` in its report
+  and exited 0. Add `|| true` where a pipeline must go on.
+- `native-rocky8` has no `git`, which `harness-builder` had.
 - cppcheck runs its warning, style, performance and portability checks. The
   old image used `--enable=all`, which also lists unused functions and
   missing headers.

@@ -1,5 +1,6 @@
 """Unit tests for commands/native_tools.py and P6 native_ci subcommands."""
 
+import gzip
 import hashlib
 import io
 import json
@@ -30,35 +31,80 @@ def _validate(schema_name: str, data: dict) -> None:
     Draft7Validator(schema).validate(data)
 
 
-def test_parse_gcov_text_hits_misses_and_nonexec():
-    sample = "\n".join([
-        "        -:    0:Source:/tmp/src/sum.c",
-        "        -:    0:Graph:sum.gcno",
-        "        1:    1:int sum(int left, int right) {",
-        "        1:    2:    if (left < 0) {",
-        "    #####:    3:        return right - left;",
-        "        -:    4:    }",
-        "        1*:   5:    return left + right;",
-        "    =====:    6:    return 0;",
-        "        -:    7:}",
-    ])
-    src, lines = native_tools.parse_gcov_text(sample)
-    assert src == "/tmp/src/sum.c"
-    assert lines == {1: 1, 2: 1, 3: 0, 5: 1, 6: 0}
+def gcov_json(directory, files):
+    """What gcov -i of GCC 9 and later writes."""
+    return gzip.compress(json.dumps({"format_version": "2", "current_working_directory": str(directory), "files": [
+        {"file": str(name), "lines": [{"line_number": line, "count": count} for line, count in rows]}
+        for name, rows in files.items()]}).encode())
 
 
-def test_parse_gcov_text_keeps_template_totals():
-    sample = "\n".join([
-        "        -:    0:Source:/tmp/src/t.h",
-        "        1*:    4:    return value;",
-        "------------------",
-        "f<int>(int):",
-        "        1:    4:    return value;",
-        "------------------",
-        "f<char>(char):",
-        "    #####:    4:    return value;",
-    ])
-    assert native_tools.parse_gcov_text(sample)[1] == {4: 1}
+def test_both_gcov_formats_add_up_the_instances_of_a_template():
+    text = (b"version:8.5.0\nfile:src/t.cc\nfunction:1,5,1,_Z1gIdET_S0_\nlcount:1,1,0\nlcount:4,0,1\n"
+            b"lcount:1,5,0\nlcount:4,4,0\nfile:src/a:b.h\nlcount:3,0,1\n")
+    lines = {"src/t.cc": {1: 6, 4: 4}, "src/a:b.h": {3: 0}}
+    assert native_tools.parse_gcov(text, False) == (None, lines)
+    data = gcov_json("/work", {"src/t.cc": [(1, 1), (4, 0), (1, 5), (4, 4)], "src/a:b.h": [(3, 0)]})
+    assert native_tools.parse_gcov(data, True) == ("/work", lines)
+
+
+def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
+    for name in ("src/c.c", "lib/c.c", "c.c", "lib/deep/x.c"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("int x;\n")
+    (tmp_path / "build").mkdir()
+    outside = tmp_path.parent / "outside.c"
+    outside.write_text("int x;\n")
+
+    def find(name, directory, gcda):
+        found = native_tools._find_covered_source(name, directory, tmp_path / gcda, tmp_path)
+        return found and str(found.relative_to(tmp_path))
+
+    # GCC 16 names the directory.
+    assert find("c.c", str(tmp_path / "lib"), "obj/c.gcda") == "lib/c.c"
+    assert find("gone.c", str(tmp_path / "lib"), "obj/c.gcda") is None
+    # The project was built at another path.
+    assert find("src/c.c", "/elsewhere/project", "obj/c.gcda") == "src/c.c"
+    # GCC 8 does not: a separate object folder, a recursive make, and a build folder with ../ paths.
+    assert find("src/c.c", None, "obj/c.gcda") == "src/c.c"
+    assert find("c.c", None, "lib/c.gcda") == "lib/c.c"
+    assert find("../src/c.c", None, "build/c.gcda") == "src/c.c"
+    assert find("gone.c", None, "build/c.gcda") is None
+    assert find("outside.c", None, "build/c.gcda") is None
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("gcc") or not shutil.which("gcov"),
+                    reason="needs Linux, gcc and gcov")
+def test_coverage_of_a_make_style_build(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "obj").mkdir()
+    (project / "src/c.c").write_text("int f(int a) {\n  if (a > 2)\n    return 1;\n  return 0;\n}\n")
+    (project / "main.c").write_text("int f(int);\nint main(void) { return f(1); }\n")
+    (project / "gone.c").write_text("int g(void) { return 1; }\n")
+    for command in ("gcc --coverage -c src/c.c -o obj/c.o", "gcc --coverage -c main.c -o obj/main.o",
+                    "gcc --coverage -c gone.c -o obj/gone.o",
+                    "gcc --coverage obj/c.o obj/main.o obj/gone.o -o obj/app", "obj/app", "rm gone.c"):
+        subprocess.run(command.split(), cwd=project, check=True)
+    gcov = (shutil.which("gcov"), "0")
+    monkeypatch.setattr(native_tools, "_gcov_tools", dict)
+    monkeypatch.setattr(native_tools, "_select_gcov", lambda gcda, tools: gcov)
+    with (tmp_path / "log").open("w") as log:
+        summary = native_tools.collect_gcov_coverage(project, project, tmp_path / "raw", log)
+    assert (summary["lines_hit"], summary["lines_missed"], summary["sources_not_found"]) == (4, 1, 1)
+    document = json.loads((tmp_path / "raw/coverage.json").read_text(encoding="utf-8"))
+    assert {row["path"]: row["missed_lines"] for row in document["files"]} == {"main.c": [], "src/c.c": [3]}
+    assert document["sources_not_found"] == ["gone.c"]
+
+
+def test_sources_are_analyzed_at_the_paths_in_the_compile_database(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(native_ci, "_check_rocky8", lambda report, raw: None)
+    monkeypatch.setattr(native_ci.native_tools, "run_source_analysis", lambda source, *args, **kwargs: (
+        seen.append(source), ({"completeness": "complete"}, []))[1])
+    monkeypatch.setenv("JOB_ID", "analysis")
+    report = {}
+    native_ci.execute_analyze_source(native_ci.parse_args(["analyze-source"]), tmp_path, io.StringIO(), report, {})
+    assert seen == [native_ci.WORKSPACE] and report["status"] == "success"
 
 
 def test_collect_gcov_coverage_missing_gcda_errors(tmp_path):
@@ -78,14 +124,8 @@ def test_collect_gcov_coverage_aggregates_and_writes_reports(tmp_path, monkeypat
 
     def fake_run(cmd, cwd, **kwargs):
         assert cmd[0] == "/usr/bin/gcov"
-        gcov_out = Path(cwd) / "sum.c.gcov"
-        gcov_out.write_text(
-            f"        -:    0:Source:{source_root / 'sum.c'}\n"
-            "        2:    1:int sum(int a, int b) {\n"
-            "    #####:    2:    return b - a;\n"
-            "        2:    3:    return a + b;\n",
-            encoding="utf-8",
-        )
+        (Path(cwd) / "sum.gcda.gcov").write_text(
+            f"file:{source_root / 'sum.c'}\nlcount:1,2,0\nlcount:2,0,1\nlcount:3,2,0\n", encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
@@ -99,6 +139,7 @@ def test_collect_gcov_coverage_aggregates_and_writes_reports(tmp_path, monkeypat
         "lines_total": 3,
         "line_rate": round(2 / 3, 4),
         "files": 1,
+        "sources_not_found": 0,
     }
     cov_doc = json.loads((raw_dir / "coverage.json").read_text(encoding="utf-8"))
     assert cov_doc["files"][0]["path"] == "sum.c"
@@ -248,12 +289,9 @@ def test_collect_gcov_coverage_isolates_shared_headers_and_fails_on_error(tmp_pa
 
     def fake_run(cmd, cwd, **kwargs):
         cwds.append(Path(cwd))
-        hits = "1" if "a.gcda" in cmd[-1] else "0"
-        c_line = f"        {hits}:    1:line1\n" if hits == "1" else "    #####:    1:line1\n"
-        (Path(cwd) / "common.h.gcov").write_text(
-            f"        -:    0:Source:{source_root / 'common.h'}\n" + c_line,
-            encoding="utf-8",
-        )
+        hits = 1 if "a.gcda" in cmd[-1] else 0
+        (Path(cwd) / "common.gcda.gcov").write_text(f"file:{source_root / 'common.h'}\nlcount:1,{hits},0\n",
+                                                    encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
@@ -270,11 +308,12 @@ def test_gcov_follows_the_compiler_that_wrote_each_file(tmp_path, monkeypatch):
     (tmp_path / "old.gcda").write_bytes(GCC8_GCDA)
     (tmp_path / "new.gcda").write_bytes(GCC16_GCDA)
     (tmp_path / "new.gcno").write_bytes(b"oncg 26B")
+    (tmp_path / "x.c").write_text("int x;\n", encoding="utf-8")
     used = {}
 
     def fake_run(cmd, cwd, **kwargs):
         used[Path(cmd[-1]).name] = cmd[0]
-        (Path(cwd) / "x.gcov").write_text(f"-:0:Source:{tmp_path / 'x.c'}\n1:1:int x;\n", encoding="utf-8")
+        (Path(cwd) / "x.gcov").write_text(f"file:{tmp_path / 'x.c'}\nlcount:1,1,0\n", encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
@@ -357,9 +396,10 @@ def test_unmeasured_notes_do_not_fail_a_single_compiler_build(tmp_path, monkeypa
     probe.mkdir(parents=True)
     (probe / "CMakeCCompilerId.gcno").write_bytes(b"oncg 26B")
     native_tools.require_one_compiler(tmp_path)
+    (tmp_path / "x.c").write_text("int x;\n", encoding="utf-8")
 
     def fake_run(cmd, cwd, **kwargs):
-        (Path(cwd) / "x.gcov").write_text(f"-:0:Source:{tmp_path / 'x.c'}\n1:1:int x;\n", encoding="utf-8")
+        (Path(cwd) / "x.gcov").write_text(f"file:{tmp_path / 'x.c'}\nlcount:1,1,0\n", encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)

@@ -112,7 +112,8 @@ docker run --rm --init --user "$(id -u):$(id -g)" \
 ```
 
 It writes `compile_commands.json` in the working directory, or where `--output FILE` says. clang-tidy
-and the [source census](source-census.md) read it. The build runs as usual and its exit code is kept.
+and the [source census](source-census.md) read it. The build runs as usual and its exit code is kept. Only when the build
+succeeds and the file cannot be written is it 1.
 
 - The file holds the paths of the build. [`analyze-source`](native-ci.md#analysis-coverage-and-fixture-packaging) reads
   the project at `/workspace`, so for it, record with `-v "$PWD:/workspace" -w /workspace`. With other paths clang-tidy
@@ -123,6 +124,7 @@ and the [source census](source-census.md) read it. The build runs as usual and i
   version, and through `ccache`. It does not see a compiler with another name, a statically linked one, or one that the
   build starts with an empty environment, such as `env -i`.
 - Files that the build deletes again, such as configure tests, are left out.
+- CMake's own compiler tests are recorded too. For CMake, use the option above instead.
 - It loads a small library into each program of the build with `LD_PRELOAD`, which replaces no function. So that
   programs built with AddressSanitizer still start, it adds `verify_asan_link_order=0` to `ASAN_OPTIONS`.
 

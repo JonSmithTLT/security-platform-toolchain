@@ -20,6 +20,7 @@ WITH_VALUE = {
     "-isystem", "-iquote", "-idirafter", "-iprefix", "-iwithprefix", "-iwithprefixbefore", "-isysroot", "-imultilib",
     "--param", "--sysroot", "-Xlinker", "-Xassembler", "-Xpreprocessor", "-Xclang", "-aux-info", "-arch", "-target",
     "-wrapper", "-specs", "-dumpbase", "-dumpbase-ext", "-dumpdir", "-mllvm",
+    "--output", "--include", "--imacros", "--define-macro", "--undefine-macro", "--include-directory", "--language",
 }
 # With these the compiler only preprocesses, lists headers or prints what it would do.
 NO_COMPILE = {"-E", "-M", "-MM", "-###"}
@@ -40,11 +41,11 @@ def expand(arguments, directory, depth=0):
     """Replace @FILE with the arguments in the file, if it still exists."""
     result = []
     for argument in arguments:
-        path = Path(directory, argument[1:])
-        if argument.startswith("@") and depth < 10 and path.is_file():
+        if argument.startswith("@") and depth < 10:
             try:
-                inner = shlex.split(path.read_text(encoding="utf-8", errors="surrogateescape"))
-            except ValueError:
+                text = Path(directory, argument[1:]).read_text(encoding="utf-8", errors="surrogateescape")
+                inner = shlex.split(text)
+            except (OSError, ValueError):
                 result.append(argument)
                 continue
             result += expand(inner, directory, depth + 1)
@@ -67,9 +68,9 @@ def entries(directory, arguments):
         if skip:
             skip = False
             previous = arguments[index - 1]
-            if previous == "-o":
+            if previous in ("-o", "--output"):
                 output = argument
-            elif previous == "-x":
+            elif previous in ("-x", "--language"):
                 language = None if argument == "none" else argument
         elif argument in WITH_VALUE:
             skip = True
@@ -137,6 +138,9 @@ def write(path, rows):
 
 def run(command, log, library):
     env = dict(os.environ, SPT_COMPILE_LOG=str(log))
+    # Python sets LC_CTYPE for itself when no locale is set. Compilers would then print other quotation marks.
+    if not any(entry.startswith(b"LC_CTYPE=") for entry in Path("/proc/self/environ").read_bytes().split(b"\0")):
+        env.pop("LC_CTYPE", None)
     env["LD_PRELOAD"] = " ".join(filter(None, (str(library), env.get("LD_PRELOAD"))))
     # AddressSanitizer otherwise refuses to start a program that has another library loaded before its own.
     env["ASAN_OPTIONS"] = ":".join(filter(None, (env.get("ASAN_OPTIONS"), "verify_asan_link_order=0")))
@@ -172,6 +176,8 @@ def main(argv=None, library=LIBRARY):
         parser.error(f"cannot add to {args.output}: {exc}")
     if not output.parent.is_dir():
         parser.error(f"no such folder: {output.parent}")
+    if output.is_dir() or not os.access(output.parent, os.W_OK):
+        parser.error(f"cannot write {args.output}")
     if not library.is_file():
         parser.error(f"missing {library}. Run this command in the native-rocky8 image")
     with tempfile.TemporaryDirectory(prefix="spt-compile-db-") as folder:
@@ -189,7 +195,11 @@ def main(argv=None, library=LIBRARY):
               "Start from a clean tree.", file=sys.stderr)
         return code
     result = database(rows, old)
-    write(output, result)
+    try:
+        write(output, result)
+    except OSError as exc:
+        print(f"record-compile-commands: cannot write {args.output}: {exc.strerror}", file=sys.stderr)
+        return code or 1
     print(f"record-compile-commands: {len(result)} entries in {args.output}, {len(found)} from this build",
           file=sys.stderr)
     return code

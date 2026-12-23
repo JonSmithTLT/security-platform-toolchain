@@ -357,52 +357,41 @@ def run_source_analysis(
     return summary, findings
 
 
-def parse_gcov_text(text: str) -> tuple[str | None, dict[int, int]]:
-    """Parse GCC .gcov text into (source_path, {lineno: hit_count})."""
-    source_path: str | None = None
-    lines: dict[int, int] = {}
-    for raw_line in text.splitlines():
-        parts = raw_line.split(":", 2)
-        if len(parts) < 3:
-            continue
-        count_raw, lineno_raw, content = parts[0].strip(), parts[1].strip(), parts[2]
-        if lineno_raw == "0":
-            if content.startswith("Source:"):
-                source_path = content.removeprefix("Source:").strip()
-            continue
-        if not (lineno_raw.isascii() and lineno_raw.isdigit()):
-            continue
-        lineno = int(lineno_raw)
-        if lineno < 1:
-            continue
-        if count_raw in ("-", ""):
-            continue
-        # A template line appears once in total and again per instantiation. Keep the highest count.
-        if count_raw.startswith("#") or count_raw.startswith("="):
-            lines.setdefault(lineno, 0)
-            continue
-        cleaned = count_raw.rstrip("*")
-        if cleaned.isascii() and cleaned.isdigit():
-            lines[lineno] = max(lines.get(lineno, 0), int(cleaned))
-    return source_path, lines
+def parse_gcov(data: bytes, compressed: bool) -> tuple[str | None, dict[str, dict[int, int]]]:
+    """Parse the output of gcov -i into (the compiler's working directory, {source: {line: hits}})."""
+    # Each function has its own entry for a line, such as every instance of a template. Their sum is the
+    # count that gcov prints beside the source. This output needs no source, unlike the annotated one.
+    files: dict[str, dict[int, int]] = {}
+    if compressed:  # GCC 9 and later write JSON, and only they record the directory.
+        document = json.loads(gzip.decompress(data).decode("utf-8", "surrogateescape"))
+        for item in document["files"]:
+            lines = files.setdefault(item["file"], {})
+            for line in item["lines"]:
+                lines[line["line_number"]] = lines.get(line["line_number"], 0) + line["count"]
+        return document.get("current_working_directory"), files
+    lines = {}
+    for row in data.decode("utf-8", "surrogateescape").split("\n"):
+        kind, _, value = row.partition(":")
+        if kind == "file":
+            lines = files.setdefault(value, {})
+        elif kind == "lcount":
+            number, count = value.split(",")[:2]
+            lines[int(number)] = lines.get(int(number), 0) + int(count)
+    return None, files
 
 
-def _normalize_coverage_path(source_str: str, source_root: Path, base_dir: Path | None = None) -> str | None:
-    if not source_str or source_str.startswith("/usr/"):
-        return None
-    resolved_root = source_root.resolve()
-    candidate = Path(source_str)
-    if not candidate.is_absolute():
-        candidate = ((base_dir or resolved_root) / candidate).resolve()
-    else:
-        candidate = candidate.resolve()
-    try:
-        rel = candidate.relative_to(resolved_root).as_posix()
-    except ValueError:
-        return None
-    if "\n" in rel or "\r" in rel:
-        return None
-    return rel
+def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Path) -> Path | None:
+    """Find a source as the compiler named it. root is the resolved source root."""
+    if os.path.isabs(name) or directory is not None and os.path.isdir(directory):
+        path = Path(directory or "/", name)
+        return path.resolve() if path.is_file() else None
+    # GCC 8 does not record where it ran, and the project may have moved since. Make usually runs it in the object's folder or in one above it.
+    for folder in gcda.resolve().parents:
+        if not folder.is_relative_to(root):
+            break
+        if (folder / name).is_file():
+            return (folder / name).resolve()
+    return None
 
 
 def _write_lcov(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
@@ -531,6 +520,8 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
 
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     aggregated: dict[str, dict[int, int]] = {}
+    not_found: set[str] = set()
+    resolved_root = source_root.resolve()
     failed_count = 0
     for gcda in gcda_files:
         if gcda.with_suffix(".gcno").is_symlink():
@@ -547,7 +538,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
             run_dir = tmp_root / f"gcda-{idx}"
             run_dir.mkdir()
             proc = subprocess.run(
-                [gcov, "--preserve-paths", str(gcda.resolve())],
+                [gcov, "-i", str(gcda.resolve())],
                 cwd=run_dir,
                 env=env,
                 stdout=log,
@@ -560,19 +551,30 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
                 failed_count += 1
                 print(f"gcov exited {proc.returncode} for {gcda.name}", file=log, flush=True)
                 continue
-            for gcov_file in sorted(run_dir.glob("*.gcov")):
-                source_str, line_map = parse_gcov_text(gcov_file.read_text(encoding="utf-8", errors="replace"))
-                if not source_str or not line_map:
-                    continue
-                rel_path = _normalize_coverage_path(source_str, source_root, base_dir=gcda.parent)
-                if rel_path is None:
-                    continue
-                bucket = aggregated.setdefault(rel_path, {})
-                for lineno, count in line_map.items():
-                    bucket[lineno] = max(bucket.get(lineno, 0), count)
+            for gcov_file in sorted(run_dir.iterdir()):
+                directory, files = parse_gcov(gcov_file.read_bytes(), gcov_file.suffix == ".gz")
+                for name, line_map in files.items():
+                    if not line_map or name.startswith(("/usr/", "<")):
+                        continue
+                    found = _find_covered_source(name, directory, gcda, resolved_root)
+                    if found is None:
+                        not_found.add(name.encode("utf-8", "replace").decode())
+                        continue
+                    if not found.is_relative_to(resolved_root):
+                        continue
+                    rel_path = found.relative_to(resolved_root).as_posix()
+                    if not rel_path.isprintable():  # The reports cannot hold such a name.
+                        not_found.add(name.encode("utf-8", "replace").decode())
+                        continue
+                    bucket = aggregated.setdefault(rel_path, {})
+                    for lineno, count in line_map.items():
+                        bucket[lineno] = max(bucket.get(lineno, 0), count)
 
     if failed_count > 0:
         raise CoverageMissingError(f"gcov failed for {failed_count} of {len(gcda_files)} .gcda files")
+
+    if not_found:
+        print(f"no source file for the counts of: {', '.join(sorted(not_found))}", file=log, flush=True)
 
     file_records: list[dict] = []
     total_hit = 0
@@ -598,7 +600,8 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
 
     grand_total = total_hit + total_missed
     if grand_total == 0:
-        raise CoverageMissingError("gcov produced zero executable line records under source root")
+        reason = f"; {len(not_found)} sources were not found, such as {min(not_found)}" if not_found else ""
+        raise CoverageMissingError(f"gcov produced zero executable line records under source root{reason}")
 
     coverage_doc = {
         "schema_version": "1.0.0",
@@ -610,6 +613,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
             "lines_total": grand_total,
             "line_rate": round(total_hit / grand_total, 4),
         },
+        "sources_not_found": sorted(not_found),
         "files": file_records,
     }
     (raw_dir / "coverage.json").write_text(json.dumps(coverage_doc, indent=2) + "\n", encoding="utf-8")
@@ -624,6 +628,7 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
         "lines_total": grand_total,
         "line_rate": coverage_doc["summary"]["line_rate"],
         "files": len(file_records),
+        "sources_not_found": len(not_found),
     }
 
 

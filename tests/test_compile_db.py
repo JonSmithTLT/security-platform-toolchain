@@ -171,3 +171,36 @@ def test_append_refuses_another_file(tmp_path, monkeypatch, text):
     with pytest.raises(SystemExit) as stop:
         compile_db.main(["--append", "make"])
     assert stop.value.code == 2 and (tmp_path / "compile_commands.json").read_text() == text
+
+
+@NEEDS_BUILD
+def test_the_build_sees_the_same_locale(tmp_path, library):
+    (tmp_path / "a.c").write_text("int a;\n")
+    env = {key: value for key, value in os.environ.items() if key != "LANG" and not key.startswith("LC_")}
+    code = f"import sys; from pathlib import Path; from commands import compile_db; " \
+           f"raise SystemExit(compile_db.main(sys.argv[1:], Path({str(library)!r})))"
+    subprocess.run([sys.executable, "-c", code, "sh", "-c", "env > seen; gcc -c a.c"], cwd=tmp_path, check=True,
+                   env={**env, "PYTHONPATH": str(ROOT)})
+    assert "LC_CTYPE" not in (tmp_path / "seen").read_text()
+
+
+@NEEDS_BUILD
+@pytest.mark.parametrize("ending,code", [("", 1), ("; exit 7", 7)])
+def test_a_build_that_deletes_the_output_folder_keeps_its_exit_code(tmp_path, library, ending, code):
+    (tmp_path / "a.c").write_text("int a;\n")
+    (tmp_path / "out").mkdir()
+    result = record(library, tmp_path, "--output", "out/db.json", "sh", "-c", "gcc -c a.c; rm -r out" + ending)
+    assert result.returncode == code
+    assert "cannot write out/db.json" in result.stderr and "Traceback" not in result.stderr
+
+
+@NEEDS_BUILD
+def test_an_output_that_is_a_folder_is_refused_before_the_build(tmp_path, library):
+    result = record(library, tmp_path, "--output", ".", "touch", "ran")
+    assert result.returncode == 2 and not (tmp_path / "ran").exists()
+
+
+def test_long_options_and_long_at_arguments(tmp_path):
+    (row,) = compile_db.entries(str(tmp_path), ["gcc", "-c", "a.c", "--include", "a.cc", "--output", "a.o",
+                                               "@" + "x" * 300])
+    assert row["file"] == "a.c" and row["output"] == "a.o" and "a.cc" in row["arguments"]

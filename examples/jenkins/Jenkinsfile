@@ -103,6 +103,7 @@ pipeline {
             steps {
                 // Make does not build native-rocky8: see docs/tasks/native-ci.md. Push it to
                 // the registry first. The job needs an empty folder, so it has its own.
+                // The stage fails when Clang cannot parse a file. Add "|| true" to go on.
                 sh '''
                     rm -rf "${ARTIFACTS}/c-cpp-analysis"
                     mkdir -p "${ARTIFACTS}/c-cpp-analysis"
