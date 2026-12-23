@@ -239,8 +239,8 @@ docker build -t spt-qa-native -f images/fuzzing/Dockerfile.rocky8 .
 | v0.1.2 command | 1.0 command |
 |---|---|
 | `run-crash-triage` or `triage-crash` in `spt-crash-triage`, with `CRASH_LOG`, `CRASH_BINARY` and `CRASH_INPUT` | `triage-log --log FILE [--binary FILE --input FILE] [--repro-timeout SECONDS]` |
-| `parse-asan`, `parse-msan`, `parse-tsan`, `parse-ubsan` and `parse-valgrind` in `spt-crash-triage` | `python3.11 commands/crash_report.py LOG` in a checkout, without a container |
-| `hash-crash` in `spt-crash-triage` | `python3.11 commands/crash_report.py --hash JSON` in a checkout |
+| `parse-asan`, `parse-msan`, `parse-tsan`, `parse-ubsan` and `parse-valgrind` in `spt-crash-triage` | `python3.12 commands/crash_report.py LOG` in a checkout, without a container |
+| `hash-crash` in `spt-crash-triage` | `python3.12 commands/crash_report.py --hash JSON` in a checkout |
 | `reproduce-crash` in `spt-crash-triage`, with `REPRO_COMMAND` | `triage-log --log FILE --binary FILE --input FILE --require-repro`. It runs the program with the input as its only argument. There is no flag for another command, so put other arguments in a small script |
 | `symbolize-stack` in `spt-crash-triage` | None. It only printed the file it was given |
 | `run-replay` in `spt-replay-runner`, with `REPLAY_TARGET`, `CRASH_DIR`, `REPLAY_TIMEOUT` and `REPLAY_USE_VALGRIND` | `replay --target FILE --cases DIR [--timeout SECONDS] [--valgrind] [--baseline FILE]` |
