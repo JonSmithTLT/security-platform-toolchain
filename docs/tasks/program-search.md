@@ -20,10 +20,11 @@ them one after another. You can delete the export afterwards, because the index
 keeps a copy of every record. An export that is still running, or still being copied, is
 not indexed until it is complete.
 
+`export-verbose` reads local binaries only. The index is ready for programs from
+a Ghidra Server, but nothing exports those in full yet.
+
 | You export | What the index does |
 |---|---|
-| A later revision of the same program on a Ghidra Server | Replaces the program. Only records that differ are written again. |
-| An earlier revision | Skips it. |
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |
 | A damaged export | Changes nothing and reports the job as failed. It tries again twice, five minutes apart. An export with a part that is missing or too short stays under `unfinished`. |
 
@@ -74,7 +75,9 @@ curl --noproxy '*' -H "$header" -H 'Content-Type: application/json' \
 | `/v1/search` | `query`, and optional `program`, `kind`, `field`, `limit`, `cursor` | The same as `search` |
 | `/v1/evidence` | `evidence`, and optional `field`, `offset` | The same as `get_evidence` |
 
-Every answer has `status`, `result` and `error`. An error has a stable `code`.
+Every answer of these paths has `status`, `result` and `error`. An error has a
+stable `code`. A request that the server refuses before that, such as one with a
+wrong token (`401`), gets only `{"error": "text"}`, so check the HTTP status first.
 `/v1/import` is optional, because new exports are found anyway. It tells the
 dashboard which job to watch. It does not start the export: that is still
 `export-verbose`.
@@ -122,6 +125,5 @@ docker compose exec search python3 -m commands.program_search \
 - Exports can lie up to four folders deep. Links to folders are not followed.
 - An export with a single record of more than 256 MiB is refused.
 - One program at a time is indexed. Searches go on meanwhile.
-- One revision of each server program is kept.
 - Source code and documents are not in this index. Use
   [source search](mcp-servers.md) for source.

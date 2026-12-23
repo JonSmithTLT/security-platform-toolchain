@@ -105,7 +105,7 @@ mistake.
 | A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
 | A Ghidra program is missing | Ask the agent for `collection_status`. It names exports that are unfinished, unreadable or failed. |
 | The server does not come back after a reboot | The projects folder and the exports folder must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
-| `permission denied` on a host with SELinux enforcing | Docker needs a label on the projects folder. See the [container access guide](linux-container-access.md). |
+| `permission denied` on a host with SELinux enforcing | Docker needs a label on the projects folder, the exports folder and `~/.config/spt-mcp/index`. See the [container access guide](linux-container-access.md). |
 
 ## Who can reach it
 
