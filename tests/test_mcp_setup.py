@@ -104,7 +104,7 @@ def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
                         lambda command, env: seen.append(env) or subprocess.CompletedProcess(command, 0))
     for name in ("COMPOSE_PROJECT_NAME", "SPT_SOURCE_PORT", "DOCKER_HOST"):
         monkeypatch.setenv(name, "x")
-    setup.start(home)
+    setup.start(home, "image")
     assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
 
 
