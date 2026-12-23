@@ -113,7 +113,7 @@ def payload(with_recovery=False):
         "scripts/image_config_id.py", "scripts/check_runtime_mounts.py",
     ):
         yield path, path
-    for name in ("temperature.c", "local_session.py"):
+    for name in ("temperature.c", "settings.c", "local_session.py"):
         yield "examples/ghidra-reader/" + name, name
     search = (ROOT / "commands/saved_search.files").read_text().splitlines()
     for path in [*search, "commands/listing_client.py", "commands/ghidra_reader/wire.py"]:
