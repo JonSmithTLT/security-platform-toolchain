@@ -166,7 +166,7 @@ def docker(tmp_path, monkeypatch):
             "def say(text):\n    sys.stdout.write(text)\n    sys.stdout.flush()\n" + body, encoding="utf-8")
         shim = home / "bin/docker"
         shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{home}/docker.py" "$@"\n', encoding="utf-8")
-        shim.chmod(0o755)
+        shim.chmod(0o700)
 
     monkeypatch.setenv("PATH", f"{home / 'bin'}:{os.environ['PATH']}")
     make.home = home
@@ -322,6 +322,38 @@ def test_a_file_that_was_rotated_or_cut_is_read_anew_with_a_gap(docker, log_file
     log_file.finish()
     lines, source = lines_of(log_file, docker)
     assert lines == ["fatal one", "fatal new"] and len(source["gaps"]) == 1
+
+
+def test_an_open_line_of_the_old_file_is_not_joined_to_the_new_one(docker, log_file):
+    log_file.before_start()
+    log_file.started()
+    log_file.put(b"ok\nfatal half of a li")
+    until(lambda: log_file.sources["file"]["bytes"] == 21)
+    log_file.put(b"fatal new\n")
+    until(lambda: log_file.counts.get("word-fatal") == 2)
+    log_file.finish()
+    assert lines_of(log_file, docker)[0] == ["fatal half of a li", "fatal new"]
+
+
+def test_the_file_is_read_just_before_a_stop(docker, log_file, monkeypatch):
+    monkeypatch.setattr(qps, "FIRST_FILE_SECONDS", 3600)
+    log_file.before_start()
+    log_file.started()
+    log_file.put(b"fatal one\n")
+    log_file.look()
+    stop = qps.now()
+    log_file.put(b"fatal one\nfatal two\n")
+    log_file.finish()
+    log_file.look()  # after the end it does nothing
+    one, two = log_file.facts(docker.home / "marked.txt")["marks"]
+    assert one["at"] <= stop <= two["at"]
+
+
+def test_bare_words_leave_room_for_the_exact_texts(docker):
+    docker("say(''.join(f'{stamp(n)} fatal {n}\\n' for n in range(9)) + f'{stamp(20)} free(): invalid pointer\\n')")
+    signals = qps.Signals(plan(off=["threads"]), "c", 10_000, 100)
+    found = whole_start(docker, signals, lambda: signals.counts.get("heap-corruption") == 1)
+    assert [bool(item["line"]) for item in found["marks"]] == [True] + [False] * 8 + [True] and 0 < signals.word_bytes <= 100
 
 
 def test_a_file_that_never_comes_is_named_and_is_no_error(docker, log_file):
@@ -483,7 +515,7 @@ def test_a_crash_that_logs_its_assertion_is_one_finding():
     assert [item["rule_id"] for item in findings] == ["target-log-word-abort"]
     assert report.lines["assertion-failed"] == {"at_end": 1}
     end, other = an_end_finding(), an_end_finding(2)
-    report.explain_ends([end, other])
+    report.explain_ends("kv", [end, other])
     assert end["target_log_at_end"] == [{"name": "assertion-failed", "count": 1, "file": "raw/target/log-000001-marked.txt", "line": 4}]
     assert end["message"].endswith("the target's log had assertion-failed (raw/target/log-000001-marked.txt line 4).")
     assert "target_log_at_end" not in other
@@ -493,9 +525,42 @@ def test_a_crash_at_the_stop_explains_itself_and_a_routine_word_explains_nothing
     report, _findings = judged([signals_of(mark("assertion-failed", 62), mark("word-fatal", 62), *(mark("word-fatal", 20 + n) for n in range(3)))],
                                ends={1: ended("session_ended", 62.5, stop=61)})
     end = an_end_finding()
-    report.explain_ends([end])
+    report.explain_ends("kv", [end])
     assert [item["name"] for item in end["target_log_at_end"]] == ["assertion-failed"]
     assert report.lines["word-fatal"] == {"routine": 3, "at_end": 1}
+
+
+def test_a_line_of_a_file_at_the_first_case_or_at_the_stop_is_no_finding():
+    # Written at some time between two reads, so maybe by a server that only starts or stops.
+    report, findings = judged([signals_of(mark("lock-error", 12, 9, source="file"), mark("lock-error", 62, 60, source="file"),
+                                          mark("terminate", 60.5, 58, source="file"))],
+                              ends={1: ended("session_ended", 63, by_itself=False, stop=61)})
+    assert report.lines == {"lock-error": {"before_first_case": 1, "after_stop": 1}, "terminate": {"counted": 1}}
+    assert [item["rule_id"] for item in findings] == ["target-log-terminate"]
+
+
+@pytest.mark.parametrize("seconds, lines, found", [
+    ([50.5] * 20, {"at_end": 30}, []),
+    ([20] * 20, {"counted": 30}, ["target-log-heap-corruption"]),
+    ([5] * 10 + [55] * 10, {"before_first_case": 10, "counted": 10, "at_end": 10}, ["target-log-heap-corruption"]),
+])
+def test_lines_too_many_to_keep_belong_where_the_kept_ones_around_them_do(seconds, lines, found):
+    marks = [mark("heap-corruption", second) for second in seconds]
+    report, findings = judged([signals_of(*marks, more={"heap-corruption": 10})], ends={1: ended(second=60)})
+    assert report.lines == {"heap-corruption": lines} and [item["rule_id"] for item in findings] == found
+    if len(lines) == 3:
+        assert (findings[0]["attribution"]["first_case"], findings[0]["attribution"]["last_case"]) == (1, 461)
+        assert "Its text was not kept" in findings[0]["message"] and findings[0]["occurrences"] == 10
+
+
+def test_another_text_before_a_later_crash_of_the_same_kind_is_told_too():
+    report, _none = judged([signals_of(mark("assertion-failed", 55)), signals_of(mark("heap-corruption", 85), mark("assertion-failed", 85), start=2)],
+                           times((10, 60, 1), (70, 90, 600)), {1: ended(second=60), 2: ended(second=90)}, last=801)
+    end = an_end_finding()
+    (other,) = report.explain_ends("kv", [end])
+    assert [item["name"] for item in end["target_log_at_end"]] == ["assertion-failed"]
+    assert (other["rule_id"], other["occurrences"], other["attribution"]["start"]) == ("target-log-heap-corruption", 1, 2)
+    assert "just before that start ended" in other["message"]
 
 
 def test_what_a_target_said_since_its_last_answer_belongs_to_its_silence():
@@ -506,7 +571,7 @@ def test_what_a_target_said_since_its_last_answer_belongs_to_its_silence():
                               {1: ended("not_answering", by_itself=False)})
     assert [item["rule_id"] for item in findings] == ["target-log-terminate"]
     end = an_end_finding(rule=qpf.NOT_ANSWERING_RULE)
-    report.explain_ends([end])
+    report.explain_ends("kv", [end])
     assert end["target_threads_at_end"] == {"steady": 6, "last": 2} and "lock-error" in end["message"]
     assert "up to 6 threads and processes in its quiet moments, and 2 at the end" in end["message"]
 

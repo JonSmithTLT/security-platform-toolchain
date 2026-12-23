@@ -53,11 +53,16 @@ _LETTERS = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234
 FIRST_MARKS = LAST_MARKS = 10
 LINE_BYTES, BEFORE_BYTES, OPEN_LINE_BYTES = 4000, 1000, 64 << 10
 KEPT_BYTES = 4 << 20
+# The part of this for bare words, which some servers log all the time.
+WORD_BYTES = 1 << 20
 # Faster than this, the engine can rotate a part of its log away before it was read.
 FAST_BYTES = 20_000_000
 READ_BYTES = 1 << 16
-END_SECONDS, AGAIN_SECONDS = 20.0, 1.0
+END_SECONDS, AGAIN_SECONDS, LOOK_SECONDS = 10.0, 1.0, 5.0
 FILE_SECONDS, FILE_SHARE, FILE_LIMIT, CHECK_BYTES = 2.0, 50, 60.0, 64
+# A file does not say when a line was written, only between which two reads. So a start begins with some quick ones: a line
+# from before the first case is told from the others then.
+FIRST_READS, FIRST_FILE_SECONDS = 6, 0.5
 SAMPLE_SECONDS, MAX_MINIMA = 0.5, 360
 STAMP = re.compile(rb"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\.[0-9]{9}Z) ")
 
@@ -273,11 +278,14 @@ class _TarBytes:
 class Signals:
     """Everything that is watched of one start of the target. Nothing here ever raises into the host command."""
 
-    def __init__(self, plan: Plan, container: str, room: int) -> None:
+    def __init__(self, plan: Plan, container: str, room: int, word_room: int | None = None) -> None:
         self.plan, self._container = plan, container
         self._room = room  # bytes that this job may still keep of marked lines
-        self.kept_bytes = 0
+        self._word_room = room if word_room is None else word_room  # and how many of them for bare words
+        self.kept_bytes = self.word_bytes = 0
         self._lock, self._over = threading.Lock(), threading.Event()
+        # wake: read the log file now. looked: that was done.
+        self._wake, self._looked = threading.Event(), threading.Event()
         self._threads: list[threading.Thread] = []
         self._first: dict[str, list[dict[str, Any]]] = {}
         self._last: dict[str, collections.deque[dict[str, Any]]] = {}
@@ -327,9 +335,17 @@ class Signals:
         thread.start()
         self._threads.append(thread)
 
+    def look(self) -> None:
+        """Read the log file now, before SPT stops the target: what comes later is said to come after the stop."""
+        if "file" in self.sources and not self._over.is_set():
+            self._looked.clear()
+            self._wake.set()
+            self._looked.wait(LOOK_SECONDS)
+
     def finish(self) -> None:
         """The container has ended and is not yet removed: read what is left."""
         self._over.set()
+        self._wake.set()
         deadline = time.monotonic() + END_SECONDS
         for thread in self._threads:
             thread.join(max(0.0, deadline - time.monotonic()))
@@ -360,10 +376,12 @@ class Signals:
                 whole = before.partition(b"\n")[2] if len(before) >= BEFORE_BYTES else before.lstrip(b"\n")
                 lead = f"--- {mark['name']}, {mark['source']}, {mark['at']} ---\n".encode() + (whole + b"\n" if whole else b"")
                 text = lead + line + b"\n"
-                if len(kept) + len(text) > self._room:
+                word = mark["name"] in qa_protocol_findings.WORD_NAMES
+                if len(kept) + len(text) > self._room or (word and self.word_bytes + len(text) > self._word_room):
                     mark["line"] = 0
                     continue
                 kept += text
+                self.word_bytes += len(text) if word else 0
                 mark["line"] = number + lead.count(b"\n")
                 number += text.count(b"\n")
             if kept:
@@ -430,21 +448,26 @@ class Signals:
     def _watch_file(self) -> None:
         source = self.sources["file"]
         source["busy"] = True
-        lines, wait, read = _Lines(self.plan, "file", False, self._mark), FILE_SECONDS, False
+        lines, wait, read, reads = _Lines(self.plan, "file", False, self._mark), FIRST_FILE_SECONDS, False, 0
         while True:
-            over = self._over.wait(wait)
-            began, at = time.monotonic(), now()
+            asked = self._wake.wait(wait)
+            self._wake.clear()
+            over = self._over.is_set()
+            began, at, reads = time.monotonic(), now(), reads + 1
             try:
                 if not self._read_file(lines, at):
                     source["gaps"].append([self._file_at, at])
                     del source["gaps"][:-100]
+                    lines.end(self._file_at, at)  # what was open belongs to the old file
                     self._read_file(lines, at)
                 source["unread"], read, self._file_at = "", True, at
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 if not read:
                     source["unread"] = qa_protocol_findings.plain_text(str(exc), 300)
             source["bytes"] = max(source["bytes"], self._offset)
-            wait = max(FILE_SECONDS, FILE_SHARE * (time.monotonic() - began))
+            wait = FIRST_FILE_SECONDS if reads < FIRST_READS else max(FILE_SECONDS, FILE_SHARE * (time.monotonic() - began))
+            if asked:
+                self._looked.set()
             if over:
                 break
         lines.end(self._file_at, self._file_at)

@@ -1811,7 +1811,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 *qa_protocol_findings.carried_findings(state.carried, args.protocol),
             ]
             if signals is not None:
-                signals.explain_ends(findings)
+                signal_findings = [*signals.explain_ends(args.protocol, findings), *signal_findings]
             findings += signal_findings
             tool_result.update(summary=writer["summarize"](findings), findings=findings)
             recording = _recording_record(state, recorded, copied)
