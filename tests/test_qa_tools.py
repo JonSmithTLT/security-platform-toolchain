@@ -1812,13 +1812,7 @@ def test_a_seed_that_hangs_leaves_no_process(tmp_path):
     target = tmp_path / "wrapper"
     _exe(target, f"#!/bin/bash\nsleep 60 & echo $! > {tmp_path}/pid\nwait\n")
     assert qa_tools._check_seed([str(target)], tmp_path, qa_tools.clean_env(tmp_path), 1, "afl") == "hang"
-    status = Path("/proc") / (tmp_path / "pid").read_text().strip() / "status"
-    for _ in range(50):
-        if not status.exists() or "State:\tZ" in status.read_text():
-            break
-        time.sleep(0.1)
-    else:
-        pytest.fail("the child of the wrapper still runs")
+    assert _gone_or_zombie(int((tmp_path / "pid").read_text()), wait_seconds=5.0), "the child of the wrapper still runs"
 
 
 def test_a_build_that_crashes_on_every_old_input_is_reported(tmp_path, monkeypatch):
