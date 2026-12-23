@@ -2088,7 +2088,8 @@ def _transport_checks(jobs: _TargetJobs, net: str) -> dict:
         running["mute"] = start("mute", jobs.campaign("mute", [["PING"] + ["MUTE"] * 20], recv_timeout=0.3), "--target-silence-seconds", "3")
         running["silent"] = start("silent", jobs.campaign("silent", [["PING"] * 21], recv_timeout=0.3), "--target-silence-seconds", "3", target=line("mute"))
     else:
-        running["single"] = start("single", "verbs.py", "--target-silence-seconds", "3", target=line("single"))
+        # Each of up to four hangs costs about 20 seconds here, because every handshake has to run out of time.
+        running["single"] = start("single", "verbs.py", "--target-silence-seconds", "3", "--timeout", "150", target=line("single"))
     ended = {name: jobs.end(started, 1 if name == "wrong" else 0) for name, started in running.items()}
 
     def rules(name: str) -> list[tuple[str, str]]:

@@ -14,6 +14,7 @@ import re
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -375,14 +376,290 @@ def test_a_new_target_with_another_start_value_is_no_damage(tmp_path, target):
     assert job.ends() == [] and job.client.asked == ["schedule"] * 3 and job.facts()["starts_differ"] == 3
 
 
-def test_a_check_that_a_new_target_does_not_answer_is_given_up(tmp_path, target):
-    job = Checked(tmp_path, target, reset_seconds=50)
-    target.at_start = lambda server: setattr(server, "answer", lambda _: None)
+@pytest.mark.parametrize("bad", [1, 3])
+def test_a_check_that_new_targets_do_not_answer_waits_for_the_next_one(tmp_path, target, bad):
+    job, starts = Checked(tmp_path, target, reset_seconds=50), itertools.count(1)
+    target.at_start = lambda server: setattr(server, "answer", (lambda _: None) if next(starts) <= bad else None)
+    for _ in range(5):
+        job.fuzz()
+        Clock.now += 60
+    assert job.ends() == [] and job.facts()["bad_starts"] == bad and ("gives no answer" in job.facts()["given_up"]) == (bad == 3)
+    assert job.checks.active() == ([] if bad == 3 else ["flag"])
+
+
+def test_cases_that_all_stay_silent_are_a_hang_also_when_a_check_has_answers(tmp_path, target):
+    """A lock that only writers take: the known-good read still works."""
+    job = Checked(tmp_path, target, silence_seconds=30)
     job.fuzz()
-    Clock.now += 60
+    for _ in range(13):
+        job.fuzz(reply=b"")
+        Clock.now += 5
+    assert job.ends() == [("silent", 2, 11, 1)] and job.client.asked == ["not_answering"]
+
+
+@pytest.mark.parametrize("scheduled", [True, False])
+def test_a_hang_just_before_the_target_goes_is_not_lost(tmp_path, target, scheduled):
+    job = Checked(tmp_path, target, {**FLAG, "every": 100}, silence_seconds=30, reset_seconds=50)
     job.fuzz()
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    if scheduled:
+        Clock.now += 60
+        job.fuzz()
+    else:
+        job.watch.finish(False)
+    counts, _ = job.end()
+    assert [item["rule_id"] for item in report(tmp_path, counts)] == [qpf.NOT_ANSWERING_RULE]
+
+
+@pytest.mark.parametrize("scheduled", [True, False])
+def test_a_target_that_was_busy_when_it_was_asked_does_not_hang(tmp_path, target, scheduled):
+    job = Checked(tmp_path, target, silence_seconds=30, reset_seconds=50)
     job.fuzz()
-    assert job.ends() == [] and "gives no answer" in job.facts()["given_up"]
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    job.fuzz(reply=b"")
+    assert job.watch._mute
+    target.answer = None
+    if scheduled:
+        Clock.now += 60
+        job.fuzz()
+    else:
+        job.watch.finish(False)
+    assert job.ends() == [] and job.client.asked == ["schedule"] * scheduled
+
+
+def test_a_stop_while_a_damaged_target_is_replaced_adds_no_hang(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, {**FLAG, "every": 100})
+    job.fuzz(during=lambda: setattr(target, "kept", b"broken"))
+
+    def stopped(*_args, **_more):
+        job.stopping = True
+
+    monkeypatch.setattr(job.client, "start", stopped)
+    job.watch.finish(False)
+    counts, _ = job.end()
+    assert [item["rule_id"] for item in report(tmp_path, counts)] == ["target-state-changed-flag"]
+
+
+def test_a_right_answer_narrows_what_can_have_ended_the_target(tmp_path, target):
+    """The server answers no wrong message, and only the state check shows that it still ran before case 5."""
+    job = Checked(tmp_path, target)
+    job.fuzz()
+    for _ in range(3):
+        job.fuzz(reply=b"")
+    job.fuzz(reply=b"", during=job.client.dies)
+    job.fuzz()
+    assert job.ends() == [("in_flight", 5, 5, 1)]
+
+
+def test_the_time_for_the_checks_is_no_silence(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, silence_seconds=100, reset_seconds=1000)
+    job.fuzz()
+    fresh, ask = job.checks.fresh, job.checks.ask
+
+    def slow(whole):
+        def _slow(*args, **more):
+            Clock.now += 40
+            return whole(*args, **more)
+        return _slow
+
+    monkeypatch.setattr(job.checks, "fresh", slow(fresh))
+    monkeypatch.setattr(job.checks, "ask", slow(ask))
+    job.client.dies()
+    for _ in range(14):  # each waits 5 s for its answer
+        job.fuzz(reply=b"")
+    assert "not_answering" not in job.client.asked
+
+
+@pytest.mark.parametrize("every", [1, 1000])
+@pytest.mark.parametrize("whole", [True, False])
+def test_an_answered_case_is_a_suspect_unless_the_checks_went_silent_only_after_it(tmp_path, monkeypatch, target, whole, every):
+    job, blamed = Checked(tmp_path, target, {**FLAG, "every": every}, silence_seconds=30), []
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before))
+    job.fuzz(fails=["bad reply"])  # so it is followed by the check, however seldom that is due
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", (lambda _: None) if whole else None))
+    for _ in range(12):
+        job.fuzz(reply=b"")
+    assert [before and before[0] for before in blamed] == [None if whole else 1]
+
+
+def test_connections_of_spt_do_not_count_for_a_stuck_case(tmp_path, monkeypatch, target):
+    job, seen = Checked(tmp_path, target, silence_seconds=30), []
+    own = list(qps.OWN_PORTS)[-3:]
+    assert len(own) == 3
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda *_args: [*own, 7, 8])
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda _silent, still_open: seen.append(still_open))
+    job.watch._silent = [(1, "a", own[0])]  # a case can have got the port of an old request
+    job.watch._blame()
+    assert seen == [[own[0], 7, 8]]
+
+
+def test_a_cleared_case_is_no_suspect_also_when_the_engine_does_not_answer(tmp_path, monkeypatch, target):
+    job, blamed = Checked(tmp_path, target, silence_seconds=30), []
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before))
+
+    def gone(_cancelled):
+        if job.watch._silent_cases >= qpw.SILENT_CASES:
+            raise qa_tools.QAToolError("TARGET_RUNNER_GONE", "gone")
+
+    monkeypatch.setattr(job.client, "check_end", gone)
+    job.fuzz()
+    with pytest.raises(qa_tools.QAToolError):
+        for _ in range(14):
+            job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    assert blamed == [None]
+
+
+def test_an_end_that_a_later_check_of_the_round_showed_keeps_its_cases(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, FLAG, {**FLAG, "name": "other"})
+    for _ in range(3):
+        job.fuzz()
+    job.fuzz(reply=b"")
+
+    def ask(*_args, **_more):
+        job.client.dies()
+        return True, {"other": (qps.NOT_REACHED, None)}
+
+    monkeypatch.setattr(job.checks, "ask", ask)
+    job.fuzz()
+    assert [end[:3] for end in job.ends()] == [("silent", 4, 4)]
+
+
+def test_the_time_of_the_last_answer_stays_the_real_one(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, silence_seconds=100)
+    job.fuzz()
+    last, ask = job.watch._last_byte, job.checks.ask
+
+    def slow(*args, **more):
+        Clock.now += 40
+        return ask(*args, **more)
+
+    monkeypatch.setattr(job.checks, "ask", slow)
+    for _ in range(3):
+        job.fuzz(reply=b"")
+    assert job.watch._last_byte == last and job.watch._asking == 120
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+@pytest.mark.parametrize("damaged_later", [True, False])
+def test_a_stop_leaves_no_time_to_call_a_busy_target_hung(tmp_path, target, stopped, damaged_later):
+    job = Checked(tmp_path, target, silence_seconds=30)
+    job.fuzz()
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    job.fuzz(reply=b"")
+    assert job.watch._mute
+    if damaged_later:
+        target.answer, target.kept = None, b"broken"
+    job.stopping = True
+    job.watch.finish(stopped)
+    counts, _ = job.end()
+    assert [item["rule_id"] for item in report(tmp_path, counts)] == ["target-state-changed-flag"] * (stopped and damaged_later)
+
+
+def test_damage_is_counted_once_when_a_stop_comes_before_the_new_target(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target)
+    job.fuzz()
+    job.fuzz(during=lambda: setattr(target, "kept", b"broken"))
+
+    def stopped(*_args, **_more):
+        job.stopping = True
+
+    monkeypatch.setattr(job.client, "start", stopped)
+    job.fuzz()  # the case still runs, and has an answer
+    job.watch.finish(True)
+    assert job.ends() == [("since_check", 2, 2, 1)]
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, None])
+def test_a_stop_while_a_suspect_is_looked_at_keeps_the_hang_and_the_suspect(tmp_path, monkeypatch, target, error):
+    job, blamed = Checked(tmp_path, target, {**FLAG, "every": 1000}, silence_seconds=30), []
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before[0]))
+
+    def stopped(*_args, **_more):
+        job.stopping = True
+        if error is not None:
+            raise error
+        return False
+
+    monkeypatch.setattr(job.checks, "alive", stopped)
+    job.fuzz(fails=["bad reply"])
+    with contextlib.suppress(KeyboardInterrupt):
+        while not job.stopping:
+            job.fuzz(reply=b"")
+    assert [end[0] for end in job.ends()] == ["silent"] and blamed == [1]
+
+
+def test_a_stop_while_the_target_is_asked_for_a_sign_of_life_is_no_hang(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, {**FLAG, "every": 1000}, silence_seconds=30)
+    whole = job.checks.alive
+
+    def stopped(*args, **more):
+        job.stopping = True
+        return whole(*args, **more)
+
+    monkeypatch.setattr(job.checks, "alive", stopped)
+    for _ in range(12):
+        job.fuzz(reply=b"")
+        if job.stopping:
+            break
+    assert job.stopping and job.ends() == []
+
+
+@pytest.mark.parametrize("last, result", [((qps.NOT_REACHED, None, 3), "not_compared"), ((qps.NO_ANSWER, (b"",), 1), "not_compared"),
+                                          ((qps.NO_ANSWER, (b"",), 3), "by_itself"), ((qps.SAME, (b"ready\n",), 1), "kept")])
+def test_a_new_target_that_ends_or_was_not_asked_often_enough_proves_nothing(tmp_path, monkeypatch, target, last, result):
+    checks = qps.Checks(qps.checked([FLAG]), target.port, 0.3, None, tmp_path)
+    checks.known["flag"] = (b"ready\n",)
+    monkeypatch.setattr(qps, "differs", lambda *_args, **_more: last)
+    assert checks.untouched("flag", qps.CHANGED, (b"broken\n",), 0.1, lambda: False, None)[0] == result
+
+
+def test_several_wrong_checks_share_one_wait(tmp_path, target):
+    names = [f"c{number}" for number in range(8)]
+    checks = qps.Checks(qps.checked([{**FLAG, "name": name} for name in names]), target.port, 0.3, None, tmp_path)
+    checks.first(iter(()))
+    checks.fresh()
+    began = time.monotonic()
+    assert {checks.untouched(name, qps.CHANGED, (b"broken\n",), 100, lambda: False, None)[0] for name in names} == {"kept"}
+    assert time.monotonic() - began < 8 * qps.CONTROL_SECONDS / 2
+
+
+def test_a_message_that_is_known_to_have_no_answer_is_kept_apart_from_the_next(tmp_path):
+    """This server takes what comes in one piece for one message."""
+    server, seen = socket.create_server(("127.0.0.1", 0)), []
+
+    def serve():
+        for _ in range(2):
+            conn, _ = server.accept()
+            with conn:
+                while data := conn.recv(100):
+                    seen.append(data)
+                    if data == b"GET\n":
+                        conn.sendall(b"ready\n")
+
+    threading.Thread(target=serve, daemon=True).start()
+    check, = qps.checked([{"name": "a", "ask": [b"HELLO\n", b"GET\n"]}])
+    known = qps.exchange(check, check.ask, server.getsockname()[1], 0.3)
+    assert known == (b"", b"ready\n") == qps.exchange(check, check.ask, server.getsockname()[1], 0.3, known) and seen == [b"HELLO\n", b"GET\n"] * 2
+    server.close()
+
+
+def test_the_last_time_ends_in_time_also_when_no_connection_is_taken(tmp_path, monkeypatch, target):
+    waits = []
+
+    def full(_transport, _host, _port, seconds, **_more):
+        waits.append(seconds)
+        time.sleep(seconds)
+        raise TimeoutError
+
+    checks = qps.Checks(qps.checked([FLAG]), target.port, 5.0, None, tmp_path)
+    checks.known["flag"] = (b"ready\n",)
+    monkeypatch.setattr(qps.Transport, "connect", full)
+    monkeypatch.setattr(qps, "LAST_SECONDS", 0.3)
+    began = time.monotonic()
+    assert checks.ask(["flag"], lambda: True, last=True) == (False, {}) and time.monotonic() - began < 0.6 and len(waits) == 1
 
 
 # --------------------------------------------------------------------------------------------------
@@ -448,7 +725,7 @@ def test_endlessly_many_messages_end_soon(tmp_path, monkeypatch, target):
 
 def test_a_stopped_session_does_not_wait_for_the_other_checks(tmp_path, monkeypatch, target):
     job = Checked(tmp_path, target, {**FLAG, "every": 100}, {**FLAG, "name": "other", "every": 100})
-    monkeypatch.setattr(job.checks, "alive", lambda **_: pytest.fail("there is no time for this"))
+    monkeypatch.setattr(job.checks, "alive", lambda *_args, **_more: pytest.fail("there is no time for this"))
     monkeypatch.setattr(job.checks, "ask", lambda *_args, **_more: (False, {"flag": (qps.NO_ANSWER, (b"",))}))
     job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
     job.stopping = True
@@ -546,12 +823,13 @@ def test_a_new_target_whose_requests_come_from_a_tape_keeps_the_order_of_connect
 
 def test_the_facts_match_the_schema_and_a_person_can_read_them():
     schema = json.loads((ROOT / "schemas/protocol-campaign.schema.json").read_text(encoding="utf-8"))["properties"]["state_checks"]
-    item = {"asked": 3, "found": 1, "recovered": 0, "starts_differ": 2, "given_up": ""}
-    facts = {"active": True, "messages_untried": 4, "checks": {"flag": item, "old": {**item, "given_up": "it ages", "starts_differ": 0}}}
+    item = {"asked": 3, "found": 1, "recovered": 0, "starts_differ": 2, "bad_starts": 1, "given_up": ""}
+    facts = {"active": True, "messages_untried": 4, "checks": {"flag": item, "old": {**item, "given_up": "it ages", "starts_differ": 0, "bad_starts": 0}}}
     assert list(Draft7Validator(schema).iter_errors(facts)) == [] and qps.checked_facts(facts) == facts and qps.checked_facts(None) is None
     assert qps.notes(facts) == [
         "state check flag: asked 3 times, found damage 1 times", "state check old: given up after 3 times, because it ages",
         "state check flag: 2 new targets gave another answer than the one before them. Data that a reset does not touch can be damaged",
+        "state check flag: 1 new targets gave no usable answer to it, and it was not asked of them",
         "state checks: 4 of the campaign's own messages were not tried before the first case. If one of them changes an answer, a "
         "finding of a state check can be wrong"]
     assert "need a target in its own container" in qps.notes({"active": False, "messages_untried": 0, "checks": {}})[0] and qps.notes(None) == []
@@ -616,6 +894,30 @@ def test_a_replay_sends_all_that_led_to_the_damage_when_the_cases_alone_do_not_d
     damaged(world, b"ARM\n", b"B\n", b"SPOIL\n", first=3, last=3)
     (said,) = world.replay(keeper("SPOIL", ["ARM"]), attempts=1)
     assert (said["verdict"], said["needs"], said["damaged_by"]) == ("reproduced", "sequence", {"index": 3, "name": "m"})
+
+
+@pytest.mark.parametrize("probes", [True, False])
+def test_late_damage_is_the_work_of_the_last_case_and_not_of_a_request_of_spt(world, probes):  # noqa: F811
+    damaged(world, b"A\n", b"SPOIL\n", first=1, last=2)
+    job = world.job
+    if probes:  # SPT's requests between two cases have no case number
+        first = job.seq + 1
+        job.conn += 1
+        data = job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}')
+        data += job.frame(qpr.SEND, b"GET\n", traffic=qpr.PROBE, transferred=4, requested=4)
+        data += job.frame(qpr.RECV, SPOILT, traffic=qpr.PROBE, transferred=len(SPOILT), requested=100)
+        data += job.frame(qpr.CLOSE, b"{}")
+        job.add(data, first, 2, 2)
+        job.findings[0]["evidence"]["records"] = [job.ranges[2][0], job.seq]
+    act = keeper("LATE")
+
+    def late(server, line):
+        if line == "SPOIL":
+            threading.Timer(0.3, server.lines.append, ["LATE"]).start()
+        return act(server, line)
+
+    (said,) = world.replay(late, attempts=1, settle_seconds=0.6)
+    assert said["verdict"] == "reproduced" and said["damaged_by"] == {"index": 2, "name": "m"}
 
 
 def test_a_replay_against_a_sound_target_does_not_bring_it_back(world):  # noqa: F811

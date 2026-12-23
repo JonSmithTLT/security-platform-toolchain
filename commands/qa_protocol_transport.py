@@ -131,10 +131,11 @@ class Transport(NamedTuple):
     # The name that a TLS client asks for (SNI). Empty: none.
     server_name: str = ""
 
-    def connect(self, host: str, port: int, seconds: float) -> socket.socket:
+    def connect(self, host: str, port: int, seconds: float, opened: Callable[[int], Any] = lambda _port: None) -> socket.socket:
         """A socket that sends to the target and receives from it, or OSError. For TLS, after the handshake.
 
         For UDP on this host it is refused when nothing has the port open. Nothing is sent for this.
+        opened: called with this end's port once a TCP connection is there, so also when the handshake then fails.
         """
         if self.name == "udp":
             if ":" in host:
@@ -151,6 +152,7 @@ class Transport(NamedTuple):
                 raise
             return sock
         sock = socket.create_connection((host, port), timeout=seconds)
+        opened(sock.getsockname()[1])
         if self.name != "tls":
             return sock
         try:

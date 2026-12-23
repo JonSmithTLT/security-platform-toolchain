@@ -753,6 +753,22 @@ def test_the_first_reason_for_no_connection_is_shown_once(tcp, capsys):
     assert capsys.readouterr().out.count("no tls connection yet") == 1
 
 
+def test_a_state_check_whose_handshake_failed_is_known_as_a_connection_of_spt(tcp, monkeypatch):
+    monkeypatch.setattr(qpx, "HANDSHAKE_SECONDS", 0.2)
+    check, = qps.checked([{"name": "echo", "ask": [b"A"]}])
+    assert qps.exchange(check, check.ask, port_of(tcp), 0.2, transport=TLS) is None
+    conn, peer = tcp.accept()
+    conn.close()
+    assert qps.OWN_PORTS[-1] == peer[1]  # so it is not taken for that of a case
+
+
+def test_a_udp_target_that_hangs_in_the_last_case_is_found_at_the_end(checked):
+    checked.case()
+    stuck = checked.case(during=lambda: setattr(checked.keeper, "hung", True))
+    checked.job.watch.finish(False)
+    assert [end[:2] for end in checked.job.ends()] == [("silent", stuck)]
+
+
 def test_a_slow_handshake_is_waited_for_by_a_state_check(tcp, server_context):
     def _slow():
         conn = tcp.accept()[0]

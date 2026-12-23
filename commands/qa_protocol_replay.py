@@ -793,23 +793,28 @@ class Replay:
 
     def _first_wrong_answer(self, plan: Plan, scope: str) -> dict[str, Any] | None:
         assert plan.state is not None
-        check, found = plan.state, None  # type: state_of.Check, dict[str, Any] | None
+        wrong, found = plan.rule.removesuffix(plan.state.name), None  # type: str, dict[str, Any] | None
 
         def _step(ended: Callable[[], bool]) -> None:
             nonlocal found
-            known, name = self._prepared(plan), ""
+            known, case = self._prepared(plan), None  # type: state_of.Answer, dict[str, Any] | None
             player = Player(self._args.port, ended, self._stopping, transport=self._transport)
             try:
-                for index, frames in itertools.groupby(plan.frames(scope), lambda frame: frame.case):
-                    case = list(frames)
-                    name = next((str(frame.info().get("name", "")) for frame in case if frame.kind == record.CASE_BEGIN), "")
-                    player.play(iter(case))
+                for index, group in itertools.groupby(plan.frames(scope), lambda frame: frame.case):
+                    frames = list(group)
+                    if index:  # else these are requests of SPT between two cases, and what they show is the work of the last one
+                        name = next((str(frame.info().get("name", "")) for frame in frames if frame.kind == record.CASE_BEGIN), "")
+                        case = {"index": index, "name": name}
+                    player.play(iter(frames))
                     if not player.finished or ended() or self._stopping():
                         return
                     player.finished = False
-                    if case[-1].seq >= plan.case_first and self._state_of(plan, known, ended) == plan.rule.removesuffix(check.name):
-                        found = {"index": index, "name": name}
+                    if case is not None and frames[-1].seq >= plan.case_first and self._state_of(plan, known, ended) == wrong:
+                        found = case
                         return
+                self._settle(ended)  # as in the attempts: the damage can come late
+                if case is not None and not ended() and self._state_of(plan, known, ended) == wrong:
+                    found = case
             finally:
                 player.close()
 
