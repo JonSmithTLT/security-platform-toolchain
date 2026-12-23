@@ -445,4 +445,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    qa_tools.skip_core_dumps()
     sys.exit(main())

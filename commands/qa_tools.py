@@ -7,10 +7,12 @@ path, environment, timeout, and output-size guardrails.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -163,7 +165,10 @@ SEED_CHECK_SECONDS = {"afl": 1, "libfuzzer": 10}
 # How many of the inputs that fail this check get a finding of their own. fuzz-campaign.json lists them all.
 MAX_REJECTED_FINDINGS = 50
 
-REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
+# disable_coredump=0 leaves the core limit alone. ASan would set it to 0, and see skip_core_dumps.
+REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1:disable_coredump=0"
+# How long a crashed program may take to die after its timeout, while the host writes its core dump.
+CORE_DUMP_SECONDS = 60
 
 # triage-log runs a reproduced crash once more under gdb for a debugger backtrace. qa-native ships gdb 17 from
 # gcc-toolset-16, which installs under /opt/rh, off PATH: look there first, then on PATH.
@@ -314,6 +319,48 @@ def echo_bounded(source: Path, dest_stream: Any, max_bytes: int = MAX_ECHO_BYTES
     dest_stream.flush()
 
 
+def skip_core_dumps() -> None:
+    """Make this process and what it starts leave no core dump, for as long as it runs.
+
+    With a core limit of 0, Linux still hands the dump to a program when core_pattern starts with "|", as
+    systemd-coredump sets it. The crashed program cannot end before that program has read it all, so a crash can
+    look like a timeout. Only a limit of 1 stops that. The hard limit is lowered too, so a child cannot raise it.
+    """
+    _soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+    if hard != 0:  # 0 cannot be raised to 1
+        resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+
+
+def _afl_core_env() -> dict[str, str]:
+    """What keeps AFL++ from setting the core limit of its target to 0, if skip_core_dumps() set it to 1.
+
+    With AFL_ALLOW_CORES it asks for a high limit instead. Only root gets that above the hard limit, so for
+    another user the limit stays at 1.
+    """
+    if os.geteuid() != 0 and resource.getrlimit(resource.RLIMIT_CORE) == (1, 1):
+        return {"AFL_ALLOW_CORES": "1"}
+    return {}
+
+
+def _dumps_core(pid: int) -> bool:
+    """Whether the kernel is writing the core dump of this process, so it has crashed and only looks alive."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return re.search(r"^CoreDumping:\s*1$", status, re.MULTILINE) is not None
+
+
+def _wait_for_end(proc: subprocess.Popen[bytes], timeout: float) -> int:
+    """proc.wait(timeout), but a program that has crashed by then gets the time to finish its core dump."""
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if not _dumps_core(proc.pid):
+            raise
+    return proc.wait(timeout=CORE_DUMP_SECONDS)
+
+
 def run_bounded(
     cmd: list[str],
     *,
@@ -327,34 +374,19 @@ def run_bounded(
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     if stderr_path is not None:
         stderr_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        if stderr_path is None:
-            with stdout_path.open("wb") as out_fh:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=cwd,
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=out_fh,
-                    stderr=subprocess.STDOUT,
-                    timeout=timeout,
-                    check=False,
-                )
-        else:
-            with stdout_path.open("wb") as out_fh, stderr_path.open("wb") as err_fh:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=cwd,
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=out_fh,
-                    stderr=err_fh,
-                    timeout=timeout,
-                    check=False,
-                )
-    except subprocess.TimeoutExpired:
-        return 124, True, ""
-    rc = proc.returncode
+    with stdout_path.open("wb") as out_fh, (
+        stderr_path.open("wb") if stderr_path is not None else contextlib.nullcontext(subprocess.STDOUT)
+    ) as err_fh, subprocess.Popen(
+        cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh
+    ) as proc:
+        try:
+            rc = _wait_for_end(proc, timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return 124, True, ""
+        except BaseException:
+            proc.kill()
+            raise
     sig = signal_name_from_exit(rc)
     return rc, False, sig
 
@@ -854,7 +886,7 @@ def _check_seed(command: list[str], work_dir: Path, env: dict[str, str], seconds
             start_new_session=True,
         )
         try:
-            code = proc.wait(timeout=seconds)
+            code = _wait_for_end(proc, seconds)
         except subprocess.TimeoutExpired:
             return "hang"
         finally:
@@ -888,7 +920,8 @@ def _seed_from_campaign(
     """
     state, inputs = _campaign_inputs(campaign)
     env = clean_env(work_dir, {
-        "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, "MSAN_OPTIONS": "abort_on_error=1", "UBSAN_OPTIONS": "abort_on_error=1",
+        "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, "MSAN_OPTIONS": "abort_on_error=1:disable_coredump=0",
+        "UBSAN_OPTIONS": "abort_on_error=1",
     })
     started = time.monotonic()
     counts = {"used": 0, "crash": 0, "hang": 0, "not_checked": 0}
@@ -1426,7 +1459,7 @@ def run_fuzz_native(
             run_env = clean_env(
                 work_dir,
                 {
-                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0",
+                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0:disable_coredump=0",
                     "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
                 },
             )
@@ -1560,7 +1593,8 @@ def run_fuzz_native(
                     "AFL_NO_AFFINITY": "1",
                     "AFL_NO_UI": "1",
                     "AFL_TMPDIR": str(afl_tmp),
-                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0",
+                    "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0:disable_coredump=0",
+                    **_afl_core_env(),
                     **extra_afl_env,
                 },
             )
@@ -2728,6 +2762,7 @@ def manage_fixtures(
                     "AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES": "1",
                     "AFL_SKIP_CPUFREQ": "1",
                     "AFL_TMPDIR": str(work_dir / "tmp"),
+                    **_afl_core_env(),
                 },
             )
             shutil.rmtree(output_dir)
