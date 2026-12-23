@@ -585,7 +585,7 @@ def test_a_udp_target_that_ends_in_a_lead_message_leaves_its_case_as_the_last(wo
     last = world.case()
     world.job.watch._follow()
     world.job.watch._reads.read, world.job.watch._reads.caught_up = (last + 1, "kv:[kv.key:3]"), False
-    world.job.watch._count("target-died", 134)
+    world.job.watch._count(qpf.end_rule(134, False), 134)
     end, = world.job.ends()
     assert end[:3] == ("silent", last, last + 1)
 
@@ -594,7 +594,7 @@ def test_a_udp_target_that_answered_all_and_ends_in_a_lead_message_leaves_only_t
     for _ in range(5):
         last = world.case(b"OK")
     world.job.watch._reads.read = (last + 1, "kv:[kv.key:3]")
-    world.job.watch._count("target-died", 134)
+    world.job.watch._count(qpf.end_rule(134, False), 134)
     end, = world.job.ends()
     assert end[:3] == ("silent", last + 1, last + 1)
 
@@ -605,19 +605,21 @@ def test_a_udp_target_that_was_stuck_before_the_last_message_leaves_the_range(wo
     reads = world.job.watch._reads
     reads.read, reads.caught_up, reads.left, reads._blind = (known, "kv:[kv.key:1]"), True, 700, 2.0
     reads._waits_since, reads._looked = Clock.now - 4, Clock.now - 2
-    world.job.watch._count("target-died", 134)
+    world.job.watch._count(qpf.end_rule(134, False), 134)
     end, = world.job.ends()
     assert end[:3] == ("silent", known, last) and not reads.unread and reads.waited
 
 
-def test_a_udp_target_that_was_stuck_in_an_answered_case_keeps_it_in_the_range(world):
+def test_an_answered_case_is_only_named_as_the_one_before_the_range(world):
     known = world.case(b"OK")
     last = world.case()
     reads = world.job.watch._reads
     reads.read, reads.left, reads._blind, reads._waits_since, reads._looked = (known, "m"), 700, 2.0, Clock.now - 4, Clock.now - 2
-    world.job.watch._count("target-died", 134)
+    world.job.watch._count(qpf.end_rule(134, False), 134)
     end, = world.job.ends()
-    assert end[:3] == ("silent", known, last)
+    assert end[:3] == ("silent", last, last)
+    finding, = report(world.tmp_path, world.job.end()[0])
+    assert f"case-{last:04d} or the case before it" in finding["message"]
 
 
 def test_what_a_udp_target_read_is_noted_before_each_message_of_a_case(world):
@@ -931,6 +933,15 @@ def test_a_state_check_whose_handshake_failed_is_known_as_a_connection_of_spt(tc
     with pytest.raises(qps.UnusableError) as said:  # the setup is tried again, and then the target counts as silent
         qps.baseline(check, port_of(tcp), 0.2, transport=TLS)
     assert said.value.answer == (b"",) and len(qps.OWN_PORTS) >= 4
+    tries = iter([qpx.HandshakeTimeoutError(), ConnectionRefusedError(), ConnectionRefusedError()])
+
+    def _then_gone(*_args, **_more):
+        raise next(tries)
+    with monkeypatch.context() as patch:
+        patch.setattr(qps.Transport, "connect", _then_gone)
+        with pytest.raises(qps.UnusableError) as said:
+            qps.baseline(check, 9, 0.2, transport=TLS)
+    assert said.value.answer is None
     conn, peer = tcp.accept()
     conn.close()
     assert peer[1] in qps.OWN_PORTS  # so it is not taken for that of a case

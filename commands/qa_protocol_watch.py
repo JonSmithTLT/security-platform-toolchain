@@ -670,8 +670,8 @@ class TargetWatch:
             if (reads.caught_up and not reads.waited) or reads.read == last:  # it read all that came before this one, answered or not
                 basis, end["first_case"] = "in_flight" if last[0] == open_case else "silent", last[0]
             else:
-                # When a message waited, it can have been stuck in the case that it read last, also after it answered that.
-                basis, end["first_case"] = "silent", reads.read[0] if reads.waited else max(reads.read[0], silent[0][0])
+                # The finding also names the case before the first one, in which it can have been stuck after its answer.
+                basis, end["first_case"] = "silent", max(reads.read[0], silent[0][0])
         elif silent is not None:
             first, last = silent[0][0], silent[1][0]
             if not self._answered_ever:

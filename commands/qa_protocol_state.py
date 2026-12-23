@@ -370,6 +370,7 @@ def baseline(check: Check, port: int, seconds: float, *, store: Any = None, setu
         got, said = None, None  # type: Answer | None, Answer | None
         for pause in (0.0, *PAUSES):
             time.sleep(pause)
+            said = None
             try:
                 got = exchange(check, check.setup, port, seconds, setup, store, transport=transport, all_of_them=True)
             except HandshakeTimeoutError:
