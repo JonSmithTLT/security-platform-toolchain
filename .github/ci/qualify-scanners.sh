@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Build the scanners image from this tree, then check each of its commands offline. The build and the Grype database
+# need internet access. The checks do not. Run from the repository root as a non-root user on a disposable Linux
+# x86-64 Docker host with Git, curl and jq, and about 10 GB free.
+set -euo pipefail
+umask 077
+(( EUID != 0 )) || { echo 'Run as a non-root user, as the image is run in practice.' >&2; exit 2; }
+for command in docker git jq curl; do
+    command -v "$command" > /dev/null || { echo "$command is required" >&2; exit 2; }
+done
+
+work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-scanners.XXXXXXXX")
+tag=${work##*/}
+tag=${tag,,}
+base="spt-tools-base:$tag"
+export SCANNERS_IMAGE="spt-scanners:$tag"
+cleanup() {
+    rm -rf -- "$work"
+    docker image rm "$SCANNERS_IMAGE" "$base" > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# Stage only the files the two Dockerfiles copy, with owner-only modes.
+stage="$work/stage"
+for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
+            schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} \
+            images/{scanners,secrets,osv-scanner,image-scanner,sbom}/*; do
+    install -D -m 0600 "$file" "$stage/$file"
+done
+docker build --pull -f "$stage/images/tools-base/Dockerfile" -t "$base" "$stage"
+docker build --build-arg BASE_IMAGE="$base" -f "$stage/images/scanners/Dockerfile" -t "$SCANNERS_IMAGE" "$stage"
+rm -rf -- "$stage"
+
+# Without a command the image scans nothing, and must say so.
+status=0
+message=$(docker run --rm --pull=never --network=none "$SCANNERS_IMAGE" 2>&1) || status=$?
+[[ $status == 20 && $message == *run-secrets*run-osv-scanner*run-image-scanner*run-sbom* ]] \
+    || { echo "FAIL: the image without a command gave exit $status: $message" >&2; exit 1; }
+echo 'PASS image: no command gives exit 20 and names the checks'
+
+bash .github/ci/qualify-secrets.sh
+bash .github/ci/qualify-osv-scanner.sh
+bash .github/ci/qualify-sbom.sh
+bash .github/ci/qualify-image-scanner.sh
+echo "All scanner checks passed"

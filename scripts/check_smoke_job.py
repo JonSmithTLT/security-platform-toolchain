@@ -90,12 +90,6 @@ def check_fixture(name, root, report):
                 "missing fixture inputs from inventory")
         expect(impact, mode="inventory", changed_file_count=len(names))
         expect(report, mode="inventory", changed_file_count=len(names))
-    elif name == "yara":
-        # Each rule file has one rule that matches the sample.
-        result = read(root / "results/yara/tool-result.json")
-        rules = {finding["rule_id"] for finding in result["findings"]}
-        require(rules == {"DemoSecretString", "DemoPrivateKey"}, "missing a match from one of the rule files")
-        expect(report, finding_count=len(result["findings"]))
     elif name == "eval-runner":
         expect(report, pass_count=1, fail_count=0)
         evaluation = read(root / "results/eval-runner/raw/eval-results.json")

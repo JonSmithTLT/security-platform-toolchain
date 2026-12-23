@@ -105,8 +105,7 @@ build steps and job containers. Verification reads the full image IDs from
 the immediate build receipt and checks real results and invalid cases.
 The workflow keeps the existing carrier comparison. The new job covers
 the core profile. The optional research and RAG libraries need separate
-[offline installation checks](tasks/wheel-components.md). The symbolic
-image remains unqualified.
+[offline installation checks](tasks/wheel-components.md).
 
 Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
 x86-64 Docker host as a non-root user with the default BuildKit builder,
@@ -115,20 +114,26 @@ access. It leaves local images and a private temporary evidence directory.
 For an actual disconnected builder, transfer the input image and
 follow the [offline procedure](tasks/offline-python-runtime.md).
 
-## Secrets qualification
+## Scanners qualification
 
-The [secrets workflow](../.github/workflows/secrets-qualification.yml) runs on
+The [scanners workflow](../.github/workflows/scanners-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on pull requests that
-change the [secrets image](../images/secrets/README.md), its
-[base](../images/tools-base/README.md), the
-shared scripts or the schemas. Check **Secrets image build and offline scans**
-alongside the required SPT CI gate.
+change the [scanners image](../images/scanners/README.md), its
+[base](../images/tools-base/README.md), a scanner's folder, the shared scripts
+or the schemas. Check **Scanners image build and offline scans** alongside the
+required SPT CI gate.
 
-The [script](../.github/ci/qualify-secrets.sh) builds the Rocky 8 base and secrets
-images from the pull request's files and checks that gitleaks is installed
-and TruffleHog is not. It then runs the image without network
-access, as the runner's user, with a read-only container and target, and
-checks the exit code and `job-report.json` of each case:
+The [script](../.github/ci/qualify-scanners.sh) builds the Rocky 8 base and the
+scanners image once from the pull request's files. The image without a command
+must scan nothing and exit 20. Then one script for each command runs it without
+network access, as the runner's user, with a read-only container and target. It
+checks the exit code, `job-report.json` and the results of each case. A change
+that lets a command report success without scanning fails this check. It takes a
+few minutes and publishes nothing. When a case fails, the script prints the end
+of that case's console and log.
+
+**Secrets**, from [`qualify-secrets.sh`](../.github/ci/qualify-secrets.sh).
+Gitleaks must be the only secret scanner in the image:
 
 - a clean git checkout gives 0, and both the folder and the history were read;
 - a token in an untracked file and a private key that is only in the history
@@ -138,47 +143,28 @@ checks the exit code and `job-report.json` of each case:
   an empty file, a folder with one unreadable file, and a checkout with a
   missing object each give 20 and a reason.
 
-So a change that lets the image report success without scanning fails this
-check. It takes a few minutes and publishes nothing. When a case fails, the
-script prints the end of that case's console, log and raw report.
+**OSV Scanner**, from [`qualify-osv-scanner.sh`](../.github/ci/qualify-osv-scanner.sh).
+The script makes a small data set with one made-up PyPI advisory for `requests`
+before 2.32.0, in the layout that the data bundle fetcher writes, with its
+`metadata.json`. No case may look up a host name:
 
-To repeat, run `bash .github/ci/qualify-secrets.sh` from the repository root
-as a non-root user on a disposable Linux x86-64 Docker host with Git, jq and
-internet access for the build. It removes its images and files when it ends.
+- `requests==2.32.4` gives 0;
+- `requests==2.31.0` gives 10 with one high finding, with the data in the
+  fetcher's layout and in OSV Scanner's own layout;
+- an npm lockfile that the data does not cover, a folder with only a
+  `conanfile.txt`, no data mounted, an empty data folder, and nothing mounted
+  at `/workspace` each give 20 and a reason, and no tool result.
 
-## MCP server qualification
+**Package lists**, from [`qualify-sbom.sh`](../.github/ci/qualify-sbom.sh):
 
-The [MCP server workflow](../.github/workflows/mcp-server-qualification.yml)
-runs on manual dispatch, [nightly](#nightly-qualification) and on pull
-requests that change the [always-running servers](tasks/mcp-servers.md).
-Check **Always-running MCP servers** alongside the required SPT CI gate.
-It builds the [search image](../images/search/README.md), runs the setup, and searches from six clients at once.
-Then it kills the server process, freezes it, and restarts Docker. After
-each one a client that stayed open must get the right answer again, and
-nothing but Docker may start the server.
+- a `requirements.txt` with `requests==2.31.0` gives 0, and the CycloneDX list
+  and the table both name that version;
+- an empty folder, and an image name, which cannot be read offline, each give 20
+  and a reason. A failed run leaves no list.
 
-To repeat, build with `make search`, then run
-`python scripts/qualify_mcp_servers.py --image IMAGE` from the
-[CI environment](#reproduce-locally) as a user who may use Docker. Add
-`--restart-docker "sudo systemctl restart docker"` only on a disposable
-host, because it stops every container there.
-
-## Scanner qualification
-
-Two workflows check the two dependency scanner images in the same way as the
-secrets image. They run on manual dispatch, [nightly](#nightly-qualification)
-and on pull requests that change their image, its base, the shared
-scripts or the schemas. Check their jobs alongside the required SPT CI gate.
-Each script builds the base image and the scanner image from the pull
-request's files, then runs the image without network access, as the runner's
-user, with a read-only container and target. It checks the exit code,
-`job-report.json` and the tool result of each case.
-
-**Image scanner build and offline scans**, from the
-[image scanner workflow](../.github/workflows/image-scanner-qualification.yml)
-and [script](../.github/ci/qualify-image-scanner.sh). The build downloads the
-current Grype database into the [image](../images/image-scanner/README.md),
-so it needs internet access:
+**Image scanner**, from [`qualify-image-scanner.sh`](../.github/ci/qualify-image-scanner.sh).
+It first fetches the current Grype database and imports it with
+`import-grype-db`, as a site does each month:
 
 - a folder with no package lists gives 0;
 - a `requirements.txt` with `requests==2.31.0` gives 10, and `requests` is in
@@ -196,28 +182,27 @@ The clean and findings cases also check `grype_db_built`,
 cases that do not scan check the reason, and that the database fields are
 absent when no database was read.
 
-**OSV scanner build and offline scans**, from the
-[OSV scanner workflow](../.github/workflows/osv-scanner-qualification.yml)
-and [script](../.github/ci/qualify-osv-scanner.sh). The
-[image](../images/osv-scanner/README.md) needs OSV data mounted. The script
-makes a small data set with one made-up PyPI advisory for `requests` before
-2.32.0, in the layout that the data bundle fetcher writes, with its
-`metadata.json`:
+To repeat, run `bash .github/ci/qualify-scanners.sh` from the repository root
+as a non-root user on a disposable Linux x86-64 Docker host with Git, curl,
+Python 3, jq and about 10 GB free. The build and the Grype database need
+internet access. It removes its images and files when it ends.
 
-- `requests==2.32.4` gives 0;
-- `requests==2.31.0` gives 10 with one high finding, with the data in the
-  fetcher's layout and in OSV Scanner's own layout;
-- an npm lockfile that the data does not cover, a folder with only a
-  `conanfile.txt`, no data mounted, an empty data folder, and nothing mounted
-  at `/workspace` each give 20 and a reason, and no tool result.
+## MCP server qualification
 
-No case may look up a host name. Both checks publish nothing. When a case
-fails, the script prints the end of that case's console and log.
+The [MCP server workflow](../.github/workflows/mcp-server-qualification.yml)
+runs on manual dispatch, [nightly](#nightly-qualification) and on pull
+requests that change the [always-running servers](tasks/mcp-servers.md).
+Check **Always-running MCP servers** alongside the required SPT CI gate.
+It builds the [search image](../images/search/README.md), runs the setup, and searches from six clients at once.
+Then it kills the server process, freezes it, and restarts Docker. After
+each one a client that stayed open must get the right answer again, and
+nothing but Docker may start the server.
 
-To repeat, run `bash .github/ci/qualify-image-scanner.sh` or
-`bash .github/ci/qualify-osv-scanner.sh` from the repository root as a
-non-root user on a disposable Linux x86-64 Docker host with jq and internet
-access for the build. They remove their images and files when they end.
+To repeat, build with `make search`, then run
+`python scripts/qualify_mcp_servers.py --image IMAGE` from the
+[CI environment](#reproduce-locally) as a user who may use Docker. Add
+`--restart-docker "sudo systemctl restart docker"` only on a disposable
+host, because it stops every container there.
 
 ## Frontend qualification
 
@@ -245,7 +230,7 @@ Check the actual application and target user separately.
 
 ## Nightly qualification
 
-The ten qualification workflows also run every night on `main`. This catches
+The eight qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -255,12 +240,10 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Native qualification](../.github/workflows/native-qualification.yml) | 02:17 |
 | [QA qualification](../.github/workflows/qa-qualification.yml) | 02:31 |
 | [Chain qualification](../.github/workflows/chain-qualification.yml) | 02:44 |
-| [Secrets qualification](../.github/workflows/secrets-qualification.yml) | 02:58 |
+| [Scanners qualification](../.github/workflows/scanners-qualification.yml) | 02:58 |
 | [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
-| [Image scanner qualification](../.github/workflows/image-scanner-qualification.yml) | 03:53 |
-| [OSV scanner qualification](../.github/workflows/osv-scanner-qualification.yml) | 04:07 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
 The nightly image run covers **Offline Python parent and file jobs** and

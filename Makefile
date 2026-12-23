@@ -12,11 +12,11 @@ SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
 # The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
 SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing sbom osv-scanner secrets image-scanner yara semgrep codeql symbolic
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing scanners
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
-INCLUDE_GRYPE_DB ?= 0
+INCLUDE_GRYPE_DB ?= 1
 NVD_INCREMENTAL     ?= 0
 GIT_REVISION ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
@@ -188,33 +188,12 @@ harness-builder: base ## Build spt-harness-builder
 protocol-fuzzing: base ## Build spt-protocol-fuzzing
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-protocol-fuzzing:$(TAG) -f images/protocol-fuzzing/Dockerfile .
 
-sbom: base ## Build spt-sbom (Syft CycloneDX)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-sbom:$(TAG) -f images/sbom/Dockerfile .
-
-osv-scanner: tools-base ## Build spt-osv-scanner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-osv-scanner:$(TAG) -f images/osv-scanner/Dockerfile .
-
-secrets: tools-base ## Build spt-secrets (Gitleaks)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-secrets:$(TAG) -f images/secrets/Dockerfile .
-
-image-scanner: tools-base ## Build spt-image-scanner (Grype)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-image-scanner:$(TAG) -f images/image-scanner/Dockerfile .
-
-yara: base ## Build spt-yara
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-yara:$(TAG) -f images/yara/Dockerfile .
-
-semgrep: base ## Build spt-semgrep
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-semgrep:$(TAG) -f images/semgrep/Dockerfile .
-
-codeql: base ## Build spt-codeql
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-codeql:$(TAG) -f images/codeql/Dockerfile .
-
-symbolic: python-runtime ## Build spt-symbolic
-	$(DOCKER_BUILD) $(SITE_REPOS_ARG) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-symbolic:$(TAG) -f images/symbolic/Dockerfile .
+scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .
 
 ## ── Lint ────────────────────────────────────────────────────────────────────
 
-lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck), schemas, and Semgrep rules
+lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck) and schemas
 	@echo "==> Linting Dockerfiles with hadolint"
 	@for img in $(IMAGES); do \
 	    echo "  -> images/$$img/Dockerfile"; \
@@ -225,8 +204,6 @@ lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck), schemas, and S
 	@echo "==> Validating JSON schemas"
 	@find schemas/ -name '*.json' -exec python3 -c \
 	    "import json,sys; json.load(open(sys.argv[1])); print('OK', sys.argv[1])" {} \;
-	@echo "==> Linting Semgrep rules"
-	@semgrep --validate --config rules/semgrep/
 	@echo "Lint passed."
 
 ## ── Test ────────────────────────────────────────────────────────────────────
@@ -515,7 +492,7 @@ release-ledger-summary: ## Print a noninteractive release ledger summary
 	@python3 scripts/release-ledger-tui.py --summary --tag "$(TAG)" --ledger "$(RELEASE_LEDGER)" --bundle-dir "$(BUNDLE_DIR)" --data-bundle-dir "$(DATA_BUNDLE_DIR)"
 
 release-evidence: ## Collect SBOMs, scans, inventories, and manifests for built images
-	@REGISTRY="$(REGISTRY)" TAG="$(TAG)" IMAGES="$(IMAGES)" bash scripts/collect-release-evidence.sh
+	@REGISTRY="$(REGISTRY)" TAG="$(TAG)" IMAGES="$(IMAGES)" DATA_DIR="$(DATA_DIR)" bash scripts/collect-release-evidence.sh
 
 release-provenance: ## Generate SLSA-style provenance predicates for built images
 	@python3 scripts/release-provenance.py \
@@ -628,16 +605,16 @@ pull-bundle: image-list ## Pull images from SOURCE_REGISTRY and save as bundle t
 
 ## ── Data ────────────────────────────────────────────────────────────────────
 
-data-fetch: ## Fetch standard data sources (set INCLUDE_GITHUB_ADVISORY_DB=1 for full advisory data, INCLUDE_GRYPE_DB=1 for the Grype database)
+data-fetch: ## Fetch standard data sources (set INCLUDE_GITHUB_ADVISORY_DB=1 for full advisory data, INCLUDE_GRYPE_DB=0 to skip the Grype database)
 	@INCLUDE_GITHUB_ADVISORY_DB=$(INCLUDE_GITHUB_ADVISORY_DB) INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
 data-fetch-quick: ## Fetch standard data sources, skipping the large GitHub Advisory DB
-	@INCLUDE_GITHUB_ADVISORY_DB=0 NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
+	@INCLUDE_GITHUB_ADVISORY_DB=0 INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
 data-fetch-full: ## Fetch all data sources, including the large GitHub Advisory DB
-	@INCLUDE_GITHUB_ADVISORY_DB=1 NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
+	@INCLUDE_GITHUB_ADVISORY_DB=1 INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
-data-fetch-grype-db: ## Fetch only the Grype database for the image scanner (about 244 MB, monthly)
+data-fetch-grype-db: ## Fetch only the Grype database for the scanners image (about 244 MB, monthly)
 	@bash data-bundles/fetch/fetch-grype-db.sh "$(DATA_DIR)"
 
 data-bundle: ## Create a data bundle tar from sources
