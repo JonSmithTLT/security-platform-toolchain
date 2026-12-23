@@ -2,6 +2,7 @@
 
 import copy
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -120,8 +121,46 @@ def test_without_types_the_offsets_say_the_same(typed):
     assert all(row["path"] is None and row["name"] is None or row["struct"] for row in plain)
 
 
-def test_the_rows_do_not_depend_on_the_order_of_the_records(typed):
-    assert join(reversed(load("behind.jsonl"))) == typed
+@pytest.mark.parametrize("name", ["behind.jsonl", "traps.jsonl", "behind-stripped.jsonl"])
+def test_the_rows_do_not_depend_on_the_order_of_the_records(name):
+    records = load(name)
+    rows = join(records)
+    assert join(reversed(records)) == rows
+    for seed in range(4):
+        random.Random(seed).shuffle(records)
+        assert join(records) == rows
+
+
+def test_a_value_through_three_calls_is_certain():
+    def function(at, name, callee, base):
+        item = {"instruction": at, "use": "passed", "callee": callee, "argument": 0, "base": base, "offset": 0,
+                "steps": [], "anchor": 0, "loop": False, "certain": True, "others": False, "constant_arguments": {}}
+        return {"kind": "function", "id": "function:" + at, "name": name, "status": "complete", "callers": [1],
+                "memory": {"status": "complete", "accesses": [], "addresses": [item] if callee else [], "tables": [],
+                           "open_arguments": [], "open_result": False}}
+    state = {"kind": "global", "id": "global:9000", "name": "state", "address": "9000", "status": "complete",
+             "label": "state", "length": 8, "length_from": "data", "typed": False, "structs": [], "long_arrays": [],
+             "inside": None, "data_type": {"name": "undefined8", "path": "/undefined8", "size": 8}}
+    given = {"kind": "parameter", "index": 0}
+    records = [state, function("1000", "low", None, None), function("2000", "mid", "1000", given),
+               function("3000", "top", "2000", {"kind": "loaded", "from": {
+                   "kind": "global", "offset": 0x9000, "steps": [], "anchor": 0x9000, "loop": False}})]
+    records[1]["memory"]["accesses"] = [{"instruction": "1004", "kind": "write", "width": 4, "base": given, "offset": 8,
+                                         "steps": [], "anchor": 0, "loop": False, "certain": True, "others": False}]
+    [row] = [row for row in join(records) if row["function_name"] == "low"]
+    assert (row["offset"], row["possible"], row["others"]) == (8, False, False)
+
+
+def test_types_that_no_compiler_makes_are_left_out():
+    def struct(inner, count=""):
+        return 8, [{"name": "x", "offset": 0, "size": 8, "type": {"path": inner + count}}]
+    records = {"/self": struct("/self"), "/array": struct("/array", "[2]"), "/a": struct("/b"), "/b": struct("/a"),
+               "/digits": struct("/int", "[" + "9" * 6000 + "]"), "/good": struct("/int")}
+    records.update({f"/n{depth}": struct(f"/n{depth - 1}" if depth else "/int") for depth in range(3000)})
+    types = pointer_access._Types(records)
+    assert types.known("/good") and types.known("/n10") and not types.known("/n2999")
+    for kind in records:
+        assert len(list(types.members(kind, 0, 8))) <= 1
 
 
 def test_a_function_with_a_gap_gives_no_rows_and_no_failure():
@@ -185,6 +224,14 @@ def test_a_copy_over_many_elements_gets_a_few_rows_and_one_for_the_rest(traps):
     ("third_part", {("message->parts[3].count", "read", False)}),
     ("any_part", {("message->parts[*].count", "read", False)}),
     ("show_total", set()),
+    ("set_second", {("queue->head", "read", False), ("queue->head->next", "read", False),
+                    ("queue->head->next->value", "write", False)}),
+    # The rows of the first element stand for all.
+    ("sum", {("queue->head", "read", False), ("queue->head->next", "read", False),
+             ("queue->head->value", "read", False)}),
+    ("in_first", {("arrays->names[4]", "read", True), ("arrays->before[*]", "read", True)}),
+    ("in_second", {("arrays->before[3]", "read", True), ("arrays->list[*]", "read", True)}),
+    ("third_item", {("items[2].count", "read", True)}),
     ("set_either", {("either->count", "write", True)}),
 ])
 def test_what_is_easy_to_get_wrong(traps, function, expected):

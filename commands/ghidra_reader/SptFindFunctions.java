@@ -23,13 +23,16 @@ public class SptFindFunctions extends GhidraScript {
     // The table of an ELF program that lists where each function starts.
     static final String STARTS = ".eh_frame_hdr";
 
-    // That table, or null if the program has none or one that leaves most functions out.
+    // That table, or null if the program has none.
     MemoryBlock table;
+    // False if it leaves most functions out.
+    boolean whole;
 
     @Override
     protected void run() throws Exception {
         int made = 0;
-        table = table();
+        table = currentProgram.getMemory().getBlock(STARTS);
+        whole = whole();
         // A new function can have the only reference to the next one.
         for (int round = 0; round < 8; round++) {
             List<Address> found = new ArrayList<>();
@@ -76,23 +79,22 @@ public class SptFindFunctions extends GhidraScript {
     }
 
     /** Without the option for it, GCC lists only the start files of the C library and no function of the program. */
-    MemoryBlock table() throws Exception {
-        MemoryBlock block = currentProgram.getMemory().getBlock(STARTS);
+    boolean whole() throws Exception {
         int functions = 0, listed = 0;
         for (Function function : currentProgram.getFunctionManager().getFunctions(true)) {
             monitor.checkCancelled();
-            if (block == null || !".text".equals(currentProgram.getMemory().getBlock(function.getEntryPoint()).getName())) {
+            if (table == null || !".text".equals(currentProgram.getMemory().getBlock(function.getEntryPoint()).getName())) {
                 continue;
             }
             functions++;
             for (Reference reference : currentProgram.getReferenceManager().getReferencesTo(function.getEntryPoint())) {
-                if (block.contains(reference.getFromAddress())) {
+                if (table.contains(reference.getFromAddress())) {
                     listed++;
                     break;
                 }
             }
         }
-        return listed * 2 < functions ? null : block;
+        return table != null && listed * 2 >= functions;
     }
 
     /** Whether a function starts here: nothing runs or jumps into it, and something has its address. */
@@ -106,23 +108,35 @@ public class SptFindFunctions extends GhidraScript {
             // A step to a function of a library, or the shared start of these.
             return false;
         }
-        boolean listed = false, used = false;
+        boolean listed = false, used = false, named = false, jumped = false, chosen = false;
         for (Reference reference : currentProgram.getReferenceManager().getReferencesTo(address)) {
             RefType type = reference.getReferenceType();
             Address from = reference.getFromAddress();
             if (type.isJump() || type.isFallthrough()) {
-                // A part of a function that the compiler moved away, or a case of a switch.
-                return false;
+                // A part of a function that the compiler moved away, or a case of a switch. A function can end with a
+                // jump to another one too, also through a pointer.
+                jumped |= !type.isComputed();
+                chosen |= type.isComputed();
+                continue;
             }
             MemoryBlock block = currentProgram.getMemory().getBlock(from);
             if (block == null) {
                 continue;
             }
-            listed |= table != null && table.contains(from);
+            if (table != null && table.contains(from)) {
+                listed = true;
+                continue;
+            }
+            if (block.getName().startsWith(".eh_frame") || block.getName().startsWith(".gcc_except_table")) {
+                // These have the addresses of all code that can throw an exception.
+                continue;
+            }
+            named |= type.isCall() || type.isData();
             // A read-only table of addresses can be a switch that Ghidra did not follow.
             used |= type.isCall() || currentProgram.getListing().getInstructionContaining(from) != null
                     || block.isWrite();
         }
-        return listed || table == null && used;
+        // The table lists such a part too, but nothing else has its address.
+        return listed ? !jumped || named : !whole && used && !jumped && !chosen;
     }
 }

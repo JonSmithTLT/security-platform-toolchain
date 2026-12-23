@@ -8,6 +8,14 @@ struct first { int mode; struct middle *next; };
 struct first *chain;
 APART void set_size(int to) { chain->next->next->size = to; }
 
+/* A list that no loop follows: the second element is not the first. */
+struct entry { struct entry *next; struct entry *before; int value; };
+struct queue { struct entry *head; int length; };
+struct queue *queue;
+APART void set_second(int to) { queue->head->next->value = to; }
+APART void set_back(void) { queue->head->next->before = queue->head; }
+APART int sum(void) { int all = 0; for (struct entry *at = queue->head; at; at = at->next) all += at->value; return all; }
+
 /* Two functions that move a pointer for each other. */
 char *text;
 int back_other(char *at);
@@ -49,6 +57,13 @@ APART void set_flag(int to) { ((struct owner *)((char *)newest - __builtin_offse
 struct item *items;
 APART int one_before(int which) { return items[which - 1].count; }
 
+/* The sum starts in the array before. */
+struct arrays { int mode; short names[6]; int before[4]; int list[4]; };
+struct arrays *arrays;
+APART int in_first(int which) { return arrays->before[which - 1]; }
+APART int in_second(int which) { return arrays->list[which - 1]; }
+APART int third_item(void) { return items[2].count; }
+
 /* A number, not a pointer. */
 unsigned long total;
 void show(unsigned long value);
@@ -66,8 +81,10 @@ APART int exits(int which) { if (which == 1) return total * 3; if (which == 2) {
 int start(int count) {
     void *volatile *from = (void *volatile *)0x7000;
     chain = from[0]; text = from[1]; large = from[2]; device = from[3]; tagged = from[4]; message = from[5];
-    newest = from[6]; items = from[7];
+    newest = from[6]; items = from[7]; queue = from[8]; arrays = from[9];
+    set_second(count); set_back();
     set_size(count); clear_large(); set_register(count, 1); set_whole(count); set_flag(count); show_total();
     choose(count); set_either(count);
-    return trim() + third_part() + any_part(count) + one_before(count) + exits(count);
+    return trim() + third_part() + any_part(count) + one_before(count) + exits(count)
+        + sum() + in_first(count) + in_second(count) + third_item();
 }

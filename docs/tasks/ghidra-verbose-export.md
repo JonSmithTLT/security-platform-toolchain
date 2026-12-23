@@ -151,18 +151,21 @@ are the bytes that it filled in. `--kinds memory` writes only these.
 
 ## Functions that Ghidra leaves out
 
-In a program without symbols, Ghidra
-often finds the code of `main` and of functions that are only reached
-through a pointer, but makes no functions of it. The export adds these, with the
-tag `found-by-reader` in `tags`. It takes code that nothing runs or jumps
-into, if the program's own list of functions (`.eh_frame_hdr`) has its
-address. For a program without that list, or with one that leaves most
-functions out, an instruction or writable data must have the address. A
-function that only a read-only table has is then still missing. If the search
-fails, `derived_errors` in the manifest has `found_by_reader`.
-With `--no-analysis` nothing is added. A saved
-program of a Ghidra Server gets them too, but only in the export: the
-server is only read.
+In a program without symbols, Ghidra often finds the code of `main` and of
+functions that are only reached through a pointer, but makes no functions of
+it. The export adds these, with the tag `found-by-reader` in `tags`.
+
+It takes each address in the program's own list of functions
+(`.eh_frame_hdr`), if no instruction just before it runs into it. It leaves
+out one that is only reached by a direct jump: GCC lists the parts of a
+function that it moved away in the same way. In a program without that list,
+or with one that leaves most functions out, it also takes code whose address
+is in an instruction or in writable data. A function that only a read-only
+table has is then still missing.
+
+If the search fails, `derived_errors` in the manifest has `found_by_reader`.
+With `--no-analysis` nothing is added. A saved program of a Ghidra Server
+gets them too, but only in the export: the server is only read.
 
 ## Fields of global structs
 
@@ -299,7 +302,7 @@ jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and
 - `pointer` is the global that holds the pointer, or the field in it.
 - `way` has the pointers to follow from there. For
   `station->backup->port` it has one, with the offset of `backup`. At most
-  two are followed.
+  three are followed.
 - `offset` counts bytes from the start of the struct. Decompiled C counts
   in the size of what it takes the pointer for: `station[1]` can be offset
   4 or 8. Go by `offset`.
@@ -314,6 +317,10 @@ jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and
 - Code that takes the struct for an array, as in `((int *)device)[i]`, or
   that clears it in a loop, has a `possible` row for each field that it can
   reach. `note` says so.
+- For `list[i - 1]` the compiler counts from the member before the list.
+  Then that member and the list both have a `possible` row.
+- An offset after the end of a struct is named as a later element, such as
+  `items[2].count`, and is `possible`.
 - After 64 fields, one row without a name stands for the rest.
 - A pointer whose target is a global has its rows in `global_access`.
 
@@ -325,7 +332,7 @@ memory are the same. These uses have no row, or one without a name:
   it fills new memory and then stores its address, or goes on with its own
   copy of the pointer after that
 - through a pointer that the code rounds down to more than 16 bytes
-- in a list without types, more than two elements away from the global
+- more than three pointers away from the first one
 
 In a shared library, `others` does not count the callers outside of it for
 a function that is also called inside.

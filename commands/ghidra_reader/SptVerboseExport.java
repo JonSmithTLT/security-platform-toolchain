@@ -545,12 +545,20 @@ public class SptVerboseExport extends HeadlessScript {
         while (all.hasNext()) {
             blocks++;
             CodeBlockReferenceIterator to = all.next().getDestinations(monitor);
-            int before = edges;
+            int inside = 0, outside = 0;
             while (to.hasNext()) {
                 CodeBlockReference next = to.next();
-                edges += !next.getFlowType().isCall() && f.getBody().contains(next.getDestinationAddress()) ? 1 : 0;
+                if (!next.getFlowType().isCall()) {
+                    if (f.getBody().contains(next.getDestinationAddress())) {
+                        inside++;
+                    } else {
+                        // It ends with a jump to another function, perhaps only in one case.
+                        outside++;
+                    }
+                }
             }
-            exits += edges == before ? 1 : 0;
+            edges += inside;
+            exits += inside + outside == 0 ? 1 : outside;
         }
         return blocks == 0 ? 0 : edges - blocks + Math.max(1, exits) + 1;
     }

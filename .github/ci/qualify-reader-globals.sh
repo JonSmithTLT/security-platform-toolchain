@@ -34,9 +34,12 @@ gcc -m32 -g -O2 -ffreestanding -nostdlib -no-pie -fno-pic -Wl,-e,start,--unresol
 {
     for number in {1..20}; do echo "static int call$number(int with) { return with * $number; }"; done
     echo "static int (*const calls[])(int) = {$(printf 'call%s, ' {1..20})};"
-    echo 'int main(int count, char **words) { (void)words; return calls[count % 20](count); }'
+    # This one ends with a jump to another function through a pointer.
+    echo 'static int (*volatile chosen)(int) = call1;'
+    echo 'int through(int with) { return chosen(with); }'
+    echo 'int main(int count, char **words) { (void)words; return calls[count % 20](count) + through(count); }'
 } > "$work/calls.c"
-gcc -O0 "$work/calls.c" -o "$work/calls"
+gcc -O0 -foptimize-sibling-calls "$work/calls.c" -o "$work/calls"
 strip -o "$work/programs/calls" "$work/calls"
 declare -A running
 # Strings and arrays that have a symbol and no type.
@@ -91,9 +94,9 @@ jq -es '[.[] | select(.offset < 0 and (.others | not)) | [.function_name, .offse
     "$work/out/traps-32/derived/pointer_access-00001.jsonl" > /dev/null
 jq -es '[.[] | select(.name == "exits") | .cyclomatic_complexity] == [4]' \
     "$work/out/traps-32/records/"function-*.jsonl > /dev/null
-nm "$work/calls" | awk '$3 ~ /^(call[0-9]+|main)$/ {print $1}' | while read -r at; do printf '%08x\n' $((0x$at + 0x100000)); done \
+nm "$work/calls" | awk '$3 ~ /^(call[0-9]+|main|through)$/ {print $1}' | while read -r at; do printf '%08x\n' $((0x$at + 0x100000)); done \
     | sort > "$work/wanted"
-[[ $(wc -l < "$work/wanted") == 21 ]]
+[[ $(wc -l < "$work/wanted") == 22 ]]
 jq -r .address "$work/out/calls/records/"function-*.jsonl | sort > "$work/found"
 [[ -z $(comm -23 "$work/wanted" "$work/found") ]]
 echo "traps-32 and calls: places before a pointer, exits and packed functions are right"

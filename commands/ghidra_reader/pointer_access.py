@@ -16,11 +16,13 @@ from .global_access import LIBRARY, Flow, Join, field_path, number
 FORMAT = "spt.ghidra-pointer-access/1-draft"
 PATH = "derived/pointer_access-00001.jsonl"
 # How many pointers in a row are followed, as in config->servers->address->port.
-MAX_DEPTH = 3
+MAX_DEPTH = 4
 # A value that can be more structs than this is cut, and its rows have `others`.
 MAX_TARGETS = 64
 # A pointer that goes through memory byte by byte from more offsets than this can be anywhere in it.
 MAX_PLACES = 4
+# The most levels of structs in structs.
+MAX_NESTING = 50
 # More bytes than any program has.
 MAX_WIDTH = 1 << 40
 # The most fields of one instruction or copy that get their own row.
@@ -30,7 +32,9 @@ _SCALARS = {name: 1 for name in ("char", "uchar", "schar", "byte", "sbyte", "voi
                                  "int8_t", "uint8_t", "bool")}
 _LOOP = "A loop starts here. It can go on to every field after this one."
 _INDEX = "An index counts from here. It can choose every field after this one."
-_ARRAY = re.compile(r"^(.*?)((?:\[\d+\])+)$")
+_BEFORE = "An index counts from here. It can mean this field, or the array after it."
+_LATER = "This is after the end of the struct. It can be a later element, or other data."
+_ARRAY = re.compile(r"^(.*?)((?:\[\d{1,15}\])+)$")
 
 
 @dataclass(frozen=True, order=True)
@@ -61,9 +65,8 @@ class _Found:
 class _Behind:
     """The structs behind global pointers that each parameter and each result can have."""
 
-    def __init__(self, join: Join, flow: Flow, types: "_Types", tick):
-        self.join, self.flow, self.types, self.tick = join, flow, types, tick
-        self._kinds: dict[_Struct, str | None] = {}
+    def __init__(self, join: Join, flow: Flow, tick):
+        self.join, self.flow, self.tick = join, flow, tick
         self.values: dict[tuple, set] = defaultdict(set)
         self.others: set[tuple] = set()
         # Values that reached the limit. They stay as they are, or two functions that call each other could go on forever.
@@ -92,11 +95,19 @@ class _Behind:
             if memory.get("open_result"):
                 self.others.add(("result", entry))
         used_by: dict[tuple, set] = defaultdict(set)
-        queue, waiting = deque(range(len(edges))), set(range(len(edges)))
+        self._follow(edges, used_by, range(len(edges)))
+        # A value that nothing was found for is something else. Say so only now, when all have been looked at.
+        empty = [node for node in used_by if not self.values.get(node) and node not in self.others]
+        self.others.update(empty)
+        self._follow(edges, used_by, sorted({index for node in empty for index in used_by[node]}))
+
+    def _follow(self, edges: list, used_by: dict, first) -> None:
+        """Bring the values along the edges until nothing changes."""
+        queue, waiting = deque(first), set(first)
         while queue:
             index = queue.popleft()
             waiting.discard(index)
-            tick()
+            self.tick()
             entry, item, node = edges[index]
             self._read.clear()
             found = self.resolve(entry, item["base"], item)
@@ -105,7 +116,7 @@ class _Behind:
             before = self.values[node], node in self.others
             if node not in self._full:
                 self.values[node] = self._few(node, before[0] | found.values)
-            if found.others or item["others"] or not found.values:
+            if found.others or item["others"]:
                 self.others.add(node)
             if len(self.values[node]) > MAX_TARGETS:
                 self.values[node] = set(sorted(self.values[node])[:MAX_TARGETS])
@@ -150,38 +161,35 @@ class _Behind:
         """Return the places of a pointer that a loop moves along a list."""
         start = base["next"]["at"]
         found = self.resolve(entry, {**base, "next": None}, {"offset": start, "steps": []})
-        waiting = sorted(found.values)
+        # With each value, how many pointers led to where the loop started.
+        waiting = [(value, len(value.struct.way)) for value in sorted(found.values)]
         while waiting and len(found.values) <= MAX_TARGETS:
-            value = waiting.pop()
+            value, first = waiting.pop()
             for place, by in base["next"]["links"]:
-                struct = self._inside(replace(value, offset=value.offset + place), same=True)
+                struct = self._inside(replace(value, offset=value.offset + place), first)
                 after = struct and _Value(struct, by)
                 if after is None:
                     found.others = True
                 elif by != value.offset and after not in found.values:
                     # With the same offset it is the same field of the next element, which gets no row of its own.
                     found.values.add(after)
-                    waiting.append(after)
+                    waiting.append((after, first))
         found.others |= bool(waiting)
         return _Found({_Value(value.struct, value.offset + at["offset"] - start,
                               tuple(sorted({*value.steps, *at["steps"]}))) for value in found.values}, found.others)
 
-    def _inside(self, value: _Value, same: bool = False) -> _Struct | None:
-        """Return what the pointer at this place in a struct points to. `same`: a loop goes on with it in the same way."""
-        way, last = value.struct.way, (value.offset, value.steps)
-        longer = replace(value.struct, way=(*way, last))
-        if last in way[1:]:
-            before = _Struct(value.struct.start, way[:way.index(last, 1) + 1])
-            if same or self._kind(before) is not None and self._kind(before) == self._kind(longer):
-                # The link of a list: the next element is what the same pointer leads to.
-                return before
-        return longer if len(way) < MAX_DEPTH else None
+    @staticmethod
+    def _inside(value: _Value, first: int | None = None) -> _Struct | None:
+        """Return what the pointer at this place in a struct points to.
 
-    def _kind(self, struct: _Struct) -> str | None:
-        """Return the type of a struct, if the types say it."""
-        if struct not in self._kinds:
-            self._kinds[struct] = _way(self.join, self.types, struct)[1]
-        return self._kinds[struct]
+        In a loop that started after `first` pointers, following the same link again leads to one more element of the
+        same list. It gets no name of its own.
+        """
+        way, last = value.struct.way, (value.offset, value.steps)
+        since = max(1, first - 1) if first is not None else len(way)
+        if last in way[since:]:
+            return _Struct(value.struct.start, way[:way.index(last, since) + 1])
+        return replace(value.struct, way=(*way, last)) if len(way) < MAX_DEPTH else None
 
     def _loaded(self, entry: str, place: dict) -> _Found:
         """Return the structs that the pointer at this place can point to."""
@@ -216,7 +224,16 @@ class _Types:
     """The names of the members of each struct type."""
 
     def __init__(self, records: dict[str, tuple[int, list]]):
-        self.records = records
+        self.records = {}
+        waiting = dict(records)
+        # Only types that end within a few levels. One that has itself inside does not come from a compiler.
+        for _ in range(MAX_NESTING):
+            ready = [kind for kind, (_, members) in waiting.items() if not any(
+                _ARRAY.sub(r"\1", member["type"]["path"]) in waiting for member in members)]
+            if not ready:
+                break
+            for kind in ready:
+                self.records[kind] = waiting.pop(kind)
         self._overlaps: dict[str, set[int]] = {}
 
     def known(self, kind: str) -> bool:
@@ -293,6 +310,31 @@ class _Types:
                     return offset, begin + length
                 break
         return offset, size
+
+    def after(self, kind: str | None, offset: int, steps: tuple) -> int | None:
+        """Return the first place in an array that starts after the offset, if an index can mean that array.
+
+        For list[i - 1] the sum starts before the list, in the member before it.
+        """
+        size = self.records.get(kind, (0, []))[0]
+        if not size or size in steps:
+            return None
+        for step in sorted(steps):
+            place, begin, inner = offset + step, 0, kind
+            while inner is not None and place >= 0:
+                member = next((one for one in self.records.get(inner, (0, []))[1]
+                               if one["name"] and one["offset"] <= place - begin < one["offset"] + one["size"]), None)
+                if member is None:
+                    break
+                begin, length, inner = begin + member["offset"], member["size"], member["type"]["path"]
+                array = _ARRAY.match(inner)
+                if array:
+                    for count in map(int, re.findall(r"\d+", array[2])):
+                        length //= max(1, count)
+                        if length == step and begin > offset:
+                            return place
+                    inner, begin = array[1], begin + (place - begin) // max(1, length) * max(1, length)
+        return None
 
     def members(self, kind: str | None, offset: int, width: int, steps: tuple = ()):
         """Yield (start, bytes, path, shared) for each member that these bytes are in.
@@ -391,7 +433,7 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
     if flow is None:
         raise ValueError("The uses of the globals come first.")
     types, found = _Types(join.structs), {}
-    behind = _Behind(join, flow, types, tick)
+    behind = _Behind(join, flow, tick)
     ways: dict[_Struct, tuple] = {}
 
     def add(entry, item, kind, width, passed_to=None, note=None, far_at_most=None):
@@ -411,8 +453,24 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
                 far, steps, about = min(types.records[struct][0] - value.offset, far_at_most or MAX_WIDTH), (), _LOOP
             elif span:
                 far, steps, about = span[1] - value.offset, (), _INDEX
-            fields = list(islice(types.members(struct, value.offset, far, steps), MAX_FIELDS + 1))
-            named = [(start, long, struct, path, f"{text}->{path}", shared)
+            # A loop starts at a known element.
+            known = item.get("exact") or item.get("loop") and len(value.steps) < 2
+            beside = types.after(struct, value.offset, value.steps) if value.steps and not known else None
+            if beside is not None:
+                about, fields = _BEFORE, [
+                    *types.members(struct, value.offset, 1 if kind == "addr" else width),
+                    *islice(types.members(struct, beside, 1 if kind == "addr" else width, value.steps), MAX_FIELDS)]
+            else:
+                fields = list(islice(types.members(struct, value.offset, far, steps), MAX_FIELDS + 1))
+            size = types.records.get(struct, (0,))[0]
+            element = value.offset // size if size and not fields and not value.steps else 0
+            if element > 0:
+                # The pointer is to the first of several structs, or something else follows the struct.
+                about, fields = _LATER, [
+                    (element * size + start, long, path, True) for start, long, path, _ in
+                    islice(types.members(struct, value.offset % size, far), MAX_FIELDS)]
+            arrow = f"[{element}]." if element > 0 else "->"
+            named = [(start, long, struct, path, f"{text}{arrow}{path}", shared)
                      for start, long, path, shared in fields[:MAX_FIELDS]]
             if len(fields) > MAX_FIELDS:
                 start = fields[MAX_FIELDS][0]
@@ -439,7 +497,7 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
                 others = result.others or item["others"]
                 row["width"] = max(row["width"], long)
                 row["others"] &= others
-                row["possible"] &= others or shared or about in (_LOOP, _INDEX) or len(result.values) > 1 or not item["certain"]
+                row["possible"] &= others or shared or about in (_LOOP, _INDEX, _BEFORE) or len(result.values) > 1 or not item["certain"]
                 if item["instruction"] not in row["instructions"]:
                     row["instructions"].append(item["instruction"])
 

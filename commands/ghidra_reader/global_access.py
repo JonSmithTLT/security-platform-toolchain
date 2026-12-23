@@ -427,6 +427,8 @@ class Join:
         for item in self.globals.values():
             item.ready()
         self.ordered = sorted(self.globals)
+        # The rows must not depend on the order of the records.
+        self.functions = dict(sorted(self.functions.items()))
         for function in self.functions.values():
             for table in (function["memory"] or {}).get("tables", ()):
                 start, step = table["offset"], table["step"]
