@@ -621,6 +621,23 @@ def test_a_check_whose_case_did_not_arrive_is_no_reproduction(world):
     assert said["verdict"] == "changed" and "before 1 of the messages were sent" in said["reason"]
 
 
+@pytest.mark.parametrize("rule", ["target-died-sigabrt", "boofuzz-no-reply"])
+@pytest.mark.parametrize("seconds", [0, 0.01])
+def test_a_close_after_the_same_answer_is_seen(world, rule, seconds):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [(b"HEAD\n", b"OK\r\n"), (b"BAD\n", b"")])
+    world.job.findings.clear()
+    world.job.finding(rule, 2)
+
+    def _closes(server, line):
+        if line == "HEAD":
+            server.conns[-1].sendall(b"OK\r\n")
+            time.sleep(seconds)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+        return b"" if line in ("HEAD", "BAD") else None
+    (said,) = world.replay(_closes, attempts=2)
+    assert said["verdict"] == "changed" and "of the messages were sent" in said["reason"]
+
+
 def test_a_crash_without_the_lost_case_is_no_reproduction(world):
     _on_one_connection(world.job, [(b"NONCE\n", b"OK\r\n")], [(b"ABORT\n", b"")])
 

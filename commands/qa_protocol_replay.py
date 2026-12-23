@@ -44,9 +44,9 @@ END_AFTER_REFUSAL_SECONDS = 1.0
 KNOWN_GOOD_TRIES = 3
 KNOWN_GOOD_BYTES = 1 << 20
 MAX_NESTING = 20
-# How long a server that took a message in another way than in the campaign may take to close the connection after it.
+# How long the target may take to close the connection after a message of the case, before the next one is sent.
 CLOSE_AFTER_SECONDS = 0.05
-# How often an attempt waits for that. A protocol whose answers always differ would else be slow.
+# How often an attempt waits for that. A case with many messages would else be slow.
 CLOSE_WAITS = 20
 # How many targets without traffic are tried when the log of one could not be read.
 UNREAD_CONTROLS = 3
@@ -429,7 +429,7 @@ class Player:
             self._receive(link, frame, failed, sides)
             return True
         body = frame.body().partition(b"\n")[2] if failed else frame.body()
-        wait = of_case and link.strayed and self._waits < CLOSE_WAITS
+        wait = of_case and self._waits < CLOSE_WAITS
         self._waits += wait
         self._look_again(link)
         lost = link.closed_by_peer(CLOSE_AFTER_SECONDS if wait else 0)
