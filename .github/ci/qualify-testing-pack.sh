@@ -30,6 +30,13 @@ as_user "bash $pack/spt-pack.sh check"
 step "Install Docker, Python 3.12, Git and jq"
 bash "$pack/spt-pack.sh" host
 usermod -aG docker tester
+# With cgroup v2, a group that holds processes cannot give its limits to containers. systemd arranges that on a real
+# machine. Here, move the processes to a group of their own first, as Docker's own docker:dind image does.
+if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
+    mkdir /sys/fs/cgroup/init
+    xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || true
+    sed 's/ / +/g; s/^/+/' /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
+fi
 # A container has no systemd. Docker's data must not be on the container's own overlay.
 dockerd > /var/log/dockerd.log 2>&1 &
 for _ in $(seq 60); do if docker info > /dev/null 2>&1; then break; fi; sleep 1; done
