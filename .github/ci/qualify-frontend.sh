@@ -138,6 +138,12 @@ visit=$(sed -n 's/^Visit directory    //p' "$work/browser.log")
 check_loaded frontend-browser "$visit/browser-image.json"
 browser_id=$(jq -er '.result.image_id' "$visit/browser-image.json")
 cp "$visit/verified.json" "$work/verified.json"
+# Start Chromium and Firefox with the runner's ID and a read-only container. The saved build has the Playwright package.
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+    --tmpfs /tmp:rw,nosuid,nodev --shm-size=256m --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$saved/build/proof:/proof:ro" -v "$PWD/images/frontend-browser/check.cjs:/check.cjs:ro" \
+    --workdir /proof --entrypoint node "$browser_id" /check.cjs | tee "$work/browsers.log"
+grep -q '^firefox .* ok$' "$work/browsers.log"
 jq -es '.[0].result.build == .[1].result.build and .[1].result.browser.status == "ok"
     and (.[1].result.browser.views | length == 3)' "$saved/build-only.json" "$work/verified.json"
 

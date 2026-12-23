@@ -62,7 +62,8 @@ The other Rocky 8 recipes take the same `--build-context site-repos` for their d
 `images/protocol-fuzzing/Dockerfile.rocky8` (qa-protocol). They name the repositories in
 `/opt/spt/rocky8-base-repos.txt`, `tools-base-repos.txt`, `frontend-node-repos.txt`, `frontend-browser-repos.txt`, `qa-native-repos.txt` and `qa-protocol-repos.txt`. They keep
 their pinned public base. The base for tool images still downloads tini and the jsonschema wheels from the internet.
-The browser image downloads its browsers and an npm package set. So do qa-native and qa-protocol with AFL++, Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
+The browser image downloads its browsers, npm packages and two
+libraries. qa-native and qa-protocol download AFL++, Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
 
 `images/symbolic/Dockerfile` takes it too, but it writes no list and installs angr from PyPI. For the images that Make
 builds, `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do `make symbolic`,

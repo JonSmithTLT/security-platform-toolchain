@@ -1,8 +1,8 @@
-// Start each browser of the image once, use a small page and take a picture. Needs node_modules beside this file.
+// Start each browser of the image once, use a small page and take a picture. Run it in the folder with node_modules.
 const http = require("node:http");
 const { once } = require("node:events");
-const playwright = require("playwright");
-const { browsers } = require("./node_modules/playwright-core/browsers.json");
+const playwright = require(process.cwd() + "/node_modules/playwright");
+const { browsers } = require(process.cwd() + "/node_modules/playwright-core/browsers.json");
 
 const page = `<!doctype html><meta charset="utf-8"><title>check</title>
 <input aria-label="Name"><button onclick="document.querySelector('output').textContent =

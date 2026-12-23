@@ -39,6 +39,7 @@ PINNED = {
     "TypeScript (frontend npm lock)": "5.9.3",
     "ESLint (frontend npm lock)": "9.39.4",
     "Node (frontend toolchain)": "22",
+    "Node (browser image)": "22",
 }
 
 
@@ -116,6 +117,7 @@ def test_report_on_recorded_answers():
         "TypeScript (frontend npm lock)": vc.HELD,
         "ESLint (frontend npm lock)": vc.HELD,
         "Node (frontend toolchain)": vc.BEHIND,
+        "Node (browser image)": vc.BEHIND,
     }
     assert rows["Ghidra (legacy image)"]["newest"] == "12.2"
     assert rows["mcp (CI checks)"]["newest"] == "2.4.0"
@@ -126,7 +128,7 @@ def test_report_on_recorded_answers():
     assert all(url.startswith("https://") for url in fetch.calls)
 
     text, findings = vc.report(list(rows.values()), holds, DAY)
-    assert findings == 6
+    assert findings == 7
     assert "- Node (frontend toolchain): behind" in text
     # Every row shows its notes, including the limits of rows that need no attention.
     lock = "`requirements/frontend/package-lock.json`"

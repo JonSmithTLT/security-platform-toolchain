@@ -1,6 +1,6 @@
 # frontend-browser
 
-Chromium and Firefox for Playwright on Rocky Linux 8.10, for checks of a
+Chromium and Firefox for Playwright on Rocky Linux 8.10 (x86-64 only), for checks of a
 built UI without internet. The browsers match the Playwright version in
 `requirements/frontend/package-lock.json`.
 
@@ -50,7 +50,11 @@ browser files with `BROWSERS_SHA256`.
 Firefox needs a newer `libstdc++` than Rocky's. The recipe takes `libstdc++`
 and `libgcc` from conda-forge, pinned by SHA-256, and puts them in Firefox's
 own folder. A small `firefox` script there sets the library path and starts
-`firefox-bin`. Chromium and Node use Rocky's library.
+`firefox-bin`. `spt-libs/SOURCES` there names the two packages, because the RPM
+list does not. Chromium and Node use Rocky's library.
+
+One optional Firefox library, `libonnxruntime.so`, needs a newer glibc and does
+not load. Firefox starts without it. Its local AI features do not work.
 
 ## Change the version
 

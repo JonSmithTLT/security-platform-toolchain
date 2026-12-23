@@ -120,6 +120,12 @@
       "file": "images/frontend-node-toolchain/Dockerfile",
       "pattern": "module enable nodejs:([0-9]+) ",
       "source": {"type": "node-lts"}
+    },
+    {
+      "name": "Node (browser image)",
+      "file": "images/frontend-browser/Dockerfile.rocky8",
+      "pattern": "module enable nodejs:([0-9]+) ",
+      "source": {"type": "node-lts"}
     }
   ]
 }
