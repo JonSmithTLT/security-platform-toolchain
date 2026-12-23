@@ -2702,10 +2702,17 @@ def manage_fixtures(
             raise QAToolError("AFL_CMIN_MISSING", "afl-cmin not found on PATH")
         with open(afl_cmin, "rb") as stream:
             is_script = stream.read(2) == b"#!"
-        if is_script and any("'" in part for part in (str(target_path), *target_args)):
-            # The image has the C program, which needs no shell. The older awk script puts each part of the
-            # command between single quotes for a shell and does not escape it.
-            raise QAToolError("BAD_ARGS", "This afl-cmin is a script, which cannot take a single quote in --target or --target-arg")
+        # The image has the C program, which needs no shell. The older awk script gives a shell the paths as they
+        # are, and each argument between single quotes that it does not escape.
+        if is_script and (
+            any(shlex.quote(str(path)) != str(path) for path in (target_path, output_dir))
+            or any("'" in arg for arg in target_args)
+        ):
+            raise QAToolError(
+                "BAD_ARGS",
+                "This afl-cmin is a script that uses a shell. It cannot take a space or a shell character in the path "
+                "of the target or the output, or a single quote in --target-arg",
+            )
         with tempfile.TemporaryDirectory(prefix="spt-cmin-") as tmp:
             work_dir = Path(tmp)
             staged_in = work_dir / "in"

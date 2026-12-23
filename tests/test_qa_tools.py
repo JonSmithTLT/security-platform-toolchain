@@ -1883,8 +1883,9 @@ def test_the_seed_check_keeps_the_binary_it_built(tmp_path, monkeypatch, stopped
 
 
 @pytest.mark.parametrize("script", [True, False])
-def test_minimise_takes_a_quote_unless_afl_cmin_uses_a_shell(tmp_path, monkeypatch, script):
-    target = tmp_path / "target"
+@pytest.mark.parametrize("name, argument", [("target", "it's"), ("t$(touch x)", "-v")])
+def test_minimise_refuses_shell_characters_only_for_a_script(tmp_path, monkeypatch, script, name, argument):
+    target = tmp_path / name
     _exe(target, "#!/bin/bash\nexit 0\n")
     source = tmp_path / "corpus"
     source.mkdir()
@@ -1896,12 +1897,12 @@ def test_minimise_takes_a_quote_unless_afl_cmin_uses_a_shell(tmp_path, monkeypat
     raw = tmp_path / "raw"
     raw.mkdir()
     with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
-        qa_tools.manage_fixtures("minimise", [source], tmp_path / "kept", target_path=target, target_args=["it's"],
+        qa_tools.manage_fixtures("minimise", [source], tmp_path / "kept", target_path=target, target_args=[argument],
                                  raw_dir=raw, normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep",
                                  log_stream=log_stream)
     assert (caught.value.code == "BAD_ARGS") == script
     if not script:  # echo stands in for the C program and prints what it was given
-        assert "it's @@" in (raw / "afl-cmin.log").read_text(encoding="utf-8")
+        assert f"{target} {argument} @@" in (raw / "afl-cmin.log").read_text(encoding="utf-8")
         assert caught.value.code == "EMPTY_OUTPUT"
 
 
