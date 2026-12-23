@@ -676,14 +676,14 @@ def test_a_message_that_is_known_to_have_no_answer_is_kept_apart_from_the_next(t
 def test_the_last_time_ends_in_time_also_when_no_connection_is_taken(tmp_path, monkeypatch, target):
     waits = []
 
-    def full(_port, seconds):
+    def full(_transport, _host, _port, seconds, **_more):
         waits.append(seconds)
         time.sleep(seconds)
         raise TimeoutError
 
     checks = qps.Checks(qps.checked([FLAG]), target.port, 5.0, None, tmp_path)
     checks.known["flag"] = (b"ready\n",)
-    monkeypatch.setattr(qps, "connect", full)
+    monkeypatch.setattr(qps.Transport, "connect", full)
     monkeypatch.setattr(qps, "LAST_SECONDS", 0.3)
     began = time.monotonic()
     assert checks.ask(["flag"], lambda: True, last=True) == (False, {}) and time.monotonic() - began < 0.6 and len(waits) == 1

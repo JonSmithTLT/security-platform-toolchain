@@ -14,6 +14,8 @@ Commands, one per line on TCP and one per datagram on UDP:
     CRASH             -> abort() with --allow-crash; otherwise ERR DISABLED
     anything else     -> ERR UNKNOWN
 
+With --tls-cert and --tls-key, the TCP port speaks TLS.
+
 Planted bug: a SET whose value holds "%" answers "ERR INTERNAL" and loses the request count, as a
 server with a broken format call might. The campaign template's reply check reports that answer.
 """
@@ -25,6 +27,7 @@ import os
 import signal
 import socket
 import socketserver
+import ssl
 import sys
 import threading
 import time
@@ -78,7 +81,16 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=2, help="Idle worker threads started at launch")
     parser.add_argument("--allow-crash", action="store_true", help="Let CRASH abort the process")
     parser.add_argument("--no-udp", action="store_true", help="Serve TCP only")
+    parser.add_argument("--tls-cert", default="", help="Speak TLS on the TCP port, with this certificate (PEM)")
+    parser.add_argument("--tls-key", default="", help="The key of the certificate (PEM)")
     args = parser.parse_args()
+    if bool(args.tls_cert) != bool(args.tls_key):
+        parser.error("--tls-cert and --tls-key go together")
+    context = None
+    if args.tls_cert:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(args.tls_cert, args.tls_key)
 
     state = State()
     stop = threading.Event()
@@ -95,6 +107,17 @@ def main() -> int:
     class TCPServer(socketserver.ThreadingTCPServer):
         allow_reuse_address = True
         daemon_threads = True
+
+        def finish_request(self, request: socket.socket, client_address: object) -> None:
+            """Runs in the thread of the connection, so a slow handshake stops nobody else."""
+            if context is None:
+                super().finish_request(request, client_address)
+                return
+            try:
+                with context.wrap_socket(request, server_side=True) as inside:
+                    super().finish_request(inside, client_address)
+            except OSError:
+                pass  # no TLS, or the client went away
 
     def _worker() -> None:
         while not stop.wait(1.0):
