@@ -19,10 +19,11 @@ from collections import Counter, defaultdict, deque
 from . import pcode
 from .config import require
 from .research import CURSOR, Tool, page, row
-from .research_data import Field, Found, _find_path, _inside, _is_text, _layout, _place_in, _roots, _split, _types
+from .research_data import (Field, Found, _find_path, _inside, _is_string, _is_text, _layout, _place_in, _roots, _split,
+                            _types)
 from .research_find import _asked, _block, _ground, _left_out, _text
-from .research_read import (_CANDIDATES, _COUNTS, _FLAG, _ONE, _TEXTS, _behind, _data, _entry, _facts, _item_at, _kind, _refs,
-                            _resolved, _useful, _users)
+from .research_read import (_CANDIDATES, _COUNTS, _FLAG, _ONE, _TEXTS, SPAN, _behind, _data, _entry, _facts, _item_at, _kind,
+                            _refs, _resolved, _useful, _users)
 from .research_routes import TYPE_USERS_SECONDS
 from .responses import _NUMBER, _POSITIVE, _TEXT
 from .routes import HANDLE
@@ -210,7 +211,10 @@ async def _open_ended(call, handle, name):
 
 async def _around(call, handle, start, length, keep):
     """Return the entries of the functions with a reference to these addresses, if keep(address, kind) is true."""
-    found, blocks = await _refs(call, handle, range(start, min(start + length, 1 << 64))), await call.blocks(handle)
+    if length > SPAN:
+        call.miss("references", "match_limit", address=f"0x{start + SPAN:x}", program=await call.program(handle))
+    blocks = await call.blocks(handle)
+    found = await _refs(call, handle, range(start, min(start + min(length, SPAN), 1 << 64)))
     rows = [one for address, all_ in found.items() for one in all_
             if _useful(blocks, one) and keep(address, _kind(one["type"]))]
     for one in rows:
@@ -256,6 +260,10 @@ async def _looked_at(call, handle, found):
     elif found.item is not None:
         start = _entry(found.item)
         high = found.address + field.size + sum(step * (count - 1) for step, count in field.dims)
+        if found.item["size"] > SPAN:
+            # What follows stops before the end of the global, so first look close to the field.
+            near = max(start, low)
+            entries |= await _around(call, handle, near, min(high, start + found.item["size"]) - near, lambda *_: True)
         # Code that takes an address in the global can reach the field from there.
         entries |= await _around(call, handle, start, found.item["size"], lambda address, kind:
                                  kind == "address" or low < address < high)
@@ -370,9 +378,9 @@ async def _field_rows(call, handle, found, opened, rows):
     def places(name):
         """Return the marks of a row for a pointer to this struct."""
         count, paths = instances.get(name, (0, []))
-        if found.address is None or count == 1 and paths[0] == arounds[name]:
+        if found.address is None and name == field.levels[0][0]:
             return {}
-        # The pointer can also point to another place, or to another element of the table.
+        # The pointer can also point to another place, to another element of the table, to the heap or the stack.
         return {"possible": True, "could_be": paths, "could_be_total": count} if count else {"possible": True}
 
     while waiting:
@@ -561,7 +569,7 @@ async def _function_rows(call, handle, entry, rows):
                 continue
             place = await _place_in(call, handle, one.offset)
             if place is not None:
-                if "string" in place[0]["type"].lower():
+                if _is_string(place[0]):
                     continue
                 path = path_of(place[1], one.varying) if one.offset != _entry(place[0]) else (
                     place[0]["label"] + "[]" * (one.varying and bool(_split(place[0]["type"])[1])))

@@ -42,7 +42,7 @@ Then ask who uses it. For the sample the answer has five rows, in short:
 | `function` | `kind` | `method` | In the source |
 |---|---|---|---|
 | `read_backup` | `read` | `direct` | `settings.backup.timeout_ms` |
-| `raise_backup` | `rmw` | `type` | `all->backup.timeout_ms += 5`, with a parameter of the type |
+| `raise_backup` | `rmw` | `join` | `all->backup.timeout_ms += 5`. Its caller passed `&settings` |
 | `clear_backup` | `write` | `global-alias` | `active->backup.timeout_ms = 0`, with a pointer in another global |
 | `store` | `write` | `join` | `*place = value`. Its caller passed the address |
 | `main` | `addr` | `direct` | `store(&settings.backup.timeout_ms, ...)`, with `passed_to` |
@@ -55,12 +55,15 @@ Then ask who uses it. For the sample the answer has five rows, in short:
   followed.
 
 `method` says how the tool knows that it is this field. Besides those in
-the table there is `alias`: a pointer that is saved in a field.
+the table there is `type`, a pointer to the right type from an unknown
+place, and `alias`, a pointer that is saved in a field.
 
 **A row with `possible` needs a look at the code.** The pointer has the
 right type, but it can also point to another place. `could_be` lists the
-places of that type in the globals, and `could_be_total` counts them. The
-structure can also be on the heap or the stack. These rows are `possible`
+places of that type in the globals, and `could_be_total` counts them. Even
+if there is only one, the structure can also be on the heap or the stack.
+In the sample this is the row of `clear_backup`, because the pointer in
+`active` can change at run time. These rows are `possible`
 too:
 
 - A copy of the whole structure around the field, or a library function
@@ -101,6 +104,9 @@ says so with `pointer_accesses_not_complete`. These accesses are missing:
   in the row of the caller;
 - the initial value in the file. Use `read_data` for it;
 - in another program that gets the address;
+- in a global larger than 1 MiB, code that takes an address far from its
+  start and far from the field. `unknown` then has `references` with
+  `match_limit`;
 - in code that is in no function. If such code uses the address, `unknown`
   has `no_function_at_address`.
 
@@ -133,9 +139,13 @@ What Ghidra's bridge does not report:
   a function that uses it.
 - **The target of a typedef.** The tool takes a structure of the same size
   and nearly the same name, such as `_config_t` for `config_t`. Otherwise
-  `unknown` has `target_not_reported`.
+  `unknown` has `target_not_reported`, and fields inside it are missing.
+  Look for the field under the name of the structure, and for the global
+  with `find_global`. Its value is shown without a sign or as raw bytes.
 - **The place of a bit field.** The tool computes it for fields that
-  follow each other. An unnamed gap between two bit fields makes it wrong.
+  follow each other. An unnamed gap, or a field that the bridge leaves
+  out, makes it wrong. If the structure has bits left over, `unknown` has
+  `bit_offset`. Check the value in the C or the disassembly.
 - **The length of an open array**, as `char body[]` at the end of a
   structure. Its field has the size 0. Give an element, as
   `packet.body[3]`. `unknown` has `layout_incomplete` if you ask for the
@@ -165,17 +175,22 @@ question reads at most 5,000 values. Ask for a part of a larger table.
 ## Types and numbers
 
 **`find_type`** finds a type or an enum member by name. The case does not
-matter. With `value` it lists the enum members that have this value. Two
+matter. If no type has exactly this name, you get types and members that
+have it in their name. With `value` it lists the enum members that have
+this value. Two
 enums can have the same number, so that alone is only a candidate. With
 `query` and `value` together it names the value in that enum, also as a
 combination of flags.
 
 **`find_number`** finds a number in instructions and in saved data. It also
-tries the negated number and the number in network byte order. `encoding`
-says which one matched. `kind` is `immediate` for a constant,
+tries the number in network byte order and, in instructions, the negated
+number. `encoding` says which one matched. `kind` is `immediate` for a constant,
 `displacement` for an offset from a pointer, `address` or `data`.
 
 - **Give `function` for a small number.** `0` or `8` is everywhere.
 - **Saved values of 2 bytes need `"scope":"data"`.** Values of 1 byte are
   not searched. `unknown` says both.
+- **A packed structure can have a number at any address.** Small numbers
+  are there too often by chance, so they are only counted in `unknown`.
+  Read such a structure with `read_data`.
 - A number that the compiler computes in steps is not found.

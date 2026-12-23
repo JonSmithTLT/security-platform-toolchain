@@ -309,6 +309,10 @@ of a structure use
 [`field_accesses`](ghidra-globals.md#who-uses-a-field-field_accesses),
 which follows pointers.
 
+Of an item larger than 1 MiB only the first 1 MiB is searched. `unknown`
+then has `match_limit` with the address where the search stopped. Go on
+from there with that address and `length`.
+
 ### find_string
 
 `mode` is `contains` (the default), `exact` or `line`. Upper and lower case
@@ -327,5 +331,7 @@ and the row has `method` `words`. Those are only hints.
 
 `users` are the functions that use the string. `data_references` are
 places in data, such as a table of messages. Ask `references` about such a
-place. A string inside a structure is not in Ghidra's list. The tool then
-searches the bytes, and the row has `method` `raw_bytes`.
+place. A string inside a structure is not in Ghidra's list. The tool also
+searches the bytes for it, and the row has `method` `raw_bytes`. That
+needs at least 6 characters and does not work with `ignore_case` or
+`line`. `unknown` has `raw_bytes` if it was not done.

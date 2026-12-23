@@ -391,10 +391,13 @@ for number in range(4):
     wanted |= {f"peers[{number}].port": str(1001 + number), f"peers[{number}].timeout_ms": str(11 + number)}
 require("read_data", {path.partition(".")[2]: value.split()[0] for path, value in rows("read_data", "path", "value")},
         wanted)
-places = {"clear_backup": ("write", "global-alias"), "main": ("addr", "direct"), "raise_backup": ("rmw", "type"),
+places = {"clear_backup": ("write", "global-alias"), "main": ("addr", "direct"), "raise_backup": ("rmw", "join"),
           "read_backup": ("read", "direct"), "store": ("write", "join")}
 require("field_accesses", sorted(rows("field_accesses", "function", "function_id", "kind", "method")),
         [(name, f"function:{base + symbols[name]:08x}", *how) for name, how in sorted(places.items())])
+# The pointer in `active` can change at run time, so this one is not sure.
+require("field_accesses", [name for name, possible in rows("field_accesses", "function", "possible") if possible],
+        ["clear_backup"])
 print(f"Verified {len(replies) - 1} tools against settings.c")
 PY
 

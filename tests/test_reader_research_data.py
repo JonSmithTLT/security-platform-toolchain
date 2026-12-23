@@ -183,11 +183,11 @@ def test_a_helper_that_gets_the_address_is_followed(monkeypatch):
 
 def test_the_kinds_can_be_filtered_and_the_rest_is_counted(monkeypatch):
     async def work(go, lab):
-        whole = await go("field_accesses", field="g_cfg.net.backup.timeout_ms")
-        writes = await go("field_accesses", field="g_cfg.net.backup.timeout_ms", kind="write")
+        whole = await go("field_accesses", field="g_cfg.net.backup.port")
+        writes = await go("field_accesses", field="g_cfg.net.backup.port", kind="write")
         assert {row["kind"] for row in writes["rows"]} <= {"write", "rmw"}
         left = writes["searched"][0].get("left_out", {}).get("other_kinds", 0)
-        assert len(writes["rows"]) + left == len(whole["rows"]) and whole["searched"] != writes["searched"] or not left
+        assert left > 0 and len(writes["rows"]) + left == len(whole["rows"])
     session(monkeypatch, work)
 
 
@@ -246,7 +246,9 @@ def pair(globals_, **rest):
 def test_a_pointer_is_the_one_global_of_its_type_or_one_of_several(monkeypatch):
     async def one(go, lab):
         row, = (await go("field_accesses", field="g_node.count"))["rows"]
-        assert (row["path"], row["kind"], row["method"]) == ("g_node.count", "read", "type") and "possible" not in row
+        assert (row["path"], row["kind"], row["method"]) == ("g_node.count", "read", "type")
+        # The struct can also be on the heap.
+        assert (row["possible"], row["could_be"], row["could_be_total"]) == (True, ["g_node"], 1)
     session(monkeypatch, one, app=pair([("g_node", 16, "node")]))
 
     async def several(go, lab):
@@ -389,7 +391,7 @@ def test_a_number_is_found_in_every_form_and_place(monkeypatch):
     ("EAX, 0x27", "immediate"), ("EAX, dword ptr [RBP + 0x27]", "displacement"), ("EAX, dword ptr [RBP + -0x27]", "displacement"),
     ("EAX, dword ptr [0x00000027]", "address"), ("EAX, dword ptr [RAX*0x27]", None), ("EAX, 0x270", None), ("0x127", None)])
 def test_how_an_instruction_holds_a_number(operands, use):
-    assert research_data._uses(operands.lower(), {0x27}) == use
+    assert (research_data._uses(operands.lower(), 0x27) or (None,))[0] == use
 
 
 # read_data.

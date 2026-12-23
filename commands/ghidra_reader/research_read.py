@@ -28,8 +28,12 @@ STRING_PAGE = 5000
 DATA_PAGE = 50000
 # The functions whose C is kept for each open program.
 KEPT = 300
+# The most places of a text that are checked for being a whole string.
+RAW = 100
 # The most characters shown of one string.
 SHOWN = 400
+# The most bytes of one item whose references are read, from its start.
+SPAN = 1 << 20
 _DIRECT = re.compile("0x[0-9a-f]{1,16}")
 # These sections describe functions to the C++ runtime and to debuggers. A row there is no use of a function.
 _TABLES = (".eh_frame", ".gcc_except_table")
@@ -577,7 +581,7 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
     if sections is None:
         sections = ["disassembly"] if around else ["c"] if match else {
             "brief": [], "standard": ["c", "callers", "callees"], "full": list(_SECTIONS)}[detail]
-    near = None if around is None else int(around, 16)
+    near, shown_near = None if around is None else int(around, 16), False
     lines, candidates, heads, absent, chosen = [], [], [], [], []
     for text in functions:
         before = len(call.unknown)
@@ -625,6 +629,7 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
                 # The instruction that holds this address, which can point into its middle.
                 at = bisect_right([address for address, _ in listed], near) - 1
                 inside = at >= 0 and near < int(facts["body_end"], 16) + 1
+                shown_near = shown_near or inside
                 wanted = range(max(0, at - context), min(len(texts), at + context + 1)) if inside else []
             elif match is not None:
                 hits, wanted = _picked(texts, match, context)
@@ -632,6 +637,9 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
                 numbered = section == "c"
             lines += [[number, section, f"{at + 1}: {texts[at]}" if numbered else texts[at], at + 1, len(texts)]
                       for at in wanted]
+    if near is not None and not shown_near and chosen and not call.unfinished:
+        call.miss("instructions", "not_read", address=f"0x{near:x}", program=label,
+                  subject="around is not in these functions" if "disassembly" in sections else "around needs disassembly")
     asked = _asked(cursor, program_id=program_id, functions=functions, sections=sections, context=context, detail=detail,
                    **({} if match is None else {"match": match}), **({} if around is None else {"around": around}))
     shown, more = page("read_function", asked, lines, LINES, call.unfinished)
@@ -716,7 +724,9 @@ async def _references(call, *, program_id, target, length=None, detail="standard
             length = 1
             if item is not None:
                 # Code mostly refers to the start of a table and not to one slot, so take the whole item.
-                start, length = _entry(item), item["size"]
+                start, length = _entry(item), min(item["size"], SPAN)
+                if item["size"] > SPAN:
+                    call.miss("references", "match_limit", address=f"0x{start + SPAN:x}", program=label)
         if item is not None:
             about.update(call.identity(program_id, "global", item), name=item["label"], type=item["type"])
         elif start in functions.entries:
@@ -836,21 +846,26 @@ async def _find_string(call, *, program_ids, query, mode="contains", ignore_case
                 wanted = fold(query)
                 found = [item for item in strings if (wanted == fold(item["value"]) if mode == "exact"
                                                       else wanted in fold(item["value"]))]
-        if strings is not None and not found:
-            raw = await call.attempt(handle, _raw, query) if mode != "line" and not ignore_case else None
+        if strings is not None and (mode != "line" or not found):
+            # A string inside a structure is not in Ghidra's list of strings.
+            raw = await call.attempt(handle, _raw, query, mode == "exact") if mode != "line" and not ignore_case else None
             if raw is None and not (call.unknown and call.unknown[-1]["fact"] == "raw_bytes"):
-                # A string inside a structure is not in Ghidra's list of strings.
                 call.miss("raw_bytes", "not_searched", subject=query[:80], program=label)
-            found, method = [{**item, "value": query, "encoding": "ascii"} for item in raw or ()], "raw_bytes"
+            listed = sorted((_entry(item), _entry(item) + len(item["value"].encode())) for item in strings
+                            if "address_space" not in item) if raw else []
+            for item in raw or ():
+                at = bisect_right(listed, (_entry(item), 1 << 64)) - 1
+                if at < 0 or listed[at][1] <= _entry(item):
+                    found.append({**item, "value": query, "encoding": "ascii", "raw": True})
         about.update(matches=len(found), **_left_out({"weaker_matches": weaker}))
         for item in found:
             if "address_space" in item:
                 known = {"address": item["address_full"]}
             else:
-                known = {"address": item["address"]} if method == "raw_bytes" else call.identity(handle, "string", item)
+                known = {"address": item["address"]} if "raw" in item else call.identity(handle, "string", item)
             text = item["value"]
             shown = {"program": label, **known, "text": text[:SHOWN], **({"length": len(text)} if len(text) > SHOWN else {}),
-                     **({"method": method} if method in ("words", "raw_bytes") else {})}
+                     **({"method": "raw_bytes"} if "raw" in item else {"method": method} if method == "words" else {})}
             places[len(rows)] = handle, item
             rows.append({**shown, "row": len(rows)})
 
@@ -894,19 +909,38 @@ async def _refs_of_page(call, handle, addresses):
     return [kept[address] for address in addresses]
 
 
-async def _raw(call, handle, query):
-    """Search the bytes of a text in the loaded program. Return None if that was not done."""
-    data = query.encode()
+async def _raw(call, handle, query, whole):
+    """Search the bytes of a text in the loaded program, or of a whole string. Return None if that was not done."""
+    data = query.encode() + b"\0" * whole
     if len(data) < _LEAST:
         return None
     kept = call.cache(handle).setdefault("raw", {})
-    if query not in kept:
+    if data not in kept:
         blocks = await call.blocks(handle)
         reply = await _new(call, handle, "search_byte_patterns", "raw_bytes", None, pattern=data.hex())
         if reply.value is None:
             return None
-        kept[query] = [item for item in reply.value["matches"] if blocks.holds(item)]
-    return kept[query]
+        found, gaps = [item for item in reply.value["matches"] if blocks.holds(item)], list(reply.unknown)
+        if whole:
+            begins = []
+            for item in found[:RAW]:
+                # A printable byte before it means that this is only the end of a string.
+                place = f"0x{max(0, _entry(item) - 1):x}"
+                known = len(call.unknown)
+                before = await _new(call, handle, "read_memory", "raw_bytes", place, address=place, length=1)
+                if before.value is None and call.unfinished:
+                    return None
+                # At the start of a block there is nothing before it.
+                del call.unknown[known:]
+                if not before.value or not 32 <= before.value[0] < 127:
+                    begins.append(item)
+            if len(found) > RAW:
+                gaps.append(call.miss("raw_bytes", "match_limit", subject=query[:80], program=await call.program(handle)))
+            found = begins
+        kept[data] = found, gaps
+    found, gaps = kept[data]
+    call.unknown += [gap for gap in gaps if gap not in call.unknown]
+    return found
 
 
 _CANDIDATES = {"candidates": row(["name"], id=_TEXT, address=_TEXT, name=_TEXT)}

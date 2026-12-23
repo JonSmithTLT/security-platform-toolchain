@@ -55,12 +55,22 @@ class Types:
             self.named.setdefault(item["name"], []).append(item)
         # How many structs have one name, in any case.
         self.alike = Counter(item["name"].casefold() for item in rows if item["kind"] == "struct")
+        self.sizes = {item["size"] for item in rows if item["kind"] == "struct" and "/ELF/" not in item["path"]}
 
     def get(self, name):
         return self.named.get(name, ())
 
     def is_a(self, name, kind):
         return any(item["kind"] == kind for item in self.get(name))
+
+    def hidden(self, name):
+        """True if a typedef can stand for a struct or a number with a sign and nobody says so."""
+        sizes = {item["size"] for item in self.get(name) if item["kind"] == "typedef"}
+        return bool(sizes) and not _KNOWN.fullmatch(name) and self.struct(name) is None
+
+    def unclear(self, name):
+        """True if a typedef can stand for a struct and nobody says for which."""
+        return self.hidden(name) and any(item["size"] in self.sizes for item in self.get(name))
 
     def struct(self, name):
         """Return the name of the struct behind this type name, or None.
@@ -75,6 +85,12 @@ class Types:
                      and _plain(item["name"]) == _plain(name)} if len(sizes) == 1 and max(sizes) > 1 else ()
             self.behind[name] = min(alike) if len(alike) == 1 else None
         return self.behind[name]
+
+
+# Typedefs of plain numbers whose name says what they are.
+_KNOWN = re.compile(r"_*(?:u?int(?:_fast|_least)?(?:8|16|32|64|ptr|max)_t|u_?(?:char|short|int|long)|u?quad_t|s?size_t|wchar_t"
+                    r"|(?:off|off64|time|ptrdiff|pid|uid|gid|mode|dev|ino|ino64|nlink|socklen|clock|suseconds|useconds"
+                    r"|blksize|blkcnt|in_addr|in_port|sa_family)_t|(?:Q?WORD|DWORD|BYTE|BOOL|[Bb]ool))")
 
 
 async def _types(call, handle):
@@ -163,6 +179,8 @@ async def _flat(call, handle, name, seen=()):
         found.append(Field(shown, item["offset"], item["size"], item["type"], (), ((name, item["offset"], ()),)))
         inner = types.struct(base)
         if inner is None:
+            if types.unclear(base):
+                call.cache(handle).setdefault("unclear", {})[base] = f"{name}.{shown}"
             continue
         if len(found) > FIELDS:
             break
@@ -193,6 +211,8 @@ async def _roots(call, handle):
             base, counts = _split(item["type"])
             if base not in structs:
                 structs[base] = types.struct(base)
+                if structs[base] is None and types.unclear(base):
+                    kept.setdefault("unclear", {})[base] = item["label"]
             if structs[base] is not None and "/ELF/" not in types.get(structs[base])[0]["path"]:
                 size = item["size"] // max(1, prod(counts))
                 kept["roots"].append((item, structs[base], tuple(
@@ -344,10 +364,10 @@ async def _find_global(call, *, program_ids, query="", type=None, sort="size", c
         label, data = await call.program(handle), await call.attempt(handle, _data)
         left_out, found = Counter(), []
         for item in () if data is None else data[1]:
-            if _is_string(item["type"]):
+            if _is_string(item):
                 # find_string has them.
                 left_out["strings"] += 1
-            elif item["type"].startswith("Elf") or item["block"].startswith(_TABLES):
+            elif re.match("Elf(?:32|64)_", item["type"]) or item["block"].startswith(_TABLES):
                 left_out["file_and_unwind_tables"] += 1
             elif wanted in item["label"].casefold() and type in (None, item["type"], _split(item["type"])[0]):
                 found.append({"program": label, **call.identity(handle, "global", item), "name": item["label"],
@@ -365,8 +385,12 @@ async def _find_global(call, *, program_ids, query="", type=None, sort="size", c
     return {"rows": shown, "searched": searched, "more": more}
 
 
-def _is_string(name):
-    return "string" in name.lower() or name in ("unicode", "unicode32")
+def _is_string(item):
+    """True for a text that Ghidra found. A type of the program can have string in its name, and std::string is one."""
+    return _STRING.fullmatch(item["type"]) is not None and not item["block"].startswith((".bss", ".tbss"))
+
+
+_STRING = re.compile(r"string(?:-utf\w+)?|(?:Terminated|Pascal)(?:C?String|Unicode)\w*|unicode(?:32)?")
 
 
 # find_field
@@ -412,14 +436,19 @@ async def _fields_like(call, handle, wanted):
         if call.unfinished:
             break
         if (fields := await _flat(call, handle, name)) is not None:
+            # The structs in it are listed by their own name, but a path can start further out.
             everything += [Found(field._replace(path=f"{name}.{field.path}"), None, None) for field in fields
-                           if len(field.levels) == 1]
+                           if len(field.levels) == 1 or "." in wanted]
     paths = [(re.sub(r"\[\]", "", one.field.path).casefold(), one) for one in everything]
     found, method = [one for path, one in paths if path == wanted or path.endswith("." + wanted)], None
     if not found:
         found = [one for path, one in paths if wanted.rpartition(".")[2] in path.rpartition(".")[2]
                  and wanted.rpartition(".")[0] in path]
         method = "contains"
+    if unclear := call.cache(handle).get("unclear"):
+        name, place = min(unclear.items())
+        call.miss("typedef", "target_not_reported", program=label,
+                  subject=f"{len(unclear)} typedefs that can be structs, such as {name} of {place}")
     if any(one["kind"] == "union" for one in types.rows):
         call.miss("union_members", "not_reported_by_bridge", program=label)
     return found, len(held) + len(others), method
@@ -475,6 +504,10 @@ async def _types_like(call, handle, query, number):
     enums = [item for item in types.rows if item["kind"] == "enum"]
     wanted, found, left_out = None if query is None else query.casefold(), [], Counter()
     named = [] if wanted is None else [item for item in types.rows if item["name"].casefold() == wanted]
+    if number is not None:
+        # Only an enum gives a name to a number.
+        named = [item for item in named if item["kind"] == "enum"]
+    exact = bool(named)
     if wanted is not None and not named and number is None:
         named = [item for item in types.rows if wanted in item["name"].casefold()
                  and item["kind"] in ("struct", "union", "enum", "typedef")]
@@ -496,8 +529,10 @@ async def _types_like(call, handle, query, number):
             users = [one["label"] for one in data[1] if _split(one["type"])[0] == item["name"]]
             shown.update({"globals": users[:20], "global_total": len(users)} if users else {})
         found.append(shown)
-    if number is not None and not named or wanted is not None and not named:
+    if not exact:
         for item in enums:
+            if any(item is one for one in named):
+                continue
             if "/ELF/" in item["path"]:
                 left_out["file_format_enums"] += 1
                 continue
@@ -532,70 +567,115 @@ def _with_value(item, members, number):
 
 # find_number
 
-_TOKEN = re.compile(r"(\*)?(-|\+ |- )?\b0x([0-9a-f]+)\b(\])?")
+_TOKEN = re.compile(r"(\*)?(-|\+ -|\+ |- )?\b0x([0-9a-f]+)\b(\])?")
+_WIDTHS = {**{name: 8 for one in "abcd" for name in (one + "l", one + "h")}, **{f"r{number}b": 8 for number in range(8, 16)},
+           **{f"{one}x": 16 for one in "abcd"}, **{f"r{number}w": 16 for number in range(8, 16)},
+           **{name: 16 for name in ("si", "di", "bp", "sp")}, **{name: 8 for name in ("sil", "dil", "bpl", "spl")}}
 
 
 def _forms(number):
-    """Return the texts to search for with what each one means, and the values that count as a match."""
-    forms = [(f"0x{abs(number):x}", "value" if number >= 0 else "negated", {abs(number)})]
-    if number:
-        wide = [(1 << bits) - abs(number) for bits in (8, 16, 32, 64) if abs(number) <= 1 << bits - 1]
-        forms.append((f"{wide[0]:x}" if len(wide) == 1 else f"{(1 << 32) - abs(number):x}", "negated" if number > 0
-                      else "value", set(wide)))
+    """Return the texts to search for in instructions, each with what it mostly means."""
+    size, texts = abs(number), {}
+    texts[f"0x{size:x}"] = "value" if number >= 0 else "negated"
+    for bits in (8, 16, 32):
+        if 0 < size <= 1 << bits - 1:
+            # Those of 64 bits end like those of 32 bits.
+            texts[f"{'0x' if bits < 32 else ''}{(1 << bits) - size:x}"] = "negated" if number > 0 else "value"
+    if 1 << 31 < size <= 1 << 63:
+        texts[f"{(1 << 64) - size:x}"] = "negated" if number > 0 else "value"
+    for bits in (8, 16, 32, 64):
+        if 1 << bits - 1 <= number < 1 << bits:
+            # Ghidra shows such a number with a sign.
+            texts.setdefault(f"-0x{(1 << bits) - number:x}", "value")
     for bits, kind in ((16, "swapped_16"), (32, "swapped_32")):
-        if 0xFF < number < 1 << bits:
-            swapped = int.from_bytes(number.to_bytes(bits // 8, "big"), "little")
-            if swapped != number:
-                forms.append((f"0x{swapped:x}", kind, {swapped}))
-    return forms
+        if (swapped := _swapped(number, bits)) is not None:
+            texts.setdefault(f"0x{swapped:x}", kind)
+    return texts
 
 
-def _uses(operands, values):
-    """Return how the operands hold one of the values: immediate, displacement or address, or None."""
+def _swapped(number, bits):
+    """Return the number with its bytes in the other order, or None if that is nothing else."""
+    if not 0 < number < 1 << bits:
+        return None
+    swapped = int.from_bytes(number.to_bytes(bits // 8, "big"), "little")
+    return None if swapped == number else swapped
+
+
+def _uses(operands, number):
+    """Return how the operands hold the number and in which form, or None.
+
+    How is immediate, displacement or address.
+    """
+    goal = operands.split(",")[0]
+    width = 8 if goal.startswith("byte ptr") else 16 if goal.startswith("word ptr") else _WIDTHS.get(goal.strip(), 32)
     for scale, sign, digits, end in _TOKEN.findall(operands):
-        if not scale and int(digits, 16) in values:
-            if not end:
-                return "immediate"
-            return "displacement" if sign.strip() else "address"
+        if scale:
+            continue
+        size, minus = int(digits, 16), "-" in sign
+        use = "immediate" if not end else "displacement" if sign.strip() else "address"
+        found = -size if minus else size
+        # A short negative number only fills a short operand.
+        widths = (width,) if width < 32 else (32, 64)
+        if found == number or use == "immediate" and any(
+                found == number + sign_ * (1 << bits) for bits in widths for sign_ in (1, -1)
+                if (number < 0) == (sign_ > 0) and (sign_ > 0 or number >> bits - 1 == 1)):
+            return use, "value"
+        if found == -number or number > 0 and any(size == (1 << bits) - number for bits in widths
+                                                  if number <= 1 << bits - 1) and not minus:
+            return use, "negated"
+        for bits in (16, 32):
+            if size == _swapped(number, bits) and not minus:
+                return use, f"swapped_{bits}"
     return None
 
 
 async def _find_number(call, *, program_id, value, function=None, scope="all", cursor=None):
-    label, number, rows, kinds = await call.program(program_id), int(value, 0), [], Counter()
+    label, number, rows = await call.program(program_id), int(value, 0), []
+    require(-(1 << 63) <= number < 1 << 64, "INVALID_ARGUMENT")
     kept, entry, candidates = call.cache(program_id).setdefault("numbers", {}), None, []
-    searched = {"program": label, "forms": []}
+    searched, seen = {"program": label, "forms": []}, set()
     if function is not None:
         item, others = await call.resolve(program_id, function)
         candidates = [{"program": label, **call.identity(program_id, "function", one), "name": one["name"]}
                       for one in others if "address_space" not in one]
         entry = item and _entry(item)
-    for text, kind, values in _forms(number) if scope != "data" and (function is None or entry is not None) else ():
+    for text, form in _forms(number).items() if scope != "data" and (function is None or entry is not None) else ():
         key = text, entry
         if key not in kept:
             reply = await call.fresh(program_id, "search_instructions", {"subject": text}, operand_pattern=text,
                                      limit=MATCHES, **({} if entry is None else {"function": f"0x{entry:x}"}))
             if reply.value is None:
                 continue
-            kept[key] = [(_entry(one), f"{one['mnemonic']} {one['operands']}", use) for one in reply.value["matches"]
-                         if "address_space" not in one and (use := _uses(one["operands"].lower(), values))], reply.unknown
+            kept[key] = [(_entry(one), f"{one['mnemonic']} {one['operands']}", *use) for one in reply.value["matches"]
+                         if "address_space" not in one and (use := _uses(one["operands"].lower(), number))], reply.unknown
         found, gaps = kept[key]
         call.unknown += [gap for gap in gaps if gap not in call.unknown]
-        searched["forms"].append(kind)
-        rows += [{"program": label, "address": f"{at:08x}", "kind": use, "encoding": kind, "instruction": line}
-                 for at, line, use in found]
-        kinds.update(use for _, _, use in found)
+        searched["forms"].append(form)
+        rows += [{"program": label, "address": f"{at:08x}", "kind": use, "encoding": encoding, "instruction": line}
+                 for at, line, use, encoding in found if at not in seen]
+        seen |= {at for at, *_ in found}
     if scope != "code" and function is None:
-        rows += await _in_data(call, program_id, number, 4 if -(1 << 31) <= number < 1 << 32 else 8, kinds)
+        tries = [(number, 4 if -(1 << 31) <= number < 1 << 32 else 8, "value"), (_swapped(number, 32), 4, "swapped_32")]
         if -(1 << 15) <= number < 1 << 16:
             if scope == "data":
-                known = {one["address"] for one in rows}
-                rows += [one for one in await _in_data(call, program_id, number, 2, kinds) if one["address"] not in known]
+                tries += [(number, 2, "value"), (_swapped(number, 16), 2, "swapped_16")]
             else:
                 # Two bytes are found by chance too often to list them unasked.
                 call.miss("data", "not_searched", subject="values of 2 bytes, use scope data", program=label)
         if -128 <= number < 256:
             call.miss("data", "not_searched", subject="values of 1 byte", program=label)
-    searched["kinds"] = dict(kinds)
+        loose, places = 0, set()
+        for wanted, width, encoding in tries:
+            found, others = ((), 0) if wanted is None else await _in_data(call, program_id, wanted, width)
+            loose += others
+            searched["forms"] += [encoding] if wanted is not None else []
+            rows += [{"program": label, "address": f"{at:08x}", "kind": "data", "encoding": encoding}
+                     for at in found if at not in places]
+            places |= set(found)
+        if loose:
+            call.miss("data", "not_searched", program=label,
+                      subject=f"{loose} matches at addresses that are not a multiple of the size, as in a packed struct")
+    searched.update(forms=list(dict.fromkeys(searched["forms"])), kinds=dict(Counter(one["kind"] for one in rows)))
     functions = await call.functions(program_id)
     places = [f"0x{int(one['address'], 16):x}" for one in rows if "instruction" in one]
 
@@ -621,33 +701,36 @@ async def _find_number(call, *, program_id, value, function=None, scope="all", c
     return {"rows": shown, "searched": [searched], "more": more, "candidates": candidates}
 
 
-async def _in_data(call, handle, number, width, kinds):
-    """Search the loaded data for the value in `width` bytes, at an address that fits."""
-    kept = call.cache(handle).setdefault("data_numbers", {})
-    label, blocks = await call.program(handle), await call.blocks(handle)
+async def _in_data(call, handle, number, width):
+    """Search the loaded data for the value in `width` bytes. Return its addresses, and how many more do not fit.
+
+    A short number is at an odd address mostly by chance, so those are only counted.
+    """
+    kept, blocks = call.cache(handle).setdefault("data_numbers", {}), await call.blocks(handle)
     key, ground = (number, width), await _ground(call, handle)
     if ground is None or blocks is None:
-        return []
+        return [], 0
     if key not in kept:
-        reply = await _new(call, handle, "search_byte_patterns", "data", None,
-                           pattern=(number & (1 << 8 * width) - 1).to_bytes(width, ground[0]["endian"]).hex())
+        saved = (number & (1 << 8 * width) - 1).to_bytes(width, ground[0]["endian"])
+        reply = await _new(call, handle, "search_byte_patterns", "data", None, pattern=saved.hex())
         if reply.value is None:
-            return []
-        kept[key] = [_entry(item) for item in reply.value["matches"] if blocks.holds(item)
-                        and _entry(item) % width == 0 and not _block(blocks, _entry(item)).get("executable")
-                        and not _block(blocks, _entry(item))["name"].startswith((".eh_frame", ".gcc_except", ".rela", ".dyn",
-                                                                                 ".gnu", ".hash"))], reply.unknown
-    found, gaps = kept[key]
+            return [], 0
+        found = [_entry(item) for item in reply.value["matches"] if blocks.holds(item)
+                 and not _block(blocks, _entry(item)).get("executable")
+                 and not _block(blocks, _entry(item))["name"].startswith((".eh_frame", ".gcc_except", ".rela", ".dyn",
+                                                                          ".gnu", ".hash"))]
+        rare = sum(byte not in (0, 255) for byte in saved) > 2
+        fits = [at for at in found if rare or at % width == 0]
+        kept[key] = fits, len(found) - len(fits), reply.unknown
+    fits, others, gaps = kept[key]
     call.unknown += [gap for gap in gaps if gap not in call.unknown]
-    if found:
-        kinds["data"] += len(found)
-    return [{"program": label, "address": f"{at:08x}", "kind": "data", "encoding": "value"} for at in found]
+    return fits, others
 
 
 # read_data
 
 _SIGNED = re.compile(r"(?:__)?(?:s(?:igned)?\s*)?(?:char|short|int|long|longlong|sbyte|sword|sdword|sqword|int[0-9]+(?:_t)?"
-                     r"|s(?:8|16|32|64)|ssize_t|off_t|off64_t|time_t|ptrdiff_t|pid_t)")
+                     r"|wchar_t|s(?:8|16|32|64)|ssize_t|off_t|off64_t|time_t|ptrdiff_t|pid_t)")
 _REAL = {("float", 4): "f", ("double", 8): "d", ("float4", 4): "f", ("float8", 8): "d"}
 
 
@@ -657,7 +740,9 @@ def _number(name, data, order):
         return repr(struct.unpack((">" if order == "big" else "<") + _REAL[name, len(data)], data)[0])
     if name in ("bool", "_Bool") and data in (b"\0", b"\1"):
         return "true" if data[0] else "false"
-    value = int.from_bytes(data, order, signed=_SIGNED.fullmatch(name) is not None)
+    # Ghidra can call every int wchar_t. One of 2 bytes, as on Windows, has no sign.
+    signed = _SIGNED.fullmatch(name) is not None and (name, len(data)) != ("wchar_t", 2)
+    value = int.from_bytes(data, order, signed=signed)
     return str(value) if abs(value) < 10 else f"{value} (0x{value & (1 << 8 * len(data)) - 1:x})"
 
 
@@ -696,6 +781,8 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
         step = field.size // counts[0]
         rest = base + "".join(f"[{count}]" for count in counts[1:])
         for at in range(counts[0]):
+            if len(rows) >= VALUES:
+                break
             await _values(call, handle, Field(f"{field.path}[{at}]", field.offset + at * step, step, rest, (), ()), start,
                           data, order, rows)
         return
@@ -703,6 +790,9 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
     fields = None if inside is None else await _layout(call, handle, inside)
     if fields:
         end = 0
+        if _loose(fields, field.size):
+            call.miss("bit_offset", "not_reported_by_bridge", program=await call.program(handle),
+                      subject=f"{inside}: an unnamed or missing bit field moves those after it")
         for one in fields:
             # The reply gives the first byte of a bit field and not its first bit. The next one follows at once,
             # unless that is another byte.
@@ -737,6 +827,9 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
             item = next(item for item in types.get(base) if item["kind"] == "enum")
             number = int.from_bytes(raw, order)
             names = _with_value(item, await _enum(call, handle, item) or [], number)
+            if len(names) == 1 and _same(item, names[0]["value"], number):
+                # An enum can have negative members.
+                number = names[0]["value"]
             shown["value"] = f"{number}" + (f" ({' | '.join(one['name'] for one in names)})" if names else "")
         elif types.is_a(base, "union") or field.size not in (1, 2, 4, 8):
             shown.update(value=raw[:RAW].hex(), **({"length": len(raw)} if len(raw) > RAW else {}))
@@ -746,7 +839,24 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
             shown["value"] = f"0x{shown['pointer']:x}" if shown["pointer"] else "0"
         else:
             shown["value"] = _number(base, raw, order)
+        if not counts and not bits and "*" not in base and "pointer" not in shown and types.hidden(base) and (
+                types.unclear(base) or field.size not in (1, 2, 4, 8) or raw[-1 if order == "little" else 0] > 0x3E):
+            # It can be a struct, a negative number or a fraction.
+            gap = {"fact": "typedef", "reason": "target_not_reported", "subject": base, "program": await call.program(handle)}
+            if gap not in call.unknown:
+                call.unknown.append(gap)
     rows.append(shown)
+
+
+def _loose(fields, size):
+    """True if the bit fields of a struct leave bits free, so that one of them can be at another place."""
+    end = 0
+    for one in [*fields, {"type": "", "offset": size}]:
+        bits, first = _BITS.fullmatch(one["type"]), 8 * one["offset"]
+        if end and (not bits or first > end) and end < first:
+            return True
+        end = max(end, first) + int(bits[2]) if bits else 0
+    return False
 
 
 def _aims(call, handle, value):
@@ -817,7 +927,9 @@ async def _read_data(call, *, program_id, target, length=None, cursor=None):
         pointer = shown.pop("pointer", 0)
         return {**shown, **(await _aim(call, program_id, pointer, functions, data) if pointer and functions else {})}
 
-    asked = _asked(cursor, program_id=program_id, target=target, **({} if length is None or not match else {"length": length}))
+    if length is not None and not match:
+        call.miss("length", "not_read", subject="length works only with an address", program=label)
+    asked = _asked(cursor, program_id=program_id, target=target, **({} if length is None else {"length": length}))
     shown, more = await call.finish("read_data", asked, rows, 200, add)
     return {"rows": shown, "searched": [{"program": label, **about}], "more": more}
 
@@ -831,7 +943,7 @@ async def _aim(call, handle, value, functions, data):
     item = _item_at(data, value)
     if item is None:
         return {}
-    if _is_string(item["type"]):
+    if _is_string(item):
         saved = await _bytes(call, handle, value, min(120, _entry(item) + item["size"] - value), True)
         return {"to": {**call.identity(handle, "string", item), "text": (saved or b"").split(b"\0")[0].decode("latin-1")}}
     return {"to": {**call.identity(handle, "global", item), "name": item["label"],
