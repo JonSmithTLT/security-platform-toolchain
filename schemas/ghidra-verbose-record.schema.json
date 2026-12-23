@@ -76,9 +76,11 @@
       "required": ["kind"],
       "description": "What an offset counts from. For a global, the offset is the address itself. type is the struct that the pointer has.",
       "properties": {
-        "kind": {"enum": ["global", "parameter", "result", "loaded", "computed", "unknown"]},
+        "kind": {"enum": ["global", "parameter", "result", "stack", "loaded", "computed", "unknown"]},
         "index": {"type": "integer", "minimum": 0},
         "function": {"$ref": "#/definitions/text"},
+        "call": {"description": "For a result: the instruction of the call that returned it.", "$ref": "#/definitions/address"},
+        "start": {"description": "For stack: where the struct starts in the frame of the function. Only structs whose address the function saves are here.", "type": "integer"},
         "from": {"$ref": "#/definitions/place"},
         "type": {"type": "string"},
         "type_offset": {"type": "integer"},

@@ -18,7 +18,7 @@ PATH = "derived/pointer_access-00001.jsonl"
 # How many pointers in a row are followed, as in config->servers->address->port.
 MAX_DEPTH = 4
 # A value that can be more structs than this is cut, and its rows have `others`.
-MAX_TARGETS = 64
+MAX_TARGETS = 128
 # A pointer that goes through memory byte by byte from more offsets than this can be anywhere in it.
 MAX_PLACES = 4
 # How far before a list an index can start, in elements, as in list[i - 3].
@@ -37,6 +37,8 @@ _SCALARS = {name: 1 for name in ("char", "uchar", "schar", "byte", "sbyte", "voi
 _LOOP = "A loop starts here. It can go on to every field after this one."
 _INDEX = "An index counts from here. It can choose every field after this one."
 _BEFORE = "An index counts from here. It can mean this field, or the array after it."
+# How many of the pointers in which a function saves the same address name what is there.
+MAX_SAVED = 4
 _LATER = "This is after the end of the struct. It can be a later element, or other data."
 _ARRAY = re.compile(r"^(.*?)((?:\[\d{1,15}\]){1,8})$")
 
@@ -66,6 +68,13 @@ class _Found:
     others: bool = False
 
 
+def _own(base: dict) -> tuple | None:
+    """Return which value of its function this is: a parameter, what one call returned, or a struct in the frame."""
+    kind = base["kind"]
+    of = {"parameter": "index", "result": "call", "stack": "start"}.get(kind)
+    return (kind, base[of]) if of in base else None
+
+
 class _Behind:
     """The structs behind global pointers that each parameter and each result can have."""
 
@@ -80,9 +89,15 @@ class _Behind:
         self._wide: set[tuple] = set()
         # How far a function moves a parameter for its own next call.
         self._moves: dict[tuple, set] = defaultdict(set)
+        # What a function saves in a pointer: the places where it saves each parameter, new memory or local struct.
+        self._saved: dict[tuple, list] = defaultdict(list)
+        self._saving: set[tuple] = set()
         edges = []
         for entry, function in join.functions.items():
             memory = function["memory"] or {}
+            for item in memory.get("addresses", ()):
+                if item["use"] == "stored" and not item["steps"] and not item["base"].get("next"):
+                    self._saved[entry, _own(item["base"])].extend((place, item["offset"]) for place in item["to"])
             for item in memory.get("addresses", ()):
                 if item["use"] == "returned":
                     edges.append((entry, item, ("result", entry)))
@@ -151,17 +166,39 @@ class _Behind:
         kind = base["kind"]
         if base.get("next"):
             return self._list(entry, base, at)
-        if kind in ("parameter", "result"):
-            node = (kind, entry, base["index"]) if kind == "parameter" else (kind, self.flow.callee(base["function"]))
-            self._read.add(node)
-            found = _Found(self.values.get(node, set()), node in self.others or kind == "parameter"
-                           and ("function", entry) in self.flow.open)
+        if kind in ("parameter", "result", "stack"):
+            found = _Found(others=True)
+            if kind != "stack":
+                node = (kind, entry, base["index"]) if kind == "parameter" else (kind, self.flow.callee(base["function"]))
+                self._read.add(node)
+                found = _Found(self.values.get(node, set()), node in self.others or kind == "parameter"
+                               and ("function", entry) in self.flow.open)
+            own = self._where_saved(entry, _own(base))
+            # Nothing here says that the function always saves the pointer, or that it did so before.
+            found = _Found(found.values | own, found.others or bool(own - found.values))
         elif kind == "loaded" and "from" in base:
             found = self._loaded(entry, base["from"])
         else:
             return _Found(others=True)
         return _Found({_Value(value.struct, value.offset + at["offset"], tuple(sorted({*value.steps, *at["steps"]})))
                        for value in found.values}, found.others)
+
+    def _where_saved(self, entry: str, own: tuple | None) -> set:
+        """Return the structs whose pointer gets this value in the same function. It is then the same memory.
+
+        So a function that fills new memory and saves its address in a global has uses of what that global points to.
+        """
+        key = entry, own
+        if own is None or key not in self._saved or key in self._saving:
+            return set()
+        self._saving.add(key)
+        found = set()
+        for place, offset in self._saved[key]:
+            found |= {replace(value, offset=-offset) for value in self._loaded(entry, place).values}
+        self._saving.discard(key)
+        # New memory that goes into a list or a hash table is saved in many places. The nearest ones name it.
+        near = min((len(value.struct.way) for value in found), default=0)
+        return set(sorted(value for value in found if len(value.struct.way) == near)[:MAX_SAVED])
 
     def _list(self, entry: str, base: dict, at: dict) -> _Found:
         """Return the places of a pointer that a loop moves along a list."""

@@ -288,3 +288,39 @@ def test_members_without_a_name_count_as_work():
     start = time.monotonic()
     assert list(types.members("/many", 0, 8 << 24)) == []
     assert time.monotonic() - start < 5 and types.looked > pointer_access.MAX_LOOKED
+
+
+@pytest.mark.parametrize("function, expected", [
+    ("defaults", {"settings->port", "settings->keep[2]"}),
+    ("limit_to", {"settings->limit", "settings->keep[1]"}),
+    ("main", {"settings->name", "settings->port", "settings->limit", *(f"settings->keep[{index}]" for index in range(4))}),
+    ("before_and_after", {"state->mode", "state->count"}),
+    ("after", {"made->mode", "made->count"}),
+    # The other of the two is never saved.
+    ("one_of_two", {"made->mode"}),
+    ("push", {"state->entries->value", "state->entries->next"}),
+    ("adopt", {"state->settings->port"}),
+])
+def test_memory_that_a_function_fills_and_saves_has_the_name_of_the_pointer(function, expected):
+    # The pointers themselves are read from memory, so those rows are certain. The others are not.
+    assert {name for name, kind, possible in uses(join(load("saved.jsonl")), function) if possible} == expected
+    assert {kind for _, kind, _ in uses(join(load("saved.jsonl")), function)} - {"read"} == {"write"}
+
+
+def test_filled_memory_has_the_same_places_without_types():
+    def places(name):
+        return {(row["pointer"]["address"], json.dumps([one["offset"] for one in row["way"]]), row["offset"],
+                 row["function"]) for row in join(load(name))}
+    typed, stripped = places("saved.jsonl"), places("saved-stripped.jsonl")
+    # Without types, nothing says how far the struct in the frame of main goes.
+    main = next(item["id"] for item in load("saved.jsonl") if item["name"] == "main")
+    assert {place for place in stripped if place[3] != main} == {place for place in typed if place[3] != main}
+
+
+def test_memory_saved_in_itself_ends():
+    records = load("saved.jsonl")
+    push = next(item for item in records if item["name"] == "push")
+    [own] = [item for item in push["memory"]["addresses"] if item["use"] == "stored" and item["base"]["kind"] == "result"]
+    own["to"].append({"kind": "result", "function": own["base"]["function"], "call": own["base"]["call"], "offset": 0,
+                      "steps": [], "anchor": 0, "loop": False})
+    assert uses(join(records), "push") >= {("state->entries->value", "write", True)}

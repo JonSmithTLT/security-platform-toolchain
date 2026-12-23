@@ -27,6 +27,9 @@ gcc -g -O2 -fno-inline -fno-ipa-cp -fno-ipa-sra -fno-optimize-sibling-calls \
     "$root/tests/fixtures/global-access/behind.c" -o "$work/programs/behind"
 strip -o "$work/programs/behind-stripped" "$work/programs/behind"
 objcopy -O binary -j .rodata "$work/programs/behind-stripped" "$work/rodata"
+# Memory that a function fills before or after it saves the address in a global.
+gcc -g -O2 -fno-inline -fno-ipa-cp -fno-ipa-sra -fno-ipa-ra -fno-optimize-sibling-calls \
+    "$root/tests/fixtures/global-access/saved.c" -o "$work/programs/saved"
 # Uses that are easy to get wrong, in a 32-bit program.
 gcc -m32 -g -O2 -ffreestanding -nostdlib -no-pie -fno-pic -Wl,-e,start,--unresolved-symbols=ignore-all \
     "$root/tests/fixtures/global-access/traps.c" -o "$work/programs/traps-32"
@@ -45,7 +48,7 @@ declare -A running
 # Strings and arrays that have a symbol and no type.
 gcc -O1 -fno-inline -fno-builtin -ffreestanding -nostdlib -static -no-pie \
     "$root/tests/fixtures/global-access/compiled.c" -o "$work/programs/plain"
-for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain behind behind-stripped traps-32 calls; do
+for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain behind behind-stripped saved traps-32 calls; do
     export_one "$name" &
     running[$name]=$!
 done
@@ -89,6 +92,12 @@ jq -es --arg main "$main" '[.[] | select(.tags | index("found-by-reader")) | .ad
 [[ $(jq -r 'select(.block == ".rodata") | .bytes_hex' "$work/out/behind-stripped/records/"memory-*.jsonl | tr -d '\n') \
     == "$(od -An -v -tx1 "$work/rodata" | tr -d ' \n')" ]]
 echo "behind-stripped: main, the uses of a field behind a pointer and the bytes of the constants are there"
+jq -es '[.[] | select(.access_kind == "write" and .possible) | "\(.function_name) \(.name)"]
+    | contains(["defaults settings->port", "limit_to settings->limit", "main settings->name", "after made->count",
+        "before_and_after state->mode", "push state->entries->value", "adopt state->settings->port"])
+    and (any(. == "one_of_two made->count") | not)' \
+    "$work/out/saved/derived/pointer_access-00001.jsonl" > /dev/null
+echo "saved: new memory, an argument and a struct in main have the name of the pointer"
 jq -es '[.[] | select(.offset < 0 and (.others | not)) | [.function_name, .offset, .possible]] | sort
     == [["one_before", -4, false], ["set_flag", -4, false]]' \
     "$work/out/traps-32/derived/pointer_access-00001.jsonl" > /dev/null

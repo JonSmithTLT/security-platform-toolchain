@@ -1834,6 +1834,11 @@ public class SptVerboseExport extends HeadlessScript {
                     + steps + (next.isEmpty() ? "" : "\t" + next + nextAt);
         }
 
+        /** The place without the call that returned it: two calls of one function return the same kind of thing. */
+        String meaning() {
+            return base.equals("result") ? key().replace(String.valueOf(((Object[]) of)[1]), "") : key();
+        }
+
         /** Add the offset, and what an index does to it, to a record. */
         Map<String, Object> position(Map<String, Object> item) {
             item.put("offset", offset);
@@ -1850,7 +1855,10 @@ public class SptVerboseExport extends HeadlessScript {
             Map<String, Object> item = new TreeMap<>();
             item.put("kind", base);
             if (base.equals("parameter")) item.put("index", of);
-            if (base.equals("result")) item.put("function", of);
+            if (base.equals("result")) {
+                item.put("function", ((Object[]) of)[0]);
+                item.put("call", ((Object[]) of)[1].toString());
+            }
             if (base.equals("loaded") && of != null) {
                 item.put("from", ((Place) of).position(((Place) of).record()));
             }
@@ -1905,6 +1913,8 @@ public class SptVerboseExport extends HeadlessScript {
         long begin;
         boolean exact;
         final Map<Long, Object> tables = new TreeMap<>();
+        // Uses of the function's own frame, by the row with its place there. Few of them are kept: see frame().
+        final List<Map.Entry<Map<String, Object>, Place>> framed = new ArrayList<>();
         final Map<Object, List<PcodeOp>> blocks = new HashMap<>();
 
         Memory(HighFunction high, TaskMonitor monitor) {
@@ -1923,6 +1933,7 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 operation(op);
             }
+            frame();
             Map<String, Object> r = new TreeMap<>();
             r.put("status", cut ? "partial" : "complete");
             r.put("accesses", new ArrayList<>(accesses.values()));
@@ -1932,6 +1943,69 @@ public class SptVerboseExport extends HeadlessScript {
             r.put("open_result", openResult);
             r.put("tables", new ArrayList<>(tables.values()));
             return r;
+        }
+
+        /**
+         * Keep the uses of a struct in the function's frame if the function saves its address, as main does with the
+         * settings of a program. Others can then reach it through that pointer. The offset counts from the saved address.
+         */
+        void frame() {
+            TreeMap<Long, Long> structs = new TreeMap<>();
+            for (Map.Entry<Map<String, Object>, Place> one : framed) {
+                if (one.getKey().get("to") instanceof List && !((List<?>) one.getKey().get("to")).isEmpty()
+                        && one.getValue().steps.isEmpty()) {
+                    structs.put(one.getValue().offset, Long.MAX_VALUE);
+                }
+            }
+            if (structs.isEmpty()) {
+                return;
+            }
+            Iterator<ghidra.program.model.pcode.HighSymbol> symbols = high.getLocalSymbolMap().getSymbols();
+            while (symbols.hasNext()) {
+                ghidra.program.model.pcode.HighSymbol symbol = symbols.next();
+                DataType t = symbol.getDataType();
+                if (!symbol.getStorage().isStackStorage() || !(t instanceof Composite || t instanceof Array)
+                        && !(t instanceof TypeDef && ((TypeDef) t).getBaseDataType() instanceof Composite)) {
+                    continue;
+                }
+                long start = symbol.getStorage().getStackOffset();
+                for (long at : structs.subMap(start, start + Math.max(1, t.getLength())).keySet()) {
+                    structs.put(at, start + t.getLength());
+                }
+            }
+            for (Map.Entry<Map<String, Object>, Place> one : framed) {
+                Map<String, Object> row = one.getKey();
+                Place p = one.getValue();
+                Map.Entry<Long, Long> struct = structs.floorEntry(p.offset);
+                boolean direct = row.remove("direct") != null;
+                if (struct == null || p.offset >= struct.getValue() || direct && struct.getValue() == Long.MAX_VALUE) {
+                    // Another variable, or perhaps another one: without a type nothing says where the struct ends.
+                    continue;
+                }
+                long from = struct.getKey();
+                row.put("base", Map.of("kind", "stack", "start", from));
+                row.put("offset", p.offset - from);
+                row.put("anchor", (p.steps.isEmpty() ? p.offset : p.anchor) - from);
+                String key = row.get("instruction") + "\t" + p.key() + "\t" + row.get("width") + row.get("kind")
+                        + row.get("use") + row.get("argument") + row.get("to");
+                (row.containsKey("use") ? addresses : accesses).putIfAbsent(key, row);
+            }
+        }
+
+        /** A read or write of a local variable by its name. */
+        void local(PcodeOp op, Varnode v, String kind) {
+            if (v != null && v.getAddress().isStackAddress()) {
+                Place p = Place.at("stack", null, v.getOffset());
+                Map<String, Object> row = new TreeMap<>();
+                row.put("instruction", op.getSeqnum().getTarget().toString());
+                row.put("width", v.getSize());
+                row.put("kind", kind);
+                row.put("certain", true);
+                row.put("others", false);
+                row.put("direct", true);
+                p.position(row);
+                framed.add(new java.util.AbstractMap.SimpleEntry<>(row, p));
+            }
         }
 
         void operation(PcodeOp op) throws CancelledException {
@@ -1959,7 +2033,9 @@ public class SptVerboseExport extends HeadlessScript {
                         // The value of the global from here on: this is where the decompiler put the write.
                         write(in.getDef() == null ? op : in.getDef(), out, in);
                     }
-                } else if (global(in)) {
+                } else if (!global(in)) {
+                    local(op, in, "read");
+                } else {
                     Place place = Place.at("global", null, in.getOffset());
                     access(op, place, in.getSize(), "read", true, null, used(op, in, new Spot(List.of(place), null, op, in), 0));
                 }
@@ -1968,6 +2044,9 @@ public class SptVerboseExport extends HeadlessScript {
                     && Set.of("global", "number").contains(places(out, 0).get(0).base)) {
                 // An address in a local variable or a local struct.
                 handed(op, out, "stored", null, 0, List.of());
+            }
+            if (!joins) {
+                local(op, out, "write");
             }
             if (!joins && global(out)) {
                 write(op, out, code == PcodeOp.COPY || code == PcodeOp.CAST ? op.getInput(0) : out);
@@ -2005,9 +2084,10 @@ public class SptVerboseExport extends HeadlessScript {
             }
         }
 
-        /** True if one part of the program's memory is inside of another. */
+        /** True if one part of the program's memory, or of the function's frame, is inside of another. */
         boolean within(Varnode part, Varnode whole) {
-            return global(part) && global(whole) && part.getOffset() >= whole.getOffset()
+            return (global(part) && global(whole) || part != null && whole != null
+                    && part.getAddress().isStackAddress() && whole.getAddress().isStackAddress()) && part.getOffset() >= whole.getOffset()
                     && part.getOffset() + part.getSize() <= whole.getOffset() + whole.getSize();
         }
 
@@ -2028,9 +2108,19 @@ public class SptVerboseExport extends HeadlessScript {
             List<Place> places = places(pointer, 0);
             others = open(places);
             for (Place p : places) {
-                access(op, p, width, kind, places.size() == 1, value, bits);
+                access(op, p, width, kind, single(places), value, bits);
             }
             others = false;
+        }
+
+        /** True if all of these places are the same thing. */
+        boolean single(List<Place> places) {
+            for (Place p : places) {
+                if (!p.meaning().equals(places.get(0).meaning())) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /** True if a pointer can have a place that is not known, or one that is not in a global. */
@@ -2084,7 +2174,7 @@ public class SptVerboseExport extends HeadlessScript {
             if (p.base.equals("number") && inData(p.offset)) {
                 p = p.like(new Place("global", null, p.offset, p.steps, null, 0, p.anchor));
             }
-            if (p.base.equals("stack") || p.base.equals("number")) {
+            if (p.base.equals("number")) {
                 return;
             }
             if (Set.of("unknown", "loop", "next").contains(p.base)) {
@@ -2097,7 +2187,7 @@ public class SptVerboseExport extends HeadlessScript {
             }
             String site = op.getSeqnum().getTarget().toString();
             row.put("instruction", site);
-            row.put("base", p.record());
+            row.put("base", p.base.equals("stack") ? null : p.record());
             p.position(row);
             row.put("width", width);
             row.put("kind", kind);
@@ -2108,6 +2198,10 @@ public class SptVerboseExport extends HeadlessScript {
             }
             if (value != null && value.isConstant()) {
                 row.put("stored_value", new Raw(Long.toUnsignedString(value.getOffset())));
+            }
+            if (p.base.equals("stack")) {
+                framed.add(new java.util.AbstractMap.SimpleEntry<>(row, p));
+                return;
             }
             accesses.putIfAbsent(site + "\t" + p.key() + "\t" + width + "\t" + kind + "\t" + p.steps
                     + "\t" + row.get("bits"), row);
@@ -2128,16 +2222,16 @@ public class SptVerboseExport extends HeadlessScript {
             for (Place p : places) {
                 boolean number = p.base.equals("number");
                 DataType at = pointed(value);
-                if (number && !inData(p.offset) && !isFunction(p.offset) || p.base.equals("stack")
+                if (number && !inData(p.offset) && !isFunction(p.offset)
                         || Set.of("unknown", "computed", "loop", "next").contains(p.base) && struct(value) == null) {
                     continue;
                 }
                 Map<String, Object> row = new TreeMap<>();
                 row.put("instruction", op.getSeqnum().getTarget().toString());
                 row.put("use", use);
-                row.put("base", number ? Map.of("kind", "global") : p.record());
+                row.put("base", number ? Map.of("kind", "global") : p.base.equals("stack") ? null : p.record());
                 p.position(row);
-                row.put("certain", places.size() == 1 && !p.rounded);
+                row.put("certain", single(places) && !p.rounded);
                 row.put("others", open(places));
                 row.put("points_to", at == null ? null : type(at));
                 if (use.equals("passed")) {
@@ -2160,6 +2254,10 @@ public class SptVerboseExport extends HeadlessScript {
                         }
                     }
                     row.put("to", stored);
+                }
+                if (p.base.equals("stack")) {
+                    framed.add(new java.util.AbstractMap.SimpleEntry<>(row, p));
+                    continue;
                 }
                 addresses.putIfAbsent(row.get("instruction") + "\t" + p.key() + "\t" + p.steps + "\t" + use + "\t"
                         + argument + "\t" + row.get("to"), row);
@@ -2905,9 +3003,9 @@ public class SptVerboseExport extends HeadlessScript {
                     return all;
                 }
                 case PcodeOp.CALL:
-                    return root("result", op.getInput(0).getAddress().toString(), v);
+                    return root("result", new Object[] {op.getInput(0).getAddress().toString(), op.getSeqnum().getTarget()}, v);
                 case PcodeOp.CALLIND:
-                    return root("result", null, v);
+                    return root("result", new Object[] {null, op.getSeqnum().getTarget()}, v);
                 default:
                     return root(struct(v) == null ? "unknown" : "computed", null, v);
             }

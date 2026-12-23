@@ -324,6 +324,11 @@ jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and
   Then that member and the list both have a `possible` row.
 - An offset after the end of a struct is named as a later element, such as
   `items[2].count`, and is `possible`.
+- A function can fill new memory, an argument or a struct in its own frame
+  and save the address in a global, before or after that. Those uses count
+  too, and so do those of a helper that gets the address. They are
+  `possible`, because the function does not always save it. New memory that
+  goes into a list or a hash table is named by the nearest pointer.
 - After 64 fields, one row without a name stands for the rest.
 - A pointer whose target is a global has its rows in `global_access`.
 
@@ -331,9 +336,8 @@ A row says which pointer the code used, not which block of memory it was
 in. If a program changes the pointer, the rows of the old and the new
 memory are the same. These uses have no row, or one without a name:
 
-- through a pointer that the function did not read from the global, as when
-  it fills new memory and then stores its address, or goes on with its own
-  copy of the pointer after that
+- a local struct that is used by its variables in a program without types,
+  where nothing says how far it goes. Uses through its address have a row
 - through a pointer that the code rounds down to more than 16 bytes
 - more than three pointers away from the first one
 
