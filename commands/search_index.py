@@ -69,6 +69,7 @@ MESSAGES = {
     "FIELD_UNKNOWN": "This record has no such field. fields and omitted name the ones it has.",
     "SEARCH_TIMEOUT": "The search took too long. Name a collection, a kind or a field, or use rarer words.",
     "INDEX_UNAVAILABLE": "The index is missing or cannot be read.",
+    "INDEX_UPGRADING": "The index is being brought up to date for this version of the server. Try again in a few minutes.",
     "INDEX_BUSY": "Another import is writing to the index. Try again when it has finished.",
     "EXPORT_INCOMPLETE": "The export is not finished, or not copied in full.",
     "EXPORT_UNREADABLE": "The server may not read this export. Check the owner and the permissions of its files.",
@@ -235,7 +236,7 @@ def opened(path, *, write=False):
                     db.execute(f"PRAGMA user_version = {VERSION}")
         else:
             db.execute("PRAGMA query_only = ON")
-        require(_version(db) == VERSION, "INDEX_UNAVAILABLE")
+        require(_version(db) == VERSION, "INDEX_UPGRADING" if 0 < _version(db) < VERSION else "INDEX_UNAVAILABLE")
         yield db
     except sqlite3.Error as exc:
         if "interrupted" in str(exc):
@@ -448,13 +449,14 @@ def _limited(seconds):
     def late(*_):
         raise _Late
 
-    before = signal.signal(signal.SIGALRM, late)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
+    # Time of the processor, so that a busy machine leaves out nothing.
+    before = signal.signal(signal.SIGPROF, late)
+    signal.setitimer(signal.ITIMER_PROF, seconds)
     try:
         yield
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, before)
+        signal.setitimer(signal.ITIMER_PROF, 0)
+        signal.signal(signal.SIGPROF, before)
 
 
 def _add_file(db, program, name, place, digest, raw, documents):
@@ -468,6 +470,8 @@ def _add_file(db, program, name, place, digest, raw, documents):
                 line = json.dumps(_clean(record), ensure_ascii=False, separators=(",", ":")).encode()
                 _add(db, program, load(line), line, hashlib.sha256(name.encode() + b"\0" + line).digest(), file)
                 added += 1
+            if not added and b"\0" in raw:
+                raise ValueError
     except (_Late, search_text.TooMuch, ValueError, RecursionError, AssertionError, sqlite3.IntegrityError) as exc:
         db.execute("ROLLBACK TO file")
         db.execute("INSERT INTO file (program, path, digest, problem) VALUES (?, ?, ?, ?)", (
@@ -679,6 +683,8 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         rows = [number for turn in turns for number in turn if number is not None][offset:wanted]
         hits, links = [], search_links.Links(db, load, LINK_SECONDS)
         late = False
+        # The hits are there. Nothing after this may take them away again.
+        _deadline(db, SEARCH_SECONDS)
         for number in rows[:limit]:
             name, details, key, where_, digest, body = db.execute(
                 "SELECT p.name, p.details, r.key, r.address, r.digest, r.body FROM record r "
@@ -690,6 +696,11 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
                     found = links.of(number)
                 except search_links.Late:
                     late = True
+                except sqlite3.OperationalError as exc:
+                    if "interrupted" not in str(exc):
+                        raise
+                    late = True
+                    _deadline(db, SEARCH_SECONDS)
             hits.append({
                 "collection": name, **{part: details[part] for part in ("revision", "commit") if part in details}, "kind": record["kind"],
                 "name": record.get("qualified_name") or record["name"] or key,

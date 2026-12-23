@@ -97,6 +97,8 @@ def test_documents_are_cut_at_their_headings():
         ("document", "a.md", 1, 1), ("document", "One", 2, 6), ("document", "One > Two", 7, 8), ("document", "Three", 9, 9)]
     assert shown(cut("Title\n=====\n\ntext\n\nPart\n----\nmore\n\nNext\n----\nend\n", "a.rst")) == [
         ("document", "Title", 1, 4), ("document", "Title > Part", 6, 8), ("document", "Title > Next", 10, 12)]
+    assert shown(cut("= Top\n\n----\nint a;\n----\n\n== Part\ntext\n", "a.adoc")) == [
+        ("document", "Top", 1, 5), ("document", "Top > Part", 7, 8)]
     page = ("<html><head><title>T</title><style>x{}</style></head><body>\n<h1>Read\nvalues</h1>\n<p>Use <code>read_value</code> &amp; wait.</p>\n"
             "<script>no()</script><h2>Limits</h2>\n<ul><li>one</li><li>two</li></ul></body></html>")
     records = cut(page, "a.html")
@@ -149,6 +151,10 @@ def test_several_things_on_one_line_each_have_their_part():
     ("std::map<int, char> names;\n", "source_variable", "names"), ("bool Foo::operator==(const Foo &o) const {\n}\n", "source_function", "operator=="),
     ("Foo::Foo(int a) : x(a), y(1) {\n}\n", "source_function", "Foo"), ("enum { RED, BLUE };\n", "source_type", "RED"),
     ("struct foo;\nint only(void);\nextern int there;\n", None, None),
+    ("struct ALIGNED(8) foo {\n int a;\n};\n", "source_type", "foo"), ("struct __aligned(8) foo {\n int a;\n};\n", "source_type", "foo"),
+    ("module_init(foo)\nstatic int bar(void)\n{\n}\n", "source_function", "bar"), ("void operator delete(void *p) {\n}\n", "source_function", "operator delete"),
+    ("int f(void)\n{\nfor_each(x)\n{\ng();\n}\nh();\n}\n", "source_function", "f"),
+    ("static struct row rows[] = {\n{\n1, \"a\"\n},\n{\n2, \"b\"\n}\n};\n", "source_variable", "rows"),
     ("int main(argc, argv) int argc; char **argv;\n{\n}\n", "source_function", "main"),
 ])
 def test_declarations_get_their_own_name(text, kind, name):

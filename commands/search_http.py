@@ -147,7 +147,7 @@ class Service:
                     arguments = None
                 reply = await self.call(name, arguments)
                 code = (reply["error"] or {}).get("code")
-                status = {None: 200, "SEARCH_BUSY": 503, "INDEX_UNAVAILABLE": 503, "INDEX_BUSY": 503, "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504,
+                status = {None: 200, "SEARCH_BUSY": 503, "INDEX_UNAVAILABLE": 503, "INDEX_UPGRADING": 503, "INDEX_BUSY": 503, "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504,
                           "COLLECTION_UNKNOWN": 404, "EVIDENCE_UNKNOWN": 404, "EXPORT_UNKNOWN": 404, "JOB_UNKNOWN": 404}
                 return status.get(code, 400), reply
             return answer
@@ -190,7 +190,7 @@ class Indexer:
     def __init__(self, index, exports, projects=None, documents=None):
         self._index = index
         self._command = [sys.executable, "-E", "-s", "-B", "-m", "commands.search_http", "--index", str(index),
-                         "--exports", str(exports), "--watch"]
+                         "--exports", str(exports), "--watch", str(os.getpid())]
         for name, folder in (("--projects", projects), ("--documents", documents)):
             self._command += [name, str(folder)] if folder is not None else []
         self._child = None
@@ -220,11 +220,11 @@ def main(argv=None):
     parser.add_argument("--token-file", default="/run/secrets/spt_mcp_token", help="file with the shared token")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--serve", action="store_true", help="serve in this process, without the process that watches it")
-    parser.add_argument("--watch", action="store_true", help="only index what appears in the folders")
+    parser.add_argument("--watch", type=int, metavar="PID", help="only index what appears in the folders, as long as this process lives")
     argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
     if args.watch:
-        search_jobs.watch(args.index, args.exports, projects=args.projects, documents=args.documents)
+        search_jobs.watch(args.index, args.exports, projects=args.projects, documents=args.documents, parent=args.watch)
         return 0
     if not args.serve:
         command = [sys.executable, "-E", "-s", "-B", "-m", "commands.search_http", *argv, "--serve"]
@@ -232,8 +232,10 @@ def main(argv=None):
     try:
         exports = args.exports.resolve(strict=True)
         # Make an empty index now, so that the first search says what is missing and not that it failed.
-        with search_index.opened(args.index, write=True):
-            pass
+        # One of an earlier version is brought up to date by the indexing process, which nobody stops for being slow.
+        if not args.index.exists():
+            with search_index.opened(args.index, write=True):
+                pass
         indexer = Indexer(args.index, exports, args.projects, args.documents)
         service = Service(args.index, exports, indexer.running, args.projects)
         mcp_http.run(build(service), routes=service.routes(), token_file=args.token_file, port=args.port,

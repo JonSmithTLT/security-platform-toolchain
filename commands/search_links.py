@@ -125,9 +125,12 @@ class Links:
 
     # --- Reading ---
 
-    def record(self, number):
+    def _in_time(self):
         if time.monotonic() > self._end:
             raise Late
+
+    def record(self, number):
+        self._in_time()
         if number not in self._records:
             program, digest, body = self._db.execute("SELECT program, digest, body FROM record WHERE id = ?", (number,)).fetchone()
             self._records[number] = program, digest, self._load(zlib.decompress(body))
@@ -143,6 +146,7 @@ class Links:
 
     def _by_name(self, name, kinds, program=None, copies=False):
         """Records with exactly this name. The index knows it in small letters."""
+        self._in_time()
         where, values = "", []
         if program is not None:
             where, values = " AND program = ?", [program]
@@ -157,6 +161,7 @@ class Links:
 
     def _sharing(self, role, value, kinds, program=None):
         """Records that hold this fact, or None if it is too common to say anything."""
+        self._in_time()
         where, values = "", []
         if program is not None:
             where, values = " AND r.program = ?", [program]
@@ -172,7 +177,7 @@ class Links:
             names = [plain(name) for name, in self._db.execute(
                 "SELECT name FROM record WHERE program = ? AND kind = 'function' ORDER BY digest LIMIT 400", (program,)) if named(name)]
             hits = sum(bool(self._by_name(name, ("source_function",), repository)) for name in names)
-            self._shares[program, repository] = hits / len(names) if len(names) >= 5 else 0.0
+            self._shares[program, repository] = hits / len(names) if len(names) >= 5 else None
         return self._shares[program, repository]
 
     # --- One pair of kinds at a time. Each gives {record: (certainty, reasons, found by)}. ---
@@ -181,16 +186,18 @@ class Links:
         return sorted((value for kind, value in self._known(one) & self._known(other) if kind == role), key=lambda value: (-len(str(value)), str(value)))
 
     def _agreement(self, one, other):
-        """What two functions have in common apart from the name, as reasons and as the number of kinds of things."""
-        reasons = []
+        """What two functions have in common apart from the name, as reasons and as a number."""
+        reasons, repository = [], self.record(other)[0]
         strings, calls, numbers = (self._common(one, other, role) for role in ("string", "call", "number"))
         if strings:
             reasons.append(f"{len(strings)} string{'s' * (len(strings) > 1)} in common, such as {json.dumps(strings[0][:80], ensure_ascii=False)}")
+        # Every program calls printf. Only calls to what the repository defines itself say something.
+        calls = [name for name in calls if self._by_name(name, ("source_function", "source_macro"), repository)]
         if calls:
             reasons.append(f"{len(calls)} call{'s' * (len(calls) > 1)} in common: {', '.join(calls[:4])}")
         if numbers:
             reasons.append(f"{len(numbers)} unusual number{'s' * (len(numbers) > 1)} in common, such as {numbers[0]:#x}")
-        return reasons, 3 * len(strings) + 2 * len(numbers) + len(calls)
+        return reasons, sum(3 if len(value) >= 8 else 1 for value in strings) + len(numbers) + 2 * len(calls)
 
     def _source_of(self, number, repository):
         """The source functions that a function of a program can come from."""
@@ -212,10 +219,14 @@ class Links:
                 if alone or place == 0 and score > AHEAD * rows[1][0][1]:
                     certainty = "strong" if score >= 2 else "likely"
                     if "string" in has and any(role == "string" for role, _ in self._known(other)) and not self._common(number, other, "string"):
-                        certainty = "likely" if len(self._common(number, other, "call")) >= 3 else "possible"
+                        certainty = "likely" if score >= 6 else "possible"
                         reasons = [*reasons, "both have strings, but none in common"]
                     if twins > 1 and score < 3:
                         certainty = "possible"
+                    if score < 2 and (share := self._share(program, repository)) is not None and share < 0.1:
+                        certainty, reasons = "possible", [*reasons, f"{where} defines only {share:.0%} of the named functions of this program"]
+                    if record.get("is_external"):
+                        certainty, reasons = "possible", [*reasons, "the program takes it from a library"]
                 else:
                     certainty = "possible"
                 if twins > 1:
@@ -279,6 +290,8 @@ class Links:
             for caller in self._sharing("call", self.record(helper)[2]["name"], ("source_function",), repository) or ():
                 both = (self._known(caller) | self._known(helper)) & self._known(number)
                 score = sum(weights[fact] for fact in both)
+                missing = sum(role == "string" for role, _ in (self._known(caller) | self._known(helper)) - self._known(number))
+                score -= min(1.5 * missing, 0.7 * score)
                 if score > 1.15 * top:
                     ranked = [(score, caller), *(row for row in ranked if row[1] not in (caller, helper))]
                     inside, top = {caller: helper}, score
@@ -329,6 +342,11 @@ class Links:
         mine = {row["name"] for part in ("members", "values") for row in self.record(number)[2].get(part) or () if row["name"]}
         theirs = set(self.record(other)[2].get("members") or ())
         same = mine & theirs
+        # Of several definitions, only the one that fits better than the others can be sure.
+        rivals = [set(self.record(rival)[2].get("members") or ()) for rival in self._by_name(
+            self.record(other)[2]["name"], ("source_type",), self.record(other)[0]) if rival != other]
+        if same and any(len(mine ^ rival) <= len(mine ^ theirs) for rival in rivals):
+            return "possible", [f"{len(same)} of {len(mine)} members have the same name, and another definition fits as well"]
         if not mine or not theirs:
             return "likely", []
         if not same:
@@ -382,7 +400,7 @@ class Links:
         if not codelike(name) and ("written as a call", name) not in self._known(document):
             return "possible", [f"the text has {name} as code, but that is also an ordinary word"]
         reasons = [f"the text names {name}"]
-        near = place == target or self._programs[target][1] == "program" and self._programs[place][1] == "repository" and self._share(target, place) >= 0.3
+        near = place == target or self._programs[target][1] == "program" and self._programs[place][1] == "repository" and (self._share(target, place) or 0) >= 0.3
         if near:
             reasons.append("both are in the same repository" if place == target else
                            f"{self._programs[place][0]} defines {self._share(target, place):.0%} of the named functions of this program")

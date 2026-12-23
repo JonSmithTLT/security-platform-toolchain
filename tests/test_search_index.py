@@ -595,3 +595,8 @@ def test_the_command_covers_the_whole_way(tmp_path, capsys):
     assert code == 0 and run("evidence", reply["result"]["hits"][0]["evidence"])[1]["result"]["record"]["address"] == "00101000"
     assert run("remove", "station")[1]["error"]["code"] == "COLLECTION_UNKNOWN"
     assert run("remove", "station@" + "a" * 12)[0] == 0 and run("status")[1]["result"]["collections"] == []
+
+
+def test_the_indexing_process_ends_when_its_server_is_already_gone(tmp_path):
+    (tmp_path / "exports").mkdir()
+    search_jobs.watch(tmp_path / "index.sqlite", tmp_path / "exports", 0.1, parent=2 ** 30)

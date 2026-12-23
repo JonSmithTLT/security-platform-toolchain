@@ -105,7 +105,7 @@ its program has 1,350 functions without a name. 274 of them got a likely source,
 and 262 of those were right. Another 245 have the right function among up to
 three possible ones. The other functions in that program kept their names, which
 helps. In a program without any names only functions with unusual strings or
-numbers get a likely source, about one in twelve on Redis, and 79 of 82 were right.
+numbers get a likely source, about one in twelve on Redis, and about 95 in 100 of those are right.
 A wrong one is often a function that the compiler built into this one, or one next to it.
 
 ## Use it from a dashboard
@@ -150,7 +150,8 @@ from commands import search_index
 reply = search_index.search("index.sqlite", "sensor value", kind="function")
 ```
 
-`remove` takes a program out. A repository comes back with its next commit. In the server's index it stays out until you
+`remove` takes a program out. An update of the server from an index that had only
+programs brings such a program back once, if its export is still there. A repository comes back with its next commit. In the server's index it stays out until you
 export it again, or import it by name with `/v1/import`. An import of the same
 program that failed a moment ago is still tried again. If `remove` answers
 `INDEX_BUSY`, wait for the running import.
@@ -186,7 +187,7 @@ docker compose exec search python3 -m commands.program_search \
   files and 512 MiB of text.
 - To search old commits, or with a regular expression, use
   [source search](mcp-servers.md).
-- A string or a name that more than 30 records share gives no link.
+- A string, number or call that more than 30 records share gives no link.
 - Links take at most 4 seconds of a search. After that `links_incomplete` is true, and
   the evidence of a hit still has its links.
 - A document that uses an ordinary word such as `save` as a name gives only a possible link.

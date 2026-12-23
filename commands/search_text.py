@@ -24,6 +24,8 @@ DATA = {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".xml", ".cs
 NAMES = {"makefile": "code", "gnumakefile": "code", "dockerfile": "code", "cmakelists.txt": "code", "readme": "document",
          "changelog": "document", "changes": "document", "news": "document", "install": "document", "todo": "document",
          "hacking": "document", "contributing": "document"}
+# What a new declaration can begin with.
+BEGINNING = {"static", "inline", "extern", "void", "int", "char", "unsigned", "signed", "long", "short", "float", "double", "struct", "union", "enum"}
 PIECE = 60
 SECTION = 120
 MAX_STRINGS = 2_000
@@ -176,7 +178,7 @@ def _qualified(words, end):
 
 def _function_name(words):
     """The name in front of the parameters, or None. Attributes and macros in capitals can stand before it."""
-    depth, names, inner = 0, [], None
+    depth, names, inner, spare = 0, [], None, []
     if words[-1:] and words[-1] in ("=", "]"):
         return None
     for at, word in enumerate(words):
@@ -189,10 +191,14 @@ def _function_name(words):
                     inner = before   # A function that returns a pointer to a function: void (*name(int))(int)
             elif depth == 0 and "operator" in words[max(0, at - 4):at]:
                 place = max(number for number in range(max(0, at - 4), at) if words[number] == "operator")
-                names.append(_qualified(words, place) + "".join(words[place + 1:at]))
+                names.append(_qualified(words, place) + (" " if _name(words[place + 1:at + 1][0]) else "") + "".join(words[place + 1:at]))
             depth += 1
         elif word == ")":
             depth -= 1
+            if depth == 0 and names and words[at + 1:at + 2] and words[at + 1] in BEGINNING and "(" in words[at + 1:]:
+                # A macro call without a semicolon stood before the function: module_init(x) static int f(void)
+                spare, names = names, []
+    names = names or spare
     return next((name for name in names if not name.isupper()), names[0] if names else inner)
 
 
@@ -212,7 +218,9 @@ def _tag(words):
         word = words[at]
         if word in ("(", "["):
             # Only an attribute has these before the body. Else it is a function or a variable of this type.
-            if word == "(" and words[at - 1] not in ("__attribute__", "__declspec", "alignas", "_Alignas") or word == "[" and words[at + 1:at + 2] != ["["]:
+            before = words[at - 1]
+            attribute = before in ("__declspec", "alignas", "_Alignas") or before.startswith("__") or before.isupper() and _name(before)
+            if word == "(" and not attribute or word == "[" and words[at + 1:at + 2] != ["["]:
                 return None
             if word == "(":
                 names.pop()
@@ -255,9 +263,9 @@ def _declared(words):
     return None if name in TYPES or name == "".join(words[:end]) else name
 
 
-def _definitions(plain):
+def _definitions(plain, branches=()):
     """Find what C or C++ text defines outside of functions, as (kind, name, start, end, signature). Comments, literals
-    and directives are blank in it."""
+    and directives are blank in it. `branches` are the places of #if, #else and the like."""
     found = []
     # Blocks that are open: None for one whose content counts as the outside, such as a namespace, then the others.
     blocks, start, fresh, old = [], 0, 0, None
@@ -268,7 +276,8 @@ def _definitions(plain):
     outer = 0
     for match in re.finditer(r"[{};]", plain):
         at, sign = match.start(), match[0]
-        if sign == "}" and plain[at - 1:at] in ("\n", "") and not outside():
+        if sign == "}" and plain[at - 1:at] in ("\n", "") and not outside() and isinstance(blocks[outer], tuple) and (
+                bisect.bisect_left(branches, at) > bisect.bisect_left(branches, blocks[outer][0])):
             # #if and #else can each open a block that only one of them closes. This brace ends the definition.
             del blocks[outer + 1:]
         if sign == "{" and not outside():
@@ -328,6 +337,7 @@ def _c(text):
     code = TOKEN.sub(_blank, text)
     found = [("source_macro", name[1], match.start(), match.end(), "") for match in DIRECTIVE.finditer(code)
              if (name := DEFINE.match(match[0])) and not re.search(r"_H_*$|_INCLUDED$", name[1])]
+    branches = [match.start() for match in DIRECTIVE.finditer(code) if re.match(r"[ \t]*#[ \t]*(?:if|el)", match[0])]
     plain = DIRECTIVE.sub(_blank, code)
     literals = _literals(text)
     places = [start for start, _ in literals]
@@ -338,7 +348,7 @@ def _c(text):
         return bisect.bisect_right(starts, at)
 
     found = [(plain.find(plain[begin:end].lstrip()[:1], begin) if kind != "source_macro" else begin, end, kind, name, signature)
-             for kind, name, begin, end, signature in found + _definitions(plain)]
+             for kind, name, begin, end, signature in found + _definitions(plain, branches)]
     found.sort()
     covered = [False] * (len(lines) + 2)
     for place, (begin, end, kind, name, signature) in enumerate(found):
@@ -522,9 +532,12 @@ def _headings(lines, suffix):
                 fence = None if fence else mark[1]
             elif fence is None and (match := re.match(r" {0,3}(#{1,6})\s+\S", line)):
                 found[number] = len(match[1])
-        if suffix == ".adoc" and (match := re.match(r"(={1,6})\s+\S", line)):
-            found[number] = len(match[1])
-        if suffix == ".txt" or number < 2 or fence is not None:
+        if suffix == ".adoc":
+            if re.fullmatch(r"(?:-{4,}|\.{4,}|={4,}|`{3,})\s*", line):
+                fence = None if fence == line.strip() else fence or line.strip()
+            elif fence is None and (match := re.match(r"(={1,6})\s+\S", line)):
+                found[number] = len(match[1])
+        if suffix in (".txt", ".adoc") or number < 2 or fence is not None:
             continue
         above = lines[number - 2]
         marks = r"([=-])\1{2,}\s*" if suffix != ".rst" else r"([^\w\s])\1{2,}\s*"

@@ -274,6 +274,8 @@ def test_an_index_of_the_first_version_keeps_programs_without_an_export(world, t
         (details,), = db.execute("SELECT details FROM program")
         details = search_index.json.loads(details)
         db.execute("UPDATE program SET details = ?", (search_index.json.dumps({"program": details.pop("collection"), **details}),))
+    with pytest.raises(search_index.Problem, match="INDEX_UPGRADING"):
+        search_index.search(index, "station")
     world.index = index
     shutil.rmtree(world.exports / "station")
     world.look()
@@ -295,9 +297,10 @@ def test_one_odd_file_does_not_keep_out_the_others(world, monkeypatch):
     (world.documents / "slow.md").write_text("# Slow\n")
     (world.documents / "many.md").write_text("# a\n" * 30_000)
     (world.documents / "z.md").write_text("# Zebra\n")
+    (world.documents / "nul.txt").write_bytes(b"a\0b")
     world.look()
     (row,) = [row for row in search_index.collections(world.index) if row["type"] == "documents"]
-    assert row["missing"]["not_understood"] == ["many.md: too many parts", "slow.md: too slow to read"]
+    assert row["missing"]["not_understood"] == ["many.md: too many parts", "nul.txt: not readable as text", "slow.md: too slow to read"]
     assert search_index.search(world.index, "zebra")["hits"] and world.links("station_report", kind="function")["document", "Alarms"]
 
 
@@ -372,6 +375,43 @@ def test_the_sides_take_turns_for_names_too(world):
             break
     assert {hit["kind"] for hit in hits[:3]} == {"function", "source_function", "document"}
     assert len(hits) == len({hit["evidence"] for hit in hits}) >= 62
+
+
+def test_common_calls_and_numbers_do_not_make_strangers_related(world):
+    commit(world.projects / "game", {"main.c": "int main(void)\n{\n  load();\n  printf(\"welcome to the game\");\n  exit(1);\n}\n"
+                                               "void cleanup(void)\n{\n  free(x);\n}\nint opendir(void)\n{\n  return 1;\n}\n"})
+    call = {"call_site": "00101004", "is_external": True, "is_thunk": False, "target": "00109000"}
+    calls = [dict(call, name=name) for name in ("printf", "exit", "free")]
+    export(world.exports / "weather", [
+        function("main", "00101000", callees=calls, strings=[{"from": "00101008", "address": "00102000", "value": "sunny with some rain"}]),
+        function("cleanup", "00102000", callees=calls), function("opendir", "00103000", is_external=True),
+        *(function(f"weather_{number}", f"{0x104000 + 64 * number:08x}") for number in range(40))], name="weather", sha="9" * 64)
+    world.look()
+    for name in ("main", "cleanup", "opendir"):
+        links = [row for row in world.open(name, collection="weather")["links"] if row["kind"] == "source_function"]
+        assert [row["certainty"] for row in links] == ["possible"], name
+
+
+def test_only_the_type_that_fits_better_is_sure(world):
+    commit(world.projects / "meter", {"src/other.h": "typedef struct {\n    int calibrationOffset;\n    int more;\n} Station;\n"})
+    world.look()
+    rows = [row for row in world.open("Station", kind="data_type")["links"] if row["kind"] == "source_type"]
+    assert [(row["where"], row["certainty"]) for row in rows] == [("src/meter.h:1", "strong"), ("src/other.h:1", "possible")]
+
+
+def test_a_slow_index_does_not_use_up_the_time_of_git(world, monkeypatch):
+    real = search_index._add_file
+
+    def slow(*arguments):
+        search_index.time.sleep(0.3)
+        return real(*arguments)
+
+    commit(world.projects / "meter", {f"{number}.md": "text\n" for number in range(6)})
+    monkeypatch.setattr(search_index, "_add_file", slow)
+    monkeypatch.setattr(search_files, "SECONDS", 1)
+    world.look()
+    (job,) = [job for job in search_jobs.jobs(world.index) if job["type"] == "repository"]
+    assert job["state"] == "done"
 
 
 def test_shared_names_and_different_strings_are_never_strong(world):

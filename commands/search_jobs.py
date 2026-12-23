@@ -310,9 +310,10 @@ def work(index, root, projects=None, documents=None):
         ran.append(row[0])
 
 
-def watch(index, root, pause=PAUSE, projects=None, documents=None):
+def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
     """Index what appears in the folders, for as long as the process that started this one lives."""
-    parent = os.getppid()
+    # The parent can be gone before this line, so it gives its number.
+    parent = parent or os.getppid()
     # A job that a stop cut off waits again. Only the one that really runs may then be blamed for a crash.
     with _opened(index) as db:
         db.execute("UPDATE job SET state = 'queued' WHERE state = 'running'")

@@ -80,7 +80,8 @@ class Repository:
         for path in (*paths, None):
             if part and (path is None or size + self._rows[path][3] > PART):
                 try:
-                    for _, name, _, raw in source_git.read(part, time.monotonic() + SECONDS):
+                    # Read all of it first. The time that the index takes must not count for Git.
+                    for _, name, _, raw in list(source_git.read(part, time.monotonic() + SECONDS)):
                         yield name, raw
                 except source_git.SourceError:
                     raise Problem("SOURCE_UNREADABLE") from None
