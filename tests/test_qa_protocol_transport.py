@@ -209,25 +209,42 @@ def test_an_address_of_this_host_that_is_not_loopback_can_be_looked_at(udp):
 
 def test_a_udp_port_that_is_forwarded_is_used_although_no_socket_is_seen(udp, monkeypatch):
     monkeypatch.setattr(qpx, "udp_unread", lambda _port, **_more: None)
+    monkeypatch.setattr(qpx, "REMOTE_REFUSAL_SECONDS", 0.05)
     conn = connected(UDP, port_of(udp))
     conn.send(b"A")
     conn.close()
     conn.open()
     conn.send(b"B")
-    assert [udp.recv(10) for _ in range(2)] == [b"A", b"B"] and not conn.gone()
+    assert [udp.recv(10) for _ in range(3)] == [b"", b"A", b"B"] and not conn.gone()  # it is asked once
     conn.close()
 
 
-def test_only_the_first_case_is_spent_on_a_udp_target_that_is_not_there(udp):
+def test_no_case_is_spent_on_a_udp_target_that_is_not_there(udp):
     port = port_of(udp)
     udp.close()
-    conn = connected(UDP, port)  # its port could be forwarded
-    with pytest.raises(Reset):
-        conn.send(b"A")
-        conn.recv(10)
+    conn = qpx.connection(BOOFUZZ, UDP, "127.0.0.1", port, OPTIONS)
     for _ in range(2):
         with pytest.raises(Failed):
             conn.open()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as late:
+        late.bind(("127.0.0.1", port))
+        late.settimeout(0.05)
+        conn.open()
+        with pytest.raises(TimeoutError):
+            late.recv(10)  # its socket is seen, so nothing is asked
+    conn.close()
+
+
+def test_a_reused_connection_to_a_udp_target_that_is_gone_ends_the_session(udp):
+    conn = connected(UDP, port_of(udp))
+    udp.close()
+    for _ in range(qpx.MAX_REFUSALS):
+        with pytest.raises(Reset):
+            conn.send(b"A")
+            conn.recv(10)
+    with pytest.raises(Failed):
+        conn.send(b"A")
+    conn.close()
 
 
 def test_the_question_whether_a_udp_target_is_back_is_no_part_of_a_case(udp, monkeypatch):

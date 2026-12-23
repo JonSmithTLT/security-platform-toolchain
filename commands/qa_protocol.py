@@ -1111,11 +1111,9 @@ def run_session_child(args: argparse.Namespace) -> int:
             tracker.end_case()
         if summary["status"] == "ok" and stop["requested"] and tracker is not None and tracker.watch is not None:
             tracker.watch.finish(True)
-        # Of a UDP target no later connection tells whether the last case ended it. A watch knows more. After Ctrl-C, the target can
-        # have ended of that.
+        # Of a UDP target no later connection tells whether the last case ended it. A watch knows more.
         if tracker is not None and (tracker.target_unreachable or lost["connection"]
-                                    or (tracker.watch is None and (getattr(connection, "refused", False) if stop["requested"]
-                                                                   else getattr(connection, "gone", bool)()))):
+                                    or (tracker.watch is None and getattr(connection, "gone", bool)())):
             tracker.lose_target()
         if store is not None:
             store.finish()
@@ -1733,6 +1731,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         stdout=target_fh,
                         stderr=subprocess.STDOUT,
                         env=target_env,
+                        start_new_session=True,  # else Ctrl-C ends it before the session, which then finds it gone
                     )
                 problem = _wait_for_port(args.host, port, 10.0, transport)
                 if problem:
@@ -2108,11 +2107,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     pcap_proc.kill()
                     pcap_proc.wait(timeout=3)
             if target_proc is not None and target_proc.poll() is None:
-                target_proc.terminate()
+                os.killpg(target_proc.pid, signal.SIGTERM)
                 try:
                     target_proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    target_proc.kill()
+                    os.killpg(target_proc.pid, signal.SIGKILL)
                     target_proc.wait(timeout=3)
         if container is not None:
             if not container.stopped and container.asked:
