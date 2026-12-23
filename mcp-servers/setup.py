@@ -2,6 +2,7 @@
 """Set up SPT's always-running MCP servers once: token, containers, Codex and Claude Code."""
 
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -279,6 +280,20 @@ def codex(home, urls):
     return each(urls, register)
 
 
+def windows_steps(home, urls):
+    """What to run in PowerShell when the setup ran in WSL and Claude Code is on Windows. "" outside WSL."""
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    if not distro:
+        return ""
+    lines = [f"$t = wsl.exe -d '{distro}' -u '{getpass.getuser()}' -- cat '{home / 'token'}'"]
+    for name, url in urls.items():
+        lines.append(f'claude mcp add --transport http --scope user {name} {url} --header "Authorization: Bearer $t"')
+    return "\n".join([
+        "", "The servers run in WSL. If you use Claude Code on Windows, run this in PowerShell there:", "",
+        *(f"  {line}" for line in [*lines, "claude mcp list"]), "",
+        'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--projects", required=True, help="folder that contains your Git checkouts; agents can read "
@@ -310,15 +325,20 @@ def main(argv=None):
     except (Failure, OSError) as exc:
         print(f"Setup stopped: {exc}", file=sys.stderr)
         return 1
-    failed = False
+    failed = missing = False
     # A problem with one client must not leave the other one with an old token or port.
     for title, register in (("Claude Code", claude), ("Codex", codex)):
         try:
-            print(f"{title}: " + ("set up. Start a new session to use the servers." if register(home, urls)
-                                 else "its command was not found, so not set up."))
+            if register(home, urls):
+                print(f"{title}: set up. Start a new session to use the servers.")
+            else:
+                missing = missing or title == "Claude Code"
+                print(f"{title}: not found here, so not set up. If you install it here later, run this again.")
         except (Failure, OSError) as exc:
             failed = True
             print(f"{title}: NOT set up: {exc}", file=sys.stderr)
+    if missing and (steps := windows_steps(home, urls)):
+        print(steps)
     return int(failed)
 
 

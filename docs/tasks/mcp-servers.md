@@ -58,6 +58,52 @@ Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
 starts when you sign in.
 
+Docker can print `Your kernel does not support swap limit capabilities` while
+it starts the servers. This is harmless: the memory limit of the servers then
+does not count swap.
+
+## Clients on Windows
+
+When SPT runs in WSL and Claude Code on Windows, the setup does not find Claude
+Code. It then prints commands for PowerShell, with your own names and folders
+filled in:
+
+```powershell
+$t = wsl.exe -d 'NAME' -u 'YOU' -- cat '/home/YOU/.config/spt-mcp/token'
+claude mcp add --transport http --scope user spt-source http://127.0.0.1:8801/mcp --header "Authorization: Bearer $t"
+claude mcp add --transport http --scope user spt-search http://127.0.0.1:8803/mcp --header "Authorization: Bearer $t"
+claude mcp list
+```
+
+Both servers must show as connected. Windows reaches servers in WSL at the same
+address. This keeps a copy of the token in your settings on Windows. After
+`--new-token`, or with another port, first run `claude mcp remove --scope user`
+with each name, and then these commands again.
+
+For Codex on Windows, add this to `%USERPROFILE%\.codex\config.toml`, and the
+same for `spt-search` with port 8803:
+
+```toml
+[mcp_servers.spt-source]
+url = "http://127.0.0.1:8801/mcp"
+http_headers = { "Authorization" = "Bearer THE-TOKEN" }
+tool_timeout_sec = 120
+```
+
+**Keep WSL running.** With Docker Desktop the servers run as long as Docker
+Desktop does. With Docker installed inside your WSL distribution, Windows stops
+the distribution about 15 seconds after you close its last window, and the
+servers with it. To prevent that, put this in `%USERPROFILE%\.wslconfig` and run
+`wsl --shutdown` once:
+
+```ini
+[general]
+instanceIdleTimeout=-1
+```
+
+After you start Windows, that distribution still has to be started once, for
+example by opening a window of it.
+
 ## What agents see
 
 In `spt-source`:
@@ -122,5 +168,7 @@ machine needs other ports, such as `--source-port 8811 --search-port 8813`.
 
 - Docker restarts were checked. A real reboot, Docker Desktop, rootless Docker
   and SELinux enforcing were not.
+- The steps for clients on Windows, and the setting that keeps WSL running, were
+  written from the documentation and not run on Windows.
 - Codex 0.180 and Claude Code 2.1.357 were checked on Linux. Older versions
   were not.
