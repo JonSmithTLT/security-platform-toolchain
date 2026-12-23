@@ -45,11 +45,10 @@ def test_unrecognized_filename_checks_nothing(tmp_path):
 
 @pytest.mark.parametrize(
     "example,source_status,expected_errors",
-    [("accept", "failure", 0), ("reject", "finished", 1)],
+    [("valid", "failure", 0), ("invalid", "finished", 1)],
 )
 def test_validate_job_report(tmp_path, example, source_status, expected_errors):
-    task = load(ROOT / "catalog/capabilities/validate-job-report.json")
-    report = ROOT / task["examples"][example]
+    report = ROOT / "examples/validate-job-report" / example / "job-report.json"
     assert load(report)["status"] == source_status
 
     proc, summary, result = run_validator(tmp_path, report)
