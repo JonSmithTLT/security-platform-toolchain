@@ -70,41 +70,6 @@
     {
       "customType": "regex",
       "fileMatch": [
-        "^Makefile$"
-      ],
-      "matchStrings": [
-        "GHIDRA_VERSION\\s*\\?=\\s*(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "NationalSecurityAgency/ghidra",
-      "datasourceTemplate": "github-releases"
-    },
-    {
-      "customType": "regex",
-      "fileMatch": [
-        "^Makefile$"
-      ],
-      "matchStrings": [
-        "GHIDRA_MCP_REF\\s*\\?=\\s*(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "bethington/ghidra-mcp",
-      "datasourceTemplate": "github-tags"
-    },
-    {
-      "customType": "regex",
-      "fileMatch": [
-        "^Makefile$",
-        "^images/fuzzing/Dockerfile$"
-      ],
-      "matchStrings": [
-        "HONGGFUZZ_REF\\s*\\?=\\s*(?<currentValue>\\S+)",
-        "ARG HONGGFUZZ_REF=(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "google/honggfuzz",
-      "datasourceTemplate": "github-tags"
-    },
-    {
-      "customType": "regex",
-      "fileMatch": [
         "^images/.+/Dockerfile$"
       ],
       "matchStrings": [

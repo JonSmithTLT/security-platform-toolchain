@@ -2,7 +2,8 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
-replaced by file jobs, three images replaced by `qa-native`, GitNexus's
+replaced by file jobs, four images replaced by `qa-native`, three Ghidra
+images replaced by `ghidra-reader`, GitNexus's
 removal with no replacement, scanner and frontend images on Rocky Linux 8,
 Python 3.12 in the images, wheels and file jobs, and the Ghidra reader's
 changed results. A file job is a command that runs on ordinary files with
@@ -270,17 +271,17 @@ The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
 
-Three example pipelines in `examples/pipelines/` are removed, because the
+Four example pipelines in `examples/pipelines/` are removed, because the
 images they ran are retired: `dependency-triage.yaml`,
-`release-validation.yaml` and `release-evidence-review.yaml`. Their
-validation step checked no files and passed. `re-export-rag.yaml` now runs
-only `ghidra-exporter`, on the file that you put in its input folder. See
+`release-validation.yaml`, `release-evidence-review.yaml` and
+`re-export-rag.yaml`. The validation step of the first three checked no files
+and passed. See
 [using file jobs alongside the image pipelines](examples/pipelines/README.md).
 
 ## Images that qa-native replaces
 
-`crash-triage`, `replay-runner` and `corpus-tools` are no longer built, and
-their folders are gone. One Rocky Linux 8 image, `qa-native`, does their
+`fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` are no longer
+built. One Rocky Linux 8 image, `qa-native`, does their
 work. Make and Compose have no target for it, and the offline image bundle
 does not hold it. Build it on a connected host from the repository root,
 because the build downloads packages and AFL++, and transfer it yourself:
@@ -291,6 +292,10 @@ docker build -t spt-qa-native -f images/fuzzing/Dockerfile.rocky8 .
 
 | v0.1.2 command | 1.0 command |
 |---|---|
+| `run-fuzzing` or `run-afl` in `spt-fuzzing`, with `FUZZ_TARGET`, `FUZZ_CORPUS` and `FUZZ_TIMEOUT` | `fuzz --engine afl --target FILE --corpus DIR --timeout SECONDS` |
+| `run-fuzzing` with `FUZZ_ENGINE=libfuzzer`, or `run-libfuzzer`, in `spt-fuzzing` | `fuzz --engine libfuzzer --target FILE --corpus DIR --timeout SECONDS` |
+| `run-fuzzing` with `FUZZ_ENGINE=honggfuzz`, or `run-honggfuzz`, in `spt-fuzzing` | None. It never started a campaign: it wrote an empty report and succeeded |
+| `afl-clang-fast` and `clang` in `spt-fuzzing` | [The same compilers](#convert-a-fuzzing-experiment) in `qa-native` |
 | `run-crash-triage` or `triage-crash` in `spt-crash-triage`, with `CRASH_LOG`, `CRASH_BINARY` and `CRASH_INPUT` | `triage-log --log FILE [--binary FILE --input FILE] [--repro-timeout SECONDS]` |
 | `parse-asan`, `parse-msan`, `parse-tsan`, `parse-ubsan` and `parse-valgrind` in `spt-crash-triage` | `python3.12 commands/crash_report.py LOG` in a checkout, without a container |
 | `hash-crash` in `spt-crash-triage` | `python3.12 commands/crash_report.py --hash JSON` in a checkout |
@@ -308,7 +313,7 @@ docker run --rm --network=none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 -e 
     spt-qa-native replay --target /workspace/app --cases /workspace/crashes
 ```
 
-What changes for all three:
+What changes for all four:
 
 - **Rebuild your programs.** A program built on Ubuntu 24.04 can need a
   newer C library than Rocky Linux 8 has (glibc 2.28), and then it does not
@@ -319,10 +324,19 @@ What changes for all three:
   `triage-log` is one, the job succeeds but does not run or hash the program.
 - **Your program gets none of the container's environment variables.** The
   sanitizer options are fixed. Set what the program needs in a small script
-  that starts it.
+  that starts it. AFL++ does not take a script as its target: see
+  [below](#convert-a-fuzzing-experiment).
 
 What changes for each:
 
+- **fuzz.** A campaign stops after 15 seconds unless you give `--timeout`,
+  not after 300, and `--timeout` is at most 3600. The old image had no
+  limit. An empty or missing corpus is an error unless you give
+  `--allow-default-seed`. Your corpus is not changed: libFuzzer wrote new
+  inputs into it, and they are now in `results/fuzzing/evidence/seeds/`. A
+  libFuzzer job that finds a crash reports `success`, not `failure`, so read
+  `campaign.crash_count` in `job-report.json`. AFL++ needs no
+  `--privileged` and no `seccomp:unconfined`.
 - **triage-log.** With `--binary` and `--input` it runs the program, and once
   more under gdb if it crashes. The old image only hashed these files. It
   waits 15 seconds, not 30. An empty log or one with binary data fails the
@@ -350,6 +364,9 @@ fields need a change:
 
 | File | v0.1.2 | 1.0 |
 |---|---|---|
+| `job-report.json` of a fuzz job | `engine`, `crash_count`, `hang_count`, `duration_seconds` | The same names in `campaign`, an object |
+| `fuzz-campaign.json` | `target` is a path | It is the file name |
+| `crashes.json` | `replay_command` has full paths | It has file names only |
 | `job-report.json` of a replay | `crashes_total`, `crashes_reproduced` | `replay.case_count`, `replay.reproduced_count` |
 | `replay-result.json` | `input` is a path, such as `/crashes/crash-1` | `input` is a name inside `--cases`, such as `crash-1` |
 | `replay-result.json` | `exit_code` of a crash is 128 and the signal, such as 134 | It is the signal with a minus, such as -6 |
@@ -366,8 +383,161 @@ fields need a change:
 The example pipeline `fuzz-crash-replay.yaml` is removed. Use
 [qa-native-rocky8.yaml](examples/pipelines/qa-native-rocky8.yaml), which
 fuzzes, triages, replays and removes duplicates. `protocol-fuzzing.yaml` no
-longer has a triage step. The `--smoke` names `crash-triage`,
-`replay-runner` and `corpus-tools` of `"${jobs[@]}" validate` are removed.
+longer has a triage step. The `--smoke` names `fuzz-afl`, `fuzz-libfuzzer`,
+`crash-triage`, `replay-runner` and `corpus-tools` of `"${jobs[@]}" validate`
+are removed.
+
+`make smoke-honggfuzz`, `HONGGFUZZ_REPO`, `HONGGFUZZ_REF`, `SKIP_HONGGFUZZ` and
+`RESUME_FROM=honggfuzz-smoke` are removed. `make functional-smoke` no longer
+fuzzes: the qualification of `qa-native` does.
+
+### Convert a fuzzing experiment
+
+Build the target again, in `qa-native`, then fuzz it. `work` is the folder
+with your source and a `corpus` folder:
+
+```bash
+mkdir "$PWD/fuzz-1"
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "${work:?}:/workspace" \
+    --entrypoint afl-clang-fast spt-qa-native -g -O1 -o /workspace/target /workspace/target.c
+docker run --rm --network=none --user "$(id -u):$(id -g)" -e JOB_ID=fuzz-1 -e ARTIFACTS_DIR=/artifacts \
+    -v "${work:?}:/workspace:ro" -v "$PWD/fuzz-1:/artifacts" \
+    spt-qa-native fuzz --engine afl --target /workspace/target --corpus /workspace/corpus --timeout 300
+```
+
+For libFuzzer, build with `--entrypoint clang` and
+`-fsanitize=fuzzer,address,undefined`, and give `--engine libfuzzer`. For one
+source file, `--build-source FILE` in place of `--target` does both steps.
+`afl-gcc-fast`, `gcc` and `make` are there too. `cmake`, `ninja` and `git`
+are not.
+
+To fuzz for longer than an hour, mount a second folder that you can write to
+and give its path as `--state-dir`. Then run the job again with `--resume`, the
+same state folder and a new empty `ARTIFACTS_DIR`. To use AFL++ options that `fuzz` does
+not have, such as a dictionary, or to set variables for your program, start
+AFL++ directly. It then writes no SPT reports:
+
+```bash
+docker run --rm --network=none --user "$(id -u):$(id -g)" -e HOME=/tmp -e AFL_NO_UI=1 -e AFL_SKIP_CPUFREQ=1 \
+    -e AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 -e MY_SETTING=1 \
+    -v "${work:?}:/workspace:ro" -v "$PWD/fuzz-1:/artifacts" --entrypoint afl-fuzz \
+    spt-qa-native -i /workspace/corpus -o /artifacts/afl-out -V 7200 -- /workspace/target @@
+```
+
+An experiment that ran `honggfuzz` itself does not convert: `qa-native` does
+not have it. A harness for libFuzzer runs under AFL++ or libFuzzer instead.
+
+## Images that ghidra-reader replaces
+
+`ghidra-base`, `ghidra-exporter` and `ghidra-mcp` are no longer built. One
+Rocky Linux 8 image, `ghidra-reader`, does their work with Ghidra 12.2 and
+Java 25. The old images had Ghidra 12.0.4 and Java 21. Make and Compose have
+no target for it, and the offline image bundle does not hold it.
+[Build it and transfer it yourself](docs/tasks/ghidra-reader.md#build-and-transfer-a-candidate).
+A copy of an old image that you changed at your site keeps working. SPT no
+longer builds the images that it starts from, so keep those too.
+
+| v0.1.2 command | 1.0 command |
+|---|---|
+| `analyzeHeadless` in `spt-ghidra-base` or `spt-ghidra-mcp` | [Run Ghidra directly](#run-your-own-ghidra-script) in `ghidra-reader` |
+| `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=headless-basic` | `analyze FILE --output DIR` |
+| `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=direct-script` and `GHIDRA_POST_SCRIPT` | `run-script FILE --output DIR --script-dir DIR --post-script NAME.java` |
+| `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=mcp-scripted` | `export`. The old mode only checked that a port answered, and exported nothing |
+| `run-ghidra-mcp` with `GHIDRA_MCP_MODE=headless` | `headless --project-dir DIR`, for a local project only |
+| `run-ghidra-mcp` with `GHIDRA_MCP_MODE=bridge` | `bridge --url URL`, for an address on the same host only |
+| `run-ghidra-mcp` in its default `smoke` mode | `doctor` |
+
+To read programs on a Ghidra Server, use [the read-only `mcp`
+session](docs/tasks/ghidra-server.md). There is no command that writes to a
+server. The commands for local files are in
+[local Ghidra workflows](docs/tasks/ghidra-local.md).
+
+`ghidra-base` and `ghidra-exporter` could not start Ghidra as SPT built them.
+They had only a Java runtime, and Ghidra stops without a full JDK. The
+exporter still exited 0, with `status` set to `failure` in its job report.
+
+What changes for `ghidra-exporter`:
+
+- Name one file. The old image also took a folder and used the first
+  executable file in it.
+- The time limit is 300 seconds, not 120. Set it with `--timeout-seconds`, up
+  to 7200. It now also covers your script: the import, the analysis and the
+  script together get 30 seconds more, and then the job stops with an error.
+  For longer runs, [start Ghidra directly](#run-your-own-ghidra-script).
+- A file over 128 MiB is refused unless you give `--max-file-mib`, up to 1024.
+- `--script-dir` must hold the script. To run one of Ghidra's own scripts,
+  copy it there first.
+- A failed run exits 1. A script that fails is the exception: see below.
+- Results are directly in the output folder, not in
+  `results/ghidra-exporter/`. Ghidra's log is `raw/analyzeHeadless.log`.
+
+What changes for `ghidra-mcp`:
+
+- `headless` always needs a token. It writes one to `.spt-headless-token` in
+  the project folder unless you give `--auth-token-file` or set
+  `GHIDRA_MCP_AUTH_TOKEN`.
+- `--bind` and `--port` replace `GHIDRA_MCP_BIND_ADDRESS` and
+  `GHIDRA_MCP_PORT`. An address outside the host needs `--allow-non-loopback`.
+- Scripts need `--allow-scripts`. The variable `GHIDRA_MCP_ALLOW_SCRIPTS` has
+  no effect.
+- Java gets 2 GiB, not 4. Set it with `--heap-mb`. `JAVA_OPTS` has no effect.
+- `bridge` speaks MCP over standard input and output only, not HTTP or SSE.
+
+The Make targets and Compose services of the three images are removed. So are
+the Make variables `GHIDRA_VERSION`, `GHIDRA_DATE`, `GHIDRA_MCP_REPO` and
+`GHIDRA_MCP_REF`, and the `--smoke` name `ghidra-mcp` of
+`"${jobs[@]}" validate`.
+
+### Run your own Ghidra script
+
+`run-script` takes one Java script from your folder. Any script works. There
+is no fixed list. Let the script write its files to a path that you pass with
+`--script-arg`:
+
+```bash
+mkdir out
+docker run --rm --pull=never --network=none --read-only --user "$(id -u):$(id -g)" \
+    --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
+    -v "$PWD/sample:/sample:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/out:/artifacts" \
+    "$image" run-script /sample/program --output /artifacts \
+    --script-dir /scripts --post-script ListFns.java --script-arg /artifacts/functions.txt
+grep 'SCRIPT ERROR' out/raw/analyzeHeadless.log
+```
+
+**Check the log.** Ghidra ends normally when a script fails, so `run-script`
+exits 0 and reports success. The `grep` must print nothing.
+
+`run-script` copies only the named script. It cannot use a second class file
+from your folder, run a script before the analysis, run several scripts, or
+pass an argument that starts with `-`. For those, start Ghidra directly:
+
+```bash
+docker run --rm --pull=never --network=none --read-only --user "$(id -u):$(id -g)" \
+    --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
+    -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp \
+    -v "$PWD/sample:/sample:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/out:/artifacts" \
+    --entrypoint /opt/ghidra/support/analyzeHeadless \
+    "$image" /tmp project -import /sample/program -scriptPath /scripts \
+    -preScript Before.java -postScript ListFns.java /artifacts/functions.txt -deleteProject
+```
+
+This way writes no SPT reports. With rootless Podman, use `podman` and
+`--userns=keep-id:uid=1001,gid=1001` in place of `docker` and `--user`, and
+add `,Z` to each `-v`.
+
+To go on with a project that an old image saved, work on a copy, because
+Ghidra 12.2 changes it. Ghidra opens a project only for the user who made it,
+and in the old images that was `spt`. In the command above, use
+`JAVA_TOOL_OPTIONS="-Duser.home=/tmp -Duser.name=spt"`, mount the folder of
+the project with `-v "$PWD/projects:/projects"`, and replace
+`/tmp project -import /sample/program` with
+`/projects NAME -process PROGRAM`. **Leave out `-deleteProject`.**
+To keep the saved analysis as it is, add `-noanalysis`.
+
+- **Python scripts do not run** in either way, although `run-script` accepts
+  a `.py` name. They need PyGhidra, which the image does not have. The old
+  images could not run them either. Rewrite them in Java.
+- A script can need a change for Ghidra 12.2.
 
 ## Replay results
 
@@ -407,7 +577,7 @@ Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 5 and
-the `report-directory` file job is revision 5.
+the `report-directory` file job is revision 6.
 
 ## Python 3.12
 
@@ -490,7 +660,7 @@ finish running exports with the old image first.
 | `reporting` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `runtime-wheels`, `research-wheels`, `rag-wheels` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `saved-jobs` | Revision 4 or lower. Needs `reporting` 1 | Revision 5. Needs `reporting` 2 |
-| File job components | Need `reporting` 1 | Each is one revision higher and needs `reporting` 2 |
+| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 6, the others 3) and needs `reporting` 2 |
 | Base of the [offline Python parent](docs/tasks/offline-python-runtime.md) | Two inputs: the Ubuntu `spt-base` image and a Debian Python image | One input: the Rocky Linux 8 image `spt-tools-base` |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 

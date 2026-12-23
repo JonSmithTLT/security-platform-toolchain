@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
     base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime
-    c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing
+    c-cpp-analysis coverage-tools harness-builder protocol-fuzzing
     scanners yara
-    ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
+    semgrep codeql symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 BROWSER = "images/frontend-browser/Dockerfile.rocky8"
@@ -113,7 +113,7 @@ def comparison(root):
         if name not in MAKE_IMAGES:
             continue
         deps = line.partition("#")[0].split()
-        known = {"base", "tools-base", "ghidra-base", "python-runtime", "python-wheelhouse-image"}
+        known = {"base", "tools-base", "python-runtime", "python-wheelhouse-image"}
         if name in prerequisites or set(deps) - known:
             raise PlanError("INVENTORY_DRIFT", f"Review the single literal {name} rule in Makefile.")
         prerequisites[name] = deps

@@ -89,58 +89,6 @@ services:
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
 
-  ghidra-base:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-ghidra-base:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/ghidra-base/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-        GHIDRA_VERSION: ${GHIDRA_VERSION:-12.0.4}
-        GHIDRA_DATE: ${GHIDRA_DATE:-20260303}
-
-  ghidra-exporter:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-ghidra-exporter:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/ghidra-exporter/Dockerfile
-      args:
-        GHIDRA_BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-ghidra-base:${TAG:-latest}
-
-  ghidra-mcp:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-ghidra-mcp:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/ghidra-mcp/Dockerfile
-      args:
-        GHIDRA_BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-ghidra-base:${TAG:-latest}
-        GHIDRA_VERSION: ${GHIDRA_VERSION:-12.0.4}
-        GHIDRA_MCP_REPO: ${GHIDRA_MCP_REPO:-https://github.com/bethington/ghidra-mcp.git}
-        GHIDRA_MCP_REF: ${GHIDRA_MCP_REF:-v5.5.0}
-
-  fuzzing:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-fuzzing:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/fuzzing/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - FUZZ_TARGET=${FUZZ_TARGET:-}
-      - FUZZ_TIMEOUT=${FUZZ_TIMEOUT:-300}
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - artifacts:/artifacts
-    security_opt:
-      - seccomp:unconfined   # required by AFL++
-
   harness-builder:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-harness-builder:${TAG:-latest}

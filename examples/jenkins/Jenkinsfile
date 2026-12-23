@@ -12,6 +12,7 @@ pipeline {
         string(name: 'REGISTRY',        defaultValue: 'registry.internal/security-platform', description: 'Image registry prefix')
         string(name: 'TAG',             defaultValue: 'latest',  description: 'Image tag')
         string(name: 'CODEQL_LANGUAGE', defaultValue: 'cpp',     description: 'CodeQL language pack')
+        string(name: 'FUZZ_TARGET',     defaultValue: '',        description: 'Path of the fuzz target in the container, such as /workspace/fuzz/target')
         booleanParam(name: 'RUN_FUZZING', defaultValue: false,   description: 'Enable fuzzing stage (slow)')
     }
 
@@ -156,20 +157,25 @@ pipeline {
         stage('Fuzzing') {
             when { expression { params.RUN_FUZZING } }
             steps {
+                // Make does not build qa-native: see docs/tasks/qa-rocky8.md. Push it to
+                // the registry first. The job needs an empty folder, so it has its own.
+                // FUZZ_TARGET is a path in the container, built with afl-clang-fast there.
                 sh '''
-                    docker run --rm \
-                        --security-opt seccomp:unconfined \
+                    rm -rf "${ARTIFACTS}/fuzzing"
+                    mkdir -p "${ARTIFACTS}/fuzzing"
+                    docker run --rm --network none --user "$(id -u):$(id -g)" \
                         -e JOB_ID="${JOB_ID}" \
-                        -e FUZZ_TARGET="${FUZZ_TARGET}" \
-                        -e FUZZ_TIMEOUT=300 \
+                        -e ARTIFACTS_DIR=/artifacts \
                         -v "${WORKSPACE}/src:/workspace:ro" \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        "${SPT_REGISTRY}/spt-fuzzing:${SPT_TAG}"
+                        -v "${ARTIFACTS}/fuzzing:/artifacts" \
+                        "${SPT_REGISTRY}/spt-qa-native:${SPT_TAG}" \
+                        fuzz --engine afl --target "${FUZZ_TARGET}" \
+                        --corpus /workspace/corpus --timeout 300
                 '''
             }
             post {
                 always {
-                    archiveArtifacts artifacts: 'artifacts/results/fuzzing/**', allowEmptyArchive: true
+                    archiveArtifacts artifacts: 'artifacts/fuzzing/**', allowEmptyArchive: true
                 }
             }
         }
