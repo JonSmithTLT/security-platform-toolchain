@@ -19,7 +19,7 @@ NI static void read_past(char *p) { sink = p[8]; }
 NI static void read_checked(char *p) { read_past(p); sink = 1; }
 #define read_past read_checked
 #endif
-NI static void read_freed(char *p) { free(p); sink = p[1]; }
+NI static void read_freed(char *p) { free(p); sink = ((char *)keep)[1]; } /* keep is p, but CodeQL does not know */
 static void give_up(int sig) { (void)sig; abort(); }
 
 /* Two bugs in one function. */

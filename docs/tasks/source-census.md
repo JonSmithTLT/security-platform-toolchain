@@ -62,11 +62,11 @@ the paths in the compile database stay valid, and run the image's Python:
 
 ```bash
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
-    -v "$HOME/source_census.py:/tmp/source_census.py:ro" --entrypoint python3.11 "$image" \
+    -v "$HOME/source_census.py:/tmp/source_census.py:ro" --entrypoint python3.12 "$image" \
     /tmp/source_census.py --root . --component src/net > census.json
 ```
 
-The [Rocky 8 image](native-ci.md) has `python3.11`; use the name your image has.
+The [Rocky 8 image](native-ci.md) has `python3.12`; use the name your image has.
 If the image has no such Python, start a container from it that mounts the project
 at the same path, and run the census on the host with only the compiler in the
 container: `--compiler 'docker exec -w {directory} NAME gcc'`. Leave out `-i`: the
