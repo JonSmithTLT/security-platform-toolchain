@@ -641,7 +641,7 @@ class TargetWatch:
         self._suspect = False
         quiet = self._unanswered is not None
         heard, wrong = self.checks.ask(names, self._stopping, last=last)
-        if quiet and not heard and wrong and len(wrong) < len(self.checks.active()):
+        if quiet and not heard and not last and wrong and len(wrong) < len(self.checks.active()):
             heard = self.checks.alive(without=wrong)  # then it is one part of the state, and no hang
         if heard:
             self._proved_alive()

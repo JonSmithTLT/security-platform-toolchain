@@ -7,6 +7,7 @@ test_qa_protocol_target.py. Most tests are about what must not be taken for dama
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -439,6 +440,22 @@ def test_the_messages_before_the_first_case_have_a_limit_and_the_rest_is_counted
     assert 1 <= len(tried) <= 4 and job.checks.messages_untried == 50 - len(tried)
 
 
+def test_endlessly_many_messages_end_soon(tmp_path, monkeypatch, target):
+    monkeypatch.setattr(qps, "MAX_NORMAL", 5)
+    job = Checked(tmp_path, target, normal=((str(number), lambda: None) for number in itertools.count()))
+    assert job.checks.messages_untried == qps.MAX_UNTRIED
+
+
+def test_a_stopped_session_does_not_wait_for_the_other_checks(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, {**FLAG, "every": 100}, {**FLAG, "name": "other", "every": 100})
+    monkeypatch.setattr(job.checks, "alive", lambda **_: pytest.fail("there is no time for this"))
+    monkeypatch.setattr(job.checks, "ask", lambda *_args, **_more: (False, {"flag": (qps.NO_ANSWER, (b"",))}))
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    job.stopping = True
+    job.watch.finish(True)
+    assert job.ends() == []
+
+
 @pytest.mark.parametrize("raw, words", [
     ({}, "must be a list"), ([1], "must be a dict with a name"), ([{**FLAG, "name": "Bad Name"}], "with a name"),
     ([{**FLAG, "name": "x" * 41}], "with a name"), ([{**FLAG, "ask": []}], "ask must be a list of 1"), ([{**FLAG, "ask": b"GET"}], "ask must be"),
@@ -535,7 +552,7 @@ def test_the_facts_match_the_schema_and_a_person_can_read_them():
     assert qps.notes(facts) == [
         "state check flag: asked 3 times, found damage 1 times", "state check old: given up after 3 times, because it ages",
         "state check flag: 2 new targets gave another answer than the one before them. Data that a reset does not touch can be damaged",
-        "state checks: there was no time to try 4 of the campaign's own messages before the first case. If one of them changes an answer, a "
+        "state checks: 4 of the campaign's own messages were not tried before the first case. If one of them changes an answer, a "
         "finding of a state check can be wrong"]
     assert "need a target in its own container" in qps.notes({"active": False, "messages_untried": 0, "checks": {}})[0] and qps.notes(None) == []
     for damaged in ({**facts, "active": 1}, {**facts, "messages_untried": -1}, {**facts, "checks": {"flag": {**item, "asked": -1}}},

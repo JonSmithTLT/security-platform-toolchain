@@ -172,7 +172,7 @@
       "additionalProperties": false,
       "properties": {
         "active": { "type": "boolean", "description": "false: they were not asked, because the target had no container of its own." },
-        "messages_untried": { "type": "integer", "minimum": 0, "description": "Messages of the campaign that there was no time to try before the first case. If one of them changes an answer, a finding of a state check can be wrong." },
+        "messages_untried": { "type": "integer", "minimum": 0, "description": "Messages of the campaign that were not tried before the first case, for lack of time or because there are more than 300. 100 stands for 100 or more. If one of them changes an answer, a finding of a state check can be wrong." },
         "checks": {
           "type": "object",
           "description": "By the name of the check.",

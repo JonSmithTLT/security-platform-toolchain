@@ -47,6 +47,8 @@ LAST_SECONDS = 1.2
 # How long the campaign's own messages may take before the first case: this part of the job's time, and never longer than
 # this. The checks do without the rest of them.
 NORMAL_SHARE, NORMAL_SECONDS = 0.2, 60.0
+# A campaign can have endlessly many ways through its messages. So this many are tried, and this many more are counted.
+MAX_NORMAL, MAX_UNTRIED = 300, 100
 MAX_ANSWER_SECONDS = 30.0
 
 SAME, CHANGED, NO_ANSWER, NOT_REACHED = "same", "changed", "no_answer", "not_reached"
@@ -321,7 +323,8 @@ def notes(facts: dict[str, Any] | None) -> list[str]:
     said += [f"state check {name}: {item['starts_differ']} new targets gave another answer than the one before them. Data that a reset "
              "does not touch can be damaged" for name, item in facts["checks"].items() if item["starts_differ"]]
     if facts["messages_untried"]:
-        said.append(f"state checks: there was no time to try {facts['messages_untried']} of the campaign's own messages before the first case. "
+        count = facts["messages_untried"]
+        said.append(f"state checks: {'at least ' if count >= MAX_UNTRIED else ''}{count} of the campaign's own messages were not tried before the first case. "
                     "If one of them changes an answer, a finding of a state check can be wrong")
     return said
 
@@ -402,8 +405,10 @@ class Checks:
         time.sleep(CLOCK_SECONDS)
         self._all_same("a new target does not give the same answer twice. Name what differs in ignore, such as a time or a counter")
         began = time.monotonic()
-        for path, send in normal:
-            if self.messages_untried or time.monotonic() - began >= min(seconds, NORMAL_SECONDS) or stop():
+        for number, (path, send) in enumerate(normal):
+            if self.messages_untried >= MAX_UNTRIED:
+                break
+            if self.messages_untried or number >= MAX_NORMAL or time.monotonic() - began >= min(seconds, NORMAL_SECONDS) or stop():
                 self.messages_untried += 1
                 continue
             send()
