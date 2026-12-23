@@ -24,6 +24,10 @@ Images move to it one at a time by using it as their `BASE_IMAGE`.
 Unlike `base`, it does not have `wget` or `unzip`. An image that needs another
 package installs it with `dnf`.
 
+Rocky's Python leaves `/usr/local` out of its path when it runs with `-I`, so
+`python3 -I` does not find `jsonschema`. An image whose commands use `-I`
+installs what they need in an environment of its own.
+
 The image runs as `spt` (UID 1001, GID 1001).
 
 ## Build
