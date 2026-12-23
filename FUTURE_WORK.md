@@ -46,7 +46,6 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Data bundle freshness dashboard** — `make data-check-freshness` reads `metadata.json` timestamps and reports age vs. expected cadence
 - [x] **Incremental NVD fetch** — `NVD_INCREMENTAL=1 make data-fetch` uses `lastModStartDate`/`lastModEndDate` from prior metadata when available and falls back to full feeds otherwise
 - [x] **Auto core count for builds** — `BUILD_JOBS=$(shell nproc 2>/dev/null || echo 4)` with fallback
-- [x] **Default `SKIP_HONGGFUZZ=1`** — skip by default; opt in with `SKIP_HONGGFUZZ=0`
 
 ### Tier 2 — High-value capabilities, after release discipline is solid
 
@@ -234,7 +233,6 @@ there is a concrete workflow that needs them.
   - Tool images that need Python inherit from it rather than rebuilding from scratch.
   - Reduces build time and total image layer duplication.
 - Completed build-efficiency quick wins are tracked in Tier 1 only: parallel builds, auto-detected build job count, BuildKit cache mounts, `make help`, image size tracking, pigz compression, and gzip bundle output.
-- Default `SKIP_HONGGFUZZ=1` in release smoke — honggfuzz is always non-gating, always prints confusing warnings, and never contributes release evidence; skip it by default and require opt-in with `SKIP_HONGGFUZZ=0`.
 - `--cache-from` registry cache — after a successful release, push images with `--cache-to type=registry` so subsequent builds pull the previous layer cache and only rebuild changed layers; large saving when only wrapper scripts changed.
 
 ## Platform Self-Security
@@ -294,22 +292,11 @@ there is a concrete workflow that needs them.
   - Start a disposable Ghidra Server with a tiny saved fixture program.
   - Open it read-only through `mcp`, page the full listing and close it.
   - Assert expected fixture output, revision and a saved annotation.
-- Add `ghidra-exporter` smoke for all export modes.
-  - `GHIDRA_EXPORT_MODE=headless-basic`
-  - `GHIDRA_EXPORT_MODE=direct-script`
-  - `GHIDRA_EXPORT_MODE=mcp-scripted`
 - Validate existing Ghidra server/project workflows.
   - Record provenance difference between fresh local binary analysis and analyst-enriched server/project state.
 
 ## Fuzzing And Triage
 
-- Promote honggfuzz from experimental when it meets the same bar as AFL++ and libFuzzer.
-  - Real toy smoke.
-  - Artifact collection.
-  - Crash collection.
-  - Normalized `fuzz-campaign.json` and `crashes.json`.
-  - Replay command metadata.
-  - Documentation.
 - Expand harness-builder templates.
   - `afl-c`
   - `libfuzzer-c`
