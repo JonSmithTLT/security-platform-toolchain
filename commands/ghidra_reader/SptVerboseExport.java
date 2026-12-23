@@ -45,6 +45,10 @@ import ghidra.program.model.listing.Parameter;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.listing.StackFrame;
 import ghidra.program.model.listing.Variable;
+import ghidra.program.model.block.BasicBlockModel;
+import ghidra.program.model.block.CodeBlockIterator;
+import ghidra.program.model.block.CodeBlockReference;
+import ghidra.program.model.block.CodeBlockReferenceIterator;
 import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.model.pcode.HighFunction;
 import ghidra.program.model.pcode.HighParam;
@@ -106,7 +110,9 @@ import java.util.concurrent.TimeoutException;
 public class SptVerboseExport extends HeadlessScript {
     static final String FORMAT = "spt.ghidra-verbose/1-draft";
     static final String CHECKPOINT = "spt.ghidra-verbose-checkpoint/1-draft";
-    static final String[] ORDER = {"data_type", "string", "global", "global_fields", "function"};
+    // The bytes in one record of memory.
+    static final int MEMORY_BYTES = 4096;
+    static final String[] ORDER = {"memory", "data_type", "string", "global", "global_fields", "function"};
     static final long GRACE_MS = 5000;
     // Owner-only, like the reader's own files; the Ghidra launcher may use a wider umask.
     static final FileAttribute<Set<PosixFilePermission>> PRIVATE_FILE =
@@ -339,6 +345,20 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 break;
             }
+            case "memory": {
+                for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
+                    if (!block.isInitialized() || !loaded(block)) {
+                        continue;
+                    }
+                    for (long at = 0; at < block.getSize(); at += MEMORY_BYTES) {
+                        Address start = block.getStart().add(at);
+                        int length = (int) Math.min(MEMORY_BYTES, block.getSize() - at);
+                        list.add(new Item(kind, "memory:" + start, block.getName(), new Piece(block, start, length),
+                                String.valueOf(length)));
+                    }
+                }
+                break;
+            }
             case "data_type": {
                 TreeMap<String, DataType> types = new TreeMap<>();
                 Iterator<DataType> all = currentProgram.getDataTypeManager().getAllDataTypes();
@@ -476,6 +496,10 @@ public class SptVerboseExport extends HeadlessScript {
                 stage.name = "data_type";
                 dataType(record, (DataType) item.target);
                 break;
+            case "memory":
+                stage.name = item.kind;
+                memory(record, (Piece) item.target);
+                break;
             case "global_fields":
                 stage.name = item.kind;
                 fields(record, (Chunk) item.target, monitor);
@@ -491,10 +515,42 @@ public class SptVerboseExport extends HeadlessScript {
         return record;
     }
 
+    /** A part of the program's memory. */
+    record Piece(MemoryBlock block, Address start, int length) { }
+
+    static boolean loaded(MemoryBlock block) {
+        return block.isLoaded() && !block.isOverlay() && !block.isArtificial();
+    }
+
+    /** The bytes themselves, for tables that Ghidra did not recognize. */
+    void memory(Map<String, Object> r, Piece piece) throws Exception {
+        byte[] bytes = new byte[piece.length()];
+        int read = piece.block().getBytes(piece.start(), bytes);
+        r.put("address", piece.start().toString());
+        r.put("block", piece.block().getName());
+        r.put("length", read);
+        r.put("bytes_hex", hex(Arrays.copyOf(bytes, Math.max(0, read))));
+    }
+
     static void check(TaskMonitor monitor) throws CancelledException {
         if (Thread.currentThread().isInterrupted() || monitor.isCancelled()) {
             throw new CancelledException();
         }
+    }
+
+    /** Edges - blocks + 2, over the basic blocks and the jumps inside the function. */
+    static int complexity(Function f, TaskMonitor monitor) throws Exception {
+        int blocks = 0, edges = 0;
+        CodeBlockIterator all = new BasicBlockModel(f.getProgram()).getCodeBlocksContaining(f.getBody(), monitor);
+        while (all.hasNext()) {
+            blocks++;
+            CodeBlockReferenceIterator to = all.next().getDestinations(monitor);
+            while (to.hasNext()) {
+                CodeBlockReference next = to.next();
+                edges += !next.getFlowType().isCall() && f.getBody().contains(next.getDestinationAddress()) ? 1 : 0;
+            }
+        }
+        return blocks == 0 ? 0 : edges - blocks + 2;
     }
 
     void function(Map<String, Object> r, Function f, TaskMonitor monitor, Stage stage) throws Exception {
@@ -514,6 +570,7 @@ public class SptVerboseExport extends HeadlessScript {
         r.put("no_return", f.hasNoReturn());
         r.put("has_varargs", f.hasVarArgs());
         r.put("custom_storage", f.hasCustomVariableStorage());
+        r.put("cyclomatic_complexity", f.isExternal() ? null : complexity(f, monitor));
         r.put("signature", f.getPrototypeString(false, false));
         r.put("signature_source", String.valueOf(f.getSignatureSource()));
         r.put("calling_convention", f.getCallingConventionName());
@@ -2795,6 +2852,19 @@ public class SptVerboseExport extends HeadlessScript {
                     boolean first = isBase(a, b, depth);
                     return indexed(places(first ? a : b, depth + 1), first ? b : a, 1);
                 }
+                case PcodeOp.INT_AND: {
+                    long mask = op.getInput(1).isConstant() ? op.getInput(1).getOffset() << 64 - 8 * v.getSize()
+                            >> 64 - 8 * v.getSize() : 0;
+                    if (v.getSize() == pointerSize && mask <= -2 && mask >= -64 && Long.bitCount(-mask) == 1) {
+                        // Rounded down to a whole word, as at the start of a fast copy. Allocated memory starts at one.
+                        List<Place> all = new ArrayList<>();
+                        for (Place p : places(op.getInput(0), depth + 1)) {
+                            all.add(p.move((p.offset & mask) - p.offset, Set.of()));
+                        }
+                        return all;
+                    }
+                    return root(struct(v) == null ? "unknown" : "computed", null, v);
+                }
                 case PcodeOp.LOAD: {
                     if (v.getSize() != pointerSize) {
                         return root("unknown", null, v);
@@ -3127,7 +3197,7 @@ public class SptVerboseExport extends HeadlessScript {
             item.put("write", block.isWrite());
             item.put("execute", block.isExecute());
             item.put("initialized", block.isInitialized());
-            item.put("loaded", block.isLoaded() && !block.isOverlay() && !block.isArtificial());
+            item.put("loaded", loaded(block));
             item.put("source", block.getSourceName());
             blocks.add(item);
         }

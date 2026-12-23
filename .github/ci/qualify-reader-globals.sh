@@ -22,11 +22,16 @@ score() {
     cat "$work/out/$1/records/"*.jsonl "$work/out/$1/derived/"*.jsonl > "$work/$1.jsonl"
     python3.12 "$fixture/score.py" "$work/programs/oracle-$2.json" "$work/$1.jsonl" "${@:3}" > "$work/$1.score"
 }
+# State behind a global pointer, with and without symbols. In the stripped one Ghidra itself leaves main out.
+gcc -g -O2 -fno-inline -fno-ipa-cp -fno-ipa-sra -fno-optimize-sibling-calls \
+    "$root/tests/fixtures/global-access/behind.c" -o "$work/programs/behind"
+strip -o "$work/programs/behind-stripped" "$work/programs/behind"
+objcopy -O binary -j .rodata "$work/programs/behind-stripped" "$work/rodata"
 declare -A running
 # Strings and arrays that have a symbol and no type.
 gcc -O1 -fno-inline -fno-builtin -ffreestanding -nostdlib -static -no-pie \
     "$root/tests/fixtures/global-access/compiled.c" -o "$work/programs/plain"
-for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain; do
+for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain behind behind-stripped; do
     export_one "$name" &
     running[$name]=$!
 done
@@ -53,3 +58,20 @@ jq -es '[.[] | select(.function_name == "gs_apply" and .global_name == "g_cfg" a
 jq -es '[.[] | select(.name == "digits") | .rows[]? | [.length, .views[0].value.text]] == [[17, "0123456789abcdef"]]' \
     "$work/out/plain/records/"global_fields-*.jsonl > /dev/null
 echo "gsfix-o2.sym: every global has its length and its bytes without debug information"
+
+uses() {
+    jq -r "select($2) | .function | ltrimstr(\"function:\")" "$work/out/$1/derived/pointer_access-00001.jsonl" | sort -u
+}
+port='.way == [] and .offset <= 4 and .offset + .width > 4 and .pointer.address == $at'
+at=$(jq -r 'select(.name == "station->port") | .pointer.address' "$work/out/behind/derived/pointer_access-00001.jsonl" | head -n 1)
+[[ $(jq -r 'select(.name == "station->port") | .function_name' "$work/out/behind/derived/pointer_access-00001.jsonl" \
+    | sort -u | paste -sd ' ') == "by_name reset set_name two_at_once" ]]
+[[ $(uses behind '.name == "station->port"') == "$(uses behind-stripped "${port/\$at/\"$at\"}")" ]]
+main=$(nm "$work/programs/behind" | awk '$3 == "main" {print $1}')
+# Ghidra puts a program without a fixed address at 0x100000.
+main=$(printf %08x $((0x$main + 0x100000)))
+jq -es --arg main "$main" '[.[] | select(.tags | index("found-by-reader")) | .address] | index($main) != null' \
+    "$work/out/behind-stripped/records/"function-*.jsonl > /dev/null
+[[ $(jq -r 'select(.block == ".rodata") | .bytes_hex' "$work/out/behind-stripped/records/"memory-*.jsonl | tr -d '\n') \
+    == "$(od -An -v -tx1 "$work/rodata" | tr -d ' \n')" ]]
+echo "behind-stripped: main, the uses of a field behind a pointer and the bytes of the constants are there"

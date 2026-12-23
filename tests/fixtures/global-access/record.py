@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep the part of a verbose export that the join reads: record.py EXPORT GLOBAL,... > NAME.jsonl
 
-With * for the globals it keeps all of them.
+With * for the globals it keeps all of them. With the word types at the end it keeps the structs too.
 """
 
 import json
@@ -24,9 +24,11 @@ def main():
                     keep -= {"references"}
                 elif "rows" in item:
                     item["rows"] = [{key: row[key] for key in ROW} for row in item["rows"]]
+            elif item["kind"] == "data_type" and item.get("members") and "types" in sys.argv[3:]:
+                keep = {"kind", "id", "name", "status", "path", "size", "members"}
             elif item["kind"] == "function" and (
                     (item.get("memory") or {}).get("accesses") or (item.get("memory") or {}).get("addresses")
-                    or item["name"] in ("memset", "malloc", "free")):
+                    or item["name"] in ("memset", "malloc", "free", "strncpy")):
                 keep = {"kind", "id", "name", "status", "memory", "thunk_final_target", "callers"}
                 item["callers"] = item["callers"][:1]
             else:

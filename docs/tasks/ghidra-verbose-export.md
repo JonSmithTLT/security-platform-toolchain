@@ -41,7 +41,7 @@ disk mount for a large binary.
 | Option | Default | Meaning |
 |---|---|---|
 | `--repository`, `--path`, `--revision` | none | Export this saved program instead of a file. |
-| `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, or `all`. |
+| `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, `memory`, or `all`. |
 | `--function-seconds` | 120 | Time limit for one item, 1 to 86400. |
 | `--total-seconds` | 172800 (48 hours) | Time limit for the export step of one run, 60 to 1209600 (14 days). Import and analysis are not counted. |
 | `--checkpoint-every` | 100 | Items between checkpoints. |
@@ -105,18 +105,20 @@ temperature/
   manifest.json         only when the export is complete
   checkpoint.json       position and part digests, rewritten at each checkpoint
   heartbeat.json        last heartbeat
+  records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
   records/global-00001.jsonl
   records/global_fields-00001.jsonl
   records/function-00001.jsonl
-  derived/global_access-00001.jsonl    which functions use which fields
+  derived/global_access-00001.jsonl    which functions use which fields of the globals
+  derived/pointer_access-00001.jsonl   the same for the memory that a global points to
   logs/analyzeHeadless.log
   project/              the program with its analysis, removed when the export is complete
 ```
 
-Kinds are written in that order, each sorted: data types by path,
-strings and globals by address, functions by entry address with
+Kinds are written in that order, each sorted: memory, strings and
+globals by address, data types by path, functions by entry address with
 external functions last. Every record has `format`, `kind`, `id`,
 `name` and `status`. The [record schema](../../schemas/ghidra-verbose-record.schema.json)
 lists every field. A complete function record has:
@@ -132,12 +134,29 @@ lists every field. A complete function record has:
 - disassembly with address, bytes and text for each instruction
 - callers and callees with call sites, imported calls, referenced
   strings, other data references and scalar constants with counts
+- `cyclomatic_complexity`: edges - basic blocks + 2, over the jumps
+  inside the function
 - `memory`: each read and write through a global or a pointer, and each
   address that the function passes, stores or returns
 
 A data type record has its path, class, size, alignment and members,
 enum values, base type or prototype. A string or global record has its
 address, label, type, length, value, comments and references.
+
+A memory record has up to 4096 bytes in `bytes_hex`, with the address and
+the block. Use it for a table that Ghidra did not recognize, which has no
+records or only a few. All bytes that the file gives the program are there,
+also those of the code. `--kinds memory` writes only these.
+
+**Functions that Ghidra leaves out.** In a program without symbols, Ghidra
+often finds the code of `main` and of functions that are only reached
+through a pointer, but makes no functions of it. The export adds these, with the
+tag `found-by-reader` in `tags`. It takes code that nothing runs or jumps
+into, if the program's own list of functions (`.eh_frame_hdr`) has its
+address. For a program without that list, an instruction or writable data
+must have the address. With `--no-analysis` nothing is added. A saved
+program of a Ghidra Server gets them too, but only in the export: the
+server is only read.
 
 ## Fields of global structs
 
@@ -225,12 +244,12 @@ uses, so you can find the rest: every global that has this type in
 `structs`.
 
 **No row does not prove that nobody uses a field.** These uses are missing
-or listed only as `reference`:
+or listed only as `reference`, here and in the rows of the next section:
 
 - a call through a function pointer does not pass on what it is given
-- a use through a pointer that was saved in allocated memory, in a local
-  struct or in a local array. The function that saves it has an `addr`
-  row
+- a use through a pointer to a global that was saved in allocated memory,
+  in a local struct or in a local array. The function that saves it has an
+  `addr` row
 - a function that timed out, or whose `memory.status` is not `complete`
 - code that Ghidra did not find
 - variables that each thread has its own copy of
@@ -248,6 +267,49 @@ decompiled code leaves out, for example a value that is saved over a
 call.
 
 A pointer with more than 64 known places keeps 64 and has `others` set.
+
+## Fields behind a global pointer
+
+Many programs keep their state in allocated memory, and only a pointer to
+it in a global, as in `daemon->port`. That memory has no address in the
+export. `derived/pointer_access-00001.jsonl` names it by the pointer:
+
+```json
+{"function_name": "set_name", "access_kind": "write", "name": "station->port", "offset": 4, "width": 2,
+ "pointer": {"global_name": "station", "address": "00104128", "offset": 0, "path": null, "steps": []},
+ "way": [], "struct": "/station", "path": "port", "possible": false, "others": false}
+```
+
+```bash
+# Who writes station->port, with types
+jq -c 'select(.name == "station->port" and (.access_kind == "write" or .access_kind == "rmw")) | .function_name' \
+  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+
+# The same without types: the bytes at offset 4 behind the pointer at 00104128
+jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and .offset + .width > 4)' \
+  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+```
+
+- `pointer` is the global that holds the pointer, or the field in it.
+- `way` has the pointers to follow from there. For
+  `station->backup->port` it has one, with the offset of `backup`. At most
+  two are followed.
+- `offset` counts bytes from the start of the struct. Decompiled C counts
+  in the size of what it takes the pointer for: `station[1]` can be offset
+  4 or 8. Go by `offset`.
+- `possible` and `others` mean the same as for a global. The [row
+  schema](../../schemas/ghidra-pointer-access.schema.json) lists every
+  field.
+- For a list, `station->history->next` is a use of the link. A loop over
+  the list has rows for its first element only, and they stand for all.
+- An instruction or a copy that covers several fields has a row for each.
+  Bit fields in the same bytes all get a row with `possible`.
+- A pointer whose target is a global has its rows in `global_access`.
+
+A row says which pointer the code used, not which block of memory it was
+in. If a program changes the pointer, the rows of the old and the new
+memory are the same. A use before the pointer is in the global, as in a
+function that fills new memory and then stores its address, has no row.
 
 ## Time limits
 

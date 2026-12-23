@@ -36,6 +36,7 @@ on:
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json
       - schemas/ghidra-global-access.schema.json
+      - schemas/ghidra-pointer-access.schema.json
       - schemas/ghidra-verbose-manifest.schema.json
       - schemas/ghidra-verbose-record.schema.json
       - schemas/job-report.schema.json

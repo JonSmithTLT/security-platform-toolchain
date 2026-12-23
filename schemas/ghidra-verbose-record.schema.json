@@ -7,7 +7,7 @@
   "required": ["format", "kind", "id", "name", "status"],
   "properties": {
     "format": {"const": "spt.ghidra-verbose/1-draft"},
-    "kind": {"enum": ["function", "data_type", "string", "global", "global_fields"]},
+    "kind": {"enum": ["function", "data_type", "string", "global", "global_fields", "memory"]},
     "id": {"type": "string", "minLength": 1},
     "name": {"type": "string"},
     "status": {"enum": ["complete", "timed_out", "error"]},
@@ -50,6 +50,10 @@
     {
       "if": {"properties": {"status": {"const": "complete"}, "kind": {"const": "global_fields"}}},
       "then": {"$ref": "#/definitions/global_fields"}
+    },
+    {
+      "if": {"properties": {"status": {"const": "complete"}, "kind": {"const": "memory"}}},
+      "then": {"$ref": "#/definitions/memory_bytes"}
     }
   ],
   "definitions": {
@@ -175,6 +179,16 @@
         "references": {"type": "array", "items": {"type": "object", "required": ["from", "offset", "type", "function", "function_name"], "properties": {"from": {"$ref": "#/definitions/address"}, "offset": {"type": "integer", "minimum": 0}, "type": {"type": "string"}, "function": {"$ref": "#/definitions/text"}, "function_name": {"$ref": "#/definitions/text"}}}}
       }
     },
+    "memory_bytes": {
+      "description": "Up to 4096 bytes of the program, as it is before it runs. The name of the record is that of the block.",
+      "required": ["address", "block", "length", "bytes_hex"],
+      "properties": {
+        "address": {"$ref": "#/definitions/address"},
+        "block": {"type": "string"},
+        "length": {"type": "integer", "minimum": 0},
+        "bytes_hex": {"type": "string", "pattern": "^([0-9a-f]{2})*$"}
+      }
+    },
     "address": {"type": "string", "minLength": 1},
     "text": {"type": ["string", "null"]},
     "type_ref": {
@@ -232,7 +246,7 @@
     "function": {
       "required": [
         "address", "entry", "qualified_name", "namespace", "is_external", "is_thunk", "is_inline",
-        "no_return", "has_varargs", "custom_storage", "signature", "signature_source",
+        "no_return", "has_varargs", "custom_storage", "cyclomatic_complexity", "signature", "signature_source",
         "calling_convention", "return_type", "body", "body_size", "parameters", "locals",
         "stack_frame", "tags", "thunk_target", "thunk_final_target", "external", "comments",
         "disassembly", "instruction_count", "callees", "imported_calls", "strings",
@@ -269,6 +283,7 @@
           "required": ["frame_size", "local_size", "parameter_size", "parameter_offset", "return_address_offset"],
           "additionalProperties": {"type": "integer"}
         },
+        "cyclomatic_complexity": {"description": "Edges - basic blocks + 2 inside the function. Null for an external function.", "type": ["integer", "null"]},
         "tags": {"type": "array", "items": {"type": "string"}},
         "thunk_target": {"$ref": "#/definitions/function_ref"},
         "thunk_final_target": {"$ref": "#/definitions/function_ref"},

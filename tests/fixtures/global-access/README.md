@@ -1,7 +1,7 @@
 # Recorded exports for the join of functions and globals
 
-`tests/test_reader_global_access.py` reads these records. They come from `export-verbose` of the reader image with
-Ghidra 12.2, and `record.py` keeps the part of them that `commands/ghidra_reader/global_access.py` reads.
+`tests/test_reader_global_access.py` and `tests/test_reader_pointer_access.py` read these records. They come from `export-verbose` of the reader image with
+Ghidra 12.2, and `record.py` keeps the part of them that `global_access.py` and `pointer_access.py` in `commands/ghidra_reader` read.
 
 | File | Program |
 |---|---|
@@ -12,5 +12,7 @@ Ghidra 12.2, and `record.py` keeps the part of them that `commands/ghidra_reader
 | `compiled-stripped.jsonl` | the same program after `strip -s`, with `*` for `record.py` |
 | `compiled-clang.jsonl` | `clang -g -O2 -fno-inline -fno-builtin -fno-vectorize -ffreestanding -nostdlib -static compiled.c` |
 | `compiled-thumb.jsonl` | the same with `--target=armv7m-none-eabi -fuse-ld=lld -Wl,--entry=_start` |
+| `behind.jsonl` | `gcc -g -O2 -fno-inline -fno-ipa-cp -fno-ipa-sra -fno-optimize-sibling-calls behind.c`, with `station,fixed,known,spare` and `types` for `record.py` |
+| `behind-stripped.jsonl` | the same program after `strip`, with `*` for `record.py` |
 
-`compiled.c` has what an optimizing compiler does with an index, a copy and a loop. `cases.c` has one function for each way to reach a field. Every name and value in it is invented.
+`compiled.c` has what an optimizing compiler does with an index, a copy and a loop. `cases.c` has one function for each way to reach a field of a global, and `behind.c` for each way to a field of allocated memory. Every name and value in it is invented.

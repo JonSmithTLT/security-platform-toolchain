@@ -115,9 +115,9 @@
         "type": "object",
         "required": ["path", "kind", "format", "records", "bytes", "sha256"],
         "properties": {
-          "path": {"type": "string", "pattern": "^derived/global_access-[0-9]{5}\\.jsonl$"},
-          "kind": {"const": "global_access"},
-          "format": {"const": "spt.ghidra-global-access/1-draft"},
+          "path": {"type": "string", "pattern": "^derived/(global|pointer)_access-[0-9]{5}\\.jsonl$"},
+          "kind": {"enum": ["global_access", "pointer_access"]},
+          "format": {"enum": ["spt.ghidra-global-access/1-draft", "spt.ghidra-pointer-access/1-draft"]},
           "records": {"type": "integer", "minimum": 0},
           "bytes": {"type": "integer", "minimum": 0},
           "sha256": {"$ref": "#/definitions/sha256"}
@@ -130,7 +130,7 @@
       "items": {
         "type": "object",
         "required": ["kind", "type"],
-        "properties": {"kind": {"const": "global_access"}, "type": {"type": "string"}}
+        "properties": {"kind": {"enum": ["global_access", "pointer_access"]}, "type": {"type": "string"}}
       }
     },
     "runs": {"$ref": "#/definitions/runs"},
@@ -138,7 +138,7 @@
   },
   "definitions": {
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "kind": {"enum": ["data_type", "string", "global", "global_fields", "function"]},
+    "kind": {"enum": ["memory", "data_type", "string", "global", "global_fields", "function"]},
     "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/kind"}},
     "count_by_kind": {
       "type": "object",
@@ -187,7 +187,7 @@
       "type": "object",
       "required": ["path", "kind", "records", "bytes", "sha256"],
       "properties": {
-        "path": {"type": "string", "pattern": "^records/(data_type|string|global|global_fields|function)-[0-9]{5}\\.jsonl$"},
+        "path": {"type": "string", "pattern": "^records/(memory|data_type|string|global|global_fields|function)-[0-9]{5}\\.jsonl$"},
         "kind": {"$ref": "#/definitions/kind"},
         "records": {"type": "integer", "minimum": 0},
         "bytes": {"type": "integer", "minimum": 0},
