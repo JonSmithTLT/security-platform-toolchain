@@ -530,6 +530,25 @@ def test_handshakes_that_fail_count_for_the_case_that_hung_the_target(tmp_path, 
     assert blamed == [[(7, 4000), (0, 0), (0, 0)]]
 
 
+def test_a_tls_target_hangs_only_after_enough_tries_to_blame_a_case(tmp_path, monkeypatch):
+    Clock.now = 1000.0
+
+    def _sleep(seconds):
+        Clock.now += seconds
+    monkeypatch.setattr(qpw, "time", types.SimpleNamespace(monotonic=lambda: Clock.now, sleep=_sleep))
+    monkeypatch.setattr(qpw, "listens", lambda _port: True)
+    job = Watched(tmp_path, "a", Client(transport=TLS, silence_seconds=30), resume=False)
+    counted = []
+    monkeypatch.setattr(job.watch, "_count_silence", lambda: counted.append(job.watch._handshakes))
+    job.tracker.open_test_case("", "kv:[kv.key:1]", 1)
+    job.tracker.current_connect_retries = 1
+    for _ in range(4):  # each took the full five seconds
+        assert counted == []
+        job.session._restart_target(None)
+        Clock.now += 5.5
+    assert counted == [qph.LEAST_OPEN - 1]
+
+
 # --------------------------------------------------------------------------------------------------
 # State checks.
 # --------------------------------------------------------------------------------------------------
@@ -681,6 +700,15 @@ def test_a_slow_handshake_works_wherever_one_is_made(tcp, server_context):
     conn._slowest = 0.1
     conn.open()
     assert asked == [5.0, 2.0]  # a hang is noticed sooner when handshakes are known to be fast
+
+    def _fail(seconds):
+        asked.append(seconds)
+        raise Failed
+    conn._connect = _fail
+    for _ in range(4):
+        with pytest.raises(Failed):
+            conn.open()
+    assert asked[2:] == [2.0, 2.0, 2.0, 5.0]  # but one that only became slower is still reached
     player = qprp.Player(port, lambda: False, lambda: False, transport=TLS)
     assert player._open(1)  # of a check of SPT the records do not say how long it took
     player.close()

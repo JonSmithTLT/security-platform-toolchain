@@ -578,7 +578,9 @@ class TargetWatch:
                 self._client.check_runner()
                 now = time.monotonic()
                 self._no_connect_since = self._no_connect_since or now
-                if now - self._no_connect_since >= NO_CONNECT_SECONDS:
+                # Of a TLS target that hangs, the connections that stay open tell which case did it, so enough are needed.
+                if now - self._no_connect_since >= NO_CONNECT_SECONDS and (
+                        self._client.transport.name != "tls" or self._handshakes >= qa_protocol_hangs.LEAST_OPEN - 1):
                     self._count_silence()
             if not self._ended:
                 restart(target)  # which only pauses, as without a target container

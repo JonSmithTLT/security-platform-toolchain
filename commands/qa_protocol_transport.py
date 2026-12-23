@@ -34,8 +34,9 @@ RECV_BYTES = 65536
 # state checks and a replay. A server that hangs takes the connection and then says nothing, and a stop of the job waits for it.
 HANDSHAKE_SECONDS = 5.0
 # Once a campaign knows how long they take, the next one of a case gets so many times the longest, and at least so many seconds.
-# So a target that hangs is noticed sooner, and by enough connections to tell which case did it.
-HANDSHAKE_TIMES, KNOWN_HANDSHAKE_SECONDS = 3, 2.0
+# So a target that hangs is noticed sooner. After this many failed tries in a row the next gets the full time again, because the
+# target may only have become slower.
+HANDSHAKE_TIMES, KNOWN_HANDSHAKE_SECONDS, QUICK_TRIES = 3, 2.0, 3
 # After a datagram to a port that was closed just then: how long the kernel may take to say that it was refused.
 REFUSAL_SECONDS = 0.05
 # The same for another host.
@@ -177,7 +178,7 @@ class Transport(NamedTuple):
             reason = "".join(char for char in str(exc.reason or "") if char.isalnum() or char == "_")
             return f"the TLS handshake failed ({reason or type(exc).__name__}). Does the target speak TLS there?"
         if self.name == "tls" and isinstance(exc, TimeoutError) and _tcp_answers(port):
-            return "the port takes connections, but no TLS handshake was finished. Does the target speak TLS there?"
+            return f"the port takes connections, but no TLS handshake was finished within {HANDSHAKE_SECONDS:g} s. Does the target speak TLS there?"
         if self.name == "udp" and _tcp_answers(port):
             return "a TCP port of that number answers, so --transport tcp or tls may be meant"
         if self.name != "udp" and (PROC_NET / "udp").exists() and udp_unread(port) is not None:
@@ -424,14 +425,16 @@ class UDPConnection(_Connection):
 
 
 class TLSConnection(_Connection):
-    # The seconds of the slowest handshake until now.
-    _slowest = 0.0
+    # The seconds of the slowest handshake until now, and how many tries failed since the last one.
+    _slowest, _failed = 0.0, 0
 
     def open(self) -> None:
         patience, began = self._transport.patience(0), time.monotonic()
-        if self._connected:
+        if self._connected and self._failed < QUICK_TRIES:
             patience = min(patience, max(KNOWN_HANDSHAKE_SECONDS, HANDSHAKE_TIMES * self._slowest))
+        self._failed += 1
         self._connect(max(patience, self._recv_timeout))
+        self._failed = 0
         self._slowest = max(self._slowest, time.monotonic() - began)
 
     def send(self, data: bytes) -> int:
