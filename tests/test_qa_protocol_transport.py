@@ -199,6 +199,15 @@ def test_a_udp_target_of_another_host_is_gone_until_it_takes_datagrams_again(udp
     conn.close()
 
 
+def test_a_second_address_of_an_interface_is_one_of_this_host(monkeypatch):
+    monkeypatch.setattr(qpx, "is_loopback_host", lambda _host: False)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("127.0.0.2", 9))
+        assert sock.getsockname()[0] == "127.0.0.1"  # as with any second address, the first one is the source
+    assert qpx.is_this_host.__wrapped__("127.0.0.2")
+    assert not qpx.is_this_host.__wrapped__("203.0.113.1")
+
+
 def test_an_address_of_this_host_that_is_not_loopback_can_be_looked_at(udp):
     port = port_of(udp)
     udp.close()

@@ -72,12 +72,15 @@ def is_this_host(host: str) -> bool:
     if is_loopback_host(host):
         return True
     try:
+        address = socket.gethostbyname(host)
+        if ipaddress.ip_address(address).is_unspecified:
+            return True
+        # The source address of a route does not tell: a second address of an interface is reached from the first.
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect((host, 9))  # sends nothing
-            # What goes to an address of this host also comes from it.
-            return sock.getsockname()[0] == sock.getpeername()[0]
+            sock.bind((address, 0))
     except OSError:
         return False
+    return True
 
 
 @functools.lru_cache(maxsize=16)
