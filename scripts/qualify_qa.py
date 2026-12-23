@@ -1970,7 +1970,10 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
     running = {
         "slow": jobs.start("protocol-target-slow", ping, "--target-reset-seconds", "1", line=jobs.line("-e", "MODE=slow")),
         "bad": jobs.start("protocol-target-bad", ping, line=jobs.line("-e", "MODE=bad")),
-        "ends": jobs.start("protocol-target-ends", jobs.campaign("ends", [["PING", "LATE", "PING", "EXIT", "PING"]], pause=0.5)),
+        # No core dump: while a host program reads one, the port still answers and the next case looks like the cause.
+        # The limit is 1 because the kernel ignores 0 when a program takes the dump.
+        "ends": jobs.start("protocol-target-ends", jobs.campaign("ends", [["PING", "LATE", "PING", "EXIT", "PING"]], pause=1),
+                           line=jobs.line("--ulimit", "core=1")),
         "deaf": jobs.start("protocol-target-deaf", ping, "--target-stop-seconds", "1", line=jobs.line("-e", "MODE=deaf")),
         "clumsy": jobs.start("protocol-target-clumsy", ping, line=jobs.line("-e", "MODE=clumsy")),
         "data": jobs.start("protocol-target-data", ping, "--target-reset-seconds", "1", line=jobs.line("-v", f"{work}/proto-target-data:/data")),
