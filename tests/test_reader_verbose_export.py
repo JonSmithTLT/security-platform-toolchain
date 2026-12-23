@@ -778,6 +778,23 @@ def test_a_saved_program_is_copied_once_and_exported_without_analysis(server):
     assert {"host", "repository", "path", "revision"} <= set(server.script.copies[0])
 
 
+def test_program_search_indexes_what_a_saved_program_export_writes(server):
+    from commands import search_index
+
+    index = server.tmp / "index.sqlite"
+    for revision in (3, 4):
+        folder = server.tmp / f"r{revision}"
+        ve.run(saved(server, folder.name, revision=revision))
+        reply = search_index.add(index, folder)
+    assert reply["program"] == "weather-lab/Weather" + SELECTION["path"] and reply["state"] == "updated"
+    (program,) = search_index.programs(index)
+    assert program["revision"] == 4 and program["records"] == {
+        kind: count["total"] for kind, count in records(folder)[0]["counts"].items() if kind in search_index.KINDS}
+    assert set(program["missing"]["not_indexed"]) == set(records(folder)[0]["kinds"]) - set(search_index.KINDS)
+    with pytest.raises(search_index.Problem, match="EXPORT_OLDER"):
+        search_index.add(index, server.tmp / "r3")
+
+
 def test_only_the_copy_gets_the_login_and_no_output_names_the_server_or_the_account(server):
     ve.run(saved(server))
     copy_env, export_env = server.environments

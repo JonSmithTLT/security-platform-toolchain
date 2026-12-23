@@ -38,7 +38,7 @@ REASONS = (
     "uninitialized", "untyped", "several_names_one_value",
     # Addresses and programs.
     "outside_program", "no_function_at_address", "needs_load_base", "ambiguous_name", "ambiguous_space",
-    "library_not_open", "external_library",
+    "library_not_open", "external_library", "newer_revision",
 )
 # The codes with which a tool may refuse a call after it has read something. The session goes on.
 REFUSALS = frozenset({"CURSOR_STALE", "NAME_MISMATCH"})

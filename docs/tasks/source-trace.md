@@ -1,0 +1,145 @@
+# Trace a C field without a build
+
+Use this to answer “What changes this counter, under which conditions, and
+how did the program get there?” It reads the C code of one Git commit,
+submodules included. It needs no build, no compiler and no network. You need
+Linux, Git, CPython 3.11 or later and a trusted local checkout.
+
+An agent uses the `trace_source` tool of the [source server](source-agent.md),
+next to `search_source`. On a command line, run it from the SPT checkout:
+
+```bash
+repo=/path/to/project
+commit=$(git -C "$repo" rev-parse HEAD)
+trace() {
+    python3 -B -E -s -m commands.source_trace --repo "$repo" --repository project --commit "$commit" "$@"
+}
+trace --name g_stats.tcp.drop
+```
+
+Uncommitted edits are not read. For a submodule, first run
+`git submodule update --init --recursive`. It is read at the commit that the
+project pins.
+
+## Ask one of three questions
+
+**`name`: every place that changes a field.** Give a full path such as
+`g_stats.tcp.drop`, only its end (`tcp.drop`, `drop`), a whole global, or
+`struct tcp_pcb.state` for a field of every object of a type. A key from a
+counter dump works too, such as `RX.drops`, even if the field has another name.
+Capitals do not matter. A name of a whole structure or array covers everything
+in it, and a field also gets the lines that change all of its structure at
+once. If several fields fit, `status` is `ambiguous`, and
+each of the `candidates` works as the next `name`. A candidate such as
+`struct conn.state` stands for objects with no name of their own: on the heap,
+on the stack or behind a pointer. A question about one global also lists these
+uses, with `sure: false`, if the pointer can be that global. If two programs
+in one repository use the same name for different things, `@` and a file tell
+them apart. With `--kinds reads` or
+`--kinds all` the answer lists the reads as well.
+
+Each site has the line, the function and what happens (`rmw` with `op` and
+`step`, `write` with `value`, `clear` for a `memset`, `escape` if a call can
+change it through its address, `other` if the line was not understood). It
+also has:
+
+| Key | Meaning |
+|---|---|
+| `when` | The nearest conditions around the line. `early-exit` is an earlier `if` that would have left. A condition with `if` is only in some builds. One with `bypassed: true` does not have to hold, because a `goto` or `case` can enter behind it. |
+| `from_goto` | For code under a label, each `goto` that leads there, with its own condition. |
+| `also_changes` | Fields that the same straight run of code changes. They tell two sites of one counter apart. |
+| `if` | The `#if` lines around it. Both sides of an `#if` are read. |
+| `through` | How the code reaches the field, if not by its name: a pointer or a macro. |
+| `sure`, `why` | `sure: false` is a possible use. A pointer could be this object or another one, the line was not understood, or it uses some bytes of the object and which ones is not known. |
+
+`initializers` lists where the object itself gets its first value, and lines
+such as `.drops = 5` that give one to a field of this name. The last kind can
+belong to another type with the same field name.
+`paths` shows how calls lead to each function, product code before tests.
+
+**`at`: one line in full.** `trace --at src/tcp_in.c:432` lists every
+condition around the line. For each value in a condition it shows where the
+value comes from: the fields it reads, the assignments to a local variable,
+the arguments that callers pass, or what a called function returns. Repeat
+with one of those lines to go another step back.
+
+**`function`: one function.** Its callers with their arguments, its calls,
+what it returns, and the fields it uses. If several files have a function of
+that name, use `name@path` from the `candidates`. Function pointers are
+followed through tables, structures, parameters and return values. A path has
+`complete: false`, and `gaps` names the lines, if something else could call the
+function: a library that got its address, assembler, C++, or a lookup by name.
+
+## Read the status and the gaps
+
+| `status` | Meaning |
+|---|---|
+| `ok` | At least one use, or the function or line that you asked for. |
+| `empty` | The field is there, everything was read, and no use of this kind was found. First values are only under `initializers`. |
+| `unknown` | Nothing was found, but `gaps` or `note` says what could hide a use. |
+| `ambiguous` | Pick one of the `candidates` and ask again. |
+| `error` | No answer. `error.message` says what to do. |
+
+`gaps` can also stand beside an `ok` answer. Each one says what could hide
+another use, with the lines or files:
+
+- Lines that mention the field, but its owner or what they do is not known.
+- Lines that store the address of the field, for example in a table.
+- Lines that give a pointer to the field, or to its structure, to code outside
+  the project.
+- Helpers that read or write plain bytes of many kinds of objects, if an object
+  with the field is one of them.
+- Lines that take its `offsetof`, for example in a table of options.
+- C++, assembler, grammar and template files that mention the field.
+- Submodules that are not there, or a `path` that leaves out other directories.
+- Files with more `#if` combinations than were read.
+- Files that are over 4 MiB, too deeply nested or too complex to read in full.
+
+Check those lines with `search_source`.
+
+A list that was cut has its full size in the same key plus `_total`. For more
+sites, repeat the same request with `page.next_cursor`.
+
+The first question about a commit reads the whole project, about one second
+for each 10,000 lines. The server then keeps the last two projects in memory,
+and the next questions take a few seconds at most. Reading lwIP (170,000
+lines) took 0.5 GB of memory, and Redis with its libraries (450,000 lines)
+took 1.7 GB. A large project can need several calls:
+on `TRACE_NOT_READY`, send the same call again and it goes on from there. The
+command line does this by itself, but reads the project again on every run.
+Set `path` to one directory only if the answer is `TRACE_LIMIT`, because uses
+outside that directory are then missing.
+
+## Add a build if you have one
+
+A `compile_commands.json` is never required. If there is one at the root of
+the checkout or in its `build` folder, or you name one with
+`--compile-commands`, sites also get `built`: `true` if that build includes
+the line, `false` if it does not, and no key if that cannot be told, for example
+because of a header outside the project. If two headers have the same name, it
+shows which one a file includes. It never removes a site from the answer. If it
+could not be used, `coverage.build_problem` says why.
+
+## What it cannot tell you
+
+- It reads the text of the code. A condition in `when` is not proof that it
+  held, and a call path is not proof that it ran.
+- C++ and other languages are not traced. C++ files that mention the field
+  are listed under `gaps`.
+- It compares no commits, and it does not say which tests a change affects.
+  Compare commits with [`source-diff`](file-diff.md).
+- It does not rank the sites against the values of a whole counter dump. Ask
+  for each counter, and compare `also_changes` with the dump yourself.
+- A pointer that is computed in a way it cannot follow gives a possible use
+  with `sure: false`, or a line under `gaps`.
+- Code that walks past the end of one field into the next one, such as a
+  `memcpy` to `&s.a` that is longer than `a`, counts as a use of `a` only.
+- A write to what lies behind a header, such as `memcpy(&h[1], data, n)`, can count
+  as a change of the header.
+- A pointer that comes back from a function with `alloc` in its name counts as
+  new memory, even if the function returns part of a buffer that it was given.
+- A pointer is not followed through more than about 60 functions in a row.
+- `((struct link *)p)->next = 0` counts as a change of `struct link`, not of
+  the structure that `p` really points at.
+- What a macro leaves out is not listed. If a hook is empty everywhere in the
+  project, `HOOK(p->n++)` changes nothing in the code that was read.

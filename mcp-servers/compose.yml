@@ -44,6 +44,43 @@ services:
         read_only: true
         bind: {create_host_path: false}
 
+  # Only with setup.py --ghidra.
+  ghidra:
+    <<: *server
+    profiles: [ghidra]
+    image: ${SPT_GHIDRA_IMAGE?Run setup.py}
+    init: true
+    entrypoint: [/opt/reader/bin/python, -B, -m, commands.ghidra_reader]
+    command: [serve]
+    tmpfs:
+      - /tmp:mode=1777,exec,size=2g   # Ghidra unpacks and runs its decompiler here. It counts as memory.
+    mem_limit: 7g   # Java gets 3 GiB of it for itself.
+    pids_limit: 512
+    stop_grace_period: 30s   # Ghidra closes its programs and signs out.
+    ports: ["127.0.0.1:${SPT_GHIDRA_PORT:-8802}:8000"]
+    volumes:
+      - type: bind
+        source: ${SPT_GHIDRA_SETTINGS?Run setup.py}
+        target: /run/spt
+        read_only: true
+        bind: {create_host_path: false}
+
+  search:
+    <<: *server
+    command: [commands.search_http]
+    mem_limit: 3g   # Mostly SQLite's cache. One exported function can take hundreds of megabytes while it is indexed.
+    ports: ["127.0.0.1:${SPT_SEARCH_PORT:-8803}:8000"]
+    volumes:
+      - type: bind
+        source: ${SPT_EXPORTS:?Run setup.py}
+        target: /exports
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./index
+        target: /index
+        bind: {create_host_path: false}
+
 secrets:
   spt_mcp_token:
     file: ./token

@@ -31,7 +31,7 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Host path safety guard** — warn or fail release targets when running
   from `/mnt/c`, OneDrive, or other known slow/sync-heavy paths unless
   `ALLOW_SLOW_WORKTREE=1` is set
-- [x] **Python 3.12 wheelhouse** (`spt-python-wheelhouse-py312`) — replaces the Python 3.11 wheelhouse of v0.1.2
+- [x] **Python 3.12 package archive** — replaces the Python wheelhouse image; see `docs/python-wheelhouse.md`
 - [x] **`make help`** — self-documenting Makefile via inline `##` comments
 - [x] **Explicit cleanup targets** — `make clean-bundles`, `clean-artifacts`, `clean-data-sources`, `clean-all-generated`
 - [x] **Image size tracking** — `make image-sizes` emits a markdown table; catches silent bloat before release
@@ -66,7 +66,7 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Delta data bundles** — `make data-delta-bundle` compares current sources against prior source checksums and publishes added/modified files plus removed-path manifest metadata
 - [x] **Sanitized data bundle mode** — `make data-bundle-sanitized` via `create-sanitized-data-view.py`
 - [x] **Offline egress audit mode** — `make offline-egress-audit` via `offline-egress-audit.py`
-- [x] **`spt-python-runtime` base** — `images/python-runtime/Dockerfile`; promoted into `IMAGES` for v0.1.2; multi-stage COPY from the py312 wheelhouse carrier with a CPython 3.12 runtime so lock files and interpreter ABI match
+- [x] **`spt-search`** — the search servers and the Python environment of the file jobs; replaces the `python-runtime` image
 
 ### Tier 2.5 — Platform handoff contracts
 
@@ -227,11 +227,6 @@ there is a concrete workflow that needs them.
 
 ## Build Efficiency
 
-- Added `spt-python-runtime` intermediate base image.
-  - Python 3.12 base built from `spt-base` with `core-python` wheelhouse pre-installed.
-  - Promoted for v0.1.2, then on Python 3.11, after the wheelhouse artifact, lock groups, and smoke tests passed release validation.
-  - Tool images that need Python inherit from it rather than rebuilding from scratch.
-  - Reduces build time and total image layer duplication.
 - Completed build-efficiency quick wins are tracked in Tier 1 only: parallel builds, auto-detected build job count, BuildKit cache mounts, `make help`, image size tracking, pigz compression, and gzip bundle output.
 - `--cache-from` registry cache — after a successful release, push images with `--cache-to type=registry` so subsequent builds pull the previous layer cache and only rebuild changed layers; large saving when only wrapper scripts changed.
 
@@ -252,10 +247,10 @@ there is a concrete workflow that needs them.
 - **Container structure test** (Google) — owned by Tier 2 Platform Self-Security; listed here only as a candidate implementation.
 - **Bandit** — Python-specific security linting; worth evaluating, because no image checks Python source for security bugs.
 
-## Python Wheelhouse
+## Python Package Archive
 
 - Add internal PyPI seeding automation.
-  - `make python-wheelhouse-seed-pypi` — extracts wheels from image and runs `twine upload` against configured internal PyPI.
+  - `make python-wheelhouse-seed-pypi` — runs `twine upload` against configured internal PyPI.
   - Parameterize: `INTERNAL_PYPI_URL`, `INTERNAL_PYPI_USER`, `INTERNAL_PYPI_PASS`.
 - Add incremental wheel update workflow.
   - Download only the groups whose lock changed since the last fetch.
@@ -312,8 +307,9 @@ there is a concrete workflow that needs them.
 
 ## Source graph
 
-- Add an SPT-owned source graph for callers and impact, built offline from
-  Git, so the call checks can return. See
+- [Source tracing](docs/tasks/source-trace.md) reads callers, conditions and
+  field uses of C code from Git. Still to add: the impact of a change and the
+  tests it affects, ranking the sites of a whole counter dump, and C++. See
   [Known Limitations](KNOWN_LIMITATIONS.md#no-call-graph).
 
 ## Platform Quality

@@ -132,12 +132,12 @@ async def _lines():
         yield line
 
 
-async def serve(reader):
+def server(reader, text):
+    """Return the MCP server that offers the tools of this reader, with these instructions."""
     from mcp import types
     from mcp.server.lowlevel import Server
-    from mcp.server.stdio import stdio_server
 
-    server = Server("spt-ghidra-reader", version=runtime.VERSION, instructions=instructions(reader))
+    server = Server("spt-ghidra-reader", version=runtime.VERSION, instructions=text)
 
     @server.list_tools()
     async def tools():
@@ -155,8 +155,15 @@ async def serve(reader):
             isError=result["status"] in ("partial", "error"),
         )
 
+    return server
+
+
+async def serve(reader):
+    from mcp.server.stdio import stdio_server
+
+    tools = server(reader, instructions(reader))
     async with stdio_server(stdin=_lines() if reader.local else None) as (source, target):
-        await server.run(source, target, server.create_initialization_options())
+        await tools.run(source, target, tools.create_initialization_options())
 
 
 async def read_page(reader, args):

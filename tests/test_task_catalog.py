@@ -89,7 +89,7 @@ def test_generator_lists_a_defined_task_and_rejects_an_unknown_runtime(tmp_path)
     check_task(task, "validate-job-report")
     script = tmp_path / "scripts/generate-tool-catalog.py"
     definition = tmp_path / "catalog/capabilities/validate-job-report.json"
-    for name in ("python-runtime", "other"):
+    for name in ("search", "other"):
         (tmp_path / "images" / name).mkdir(parents=True)
         (tmp_path / "images" / name / "Dockerfile").touch()
     for path in (script, definition):

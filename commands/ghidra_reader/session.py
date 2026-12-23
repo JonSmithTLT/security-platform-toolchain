@@ -94,6 +94,10 @@ async def _rows(client, program, offset, limit):
     return rows
 
 
+class _NotOpened(Exception):
+    """Upstream refused to open a program and did not open it. The cause is its answer."""
+
+
 class Reader:
     def __init__(self, upstream, server, *, research=False, project=None):
         """Read programs of `server`, or of the local_project.Project given as `project`."""
@@ -122,6 +126,16 @@ class Reader:
         self.boundary = {}
         self.lock = asyncio.Lock()
         self.stopped = False
+        # A server for several clients opens more programs, names them itself and shows a tool only some of them.
+        self.limit = research_tools.PROGRAMS
+        self.handle = lambda selection: secrets.token_hex(16)
+        self.scope = None
+        # It also goes on when somebody saves a newer revision of an open program.
+        self.outlives_revisions = False
+        # The names of programs that a question could not use, because a newer revision of them was saved.
+        self.left_out = ()
+        # The programs that the running call read.
+        self.touched = {}
 
     async def __aenter__(self):
         return self
@@ -153,10 +167,12 @@ class Reader:
         That is open_project, open_program or close_program. After any error
         there, even an answered one or a reply that fails a check, the reader
         cannot tell whether the change happened or will still happen, so the
-        session ends.
+        session ends. Only _ask_to_open() can find out that nothing happened.
         """
         try:
             yield
+        except _NotOpened as exc:
+            raise exc.__cause__ from None
         except BaseException:
             self.stopped = True
             raise
@@ -166,21 +182,29 @@ class Reader:
         place.same_project(selection)
         require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
                     for p in self.opened.values()), "DUPLICATE_NAME")
-        require(len(self.opened) < research_tools.PROGRAMS, "PROGRAM_LIMIT")
+        require(len(self.opened) < self.limit, "PROGRAM_LIMIT")
         await place.find(self.client, selection)
         if place.project is None:
             with self._changing():
                 await place.open_project(self.client, selection)
         await saved.verify_open(self.client, self.opened.values())
-        await place.check(self.client, selection)
+        try:
+            await place.check(self.client, selection)
+        except ReaderError as exc:
+            if self.outlives_revisions and str(exc) == "PROGRAM_MISMATCH" and (
+                    await self.available(selection))["status"] == "error" and not self.stopped:
+                # It went away since find(), and nothing was opened yet. If the server still has it, only a new
+                # session shows it in the project.
+                raise ReaderError("REVISION_MISMATCH") from None
+            raise
         with self._changing():
-            data = await self.client.call("open_program", path=path, auto_analyze=False)
+            data = await self._ask_to_open(path)
             require(data["path"] == path, "PROGRAM_MISMATCH")
             place.accepts(path, data)
             require(data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
             total = data["function_count"]
             require(type(total) is int and 0 <= total <= 2147483647)
-        handle = secrets.token_hex(16)
+        handle = self.handle(selection)
         program = dict(program_id=handle, **place.program(selection, total))
         self.opened[handle] = program
         try:
@@ -197,7 +221,7 @@ class Reader:
         except Exception as exc:
             # The caller never got this handle. After an answered error, close
             # the program without saving so the session can go on without it.
-            if _classify(exc)[2]:
+            if self._answered(exc):
                 try:
                     with diagnostics.validating():
                         await self._close(handle)
@@ -205,6 +229,34 @@ class Reader:
                     self.stopped = True
             raise
         return response("open_program", [program], source=place.source(program), local=self.local)
+
+    async def _ask_to_open(self, path):
+        try:
+            return await self.client.call("open_program", path=path, auto_analyze=False)
+        except Exception as exc:
+            # If the bridge only stopped waiting, Ghidra can still open it later.
+            if not self.outlives_revisions or not self._answered(exc) or getattr(exc, "unfinished", False):
+                raise
+            failure = exc
+        # Ghidra refused this program. The others go on if it is really not open.
+        await saved.verify_open(self.client, self.opened.values())
+        raise _NotOpened from failure
+
+    async def _saved(self, program):
+        """Check the saved file of one program."""
+        try:
+            await self.place.confirm(self.client, program)
+        except ReaderError as exc:
+            if self.outlives_revisions and str(exc) == "PROGRAM_MISMATCH":
+                # Somebody deleted or moved it. That is as good as a newer revision.
+                raise ReaderError("REVISION_MISMATCH") from None
+            raise
+
+    def _outdated(self, exc):
+        return self.outlives_revisions and isinstance(exc, ReaderError) and str(exc) == "REVISION_MISMATCH"
+
+    def _answered(self, exc):
+        return _classify(exc)[2] or self._outdated(exc)
 
     async def _token(self, program):
         """Read the token that moves if anything changes the open program in memory."""
@@ -219,9 +271,18 @@ class Reader:
 
     async def _confirm(self, program):
         """Check that one open program still matches its saved revision."""
-        await self.place.confirm(self.client, program)
+        await self._saved(program)
         if self.research:
             await self._unmoved(program)
+
+    async def _confirm_all(self, needed=()):
+        """Check every open program. For several clients, what the server says of the others does not matter."""
+        for program in list(self.opened.values()):
+            try:
+                await self._confirm(program)
+            except Exception as exc:
+                if program["program_id"] in needed or not self.outlives_revisions or not self._answered(exc):
+                    raise
 
     async def _close(self, program_id):
         program = self.opened[program_id]
@@ -239,8 +300,51 @@ class Reader:
         self.tokens.pop(program_id, None)
         await saved.verify_open(self.client, self.opened.values())
         # Not its token: a read of a closed program would open it again.
-        await self.place.confirm(self.client, program)
+        try:
+            await self._saved(program)
+        except Exception as exc:
+            if not self.outlives_revisions or not self._answered(exc):
+                raise
         return response("close_program", [{"program_id": program_id}])
+
+    async def available(self, selection):
+        """Check that this revision can be opened, before other programs make room for it."""
+        try:
+            with diagnostics.validating():
+                await self.place.find(self.client, selection)
+        except Exception as exc:
+            code, reason, _ = _classify(exc)
+            # A file that is no program is an answer too. Nothing was opened.
+            if code not in _SOFT and code != "PROGRAM_MISMATCH" and not self._answered(exc):
+                self.stopped = True
+            return response("open_program", error=code, reason=reason, session="ended" if self.stopped else "open")
+        return {"status": "ok"}
+
+    async def alive(self):
+        """True if the Ghidra Server still answers, and the open project too."""
+        if (await self.dispatch("repositories", {}))["status"] == "error":
+            return False
+        try:
+            if self.place.project is not None:
+                # A list that is cut short is an answer too.
+                await saved._listing(self.client, "list_project_files", folder="/")
+        except Exception:
+            return False
+        return not self.stopped
+
+    async def leave(self):
+        """Close every program and the project, so that the next program can be in another repository."""
+        try:
+            with diagnostics.validating(), self._changing():
+                for handle in list(self.opened):
+                    await self._close(handle)
+                closed = await self.client.call("close_project")
+                require(closed["closed"] == self.place.project, "CLOSE_FAILED")
+                self.place.project = None
+        except Exception as exc:
+            code, reason, _ = _classify(exc)
+            return response("close_program", error=code, reason=reason, session="ended")
+        return {"status": "ok"}
 
     async def _functions(self, program_id, offset, limit):
         program = self.opened[program_id]
@@ -260,7 +364,7 @@ class Reader:
 
     async def _data(self, tool, program_id, **arguments):
         program = self.opened[program_id]
-        source = self.place.source(program)
+        source, self.touched = self.place.source(program), {program_id: program}
         await saved.verify_open(self.client, self.opened.values())
         if tool == "defined_data":
             result, boundary = await definitions.listing(
@@ -275,14 +379,13 @@ class Reader:
                                     "CURSOR_STALE"}:
                     raise
                 result = response(tool, source=source, error=str(exc), session="open", local=self.local)
-        programs = [program]
         if any(field.get("nested", {}).get("reason") == "lookup_failed"
                for row in result["records"] for field in row.get("fields", ())):
             # The reply hides an error in an answered nested lookup. As after any
             # such error, every open program must still match its saved revision.
-            programs = list(self.opened.values())
-        for opened in programs:
-            await self._confirm(opened)
+            await self._confirm_all((program_id,))
+        else:
+            await self._confirm(program)
         await saved.verify_open(self.client, self.opened.values())
         return result
 
@@ -290,8 +393,13 @@ class Reader:
         """Run one research tool, with the identity checks around it for every program it touches."""
         require(self.opened, "UNKNOWN_PROGRAM")
         await saved.verify_open(self.client, self.opened.values())
-        call = research_tools.Call(self.upstream, self.place, self.opened, self.kept, self._unmoved,
+        opened = self.opened if self.scope is None else {
+            handle: program for handle, program in self.opened.items() if handle in self.scope}
+        call = research_tools.Call(self.upstream, self.place, opened, self.kept, self._unmoved,
                                    self.past, started, "cursor" in arguments)
+        self.touched = call.touched
+        for name in self.left_out:
+            call.miss("program", "newer_revision", subject=name)
         try:
             found = await research_tools.TOOLS[tool].run(call, **arguments)
         except ReaderError as exc:
@@ -305,8 +413,11 @@ class Reader:
     async def _settled(self, call):
         # An answer can hide an error in one program's replies. As after any such error, every open program
         # must then still match its saved revision.
-        for program in list((self.opened if call.failed else call.touched).values()):
-            await self._confirm(program)
+        if call.failed:
+            await self._confirm_all(call.touched)
+        else:
+            for program in list(call.touched.values()):
+                await self._confirm(program)
         await saved.verify_open(self.client, self.opened.values())
 
     async def _invoke(self, tool, arguments, started):
@@ -349,6 +460,7 @@ class Reader:
         except TimeoutError:
             # Nothing was read, and a recheck would disturb the call that runs.
             return failed(tool, error="BUSY", session="ended" if self.stopped else "open")
+        self.touched = {}
         try:
             try:
                 require(not self.stopped, "SESSION_ENDED")
@@ -369,16 +481,17 @@ class Reader:
                 raise
             except Exception as exc:
                 failure = exc
-            code, reason, answered = _classify(failure)
+            code, reason, _ = _classify(failure)
             # A cancelled or ambiguous read may have changed upstream session
             # state. So may an answered one, unless every open program still
             # matches its pinned saved revision.
-            if answered and not self.stopped:
+            if self._answered(failure) and not self.stopped:
                 await self._recheck()
                 if code not in research_tools.REFUSALS:
                     # What was kept may hold the reply that failed. Ask again next time.
-                    self.types.clear()
-                    self.kept.clear()
+                    for handle in list(self.touched if self.outlives_revisions else self.opened):
+                        self.types.pop(handle, None)
+                        self.kept.pop(handle, None)
             else:
                 self.stopped = True
             cut = {"partial": True} if tool in ("functions", "defined_data") else {}
@@ -392,8 +505,7 @@ class Reader:
         try:
             with diagnostics.validating():
                 await saved.verify_open(self.client, self.opened.values())
-                for program in self.opened.values():
-                    await self._confirm(program)
+                await self._confirm_all()
         except asyncio.CancelledError:
             self.stopped = True
             raise

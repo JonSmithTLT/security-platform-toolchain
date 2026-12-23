@@ -4,7 +4,8 @@
 functions, data and types in saved programs, over stdio. Start with
 [the server guide](ghidra-server.md) for the settings and the launch
 command, or read [a local project](ghidra-local.md#read-a-local-project-with-an-agent)
-without a server. The research tools are experimental: their arguments and
+without a server. To have it running all the time for all your agents, see
+[the always-running servers](mcp-servers.md#add-your-ghidra-server). The research tools are experimental: their arguments and
 replies can still change.
 
 ## Which tool answers what
@@ -96,6 +97,10 @@ another open program defines:
 import comes from. It also lists a constructor of a library that no other
 file can use, and does not mark it.
 
+- **`newer_revision`** in `unknown` comes only from the always-running
+  server. It names a program that you have open and that was left out,
+  because a newer revision was saved or the program was moved. Close it, and
+  open what `browse` shows.
 - **`library_not_open`** in `unknown` means that no open library defines
   some imports. `full` lists them, without `to_program`. Open their
   library too. With `not_read`, an open program could not be read, and it

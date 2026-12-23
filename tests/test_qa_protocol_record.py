@@ -2461,7 +2461,7 @@ def test_an_external_target_is_never_called_clean(command):
         port = probe.getsockname()[1]
     server = subprocess.Popen([sys.executable, str(command.base / "target.py"), "--port", str(port)])
     try:
-        assert qa_protocol._wait_for_tcp("127.0.0.1", port)
+        assert qa_protocol._wait_for_port("127.0.0.1", port) == ""
         flags = ["--state-dir", str(command.base / "state"), "--resume", "--port", str(port), "--max-cases", "5"]
         assert command.run("a", *flags, target=False)[0] == 0
         rc, _report, _result, camp = command.run("b", *flags, target=False)

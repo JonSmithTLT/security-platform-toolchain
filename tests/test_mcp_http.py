@@ -1,7 +1,9 @@
 """The shared HTTP part of the always-running MCP servers, without the MCP SDK."""
 
 import asyncio
+import contextvars
 import json
+import re
 import signal
 import socket
 import subprocess
@@ -276,3 +278,56 @@ def test_a_waiting_call_of_a_client_that_left_never_runs(port):
 
     asyncio.run(asyncio.wait_for(main(), 15))
     assert ran == [1, 3]
+
+
+def test_a_client_keeps_the_name_that_it_got():
+    name, seen = contextvars.ContextVar("name", default="unset"), []
+    good = b"0123456789abcdef" * 2
+    for given, known in (([], None), ([good], good.decode()), ([b"../x"], None), ([good, good], None)):
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        async def main():
+            named = mcp_http._named({"headers": [(b"mcp-session-id", value) for value in given]}, send, name)
+            seen.append(name.get())
+            await named({"type": "http.response.start", "status": 200, "headers": [(b"x", b"y")]})
+            await named({"type": "http.response.body", "body": b""})
+
+        asyncio.run(main())
+        assert seen[-1] == known
+        new = [value for key, value in sent[0]["headers"] if key == b"mcp-session-id"]
+        # Only a client without a good name gets one.
+        assert not new if known else re.fullmatch(rb"[0-9a-f]{32}", new[0]) and new[0] != good
+        assert sent[1] == {"type": "http.response.body", "body": b""}
+
+
+def test_work_beside_the_requests_starts_and_stops_with_the_server():
+    pytest.importorskip("mcp")
+    from mcp.server.lowlevel import Server
+
+    steps = []
+
+    async def beside():
+        steps.append("start")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            steps.append("stop")
+
+    async def main():
+        messages = asyncio.Queue()
+        app = mcp_http.application(Server("test"), TOKEN, lambda: True, ("127.0.0.1",), background=beside)
+
+        async def send(message):
+            steps.append(message["type"])
+
+        messages.put_nowait({"type": "lifespan.startup"})
+        running = asyncio.create_task(app({"type": "lifespan"}, messages.get, send))
+        await asyncio.sleep(0.05)
+        messages.put_nowait({"type": "lifespan.shutdown"})
+        await asyncio.wait_for(running, 5)
+
+    asyncio.run(main())
+    assert steps == ["lifespan.startup.complete", "start", "stop", "lifespan.shutdown.complete"]

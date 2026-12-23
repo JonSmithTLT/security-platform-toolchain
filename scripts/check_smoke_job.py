@@ -194,7 +194,7 @@ def main():
     parser.add_argument("name")
     parser.add_argument("producer", type=Path)
     parser.add_argument("validation", type=Path)
-    parser.add_argument("runtime_image", help="local python-runtime image reference")
+    parser.add_argument("runtime_image", help="local spt-search image reference")
     args = parser.parse_args()
     try:
         check(args.name, args.producer, args.validation, args.runtime_image)
