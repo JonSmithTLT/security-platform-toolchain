@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build the osv-scanner image from this tree and check its exit codes offline:
+# Check the scanners image's run-osv-scanner and its exit codes offline:
 # 0 clean, 10 findings, 20 did not scan. The OSV data is a one-advisory fixture
 # made here, in the layout the data bundle fetcher writes. Run from the
 # repository root as a non-root user on a disposable Linux x86-64 Docker host
-# with jq and internet access for the build.
+# with jq.
 set -euo pipefail
 umask 077
 (( EUID != 0 )) || { echo 'Run as a non-root user, as the image is run in practice.' >&2; exit 2; }
@@ -12,13 +12,9 @@ for command in docker jq; do
 done
 
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-osv-scanner.XXXXXXXX")
-tag=${work##*/}
-tag=${tag,,}
-base="spt-tools-base:$tag"
-image="spt-osv-scanner:$tag"
+image=${SCANNERS_IMAGE:?Run .github/ci/qualify-scanners.sh, which builds the image and sets this.}
 cleanup() {
     rm -rf -- "$work"
-    docker image rm "$image" "$base" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
 echo "Work folder: $work"
@@ -40,19 +36,9 @@ fail() {
     exit 1
 }
 
-# ── Build ──────────────────────────────────────────────────────────────────
-# Stage only the files the two Dockerfiles copy. The image's user must be able
-# to read the scripts, which keep the mode they have here.
-stage="$work/stage"
-for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
-            schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} images/osv-scanner/*; do
-    install -D -m 0644 "$file" "$stage/$file"
-done
-docker build --pull -f "$stage/images/tools-base/Dockerfile" -t "$base" "$stage"
-docker build --build-arg BASE_IMAGE="$base" -f "$stage/images/osv-scanner/Dockerfile" -t "$image" "$stage"
-rm -rf -- "$stage"
-pin=$(sed -nE 's/^ARG OSV_SCANNER_VERSION=([0-9.]+)$/\1/p' images/osv-scanner/Dockerfile)
-[[ -n $pin ]] || fail "no OSV_SCANNER_VERSION in images/osv-scanner/Dockerfile"
+# ── Image ──────────────────────────────────────────────────────────────────
+pin=$(sed -nE 's/^ARG OSV_SCANNER_VERSION=([0-9.]+)$/\1/p' images/scanners/Dockerfile)
+[[ -n $pin ]] || fail "no OSV_SCANNER_VERSION in images/scanners/Dockerfile"
 
 # ── OSV data ───────────────────────────────────────────────────────────────
 # One made-up PyPI advisory: requests before 2.32.0, CVSS 7.5 (high). The zip
@@ -111,7 +97,7 @@ run() {
     # GODEBUG makes Go print every host lookup. An offline scan makes none.
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
-        -e JOB_ID="osv-scanner-ci-$name" -e GODEBUG=netdns=go+2 "${mounts[@]}" -v "$out:/artifacts" "$image" \
+        -e JOB_ID="osv-scanner-ci-$name" -e GODEBUG=netdns=go+2 "${mounts[@]}" -v "$out:/artifacts" "$image" run-osv-scanner \
         > "$work/out/$name.console" 2>&1 || rc=$?
     local report="$out/job-report.json"
     if [[ ! -s $report ]]; then

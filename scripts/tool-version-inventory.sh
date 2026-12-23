@@ -21,11 +21,11 @@ PROBES=(
     "python-runtime|jsonschema|none|python3 -c 'import importlib.metadata as m; print(m.version(\"jsonschema\"))'"
     "semgrep|semgrep|none|semgrep --version"
     "codeql|codeql|CODEQL_VERSION|codeql version"
-    "sbom|syft|SYFT_VERSION|syft version"
-    "image-scanner|grype|GRYPE_VERSION|grype version"
-    "secrets|gitleaks|GITLEAKS_VERSION|gitleaks version"
+    "scanners|syft|SYFT_VERSION|syft version"
+    "scanners|grype|GRYPE_VERSION|grype version"
+    "scanners|gitleaks|GITLEAKS_VERSION|gitleaks version"
     "yara|yara|YARA_VERSION|yara --version"
-    "osv-scanner|osv-scanner|OSV_SCANNER_VERSION|osv-scanner --version"
+    "scanners|osv-scanner|OSV_SCANNER_VERSION|osv-scanner --version"
 )
 
 declared_version() {

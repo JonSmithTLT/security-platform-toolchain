@@ -26,6 +26,7 @@ mkdir -p "${ARTIFACTS}"
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Starting SPT cron run JOB_ID=${JOB_ID}"
 
+# _run IMAGE [DOCKER OPTION...]. COMMAND names the command, for an image that has several.
 _run() {
     local image="$1"; shift
     docker run --rm \
@@ -35,7 +36,7 @@ _run() {
         -v "${TARGET_REPO}:/workspace:ro" \
         -v "${ARTIFACTS}:/artifacts" \
         "$@" \
-        "${REGISTRY}/${image}:${TAG}"
+        "${REGISTRY}/${image}:${TAG}" ${COMMAND:+"${COMMAND}"}
 }
 
 # ── Stages ────────────────────────────────────────────────────────────────
@@ -50,7 +51,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
     -e ARTIFACTS_DIR=/artifacts \
     -v "${TARGET_REPO}:/workspace:ro" \
     -v "${ARTIFACTS}/secrets:/artifacts" \
-    "${REGISTRY}/spt-secrets:${TAG}" || secrets_status=$?
+    "${REGISTRY}/spt-scanners:${TAG}" run-secrets || secrets_status=$?
 case "${secrets_status}" in
     0)  echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Secrets: clean" ;;
     10) echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Secrets: found. See ${ARTIFACTS}/secrets/job-report.json" ;;
@@ -72,7 +73,9 @@ _run spt-codeql \
     || true
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: sbom"
-_run spt-sbom -e SBOM_FORMAT=cyclonedx-json || true
+# Its own folder, as for the secrets: it runs as you, and the stages around it as uid 1001.
+mkdir -p "${ARTIFACTS}/sbom"
+ARTIFACTS="${ARTIFACTS}/sbom" COMMAND=run-sbom _run spt-scanners --user "$(id -u):$(id -g)" -e SBOM_FORMAT=cyclonedx-json || true
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: c-cpp-analysis"
 _run spt-c-cpp-analysis || true
