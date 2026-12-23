@@ -73,6 +73,8 @@ REFUSED = {
     "REVISION_NOT_FOUND": "the program has no such saved revision",
     "SERVER_NOT_FOUND": "the host name of the Ghidra Server cannot be resolved",
 }
+LOG_EXISTS = "--backend-log already exists; use a new name"
+LOG_UNWRITABLE = "--backend-log cannot be created"
 STOP_GRACE_SECONDS = 300
 MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024
 CHECK_BEAT_RECORDS = 1024
@@ -646,9 +648,10 @@ def run(args) -> dict:
     settings = server_settings() if selection else None
     output = args.output
     _check_output(output, args.resume)
-    if args.backend_log is not None:
-        # Before the export directory exists, so a name that cannot be used leaves nothing.
-        _new_log(args.backend_log)
+    if args.backend_log is not None and not args.resume:
+        # Before the export directory exists, so a name that cannot be used leaves nothing. The copy makes the file.
+        require(not os.path.lexists(args.backend_log), "TARGET_EXISTS", LOG_EXISTS)
+        require(os.access(args.backend_log.parent, os.W_OK | os.X_OK), "OUTPUT_UNWRITABLE", LOG_UNWRITABLE)
     started = time.monotonic()
     run_started = _now()
     options = {
@@ -732,16 +735,6 @@ def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: P
     return outcome[1] == "true"
 
 
-def _new_log(path: Path) -> Path:
-    try:
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
-    except FileExistsError:
-        raise ExportError("TARGET_EXISTS", "--backend-log already exists; use a new name") from None
-    except OSError:
-        raise ExportError("OUTPUT_UNWRITABLE", "--backend-log cannot be created") from None
-    return path
-
-
 def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, output: Path, run_started: str,
                       started: float) -> None:
     """Copy the saved revision into the project of this export. Only this launch gets the login."""
@@ -758,7 +751,13 @@ def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, o
                "-preScript", COPY_SCRIPT.name, str(properties)]
     heartbeat(output, "copy", run_started, started)
     # The log of this launch can name the server and the account, so it is kept only where the caller asks.
-    log = args.backend_log or _new_log(root / "copy.log")
+    log = args.backend_log or root / "copy.log"
+    try:
+        os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+    except FileExistsError:
+        raise ExportError("TARGET_EXISTS", LOG_EXISTS) from None
+    except OSError:
+        raise ExportError("OUTPUT_UNWRITABLE", LOG_UNWRITABLE) from None
     code = _run_ghidra(command, env, root, log, output=output, phase="copy", run_started=run_started,
                        started=started, heartbeat_seconds=args.heartbeat_seconds,
                        hard_deadline=time.monotonic() + COPY_SECONDS,
