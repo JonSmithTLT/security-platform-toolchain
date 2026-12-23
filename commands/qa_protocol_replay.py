@@ -51,6 +51,8 @@ MAX_NESTING = 20
 # How long the target may take to close the connection after an answer, or a silence, before some messages of the case are
 # sent (Plan.waits).
 CLOSE_AFTER_SECONDS = 0.05
+# How often an attempt waits for that, counted from the end: a line of the log can stand for thousands of cases.
+CLOSE_WAITS = 20
 # How many targets without traffic are tried when the log of one could not be read.
 UNREAD_CONTROLS = 3
 # How much longer than the attempts a target without traffic is watched.
@@ -226,8 +228,8 @@ def _read_before(before: bool, frame: record.Frame) -> bool:
 
 
 def _waits(frames: Iterator[record.Frame]) -> frozenset[int]:
-    """Before which messages of a case to wait for a close: on each connection the first and the last one that came after a
-    read. A close that comes between them is seen before the last one at the latest, and then at least that one is counted.
+    """Before which messages of the case, or cases, to wait for a close: on each connection the first and the last one that came
+    after a read. A close between them is seen before the last one at the latest, and then at least that one is counted.
     Messages that were sent without a read between them are not held apart, because the failure can depend on that."""
     ends: dict[int, tuple[int, int]] = {}
     read = True
@@ -235,7 +237,7 @@ def _waits(frames: Iterator[record.Frame]) -> frozenset[int]:
         if frame.kind == record.SEND and read:
             ends[frame.conn] = (ends.get(frame.conn, (frame.seq, 0))[0], frame.seq)
         read = _read_before(read, frame)
-    return frozenset(seq for both in ends.values() for seq in both)
+    return frozenset(sorted({seq for both in ends.values() for seq in both})[-CLOSE_WAITS:])
 
 
 class Plan:
@@ -293,7 +295,7 @@ class Plan:
             raise NotReplayableError("its connection was not a TCP one")
         # SPT's own requests, to a target that was replaced within the case, are sent again but are no part of it.
         own = [frame for frame in self.frames("case") if frame.seq >= self.first and frame.traffic != record.PROBE]
-        self.waits = _waits(iter(own))
+        self.waits = _waits(frame for frame in self.frames("case") if frame.traffic != record.PROBE)
         self.is_check = not self.rule.startswith("target-")
         if self.is_check and not any(frame.kind in (record.RECV, record.IO_ERROR) for frame in own):
             raise NotReplayableError("its case has no recorded answer to compare with")
