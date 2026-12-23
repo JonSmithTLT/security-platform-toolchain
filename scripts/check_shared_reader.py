@@ -70,6 +70,12 @@ def main():
     foreign = ask(clients[0], handles[1])
     assert foreign["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}, foreign
     print("PASS two clients at once, each with its own program")
+    # This tool has its programs in another place than the others.
+    function = ask(clients[0], handles[0])["records"][0]["rows"][0]
+    result = clients[0]("at_address", modules=[{"name": "it", "program_id": handles[0]}],
+                        frames=[{"module": "it", "address": f"0x{function['id'].removeprefix('function:')}"}])
+    assert result["status"] == "ok" and result["records"][0]["rows"][0]["id"] == function["id"], result
+    print("PASS an address of a program")
 
     def processes(text):
         rows = run("docker", "top", args.container, "-eo", "pid,args").splitlines()[1:]

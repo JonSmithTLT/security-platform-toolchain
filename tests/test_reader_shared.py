@@ -352,6 +352,48 @@ def test_a_wrong_call_changes_nothing():
     running(work)
 
 
+# The arguments that each research tool needs besides its programs.
+NEEDED = {"at_address": {"frames": [{"offset": "1000"}]}, "read_function": {"functions": ["main"]},
+          "calls": {"function": "main", "direction": "callers"},
+          "references": {"target": "main"}, "find_string": {"query": "north"}, "find_field": {"query": "a"}, "find_type": {"query": "a"},
+          "find_number": {"value": "5"}, "read_data": {"target": "main"}, "field_accesses": {"function": "main"}}
+
+
+@pytest.mark.parametrize("tool", list(research.TOOLS))
+def test_every_research_tool_reaches_the_programs_that_it_names(tool, monkeypatch):
+    seen = []
+
+    async def run(call, **arguments):
+        seen.append(arguments)
+        raise ReaderError("BUSY")
+    monkeypatch.setitem(research.TOOLS, tool, research.TOOLS[tool]._replace(run=run))
+
+    def named(*handles):
+        inputs = research.TOOLS[tool].inputs
+        return {**NEEDED.get(tool, {}), **(
+            {"modules": [{"name": f"m{at}", "program_id": handle} for at, handle in enumerate(handles)]} if "modules" in inputs else
+            {"program_ids": list(dict.fromkeys(handles))} if "program_ids" in inputs else {"program_id": handles[0]})}
+
+    async def work(room):
+        mine, other = await room.open("a", "/v1/a"), await room.open("b", "/v1/b")
+        assert code(await room.ask("a", tool, **named(other, mine))) == "UNKNOWN_PROGRAM" and not seen
+        assert code(await room.ask("a", tool, **named(mine, mine))) == "BUSY"
+        assert seen == [named(mine, mine)]
+    running(work)
+
+
+def test_a_mistake_in_the_server_is_an_answer_too(monkeypatch, capsys):
+    async def work(room):
+        handle = await room.open("a", "/v1/a")
+        with monkeypatch.context() as patch:
+            patch.setattr(shared, "_programs", lambda arguments: arguments["nothing"])
+            result = await room.ask("a", "find_sample", program_ids=[handle], text="north")
+            assert result["error"] == {"code": "INCONSISTENT_RESULT", "reason": "validation_failed", "session": "open"}
+        assert (await room.find("a", handle))["status"] == "ok"
+        assert "find_sample failed: KeyError" in capsys.readouterr().err
+    running(work)
+
+
 def test_a_dead_ghidra_is_noticed_without_an_open_program():
     async def work(room):
         assert (await room.ask("a", "repositories"))["status"] == "ok"
