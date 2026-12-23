@@ -214,3 +214,15 @@ def test_diagnostic_output(capsys):
     assert service.report_failure("read", "SESSION_FAILED") == 1
     failure = json.loads(capsys.readouterr().out)
     assert failure["tool"] == "functions" and failure["records"] == [] and failure["page"] is None
+
+
+def test_a_killed_upstream_asks_nothing_more():
+    """A bridge that hangs would otherwise hold up each step of the end of a session for a minute."""
+    class Client:
+        async def call_tool(self, name, arguments):
+            raise AssertionError(name)
+
+    upstream = transport.Upstream(Client(), None)
+    upstream.kill()
+    with pytest.raises(ConnectionResetError):
+        asyncio.run(upstream.call("close_project"))

@@ -14,6 +14,7 @@ on:
       - catalog/versions/ghidra-reader.json
       - commands/ghidra_reader/**
       - commands/listing_client.py
+      - commands/mcp_http.py
       - commands/saved_changes.py
       - commands/saved_search.files
       - commands/saved_search.py
@@ -31,6 +32,8 @@ on:
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
       - images/base/Dockerfile.rocky8
+      - mcp-servers/compose.yml
+      - scripts/check_shared_reader.py
       - images/ghidra-mcp/Dockerfile.reader
       - requirements/ghidra/cp311/**
       - schemas/artifact-manifest.schema.json
