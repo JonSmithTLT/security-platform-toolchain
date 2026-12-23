@@ -683,6 +683,27 @@ def test_append_heartbeat_and_symlink_rejection(tmp_path):
     assert exc.value.code == "SYMLINK_REJECTED"
 
 
+def test_a_new_campaign_makes_its_state_dir_and_a_resume_does_not(tmp_path):
+    state = tmp_path / "state"
+    with pytest.raises(qa_tools.QAToolError, match="--resume needs an existing one") as caught:
+        qa_tools.prepare_state_dir(state, resume=True)
+    assert caught.value.code == "STATE_DIR_INVALID" and not state.exists()
+    qa_tools.prepare_state_dir(state, resume=False)
+    assert state.is_dir() and state.stat().st_mode & 0o777 == 0o700
+    (state / "kept").touch()
+    for resume in (True, False):
+        qa_tools.prepare_state_dir(state, resume=resume)
+    assert (state / "kept").exists()
+    (tmp_path / "file").touch()
+    (tmp_path / "link").symlink_to(state)
+    (tmp_path / "dangling").symlink_to(tmp_path / "nothing")
+    for wrong in ("file", "link", "dangling", "no-parent/state"):
+        with pytest.raises(qa_tools.QAToolError) as caught:
+            qa_tools.prepare_state_dir(tmp_path / wrong, resume=False)
+        assert caught.value.code == "STATE_DIR_INVALID"
+    assert not (tmp_path / "nothing").exists() and not (tmp_path / "no-parent").exists()
+
+
 def test_resume_requires_state_dir_and_rejects_mismatch(tmp_path):
     target = tmp_path / "fake_target"
     target.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")

@@ -1423,10 +1423,10 @@ def _validate_run_args(args: argparse.Namespace) -> None:
         raise qa_tools.QAToolError("BAD_HEARTBEAT_INTERVAL", "--heartbeat-interval must be >= 0.5")
     if args.resume and args.state_dir is None:
         raise qa_tools.QAToolError("RESUME_REQUIRES_STATE_DIR", "--resume requires --state-dir")
-    if args.state_dir is not None and (args.state_dir.is_symlink() or not args.state_dir.is_dir()):
-        raise qa_tools.QAToolError("STATE_DIR_INVALID", f"--state-dir must be an existing directory: {args.state_dir}")
     if args.heartbeat_file is not None and args.heartbeat_file.is_symlink():
         raise qa_tools.QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {args.heartbeat_file}")
+    if args.state_dir is not None:
+        qa_tools.prepare_state_dir(args.state_dir, resume=args.resume)
 
 
 class _JobHeartbeat:

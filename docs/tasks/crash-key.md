@@ -41,6 +41,10 @@ kind, top frame, source line and crash key.
 - A line such as `script.lua:3: runtime error: ...`, which some interpreters print, is not a report. UBSan's line counts
   if it has words that UBSan uses, or a stack or UBSan's `SUMMARY` line after it. `limitations` gives the number of
   lines that were not counted. AddressSanitizer's note that it `failed to allocate` memory is not a report either.
+- **Refused allocations.** ASan stops the program when it asks for more memory than ASan can give, for example because
+  an input holds a huge length. Without ASan, `malloc()` mostly returns `NULL` there, and the program may handle that.
+  To fuzz past it, set `allocator_may_return_null=1` in the program with `__asan_default_options()`. GCC 8 does not say
+  how much was asked for: `crash_type` and `kind` are then `allocation-refused`.
 
 ## The crash key
 
@@ -88,6 +92,7 @@ One bug can get two keys when:
 - one index is just past the end of an array in one run and far past it in another: `out-of-bounds` and `bad-access`;
 - the stack overflows and one log is from gdb. ASan says `stack-exhaustion`, gdb only `bad-access`. In a cycle of more
   than three functions the key from gdb also depends on the function that ran last;
+- the program asked for too much memory, and one log is from GCC 8 and one from clang or a newer GCC;
 - one log is from GCC 8 and one from clang, and the stack has a lambda, a nested template, or an exception that left a
   `noexcept` function;
 - GCC 8 builds the program once with `-g` and once without, and the stack has a lambda or a class in an anonymous
