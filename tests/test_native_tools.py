@@ -67,7 +67,9 @@ def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
     assert find("src/c.c", "/elsewhere/project", "obj/c.gcda") == "src/c.c"
     (tmp_path.parent / "elsewhere").mkdir()
     assert find("src/c.c", str(tmp_path.parent / "elsewhere"), "obj/c.gcda") == "src/c.c"
-    assert find("c.c", "/elsewhere/project/lib", "obj/c.gcda") == "lib/c.c"
+    assert find("x.c", "/elsewhere/project/lib/deep", "obj/x.gcda") == "lib/deep/x.c"
+    # lib/c.c and c.c both fit, whether the project or only its folder is called lib.
+    assert find("c.c", "/elsewhere/lib", "obj/c.gcda") is None
     assert find("src/c.c", ".", "obj/c.gcda") == "src/c.c"  # -ffile-prefix-map
     # GCC 8 does not: a separate object folder, a recursive make, and a build folder with ../ paths.
     assert find("src/c.c", None, "obj/c.gcda") == "src/c.c"
@@ -76,7 +78,9 @@ def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
     assert find("gone.c", None, "build/c.gcda") is None
     # A nearer file that is too short is another one.
     (tmp_path / "c.c").write_text("int x;\n" * 9)
-    assert native_tools._find_covered_source("c.c", None, tmp_path / "lib/c.gcda", tmp_path, 9) == tmp_path / "c.c"
+    for directory in (None, "/elsewhere/lib"):
+        found = native_tools._find_covered_source("c.c", directory, tmp_path / "lib/c.gcda", tmp_path, 9)
+        assert found == tmp_path / "c.c"
     assert find("outside.c", None, "build/c.gcda") is None
 
 
@@ -93,14 +97,35 @@ def test_only_a_compile_database_of_this_project_is_used(tmp_path):
         return json.dumps([{"directory": str(directory), "file": str(file), "arguments": ["cc", str(file)]}])
 
     assert native_tools._find_compile_commands(tmp_path, None) == (None, "missing")
-    assert find("[]") == (None, "empty")
+    assert find("[]") == find("") == (None, "empty")
     assert find(rows(tmp_path, "/etc/passwd")) == (None, "other_paths")
     assert find(rows("/elsewhere", "a.c")) == (None, "other_paths")
     assert find(rows(tmp_path, "a.c"), "out") == ("out", "present")
     assert find(rows("/", tmp_path / "a.c")) == (".", "present")
     # clang-tidy also reads these.
     assert find("\ufeff" + rows(tmp_path, "a.c")) == (".", "present")
+    assert find(rows(tmp_path, "a.c")[:-1] + ",]") == ("out", "present")
+    (tmp_path / "out/compile_commands.json").unlink()
     assert find(rows(tmp_path, "a.c")[:-1] + ",]") == (".", "present")
+
+
+def test_a_compile_database_that_clang_tidy_cannot_read_fails(tmp_path, monkeypatch):
+    (tmp_path / "a.c").write_text("int a;\n")
+    (tmp_path / "compile_commands.json").write_text("<<<<<<< HEAD\n[]\n")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "cppcheck":
+            path = next(arg for arg in cmd if arg.startswith("--output-file=")).partition("=")[2]
+            Path(path).write_text('<results version="2"><errors/></results>')
+        else:
+            kwargs["stdout"].write("Error while trying to load a compilation database:\nRunning without flags.\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match="cannot read compile_commands.json"):
+        native_tools.run_source_analysis(tmp_path, None, tmp_path / "raw", io.StringIO())
+    summary = json.loads((tmp_path / "raw/analysis-summary.json").read_text())
+    assert (summary["clang_tidy"], summary["completeness"]) == ("bad_compile_commands", "partial")
 
 
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a user who is not root")

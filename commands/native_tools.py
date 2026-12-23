@@ -215,21 +215,24 @@ def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> tu
         candidates = [compile_db_dir / "compile_commands.json"]
     else:
         candidates = [source_root / "compile_commands.json", *sorted(source_root.rglob("compile_commands.json"))]
-    state = "missing"
+    state, unclear = "missing", None
     for path in candidates:
         if path.is_file() and not path.is_symlink():
             entries = _read_compile_commands(path)
-            if entries is None or any(_is_below(source_root, path.parent, entry) for entry in entries):
+            if entries is None:
+                unclear = unclear or path.parent
+            elif any(_is_below(source_root, path.parent, entry) for entry in entries):
                 return path.parent, "present"
-            if state != "other_paths":
+            elif state != "other_paths":
                 state = "other_paths" if entries else "empty"
-    return None, state
+    return (unclear, "present") if unclear else (None, state)
 
 
 def _read_compile_commands(path: Path) -> list[dict] | None:
     """Read a compile database. None means that only clang-tidy can judge it: it accepts more than JSON."""
     try:
-        entries = json.loads(path.read_text(encoding="utf-8-sig", errors="surrogateescape"))
+        text = path.read_text(encoding="utf-8-sig", errors="surrogateescape")
+        entries = json.loads(text) if text.strip() else []
     except ValueError:
         return None
     if not isinstance(entries, list) or not all(isinstance(entry, dict) and isinstance(entry.get("file"), str)
@@ -362,6 +365,10 @@ def run_source_analysis(
             clang_tidy_status = "ran" if tidy_proc.returncode == 0 else f"exit_{tidy_proc.returncode}"
             tidy_text = clang_tidy_txt.read_text(encoding="utf-8", errors="replace")
             clang_tidy_count = _count_clang_tidy_diagnostics(tidy_text)
+            if "Error while trying to load a compilation database" in tidy_text:
+                # clang-tidy then goes on without any flags and exits 0.
+                clang_tidy_status = "bad_compile_commands"
+                completeness = "partial"
             _echo_bounded(clang_tidy_txt, log)
             if tidy_proc.returncode != 0:
                 completeness = "partial"
@@ -388,6 +395,8 @@ def run_source_analysis(
         raise AnalysisIncompleteError(
             f"{reason}; pass --allow-missing-compile-commands for cppcheck-only analysis"
         )
+    if clang_tidy_status == "bad_compile_commands":
+        raise ValueError("clang-tidy cannot read compile_commands.json")
     if clang_tidy_exit is not None and clang_tidy_exit != 0:
         raise ValueError(f"clang-tidy failed with exit code {clang_tidy_exit}")
     return summary, findings
@@ -435,11 +444,14 @@ def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Pat
             return Path(directory, name).resolve()
         if os.path.isdir(directory) and Path(directory).resolve().is_relative_to(root):
             return None
-        # The project may have moved since. Then the end of the recorded folder is still the same.
+        # The project has moved since. The end of the recorded folder may still be the same, or the object is
+        # near its source. When several files fit, none is taken: a missing file shows, a wrong count does not.
         parts = Path(directory).parts[1:]
-        for start in range(len(parts)):
-            if os.path.isfile(root.joinpath(*parts[start:], name)):
-                return root.joinpath(*parts[start:], name).resolve()
+        folders = [root.joinpath(*parts[start:]) for start in range(len(parts) + 1)]
+        folders += [folder for folder in gcda.resolve().parents if folder.is_relative_to(root)]
+        fitting = {(folder / name).resolve() for folder in folders
+                   if os.path.isfile(folder / name) and _may_have_line(folder / name, last_line)}
+        return fitting.pop() if len(fitting) == 1 else None
     # GCC 8 does not record where it ran. Make usually runs it in the object's folder or in one above it.
     for folder in gcda.resolve().parents:
         if not folder.is_relative_to(root):
@@ -567,9 +579,20 @@ def _write_cobertura(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
 def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, log) -> dict:
     raw_dir.mkdir(parents=True, exist_ok=True)
     not_read: list[OSError] = []
-    gcda_files = [p for p in _walk_files(search_root, not_read.append) if p.suffix == ".gcda" and p.is_file() and not p.is_symlink()]
+    gcda_files = []
+    for path in _walk_files(search_root, not_read.append):
+        if path.suffix == ".gcda":
+            try:
+                if stat.S_ISREG(path.lstat().st_mode):
+                    gcda_files.append(path)
+            except OSError as error:  # Its folder can be listed but not entered.
+                not_read.append(error)
+    for error in not_read:
+        print(f"cannot read {error.filename}: {error.strerror}", file=log, flush=True)
     if not gcda_files:
-        raise CoverageMissingError("no .gcda coverage measurements found; enable --coverage instrumentation")
+        reason = f"; cannot read {not_read[0].filename}" if not_read else ""
+        raise CoverageMissingError(
+            f"no .gcda coverage measurements found; enable --coverage instrumentation{reason}")
 
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     aggregated: dict[str, dict[int, int]] = {}
@@ -626,8 +649,6 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
     if failed_count > 0:
         raise CoverageMissingError(f"gcov failed for {failed_count} of {len(gcda_files)} .gcda files")
 
-    for error in not_read:
-        print(f"cannot read {error.filename}: {error.strerror}", file=log, flush=True)
     if not_found:
         print(f"no source file for the counts of: {', '.join(sorted(not_found))}", file=log, flush=True)
 

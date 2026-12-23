@@ -239,7 +239,7 @@ def execute_preset(args, raw, log, report, result):
             report["analysis"] = result["analysis"] = summary
             report["completeness"] = result["completeness"] = summary["completeness"]
             result["findings"] = findings
-    report.update(status="success", message="build and tests passed")
+    report.update(status="success", message="build and tests passed" + coverage_gaps(report.get("coverage", {})))
 
 
 def execute_analyze_source(args, raw, log, report, result):
@@ -261,6 +261,12 @@ def execute_analyze_source(args, raw, log, report, result):
     report.update(status="success", exit_code=0, message="source analysis completed")
 
 
+def coverage_gaps(cov):
+    """Return the end of the message about what the coverage lacks."""
+    return "".join(f"; {name.replace('_', ' ')}: {cov[name]}"
+                   for name in ("sources_not_found", "folders_not_read") if cov.get(name))
+
+
 def execute_collect_coverage(args, raw, log, report, result):
     _check_rocky8(report, raw)
     report["stage"] = "coverage"
@@ -273,9 +279,7 @@ def execute_collect_coverage(args, raw, log, report, result):
         raise ValueError("--coverage-root must be an existing directory")
     cov = native_tools.collect_gcov_coverage(target, WORKSPACE, raw, log)
     report["coverage"] = result["coverage"] = cov
-    gaps = "".join(f"; {name.replace('_', ' ')}: {cov[name]}"
-                   for name in ("sources_not_found", "folders_not_read") if cov[name])
-    report.update(status="success", exit_code=0, message="coverage collected" + gaps)
+    report.update(status="success", exit_code=0, message="coverage collected" + coverage_gaps(cov))
 
 
 def execute_package_fixture(args, raw, normalized, log, report, result):

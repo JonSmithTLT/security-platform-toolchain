@@ -357,7 +357,7 @@ They replace the retired Ubuntu images `c-cpp-analysis`, `coverage-tools` and
   return incomplete data.
 - A source named by a relative path, as most Makefiles do, is looked up in the
   folder where the compiler ran, also when the project is now mounted at
-  another path. GCC 8.5 does not record that folder. Then the `.gcda` file's
+  another path. If several files then fit, none is counted. GCC 8.5 does not record that folder. Then the `.gcda` file's
   folder is tried first and then each one above it. If two of
   them hold a file of that name, the nearest that is long enough counts.
 - Sources that are gone or were built at another path are left out. The report
