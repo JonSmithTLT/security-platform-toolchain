@@ -41,27 +41,43 @@ def _int_extremes(width_bits: int, signed: bool) -> list[int]:
 def _extremes_for(element: Any) -> list[tuple[int, Any]]:
     """The (index, value) extreme mutations to try first for one field, or [] if SPT does not classify it.
 
-    The value is whatever the field's ``encode`` expects: raw bytes for the helpers, a ``str`` for ``String``, an
-    ``int`` for the integer family. The index only names the case for humans.
+    The ``index`` of each pair MUST be the value's own position in the field's boofuzz mutation library, because
+    boofuzz names a test case ``field:[name index]`` by that position and the hang tracker keys on it: if the first
+    pass gave a value a different index than the ordinary run, a hang blamed on the first-pass case would skip an
+    unrelated ordinary case. The value is whatever the field's ``encode`` expects.
     """
-    from boofuzz.primitives import String
-
-    try:  # the integer family: s_byte / s_word / s_dword / s_qword and s_size all render through BitField
+    try:  # the integer family: s_byte / s_word / s_dword / s_qword render through BitField
         from boofuzz.primitives.bit_field import BitField
     except Exception:  # pragma: no cover - defensive, the import path is stable in 0.4.2
         BitField = None  # type: ignore[assignment]
 
     if fields.is_bounded(element):
+        # The helper lists its extremes first, so the first N mutations ARE the extremes, at indices 0..N-1 --
+        # the same indices boofuzz will give them.
         return list(enumerate(itertools.islice(element.mutations(None), element.extreme_count())))
-    if isinstance(element, String):
-        return [(0, ""), (1, "A" * 4096)]
     if BitField is not None and isinstance(element, BitField):
-        width = getattr(element, "width", None)
+        width = getattr(element, "width", None)  # boofuzz BitField.width is in bits
         if not width:
             return []
         signed = bool(getattr(element, "signed", False))
-        return list(enumerate(_int_extremes(width, signed)))
+        return _library_indices(element, _int_extremes(width, signed))
+    # A plain String is deliberately not forced first: its library is huge, its one long value is a megabyte, and
+    # its empty value already sits near the front of boofuzz's order. For text extremes-first, use ctx.text.
     return []
+
+
+def _library_indices(element: Any, wanted: list[Any]) -> list[tuple[int, Any]]:
+    """Map each wanted value to its position in the field's own boofuzz mutation library, dropping any the library
+    does not contain, so the first-pass index matches the ordinary run's for the same value."""
+    default = getattr(element, "_default_value", 0)
+    library = list(element.mutations(default))
+    out: list[tuple[int, Any]] = []
+    for value in wanted:
+        try:
+            out.append((library.index(value), value))
+        except ValueError:
+            continue
+    return out
 
 
 def _fields_of(node: Any) -> Iterator[Any]:
@@ -84,6 +100,9 @@ def _first_pass(session: Any) -> Iterator[Any]:
     from boofuzz.mutation import Mutation
     from boofuzz.mutation_context import MutationContext
 
+    # Iterating _iterate_protocol_message_paths also sets session.fuzz_node to the path's last node as a side
+    # effect, and _main_fuzz_loop renders/transmits through session.fuzz_node. Because this generator yields inside
+    # that same iteration, fuzz_node is already the right node when each MutationContext is consumed.
     for path in session._iterate_protocol_message_paths():
         # boofuzz reuses one list object for ``path`` across its backtracking walk, so capture a stable copy
         # for each MutationContext rather than the live reference that will be emptied as the walk unwinds.

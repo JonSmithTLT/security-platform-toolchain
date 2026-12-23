@@ -33,7 +33,7 @@ try:
     from boofuzz.blocks import Size
     from boofuzz.fuzzable import Fuzzable
     from boofuzz.primitives import String
-except Exception:  # pragma: no cover - only the offline fakes lack these
+except ImportError:  # pragma: no cover - only the offline fakes lack these; a real boofuzz must import cleanly
     blocks = None  # type: ignore[assignment]
     Fuzzable = object  # type: ignore[assignment,misc]
 
@@ -45,6 +45,11 @@ except Exception:  # pragma: no cover - only the offline fakes lack these
 # The marker SPT looks for. A primitive that carries it is length-aware and lists its own extreme values, so the
 # boundary first pass asks it which of its mutations are the extremes instead of guessing.
 BOUNDED_ATTR = "spt_bounded"
+
+# The most content bytes a single mutation ever materialises. The length *prefix* can still declare a value far
+# larger than this (the oversized-length / mismatch case), but we never allocate gigabytes of content: a field
+# with a 4-byte length prefix could otherwise ask for ~4 GiB. 64 KiB is plenty to exercise a "very long" value.
+_CONTENT_CAP = 65535
 
 # How many non-UTF-8 / format-string boundary values every text field tries.
 _TEXT_BOUNDARIES = (
@@ -76,24 +81,28 @@ class BoundedText(Fuzzable):
 
     def __init__(self, name: str, valid: Any = b"", *, length_bytes: int = 2, endian: str = ">",
                  deep: bool = True, fuzzable: bool = True) -> None:
+        if endian not in (">", "<"):
+            raise ValueError(f"endian must be '>' (big) or '<' (little), not {endian!r}")
         self.length_bytes = length_bytes
         self.endian = endian
         self.valid = _to_bytes(valid)
         self.deep = deep
-        self.max_content = (1 << (8 * length_bytes)) - 1
+        self.max_content = (1 << (8 * length_bytes)) - 1          # the largest length the prefix can declare
+        self.content_cap = min(self.max_content, _CONTENT_CAP)    # the most content bytes we ever materialise
+        self._num_cache: int | None = None
         super().__init__(name=name, default_value=self._framed(self.valid), fuzzable=fuzzable)
 
     def _len(self, n: int) -> bytes:
         return n.to_bytes(self.length_bytes, "big" if self.endian == ">" else "little")
 
     def _framed(self, content: bytes) -> bytes:
-        content = content[: self.max_content]
+        content = content[: self.content_cap]
         return self._len(len(content)) + content
 
     def _extremes(self) -> Iterator[bytes]:
         yield self._len(0)                                   # empty
-        yield self._framed(b"A" * self.max_content)          # longest content the length can hold
-        yield self._len(self.max_content) + b"AAAA"          # length says max, content is tiny (mismatch)
+        yield self._framed(b"A" * self.content_cap)          # the longest content we send (capped, see _CONTENT_CAP)
+        yield self._len(self.max_content) + b"AAAA"          # length says the max it can, content is tiny (mismatch)
         yield self._len(8)                                   # length says 8, no content (truncated)
         for boundary in _TEXT_BOUNDARIES:
             yield self._framed(boundary)
@@ -105,7 +114,7 @@ class BoundedText(Fuzzable):
         for value in String(name="_spt_tmp", default_value="").mutations(""):
             if callable(value):
                 continue
-            raw = _to_bytes(value)[: self.max_content]
+            raw = _to_bytes(value)[: self.content_cap]
             if raw in seen:
                 continue
             seen.add(raw)
@@ -116,11 +125,18 @@ class BoundedText(Fuzzable):
         yield from self._library()
 
     def num_mutations(self, default_value: Any = None) -> int:  # noqa: ARG002
-        return sum(1 for _ in self.mutations(None))
+        # boofuzz calls this once per test case, so compute the (constant) total once and cache it, rather than
+        # re-exhausting the string library and re-building the long value every case.
+        if self._num_cache is None:
+            self._num_cache = self.extreme_count() + sum(1 for _ in self._library())
+        return self._num_cache
+
+    # The extreme set is a fixed shape: empty, longest, mismatch, truncated, then the non-text boundaries.
+    _EXTREME_COUNT = 4 + len(_TEXT_BOUNDARIES)
 
     def extreme_count(self) -> int:
         """How many leading mutations are the boundary values (used by the first pass)."""
-        return sum(1 for _ in self._extremes())
+        return self._EXTREME_COUNT
 
 
 setattr(BoundedText, BOUNDED_ATTR, True)
@@ -133,6 +149,8 @@ class BoundedInt(Fuzzable):
 
     def __init__(self, name: str, width: int, valid: int = 0, *, signed: bool = False, endian: str = ">",
                  fuzzable: bool = True) -> None:
+        if endian not in (">", "<"):
+            raise ValueError(f"endian must be '>' (big) or '<' (little), not {endian!r}")
         self.width = width
         self.signed = signed
         self.endian = endian

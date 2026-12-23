@@ -201,3 +201,55 @@ def test_first_pass_advances_total_mutant_index_once_per_case():
 def test_count_is_stable_across_calls():
     session = _publish_campaign()
     assert boundary.count(session) == boundary.count(session)
+
+
+# --------------------------------------------------------------------------------------------------
+# Review fixes: content cap, cached counts, plain-field index namespace
+# --------------------------------------------------------------------------------------------------
+
+
+def test_bounded_text_caps_materialised_content_for_a_large_length_prefix():
+    # A 4-byte length prefix must not allocate ~4 GiB: the content we send is capped, while the oversized-length
+    # mismatch case still *declares* the full range the prefix can hold.
+    field = fields.BoundedText("data", b"x", length_bytes=4)
+    extremes = list(field.mutations(None))[: field.extreme_count()]
+    longest = extremes[1]
+    assert len(longest) - 4 <= fields._CONTENT_CAP  # content (minus the 4-byte prefix) is capped
+    mismatch = extremes[2]
+    assert int.from_bytes(mismatch[:4], "big") == field.max_content == (1 << 32) - 1
+    assert len(mismatch) - 4 < 16  # declares the max length but sends only a few bytes
+
+
+def test_bounded_text_num_mutations_is_cached():
+    field = fields.BoundedText("t", b"x", length_bytes=2)
+    first = field.num_mutations()
+    assert field._num_cache == first
+    assert field.num_mutations() == first
+    assert field.extreme_count() == fields.BoundedText._EXTREME_COUNT
+
+
+def test_bounded_rejects_a_bad_endian():
+    with pytest.raises(ValueError):
+        fields.BoundedText("t", b"x", endian="big")
+    with pytest.raises(ValueError):
+        fields.BoundedInt("n", 2, endian="!")
+
+
+def test_plain_integer_first_pass_indices_match_boofuzz_library_order():
+    from boofuzz.primitives.bit_field import BitField
+
+    field = BitField(name="w", width=16, default_value=0)
+    library = list(field.mutations(0))
+    pairs = boundary._extremes_for(field)
+    assert pairs, "a plain integer field should contribute boundary cases"
+    for index, value in pairs:
+        assert library[index] == value, f"first-pass index {index} must name value {value} in boofuzz's library"
+    # 0 and the maximum must be among the extremes tried first.
+    values = [v for _, v in pairs]
+    assert 0 in values and 65535 in values
+
+
+def test_plain_string_is_not_forced_first():
+    from boofuzz.primitives import String
+
+    assert boundary._extremes_for(String(name="s", default_value="x")) == []

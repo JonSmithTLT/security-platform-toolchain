@@ -1082,9 +1082,9 @@ def run_session_child(args: argparse.Namespace) -> int:
                     f"length-prefixed field {name!r} uses s_size + s_string, so it misses the empty, oversized "
                     f"and length/content-mismatch cases; use ctx.text(...) for boundary coverage" for name in unhelpered)
                 for name in unhelpered:
-                    print(f"warning: length-prefixed field {name!r} uses s_size + s_string, so it misses the empty, "
-                          f"oversized and length/content-mismatch cases; use ctx.text(...) for boundary coverage",
-                          file=sys.stderr, flush=True)
+                    print(f"CAMPAIGN WARNING: length-prefixed field {name!r} uses s_size + s_string, so it misses "
+                          f"the empty, oversized and length/content-mismatch cases; use ctx.text(...) for boundary "
+                          f"coverage", file=sys.stderr, flush=True)
             if checks and args.target_container is None:
                 summary["state_checks"] = {"active": False, "messages_untried": 0, "checks": {}}
             elif args.target_container is not None:
