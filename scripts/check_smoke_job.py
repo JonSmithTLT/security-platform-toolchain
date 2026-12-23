@@ -37,7 +37,7 @@ def expect(report, **fields):
 
 
 # These fixtures deliberately produce failed jobs.
-EXPECTED_FAILURES = ("secrets", "osv-scanner", "image-scanner")
+EXPECTED_FAILURES = ("secrets", "osv-scanner", "image-scanner", "fuzz-libfuzzer")
 # These wrappers exit 10 on findings, and their fixtures have findings.
 FINDINGS_EXIT = ("secrets", "osv-scanner", "image-scanner")
 
@@ -92,6 +92,19 @@ def check_fixture(name, root, report):
                 "missing fixture inputs from inventory")
         expect(impact, mode="inventory", changed_file_count=len(names))
         expect(report, mode="inventory", changed_file_count=len(names))
+    elif name == "fuzz-libfuzzer":
+        # The harness aborts on input that starts with CRSH, and libFuzzer stops at its first crash.
+        expect(report, engine="libfuzzer", crash_count=1, hang_count=0)
+        crash, = read(root / "results/fuzzing/normalized/crashes.json")["crashes"]
+        expect(crash, engine="libfuzzer", kind="crash")
+        saved = root / "results/fuzzing/evidence/crashes" / Path(crash["path"]).name
+        require(saved.read_bytes().startswith(b"CRSH"), "the saved input does not reach the planted crash")
+    elif name == "yara":
+        # Each rule file has one rule that matches the sample.
+        result = read(root / "results/yara/tool-result.json")
+        rules = {finding["rule_id"] for finding in result["findings"]}
+        require(rules == {"DemoSecretString", "DemoPrivateKey"}, "missing a match from one of the rule files")
+        expect(report, finding_count=len(result["findings"]))
     elif name == "eval-runner":
         expect(report, pass_count=1, fail_count=0)
         evaluation = read(root / "results/eval-runner/raw/eval-results.json")

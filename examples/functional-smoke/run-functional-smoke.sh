@@ -230,6 +230,16 @@ rule DemoSecretString {
         $s
 }
 YARA
+# A second file, in a subfolder: the scan must use every rule file.
+mkdir -p "${OUT_DIR}/rules/more"
+cat > "${OUT_DIR}/rules/more/key.yara" <<'YARA'
+rule DemoPrivateKey {
+    strings:
+        $s = "BEGIN RSA PRIVATE KEY"
+    condition:
+        $s
+}
+YARA
 
 mkdir -p "${OUT_DIR}/intel"
 cat > "${OUT_DIR}/intel/advisory.md" <<'MD'
@@ -467,7 +477,9 @@ assert_contract fuzz-afl "${OUT_DIR}/fuzz-afl/artifacts"
 assert_file "${OUT_DIR}/fuzz-afl/artifacts/results/fuzzing/normalized/fuzz-campaign.json"
 assert_file "${OUT_DIR}/fuzz-afl/artifacts/results/fuzzing/normalized/crashes.json"
 
-log "Fuzzing runs libFuzzer campaign offline"
+# The harness has a planted crash. libFuzzer stops when it finds it, usually in
+# a second, so the timeout is only a limit. The checker requires the crash.
+log "Fuzzing finds the planted crash with libFuzzer offline"
 mkdir -p "${OUT_DIR}/fuzz-libfuzzer/corpus" "${OUT_DIR}/fuzz-libfuzzer/artifacts"
 printf 'A' > "${OUT_DIR}/fuzz-libfuzzer/corpus/seed"
 docker run --rm --network none \
@@ -476,7 +488,7 @@ docker run --rm --network none \
     -v "${OUT_DIR}/fuzz-libfuzzer/corpus:/corpus" \
     -v "${OUT_DIR}/fuzz-libfuzzer/artifacts:/artifacts" \
     "$(image fuzzing)" \
-    bash -lc "clang -g -O1 -fsanitize=fuzzer,address,undefined -o /tmp/libfuzzer_harness /src/libfuzzer_harness.c && FUZZ_ENGINE=libfuzzer FUZZ_TARGET=/tmp/libfuzzer_harness FUZZ_CORPUS=/corpus FUZZ_TIMEOUT=2 ARTIFACTS_DIR=/artifacts run-fuzzing"
+    bash -lc "clang -g -O1 -fsanitize=fuzzer,address,undefined -o /tmp/libfuzzer_harness /src/libfuzzer_harness.c && FUZZ_ENGINE=libfuzzer FUZZ_TARGET=/tmp/libfuzzer_harness FUZZ_CORPUS=/corpus FUZZ_TIMEOUT=60 ARTIFACTS_DIR=/artifacts run-fuzzing"
 finalize_artifacts fuzz-libfuzzer "${OUT_DIR}/fuzz-libfuzzer/artifacts"
 assert_contract fuzz-libfuzzer "${OUT_DIR}/fuzz-libfuzzer/artifacts"
 assert_file "${OUT_DIR}/fuzz-libfuzzer/artifacts/results/fuzzing/normalized/fuzz-campaign.json"
