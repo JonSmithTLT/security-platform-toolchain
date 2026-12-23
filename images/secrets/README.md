@@ -1,9 +1,10 @@
-# secrets
+# run-secrets
 
+A command of the [scanners image](../scanners/README.md).
 Detects secrets and credentials with **Gitleaks**. It scans the folder, and its
 git history when the folder holds a `.git`. Reports never contain secret values.
 
-Gitleaks is the only scanner in the image. TruffleHog was removed; see
+Gitleaks is the only secret scanner in the image. TruffleHog was removed; see
 [Changes](#changes).
 
 ## Run
@@ -13,7 +14,7 @@ mkdir -p artifacts/secrets
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -v "$PWD/src:/workspace:ro" \
     -v "$PWD/artifacts/secrets:/artifacts" \
-    registry.internal/security-platform/spt-secrets:latest
+    registry.internal/security-platform/spt-scanners:latest run-secrets
 echo "exit code: $?"
 ```
 
@@ -40,7 +41,7 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 "did not scan".
 
-The [secrets qualification](../../docs/ci.md#secrets-qualification) builds this
+The [scanners qualification](../../docs/ci.md#scanners-qualification) builds this
 image and checks these codes on each relevant pull request and every night.
 
 The image gives 20 when:
@@ -125,7 +126,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
     -v "$PWD/artifacts/secrets:/artifacts" \
     -v "$PWD/policy/gitleaks.toml:/policy/gitleaks.toml:ro" \
     -e SECRETS_CONFIG=/policy/gitleaks.toml \
-    registry.internal/security-platform/spt-secrets:latest
+    registry.internal/security-platform/spt-scanners:latest run-secrets
 ```
 
 Start it with `[extend]` and `useDefault = true` to keep the built-in rules.

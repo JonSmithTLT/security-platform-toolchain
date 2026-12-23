@@ -119,7 +119,8 @@ def test_omissions_are_visible_and_never_followed(meter):
         assert result["page"] == dict(offset=0, returned=0, limit=5, total=0, next_offset=None, next_cursor=None)
         assert result["coverage"] == dict(
             entries=6, searched=1, complete=False, graph="not_used", bytes=24,
-            skipped=dict(binary=1, non_utf8=1, path_encoding=1, symlink=1, gitlink=1))
+            skipped=dict(binary=1, non_utf8=1, path_encoding=1, symlink=1, gitlink=1),
+            submodules=[dict(path="other/submodule", commit=first, searched=False, reason="unavailable")])
     assert lookup(root, commit, query="one line")["result"]["coverage"]["complete"] is False
     assert lookup(root, commit, query="one line", path="other/ok.txt")["result"]["coverage"]["complete"]
 
@@ -480,7 +481,7 @@ def test_regex_skips_the_same_files_as_literal_and_git_never_reads_them(meter, m
     # No searchable file means no Git search at all, never one of the work tree.
     seen.clear()
     reply = lookup(root, commit, path="skip/encoding", query="a", mode="regex")
-    assert reply["status"] == "empty" and seen == [[]]
+    assert reply["status"] == "empty" and seen == []
 
 
 def test_git_reads_each_blob_once_in_chunks(meter, monkeypatch):
@@ -607,3 +608,193 @@ def test_a_pattern_that_exhausts_memory_is_stopped_with_a_stable_code(meter):
         error(json.loads(out), "PATTERN_TOO_COMPLEX")
         # Without the limit Git used most of the host's memory. Here it stays under the cap.
         assert usage.ru_maxrss * 1024 < source_git.MAX_MEMORY + 256 * 1024 * 1024, pattern
+
+
+def allow(*args):
+    return ("-c", "protocol.file.allow=always", *args)
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A project that pins lib/common, which pins deep/base. Each has one file with the word needle."""
+    made = {}
+    for name, inner in (("base", None), ("common", "base"), ("app", "common")):
+        root = made[name] = tmp_path / name
+        (root / "src").mkdir(parents=True)
+        (root / f"src/{name}.c").write_text(f"int {name};\nint needle; /* {name} */\n")
+        sample.git(root, "init", "-q", "-b", "main")
+        if inner:
+            where = {"base": "deep/base", "common": "lib/common"}[inner]
+            sample.git(root, *allow("submodule", "add", "-q", "--name", f"the {inner}", str(made[inner]), where))
+        sample.git(root, "add", "--all")
+        sample.git(root, "commit", "-qm", name)
+    app = made["app"]
+    sample.git(app, *allow("submodule", "update", "-q", "--init", "--recursive"))
+    pins = {name: sample.git(made[name], "rev-parse", "HEAD") for name in made}
+    return app, pins
+
+
+INNER = "lib/common/deep/base/src/base.c"
+ALL = [(INNER, 2, None), ("lib/common/src/common.c", 2, None), ("src/app.c", 2, None)]
+
+
+@pytest.mark.parametrize("mode", source_search.MODES)
+def test_submodules_are_searched_at_the_pinned_commit(project, mode):
+    app, pins = project
+    # A newer commit and edits in the submodule's checkout do not count. The pin does.
+    common = app / "lib/common"
+    (common / "src/common.c").write_text("int moved;\n")
+    sample.git(common, "commit", "-qam", "newer")
+    reply = lookup(app, pins["app"], query="needle", mode=mode)
+    assert rows(reply) == ALL
+    deep, middle, own = reply["result"]["records"]
+    assert deep["submodule"] == dict(path="lib/common/deep/base", commit=pins["base"])
+    assert middle["submodule"] == dict(path="lib/common", commit=pins["common"]) and "submodule" not in own
+    assert {row["commit"] for row in (deep, middle, own)} == {pins["app"]}
+    # The row leads back to the bytes.
+    assert middle["blob"] == sample.git(common, "rev-parse", f"{pins['common']}:src/common.c")
+    coverage = reply["result"]["coverage"]
+    assert coverage["complete"] and coverage["skipped"]["gitlink"] == 0
+    assert coverage["entries"] == coverage["searched"] == 5
+    assert coverage["submodules"] == [
+        dict(path="lib/common", commit=pins["common"], searched=True),
+        dict(path="lib/common/deep/base", commit=pins["base"], searched=True)]
+    for path, expected in (("src", ALL[2:]), ("lib", ALL[:2]), ("lib/common", ALL[:2]), ("lib/common/src", ALL[1:2]),
+                           (INNER, ALL[:1]), ("lib/common/deep/base", ALL[:1])):
+        assert rows(lookup(app, pins["app"], query="needle", path=path, mode=mode)) == expected, path
+    error(lookup(app, pins["app"], query="needle", path="lib/common/absent", mode=mode), "PATH_NOT_FOUND")
+    error(lookup(app, pins["app"], query="needle", path="src/app.c/x", mode=mode), "PATH_NOT_FOUND")
+    pages, cursor = [], None
+    for _ in ALL:
+        reply = lookup(app, pins["app"], query="needle", limit=1, cursor=cursor, mode=mode)
+        pages += rows(reply)
+        cursor = reply["result"]["page"]["next_cursor"]
+    assert pages == ALL and cursor is None
+
+
+def test_the_same_blob_in_two_repositories_matches_once_per_path(project):
+    app, pins = project
+    (app / "src/common.c").write_bytes((app / "lib/common/src/common.c").read_bytes())
+    sample.git(app, "add", "--all")
+    sample.git(app, "commit", "-qm", "same bytes")
+    commit = sample.git(app, "rev-parse", "HEAD")
+    for mode in source_search.MODES:
+        reply = lookup(app, commit, query=["int needle", "common"], mode=mode, limit=20)
+        found = [row for row in rows(reply) if row[0].endswith("/common.c") and row[1] == 2]
+        assert found == [("lib/common/src/common.c", 2, ["int needle", "common"]),
+                         ("src/common.c", 2, ["int needle", "common"])]
+
+
+def test_a_submodule_without_its_objects_is_named_and_never_an_empty_answer(project, tmp_path):
+    app, pins = project
+    clone = tmp_path / "clone"
+    sample.git(tmp_path, "clone", "-q", str(app), str(clone))
+    reply = lookup(clone, pins["app"], query="needle")
+    assert rows(reply) == ALL[2:]
+    coverage = reply["result"]["coverage"]
+    assert coverage["complete"] is False and coverage["skipped"]["gitlink"] == 1
+    assert coverage["submodules"] == [dict(path="lib/common", commit=pins["common"], searched=False, reason="unavailable")]
+    for path in ("lib/common", "lib/common/src", INNER):
+        for mode in source_search.MODES:
+            error(lookup(clone, pins["app"], query="needle", path=path, mode=mode), "SUBMODULE_UNAVAILABLE")
+    # The checkout is there, but the pinned commit is not.
+    sample.git(clone, "update-index", "--cacheinfo", f"160000,{'1' * 40},lib/common")
+    sample.git(clone, "commit", "-qm", "a pin that nobody pushed")
+    sample.git(clone, *allow("submodule", "init", "-q"))
+    commit = sample.git(clone, "rev-parse", "HEAD")
+    assert lookup(clone, commit, query="needle")["result"]["coverage"]["submodules"][0]["searched"] is False
+    error(lookup(clone, commit, query="needle", path="lib/common/src"), "SUBMODULE_UNAVAILABLE")
+
+
+def test_linked_worktrees_and_submodule_checkouts(project, tmp_path):
+    app, pins = project
+    linked = tmp_path / "linked"
+    sample.git(app, "worktree", "add", "-q", "--detach", str(linked))
+    # Git leaves the submodule folder of a new worktree empty. Its objects are in the main checkout.
+    assert not list((linked / "lib/common").iterdir())
+    assert rows(lookup(linked, pins["app"], query="needle")) == ALL
+    sample.git(linked, *allow("submodule", "update", "-q", "--init", "--recursive"))
+    assert rows(lookup(linked, pins["app"], query="needle")) == ALL
+    common = app / "lib/common"
+    assert (common / ".git").is_file()
+    assert rows(lookup(common, pins["common"], query="needle")) == [
+        ("deep/base/src/base.c", 2, None), ("src/common.c", 2, None)]
+    # Sparse checkout moves core.worktree to another file.
+    sample.git(common, "sparse-checkout", "set", "src")
+    assert (Path(sample.git(common, "rev-parse", "--absolute-git-dir")) / "config.worktree").is_file()
+    assert lookup(common, pins["common"], query="needle")["status"] == "ok"
+
+
+def test_a_git_file_cannot_borrow_a_repository_that_does_not_name_the_checkout(project, tmp_path):
+    app, pins = project
+    linked = tmp_path / "linked"
+    sample.git(app, "worktree", "add", "-q", "--detach", str(linked))
+    place = (linked / ".git").read_text()
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    for text in (place, f"gitdir: {app}/.git\n", f"gitdir: {app}/.git/modules/the common\n", "gitdir: absent\n",
+                 "", "gitdir: \n", "x" * 9000):
+        (fake / ".git").write_text(text)
+        error(lookup(fake, pins["app"], query="needle"), "REPOSITORY_UNAVAILABLE")
+    (fake / ".git").unlink()
+    (fake / ".git").symlink_to(app / ".git")
+    error(lookup(fake, pins["app"], query="needle"), "REPOSITORY_UNAVAILABLE")
+    # The same inside a project: a submodule folder that is a link, or that names another repository.
+    other = tmp_path / "common"
+    checkout = app / "lib/common"
+    shutil.rmtree(checkout)
+    shutil.rmtree(app / ".git/modules/the common")
+    checkout.symlink_to(other)
+    error(lookup(app, pins["app"], query="needle", path="lib/common"), "SUBMODULE_UNAVAILABLE")
+    checkout.unlink()
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {other}/.git\n")
+    error(lookup(app, pins["app"], query="needle", path="lib/common"), "SUBMODULE_UNAVAILABLE")
+
+
+def test_limits_cover_the_project_and_its_submodules_together(project, monkeypatch):
+    app, pins = project
+    entries = lookup(app, pins["app"], query="needle")["result"]["coverage"]
+    for name, total in (("MAX_ENTRIES", entries["entries"]), ("MAX_BYTES", entries["bytes"])):
+        with monkeypatch.context() as limits:
+            limits.setattr(source_git, name, total)
+            assert lookup(app, pins["app"], query="needle")["status"] == "ok"
+            # A submodule that does not fit is named and skipped. The others are searched.
+            limits.setattr(source_git, name, total - 1)
+            reply = lookup(app, pins["app"], query="needle")
+            assert rows(reply) == ALL[1:] or rows(reply) == ALL[2:]
+            coverage = reply["result"]["coverage"]
+            assert coverage["complete"] is False and coverage["submodules"][-1]["reason"] == "limit"
+            assert coverage["entries"] == coverage["searched"] + coverage["skipped"]["gitlink"]
+            limits.setattr(source_git, name, 1)
+            error(lookup(app, pins["app"], query="needle"), "SEARCH_LIMIT")
+            error(lookup(app, pins["app"], query="needle", path="lib/common"), "SEARCH_LIMIT")
+
+
+def test_a_large_submodule_does_not_stop_a_search_of_the_project(project):
+    app, pins = project
+    common = app / "lib/common"
+    (common / "aaa.bin").write_bytes(b"x" * (source_git.MAX_BLOB + 1))
+    sample.git(common, "add", "--all")
+    sample.git(common, "commit", "-qm", "large")
+    sample.git(app, "commit", "-qam", "pin the large file")
+    commit = sample.git(app, "rev-parse", "HEAD")
+    for mode in source_search.MODES:
+        reply = lookup(app, commit, query="needle", mode=mode)
+        assert rows(reply) == ALL[2:]
+        assert reply["result"]["coverage"]["submodules"] == [
+            dict(path="lib/common", commit=sample.git(common, "rev-parse", "HEAD"), searched=False, reason="limit")]
+        assert rows(lookup(app, commit, query="needle", path="lib/common/src", mode=mode)) == ALL[1:2]
+
+
+def test_skipped_submodules_never_take_the_count_over_its_limit(project, monkeypatch):
+    app, pins = project
+    sample.git(app, *allow("submodule", "add", "-q", str(app.parent / "base"), "zzz"))
+    sample.git(app, "commit", "-qm", "one more")
+    commit = sample.git(app, "rev-parse", "HEAD")
+    for limit in range(1, 12):
+        monkeypatch.setattr(source_git, "MAX_ENTRIES", limit)
+        reply = lookup(app, commit, query="needle")
+        if reply["error"] is None:
+            assert reply["result"]["coverage"]["entries"] <= limit
+    assert reply["result"]["coverage"]["complete"]

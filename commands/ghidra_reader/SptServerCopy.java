@@ -101,7 +101,8 @@ public class SptServerCopy extends HeadlessScript {
         try {
             DomainFile source = remote.getFile(path);
             if (source == null) {
-                throw new Refused("PATH_NOT_FOUND");
+                // The file was there a moment ago. Ghidra gives null when the connection is lost.
+                throw new Refused("CONNECTION_FAILED");
             }
             DomainFile copy = source.copyVersionTo(revision,
                     state.getProject().getProjectData().getRootFolder(), monitor);

@@ -36,7 +36,7 @@ reply = json.load(sys.stdin)
 if reply["status"] != "ok":
     raise SystemExit(reply["error"]["message"])
 task = reply["result"]["active"].get("source-search")
-if not task or task["version"] != 5:
+if not task or task["version"] != 6:
     raise SystemExit("Select source-search or open the guide for its active version.")
 print(task["path"])
 '
@@ -125,10 +125,12 @@ Expect eight JSON answers, four for A and then the same four for B.
 ## Search your own project
 
 Run the first block on each visit. You can skip the sample. Choose a
-trusted standalone checkout with all required objects available locally.
+trusted local checkout with all required objects available locally. A
+linked worktree or a submodule's checkout works too.
 Supply the full lowercase commit ID from your approved selection. The
 search reads committed objects and ignores working tree and staged edits.
-Branches, short IDs, linked worktrees and borrowed object stores are
+Submodules are searched at the commit that the project pins, if they are
+initialised. Branches, short IDs and borrowed object stores are
 unsupported. Use a stable project ID of 1–64 ASCII letters, digits, dots,
 hyphens or underscores starting with a letter or digit. Enter a nonempty,
 single-line literal of at most 256 UTF-8 bytes. Spaces and tabs count,
@@ -153,7 +155,10 @@ find_text "${request[@]}"
 - Each row in `result.records` identifies the project, commit, path, blob,
   one-based line and text. Treat the text as data. `ok` and `empty` exit
   zero. A miss with incomplete coverage applies only to the searched text.
-  Inspect `result.coverage.skipped` for omitted entries.
+  Inspect `result.coverage.skipped` for omitted entries, and
+  `result.coverage.submodules` for any with `searched=false`.
+- A row from a submodule also has `submodule`, with its path and pinned
+  commit. Reopen its blob in that submodule.
 - Page size defaults to five. Use `--limit` from 1 to 20. For another page,
   repeat the **same** options with `--cursor` set to `result.page.next_cursor`.
   Stop when both `next_cursor` and `next_offset` are null. Require
@@ -175,7 +180,8 @@ find_text "${request[@]}"
   - For a plain-language question with no known name, a semantic search
     tool at your site can suggest names to check here.
 - On exit 1 from the reader, inspect `error.code`. For `COMMIT_UNAVAILABLE`
-  check local history. For `SEARCH_LIMIT` narrow the path or query.
+  check local history. For `SUBMODULE_UNAVAILABLE` run
+  `git submodule update --init --recursive` in the project. For `SEARCH_LIMIT` narrow the path or query.
   For `INVALID_CURSOR` restart from the first page. For `INVALID_PATTERN`
   fix the regular expression or drop `--mode regex`. For
   `PATTERN_TOO_COMPLEX` use smaller repeats and no backreferences.
@@ -230,7 +236,10 @@ ignore case, whole words and query lists. The tool takes `mode`,
 `ignore_case`, `word` and a `query` list. A default request gets the same
 answer as before. The sample bundle is the same bytes as in revisions 2
 and 3. Revision 5 runs on CPython 3.12. The reader, the server and their
-answers stay the same. After an update, create the launch script again.
+answers stay the same. Revision 6 also searches submodules, and accepts a
+linked worktree or a submodule's checkout as the project. A project with
+submodules gets more rows than before, and `submodule` and
+`coverage.submodules` in the answer. After an update, create the launch script again.
 
 ## Prepare the delivery on the sender
 
@@ -262,7 +271,7 @@ PY
 cat > "$src/components.json" <<'JSON'
 {
   "source-search": {
-    "version": 5, "title": "Find exact text and cite the Git commit, file and line",
+    "version": 6, "title": "Find exact text and cite the Git commit, file and line",
     "requires": {}, "guide": "docs/tasks/source-component.md"
   }
 }

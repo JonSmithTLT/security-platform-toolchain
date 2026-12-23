@@ -21,3 +21,5 @@ jinja2
 tabulate
 structlog
 tomli
+# The always-running MCP servers. Keep it equal to .github/ci/requirements.txt.
+mcp==1.30.0

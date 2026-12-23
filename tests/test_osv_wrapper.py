@@ -348,7 +348,7 @@ def test_a_folder_that_cannot_be_listed_is_not_a_clean_result(scan, mode):
 
 
 def test_image_pins_a_checked_release():
-    dockerfile = (ROOT / "images/osv-scanner/Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8")
     version = re.search(r"^ARG OSV_SCANNER_VERSION=(\S+)$", dockerfile, re.M)[1]
     assert re.search(r"^ARG OSV_SCANNER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
     assert "sha256sum --check --strict" in dockerfile and not re.search(r"\| *(ba)?sh\b", dockerfile)

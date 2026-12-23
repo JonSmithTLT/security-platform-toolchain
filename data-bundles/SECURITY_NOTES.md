@@ -12,5 +12,5 @@ coverage. Use a sanitized bundle variant when an environment cannot accept
 PoC/exploit-heavy advisory text.
 
 Known sensitive sources include GitHub Advisory Database, NVD/CVE records,
-YARA rules, threat-intelligence feeds, and vendor advisories.
+threat-intelligence feeds, and vendor advisories.
 

@@ -1,0 +1,296 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/JonSmithTLT/security-platform-toolchain/schemas/protocol-replay.schema.json",
+  "title": "ProtocolReplay",
+  "description": "What came of replaying the findings of a qa-protocol job against new targets.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "job_id",
+    "source_job_id",
+    "protocol",
+    "target_port",
+    "attempts_wanted",
+    "settle_seconds",
+    "pace",
+    "same_image",
+    "same_options",
+    "attempt_count",
+    "control_count",
+    "verdicts",
+    "stop_reason",
+    "budget_reached",
+    "duration_seconds",
+    "results"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "source_job_id": {
+      "type": "string",
+      "description": "The job that found them."
+    },
+    "protocol": {
+      "type": "string"
+    },
+    "target_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "attempts_wanted": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+    },
+    "settle_seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "pace": {
+      "enum": [
+        "fast",
+        "recorded"
+      ]
+    },
+    "same_image": {
+      "type": "boolean",
+      "description": "Whether the target's image is the one of that job. If not, not_reproduced can mean that the bug is fixed there."
+    },
+    "same_options": {
+      "type": "boolean",
+      "description": "The same for the options and the environment of the target. What mounted files hold is not compared."
+    },
+    "attempt_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "control_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Targets that got no recorded case, to see what a target does by itself."
+    },
+    "verdicts": {
+      "type": "object",
+      "required": [
+        "reproduced",
+        "flaky",
+        "changed",
+        "not_reproduced",
+        "not_replayable",
+        "not_run"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "reproduced": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flaky": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "changed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_reproduced": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_replayable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_run": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "stop_reason": {
+      "enum": [
+        "completed",
+        "cancelled"
+      ]
+    },
+    "budget_reached": {
+      "type": "boolean",
+      "description": "Whether the time was up before all attempts were made."
+    },
+    "duration_seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "rule_id",
+          "fingerprint",
+          "verdict",
+          "needs",
+          "reproduced",
+          "of",
+          "reason",
+          "sequence",
+          "gaps",
+          "attempts"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "reproduced",
+              "flaky",
+              "changed",
+              "not_reproduced",
+              "not_replayable",
+              "not_run"
+            ],
+            "description": "reproduced: it came back in each attempt, and a target without the traffic does not do it. flaky: in some. changed: it did not, but the target ended or hung in another way, or gave other answers to the case of a failed check. not_reproduced: nothing of this, which is no proof that the bug is gone. not_replayable, not_run: reason says why."
+          },
+          "needs": {
+            "enum": [
+              "",
+              "case",
+              "sequence"
+            ],
+            "description": "What brought it back. case: the failing case alone. sequence: only all that the target had got before it as well."
+          },
+          "reproduced": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "of": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The attempts with what needs says, or with the last scope that was tried."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sequence": {
+            "enum": [
+              "",
+              "complete",
+              "window",
+              "case_only",
+              "incomplete"
+            ],
+            "description": "How much of what led to the case is in the records. incomplete: some of it is in no file that the replay was given."
+          },
+          "gaps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "scope",
+                "start",
+                "clean_start",
+                "outcome",
+                "ended",
+                "exit_code",
+                "messages_sent",
+                "messages_not_sent",
+                "answers",
+                "target_log",
+                "seconds",
+                "target_log_unread"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "scope": {
+                  "enum": [
+                    "case",
+                    "sequence"
+                  ]
+                },
+                "start": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "The start of the target, as in raw/target/."
+                },
+                "clean_start": {
+                  "enum": [
+                    "clean",
+                    "unknown"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "reproduced",
+                    "changed",
+                    "not_reproduced"
+                  ]
+                },
+                "ended": {
+                  "type": "string",
+                  "description": "The rule ID of how the target ended by itself, or empty."
+                },
+                "exit_code": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "messages_sent": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "messages_not_sent": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "answers": {
+                  "enum": [
+                    "same",
+                    "different",
+                    "not_compared"
+                  ],
+                  "description": "Whether the case had the answers of the campaign, byte for byte on each connection. raw/answers.jsonl has both if they differ. not_compared: the case was not played to its end, or had no answer to compare."
+                },
+                "target_log": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The names of what the target's log had, as in target-log-NAME."
+                },
+                "seconds": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "target_log_unread": {
+                  "type": "string",
+                  "description": "Why not all of the target's log was read, or empty."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -201,7 +201,7 @@
         "ends": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "How often the target ended by itself, by rule ID." },
         "resets": {
           "type": "object",
-          "propertyNames": { "enum": ["first_start", "start_failed", "target_died", "not_answering", "schedule"] },
+          "propertyNames": { "enum": ["first_start", "start_failed", "target_died", "not_answering", "schedule", "replay"] },
           "additionalProperties": { "type": "integer", "minimum": 1 },
           "description": "How often the target was replaced, by reason."
         },

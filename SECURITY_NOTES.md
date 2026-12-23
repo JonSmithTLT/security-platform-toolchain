@@ -37,9 +37,8 @@ The image bundle contains Docker images and can be imported without the data
 bundle. This is enough to start tools offline and run fixture-based smoke tests.
 
 The data bundle is optional, but required for full offline vulnerability,
-advisory, rule, and intelligence coverage. Examples include OSV databases, NVD,
-GitHub Advisory Database, YARA Forge rules, Semgrep rules, CodeQL packs, CWE,
-CAPEC, MITRE ATT&CK, CISA KEV, and EPSS.
+advisory, and intelligence coverage. Examples include OSV databases, NVD,
+GitHub Advisory Database, CWE, CAPEC, MITRE ATT&CK, CISA KEV, and EPSS.
 
 ## Handling Guidance
 

@@ -315,6 +315,11 @@ class Client:
         self.start_seconds = 0.0
         self.wire = None
         self.times, self.off = [], []
+        # An end that the host command learns of only when it asks the engine.
+        self.unnoticed = None
+
+    def check_end(self, cancelled):
+        self.exit = self.exit or self.unnoticed
 
     def note_time(self, kind, start, index, ago=0.0):
         self.times.append((kind, start, index, ago))
@@ -554,6 +559,34 @@ def test_a_target_that_refuses_connections_for_long_is_replaced(tmp_path):
     assert 10 <= Clock.now - before < 13 and job.ends() == [("later", 1, 1, 1)]
     assert job.client.asked == ["not_answering"] and job.segments() == ["not_answering", None]
     assert job.end()[0]["failure_groups"]["groups"][0]["rule_id"] == qpf.NOT_ANSWERING_RULE
+
+
+@pytest.mark.parametrize("refuses", [True, False])
+def test_a_silent_target_that_had_ended_is_counted_as_an_end(tmp_path, monkeypatch, refuses):
+    monkeypatch.setattr(qpw, "listens", lambda port: True)
+    job = Watched(tmp_path, "a", Client(silence_seconds=30), resume=False)
+    job.fuzz()
+    job.client.unnoticed = {"start": 1, "exit_code": 134, "oom": False, "by_itself": True}
+    if refuses:
+        job.wire.error = ConnectionRefusedError(errno.ECONNREFUSED, "refused")
+    else:
+        _silence(job, 12, 40)
+    job.fuzz()
+    assert job.client.asked == ["target_died"]
+    assert job.end()[0]["failure_groups"]["groups"][0]["rule_id"] == "target-died-sigabrt"
+
+
+def test_a_hang_is_counted_also_when_the_engine_does_not_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(qpw, "listens", lambda port: True)
+    job = Watched(tmp_path, "a", Client(silence_seconds=30), resume=False)
+
+    def _fails(*_args):
+        raise qa_tools.QAToolError("TARGET_RESET_FAILED", "the engine is gone")
+    job.client.check_end = _fails
+    job.fuzz()
+    with pytest.raises(qa_tools.QAToolError, match="the engine is gone"):
+        _silence(job, 12, 40)
+    assert [group["rule_id"] for group in job.end()[0]["failure_groups"]["groups"]] == [qpf.NOT_ANSWERING_RULE]
 
 
 def _silence(job, cases, seconds):
@@ -829,6 +862,16 @@ def test_a_start_says_when_the_port_answered_and_which_start_it_was(host):
     assert client.start("target_died", one.port)["reason"] == "container_with_kept_data"
     assert client.stop() == {"start": 2, "exit_code": 143, "oom": False, "by_itself": False}
     assert one.asked == ["first_start", "target_died", "session_ended"] and client.summary()["stop"] == "confirmed"
+
+
+def test_a_confirmed_stop_says_nothing_of_the_next_target(host):
+    one = host()
+    client = qpw.TargetClient(one.dir)
+    client.start("replay", one.port)
+    client.stop()
+    assert client.stopped == "confirmed"
+    assert client.start("replay", one.port, cancelled=lambda: len(one.asked) > 2) is None or client.stopped == ""
+    assert client.stopped == ""
 
 
 def test_a_log_file_is_read_once_the_target_is_ready(host):
@@ -1220,4 +1263,4 @@ def test_without_a_target_container_nothing_is_added(tmp_path, monkeypatch, fake
 def test_the_image_holds_the_fuzzers_side_and_not_the_host_command():
     recipe = (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
     copied = {word.removeprefix("commands/") for line in recipe.splitlines() if line.startswith("COPY ") for word in line.split()[1:-1]}
-    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]
+    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_replay.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]

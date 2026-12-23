@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,18 +29,20 @@ LABELS = {
 }
 
 # "image inspect" prints an image with every required label. "run" exits with
-# the code set for the image it runs, its last argument. Every call is logged.
+# the code set for the scanner command it runs. Every call is logged.
 FAKE_DOCKER = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
 if [ "$1 $2" = "image inspect" ]; then
     printf '%s\n' "$FAKE_INSPECT"
     exit 0
 fi
-for last in "$@"; do :; done
-case "$last" in
-    */spt-image-scanner:*) exit "${FAKE_GRYPE_RC:-0}" ;;
-    */spt-secrets:*) exit "${FAKE_SECRETS_RC:-0}" ;;
-    */spt-osv-scanner:*) exit "${FAKE_OSV_RC:-0}" ;;
+case "$*" in
+    */spt-scanners:t1\ import-grype-db\ /in) exit "${FAKE_IMPORT_RC:-0}" ;;
+    */spt-scanners:t1\ run-sbom) exit "${FAKE_SBOM_RC:-0}" ;;
+    */spt-scanners:t1\ run-image-scanner) exit "${FAKE_GRYPE_RC:-0}" ;;
+    */spt-scanners:t1\ run-secrets) exit "${FAKE_SECRETS_RC:-0}" ;;
+    */spt-scanners:t1\ run-osv-scanner) exit "${FAKE_OSV_RC:-0}" ;;
+    *) exit 125 ;;
 esac
 exit 0
 """
@@ -47,6 +50,7 @@ exit 0
 GRYPE = "grype spt-base"
 SECRETS = "secret scan repository"
 OSV = "osv scan repository"
+IMPORT = "grype database import"
 
 
 @pytest.fixture
@@ -59,6 +63,8 @@ def collect(tmp_path):
     (repo / "requirements").mkdir()
     (repo / "requirements/base.lock").write_text("requests==2.31.0\n", encoding="utf-8")
     (repo / "osv-db").mkdir()
+    (repo / "grype-bundle").mkdir()
+    (repo / "grype-bundle/grype-db-manifest.json").write_text("{}", encoding="utf-8")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -83,7 +89,7 @@ def collect(tmp_path):
     for command in (["init", "-q"], ["add", "scripts", "common", "requirements"], ["commit", "-q", "-m", "fixture"]):
         subprocess.run([*git, *command], cwd=repo, env=base_env, check=True, capture_output=True)
 
-    def run(strict=False, **codes):
+    def run(strict=False, bundle="grype-bundle", **codes):
         env = dict(
             base_env,
             REGISTRY="registry.test/spt",
@@ -91,6 +97,7 @@ def collect(tmp_path):
             IMAGES="base",
             RELEASE_EVIDENCE_DIR="evidence",
             OSV_DB_DIR="osv-db",
+            GRYPE_DB_BUNDLE_DIR=bundle,
             STRICT_RELEASE_EVIDENCE="1" if strict else "0",
             FAKE_LOG=str(log),
             FAKE_INSPECT=json.dumps([{"Config": {"Labels": LABELS}}]),
@@ -129,7 +136,25 @@ def test_scanner_exit_codes_are_recorded(collect, code):
     # Every other step passed, so the scans above are what the codes decided.
     assert all(event["status"] == "success" for event in events.values())
     assert "-e IMAGE_SCAN_TARGET=registry.test/spt/spt-base:t1" in calls
-    assert "registry.test/spt/spt-image-scanner:t1\n" in calls
+    # The database is imported once, and the scans mount the same folder.
+    imported, = re.findall(r"-v (\S+):/grype-db registry\.test/spt/spt-scanners:t1 import-grype-db /in\n", calls)
+    assert calls.count(f"-v {imported}:/grype-db:ro ") == 1
+    assert "registry.test/spt/spt-scanners:t1 run-image-scanner\n" in calls
+
+
+@pytest.mark.parametrize("problem", [{"bundle": "missing"}, {"import": 1}])
+def test_no_grype_database_is_a_failure(collect, problem):
+    proc, events, calls = collect(**problem)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert by_name(events)[IMPORT]["status"] == "failed"
+    assert ("import-grype-db" in calls) == ("import" in problem)
+    proc, events, _ = collect(strict=True, **problem)
+    assert proc.returncode == 1 and events[-1]["name"] == IMPORT
+
+
+def test_a_failed_sbom_is_recorded(collect):
+    _, events, _ = collect(sbom=20)
+    assert by_name(events)["sbom spt-base"]["status"] == "failed"
 
 
 @pytest.mark.parametrize("scanner, name", [("grype", GRYPE), ("secrets", SECRETS), ("osv", OSV)])

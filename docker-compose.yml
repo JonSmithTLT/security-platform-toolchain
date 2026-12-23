@@ -2,8 +2,8 @@
 # Runs every tool image with a shared workspace volume.
 # Override REGISTRY, TAG, WORKSPACE, and TARGET_REPO at runtime.
 #
-#   docker-compose run --rm semgrep
-#   WORKSPACE=/path/to/repo docker-compose run --rm codeql
+#   docker-compose run --rm sbom
+#   WORKSPACE=/path/to/repo docker-compose run --rm c-cpp-analysis
 
 version: "3.9"
 
@@ -61,35 +61,25 @@ services:
 
   osv-scanner:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-osv-scanner:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-osv-scanner
     network_mode: none
     volumes:
       - workspace:/workspace
       - artifacts:/artifacts
       - ${OSV_DB_DIR:-./data-bundles/sources/osv}:/osv-db:ro
-    build:
-      context: .
-      dockerfile: images/osv-scanner/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
 
   image-scanner:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-image-scanner:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/image-scanner/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
-
-  yara:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-yara:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/yara/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-image-scanner
+    network_mode: none
+    volumes:
+      - workspace:/workspace
+      - artifacts:/artifacts
+      # A folder that import-grype-db filled. Only the user who imported it can read it, so run
+      # chmod -R a+rX on it once. See docs/tasks/vulnerability-check.md.
+      - ${GRYPE_DB_DIR:-./artifacts/grype-db}:/grype-db:ro
 
   harness-builder:
     <<: *common
@@ -109,52 +99,10 @@ services:
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
 
-  semgrep:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-semgrep:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/semgrep/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - SEMGREP_RULES=/rules
-      - TARGET_REPO=/workspace
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - ./rules/semgrep:/rules:ro
-      - artifacts:/artifacts
-
-  codeql:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-codeql:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/codeql/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - CODEQL_LANGUAGE=${CODEQL_LANGUAGE:-cpp}
-      - TARGET_REPO=/workspace
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - ./queries/codeql:/queries:ro
-      - artifacts:/artifacts
-
   sbom:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-sbom:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/sbom/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-sbom
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - JOB_ID=${JOB_ID:-local}
@@ -165,13 +113,15 @@ services:
       - ${WORKSPACE:-.}:/workspace:ro
       - artifacts:/artifacts
 
+  # secrets builds the image that sbom, osv-scanner and image-scanner also use.
   secrets:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-secrets:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-secrets
     network_mode: none
     build:
       context: .
-      dockerfile: images/secrets/Dockerfile
+      dockerfile: images/scanners/Dockerfile
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
     environment:
@@ -179,25 +129,6 @@ services:
       - JOB_ID=${JOB_ID:-local}
       - ARTIFACTS_DIR=/artifacts
       - TARGET_REPO=/workspace
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - artifacts:/artifacts
-
-  symbolic:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-symbolic:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/symbolic/Dockerfile
-      args:
-        # Build this one first with: make python-runtime
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-python-runtime:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - SYMBOLIC_ENGINE=${SYMBOLIC_ENGINE:-angr}
-      - TARGET_BINARY=${TARGET_BINARY:-}
     volumes:
       - ${WORKSPACE:-.}:/workspace:ro
       - artifacts:/artifacts

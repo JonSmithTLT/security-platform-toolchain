@@ -3,7 +3,7 @@
 Repeatable Docker toolchain for offline security analysis. Build the images on a
 connected machine, export them as a bundle, then load and run them in an
 air-gapped network without internet access. The repo provides pinned images,
-wrappers, schemas, rules, queries, and examples so external tools emit
+wrappers, schemas, and examples so external tools emit
 consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 
 **Try a task** · [Check a job report](docs/tasks/file-validation.md)
@@ -31,7 +31,7 @@ bundle loader.
 | A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify the parent and the file jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
 | A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
-| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | SPT has [no call graph](KNOWN_LIMITATIONS.md#no-call-graph). For callers and impact, search names with `search_source`, follow a function with `git log -L`, and compare two commits with the `diff` command of the [`source-diff`](docs/tasks/file-diff.md) file job. Keep the Git citations. |
+| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [give agents an always-running search server](docs/tasks/mcp-servers.md), or [one pinned session](docs/tasks/source-agent.md) | SPT has [no call graph](KNOWN_LIMITATIONS.md#no-call-graph). For callers and impact, search names with `search_source`, follow a function with `git log -L`, and compare two commits with the `diff` command of the [`source-diff`](docs/tasks/file-diff.md) file job. Keep the Git citations. |
 | A reader component | [Load the reader](docs/tasks/reader-component.md) | Check the sample, [open a saved revision](docs/tasks/ghidra-server.md), [compare two programs](docs/tasks/ghidra-data.md) or [resume a listing](docs/tasks/ghidra-recovery.md). |
 | A saved Ghidra function export and its independent controls | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [import the program](docs/tasks/program-import.md) | Reopen a citation locally. With an approved model, [resume a job](docs/tasks/program-job.md) and [measure retrieval](docs/tasks/program-relevance.md) before publishing. |
 | An existing [verified export and keyword index](docs/tasks/ghidra-export.md) | [Run a scheduled delivery offline](docs/tasks/saved-program-jobs.md) | Replay the job without re-encoding unchanged inputs. |
@@ -69,6 +69,7 @@ security-platform-toolchain/
 ├── images/                     # one sub-directory per tool image
 │   ├── base/                   # Ubuntu 24.04 base layer + shared scripts
 │   ├── tools-base/             # Rocky Linux 8.10 base layer + shared scripts
+│   ├── search/                 # search servers for agents, always running
 │   ├── schema-validator/       # worker that checks reports, used by the validate file job (image retired)
 │   ├── result-normalizers/     # worker for the convert file job (image retired)
 │   ├── c-cpp-analysis/         # clang-tidy, cppcheck, sanitizers (ASan/UBSan/TSan), scan-build, Valgrind/Helgrind, compiler hardening, libFuzzer
@@ -76,25 +77,18 @@ security-platform-toolchain/
 │   ├── harness-builder/        # generate/build/smoke harnesses
 │   ├── fuzzing/                # recipe of the Rocky Linux 8 qa-native image
 │   ├── protocol-fuzzing/       # boofuzz protocol/session fuzzing
-│   ├── sbom/                   # Syft (CycloneDX / SPDX)
-│   ├── osv-scanner/            # OSV dependency scanning
-│   ├── secrets/                # Gitleaks secret scanning
-│   ├── image-scanner/          # Grype image/filesystem scanning
-│   ├── yara/                   # YARA scanning
+│   ├── scanners/               # one image with the four checks below
+│   ├── sbom/                   # run-sbom: Syft (CycloneDX / SPDX)
+│   ├── osv-scanner/            # run-osv-scanner: OSV dependency scanning
+│   ├── secrets/                # run-secrets: Gitleaks secret scanning
+│   ├── image-scanner/          # run-image-scanner: Grype image/filesystem scanning
 │   ├── intel-ingest/           # worker for the export file job (image retired)
 │   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
 │   ├── diff-impact/            # worker for the diff file job (image retired)
 │   ├── ghidra-mcp/             # recipe of the Rocky 8 Ghidra reader (old image retired)
-│   ├── eval-runner/            # worker for the eval file job (image retired)
-│   ├── semgrep/                # Semgrep SAST
-│   ├── codeql/                 # CodeQL CLI
-│   └── symbolic/               # angr / KLEE symbolic execution
+│   └── eval-runner/            # worker for the eval file job (image retired)
 │
-├── rules/
-│   └── semgrep/                # security.yml — starter Semgrep rules
-│
-├── queries/
-│   └── codeql/                 # security-queries.ql + qlpack.yml
+├── mcp-servers/                # setup and Compose file for the always-running MCP servers
 │
 ├── examples/
 │   ├── jenkins/Jenkinsfile     # declarative pipeline
@@ -160,7 +154,7 @@ docker run --rm \
   -e JOB_ID=dev-001 \
   -v $(pwd):/workspace:ro \
   -v $(pwd)/artifacts:/artifacts \
-  registry.internal/security-platform/spt-semgrep:0.1.0
+  registry.internal/security-platform/spt-scanners:0.1.0 run-sbom
 ```
 
 ### Run the full stack with docker-compose
@@ -239,12 +233,12 @@ Smoke test levels:
 |--------|---------|
 | `make verify-offline` | Image-only startup check. Every image starts with Docker networking disabled. |
 | `make functional-smoke` | Selected offline jobs with small fixtures and output checks. |
-| `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV, YARA, Semgrep, CodeQL, and intel datasets. |
+| `make data-bundle-smoke` | Full-data discovery check. Mounted/staged data bundle contains expected OSV and intel datasets. |
 | `make offline-egress-audit` | Optional observable-egress audit. Re-runs offline functional smoke and scans generated logs for outbound attempt indicators, then writes audit evidence under `artifacts/offline-egress-audit/<TAG>/`. |
 
 ### Create an offline data bundle
 
-Stage vulnerability intelligence and rule data under `data-bundles/sources/`,
+Stage vulnerability intelligence under `data-bundles/sources/`,
 then bundle it separately from the Docker images:
 
 ```bash
@@ -262,8 +256,7 @@ make candidate-correlations
 ```
 
 Use this for OSV databases, CWE, CAPEC, MITRE ATT&CK, CVE/NVD, CISA KEV,
-EPSS, advisory databases, YARA rules, Semgrep rules, CodeQL packs, and vendor
-advisories.
+EPSS, advisory databases, and vendor advisories.
 
 `make data-bundle-cache-store` caches the data bundle tarball, checksum,
 manifest, source checksums, and split parts by bundle SHA-256. Restore with
@@ -271,9 +264,9 @@ manifest, source checksums, and split parts by bundle SHA-256. Restore with
 
 Normal users can import and run the image bundle without importing the data
 bundle. The data bundle is optional, but required for full offline
-vulnerability, advisory, rule, and intelligence coverage.
+vulnerability, advisory, and intelligence coverage.
 
-Full data bundles may trigger AV/DLP because upstream advisory and rule sources
+Full data bundles may trigger AV/DLP because upstream advisory sources
 can contain PoC strings, exploit commands, webshell snippets, suspicious
 indicators, or scanner fixtures. See [`SECURITY_NOTES.md`](SECURITY_NOTES.md)
 before distributing the data bundle.
@@ -428,15 +421,12 @@ The example uses a local folder and requires no running service.
 
 ## Planned image phases
 
-The current platform spine is `base` and `semgrep`. The
-newer images have first-pass implementations so
+The images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
 1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `protocol-fuzzing`
-2. `sbom`, `osv-scanner`, `secrets`, `image-scanner`
-3. `yara`
-4. `codeql`, `symbolic`
+2. `scanners`
 
 File jobs replace the retired `result-normalizers`, `intel-ingest`,
 `rag-indexer`, `diff-impact`, `eval-runner`, `schema-validator`,
@@ -444,7 +434,8 @@ File jobs replace the retired `result-normalizers`, `intel-ingest`,
 [`qa-native` image](docs/tasks/qa-rocky8.md) replaces the retired
 `fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images, and the
 [`ghidra-reader` image](docs/tasks/ghidra-reader.md) the retired
-`ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images. See
+`ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images. The `semgrep`,
+`yara`, `codeql` and `symbolic` images are retired with no replacement. See
 [MIGRATING-1.0.md](MIGRATING-1.0.md).
 
 For Ghidra work, follow the

@@ -30,7 +30,7 @@ EVIDENCE = {
     "Data manifest checksum modes": ["scripts/write-data-bundle-manifest.sh:DATA_MANIFEST_CHECKSUM_MODE"],
     "Tool version inventory / drift report": ["scripts/tool-version-inventory.sh", "make:tool-versions-installed", "make:tool-drift-check"],
     "Parallel builds": ["scripts/release-smoke-build.sh:BUILD_JOBS"],
-    "BuildKit cache mounts": ["images/symbolic/Dockerfile:--mount=type=cache"],
+    "BuildKit cache mounts": ["images/base/Dockerfile:--mount=type=cache"],
     "Data bundle freshness dashboard": ["scripts/data-check-freshness.py", "make:data-check-freshness"],
     "Incremental NVD fetch": ["data-bundles/fetch/fetch-nvd.sh:NVD_INCREMENTAL"],
 }
