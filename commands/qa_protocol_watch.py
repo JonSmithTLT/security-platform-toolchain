@@ -338,6 +338,8 @@ class TargetWatch:
         self._first: tuple[int, str] | None = None
         self._last: tuple[int, str] | None = None
         self._unanswered: tuple[tuple[int, str], tuple[int, str]] | None = None
+        # The same, but only since a case or a state check last had an answer: what can have ended the target.
+        self._unproved: tuple[tuple[int, str], tuple[int, str]] | None = None
         self._cases = 0
         self._silent_cases = self._late = 0
         self._no_connect_since = 0.0
@@ -397,6 +399,7 @@ class TargetWatch:
             self._client.note_time("case", self._start, case[0], now - self._sent_at)
             self._next_time = now + CASE_TIME_SECONDS
         self._unanswered = (self._unanswered[0] if self._unanswered is not None else case, case)
+        self._unproved = (self._unproved[0] if self._unproved is not None else case, case)
 
     def _client_port(self) -> int:
         try:
@@ -416,9 +419,14 @@ class TargetWatch:
         self._heard()
 
     def _proved_alive(self) -> None:
-        """A state check had an answer. That says nothing of cases that used to be answered: a part of the target can hang."""
+        """A state check had an answer, so the target runs, and an answered case just before did it no harm.
+
+        That says nothing of a silence of cases that used to be answered: a part of the target can hang."""
         self._answers = self._answered_ever = True
-        self._mute = False
+        self._mute, self._unproved = False, None
+        if self._unanswered is None and self._answered_case is not None and self.hangs is not None:
+            self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
+            self._answered_case = None
         if not self._cases_answered:
             self._heard()
 
@@ -428,7 +436,7 @@ class TargetWatch:
         self._mute = False
         self._silent.clear()
         self._late = 0
-        self._unanswered = None
+        self._unanswered = self._unproved = None
         self._silent_cases, self._last_byte = 0, time.monotonic()
 
     # ---- around boofuzz's own steps ----
@@ -442,7 +450,9 @@ class TargetWatch:
                     self._look = now + 1
                 if self.checks is not None and not self._ended and not self._mute:
                     self._ask(self.checks.due(self._suspect))
-                    now = time.monotonic()
+                    # The time for the checks is no silence of the cases.
+                    now, before = time.monotonic(), now
+                    self._last_byte = min(now, self._last_byte + now - before)
                 silence = self._settings["silence_seconds"]
                 if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
                         and now - self._last_byte >= silence and (self._cases_answered or not self._lives())):
@@ -463,10 +473,7 @@ class TargetWatch:
                     self._replace(self._ended)
                 elif self._every and self._cases and not self._late and now - self._since >= self._every:
                     since = self._start
-                    if self.checks is not None and not self._mute:
-                        self._ask(self.checks.due(True))
-                    if self._mute and not self._ended:
-                        self._count_silence()  # nothing else would tell of it once this target is gone
+                    self._ask_before_it_goes()
                     if self._start == since:  # else a wrong answer had it replaced already
                         self._replace(self._ended or "schedule")
             self._no_connect_since = 0.0
@@ -561,8 +568,9 @@ class TargetWatch:
     def _count(self, rule_id: str, exit_code: int | None) -> None:
         tracker, end, basis = self._tracker, self.seen(), "later"
         open_case = tracker.current_index if tracker.case_open else None
-        if self._unanswered is not None:
-            first, last = self._unanswered[0][0], self._unanswered[1][0]
+        silent = self._unanswered if rule_id == qa_protocol_findings.NOT_ANSWERING_RULE else self._unproved
+        if silent is not None:
+            first, last = silent[0][0], silent[1][0]
             if not self._answered_ever:
                 first = last  # without a single answer, a silence says nothing: only the open case can be meant
             if first == last == open_case:
@@ -605,6 +613,7 @@ class TargetWatch:
         self._adopt(why, start, time.monotonic() - began)
         if self.checks is not None:
             self.checks.fresh()
+            self._last_byte = time.monotonic()  # the time for this was no silence
             if self.checks.active():
                 self._proved_alive()
 
@@ -627,7 +636,7 @@ class TargetWatch:
     # ---- the state of a target that lives ----
 
     def _lives(self) -> bool:
-        """Whether a target that never answered a case still answers a known-good request."""
+        """Whether the target still answers a known-good request."""
         if self.checks is None or not self.checks.alive():
             return False
         self._proved_alive()
@@ -720,9 +729,21 @@ class TargetWatch:
 
     def finish(self, stopped: bool) -> None:
         """Ask once more at the end of the session, for the cases since the last time."""
-        if self.checks is None or self._ended or not self._cases:
+        if self._ended or not self._cases:
             return
-        if not self._mute:
-            self._ask(self.checks.due(True), last=stopped)
-        if self._mute and not self._ended and not stopped:
+        if not stopped:
+            self._ask_before_it_goes()
+        elif self.checks is not None and not self._mute:
+            self._ask(self.checks.due(True), last=True)
+
+    def _ask_before_it_goes(self) -> None:
+        """Ask all checks before the target is replaced or the session ends. Nothing else would tell of a hang then."""
+        if self.checks is None:
+            return
+        if self._mute and not self._lives():  # it can have been busy when it was asked last
+            hangs = True
+        else:
+            self._ask(self.checks.due(True))
+            hangs = self._mute
+        if hangs and not self._ended and not self._stopping():
             self._count_silence()

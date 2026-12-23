@@ -411,6 +411,73 @@ def test_a_hang_just_before_the_target_goes_is_not_lost(tmp_path, target, schedu
     assert [item["rule_id"] for item in report(tmp_path, counts)] == [qpf.NOT_ANSWERING_RULE]
 
 
+@pytest.mark.parametrize("scheduled", [True, False])
+def test_a_target_that_was_busy_when_it_was_asked_does_not_hang(tmp_path, target, scheduled):
+    job = Checked(tmp_path, target, silence_seconds=30, reset_seconds=50)
+    job.fuzz()
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    job.fuzz(reply=b"")
+    assert job.watch._mute
+    target.answer = None
+    if scheduled:
+        Clock.now += 60
+        job.fuzz()
+    else:
+        job.watch.finish(False)
+    assert job.ends() == [] and job.client.asked == ["schedule"] * scheduled
+
+
+def test_a_stop_while_a_damaged_target_is_replaced_adds_no_hang(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, {**FLAG, "every": 100})
+    job.fuzz(during=lambda: setattr(target, "kept", b"broken"))
+
+    def stopped(*_args, **_more):
+        job.stopping = True
+
+    monkeypatch.setattr(job.client, "start", stopped)
+    job.watch.finish(False)
+    counts, _ = job.end()
+    assert [item["rule_id"] for item in report(tmp_path, counts)] == ["target-state-changed-flag"]
+
+
+def test_a_right_answer_narrows_what_can_have_ended_the_target(tmp_path, target):
+    """The server answers no wrong message, and only the state check shows that it still ran before case 5."""
+    job = Checked(tmp_path, target)
+    job.fuzz()
+    for _ in range(3):
+        job.fuzz(reply=b"")
+    job.fuzz(reply=b"", during=job.client.dies)
+    job.fuzz()
+    assert job.ends() == [("in_flight", 5, 5, 1)]
+
+
+def test_the_time_for_the_checks_is_no_silence(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, silence_seconds=100, reset_seconds=1000)
+    job.fuzz()
+    fresh, ask = job.checks.fresh, job.checks.ask
+
+    def slow(whole):
+        def _slow(*args, **more):
+            Clock.now += 40
+            return whole(*args, **more)
+        return _slow
+
+    monkeypatch.setattr(job.checks, "fresh", slow(fresh))
+    monkeypatch.setattr(job.checks, "ask", slow(ask))
+    job.client.dies()
+    for _ in range(14):  # each waits 5 s for its answer
+        job.fuzz(reply=b"")
+    assert "not_answering" not in job.client.asked
+
+
+def test_an_answered_case_is_no_suspect_when_a_check_was_right_after_it(tmp_path, target):
+    job = Checked(tmp_path, target)
+    job.fuzz()
+    assert job.watch._answered_case is not None
+    job.fuzz(reply=b"")
+    assert job.watch._answered_case is None
+
+
 @pytest.mark.parametrize("last, result", [((qps.NOT_REACHED, None, 3), "not_compared"), ((qps.NO_ANSWER, (b"",), 1), "not_compared"),
                                           ((qps.NO_ANSWER, (b"",), 3), "by_itself"), ((qps.SAME, (b"ready\n",), 1), "kept")])
 def test_a_new_target_that_ends_or_was_not_asked_often_enough_proves_nothing(tmp_path, monkeypatch, target, last, result):
