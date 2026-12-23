@@ -47,8 +47,10 @@ DATA_TOOLS = {
 OPTIONAL = {"cursor", "nested"}
 
 
-def available(with_data=False):
-    return {**TOOLS, **DATA_TOOLS} if with_data else TOOLS
+def available(with_data=False, research=False):
+    if with_data:
+        return {**TOOLS, **DATA_TOOLS}
+    return {**TOOLS, "struct_layout": DATA_TOOLS["struct_layout"]} if research else TOOLS
 
 
 def input_schema(tool):

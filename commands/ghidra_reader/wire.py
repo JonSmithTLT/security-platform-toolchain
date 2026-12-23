@@ -189,12 +189,12 @@ def decode_value(result):
 
 
 def error_text(result):
-    """Return the text of a failed call, to compare it with known short texts, or "". Never pass it on."""
+    """Return the text of a failed call, to compare it with known texts, or "". Never pass it on."""
     blocks = getattr(result, "content", None)
     if getattr(result, "isError", None) is not True or type(blocks) is not list or len(blocks) != 1:
         return ""
     text = getattr(blocks[0], "text", None)
-    return text if type(text) is str and len(text) <= 10000 else ""
+    return text if type(text) is str else ""
 
 
 def _check_counts(response, **expected):

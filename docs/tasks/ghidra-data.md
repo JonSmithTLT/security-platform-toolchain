@@ -4,6 +4,8 @@ Start with [the server guide](ghidra-server.md). You need the verified
 reader image, the `reader` command array from that guide and permission
 to read both saved programs. Use the following launch in your stdio MCP
 client. It advertises eight tools. The default `mcp` launch retains six.
+The experimental [`mcp --research`](ghidra-server.md#research-mode) offers
+`struct_layout` too, but not `defined_data`.
 
 ```bash
 "${reader[@]}" -i "$image" mcp --with-data

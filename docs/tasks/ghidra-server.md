@@ -108,9 +108,9 @@ exposes six operations through MCP `tools/call`. Each advertises an input
 and output schema.
 Use [`mcp --with-data`](ghidra-data.md) to add two read-only tools for
 saved data definitions and named C structure and union layouts.
-`mcp --research` turns on an experimental research mode. **This version
-has no research tools yet**, so the tool list stays the same. See
-[research mode](#research-mode).
+`mcp --research` turns on an experimental research mode. It adds
+`struct_layout` from that page and allows four open programs. **It has
+no research tools of its own yet.** See [research mode](#research-mode).
 
 | Tool | Example arguments | Result and next step |
 |---|---|---|
@@ -251,9 +251,19 @@ page through a program.
 
 `mcp --research` is an experimental option, off by default. It prepares
 tools that search a program and follow its calls and data. **This
-version has none of those tools yet.** The tool list stays the same, and
-the server says so in its instructions. Two things change for you:
+version has none of those tools yet.** These things change for you:
 
+- **`struct_layout` is listed.** It is the tool that
+  [`--with-data`](ghidra-data.md#struct_layout) adds, with the same schema
+  and the same replies.
+- **Four programs can be open**, not two. Their file names must differ,
+  because answers name a program by its file name. A second program of
+  the same name gives `DUPLICATE_NAME`.
+- **Java gets 2048 MB of memory**, not 768. Set another size from 512 to
+  32768 with `--heap-mb`. That option also works without `--research`.
+- **Give `/tmp` 1 GB.** When it is full, Ghidra can leave out matches
+  without a word, also after there is room again. If an answer says
+  `short_scan`, make room, then close the program and open it again.
 - **Startup is stricter.** The bridge must offer the 18 upstream reads
   that these tools will use. Each must be marked read-only and not
   destructive, and have the exact input schema this reader was written
@@ -263,6 +273,15 @@ the server says so in its instructions. Two things change for you:
   It compares it after each call that reads that program, and `programs`
   compares it for every open program. If it moved, or if the program has
   unsaved changes, the session ends with `UNSAFE_WORKING_COPY`.
+
+```bash
+research=("${reader[@]/size=768m/size=1g}")
+"${research[@]}" -i "$image" mcp --research
+```
+
+If you limit the container's memory, allow at least 5 GB. In a test,
+four large programs with 102,060 functions in all needed 3.8 GB. That
+includes 0.5 GB for `/tmp`.
 
 Leave the option out for normal work. You can combine it with
 `--with-data`.
@@ -285,11 +304,13 @@ short diagnostic on stderr and exits before exposing tools.
 | `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check network access, trust and account status. The upstream response may not identify the exact cause. |
 | `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
-| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is two programs per reader. |
+| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is two programs per reader, or four with `--research`. Open programs need different file names, because upstream names a program in its replies by the file name only. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
+| `BUSY` | Only for research tools. Another call was still running after 5 seconds. Nothing was read. Ask again. |
+| `BRIDGE_GAVE_UP` | Only for research tools. The bridge stopped waiting for Ghidra twice, so the session has ended. Restart the client. |
 | `UNSUPPORTED_ADDRESS_SPACE` | The program uses more than one address space, which this reader does not read. The reader closed it without saving. Other handles stay open. |
 | `INCONSISTENT_RESULT` | The requested listing could not be verified. Preserve the previous complete result. Check `error.reason`. |
-| `UPSTREAM_FAILED` | Upstream reported a failure. Discard the read and check `error.reason`. If `error.session` is `open`, the other handles still work. |
+| `UPSTREAM_FAILED` | Upstream reported a failure. Discard the read and check `error.reason`. If `error.session` is `open`, the other handles still work. If `/tmp` was full, make room, then close the program and open it again. |
 | `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
 
 Every error returned by a tool call carries `error.session` and, where

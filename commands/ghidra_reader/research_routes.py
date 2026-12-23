@@ -51,6 +51,8 @@ class Route(NamedTuple):
     decode: object
     # What is missing if the whole reply is. Without it, a failed call always raises.
     fact: str = None
+    # The seconds of a tool call in which this route may start. Nothing can cancel it later.
+    starts: int = 20
 
 
 def _expect(condition, code="UNEXPECTED_REPLY"):
@@ -601,7 +603,7 @@ ROUTES = {
     "find_type_users": Route(
         "0b047c23d60fe70db1faae6f7d107ec896494be5a4960cc346eb6d04e61179ee",
         ({"type_name": _name, "timeout_seconds": TYPE_USERS_SECONDS},
-         {"type_name": _name, "field": _name, "timeout_seconds": TYPE_USERS_SECONDS}), _type_users, "functions"),
+         {"type_name": _name, "field": _name, "timeout_seconds": TYPE_USERS_SECONDS}), _type_users, "functions", 10),
     "find_functions": Route(
         "1082d7f605a74eb42491dea9ee922d315f9b3ef9222ee8993c73855d08662956",
         ({**_OFFSETS, "sort_by": "address"},), _listed, "functions"),
@@ -617,7 +619,7 @@ ROUTES = {
     "get_change_token": Route(
         "761c0001a379f970d99ddc312b843f90bec414b565321512951816f1d0ff026b", ({},), _change_token),
     "get_metadata": Route(
-        "8865f7c28f7e05e26cb6aa9cd08976091516ae90f4f34d828b6740a11b2079cf", ({},), _metadata),
+        "8865f7c28f7e05e26cb6aa9cd08976091516ae90f4f34d828b6740a11b2079cf", ({},), _metadata, "metadata"),
     "get_struct_layout": Route(
         "711aadb32bdc79d3ce480cafe6dcd9602da1204e3778679d90ebf203deb35e90",
         ({"struct_name": _name},), _layout, "fields"),
@@ -646,6 +648,9 @@ _REFUSED = {
     "get_enum_values": ((r"Enumeration not found: (.+)", "lookup_failed"),
                         (r"Data type '(.+)' is not an enumeration", "lookup_failed")),
 }
+# The fixed parts of what the bridge says when it stops waiting for upstream. The work may still run there.
+# Between them stands the request, which can be long.
+_GAVE_UP = ("No complete response for GET /", ". The request may still be running in Ghidra and was not retried.")
 
 
 def pinned(tool):
@@ -669,7 +674,7 @@ def allowed(name, arguments):
         for shape in ROUTES[name].shapes)
 
 
-def _about(arguments):
+def about(arguments):
     """Return the one address and the name or pattern that a call asked for, if it has them."""
     address = arguments.get("function", arguments.get("address"))
     subject = next((arguments[key] for key in (
@@ -683,7 +688,9 @@ def _about(arguments):
 def _refusal(name, arguments, text):
     """Return the reason if upstream refused the item asked for, or None for every other failure."""
     start = f"Error executing tool {name}: "
-    for pattern, reason in _REFUSED.get(name, ()):
+    if text.startswith(start + _GAVE_UP[0]) and text.endswith(_GAVE_UP[1]):
+        return "bridge_gave_up"
+    for pattern, reason in _REFUSED.get(name, ()) if len(text) <= 10000 else ():
         match = re.fullmatch(re.escape(start) + pattern, text, re.DOTALL)
         if match and (not match.groups() or match[1] in arguments.values()
                       or name == "read_memory" and _same(match[1], arguments["address"])):
@@ -691,9 +698,20 @@ def _refusal(name, arguments, text):
     return None
 
 
+def missing(name, arguments, reason):
+    """Return the Reply of a call that gave nothing, or that was not made."""
+    return Reply(None, [{**_gap(ROUTES[name].fact, reason), **about(arguments)}])
+
+
+def whole(name, arguments):
+    """True for a search through a whole program. If its disk is full, upstream leaves out matches without a mark."""
+    return (name in ("search_strings", "search_byte_patterns", "find_type_users")
+            or name == "search_instructions" and "function" not in arguments)
+
+
 def decode(name, arguments, result):
     """Check one reply against its request. Return a Reply, or raise if it cannot be used at all."""
-    route, about = ROUTES[name], _about(arguments)
+    route = ROUTES[name]
     try:
         value = wire.decode_value(result)
     except wire.ProtocolError as exc:
@@ -701,8 +719,7 @@ def decode(name, arguments, result):
         reason = "response_too_large" if large else _refusal(name, arguments, wire.error_text(result))
         if route.fact is None or reason is None:
             raise
-        reply = Reply(None, [_gap(route.fact, reason)])
-    else:
-        reply = route.decode(arguments, value)
+        return missing(name, arguments, reason)
+    reply, asked = route.decode(arguments, value), about(arguments)
     # The gap's own address wins, such as the first byte that is missing.
-    return Reply(reply.value, [{**gap, **about, **gap} for gap in reply.unknown])
+    return Reply(reply.value, [{**gap, **asked, **gap} for gap in reply.unknown])
