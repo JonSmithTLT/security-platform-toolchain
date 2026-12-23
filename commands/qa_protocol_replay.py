@@ -125,15 +125,16 @@ class SourceJob:
                                        f"{type(exc).__name__}: {exc}") from exc
         self._checked: dict[Path, bool] = {}
 
-    def state_check(self, name: str) -> state_of.Check:
-        """The state check with this name, as the campaign asked it."""
+    def state_check(self, name: str) -> tuple[state_of.Check, float]:
+        """The state check with this name, as the campaign asked it, and how long an answer may take."""
         try:
-            found = next((check for check in state_of.read_checks(self._checks) if check.name == name), None)
+            checks, seconds = state_of.read_checks(self._checks)
+            found = next((check for check in checks if check.name == name), None)
         except (OSError, ValueError) as exc:
             raise NotReplayableError(f"the state checks of the job cannot be read: {type(exc).__name__}") from exc
         if found is None:
             raise NotReplayableError("the job did not keep the state check that found it")
-        return found
+        return found, max(seconds, ANSWER_SECONDS)
 
     def segment_of_start(self, start: Any) -> int:
         """The segment of this job's start of the target. Earlier jobs of a campaign counted their starts from 1 too."""
@@ -268,8 +269,11 @@ class Plan:
         else:
             raise NotReplayableError("the job has no traffic records of it")
         # The state check that found it, for damage of a target that still ran.
-        self.state = source.state_check(self.rule.removeprefix(findings_of.STATE_CHANGED_RULE).removeprefix(findings_of.STATE_SILENT_RULE)) \
-            if self.rule.startswith(findings_of.STATE_RULES) else None
+        self.state: state_of.Check | None = None
+        self.state_seconds = 0.0
+        if self.rule.startswith(findings_of.STATE_RULES):
+            self.state, self.state_seconds = source.state_check(
+                self.rule.removeprefix(findings_of.STATE_CHANGED_RULE).removeprefix(findings_of.STATE_SILENT_RULE))
         self._places, self._had_copy = source.places(self.segment, self.begin, self.last), source.has_case_copy()
         self.case_first = self.first
         if self.basis in ("silent", "since_check"):
@@ -287,13 +291,15 @@ class Plan:
             raise NotReplayableError("a message of its case was not recorded in full")
         if any(frame.kind == record.OPEN and frame.info().get("connection") != "TCPSocketConnection" for frame in self.frames("case")):
             raise NotReplayableError("its connection was not a TCP one")
-        self.waits = _waits(frame for frame in self.frames("case") if frame.seq >= self.first)
+        # SPT's own requests, to a target that was replaced within the case, are sent again but are no part of it.
+        own = [frame for frame in self.frames("case") if frame.seq >= self.first and frame.traffic != record.PROBE]
+        self.waits = _waits(iter(own))
         self.is_check = not self.rule.startswith("target-")
-        if self.is_check and not any(frame.kind in (record.RECV, record.IO_ERROR) and frame.seq >= self.first for frame in self.frames("case")):
+        if self.is_check and not any(frame.kind in (record.RECV, record.IO_ERROR) for frame in own):
             raise NotReplayableError("its case has no recorded answer to compare with")
         self.known_good = self._known_good()
         # Only a silence or a lost connection: a target that never answers would give the same.
-        if self.is_check and any(frame.kind == record.RECV and frame.transferred for frame in self.frames("case") if frame.seq >= self.first):
+        if self.is_check and any(frame.kind == record.RECV and frame.transferred for frame in own):
             self.known_good = []
         elif (self.is_check or self.rule == findings_of.NOT_ANSWERING_RULE) and not self.known_good:
             raise NotReplayableError("no recorded message of that target had an answer, so a hang could not be told from silence")
@@ -437,7 +443,8 @@ class Player:
                 look = now + 0.1
                 if self._ended():
                     return
-            if not self._step(frame, frame.seq >= first, frame.seq >= cause, frame.seq in waits and self._read):
+            own = frame.traffic != record.PROBE  # else it is a request of SPT, and what it brings is not compared
+            if not self._step(frame, own and frame.seq >= first, own and frame.seq >= cause, frame.seq in waits and self._read):
                 return
             self._read = _read_before(self._read, frame)
         self.finished = True
@@ -689,7 +696,7 @@ class Replay:
         def _traffic(ended: Callable[[], bool]) -> None:
             nonlocal player, silent, seconds, state
             began = time.monotonic()
-            known = self._prepared(plan.state) if plan.state is not None else ()
+            known = self._prepared(plan) if plan.state is not None else ()
             player = Player(self._args.port, ended, self._stopping, recorded_pace=self._args.pace == "recorded")
             try:
                 player.play(plan.frames(scope), plan.first, plan.cause, plan.waits)
@@ -705,7 +712,7 @@ class Replay:
                     self._settle(ended)
                 if plan.state is not None and player.finished and not ended():
                     player.close()
-                    state = self._state_of(plan.state, known, ended)
+                    state = self._state_of(plan, known, ended)
             finally:
                 player.close()
             seconds = round(time.monotonic() - began, 3)
@@ -721,16 +728,18 @@ class Replay:
         return {"scope": scope, "outcome": self._outcome(plan, scope, player, seen, silent, state), "messages_sent": player.sent, "messages_not_sent": player.unsent,
                 "answers": player.compared(), "seconds": seconds, **seen}
 
-    def _prepared(self, check: state_of.Check) -> state_of.Answer:
-        """What a new target answers to a state check before any traffic."""
+    def _prepared(self, plan: Plan) -> state_of.Answer:
+        """What a new target answers to the state check before any traffic."""
+        assert plan.state is not None
         try:
-            return state_of.baseline(check, self._args.port, ANSWER_SECONDS)[1]
+            return state_of.baseline(plan.state, self._args.port, plan.state_seconds)[1]
         except state_of.UnusableError as exc:
             raise NotReplayableError(f"its state check cannot be asked: {exc}") from exc
 
-    def _state_of(self, check: state_of.Check, known: state_of.Answer, ended: Callable[[], bool]) -> str:
+    def _state_of(self, plan: Plan, known: state_of.Answer, ended: Callable[[], bool]) -> str:
         """What the state check says now: the start of a rule ID, "unreachable", or empty when the answer is right."""
-        said, _got, wrong = state_of.differs(check, self._args.port, ANSWER_SECONDS, known, stop=self._stopping)
+        assert plan.state is not None
+        said, _got, wrong = state_of.differs(plan.state, self._args.port, plan.state_seconds, known, stop=self._stopping)
         if said == state_of.SAME or wrong <= len(state_of.PAUSES):
             return ""
         self._client.check_end(self._stopping)  # the engine can say late that it died
@@ -739,13 +748,25 @@ class Replay:
         return {state_of.CHANGED: findings_of.STATE_CHANGED_RULE, state_of.NO_ANSWER: findings_of.STATE_SILENT_RULE}.get(said, "unreachable")
 
     def _damaged_by(self, plan: Plan, scope: str) -> dict[str, Any] | None:
-        """The case after which the answer was wrong for the first time, on one more target. None when none was seen."""
+        """The case after which the answer was wrong for the first time, on one more target. None when none was seen.
+
+        This only adds to a verdict, so nothing that goes wrong here may change it.
+        """
+        try:
+            return self._first_wrong_answer(plan, scope)
+        except qa_tools.QAToolError as exc:
+            self.broken = exc  # there are no more targets for the next finding
+        except (NotReplayableError, ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError):
+            pass
+        return None
+
+    def _first_wrong_answer(self, plan: Plan, scope: str) -> dict[str, Any] | None:
         assert plan.state is not None
         check, found = plan.state, None  # type: state_of.Check, dict[str, Any] | None
 
         def _step(ended: Callable[[], bool]) -> None:
             nonlocal found
-            known, name = self._prepared(check), ""
+            known, name = self._prepared(plan), ""
             player = Player(self._args.port, ended, self._stopping)
             try:
                 for index, frames in itertools.groupby(plan.frames(scope), lambda frame: frame.case):
@@ -755,7 +776,7 @@ class Replay:
                     if not player.finished or ended() or self._stopping():
                         return
                     player.finished = False
-                    if case[-1].seq >= plan.case_first and self._state_of(check, known, ended) == plan.rule.removesuffix(check.name):
+                    if case[-1].seq >= plan.case_first and self._state_of(plan, known, ended) == plan.rule.removesuffix(check.name):
                         found = {"index": index, "name": name}
                         return
             finally:
@@ -831,7 +852,7 @@ class Replay:
         need = max(self._args.settle_seconds, *(item["seconds"] for item in attempts))
         wanted = len(attempts) if said["verdict"] == "flaky" else 1
         if plan.state is not None:
-            return self._changes_by_itself(plan.state, need, wanted)
+            return self._changes_by_itself(plan, need, wanted)
         if plan.is_check or plan.rule == findings_of.NOT_ANSWERING_RULE:
             if not plan.known_good:
                 return ""
@@ -861,15 +882,16 @@ class Replay:
                 return "no control"
             self._idle.append((need, idle, self._failed_after))
 
-    def _changes_by_itself(self, check: state_of.Check, need: float, wanted: int) -> str:
+    def _changes_by_itself(self, plan: Plan, need: float, wanted: int) -> str:
         """Whether a target without traffic changes its answer to a state check, as _by_itself says it."""
-        kept, right = self._kept.setdefault(check.name, []), False
+        assert plan.state is not None
+        kept, right = self._kept.setdefault(plan.state.name, []), False
 
         def _wait(ended: Callable[[], bool]) -> None:
             nonlocal right
-            known = self._prepared(check)
+            known = self._prepared(plan)
             self._settle(ended, need)
-            right = not ended() and self._state_of(check, known, ended) == "" and not ended()
+            right = not ended() and self._state_of(plan, known, ended) == "" and not ended()
 
         while sum(seconds >= need for seconds in kept) < wanted:
             self.controls += 1

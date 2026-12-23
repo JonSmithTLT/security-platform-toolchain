@@ -537,7 +537,8 @@ def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
                     f"{end['age_seconds']:g} s old.",
             "same_damage": " A new target gives the same wrong answer: the damage is in the data that a reset does not touch, or the "
                            "target changes this answer by itself.",
-            "not_compared": " There was no time to compare with a new target, so the target may change this answer by itself.",
+            "not_compared": " It was not compared with a new target, because there was no time or because a new one gave no usable answer. So the "
+                            "target may change this answer by itself.",
         }[end["untouched"]]
         if end["also"]:
             cause += f" The answers to these state checks were wrong too: {', '.join(end['also'])}."

@@ -115,13 +115,13 @@ def target():
 class Checked(Watched):
     """A job whose session has state checks."""
 
-    def __init__(self, base, target, *checks, normal=(), begin=True, **more):
+    def __init__(self, base, target, *checks, normal=(), begin=True, seconds=9.0, **more):
         super().__init__(base, "a", Starts(target, **more), watch=False, resume=False)
         self.checks = qps.Checks(qps.checked(list(checks or (FLAG,))), target.port, 0.3, self.store, self.out)
         self.watch = qpw.TargetWatch(self.client, self.tracker, self.session, self.store, target.port, lambda: self.stopping, self.checks)
         self.watch.install()
         if begin:
-            self.watch.begin(iter(normal))
+            self.watch.begin(iter(normal), seconds)
 
     def facts(self, name="flag"):
         return self.checks.facts[name]
@@ -211,7 +211,7 @@ def test_a_stopped_session_reports_the_damage_without_a_comparison(tmp_path, tar
     job.watch.finish(True)
     counts, _ = job.end()
     finding, = report(tmp_path, counts)
-    assert finding["confidence"] == "low" and "no time to compare" in finding["message"] and "SPT replaced it" not in finding["message"]
+    assert finding["confidence"] == "low" and "not compared with a new target" in finding["message"] and "SPT replaced it" not in finding["message"]
     assert job.client.asked == []
 
 
@@ -295,17 +295,72 @@ def test_an_answer_that_changes_without_any_case_gives_the_check_up(tmp_path, ta
     assert [note["result"] for note in notes(job)] == ["by_itself"] and job.client.asked == ["state_changed"]
 
 
+@pytest.mark.parametrize("expect", [b"", b"ready"])
 @pytest.mark.parametrize("state, found", [("clean", 0), ("unknown", 1)])
-def test_a_new_target_with_the_same_wrong_answer(tmp_path, target, state, found):
-    job = Checked(tmp_path, target, {**FLAG, "expect": b""}, state=state)
+def test_a_new_target_with_the_same_wrong_answer(tmp_path, target, state, found, expect):
+    job = Checked(tmp_path, target, {**FLAG, "expect": expect}, state=state)
     target.at_start = lambda server: setattr(server, "answer", lambda _: b"broken")
     job.fuzz(during=lambda: setattr(target, "kept", b"broken"))
     job.fuzz()
     counts, _ = job.end()
     findings = report(tmp_path, counts)
-    assert len(findings) == found == job.facts()["found"] and bool(job.facts()["given_up"]) == (state == "clean")
+    assert len(findings) == found == job.facts()["found"] and bool(job.facts()["given_up"]) == (state == "clean" or bool(expect))
     if findings:
         assert findings[0]["confidence"] == "low" and "data that a reset does not touch" in findings[0]["message"]
+
+
+def test_a_new_target_with_a_third_answer_is_no_comparison(tmp_path, target):
+    job = Checked(tmp_path, target)
+    target.at_start = lambda server: setattr(server, "answer", lambda _: b"starting")
+    job.fuzz(during=lambda: setattr(target, "kept", b"broken"))
+    job.fuzz()
+    counts, _ = job.end()
+    finding, = report(tmp_path, counts)
+    assert finding["attribution"]["untouched"] == "not_compared" and finding["confidence"] == "low"
+
+
+def test_the_time_that_a_new_target_was_watched_counts_for_its_age(tmp_path, target, monkeypatch):
+    """Else its state could run out by itself, and look like damage by a case."""
+    job = Checked(tmp_path, target)
+    whole = job.checks.untouched
+
+    def slow(*args):
+        Clock.now += 60
+        return whole(*args)
+
+    monkeypatch.setattr(job.checks, "untouched", slow)
+    job.fuzz(during=lambda: setattr(target, "kept", b"broken"))
+    job.fuzz()
+    assert job.ends() and job.watch._since <= Clock.now - 60
+
+
+def test_a_silent_check_is_damage_when_another_check_has_an_answer(tmp_path, target):
+    """Also in a campaign whose cases get no answer, and when only the silent one was due."""
+    job = Checked(tmp_path, target, {**FLAG, "name": "other", "setup": [], "ask": [b"SET x\n"], "expect": b"OK", "every": 1000},
+                  {**FLAG, "setup": [], "expect": b""}, silence_seconds=30)
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    job.fuzz(reply=b"")
+    counts, _ = job.end()
+    assert [item["rule_id"] for item in report(tmp_path, counts)] == ["target-state-silent-flag"]
+
+
+def test_a_target_lives_when_any_check_has_an_answer(tmp_path, target):
+    job = Checked(tmp_path, target, {**FLAG, "name": "other", "setup": [], "ask": [b"SET x\n"], "expect": b"OK"}, {**FLAG, "setup": [], "expect": b""})
+    target.answer = lambda _: None
+    assert job.checks.alive() and not job.checks.alive(without=["other"])
+
+
+def test_cases_before_a_right_answer_are_not_blamed_for_a_later_hang(tmp_path, target):
+    job = Checked(tmp_path, target, {**FLAG, "every": 3})
+    for _ in range(7):
+        job.fuzz(reply=b"")
+    assert [index for index, _, _ in job.watch._silent] == [7] and job.watch._answered_case is None
+
+
+def test_a_setup_whose_first_answer_is_late_is_still_sent_to_its_end(tmp_path, target):
+    check, = qps.checked([{**FLAG, "setup": [b"HELLO\n", b"SET ready\n"]}])
+    stored, answer = qps.baseline(check, target.port, 0.1, setup=(b"welcome\n", b"OK\n"), known=(b"ready\n",))
+    assert (stored, answer) == ((b"", b"OK\n"), (b"ready\n",))
 
 
 def test_a_new_target_with_another_start_value_is_no_damage(tmp_path, target):
@@ -362,6 +417,28 @@ def test_a_message_of_the_campaign_that_changes_the_answer_is_refused(tmp_path, 
         Checked(tmp_path, target, normal=[("login", lambda: None), ("login->store", lambda: setattr(target, "kept", b"other"))])
 
 
+def test_a_message_of_the_campaign_that_ends_the_target_is_told_as_that(tmp_path, target):
+    def dies():
+        target.answer = lambda _: None
+        job.client.unnoticed = {"start": 1, "exit_code": 139, "oom": False, "by_itself": True}
+
+    job = Checked(tmp_path, target, begin=False)
+    with pytest.raises(qa_tools.QAToolError, match="SIGSEGV, before the first case.*own message login") as ended:
+        job.watch.begin(iter([("login", dies)]), 9.0)
+    assert ended.value.code == "TARGET_ENDED_EARLY"
+
+
+def test_the_messages_before_the_first_case_have_a_limit_and_the_rest_is_counted(tmp_path, target):
+    tried = []
+
+    def send():
+        tried.append(1)
+        threading.Event().wait(0.1)
+
+    job = Checked(tmp_path, target, normal=[(str(number), send) for number in range(50)], seconds=0.3)
+    assert 1 <= len(tried) <= 4 and job.checks.messages_untried == 50 - len(tried)
+
+
 @pytest.mark.parametrize("raw, words", [
     ({}, "must be a list"), ([1], "must be a dict with a name"), ([{**FLAG, "name": "Bad Name"}], "with a name"),
     ([{**FLAG, "name": "x" * 41}], "with a name"), ([{**FLAG, "ask": []}], "ask must be a list of 1"), ([{**FLAG, "ask": b"GET"}], "ask must be"),
@@ -377,11 +454,13 @@ def test_malformed_checks_are_refused(raw, words):
 def test_checks_are_read_back_as_they_were(tmp_path):
     checks = qps.checked([{**FLAG, "ignore": [rb"\d+"]}, {"name": "b", "ask": [b"\x00\xff"]}])
     path = tmp_path / qps.CHECKS_NAME
-    qps.write_checks(path, checks)
-    assert qps.read_checks(path) == checks and qps.checked(None) == []
+    qps.write_checks(path, checks, 5.0)
+    assert qps.read_checks(path) == (checks, 5.0) and qps.checked(None) == []
 
 
-@pytest.mark.parametrize("text", ["{", "3", "[3]", '[{"name":"a"}]', '[{"name":"a","every":0,"expect":"zz","setup":[],"ask":["00"],"ignore":[]}]', "[" * 100_000])
+@pytest.mark.parametrize("text", [
+    "{", "3", "[]", '{"checks":[]}', '{"answer_seconds":-1,"checks":[]}', '{"answer_seconds":1e999,"checks":[]}', '{"answer_seconds":2,"checks":[{"name":"a"}]}',
+    '{"answer_seconds":2,"checks":[{"name":"a","every":0,"expect":"zz","setup":[],"ask":["00"],"ignore":[]}]}', "[" * 100_000])
 def test_a_damaged_file_of_checks_is_refused(tmp_path, text):
     path = tmp_path / qps.CHECKS_NAME
     path.write_text(text)
@@ -451,13 +530,16 @@ def test_a_new_target_whose_requests_come_from_a_tape_keeps_the_order_of_connect
 def test_the_facts_match_the_schema_and_a_person_can_read_them():
     schema = json.loads((ROOT / "schemas/protocol-campaign.schema.json").read_text(encoding="utf-8"))["properties"]["state_checks"]
     item = {"asked": 3, "found": 1, "recovered": 0, "starts_differ": 2, "given_up": ""}
-    facts = {"active": True, "checks": {"flag": item, "old": {**item, "given_up": "it ages", "starts_differ": 0}}}
+    facts = {"active": True, "messages_untried": 4, "checks": {"flag": item, "old": {**item, "given_up": "it ages", "starts_differ": 0}}}
     assert list(Draft7Validator(schema).iter_errors(facts)) == [] and qps.checked_facts(facts) == facts and qps.checked_facts(None) is None
     assert qps.notes(facts) == [
         "state check flag: asked 3 times, found damage 1 times", "state check old: given up after 3 times, because it ages",
-        "state check flag: 2 new targets gave another answer than the one before them. Data that a reset does not touch can be damaged"]
-    assert "need a target in its own container" in qps.notes({"active": False, "checks": {}})[0] and qps.notes(None) == []
-    for damaged in ({"active": 1, "checks": {}}, {"active": True, "checks": {"flag": {**item, "asked": -1}}}, {"active": True, "checks": {"<b>": item}}, []):
+        "state check flag: 2 new targets gave another answer than the one before them. Data that a reset does not touch can be damaged",
+        "state checks: there was no time to try 4 of the campaign's own messages before the first case. If one of them changes an answer, a "
+        "finding of a state check can be wrong"]
+    assert "need a target in its own container" in qps.notes({"active": False, "messages_untried": 0, "checks": {}})[0] and qps.notes(None) == []
+    for damaged in ({**facts, "active": 1}, {**facts, "messages_untried": -1}, {**facts, "checks": {"flag": {**item, "asked": -1}}},
+                    {**facts, "checks": {"<b>": item}}, []):
         with pytest.raises(ValueError):
             qps.checked_facts(damaged)
 
@@ -490,11 +572,11 @@ def keeper(spoils, needs=(), silent=False):
     return _act
 
 
-def damaged(world, *messages, first, last, rule="target-state-changed-flag", checks=(FLAG,)):  # noqa: F811
+def damaged(world, *messages, first, last, rule="target-state-changed-flag", checks=(FLAG,), seconds=0.3):  # noqa: F811
     world.job.part(*((message, b"OK\r\n") for message in messages)).finding(rule, last, first=first, basis="since_check")
     folder = world.job.path / "results/protocol-fuzzing/raw/boofuzz-results"
     folder.mkdir()
-    qps.write_checks(folder / qps.CHECKS_NAME, qps.checked(list(checks)))
+    qps.write_checks(folder / qps.CHECKS_NAME, qps.checked(list(checks)), seconds)
 
 
 def valid(said):
@@ -556,6 +638,51 @@ def test_a_target_that_does_not_answer_the_check_when_it_is_new_is_not_replayabl
     assert said["verdict"] == "not_replayable" and "cannot be asked" in said["reason"]
 
 
+def test_a_slow_target_gets_as_long_as_in_the_campaign(world):  # noqa: F811
+    damaged(world, b"SPOIL\n", first=1, last=1, seconds=3.0)
+    act = keeper("SPOIL")
+
+    def slow(server, line):
+        threading.Event().wait(0.6)
+        return act(server, line)
+
+    assert world.replay(slow, attempts=1)[0]["verdict"] == "reproduced"
+
+
+@pytest.mark.parametrize("error", [qprp.NotReplayableError("busy"), OSError("gone"), qa_tools.QAToolError("TARGET_START_FAILED", "no start")])
+def test_an_error_while_the_case_is_looked_for_keeps_the_verdict(world, monkeypatch, error):  # noqa: F811
+    damaged(world, b"SPOIL\n", first=1, last=1)
+
+    def fails(*_args):
+        raise error
+
+    monkeypatch.setattr(qprp.Replay, "_first_wrong_answer", fails)
+    (said,) = world.replay(keeper("SPOIL"), attempts=1)
+    valid(said)
+    assert (said["verdict"], said["damaged_by"], said["reason"]) == ("reproduced", None, "")
+
+
+def test_requests_of_spt_within_a_case_are_no_part_of_it(world):  # noqa: F811
+    """A target that was replaced while a case was open got the setup and the question then."""
+    job = world.job.part((b"PING\n", b"OK\r\n"))
+    first, begin = job.seq + 1, job.seq + 1
+    job.conn += 1
+    data = job.frame(qpr.CASE_BEGIN, b'{"name":"m"}', case=2)
+    for kind, body, traffic in ((qpr.OPEN, b'{"connection":"TCPSocketConnection"}', 0), (qpr.SEND, b"GET\n", qpr.PROBE),
+                                (qpr.RECV, b"at 10:00\r\n", qpr.PROBE), (qpr.CLOSE, b"{}", 0)):
+        data += job.frame(kind, body, case=2, traffic=traffic, transferred=len(body), requested=len(body))
+    job.conn += 1
+    data += job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=2)
+    data += job.frame(qpr.SEND, b"MUTE\n", case=2, traffic=qpr.FUZZ, transferred=5, requested=5)
+    data += job.frame(qpr.RECV, b"", case=2, traffic=qpr.FUZZ, requested=100, elapsed_us=50_000)
+    data += job.frame(qpr.CLOSE, b"{}", case=2)
+    job.ranges[2] = [begin, job.seq]
+    job.add(data, first, 2, 2).finding("check-no-reply", 2)
+    (said,) = world.replay(lambda server, line: {"MUTE": b"", "GET": b"at 11:00\r\n"}.get(line), attempts=1)
+    # The answer to GET differs and does not count. The silence was compared with a target that still answers.
+    assert said["verdict"] == "reproduced" and world.client.starts == 2
+
+
 # --------------------------------------------------------------------------------------------------
 # The session.
 # --------------------------------------------------------------------------------------------------
@@ -573,4 +700,4 @@ def test_a_session_refuses_checks_that_it_cannot_use(tmp_path, fake_boofuzz, mor
 def test_a_session_without_a_target_container_says_that_it_did_not_ask(tmp_path, fake_boofuzz):  # noqa: F811
     FakeSession.plan = ["ok"]
     rc, summary, _ = _child(tmp_path, HOOK_SCRIPT + "STATE_CHECKS = [{'name': 'a', 'ask': [b'x']}]")
-    assert rc == 0 and summary["state_checks"] == {"active": False, "checks": {}}
+    assert rc == 0 and summary["state_checks"] == {"active": False, "messages_untried": 0, "checks": {}}

@@ -348,13 +348,23 @@ class TargetWatch:
         # A case failed, so its state is worth a look. Or: it answers nothing at all, which the silence rule decides.
         self._suspect = self._mute = False
 
-    def begin(self, normal: Iterable[tuple[str, Callable[[], None]]]) -> None:
+    def begin(self, normal: Iterable[tuple[str, Callable[[], None]]], seconds: float) -> None:
         """Get to know the first target before its first case. QAToolError when a state check cannot be used.
 
         normal: the campaign's own messages, unchanged (qa_protocol_state.Checks.first)."""
-        if self.checks is not None:
-            self.checks.first(normal)
-            self._heard()
+        if self.checks is None:
+            return
+        try:
+            self.checks.first(normal, seconds, self._stopping)
+        except qa_protocol_state.NoAnswerError as exc:
+            # No case has run, so there is no case to report this end with. The error has to say it.
+            self._client.check_end(self._stopping)
+            state = self._client.state()
+            if state["state"] != "exited":
+                raise
+            raise qa_tools.QAToolError("TARGET_ENDED_EARLY", f"{qa_protocol_findings.end_words(end_of(state['end'])[0])}, before the first case. "
+                                       f"SPT noticed it when it asked the state checks: {exc}") from exc
+        self._heard()
 
     def install(self) -> None:
         """Take the places in boofuzz's Session where a case starts, was sent, and where it restarts its target."""
@@ -401,6 +411,14 @@ class TargetWatch:
             self.hangs.answered(qa_protocol_findings.changed_values(case[1]))
             self._answered_case = case
             self._answered_since += 1
+        self._silent.clear()
+        self._heard()
+
+    def _proved_alive(self) -> None:
+        """A state check had an answer, so no case until now hung the target."""
+        if self.hangs is not None and self._answered_case is not None and self._unanswered is None:
+            self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
+        self._answered_case = None
         self._silent.clear()
         self._heard()
 
@@ -593,11 +611,12 @@ class TargetWatch:
         if not self._ended and end is not None and end["by_itself"] and end["start"] == self._start:
             self._count(*end_of(end))
 
-    def _adopt(self, why: str, start: dict[str, Any], seconds: float) -> None:
-        """Go on with a new target."""
+    def _adopt(self, why: str, start: dict[str, Any], seconds: float, since: float | None = None) -> None:
+        """Go on with a new target. since: when it started, if that was not just now."""
         if self._store is not None:
             self._store.next_segment(why, start)
         self._new_target(start["container_start"], start["state"], seconds)
+        self._since = self._since if since is None else since
         if getattr(self._session, "_reuse_target_connection", False):
             self._session.targets[0].close()
             self._session.targets[0].open()
@@ -608,7 +627,7 @@ class TargetWatch:
         """Whether a target that leaves the cases without an answer still answers a known-good request."""
         if self.checks is None or not self.checks.alive():
             return False
-        self._heard()
+        self._proved_alive()
         return True
 
     def _ask(self, names: list[str], last: bool = False) -> None:
@@ -622,8 +641,10 @@ class TargetWatch:
         self._suspect = False
         quiet = self._unanswered is not None
         heard, wrong = self.checks.ask(names, self._stopping, last=last)
+        if quiet and not heard and wrong and len(wrong) < len(self.checks.active()):
+            heard = self.checks.alive(without=wrong)  # then it is one part of the state, and no hang
         if heard:
-            self._heard()
+            self._proved_alive()
         if not wrong:
             return
         if not last:
@@ -653,7 +674,7 @@ class TargetWatch:
             if not last:
                 start = self._client.start("state_changed", self._port, cancelled=self._stopping)
             if start is not None:
-                took = time.monotonic() - began
+                born = time.monotonic()
                 self._count_previous()
                 checks.fresh(tape)
                 for name, (said, got) in wrong.items():
@@ -663,7 +684,7 @@ class TargetWatch:
             if not self._ended:
                 self._count_damage(wrong, before, results, age)
         if start is not None:
-            self._adopt("state_changed", start, took)
+            self._adopt("state_changed", start, born - began, born)
             if self._store is not None:
                 tape.play(self._store)
             if checks.active():
