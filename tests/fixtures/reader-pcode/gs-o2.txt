@@ -1,0 +1,419 @@
+function main 004004f0 2
+block 004004f0 00400574
+004005e0 uniq:10000253:2 = SUBPIECE reg:38:4 const:0:4
+004004fd reg:0:4 = CALL ram:400820:8
+00400502 reg:38:2 = INT_ADD uniq:10000253:2 const:578:2
+0040050e CALL ram:400830:8 reg:38:2
+00400513 CALL ram:400840:8
+00400518 reg:0:4 = CALL ram:400850:8
+0040051f reg:38:4 = INT_AND reg:38:4 const:1:4
+00400525 CALL ram:400870:8 reg:38:4
+0040052a CALL ram:400890:8
+00400531 reg:0:4 = CALL ram:4008c0:8 reg:38:4
+00400538 reg:0:4 = CALL ram:4008e0:8
+0040053d reg:0:4 = INT_ADD reg:0:4 reg:0:4
+00400540 reg:0:4 = INT_ADD reg:0:4 reg:0:4
+00400543 reg:18:4g2 = INT_ADD reg:0:4 reg:0:4
+00400547 CALL ram:4008f0:8 reg:18:4g2
+0040054c reg:0:4g1 = CALL ram:400900:8
+00400551 reg:18:4g1 = INT_ADD reg:18:4g2 reg:0:4g1
+00400555 CALL ram:400910:8 reg:18:4g1
+0040055a reg:0:8 = CALL ram:400920:8
+00400562 reg:0:4g2 = CALL ram:400930:8
+00400567 reg:38:8 = COPY const:404120:8
+0040056c reg:a8:4 = SUBPIECE reg:0:8 const:0:4
+0040056c reg:0:4 = INT_ADD reg:0:4g2 reg:a8:4
+0040056f reg:18:4 = INT_ADD reg:18:4g1 reg:0:4
+00400574 uniq:25f00:1 = INT_SLESS const:1:4 reg:38:4
+00400574 CBRANCH ram:40057b:1 uniq:25f00:1
+block 00400576 00400576
+00400576 uniq:9c00:8 = PTRADD reg:30:8 const:1:8 const:8:8
+00400576 uniq:23d00:8 = LOAD const:1b1:4 uniq:9c00:8
+block 0040057b 004005eb
+0040057b reg:38:8 = MULTIEQUAL reg:38:8 uniq:23d00:8
+0040057b CALL ram:400940:8 reg:38:8
+00400580 reg:0:4 = CALL ram:400970:8
+00400585 reg:30:2 = INT_ADD uniq:10000253:2 const:1f40:2
+00400593 reg:18:4 = INT_ADD reg:18:4 reg:0:4
+00400595 uniq:10000267:8 = PTRSUB const:0:8 const:605060:8
+00400595 CALL ram:400980:8 uniq:10000267:8 reg:30:2
+0040059f uniq:1000026f:8 = PTRSUB const:0:8 const:605060:8
+0040059f reg:0:4 = CALL ram:4009b0:8 uniq:1000026f:8
+004005a4 reg:18:4 = INT_ADD reg:18:4 reg:0:4
+004005a6 reg:0:4 = CALL ram:4009d0:8
+004005ab reg:18:4g1 = INT_ADD reg:18:4 reg:0:4
+004005ad reg:38:4 = INT_AND reg:18:4g1 const:ffff:4
+004005b0 CALL ram:4009e0:8 reg:38:4
+004005b5 CALL ram:400a10:8
+004005ba reg:0:4 = CALL ram:400a40:8
+004005bf uniq:9400:4 = INT_ADD reg:18:4g1 reg:0:4
+004005bf reg:38:8 = INT_ZEXT uniq:9400:4
+004005c5 CALL ram:400a60:8 reg:38:8
+004005ca CALL ram:400ac0:8
+004005cf reg:0:4 = CALL ram:400b10:8
+004005d9 reg:18:4g1 = INT_ADD uniq:9400:4 reg:0:4
+004005db CALL ram:400b30:8 const:7:4
+004005e3 reg:0:8 = CALL ram:400b50:8 uniq:10000253:2
+004005e8 reg:206:1 = INT_NOTEQUAL reg:0:8 const:0:8
+004005eb CBRANCH ram:4005f3:1 reg:206:1
+block 004005ed 004005f1
+004005ef reg:0:4g1 = CALLIND reg:0:8 reg:38:4
+004005f1 reg:18:4g1 = INT_ADD reg:18:4g1 reg:0:4g1
+block 004005f3 00400624
+004005f3 reg:18:4g1 = MULTIEQUAL reg:18:4g1 reg:18:4g1
+004005f8 uniq:10000277:8 = PTRSUB const:0:8 const:605060:8
+004005f8 reg:0:4g2 = CALL ram:400b90:8 uniq:10000277:8
+004005fd reg:18:4 = INT_ADD reg:18:4g1 reg:0:4g2
+004005ff reg:0:8g1 = CALL ram:4008b0:8
+00400607 CALL ram:4004d0:8 reg:0:8g1
+0040060c reg:30:8 = INT_ZEXT reg:18:4
+00400615 uniq:1000025f:8 = COPY const:404125:8
+00400615 CALL ram:4004e0:8 uniq:1000025f:8 reg:30:8
+00400624 reg:0:4 = COPY const:0:4
+00400624 RETURN const:0:8 reg:0:4
+function gs_read_magic 00400820 0
+block 00400820 00400826
+00400826 reg:0:4 = COPY ram:605060:4t
+00400826 ram:605060:4t = COPY ram:605060:4t
+00400826 RETURN const:0:8 reg:0:4
+function gs_set_mtu 00400830 1
+block 00400830 00400837
+00400830 ram:6052a8:2t = COPY reg:38:2
+00400837 ram:6052a8:2t = COPY ram:6052a8:2t
+00400837 RETURN const:0:8
+function gs_bump_version 00400840 0
+block 00400840 00400848
+00400840 ram:605064:2t = INT_ADD ram:605064:2t const:1:2
+00400848 ram:605064:2t = COPY ram:605064:2t
+00400848 RETURN const:0:8
+function gs_endpoint_ports 00400850 0
+block 00400850 00400860
+00400850 reg:0:4 = INT_ZEXT ram:605090:2t
+00400857 reg:10:4 = INT_ZEXT ram:6050c8:2t
+0040085e reg:0:4 = INT_ADD reg:0:4 reg:10:4
+00400860 reg:0:4 = COPY reg:0:4
+00400860 ram:605090:2t = COPY ram:605090:2t
+00400860 ram:6050c8:2t = COPY ram:6050c8:2t
+00400860 RETURN const:0:8 reg:0:4
+function gs_set_secure 00400870 1
+block 00400870 0040088d
+00400886 ram:605092:1t = INSERT ram:605092:1t reg:38:4 const:3:4 const:1:4
+0040088d ram:605092:1t = COPY ram:605092:1t
+0040088d RETURN const:0:8
+function gs_toggle_channel 00400890 0
+block 00400890 004008aa
+0040089c uniq:10000004:1 = ZPULL ram:60537c:1t const:0:4 const:1:4
+0040089f uniq:10000001:1 = INT_XOR uniq:10000004:1 const:1:1
+004008a4 ram:60537c:1t = INSERT ram:60537c:1t uniq:10000001:1 const:0:4 const:1:4
+004008aa ram:60537c:1t = COPY ram:60537c:1t
+004008aa RETURN const:0:8
+function gs_banner 004008b0 0
+block 004008b0 004008b5
+004008b0 uniq:10000000:8 = PTRSUB const:0:8 const:605060:8
+004008b0 reg:0:8 = PTRSUB uniq:10000000:8 const:c50:8
+004008b5 RETURN const:0:8 reg:0:8
+function gs_call_hook 004008c0 1
+block 004008c0 004008ca
+004008c7 reg:206:1 = INT_EQUAL ram:605da0:8t const:0:8
+004008ca CBRANCH ram:4008d0:1 reg:206:1
+block 004008d0 004008d2
+004008d2 reg:0:4 = COPY reg:38:4
+004008d2 ram:605da0:8t = COPY ram:605da0:8t
+004008d2 RETURN const:0:8 reg:0:4
+block 004008cc 004008cc
+004008cc ram:605da0:8t = INDIRECT ram:605da0:8t const:b:4
+004008cc reg:0:4 = CALLIND ram:605da0:8t reg:38:4
+004008cc reg:0:4 = COPY reg:0:4
+004008cc ram:605da0:8t = COPY ram:605da0:8t
+004008cc RETURN const:1:4 reg:0:4
+function gs_tail 004008e0 0
+block 004008e0 004008e6
+004008e6 reg:0:4 = COPY ram:6158dc:4t
+004008e6 ram:6158dc:4t = COPY ram:6158dc:4t
+004008e6 RETURN const:0:8 reg:0:4
+function gs_set_epoch 004008f0 1
+block 004008f0 004008f6
+004008f0 ram:6158d8:4t = COPY reg:38:4
+004008f6 ram:6158d8:4t = COPY ram:6158d8:4t
+004008f6 RETURN const:0:8
+function gs_bind_v4 00400900 0
+block 00400900 00400906
+00400906 reg:0:4 = COPY ram:605298:4t
+00400906 ram:605298:4t = COPY ram:605298:4t
+00400906 RETURN const:0:8 reg:0:4
+function gs_set_scope 00400910 1
+block 00400910 00400916
+00400910 ram:60529c:4t = COPY reg:38:4
+00400916 ram:60529c:4t = COPY ram:60529c:4t
+00400916 RETURN const:0:8
+function gs_channel_limits 00400920 0
+block 00400920 0040092f
+00400920 reg:0:8 = INT_SEXT ram:6053d0:1t
+00400928 reg:0:8 = INT_ADD reg:0:8 ram:6053d8:8t
+0040092f ram:6053d0:1t = COPY ram:6053d0:1t
+0040092f ram:6053d8:8t = COPY ram:6053d8:8t
+0040092f RETURN const:0:8 reg:0:8
+function gs_sub_ids 00400930 0
+block 00400930 0040093f
+00400936 uniq:8e00:4 = INT_ADD ram:60df28:4t const:1:4
+00400939 ram:60e5b8:4t = COPY uniq:8e00:4
+0040093f reg:0:4 = COPY ram:60df28:4t
+0040093f ram:60df28:4t = COPY ram:60df28:4t
+0040093f ram:60e5b8:4t = COPY ram:60e5b8:4t
+0040093f RETURN const:0:8 reg:0:4
+function gs_mod_mark 00400940 1
+block 00400940 00400962
+00400947 ram:615938:8t = COPY reg:38:8
+0040094e ram:615968:8t = INT_ADD ram:615968:8t const:1:8
+0040095c ram:615926:1t = INSERT ram:615926:1t const:3:1 const:1:4 const:3:4
+0040095c ram:615926:1t = INSERT ram:615926:1t const:1:1 const:0:4 const:1:4
+00400962 ram:615926:1t = COPY ram:615926:1t
+00400962 ram:615938:8t = COPY ram:615938:8t
+00400962 ram:615968:8t = COPY ram:615968:8t
+00400962 RETURN const:0:8
+function gs_mod_generation 00400970 0
+block 00400970 00400976
+00400976 reg:0:4 = COPY ram:615920:4t
+00400976 ram:615920:4t = COPY ram:615920:4t
+00400976 RETURN const:0:8 reg:0:4
+function gs_apply 00400980 2
+block 00400980 004009a2
+00400980 uniq:10000000:8 = PTRSUB reg:38:8 const:250:8
+00400980 uniq:10000058:8 = PTRADD uniq:10000000:8 const:9:8 const:28:8
+00400980 uniq:9000:8 = PTRSUB uniq:10000058:8 const:4:8
+00400980 uniq:23a00:1 = LOAD const:1b1:4 uniq:9000:8
+00400987 uniq:10000010:8 = PTRSUB reg:38:8 const:8:8
+00400987 uniq:10000068:8 = PTRSUB uniq:10000010:8 const:38:8
+00400987 uniq:8e00:8 = PTRSUB uniq:10000068:8 const:28:8
+00400987 STORE const:1b1:4 uniq:8e00:8 reg:30:2
+0040098b uniq:10000020:8 = PTRSUB reg:38:8 const:8:8
+0040098b uniq:10000078:8 = PTRSUB uniq:10000020:8 const:38:8
+0040098b uniq:8e00:8 = PTRSUB uniq:10000078:8 const:2c:8
+0040098b uniq:d300:4 = LOAD const:1b1:4 uniq:8e00:8
+0040098b uniq:d300:4 = INT_ADD uniq:d300:4 const:fa:4
+0040098b STORE const:1b1:4 uniq:8e00:8 uniq:d300:4
+00400992 reg:0:1 = INT_AND uniq:23a00:1 const:f1:1
+00400995 reg:0:1 = INT_OR reg:0:1 const:4:1
+00400998 uniq:10000030:8 = PTRSUB reg:38:8 const:250:8
+00400998 uniq:10000088:8 = PTRADD uniq:10000030:8 const:9:8 const:28:8
+00400998 uniq:9000:8 = PTRSUB uniq:10000088:8 const:4:8
+00400998 STORE const:1b1:4 uniq:9000:8 reg:0:1
+0040099e uniq:8e00:8 = PTRSUB reg:38:8 const:6:8
+0040099e uniq:23a00:1 = LOAD const:1b1:4 uniq:8e00:8
+0040099e uniq:d4900:1 = INT_AND uniq:23a00:1 const:1:1
+0040099e reg:206:1 = INT_NOTEQUAL uniq:d4900:1 const:0:1
+004009a2 CBRANCH ram:4009ab:1 reg:206:1
+block 004009a4 004009a4
+004009a4 uniq:10000048:8 = PTRSUB reg:38:8 const:d50:8
+004009a4 uniq:10000098:8 = PTRADD uniq:10000048:8 const:3:8 const:40:8
+004009a4 uniq:9000:8 = PTRSUB uniq:10000098:8 const:6:8
+004009a4 STORE const:1b1:4 uniq:9000:8 const:9:1
+block 004009ab 004009ab
+004009ab RETURN const:0:8
+function gs_checksum 004009b0 1
+block 004009b0 004009c1
+004009b0 uniq:10000000:8 = PTRSUB reg:38:8 const:8:8
+004009b0 uniq:10000030:8 = PTRSUB uniq:10000000:8 const:70:8
+004009b0 uniq:10000048:8 = PTRADD uniq:10000030:8 const:2:8 const:38:8
+004009b0 uniq:9000:8 = PTRSUB uniq:10000048:8 const:28:8
+004009b0 uniq:23b00:2 = LOAD const:1b1:4 uniq:9000:8
+004009b7 uniq:10000010:8 = PTRSUB reg:38:8 const:0:8
+004009b7 uniq:23c00:4 = LOAD const:1b1:4 uniq:10000010:8
+004009b9 uniq:10000018:8 = PTRSUB reg:38:8 const:d50:8
+004009b9 uniq:9000:8 = PTRADD uniq:10000018:8 const:64:8 const:40:8
+004009b9 uniq:10000028:8 = PTRSUB uniq:9000:8 const:0:8
+004009b9 uniq:23c00:4 = LOAD const:1b1:4 uniq:10000028:8
+004009b9 reg:0:4 = INT_XOR uniq:23c00:4 uniq:23c00:4
+004009bf reg:10:4 = INT_ZEXT uniq:23b00:2
+004009bf reg:0:4 = INT_XOR reg:0:4 reg:10:4
+004009c1 reg:0:4 = COPY reg:0:4
+004009c1 RETURN const:0:8 reg:0:4
+function gs_active_timeout 004009d0 0
+block 004009d0 004009da
+004009d7 uniq:10000000:8 = PTRSUB ram:6158e0:8t const:8:8
+004009d7 uniq:10000010:8 = PTRSUB uniq:10000000:8 const:0:8
+004009d7 uniq:8e00:8 = PTRSUB uniq:10000010:8 const:2c:8
+004009d7 uniq:23c00:4 = LOAD const:1b1:4 uniq:8e00:8
+004009da reg:0:4 = COPY uniq:23c00:4
+004009da ram:6158e0:8t = COPY ram:6158e0:8t
+004009da RETURN const:0:8 reg:0:4
+function gs_active_set_quota 004009e0 1
+block 004009e0 00400a00
+004009e9 reg:0:4 = INT_LEFT reg:38:4 const:9:4
+004009ec uniq:10000008:8 = PTRSUB ram:6158e0:8t const:250:8
+004009ec uniq:10000028:8 = PTRADD uniq:10000008:8 const:1:8 const:28:8
+004009ec uniq:9000:8 = PTRSUB uniq:10000028:8 const:4:8
+004009ec uniq:10000048:8 = CAST uniq:9000:8
+004009ec uniq:23c00:4 = LOAD const:1b1:4 uniq:10000048:8
+004009f2 reg:38:4 = INT_AND uniq:23c00:4 const:1ff:4
+004009f8 reg:38:4 = INT_OR reg:38:4 reg:0:4
+004009fa uniq:10000018:8 = PTRSUB ram:6158e0:8t const:250:8
+004009fa uniq:10000038:8 = PTRADD uniq:10000018:8 const:1:8 const:28:8
+004009fa uniq:9000:8 = PTRSUB uniq:10000038:8 const:4:8
+004009fa uniq:10000050:8 = CAST uniq:9000:8
+004009fa ram:6158e0:8t = INDIRECT ram:6158e0:8t const:47:4
+004009fa STORE const:1b1:4 uniq:10000050:8 reg:38:4
+00400a00 ram:6158e0:8t = COPY ram:6158e0:8t
+00400a00 RETURN const:0:8
+function gs_active_clear_name 00400a10 0
+block 00400a10 00400a22
+00400a17 uniq:10000000:8 = PTRSUB ram:6158e0:8t const:cb0:8
+00400a17 uniq:9000:8 = PTRADD uniq:10000000:8 const:3:8 const:8:8
+00400a17 ram:6158e0:8t = INDIRECT ram:6158e0:8t const:3:4
+00400a17 STORE const:1b1:4 uniq:9000:8 const:0:8
+00400a22 ram:6158e0:8t = COPY ram:6158e0:8t
+00400a22 RETURN const:0:8
+function gs_cfg 00400a30 0
+block 00400a30 00400a35
+00400a30 reg:0:8 = PTRSUB const:0:8 const:605060:8
+00400a35 RETURN const:0:8 reg:0:8
+function gs_peer_retries 00400a40 0
+block 00400a40 00400a5a
+00400a44 reg:0:8 = CALL ram:400a30:8
+00400a49 uniq:10000019:8 = PTRSUB reg:0:8 const:8:8
+00400a49 uniq:10000029:8 = PTRSUB uniq:10000019:8 const:70:8
+00400a49 uniq:10000039:8 = PTRADD uniq:10000029:8 const:4:8 const:38:8
+00400a49 uniq:9000:8 = PTRSUB uniq:10000039:8 const:2a:8
+00400a49 uniq:23a00:1 = LOAD const:1b1:4 uniq:9000:8
+00400a5a reg:0:4 = ZPULL uniq:23a00:1 const:4:4 const:4:4
+00400a5a RETURN const:0:8 reg:0:4
+function gs_set_rule_mask 00400a60 1
+block 00400a60 00400a71
+00400a64 reg:0:8 = CALL ram:400a30:8
+00400a69 uniq:10000019:8 = PTRSUB reg:0:8 const:d50:8
+00400a69 uniq:10000029:8 = PTRADD uniq:10000019:8 const:c8:8 const:40:8
+00400a69 uniq:9000:8 = PTRSUB uniq:10000029:8 const:30:8
+00400a69 STORE const:1b1:4 uniq:9000:8 reg:38:8
+00400a71 RETURN const:0:8
+function gs_add_u32 00400a80 2
+block 00400a80 00400a82
+00400a80 uniq:d300:4 = LOAD const:1b1:4 reg:38:8
+00400a80 uniq:d300:4 = INT_ADD uniq:d300:4 reg:30:4
+00400a80 STORE const:1b1:4 reg:38:8 uniq:d300:4
+00400a82 RETURN const:0:8
+function gs_fill 00400a90 3
+block 00400a90 00400a94
+00400a94 uniq:25100:1 = INT_LESS const:1:8 reg:30:8
+00400a94 CBRANCH ram:400aab:1 uniq:25100:1
+block 00400a96 00400a99
+00400a99 uniq:10000010:8 = INT_SUB reg:30:8 const:1:8
+00400a99 uniq:a000:8 = PTRADD reg:38:8 uniq:10000010:8 const:1:8
+00400a99 uniq:10000020:8 = COPY reg:38:8
+block 00400aa0 00400aa9
+00400aa0 reg:0:8 = MULTIEQUAL uniq:10000020:8 reg:0:8
+00400aa0 STORE const:1b1:4 reg:0:8 reg:10:1
+00400aa2 reg:0:8 = PTRADD reg:0:8 const:1:8 const:1:8
+00400aa6 reg:206:1 = INT_NOTEQUAL reg:0:8 uniq:a000:8
+00400aa9 CBRANCH ram:400aa0:1 reg:206:1
+block 00400aab 00400ab0
+00400aab uniq:10000018:8 = INT_SUB reg:30:8 const:1:8
+00400aab uniq:a000:8 = PTRADD reg:38:8 uniq:10000018:8 const:1:8
+00400aab STORE const:1b1:4 uniq:a000:8 const:0:1
+00400ab0 RETURN const:0:8
+function gs_tune 00400ac0 0
+block 00400ac0 00400b04
+00400ace uniq:1000005c:8 = PTRSUB const:0:8 const:605060:8
+00400ace uniq:10000094:8 = PTRSUB uniq:1000005c:8 const:8:8
+00400ace uniq:100000c4:8 = PTRSUB uniq:10000094:8 const:0:8
+00400ace uniq:10000064:8 = PTRSUB uniq:100000c4:8 const:2c:8
+00400ace CALL ram:400a80:8 uniq:10000064:8 const:5:4
+00400add uniq:1000007c:8 = PTRSUB const:0:8 const:605060:8
+00400add uniq:100000a4:8 = PTRSUB uniq:1000007c:8 const:d50:8
+00400add uniq:10000084:8 = PTRADD uniq:100000a4:8 const:11:8 const:40:8
+00400add uniq:100000ec:8 = PTRSUB uniq:10000084:8 const:0:4
+00400add CALL ram:400a80:8 uniq:100000ec:8 const:1:4
+00400aec uniq:1000008c:8 = PTRSUB const:0:8 const:615920:8
+00400aec uniq:100000f4:8 = PTRSUB uniq:1000008c:8 const:0:4
+00400aec CALL ram:400a80:8 uniq:100000f4:8 const:1:4
+00400b04 uniq:1000006c:8 = PTRSUB const:0:8 const:605060:8
+00400b04 uniq:100000b4:8 = PTRSUB uniq:1000006c:8 const:8:8
+00400b04 uniq:10000074:8 = PTRSUB uniq:100000b4:8 const:38:8
+00400b04 uniq:100000fc:8 = PTRSUB uniq:10000074:8 const:0:4
+00400b04 CALL ram:400a90:8 uniq:100000fc:8 const:28:8 const:78:1
+00400b04 RETURN const:0:8
+function gs_rule_weight_sum 00400b10 0
+block 00400b10 00400b17
+00400b10 uniq:10000008:8 = PTRSUB const:0:8 const:605060:8
+00400b10 uniq:10000020:8 = PTRSUB uniq:10000008:8 const:d50:8
+00400b10 reg:10:8 = PTRSUB uniq:10000020:8 const:8:8
+00400b15 reg:0:4 = COPY const:0:4
+block 00400b20 00400b2d
+00400b20 reg:10:8 = MULTIEQUAL reg:10:8 reg:10:8
+00400b20 reg:0:4 = MULTIEQUAL reg:0:4 reg:0:4
+00400b20 uniq:23c00:4 = LOAD const:1b1:4 reg:10:8
+00400b20 reg:0:4 = INT_ADD reg:0:4 uniq:23c00:4
+00400b22 reg:10:8 = PTRADD reg:10:8 const:10:8 const:4:8
+00400b26 uniq:10000010:8 = PTRSUB const:0:8 const:605060:8
+00400b26 uniq:10000038:8 = PTRSUB uniq:10000010:8 const:8d50:8
+00400b26 uniq:10000018:8 = PTRSUB uniq:10000038:8 const:8:8
+00400b26 reg:206:1 = INT_NOTEQUAL reg:10:8 uniq:10000018:8
+00400b2d CBRANCH ram:400b20:1 reg:206:1
+block 00400b2f 00400b2f
+00400b2f reg:0:4 = COPY reg:0:4
+00400b2f RETURN const:0:8 reg:0:4
+function gs_reset_levels 00400b30 1
+block 00400b30 00400b30
+00400b30 uniq:10000008:8 = PTRSUB const:0:8 const:605060:8
+00400b30 reg:0:8 = PTRSUB uniq:10000008:8 const:250:8
+block 00400b38 00400b44
+00400b38 reg:0:8 = MULTIEQUAL reg:0:8 reg:0:8
+00400b38 uniq:10000038:8 = PTRSUB reg:0:8 const:0:8
+00400b38 STORE const:1b1:4 uniq:10000038:8 reg:38:4
+00400b3a reg:0:8 = PTRADD reg:0:8 const:1:8 const:28:8
+00400b3e uniq:10000010:8 = PTRSUB const:0:8 const:605060:8
+00400b3e uniq:10000018:8 = PTRSUB uniq:10000010:8 const:c50:8
+00400b3e uniq:10000048:8 = CAST uniq:10000018:8
+00400b3e reg:206:1 = INT_NOTEQUAL reg:0:8 uniq:10000048:8
+00400b44 CBRANCH ram:400b38:1 reg:206:1
+block 00400b46 00400b46
+00400b46 RETURN const:0:8
+function gs_lookup 00400b50 1
+block 00400b50 00400b52
+00400b50 reg:0:8 = COPY const:0:8
+00400b52 BRANCH ram:400b62:1
+block 00400b62 00400b73
+00400b62 reg:0:8 = MULTIEQUAL reg:0:8 reg:0:8
+00400b65 reg:0:4 = SUBPIECE reg:0:8 const:0:4
+00400b65 reg:8:8 = INT_SEXT reg:0:4
+00400b6c uniq:1000000a:8 = PTRSUB const:0:8 const:403e20:8
+00400b6c uniq:1000003a:8 = PTRADD uniq:1000000a:8 reg:0:8 const:20:8
+00400b6c uniq:9000:8 = PTRSUB uniq:1000003a:8 const:8:8
+00400b6c uniq:23b00:2 = LOAD const:1b1:4 uniq:9000:8
+00400b6c reg:206:1 = INT_EQUAL uniq:23b00:2 reg:38:2
+00400b73 CBRANCH ram:400b58:1 reg:206:1
+block 00400b58 00400b60
+00400b58 reg:0:8 = INT_ADD reg:0:8 const:1:8
+00400b5c reg:206:1 = INT_NOTEQUAL reg:0:8 const:18:8
+00400b60 CBRANCH ram:400b88:1 reg:206:1
+block 00400b88 00400b8a
+00400b88 reg:0:8 = COPY const:0:8
+00400b8a RETURN const:0:8 reg:0:8
+block 00400b75 00400b80
+00400b79 uniq:1000001a:8 = PTRSUB const:0:8 const:403e20:8
+00400b79 uniq:1000004a:8 = PTRADD uniq:1000001a:8 reg:8:8 const:20:8
+00400b79 uniq:9000:8 = PTRSUB uniq:1000004a:8 const:10:8
+00400b79 uniq:23d00:8 = LOAD const:1b1:4 uniq:9000:8
+00400b79 reg:0:8 = COPY uniq:23d00:8
+00400b80 RETURN const:0:8 reg:0:8
+function gs_peer_ports 00400b90 1
+block 00400b90 00400b99
+00400b90 uniq:10000008:8 = PTRSUB reg:38:8 const:8:8
+00400b90 uniq:10000030:8 = PTRSUB uniq:10000008:8 const:70:8
+00400b90 uniq:9000:8 = PTRSUB uniq:10000030:8 const:28:8
+00400b97 reg:0:4 = COPY const:0:4
+00400b99 uniq:10000018:8 = PTRSUB reg:38:8 const:250:8
+00400b99 uniq:10000040:8 = PTRSUB uniq:10000018:8 const:8:8
+00400b99 reg:38:8 = PTRSUB uniq:10000040:8 const:8:8
+block 00400ba0 00400bac
+00400ba0 reg:10:8 = MULTIEQUAL uniq:9000:8 reg:10:8
+00400ba0 reg:0:4 = MULTIEQUAL reg:0:4 reg:0:4
+00400ba0 uniq:23b00:2 = LOAD const:1b1:4 reg:10:8
+00400ba3 reg:10:8 = PTRADD reg:10:8 const:1c:8 const:2:8
+00400ba7 reg:8:4 = INT_ZEXT uniq:23b00:2
+00400ba7 reg:0:4 = INT_ADD reg:0:4 reg:8:4
+00400ba9 uniq:10000060:8 = CAST reg:38:8
+00400ba9 reg:206:1 = INT_NOTEQUAL reg:10:8 uniq:10000060:8
+00400bac CBRANCH ram:400ba0:1 reg:206:1
+block 00400bae 00400bae
+00400bae reg:0:4 = COPY reg:0:4
+00400bae RETURN const:0:8 reg:0:4
