@@ -242,9 +242,8 @@ class Shared:
         """Return the answer, and whether the session was lost."""
         result = await self._answer(reader, tool, arguments)
         if result["error"] is not None and result["error"]["code"] in LOST and not reader.stopped:
-            # The error can come from a server that is gone. A session that still works can list the repositories.
-            check = await reader.dispatch("repositories", {})
-            reader.stopped = reader.stopped or check["status"] == "error"
+            # The error can come from a server that is gone.
+            reader.stopped = not await reader.alive()
         if reader.stopped:
             # Such as after a restart of the Ghidra Server. The keeper starts a new session.
             reader.upstream.kill()
@@ -288,7 +287,7 @@ class Shared:
             if "cursor" in arguments:
                 # The next page comes from what the first call kept, and that goes with the program.
                 require(client.pages.get(_page(tool, arguments), times) == times, "CURSOR_STALE")
-            reader.scope = frozenset(others + asked)
+            reader.scope = frozenset({*others, *asked} - {*left_out})
             result = await reader.dispatch(tool, arguments)
             following = result["records"][0].get("more", {}).get("next") if (
                 self.is_research(tool) and result["records"]) else None
@@ -327,7 +326,7 @@ class Shared:
     async def _bring(self, reader, selections, handles, optional=()):
         """Have Ghidra open these programs of one client. Others make room, and come back when they are needed.
 
-        Return the optional ones that it cannot open again because a newer revision was saved.
+        Return the optional ones that it cannot use because a newer revision was saved.
         """
         left_out = []
         full = reader.upstream.free() < research.MIN_FREE
@@ -336,8 +335,8 @@ class Shared:
             if handle in reader.past.low and not full or full and handle not in handles:
                 await self._shut(reader, handle)
         for handle in handles:
-            if handle not in reader.opened:
-                selection = {key: selections[handle][key] for key in ("repository", "program_path", "revision")}
+            selection = {key: selections[handle][key] for key in ("repository", "program_path", "revision")}
+            if handle not in reader.opened or handle in optional:
                 try:
                     await self._done(reader.available(selection))
                 except _Refused as exc:
@@ -345,6 +344,7 @@ class Shared:
                         raise
                     left_out.append(handle)
                     continue
+            if handle not in reader.opened:
                 if reader.place.project not in (None, selection["repository"]):
                     await self._done(reader.leave())
                 name = basename(selection["program_path"]).casefold()

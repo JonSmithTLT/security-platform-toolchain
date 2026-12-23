@@ -18,6 +18,7 @@ class Server(Lab):
 
     def __init__(self):
         super().__init__()
+        self.refused, self.other = set(), set()
         self.project, self.slow, self.lost, self.most, self.failing, self.newer = None, {}, set(), 0, set(), {}
         self.deleted = set()
 
@@ -46,7 +47,8 @@ class Server(Lab):
     def server_repository_file(self, repo, path):
         if path in self.deleted:
             raise wire.ProtocolError("TOOL_ERROR")
-        return {"name": basename(path), "path": path, "type": "Program", "version": self.newer.get(path, 4)}
+        return {"name": basename(path), "path": path, "type": "DataTypeArchive" if path in self.other else "Program",
+                "version": self.newer.get(path, 4)}
 
     def open_project(self, path):
         assert self.project is None
@@ -65,6 +67,8 @@ class Server(Lab):
             for name in "abcdefghijkl" if f"{folder}/{name}" not in self.deleted]}
 
     def open_program(self, path, auto_analyze):
+        if path in self.refused:
+            raise wire.ProtocolError("TOOL_ERROR")
         reply = super().open_program(path, auto_analyze)
         self.most = max(self.most, len(self.opened))
         return reply
@@ -220,6 +224,45 @@ def test_a_lost_session_is_replaced_and_the_call_answered():
         result = await room.find("a", mine)
         assert result["error"]["code"] == "UPSTREAM_FAILED" and result["error"]["session"] == "open"
         assert (await room.find("a", mine))["status"] == "ok"
+    running(work)
+
+
+@pytest.mark.parametrize("kind, error", [("refused", "UPSTREAM_FAILED"), ("other", "PROGRAM_MISMATCH")])
+def test_a_program_that_cannot_be_opened_does_not_disturb_the_others(kind, error):
+    async def work(room):
+        mine = await room.open("a", "/v1/a")
+        lab = room.labs[0]
+        lab.strings = ["north"] * 5
+        following = (await room.find("a", mine))["records"][0]["more"]["next"]["arguments"]
+        getattr(lab, kind).add("/v1/b")
+        for _ in range(3):
+            result = await room.ask("b", "open_program", repository="Weather", program_path="/v1/b", revision=4)
+            assert (code(result), result["error"]["session"]) == (error, "open")
+        assert (await room.ask("a", "find_sample", **following))["status"] == "ok"
+        assert len(room.labs) == 1 and lab.opened == ["/v1/a"]
+    running(work)
+
+
+def test_a_refused_program_that_is_open_after_all_ends_the_session():
+    async def work(room):
+        await room.open("a", "/v1/a")
+        real = room.labs[0].open_program
+
+        def both(path, auto_analyze):
+            real(path, auto_analyze)
+            raise wire.ProtocolError("TOOL_ERROR")
+        room.labs[0].open_program = both
+        assert (await room.ask("b", "open_program", repository="Weather", program_path="/v1/b", revision=4))["status"] == "ok"
+        assert len(room.labs) == 2
+    running(work)
+
+
+def test_a_session_without_its_project_is_replaced():
+    async def work(room):
+        mine = await room.open("a", "/v1/a")
+        room.labs[0].failing.add("list_project_files")
+        assert (await room.find("a", mine))["status"] == "ok"
+        assert len(room.labs) == 2
     running(work)
 
 
@@ -546,12 +589,11 @@ def test_an_answer_names_the_outdated_program_that_it_left_out():
         await room.open("b", "/v1/a")
         current = await room.open("b", "/v1/b")
         room.labs[0].newer["/v1/a"] = 5
-        assert (await room.find("b", current))["records"][0]["unknown"] == []
-        # The same file name takes its place in Ghidra, and the old revision cannot come back.
-        await room.open("c", "/v2/a")
+        # It is the same whether Ghidra still has it open or another client took its place with the same file name.
         for _ in range(2):
             assert (await room.find("b", current))["records"][0]["unknown"] == [
                 {"fact": "program", "reason": "newer_revision", "subject": "a"}]
+            await room.open("c", "/v2/a")
         await room.ask("b", "close_program", program_id=(await room.ask("b", "programs"))["records"][0]["program_id"])
         assert (await room.find("b", current))["records"][0]["unknown"] == [] and len(room.labs) == 1
     running(work)

@@ -94,6 +94,10 @@ async def _rows(client, program, offset, limit):
     return rows
 
 
+class _NotOpened(Exception):
+    """Upstream refused to open a program and did not open it. The cause is its answer."""
+
+
 class Reader:
     def __init__(self, upstream, server, *, research=False, project=None):
         """Read programs of `server`, or of the local_project.Project given as `project`."""
@@ -163,10 +167,12 @@ class Reader:
         That is open_project, open_program or close_program. After any error
         there, even an answered one or a reply that fails a check, the reader
         cannot tell whether the change happened or will still happen, so the
-        session ends.
+        session ends. Only _ask_to_open() can find out that nothing happened.
         """
         try:
             yield
+        except _NotOpened as exc:
+            raise exc.__cause__ from None
         except BaseException:
             self.stopped = True
             raise
@@ -182,9 +188,15 @@ class Reader:
             with self._changing():
                 await place.open_project(self.client, selection)
         await saved.verify_open(self.client, self.opened.values())
-        await place.check(self.client, selection)
+        try:
+            await place.check(self.client, selection)
+        except ReaderError as exc:
+            if self.outlives_revisions and str(exc) == "PROGRAM_MISMATCH":
+                # It went away since find(), and nothing was opened yet.
+                raise ReaderError("REVISION_MISMATCH") from None
+            raise
         with self._changing():
-            data = await self.client.call("open_program", path=path, auto_analyze=False)
+            data = await self._ask_to_open(path)
             require(data["path"] == path, "PROGRAM_MISMATCH")
             place.accepts(path, data)
             require(data["auto_analyzed"] is False, "UNSAFE_WORKING_COPY")
@@ -215,6 +227,17 @@ class Reader:
                     self.stopped = True
             raise
         return response("open_program", [program], source=place.source(program), local=self.local)
+
+    async def _ask_to_open(self, path):
+        try:
+            return await self.client.call("open_program", path=path, auto_analyze=False)
+        except Exception as exc:
+            if not self.outlives_revisions or not self._answered(exc):
+                raise
+            failure = exc
+        # Ghidra refused this program. The others go on if it is really not open.
+        await saved.verify_open(self.client, self.opened.values())
+        raise _NotOpened from failure
 
     async def _saved(self, program):
         """Check the saved file of one program."""
@@ -288,10 +311,22 @@ class Reader:
                 await self.place.find(self.client, selection)
         except Exception as exc:
             code, reason, _ = _classify(exc)
-            if code not in _SOFT and not self._answered(exc):
+            # A file that is no program is an answer too. Nothing was opened.
+            if code not in _SOFT and code != "PROGRAM_MISMATCH" and not self._answered(exc):
                 self.stopped = True
             return response("open_program", error=code, reason=reason, session="ended" if self.stopped else "open")
         return {"status": "ok"}
+
+    async def alive(self):
+        """True if the Ghidra Server still answers, and the open project too."""
+        if (await self.dispatch("repositories", {}))["status"] == "error":
+            return False
+        try:
+            if self.place.project is not None:
+                await self.client.call("list_project_files", folder="/")
+        except Exception:
+            return False
+        return not self.stopped
 
     async def leave(self):
         """Close every program and the project, so that the next program can be in another repository."""

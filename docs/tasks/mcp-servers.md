@@ -41,7 +41,7 @@ The setup:
 
 Start a new Codex or Claude Code session and ask it to list the repositories and the Ghidra programs.
 With `--no-clients` the setup leaves both clients alone. If a client already
-has an entry of your own named `spt-source` or `spt-search`, the setup does not change it and
+has an entry of your own with the name of one of these servers, the setup does not change it and
 says so. The servers and the other client are still set up, but the exit status
 is 1. What you add to the entries of the setup, such as a timeout, stays, unless
 Claude Code refuses it. Then the setup says so and writes the entry without
@@ -87,7 +87,10 @@ you remove them. In `server.json` give the name of the server and not
   the longest time makes room and comes back when it is needed. Two
   programs with the same file name, such as two versions, also take turns.
   An agent that asks for the next page after such a change gets
-  `CURSOR_STALE` and asks the question again.
+  `CURSOR_STALE` and asks the question again. While two agents work in
+  turns on two repositories, or on two programs with one file name, this
+  can happen at every page. Let one finish first, or ask narrower
+  questions.
 - **`STARTING`** means that Ghidra is not ready yet. Try again after some
   seconds.
 - **`UNKNOWN_PROGRAM`** comes after a restart of the container. The agent

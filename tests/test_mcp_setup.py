@@ -59,6 +59,13 @@ def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
     assert set(re.findall(r"\$\{(\w+)", compose)) | {"COMPOSE_PROFILES"} == names
 
 
+def test_the_check_of_the_ghidra_server_sets_what_the_compose_file_needs():
+    # Compose reads the whole file, also to start one server.
+    script = (ROOT / ".github/ci/qualify-reader-server.sh").read_text()
+    needed = re.findall(r"\$\{(\w+):?\?", (ROOT / "mcp-servers/compose.yml").read_text())
+    assert {name for name in needed if f"\n{name}=" not in script} == set()
+
+
 def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeypatch, capsys):
     setup.configure(home, options(home))
     assert "COMPOSE_PROFILES=''\n" in (home / ".env").read_text()
