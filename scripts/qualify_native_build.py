@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -384,6 +385,33 @@ def use_project_image(runner, image):
             f"the package list is out of date: {set(listed) ^ set(installed)}")
 
 
+FUZZ_BUILD = r"""
+set -euo pipefail
+printf 'int half(int x) { return x > 7 ? x / 2 : x; }\n' > half.c
+printf 'int half(int x);\nint main(int c, char **v) { return half(c); }\n' > main.c
+gcc -c half.c && ar rc libhalf.a half.o
+for path in /usr/bin /opt/rh/gcc-toolset-16/root/usr/bin; do
+    version=$(PATH=$path:$PATH gcc -dumpversion)
+    export PATH=$path:$PATH
+    [[ $(afl-gcc-fast -dumpversion) == "$version" ]]
+    afl-gcc-fast main.c libhalf.a -o "main-$version"
+    spt-fuzz-package --target "main-$version" --output "package-$version"
+    grep -q "gcc${version%%.*}" "package-$version/fuzz-package.json"
+done
+"""
+
+
+def check_fuzz_build(runner, image=None):
+    """afl-gcc-fast follows the gcc on PATH, warns about a library without coverage, and its programs can be packed."""
+    print("Checking the fuzz build", flush=True)
+    project = runner.project(f"fuzz-{uuid.uuid4().hex[:8]}", DEVELOPER)
+    run = runner.build(project, DEVELOPER, "bash", "-c", FUZZ_BUILD, flags=HARDENED, image=image)
+    require_success(run, "the fuzz build")
+    require(run.stdout.count("instrumentation afl") == 2 and run.stderr.count("warning: libhalf.a") == 2,
+            f"fuzz build: {run.stdout}{run.stderr}")
+    require_owner(project, runner.owner(DEVELOPER))
+
+
 PREPARE_REPOSITORY = r"""
 set -euo pipefail
 dnf -y -q install dnf-plugins-core createrepo_c
@@ -441,7 +469,7 @@ def require_no_leak(runner, image, secret, allowed):
              if word == secret.encode() or allowed[word.decode()] != name.lstrip("./")]
     require(found and not wrong, f"{image} holds words from the site's files: {wrong}")
     listing = runner.container(None, ["--entrypoint", "ls"], "-A", "/run", image=image)
-    require(listing.returncode == 0 and not {"site-repos", "site-dnf", "wheels"} & set(listing.stdout.split()),
+    require(listing.returncode == 0 and not {"site-repos", "site-dnf", "wheels", "aflpp-source"} & set(listing.stdout.split()),
             f"{image} keeps mount points in /run: {listing.stdout}")
 
 
@@ -459,10 +487,12 @@ def check_offline_rebuild(runner):
     packages = site / folder
     packages.mkdir(parents=True)
     root = ["--user", "0:0"]
-    # The example project image's packages, with whatever they need beyond the image.
+    # The packages of the example project image and of the stage that builds AFL++'s compiler, with whatever they need
+    # beyond the image.
     added = runner.container(packages, [*root, "--entrypoint", "dnf"], "-y", "-q", "--enablerepo=powertools",
-                             "install", "--downloadonly", f"--downloaddir={packages}", "findutils", "git-core")
-    require_success(added, "downloading the project image's packages")
+                             "install", "--downloadonly", f"--downloaddir={packages}", "findutils", "git-core",
+                             "gcc-plugin-devel", "gcc-toolset-16-gcc-plugin-devel", "make")
+    require_success(added, "downloading the additional packages")
     subprocess.run([runner.engine, "pull", "--quiet", base], check=True, stdout=subprocess.DEVNULL, timeout=600)
     made = runner.container(packages, [*root, "--entrypoint", "bash"], "-c", PREPARE_REPOSITORY, "prepare",
                             str(packages), *wanted, image=base, timeout=1200)
@@ -479,11 +509,17 @@ def check_offline_rebuild(runner):
         "sslcacert=/run/site-repos/site-ca.pem\nenabled=0\n")
     (site / "site-ca.pem").write_text(f"{secret}\n")
 
+    dockerfile = ROOT / "images/c-cpp-analysis/Dockerfile.rocky8"
+    commit = re.search(r"^ARG AFLPP_COMMIT=(\w+)$", dockerfile.read_text(), re.MULTILINE)[1]
+    source = runner.project("aflpp-source", runner.me)
+    with urllib.request.urlopen(f"https://github.com/AFLplusplus/AFLplusplus/archive/{commit}.tar.gz", timeout=120) as page:
+        (source / "aflpp.tar.gz").write_bytes(page.read())
+
     offline = f"localhost/spt-native-offline:{token}"
     project, local_base = f"{offline}-project", f"{offline}-base"
     context = runner.project("offline-context", runner.me, EXAMPLES / "native-project-image")
-    recipe = ("--file", str(ROOT / "images/c-cpp-analysis/Dockerfile.rocky8"),
-              "--build-arg", f"ROCKY_IMAGE={local_base}")
+    recipe = ("--file", str(dockerfile), "--build-arg", f"ROCKY_IMAGE={local_base}",
+              "--build-context", f"aflpp-source={source}")
     try:
         # The base under another name, as a copy from a local registry would have.
         subprocess.run([runner.engine, "tag", base, local_base], check=True, timeout=60)
@@ -497,6 +533,8 @@ def check_offline_rebuild(runner):
         require(repos == f"offline file:///run/site-repos/{folder}\n", f"native-repos.txt: {repos}")
         require(image_text(runner, offline, "/opt/spt/native-base.txt") == f"{local_base}\n", "native-base.txt")
         require_no_leak(runner, offline, secret, {folder: "opt/spt/native-repos.txt"})
+        # The image's own AFL++ compilers work for a project that has no network either.
+        check_fuzz_build(runner, offline)
 
         print("Building the example project image without network access", flush=True)
         made = runner.build(context, runner.me, "bash", "vendor/sample/make.sh", flags=HARDENED, image=offline)
@@ -567,6 +605,7 @@ def main():
             check_refusals(runner)
             check_build_preset(runner)
             check_user_names(runner)
+            check_fuzz_build(runner)
             if not args.skip_project_image:
                 check_project_image(runner)
         finally:

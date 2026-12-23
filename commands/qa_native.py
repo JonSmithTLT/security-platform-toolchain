@@ -26,6 +26,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import crash_report  # noqa: E402
+import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
 
 # The SARIF writer that the report conversion job uses too.
@@ -36,6 +37,10 @@ AFL_VERSION = ROOT / "afl-version.txt"
 TARGET_ARG_HELP = (
     "An argument for the target; repeat it for more. @@ in one is the input file, which otherwise goes last. "
     "Write --target-arg=-x for one that starts with a dash"
+)
+PACKAGE_HELP = (
+    "A fuzz package made by spt-fuzz-package on the build side, instead of a target path. Its files are checked "
+    "against its manifest before the target runs, with the shared libraries of the package"
 )
 
 
@@ -65,6 +70,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fuzz = subparsers.add_parser("fuzz", help="Run a bounded offline native fuzzing campaign")
     fuzz.add_argument("--engine", required=True, help="Fuzz engine (libfuzzer, afl; honggfuzz is deferred)")
     fuzz.add_argument("--target", type=Path, default=None, help="Prebuilt executable target path")
+    fuzz.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     fuzz.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
@@ -86,7 +92,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     triage = subparsers.add_parser("triage-log", help="Deterministically classify a saved crash log")
     triage.add_argument("--log", type=Path, required=True, help="Saved sanitizer or Valgrind crash log")
-    triage.add_argument("--binary", type=Path, default=None, help="Optional binary for reproduction check")
+    program = triage.add_mutually_exclusive_group()
+    program.add_argument("--binary", type=Path, default=None, help="Optional binary for reproduction check")
+    program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     triage.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
@@ -101,7 +109,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     triage.add_argument("--artifacts-dir", type=Path, default=None)
 
     replay = subparsers.add_parser("replay", help="Replay regression cases with 1:1 per-case outcomes")
-    replay.add_argument("--target", type=Path, required=True, help="Executable target binary")
+    program = replay.add_mutually_exclusive_group(required=True)
+    program.add_argument("--target", type=Path, default=None, help="Executable target binary")
+    program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     replay.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
@@ -118,7 +128,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fix = subparsers.add_parser("fixtures", help="Manage fixture collections without mutating inputs")
     fix.add_argument("--mode", choices=["deduplicate", "merge", "minimise"], required=True)
     fix.add_argument("--input", dest="inputs", type=Path, action="append", required=True)
-    fix.add_argument("--target", type=Path, default=None, help="Executable target (required for minimise)")
+    program = fix.add_mutually_exclusive_group()
+    program.add_argument("--target", type=Path, default=None, help="Executable target (required for minimise)")
+    program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     fix.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
@@ -139,6 +151,36 @@ def _resolve_input_path(path: Path | None, workspace: Path) -> Path | None:
     if path.is_absolute():
         return path
     return workspace / path
+
+
+def _open_package(path: Path, *, engine: str | None = None) -> tuple[fuzz_package.Package, dict[str, Any]]:
+    """Check a fuzz package. Return it with what the job's results record of it.
+
+    engine names the engine that will fuzz the target, and so what must be compiled into it.
+    """
+    try:
+        package = fuzz_package.verify(path)
+    except fuzz_package.PackageError as exc:
+        raise qa_tools.QAToolError(exc.code, str(exc)) from exc
+    manifest = package.manifest
+    if engine is not None and manifest["instrumentation"] != engine:
+        raise qa_tools.QAToolError(
+            "PACKAGE_NOT_INSTRUMENTED",
+            f"The target of this package is built for {manifest['instrumentation']!r}, not for {engine!r}. For AFL++, "
+            "compile and link it with afl-gcc-fast or afl-g++-fast",
+        )
+    own = fuzz_package.AFL_COMMIT.read_text(encoding="ascii").strip() if fuzz_package.AFL_COMMIT.is_file() else ""
+    if engine == "afl" and own and manifest["afl_commit"] != own:
+        raise qa_tools.QAToolError(
+            "PACKAGE_AFL_MISMATCH",
+            f"The target was compiled with AFL++ {manifest['afl_commit'] or 'of an unknown version'}, and this image "
+            f"has {own}. Use a build image and a qa-native image of the same SPT release",
+        )
+    record = {
+        "manifest_sha256": package.manifest_sha256,
+        **{key: manifest[key] for key in ("instrumentation", "compilers", "flags", "sanitizers", "afl_commit")},
+    }
+    return package, record
 
 
 def _doctor_info() -> dict[str, Any]:
@@ -254,8 +296,19 @@ def _run_job(args: argparse.Namespace) -> int:
         with log_path.open("x", encoding="utf-8") as log_stream:
             try:
                 writer = _sarif_writer() if args.command != "fixtures" else None
+                package = None
+                if args.package is not None:
+                    engine = qa_tools.get_engine_spec(args.engine).name if args.command == "fuzz" else None
+                    if args.command == "fixtures" and args.mode == "minimise":
+                        engine = "afl"
+                    package, report["package"] = _open_package(
+                        _resolve_input_path(args.package, workspace), engine=engine
+                    )
+                library_dir = package.library_dir if package is not None else None
                 if args.command == "fuzz":
-                    target = _resolve_input_path(args.target, workspace)
+                    if package is not None and args.target is not None:
+                        raise qa_tools.QAToolError("BAD_ARGS", "Specify --package or --target, not both")
+                    target = package.target if package is not None else _resolve_input_path(args.target, workspace)
                     build_src = _resolve_input_path(args.build_source, workspace)
                     corpus = _resolve_input_path(args.corpus, workspace)
                     campaign, status = qa_tools.run_fuzz_native(
@@ -280,6 +333,8 @@ def _run_job(args: argparse.Namespace) -> int:
                         findings=findings,
                         target_args=args.target_args,
                         from_campaign=_resolve_input_path(args.from_campaign, workspace),
+                        library_dir=library_dir,
+                        package=report.get("package"),
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
@@ -295,13 +350,14 @@ def _run_job(args: argparse.Namespace) -> int:
                 elif args.command == "triage-log":
                     log_in = _resolve_input_path(args.log, workspace)
                     assert log_in is not None
-                    binary = _resolve_input_path(args.binary, workspace)
+                    binary = package.target if package is not None else _resolve_input_path(args.binary, workspace)
                     crash_in = _resolve_input_path(args.crash_input, workspace)
                     triage, status = qa_tools.triage_crash_log(
                         log_in,
                         binary_path=binary,
                         crash_input_path=crash_in,
                         target_args=args.target_args,
+                        library_dir=library_dir,
                         campaign_dir=_resolve_input_path(args.campaign, workspace),
                         job_id=args.job_id,
                         repro_timeout=args.repro_timeout,
@@ -320,7 +376,7 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"triage {triage['parse_status']} ({triage['reproduction']['status']})"
                 elif args.command == "replay":
-                    target = _resolve_input_path(args.target, workspace)
+                    target = package.target if package is not None else _resolve_input_path(args.target, workspace)
                     cases = _resolve_input_path(args.cases, workspace)
                     assert target is not None and cases is not None
                     replay_res, status = qa_tools.replay_cases(
@@ -330,6 +386,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         use_valgrind=args.valgrind,
                         baseline_path=_resolve_input_path(args.baseline, workspace),
                         target_args=args.target_args,
+                        library_dir=library_dir,
                         raw_dir=raw_dir,
                         evidence_dir=evidence_dir,
                         normalized_dir=normalized_dir,
@@ -357,13 +414,14 @@ def _run_job(args: argparse.Namespace) -> int:
                 elif args.command == "fixtures":
                     inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
                     input_dirs = [p for p in inputs if p is not None]
-                    target = _resolve_input_path(args.target, workspace)
+                    target = package.target if package is not None else _resolve_input_path(args.target, workspace)
                     summary, status = qa_tools.manage_fixtures(
                         args.mode,
                         input_dirs,
                         results_dir / "corpus-out",
                         target_path=target,
                         target_args=args.target_args,
+                        library_dir=library_dir,
                         timeout_seconds=args.timeout,
                         raw_dir=raw_dir,
                         normalized_dir=normalized_dir,

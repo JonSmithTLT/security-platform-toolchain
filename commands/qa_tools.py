@@ -197,6 +197,11 @@ def clean_env(work_dir: Path, extra: dict[str, str] | None = None) -> dict[str, 
     return env
 
 
+def library_env(library_dir: Path | None) -> dict[str, str]:
+    """The environment in which a packaged target finds the shared libraries of its package."""
+    return {} if library_dir is None else {"LD_LIBRARY_PATH": str(library_dir)}
+
+
 def hash_regular_file(path: Path) -> str:
     """Compute SHA-256 of a regular non-symlink file in chunks."""
     if path.is_symlink():
@@ -865,6 +870,7 @@ def _seed_from_campaign(
     cancelled: Callable[[], bool],
     progress: Callable[[], None],
     log_stream: Any,
+    library_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Copy the inputs of an earlier campaign that this target survives to seeds_dir, and the others to rejected_dir.
 
@@ -873,7 +879,12 @@ def _seed_from_campaign(
     """
     state, inputs = _campaign_inputs(campaign)
     env = clean_env(
-        work_dir, {"ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1"}
+        work_dir,
+        {
+            "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
+            "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+            **library_env(library_dir),
+        },
     )
     started = time.monotonic()
     counts = {"used": 0, "crash": 0, "hang": 0, "not_checked": 0}
@@ -1079,6 +1090,8 @@ def run_fuzz_native(
     findings: list[dict[str, Any]] | None = None,
     target_args: Sequence[str] = (),
     from_campaign: Path | None = None,
+    library_dir: Path | None = None,
+    package: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Run a bounded offline native fuzzing campaign and emit normalized artifacts.
 
@@ -1086,6 +1099,8 @@ def run_fuzz_native(
     see target_command. A libFuzzer target gets them where only its LLVMFuzzerInitialize reads them.
     from_campaign is the state directory of an earlier campaign, usually of another build. Its inputs become seeds
     of this new campaign if the target survives them. It is only read.
+    library_dir and package belong to a target from a checked fuzz package: where its shared libraries are, and what
+    the package's manifest says about the build.
     """
     import crash_report  # the qa-protocol image has this file but not that one
 
@@ -1229,7 +1244,7 @@ def run_fuzz_native(
 
         program = crash_report.binary_identity(binary)
         target_sha, target_build_id = program["sha256"], program["build_id"]
-        target_libraries = shared_libraries(binary, work_dir, env)
+        target_libraries = shared_libraries(binary, work_dir, {**env, **library_env(library_dir)})
         unverified = ""
         if prev_state:
             if prev_state.get("engine") != spec.name or prev_state.get("target_sha256") != target_sha:
@@ -1280,7 +1295,7 @@ def run_fuzz_native(
                 from_campaign, engine=spec.name, binary=binary, target_args=target_args, work_dir=work_dir,
                 seeds_dir=work_corpus, rejected_dir=evidence_dir / "rejected-seeds", seconds=timeout_seconds,
                 cancelled=cancel_event.is_set if cancel_event is not None else lambda: False,
-                progress=_seed_progress, log_stream=log_stream,
+                progress=_seed_progress, log_stream=log_stream, library_dir=library_dir,
             )
             if findings is not None:
                 findings.extend(_rejected_seed_findings(earlier))
@@ -1380,6 +1395,7 @@ def run_fuzz_native(
                 {
                     "ASAN_OPTIONS": "abort_on_error=1:symbolize=1:detect_leaks=0",
                     "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+                    **library_env(library_dir),
                 },
             )
             emit_hb("running", 0.0)
@@ -1513,6 +1529,8 @@ def run_fuzz_native(
                     "AFL_NO_UI": "1",
                     "AFL_TMPDIR": str(afl_tmp),
                     "ASAN_OPTIONS": "abort_on_error=1:symbolize=0:detect_leaks=0",
+                    # For the target alone, so that afl-fuzz itself keeps the image's libraries.
+                    **({"AFL_TARGET_ENV": f'LD_LIBRARY_PATH="{library_dir}"'} if library_dir is not None else {}),
                     **extra_afl_env,
                 },
             )
@@ -1690,9 +1708,10 @@ def run_fuzz_native(
         "target_args": list(target_args),
         "from_campaign": earlier,
         "built_target": built_target.as_posix() if built_target is not None else None,
-        "compiler": spec.compiler,
-        "instrumentation": spec.instrumentation,
-        "sanitizers": list(spec.sanitizers),
+        "package": package,
+        "compiler": "; ".join(package["compilers"]) if package is not None else spec.compiler,
+        "instrumentation": package["instrumentation"] if package is not None else spec.instrumentation,
+        "sanitizers": package["sanitizers"] if package is not None else list(spec.sanitizers),
         "duration_seconds": duration,
         "exec_count": exec_count,
         "crash_count": crash_count,
@@ -1763,6 +1782,7 @@ def _attempt_reproduction(
     *,
     timeout: int,
     target_args: Sequence[str] = (),
+    library_dir: Path | None = None,
 ) -> dict[str, Any]:
     if binary.is_symlink() or not binary.is_file():
         return {
@@ -1798,6 +1818,7 @@ def _attempt_reproduction(
             {
                 "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+                **library_env(library_dir),
             },
         )
         try:
@@ -1899,6 +1920,7 @@ def _debugger_backtrace(
     timeout: int,
     cancel_event: threading.Event | None = None,
     target_args: Sequence[str] = (),
+    library_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run the crashing input once under gdb and keep the backtrace where the target stopped.
 
@@ -1923,6 +1945,8 @@ def _debugger_backtrace(
     cmd = [gdb, "-nx", "-batch"]
     for setting in (*GDB_SETUP, *_gdb_logging_setup(result["version"], gdb_log)):
         cmd += ["-iex", setting]
+    for name, value in library_env(library_dir).items():
+        cmd += ["-iex", f"set environment {name} {value}"]  # for the target, not for gdb itself
     cmd += ["-ex", "run", "-ex", f"bt {GDB_MAX_FRAMES}", "--args", *target_command(str(binary), target_args, str(crash_input))]
     with tempfile.TemporaryDirectory(prefix="spt-gdb-") as tmp:
         work_dir = Path(tmp)
@@ -2041,6 +2065,7 @@ def triage_crash_log(
     binary_path: Path | None = None,
     crash_input_path: Path | None = None,
     target_args: Sequence[str] = (),
+    library_dir: Path | None = None,
     campaign_dir: Path | None = None,
     job_id: str = "",
     repro_timeout: int = DEFAULT_TIMEOUT_SECONDS,
@@ -2084,6 +2109,7 @@ def triage_crash_log(
             raw_dir / "repro.log",
             timeout=repro_timeout,
             target_args=target_args,
+            library_dir=library_dir,
         )
         repro_cmd = command_text(binary_path.name, target_args, crash_input_path.name)
     else:
@@ -2106,6 +2132,7 @@ def triage_crash_log(
         debugger = _debugger_backtrace(
             binary_path, crash_input_path, raw_dir / "gdb.log", timeout=repro_timeout, cancel_event=cancel_event,
             target_args=target_args,
+            library_dir=library_dir,
         )
 
     # With -fno-sanitize-recover UBSan ends the program, and a clang log does not say so. The stack under gdb does.
@@ -2273,6 +2300,7 @@ def _compare_case(earlier: list[dict[str, Any]], status: str, reason: str, crash
 def _replayed_crash(
     target: Path, case: Path, sig: str, program: dict[str, str], out_log: Path, err_log: Path, *, timeout: int,
     target_args: Sequence[str] = (),
+    library_dir: Path | None = None,
 ) -> tuple[dict[str, Any], bool, list[str]]:
     """(the reports in the output of a crashed case, whether they explain the signal, gdb's stack if gdb ran)."""
     import crash_report
@@ -2287,7 +2315,10 @@ def _replayed_crash(
     frames: list[str] = []
     if not explained and sig == "SIGABRT":
         # UBSan can have ended the program at its own report. The log does not say so, but the stack under gdb does.
-        debugger = _debugger_backtrace(target, case, err_log.with_suffix(".gdb.log"), timeout=timeout, target_args=target_args)
+        debugger = _debugger_backtrace(
+            target, case, err_log.with_suffix(".gdb.log"), timeout=timeout, target_args=target_args,
+            library_dir=library_dir,
+        )
         frames = debugger["frames"]
         if crash_report.sanitizer_ended(frames):
             report, explained = crash_report.read_report(log, binary=program, stopped=True), True
@@ -2313,6 +2344,7 @@ def replay_cases(
     use_valgrind: bool = False,
     baseline_path: Path | None = None,
     target_args: Sequence[str] = (),
+    library_dir: Path | None = None,
     raw_dir: Path,
     evidence_dir: Path,
     normalized_dir: Path,
@@ -2374,6 +2406,7 @@ def replay_cases(
             {
                 "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
+                **library_env(library_dir),
             },
         )
         for idx, case in enumerate(cases, 1):
@@ -2447,7 +2480,8 @@ def replay_cases(
             if case_status == "still_repro":
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
                 crash, explained, frames = _replayed_crash(
-                    target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds, target_args=target_args
+                    target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds, target_args=target_args,
+                    library_dir=library_dir,
                 )
                 if crash["limitation"]:
                     print(f"WARNING: {rel_name}: {crash['limitation']}", file=log_stream, flush=True)
@@ -2583,6 +2617,7 @@ def manage_fixtures(
     *,
     target_path: Path | None = None,
     target_args: Sequence[str] = (),
+    library_dir: Path | None = None,
     timeout_seconds: int = 120,
     raw_dir: Path,
     normalized_dir: Path,
@@ -2667,6 +2702,7 @@ def manage_fixtures(
                     "AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES": "1",
                     "AFL_SKIP_CPUFREQ": "1",
                     "AFL_TMPDIR": str(work_dir / "tmp"),
+                    **library_env(library_dir),
                 },
             )
             shutil.rmtree(output_dir)

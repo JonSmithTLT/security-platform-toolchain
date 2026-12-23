@@ -13,6 +13,7 @@ on:
       - catalog/file-jobs.json
       - commands/crash_report.py
       - commands/file_jobs/**
+      - commands/fuzz_package.py
       - commands/native_ci.py
       - commands/native_tools.py
       - commands/qa_native.py
@@ -25,6 +26,7 @@ on:
       - examples/qa/native/**
       - examples/qa/protocol/**
       - images/c-cpp-analysis/Dockerfile.rocky8
+      - images/c-cpp-analysis/afl-gcc-fast.sh
       - images/c-cpp-analysis/templates-rocky8/**
       - images/fuzzing/Dockerfile.rocky8
       - images/harness-builder/templates/**

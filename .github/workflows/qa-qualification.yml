@@ -10,6 +10,7 @@ on:
       - .github/workflows/qa-qualification.yml
       - .dockerignore
       - commands/crash_report.py
+      - commands/fuzz_package.py
       - commands/qa_native.py
       - commands/qa_protocol.py
       - commands/qa_protocol_findings.py
