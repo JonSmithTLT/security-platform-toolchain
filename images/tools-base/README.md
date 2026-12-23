@@ -2,7 +2,8 @@
 
 Rocky Linux 8.10 base for the tool images. It has the same commands, shared
 files, user and entrypoint as [`base`](../base/README.md), which is Ubuntu.
-Images move to it one at a time by using it as their `BASE_IMAGE`.
+Images move to it one at a time by using it as their `BASE_IMAGE`: so far
+`secrets`, `osv-scanner` and `image-scanner`.
 
 ## Contents
 
@@ -36,15 +37,17 @@ The image runs as `spt` (UID 1001, GID 1001).
 make tools-base
 ```
 
-To take the RPMs from your site's repository, call Docker from the repository
-root and give it a folder with the `.repo` files. See
+To take the RPMs from your site's repository, give Make a folder with the
+`.repo` files. See
 [Maintain the images offline](../../docs/tasks/offline-image-maintenance.md).
 
 ```bash
-docker build --build-context site-repos="$HOME/site-repos" \
-  -f images/tools-base/Dockerfile \
-  -t registry.internal/security-platform/spt-tools-base:latest .
+make tools-base SITE_REPOS="$HOME/site-repos"
 ```
+
+Give `SITE_REPOS` to every Make command that builds an image on this base,
+such as `make python-runtime`. Make builds the base again first, and without
+`SITE_REPOS` it uses the public mirrors.
 
 The build still downloads `tini` from GitHub and the six `jsonschema` wheels
 from PyPI.

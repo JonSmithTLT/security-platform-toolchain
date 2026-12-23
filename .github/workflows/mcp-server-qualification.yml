@@ -16,10 +16,13 @@ on:
       - commands/source_mcp.py
       - commands/source_search.py
       - common/**
-      - images/mcp-server/**
+      - images/search/**
       - images/tools-base/**
       - mcp-servers/**
+      - requirements/py312-wheels.sha256
+      - requirements/py312/**
       - schemas/**
+      - scripts/fetch_wheelhouse.py
       - scripts/qualify_mcp_servers.py
       - scripts/source_sample.py
 
@@ -49,8 +52,8 @@ jobs:
           "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
             --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
       - name: Build the image
-        run: make mcp-server REGISTRY=spt-ci TAG=check
+        run: make search REGISTRY=spt-ci TAG=check
       - name: Check several clients, a crash, a hang and a Docker restart
         run: |
           "$RUNNER_TEMP/ci/bin/python" -B scripts/qualify_mcp_servers.py \
-            --image spt-ci/spt-mcp-server:check --restart-docker "sudo systemctl restart docker"
+            --image spt-ci/spt-search:check --restart-docker "sudo systemctl restart docker"

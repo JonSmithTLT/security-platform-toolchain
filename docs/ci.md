@@ -119,11 +119,12 @@ follow the [offline procedure](tasks/offline-python-runtime.md).
 
 The [secrets workflow](../.github/workflows/secrets-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on pull requests that
-change the [secrets image](../images/secrets/README.md), the base image, the
+change the [secrets image](../images/secrets/README.md), its
+[base](../images/tools-base/README.md), the
 shared scripts or the schemas. Check **Secrets image build and offline scans**
 alongside the required SPT CI gate.
 
-The [script](../.github/ci/qualify-secrets.sh) builds the base and secrets
+The [script](../.github/ci/qualify-secrets.sh) builds the Rocky 8 base and secrets
 images from the pull request's files and checks that gitleaks is installed
 and TruffleHog is not. It then runs the image without network
 access, as the runner's user, with a read-only container and target, and
@@ -151,12 +152,12 @@ The [MCP server workflow](../.github/workflows/mcp-server-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on pull
 requests that change the [always-running servers](tasks/mcp-servers.md).
 Check **Always-running MCP servers** alongside the required SPT CI gate.
-It builds the image, runs the setup, and searches from six clients at once.
+It builds the [search image](../images/search/README.md), runs the setup, and searches from six clients at once.
 Then it kills the server process, freezes it, and restarts Docker. After
 each one a client that stayed open must get the right answer again, and
 nothing but Docker may start the server.
 
-To repeat, build with `make mcp-server`, then run
+To repeat, build with `make search`, then run
 `python scripts/qualify_mcp_servers.py --image IMAGE` from the
 [CI environment](#reproduce-locally) as a user who may use Docker. Add
 `--restart-docker "sudo systemctl restart docker"` only on a disposable
@@ -166,7 +167,7 @@ host, because it stops every container there.
 
 Two workflows check the two dependency scanner images in the same way as the
 secrets image. They run on manual dispatch, [nightly](#nightly-qualification)
-and on pull requests that change their image, the base image, the shared
+and on pull requests that change their image, its base, the shared
 scripts or the schemas. Check their jobs alongside the required SPT CI gate.
 Each script builds the base image and the scanner image from the pull
 request's files, then runs the image without network access, as the runner's

@@ -149,7 +149,8 @@ def supervise(command, port, *, start=START_SECONDS, interval=PROBE_SECONDS, fai
     ready, failed = False, 0
     while True:
         with contextlib.suppress(subprocess.TimeoutExpired):
-            return child.wait(interval)
+            # Look often at first, so that a server which hangs soon after its start is noticed as one.
+            return child.wait(interval if ready else min(interval, 1))
         try:
             good = _probe(port)
         except (OSError, http.client.HTTPException):

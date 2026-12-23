@@ -35,6 +35,7 @@ fi
 out=""; prev=""
 for arg in "$@"; do [ "$prev" = --file ] && out=$arg; prev=$arg; done
 [ "$FAKE_REPORT" = none ] || printf '%s' "$FAKE_REPORT" > "$out"
+[ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
 [ -z "${FAKE_STDERR:-}" ] || printf '%s\n' "$FAKE_STDERR" >&2
 exit "${FAKE_RC:-0}"
 """
@@ -354,6 +355,12 @@ def test_grype_problems_are_did_not_scan(scan, env, reason):
     assert result["database"]["checksum"] == DIGEST
     # An empty or unreadable report is not left behind to be read as a result.
     assert not (scan.out / "results/image-scanner/raw/grype.json").exists()
+
+
+@pytest.mark.parametrize("env", [{"FAKE_REPORT": "\n"}, {"FAKE_NULS": "1"}])
+def test_a_damaged_report_is_not_clean_with_rocky_jq(rocky_jq, scan, env):
+    proc, job, _, _ = scan(**env)
+    assert proc.returncode == 20 and "unreadable report" in job["reason"]
 
 
 def test_grype_causes_are_kept_and_the_reason_stays_short(scan):

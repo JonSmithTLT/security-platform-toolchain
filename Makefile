@@ -6,7 +6,13 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime mcp-server c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
+TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
+# A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
+SITE_REPOS ?=
+SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
+# The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
+SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 GHIDRA_VERSION ?= 12.0.4
@@ -166,10 +172,15 @@ base: ## Build spt-base
 	$(DOCKER_BUILD) -t $(REGISTRY)/spt-base:$(TAG) -f images/base/Dockerfile .
 
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
-	$(DOCKER_BUILD) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
+	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
 
-mcp-server: tools-base ## Build spt-mcp-server (SPT's own MCP servers over HTTP)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(REGISTRY)/spt-tools-base:$(TAG) -t $(REGISTRY)/spt-mcp-server:$(TAG) -f images/mcp-server/Dockerfile .
+search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8)
+	@if [ ! -d "$(SEARCH_WHEELS)" ]; then \
+	    mkdir -p "$(dir $(patsubst %/,%,$(dir $(SEARCH_WHEELS))))" \
+	        && python3.12 -I -B scripts/fetch_wheelhouse.py --group core-python "$(patsubst %/,%,$(dir $(SEARCH_WHEELS)))"; \
+	fi
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) --build-context wheels="$(SEARCH_WHEELS)" \
+	    -t $(REGISTRY)/spt-search:$(TAG) -f images/search/Dockerfile .
 
 c-cpp-analysis: base ## Build spt-c-cpp-analysis
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .
@@ -189,14 +200,14 @@ protocol-fuzzing: base ## Build spt-protocol-fuzzing
 sbom: base ## Build spt-sbom (Syft CycloneDX)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-sbom:$(TAG) -f images/sbom/Dockerfile .
 
-osv-scanner: base ## Build spt-osv-scanner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-osv-scanner:$(TAG) -f images/osv-scanner/Dockerfile .
+osv-scanner: tools-base ## Build spt-osv-scanner
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-osv-scanner:$(TAG) -f images/osv-scanner/Dockerfile .
 
-secrets: base ## Build spt-secrets (Gitleaks)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-secrets:$(TAG) -f images/secrets/Dockerfile .
+secrets: tools-base ## Build spt-secrets (Gitleaks)
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-secrets:$(TAG) -f images/secrets/Dockerfile .
 
-image-scanner: base ## Build spt-image-scanner (Grype)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-image-scanner:$(TAG) -f images/image-scanner/Dockerfile .
+image-scanner: tools-base ## Build spt-image-scanner (Grype)
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-image-scanner:$(TAG) -f images/image-scanner/Dockerfile .
 
 yara: base ## Build spt-yara
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-yara:$(TAG) -f images/yara/Dockerfile .
@@ -217,7 +228,7 @@ codeql: base ## Build spt-codeql
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-codeql:$(TAG) -f images/codeql/Dockerfile .
 
 symbolic: python-runtime ## Build spt-symbolic
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-symbolic:$(TAG) -f images/symbolic/Dockerfile .
+	$(DOCKER_BUILD) $(SITE_REPOS_ARG) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-symbolic:$(TAG) -f images/symbolic/Dockerfile .
 
 ## ── Lint ────────────────────────────────────────────────────────────────────
 
@@ -296,9 +307,9 @@ python-runtime-offline: ## Build only the staged Python parent from verified loc
 	    --profile-sha256 "$$WHEEL_PROFILE_SHA256" --tag "$$OFFLINE_TAG" \
 	    --base "$$OFFLINE_BASE" --base-id "$$OFFLINE_BASE_ID"
 
-python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
+python-runtime: tools-base python-wheelhouse-image ## Build spt-python-runtime (Rocky Linux 8)
 	$(DOCKER_BUILD) \
-	    --build-arg BASE_IMAGE=$(BASE_IMAGE) \
+	    --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) \
 	    --build-arg WHEELHOUSE_IMAGE=$(WHEELHOUSE_IMAGE) \
 	    -t $(PYTHON_RUNTIME_IMAGE) \
 	    -f images/python-runtime/Dockerfile .

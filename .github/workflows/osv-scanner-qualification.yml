@@ -11,8 +11,8 @@ on:
       - .github/ci/qualify-osv-scanner.sh
       - .github/workflows/osv-scanner-qualification.yml
       - common/**
-      - images/base/**
       - images/osv-scanner/**
+      - images/tools-base/**
       - schemas/**
 
 permissions: {}

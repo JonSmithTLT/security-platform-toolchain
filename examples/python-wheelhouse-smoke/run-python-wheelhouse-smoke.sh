@@ -17,10 +17,10 @@ IMAGE="${REGISTRY}/spt-python-wheelhouse-py312:${TAG}"
 fail() { printf 'python-wheelhouse-smoke failed: %s\n' "$*" >&2; exit 1; }
 pass() { printf '[PASS] %s\n' "$*"; }
 
-# Use the pinned Python of the runtime image.
-PYTHON_IMAGE="$(awk '$1 == "FROM" && $NF == "py312" { print $2; exit }' "${ROOT_DIR}/images/python-runtime/Dockerfile")"
+# Use the pinned Python of the wheelhouse recipe.
+PYTHON_IMAGE="$(awk '$1 == "FROM" && $NF == "py312" { print $2; exit }' "${ROOT_DIR}/images/python-wheelhouse-py312/Dockerfile")"
 [[ "${PYTHON_IMAGE}" =~ ^python:3\.12-slim@sha256:[a-f0-9]{64}$ ]] \
-    || fail "expected a pinned python:3.12-slim image in images/python-runtime/Dockerfile"
+    || fail "expected a pinned python:3.12-slim image in images/python-wheelhouse-py312/Dockerfile"
 
 rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}"

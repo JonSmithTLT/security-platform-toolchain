@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
-IMAGE = "registry.internal/security-platform/spt-mcp-server:latest"
+IMAGE = "registry.internal/security-platform/spt-search:latest"
 # Name in the clients: port setting and default port.
 SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801)}
 TARGET = "/projects"

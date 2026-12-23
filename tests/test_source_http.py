@@ -127,8 +127,8 @@ def test_every_wait_and_search_fits_in_the_time_a_client_allows():
     assert source_http.MESSAGES.keys() - {"SEARCH_BUSY"} <= source_search.MESSAGES.keys()
 
 
-def test_the_image_has_every_module_and_the_same_pins_as_the_checks():
-    recipe = (ROOT / "images/mcp-server/Dockerfile").read_text(encoding="utf-8")
+def test_the_image_has_every_module_the_server_needs():
+    recipe = (ROOT / "images/search/Dockerfile").read_text(encoding="utf-8")
     copied = set(re.findall(r"commands/(\w+)\.py", recipe))
     needed, new = set(), {"source_http"}
     while new:
@@ -140,16 +140,15 @@ def test_the_image_has_every_module_and_the_same_pins_as_the_checks():
         new |= set(re.findall(r"^from commands\.(\w+) import", text, re.MULTILINE)) - needed
     assert copied == needed
 
-    def pins(path):
-        return dict(line.split("==", 1) for line in (ROOT / path).read_text(encoding="utf-8").splitlines()
-                    if line and not line.startswith("#"))
 
-    image, checks = pins("images/mcp-server/requirements.txt"), pins(".github/ci/requirements.txt")
-    assert {"mcp", "uvicorn", "jsonschema"} <= image.keys()
-    for name, pin in image.items():
-        # A compiled package has two hashes in the checks. The last one is for CPython 3.12.
-        version, *digests = checks[name].split()
-        assert pin.split() == [version, digests[-1]], name
+def test_the_image_and_the_checks_use_the_same_packages():
+    def pins(path):
+        return dict(line.split()[0].split("==", 1) for line in (ROOT / path).read_text(encoding="utf-8").splitlines()
+                    if re.match(r"[a-z]", line))
+
+    image, checks = pins("requirements/py312/core-python.lock"), pins(".github/ci/requirements.txt")
+    for name in ("mcp", "starlette", "uvicorn", "pydantic", "anyio", "jsonschema"):
+        assert image[name] == checks[name], name
 
 
 def test_several_clients_over_http(projects, tmp_path):

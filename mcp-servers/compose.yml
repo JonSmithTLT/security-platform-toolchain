@@ -6,6 +6,9 @@
 name: spt-mcp
 
 x-server: &server
+  image: ${SPT_MCP_IMAGE:?Run setup.py}
+  # tini stays process 1. When the server exits, tini exits with it, and Docker starts the container again.
+  entrypoint: [/usr/bin/tini, --, /opt/spt/python/bin/python3, -E, -s, -B, -m]
   restart: unless-stopped
   user: "${SPT_UID:?Run setup.py}:${SPT_GID:?Run setup.py}"
   secrets: [spt_mcp_token]
@@ -30,7 +33,6 @@ x-server: &server
 services:
   source:
     <<: *server
-    image: ${SPT_MCP_IMAGE:?Run setup.py}
     command: [commands.source_http, --root, "${SPT_PROJECTS_TARGET:?Run setup.py}"]
     mem_limit: 3g   # Two searches at once, each with at most 1 GiB for Git's pattern matching.
     ports: ["127.0.0.1:${SPT_SOURCE_PORT:-8801}:8000"]

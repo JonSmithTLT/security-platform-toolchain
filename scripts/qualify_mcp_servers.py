@@ -98,6 +98,7 @@ async def check(url, token, commit, restart):
         print("PASS crash:", await recovered(client, url, commit, before, 60))
 
     async def hang(client):
+        await asyncio.sleep(3)  # Let the watching process see one good answer after the last start.
         before = await asyncio.to_thread(state)
         watcher, = children(before["pid"])
         server, = children(watcher)

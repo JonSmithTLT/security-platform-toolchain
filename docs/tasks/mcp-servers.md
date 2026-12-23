@@ -11,11 +11,11 @@ crash and after a reboot. Agents need no access to Docker.
 ## Set it up
 
 You need Linux x86-64, Docker 25 or later with Compose, Python 3.12, and access
-to Docker for your own user. Build the image, or load it and give
-its name with `--image`.
+to Docker for your own user. The servers are in
+the `spt-search` image. Build it, or load it and give its name with `--image`.
 
 ```bash
-make mcp-server
+make search
 python3.12 mcp-servers/setup.py --projects ~/code
 ```
 
@@ -71,8 +71,8 @@ Run these in the settings folder: `cd ~/.config/spt-mcp`.
 
 A server that you stop yourself stays stopped, also after a reboot.
 
-To change the projects folder, the image or the port, run `setup.py` again with
-the new values. Give every option that is not at its default. The token stays
+To use a new image, or to change the projects folder, the image or the port,
+run `setup.py` again. Give every option that is not at its default. The token stays
 the same. `--new-token` replaces it, for example after it was shared by
 mistake.
 

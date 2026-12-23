@@ -69,7 +69,7 @@ security-platform-toolchain/
 ├── images/                     # one sub-directory per tool image
 │   ├── base/                   # Ubuntu 24.04 base layer + shared scripts
 │   ├── tools-base/             # Rocky Linux 8.10 base layer + shared scripts
-│   ├── mcp-server/             # SPT's own MCP servers over HTTP, always running
+│   ├── search/                 # search servers for agents, always running
 │   ├── schema-validator/       # worker that checks reports, used by the validate file job (image retired)
 │   ├── result-normalizers/     # worker for the convert file job (image retired)
 │   ├── c-cpp-analysis/         # clang-tidy, cppcheck, sanitizers (ASan/UBSan/TSan), scan-build, Valgrind/Helgrind, compiler hardening, libFuzzer
