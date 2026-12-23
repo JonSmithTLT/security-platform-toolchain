@@ -60,7 +60,7 @@ class Row:
     """One resolved use of one field."""
 
     __slots__ = ("field", "kind", "method", "sure", "why", "index", "access", "function", "path", "expr", "built",
-                 "mark", "others", "typed", "open")
+                 "mark", "others", "typed", "open", "part", "partly")
 
     def __init__(self, field, kind, method, sure, why, index, access, function, expr):
         self.field, self.kind, self.method, self.sure, self.why = field, kind, method, sure, why
@@ -70,6 +70,8 @@ class Row:
         self.others = []        # (access, function) of the same use, read with other #if branches on
         self.typed = None       # the same field, named by the type that the code itself uses
         self.open = False       # whether an object of this type can be any global of the type
+        self.part = False       # whether it is only some bytes of this object
+        self.partly = None
 
     @property
     def line(self):
@@ -80,6 +82,12 @@ class Row:
         row = copy.copy(self)
         row.sure, row.why = True, None
         return row
+
+    def within(self):
+        """This use for a question about one field of the object."""
+        if self.part and self.partly is None:
+            self.partly = self.guess(self.field, "it uses some bytes of the object, and which ones is not known")
+        return self.partly or self
 
     def guess(self, field, why):
         """This use as a possible use of one object of the type."""
@@ -92,19 +100,29 @@ class Spot:
     """Where a chain leads so far: the objects it can be, and the type there.
 
     `sure` means that it is each of these places. `full` means that it can be no other place.
+    `part` means that it is some bytes of an object, and not known which.
     """
 
-    __slots__ = ("places", "type", "file", "method", "sure", "why", "owner", "index", "source", "full")
+    __slots__ = ("places", "type", "file", "method", "sure", "why", "owner", "index", "source", "full", "part")
 
     def __init__(self, places, type_, file, method="direct", sure=True, why=None, owner=None, index=None, source=None,
                  full=None):
         self.places, self.type, self.file, self.method = places, type_, file, method
         self.sure, self.why, self.owner, self.index, self.source = sure, why, owner, index, source
         self.full = sure if full is None else full
+        self.part = False
 
     def at(self, places, type_, file, owner=None, index=None, source=None):
         """The same certainty at another place."""
-        return Spot(places, type_, file, self.method, self.sure, self.why, owner, index, source, self.full)
+        spot = Spot(places, type_, file, self.method, self.sure, self.why, owner, index, source, self.full)
+        spot.part = self.part
+        return spot
+
+    def bytes(self):
+        """Some bytes of this object."""
+        spot = self.at(self.places, self.type, self.file, self.owner, self.index, self.source)
+        spot.part = True
+        return spot
 
 
 class Index:
@@ -621,6 +639,15 @@ class Index:
                 if inner:
                     source = "address", inner
             return spot.at(spot.places, step[1], spot.file, None, spot.index, source)
+        if kind == "+":
+            # A pointer that moved. From an object as plain memory, it can point anywhere in it or behind it.
+            type_, file = self.plain(spot.type, spot.file)
+            inner = spot.source[1] if spot.source and spot.source[0] == "address" else None
+            if inner is None and type_[1][:1] == ("*",) and self._element((type_[0], type_[1][1:]), file):
+                inner = self._deref(spot, depth)
+            if inner is None or self._element(inner.type, inner.file) is None:
+                return spot
+            return spot.at(spot.places, spot.type, spot.file, spot.owner, spot.index, ("address", inner.bytes()))
         if kind == "&":
             return spot.at(spot.places, (spot.type[0], ("*",) + spot.type[1]), spot.file, spot.owner, spot.index,
                            ("address", spot))
@@ -634,12 +661,12 @@ class Index:
             if type_[1] and type_[1][0][0] == "[":
                 spot = self._element_of(spot, None)
             else:
-                spot = self._deref(spot, depth)
+                spot = self._bytes(self._deref(spot, depth), spot) if len(step) == 1 else self._deref(spot, depth)
             return spot if spot is None or kind == "*" else self._field(spot, step[1])
         if kind == "[]":
             type_, _ = self.plain(spot.type, spot.file)
             if type_[1] and type_[1][0] == "*":
-                spot = self._deref(spot, depth)
+                spot = self._bytes(self._deref(spot, depth), spot)
                 if spot:
                     spot.index = step[1]
                 return spot
@@ -649,6 +676,14 @@ class Index:
             type_, _ = self.plain(spot.type, spot.file)
             return self._element_of(spot, step[1]) if type_[1] else self._field(spot, f"#{step[1]}")
         return self._field(spot, step[1])
+
+    def _bytes(self, spot, pointer):
+        """Note that a number read or written through a pointer to an object is only a part of it."""
+        type_, file = self.plain(pointer.type, pointer.file)
+        if spot is None or spot.part or self._element((type_[0], type_[1][1:]), file):
+            return spot
+        whole = any(place is not ELSEWHERE and self._holds(place) for place in spot.places)
+        return spot.bytes() if whole else spot
 
     def _element_of(self, spot, index):
         type_, file = self.plain(spot.type, spot.file)
@@ -743,6 +778,10 @@ class Index:
 
     def _differs(self, place, struct):
         """Whether a place holds something else than this struct."""
+        return self._holds(place) != self.tag(struct)
+
+    def _holds(self, place):
+        """The struct type at a place, or None."""
         key = place_key(place)
         if key not in self.placed:
             item, path = place
@@ -751,7 +790,7 @@ class Index:
                 field = found and self.member(found, name)
                 found = self._element(field[0], field[1]) if field else None
             self.placed[key] = found and self.tag(found)
-        return self.placed[key] != self.tag(struct)
+        return self.placed[key]
 
     def _pointees(self, source, depth):
         """What a variable or a call's result points at, worked out once for each.
@@ -803,7 +842,7 @@ class Index:
                 every = False
                 continue
             every = every and (spot.sure or spot.full)
-            sure = sure and spot.sure
+            sure = sure and spot.sure and not spot.part
             for place in spot.places:
                 if place not in places and (place is not ELSEWHERE or spot.sure):
                     places.append(place)
@@ -995,8 +1034,11 @@ class Index:
             for name, (type_, _, _) in struct["fields"].items():
                 if name in fields:
                     found.setdefault(("field", id(struct), name), place)
-                inner = self._element(type_, struct["path"]) if depth < MAX_NEST else None
-                if inner and "*" not in type_[1]:
+                type_, file = self.plain(type_, struct["path"])
+                pointer = type_[1][:1] == ("*",)
+                inner = self._element((type_[0], type_[1][pointer:]), file) if depth < MAX_NEST else None
+                # Behind a pointer, only a table: a struct with little else than function pointers.
+                if inner and (not pointer or 2 * len(fields & set(inner["fields"])) >= len(inner["fields"])):
                     add(inner, place, depth + 1)
 
         done = set()
@@ -1170,26 +1212,38 @@ class Index:
             if spot:
                 # An array has its own access, because its name is its address.
                 array = self.plain(spot.type, spot.file)[0][1][:1]
-                spot = None if array and array[0][0] == "[" else self._step(spot, steps[-1], 0)
+                spot = None if array and array[0][0] == "[" else self._step(spot, ("*", "all"), 0)
             # A pointer given to a call. What a function of this project does with it is followed there.
             if (spot is None or access.callee != POINTER and self.callee(access.callee, function.path)
                     or access.callee == POINTER and (function.path, access.line) not in self.open_calls
                     or access.callee in self.macros or RELEASES.search(access.callee)):
                 return
         expr = spell_chain(function, access.chain)
-        # Pointers on the way have an access of their own.
-        names = []
-        for step in reversed(access.chain[1]):
-            if step[0] in (".", "->"):
-                names.append((step[1], True))
-            if step[0] not in (".", "[]", "&"):
+        # Pointers on the way have an access of their own, but not what & names.
+        names, at = [], len(steps) - 1
+        while at >= 0:
+            kind, below = steps[at][0], at - 1
+            if kind in (".", "->"):
+                names.append(((steps[at][1], True), at + 1))
+            while below >= 0 and steps[below][0] in ("as", "+"):
+                below -= 1
+            if below >= 0 and steps[below][0] == "&":
+                at = below
+            elif kind not in (".", "[]", "&"):
                 break
+            at -= 1
         else:
-            if access.chain[0][0] == "global":
-                names.append((access.chain[0][1], False))
-        clear = (spot is not None and spot.type != (("basic", "?"), ())
-                 and any(place is not ELSEWHERE for place in spot.places))
-        for name in names:
+            if root[0] == "global":
+                names.append(((root[1], False), 0))
+
+        def reached(spot):
+            return (spot is not None and spot.type != (("basic", "?"), ())
+                    and any(place is not ELSEWHERE for place in spot.places))
+
+        whole = reached(spot)
+        for name, end in names:
+            # What a known pointer points at can be unknown. Its own read is listed.
+            clear = whole or end < len(steps) and steps[end][0] == "[]" and reached(self.follow(function, (root, steps[:end])))
             for line in range(access.line, access.last + 1):
                 uses = self.seen.setdefault(name, {}).setdefault((function.path, line), {})
                 uses[id(function)] = uses.get(id(function), True) and clear
@@ -1225,6 +1279,7 @@ class Index:
             if place is ELSEWHERE:
                 continue
             row = Row(place[0].shown + place[1], kind, method, spot.sure, spot.why, spot.index, access, function, expr)
+            row.part = spot.part
             if typed:
                 row.typed = typed
                 if row.field == typed:
@@ -1404,10 +1459,11 @@ class Index:
 
     def kept(self, function, chain, line, typed=False):
         """Whether an address taken here may live on where its uses are not followed."""
+        moved = chain[0], chain[1] + (("+",),)
         for index, entries in function.assigns.items():
-            if any(at == line and any(value and value[1] == chain for value in values) for values, _, at, _, _ in entries):
+            if any(at == line and any(value and value[1] in (chain, moved) for value in values) for values, _, at, _, _ in entries):
                 return self._passes_on(function, index, 0, typed)
-        stored = [to for to, values, at in function.stores if at == line and any(v and v[1] == chain for v in values)]
+        stored = [to for to, values, at in function.stores if at == line and any(v and v[1] in (chain, moved) for v in values)]
         return not (typed and stored and all(self._by_type(function, to) for to in stored))
 
     def _by_type(self, function, chain):
@@ -1697,7 +1753,7 @@ def spell_chain(function, chain):
                 text = f"({text})"
         elif step[0] == "()":
             text += "()"
-        elif step[0] != "as":
+        elif step[0] not in ("as", "+"):
             text += step[0] + str(step[1])
     return text
 

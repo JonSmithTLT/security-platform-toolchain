@@ -295,21 +295,21 @@ class Names:
                 kinds.setdefault(self.index.tag(struct), []).append(struct)
         if len(kinds) > 1:
             return [f"{tag}.{field}" if field else tag for tag in kinds]        # unrelated types of one name
-        found = [] if kinds else exact
+        found = {} if kinds else dict.fromkeys(exact)
         for tag, same in kinds.items():
             for struct in same:
                 self.index.some(struct, True)
                 homes = [f"{item.shown}{path}" for item, path in self.index.homes.get(id(struct), ())]
                 for path in [*homes, *self.index.inside(struct), tag]:
                     full = f"{path}.{field}" if field else path
-                    found += [known for known in self.paths.get(bare(full), ()) if known.replace("[*]", "") ==
-                              full.replace("[*]", "")]
+                    found.update(dict.fromkeys(known for known in self.paths.get(bare(full), ())
+                                               if known.replace("[*]", "") == full.replace("[*]", "")))
                     if full not in found and (self.index.below(path) if not field else path != tag and self._above(full)):
-                        found.append(full)
+                        found[full] = None
                 if field and (self._above(f"{tag}.{field}") or not found):
-                    found.append(f"{tag}.{field}")
-            found = found or [f"{tag}.{field}" if field else tag]
-        return list(dict.fromkeys(found))
+                    found[f"{tag}.{field}"] = None
+            found = found or {f"{tag}.{field}" if field else tag: None}
+        return list(found)
 
     def _above(self, path):
         """Whether code uses an object around this field as a whole."""
@@ -634,7 +634,8 @@ class Answer:
             path, offset, kind, _, *rest = mark
             for other in known.setdefault((path, offset, kind, *rest), []):
                 first = kept[other][0]
-                if first.function is not row.function or row.access.callee:
+                same = {bare(one.field) for one in rows} & {bare(one.field) for one in kept[other]}
+                if first.function is not row.function or row.access.callee and same:
                     kept[other] += [one for one in rows if one.field not in {two.field for two in kept[other]}]
                     if first.sure < row.sure:
                         kept[other].sort(key=lambda one: not one.sure)
@@ -656,7 +657,7 @@ class Answer:
             if not above:
                 return rows
             # Setting, clearing or copying a whole object also touches each field in it.
-            rows += [row for row in self.index.rows.get(above, ())
+            rows += [row.within() for row in self.index.rows.get(above, ())
                      if self.index.changes(row) or row.kind == "read" or self.index.effect(row) == "reads"]
 
     def nothing(self, name):

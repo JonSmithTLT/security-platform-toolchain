@@ -2301,8 +2301,9 @@ class Walker:
                 return
             elif inner[0] == "binary" and inner[1] in "+-":
                 # Arithmetic on a pointer that is used here, so the address of an array goes nowhere else.
+                followed = inner[2] if self.chain(inner[2]) else inner[3]
                 for part in inner[2:4]:
-                    if part[0] in ("name", "member", "index"):
+                    if part is followed and part[0] in ("name", "member", "index"):
                         self.place(part, "base")
                     else:
                         self.visit(part)
@@ -2394,6 +2395,8 @@ class Walker:
         if chain is None:
             return
         root, steps = chain
+        if arg[0] == "binary" and arg[3][0] == "number" and steps[-1:] != (("+",),):
+            steps += (("+",),)
         kinds = [step[0] for step in steps if step[0] != "as"]
         if kinds[-1:] != ["&"]:
             self.access("pass", (root, steps + (("*",),)), token, callee=name or "a function pointer", arg=index)
@@ -2508,7 +2511,8 @@ class Walker:
                 return ("type", node[1]), ()
             if node[1][1][:1] != ("*",):
                 return base
-            return base[0], base[1] + (("as", node[1]),)
+            moved = (("+",),) if node[2][0] == "binary" and base[1][-1:] != (("+",),) else ()
+            return base[0], base[1] + moved + (("as", node[1]),)
         if kind == "step":
             return self.chain(node[2])
         if kind == "call":
@@ -2520,7 +2524,9 @@ class Walker:
             base = self.chain(target)
             return base and (base[0], base[1] + (("()",),))
         if kind == "binary" and node[1] in "+-":
-            return self.chain(node[2]) or self.chain(node[3])
+            base = self.chain(node[2]) or self.chain(node[3])
+            # Only a cast makes bytes of an object, so only then it matters that the pointer moved.
+            return (base[0], base[1] + (("+",),)) if base and base[1] and base[1][-1][0] == "as" else base
         if kind == "comma":
             return self.chain(node[2])
         if kind == "assign":
@@ -2531,7 +2537,9 @@ class Walker:
         """What a pointer expression can be: ("&", chain), ("=", chain), or None for unknown."""
         kind = node[0]
         if kind == "cast":
-            return self.values(node[2])
+            moved = node[2][0] == "binary" and node[1][1][:1] == ("*",)
+            return [(how, (chain[0], chain[1] + (("+",),))) if moved and how == "=" and chain[1][-1:] != (("+",),) else
+                    (how, chain) for how, chain in found] if None not in (found := self.values(node[2])) else found
         if kind == "cond":
             return [*self.values(node[2]), *self.values(node[3])]
         if kind == "comma":

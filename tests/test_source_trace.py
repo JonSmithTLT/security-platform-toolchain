@@ -565,7 +565,15 @@ void *cur;
      [("11", "write"), ("12", "write"), ("13", "write"), ("14", "write"), ("15?", "write")]),
     ("raw", "void f(void) {\n ((unsigned *)raw)[2] = 1;\n PUT32(raw, 1);\n}\n", [("11", "write"), ("12", "write")]),
     ("struct pkt.len", "void f(struct pkt *p, char *s) {\n *(int *)p = 1;\n memcpy((char *)p + 4, s, 4);\n}\n",
-     [("11", "write"), ("12", "overwrite")]),
+     [("11?", "write"), ("12?", "overwrite")]),
+    # Behind an object, or some bytes of it.
+    ("struct st.drop", "void f(struct st *h, void *d) {\n memcpy(h + 1, d, 8);\n *(void **)h = d;\n"
+                       " char *p = (char *)(h + 1); p[0] = 1;\n memcpy(p, d, 8);\n memset((char *)h, 0, sizeof *h);\n}\n",
+     [("15", "clear"), ("11?", "overwrite"), ("12?", "write"), ("13?", "write"), ("14?", "overwrite")]),
+    ("raw", "void f(int v) { *(raw + v) = 1; }\nvoid g(int v) { *(v + raw) = 1; }\n", [("10", "write"), ("11", "addr")]),
+    # Two objects in one macro are two uses.
+    ("struct st.drop", "struct st a, b;\n#define RST(p, q) do { memset(p, 0, 4); memset(q, 0, 4); } while (0)\n"
+                       "void f(void) { RST(&a, &b); }\n", [("12", "clear"), ("12", "clear")]),
     # An empty stand-in for a function that other builds have.
     ("struct st.drop", "#if OFF\n#define report(v)\n#else\nvoid report(int v);\n#endif\n"
                        "void f(struct st *p) { report(p->drop++); }\n", [("15", "++")]),
@@ -576,7 +584,8 @@ void *cur;
     ("struct st.drop", "void f(void) { struct st h = { 1 }; }\n", [("10", "write")]),
 ])
 def test_one_trap_with_casts(tmp_path, name, text, expected):
-    answer = result(project(tmp_path / "app", {"a.c": START + PACKET + text}), name=name)
+    answer = result(project(tmp_path / "app", {"a.c": START + PACKET + text}), name=name,
+                    kinds="all" if name == "raw" else "changes")
     assert [seen(site)[:2] for site in answer["sites"]] == expected
 
 
@@ -586,6 +595,15 @@ def test_a_pointer_under_a_cast_is_read(tmp_path):
         " *(int *)cur = 1;\n}\n")})
     assert places(result(where, name="struct pkt.load", kinds="reads")) == ["a.c:11", "a.c:12", "a.c:13"]
     assert places(result(where, name="cur", kinds="reads")) == ["a.c:14"]
+
+
+def test_an_index_behind_a_known_pointer_is_no_gap(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct v { int n; int *d; };\nint *gp;\nint f(struct v *p, int i) { gp[i] = 1; return p->d[i]; }\n"
+        "void g(struct v *p) { *(volatile int *)&p->n = 0; }\n")})
+    for name, line in (("struct v.d", "a.c:3"), ("gp", "a.c:3"), ("struct v.n", "a.c:4")):
+        answer = result(where, name=name, kinds="all")
+        assert places(answer) == [line] and not answer["gaps"], name
 
 
 def test_a_table_of_a_type_is_a_first_value(tmp_path):
@@ -715,11 +733,12 @@ def test_a_use_of_a_function_that_was_not_followed_is_a_gap(tmp_path):
 def test_a_table_that_a_library_gets_can_be_called_from_there(tmp_path):
     text = ("struct ops { void (*x)(int); };\nvoid a(int v) {}\nstruct ops o = { a };\nvoid run(void) { o.x(1); }\n"
             "void m(void) { lib_register(&o); }\n")
-    for name, given in (("one", text), ("two", text.replace("lib_register(&o)", "run()"))):
+    behind = text.replace("lib_register(&o)", "struct { int n; struct ops *p; } d = { 1, &o }; lib_register(&d)")
+    for name, given in (("one", text), ("two", text.replace("lib_register(&o)", "run()")), ("three", behind)):
         answer = result(project(tmp_path / name, {"a.c": given}), function="a")
         assert [caller["function"] for caller in answer["callers"]] == ["run"]
         assert answer["paths"][0]["complete"] is (name == "two")
-        assert [at for gap in answer["gaps"] for at in gap["at"]] == (["a.c:5"] if name == "one" else [])
+        assert [at for gap in answer["gaps"] for at in gap["at"]] == ([] if name == "two" else ["a.c:5"])
 
 
 def test_every_change_of_a_local_variable_is_listed(tmp_path):

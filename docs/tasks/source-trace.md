@@ -50,7 +50,7 @@ also has:
 | `also_changes` | Fields that the same straight run of code changes. They tell two sites of one counter apart. |
 | `if` | The `#if` lines around it. Both sides of an `#if` are read. |
 | `through` | How the code reaches the field, if not by its name: a pointer or a macro. |
-| `sure`, `why` | `sure: false` is a possible use. A pointer could be this object or another one, or the line was not understood. |
+| `sure`, `why` | `sure: false` is a possible use. A pointer could be this object or another one, the line was not understood, or it uses some bytes of the object and which ones is not known. |
 
 `initializers` lists where the object itself gets its first value, and lines
 such as `.drops = 5` that give one to a field of this name. The last kind can
@@ -132,5 +132,7 @@ could not be used, `coverage.build_problem` says why.
   with `sure: false`, or a line under `gaps`.
 - Code that walks past the end of one field into the next one, such as a
   `memcpy` to `&s.a` that is longer than `a`, counts as a use of `a` only.
+- `((struct link *)p)->next = 0` counts as a change of `struct link`, not of
+  the structure that `p` really points at.
 - What a macro leaves out is not listed. If a hook is empty everywhere in the
   project, `HOOK(p->n++)` changes nothing in the code that was read.
