@@ -920,6 +920,18 @@ def test_a_listener_is_seen_without_a_connection():
     assert not LISTENS(port)
 
 
+@pytest.mark.parametrize("files, listening", [
+    ({"tcp": "0A"}, True), ({"tcp": "01"}, False), ({"tcp": "01", "tcp6": "0A"}, True), ({"tcp": "01", "tcp6": "01"}, False),
+    ({"tcp6": "01"}, True), ({}, True),
+])
+def test_a_kernel_without_ipv6_does_not_hide_a_dead_listener(tmp_path, monkeypatch, files, listening):
+    # Only a missing tcp6 says something: IPv6 is off. Without tcp, nobody can tell.
+    for name, state in files.items():
+        (tmp_path / name).write_text(f"  sl  local_address rem_address   st\n   0: 0100007F:2328 00000000:0000 {state} 0\n", encoding="ascii")
+    monkeypatch.setattr(qpw, "PROC_NET", tmp_path)
+    assert LISTENS(9000) is listening
+
+
 # --------------------------------------------------------------------------------------------------
 # The run command, around a fake session child.
 # --------------------------------------------------------------------------------------------------

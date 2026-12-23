@@ -37,14 +37,15 @@ SILENT_CASES = 10
 DEFAULT_RESET_SECONDS = 600
 RESET_PER_START_SECOND = 20
 POLL_SECONDS = 0.01
+PROC_NET = Path("/proc/net")
 
 
 def listens(port: int) -> bool:
     """Whether something listens on the port in this network namespace. Sends nothing. True when it cannot tell."""
     want = f":{port:04X}"
-    try:
-        for name in ("tcp", "tcp6"):
-            with open(f"/proc/net/{name}", encoding="ascii") as lines:
+    for name in ("tcp", "tcp6"):
+        try:
+            with open(PROC_NET / name, encoding="ascii") as lines:
                 next(lines, None)
                 for line in lines:
                     fields = line.split(None, 4)
@@ -52,8 +53,12 @@ def listens(port: int) -> bool:
                         break  # listeners come first
                     if fields[1].endswith(want):
                         return True
-    except (OSError, IndexError):
-        return True
+        except FileNotFoundError:
+            if name == "tcp":
+                return True
+            # A kernel without IPv6 has no tcp6, so nothing listens there.
+        except (OSError, IndexError):
+            return True
     return False
 
 
