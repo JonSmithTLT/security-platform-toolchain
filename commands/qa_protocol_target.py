@@ -2,6 +2,7 @@
 
     JOB_ID=... qa_protocol_target.py run --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ... IMAGE ...
     JOB_ID=... qa_protocol_target.py run ... -- docker compose -f FILE up -d SERVICE
+    JOB_ID=... qa_protocol_target.py replay --from-job DIR --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ...
     qa_protocol_target.py cleanup [--job JOB_ID]
 
 After "--" comes the line that starts the target today. Three containers run for a job: the holder, which only owns a
@@ -41,6 +42,7 @@ if str(ROOT / "commands") not in sys.path:
 import qa_protocol  # noqa: E402
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_handshake as handshake  # noqa: E402
+import qa_protocol_replay  # noqa: E402
 import qa_protocol_signals  # noqa: E402
 import qa_protocol_target_line as target_line  # noqa: E402
 import qa_protocol_watch  # noqa: E402
@@ -339,6 +341,9 @@ class Runner:
 
     def __init__(self, args: argparse.Namespace, fuzzer: argparse.Namespace, fuzzer_words: list[str]) -> None:
         self.args, self.fuzzer, self.words = args, fuzzer, fuzzer_words
+        # What a replay reads: the job and the state directory of its campaign.
+        self.sources: dict[str, Path | None] = {"--from-job": args.from_job, "--from-state-dir": args.from_state_dir} if (
+            fuzzer.command == "replay") else {}
         self.artifacts = args.artifacts_dir.resolve()
         # Before the campaign's script can make a symlink there.
         self.beats = args.heartbeat_file and args.heartbeat_file.parent.resolve() / args.heartbeat_file.name
@@ -396,7 +401,10 @@ class Runner:
             raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "--target-container is for SPT's own use")
         self.fuzzer.target_container = Path("/target")
         self.fuzzer.state_dir, self.fuzzer.heartbeat_file = self.args.state_dir, self.args.heartbeat_file
-        qa_protocol._validate_run_args(self.fuzzer)
+        if self.fuzzer.command == "replay":
+            qa_protocol_replay.validate(self.fuzzer)
+        else:
+            qa_protocol._validate_run_args(self.fuzzer)
         self.line = target_line.read(line_words, docker)
         for name in (handshake.RUNNER_DIR, handshake.FUZZER_DIR):
             (self.private / name).mkdir()
@@ -464,7 +472,7 @@ class Runner:
         labels = self.labels("target")
         self.ids["target"] = container = self.line.create(self.image_id, self.ids["holder"], labels, START_SECONDS)
         facts = json.loads(docker("container", "inspect", container))[0]
-        own = (self.artifacts, self.private, *([self.args.state_dir] if self.args.state_dir is not None else []))
+        own = (self.artifacts, self.private, *(path for path in (self.args.state_dir, *self.sources.values()) if path is not None))
         wrong = check_target(facts, self.ids["holder"], self.image_id, labels, self.sockets, tuple(map(str, own)))
         if wrong:
             raise qa_tools.QAToolError("TARGET_REFUSED", "The target container was not started: " + "; ".join(wrong))
@@ -478,7 +486,11 @@ class Runner:
     def start_fuzzer(self) -> None:
         mounts = [(self.artifacts, "/artifacts", "rw"), (self.dir, "/target/runner", "ro"),
                   (self.private / handshake.FUZZER_DIR, "/target/fuzzer", "rw")]
-        words = ["run", "--target-container", "/target", *self.words]
+        words = [self.fuzzer.command, "--target-container", "/target", *self.words]
+        for (option, source), place in zip(self.sources.items(), ("/replay/job", "/replay/state")):
+            if source is not None:
+                mounts.append((source, place, "ro"))
+                words += [option, place]
         if self.args.workspace is not None:
             mounts.append((self.args.workspace, "/workspace", "ro"))
         if self.args.state_dir is not None:
@@ -570,6 +582,12 @@ class Runner:
         signals, self.signals = self.signals, None
         if signals is None:
             return
+        try:
+            self._read_signals(signals, start, why)
+        finally:
+            signals.close()  # the engine can fail before their end was read
+
+    def _read_signals(self, signals: qa_protocol_signals.Signals, start: int, why: str) -> None:
         if self._look()["Running"]:
             # Its removal is a SIGKILL anyway. Now the stream of its output ends by itself, with the last line in it.
             if not self.stop_at:
@@ -599,7 +617,8 @@ class Runner:
                 sums["lowest"] = min(threads["low"] if sums["lowest"] is None else [sums["lowest"], *threads["low"]])
         # A start with nothing to tell is only in the sums: a target can die every few seconds for days.
         watched = len(threads["low"]) * threads["every"] if threads is not None else 0
-        if (found["marks"] or watched >= 2 * qa_protocol_findings.STEADY_SECONDS or (watched and why == "not_answering")
+        # A replay wants to know of each start whether its log was read.
+        if (self.fuzzer.command == "replay" or found["marks"] or watched >= 2 * qa_protocol_findings.STEADY_SECONDS or (watched and why == "not_answering")
                 or any(source["gaps"] or source["fast_seconds"] for source in found["sources"].values())):
             with (self.dir / handshake.SIGNALS_NAME).open("a", encoding="utf-8") as lines:
                 lines.write(json.dumps({"start": start, **found}) + "\n")
@@ -611,6 +630,13 @@ class Runner:
             if request["want"] == "look":
                 if self.signals is not None:
                     self.signals.ready()
+                self.put(answered=request["n"])
+                return
+            if request["want"] == "check":
+                # On a busy host, docker wait can end long after the target did.
+                found = self._look() if self.state["state"] == "running" else {"Running": True}
+                if not found["Running"]:
+                    self._ended(found, True)
                 self.put(answered=request["n"])
                 return
             self.end_target(request["why"])
@@ -726,6 +752,8 @@ class Runner:
         """Remove the containers, write the report if the fuzzer did not, and print last. Returns the exit code of the job."""
         unseen = "target" in self.ids  # the fuzzer has not seen how this target ends
         code, how, left = self._remove_all() if self.facts else (1, "", [])  # without facts no container was made
+        if self.signals is not None:  # the target could not be ended
+            self.signals.close()
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
         if error is None and not reported:
             if self.killed:
@@ -790,8 +818,38 @@ class Runner:
             qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id)
 
 
+def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
+    """The fuzzer's options of a replay, with the port and the protocol of the job that is replayed."""
+    if any(word.partition("=")[0] in ("--protocol", "--port") for word in words):
+        raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "A replay takes --port and --protocol from the job that it replays")
+    if any(word.partition("=")[0] == "--target-container" for word in words):
+        raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "This command sets --target-container itself")
+    for option, path in (("--from-job", args.from_job), ("--from-state-dir", args.from_state_dir)):
+        if path is not None and not path.is_dir():
+            raise qa_tools.QAToolError("REPLAY_SOURCE_INVALID", f"{option} is not a directory: {path}")
+    try:
+        report = handshake._load(args.from_job / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)
+        port, protocol = report["campaign"]["target_port"], report["campaign"]["protocol"]
+        if not isinstance(report.get("target_container"), dict):
+            raise ValueError("its target did not run in a container of its own")
+        if not handshake._count(port, 1) or not isinstance(protocol, str):
+            raise ValueError("its port or its protocol is malformed")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise qa_tools.QAToolError("REPLAY_SOURCE_INVALID", "--from-job is not the directory of a qa-protocol campaign that ended well: "
+                                   f"{type(exc).__name__}: {exc}") from exc
+    return ["--port", str(port), f"--protocol={protocol}", *words]
+
+
 def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]) -> int:
-    runner = Runner(args, qa_protocol._parse_args(["run", *fuzzer_words]), fuzzer_words)
+    if args.command == "replay":
+        fuzzer_words = _replay_words(args, fuzzer_words)
+        # Only read here: the fuzzer gets these paths as it sees them.
+        seen = ["--from-job", str(args.from_job), "--target-container", "/target"]
+        fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words])
+        fuzzer.target_container = None
+    else:
+        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words])
+    runner = Runner(args, fuzzer, fuzzer_words)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
             signal.signal(number, runner.cancel)
@@ -817,28 +875,36 @@ def main(argv: list[str] | None = None) -> int:
     line_words = words[words.index("--") + 1:] if "--" in words else []
     words = words[:words.index("--")] if "--" in words else words
     parser = argparse.ArgumentParser(prog="qa_protocol_target.py", allow_abbrev=False, description=__doc__.split("\n", 1)[0],
-                                     epilog="All other options of run go to qa_protocol.py run.")
+                                     epilog="All other options of run and replay go to the same command of qa_protocol.py.")
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("run", allow_abbrev=False, help="Run a campaign and its target container",
                                 usage="%(prog)s --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ...")
-    start.add_argument("--fuzzer-image", required=True, help="The qa-protocol image, from the same SPT as this command")
-    start.add_argument("--artifacts-dir", type=Path, required=True, help="An empty directory of this host for the job's results. It is made if it does not exist")
+    again = commands.add_parser("replay", allow_abbrev=False, help="Replay the findings of a job against new targets",
+                                usage="%(prog)s --from-job DIR --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ...")
+    again.add_argument("--from-job", type=Path, required=True, metavar="DIR", help="The artifacts directory of the job with the findings")
+    again.add_argument("--from-state-dir", type=Path, metavar="DIR", help="The state directory of its campaign, for records that the job did not copy")
+    for command in (start, again):
+        command.add_argument("--fuzzer-image", required=True, help="The qa-protocol image, from the same SPT as this command")
+        command.add_argument("--artifacts-dir", type=Path, required=True,
+                             help="An empty directory of this host for the job's results. It is made if it does not exist")
+        command.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
+        command.add_argument("--target-ready-seconds", type=int, default=60, metavar="N", help="How long a start may take until the port answers")
+        command.add_argument("--target-stop-seconds", type=int, default=10, metavar="N", help="What the target gets to stop in order")
+        command.add_argument("--target-log-file", metavar="PATH", help="Also read this log file inside the target's container")
+        command.add_argument("--target-log-text", action="append", default=[], metavar="NAME=TEXT",
+                             help="A text whose line in the target's log is a finding, target-log-NAME. Can be given 20 times")
+        command.add_argument("--target-signal-off", action="append", default=[], metavar="NAME",
+                             help="Do not look at this signal: log, threads, or the name of a text that SPT knows. hang-skip: "
+                                  "run also the values that keep hanging the target. Can be given more than once")
+        command.add_argument("--allow-untested-engine", action="store_true", help="Go on with Podman, rootless mode or SELinux")
+    # A replay has one target for each attempt, and judges a silence by itself.
+    again.set_defaults(state_dir=None, workspace=None, target_reset_seconds=0, target_silence_seconds=0)
     start.add_argument("--state-dir", type=Path, help="A directory of this host that keeps the campaign between jobs")
     start.add_argument("--workspace", type=Path, help="A directory of this host with the campaign script")
-    start.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
     start.add_argument("--target-reset-seconds", type=int, metavar="N", help="Replace a target that lives this long "
                        "(default 600, or 20 times what the last replacement took if that is more; 0: never)")
-    start.add_argument("--target-ready-seconds", type=int, default=60, metavar="N", help="How long a start may take until the port answers")
-    start.add_argument("--target-stop-seconds", type=int, default=10, metavar="N", help="What the target gets to stop in order")
     start.add_argument("--target-silence-seconds", type=int, default=30, metavar="N",
                        help="Replace a target that gave no answer for this long and to 10 cases, though a target of this job did (0: never)")
-    start.add_argument("--target-log-file", metavar="PATH", help="Also read this log file inside the target's container")
-    start.add_argument("--target-log-text", action="append", default=[], metavar="NAME=TEXT",
-                       help="A text whose line in the target's log is a finding, target-log-NAME. Can be given 20 times")
-    start.add_argument("--target-signal-off", action="append", default=[], metavar="NAME",
-                       help="Do not look at this signal: log, threads, or the name of a text that SPT knows. hang-skip: "
-                            "run also the values that keep hanging the target. Can be given more than once")
-    start.add_argument("--allow-untested-engine", action="store_true", help="Go on with Podman, rootless mode or SELinux")
     clean = commands.add_parser("cleanup", allow_abbrev=False, help="Remove the containers that killed commands left")
     clean.add_argument("--job", default="", help="Also those of this job whose private directory is gone")
     args, rest = parser.parse_known_args(words)

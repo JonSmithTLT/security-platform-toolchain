@@ -10,9 +10,10 @@ from test_trace_bench import repository_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RETIRED = ("corpus-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "fuzzing",
+RETIRED = ("codeql", "corpus-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "fuzzing",
            "ghidra-base", "ghidra-exporter", "ghidra-mcp", "gitnexus", "intel-ingest",
-           "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator")
+           "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator",
+           "semgrep", "symbolic", "yara")
 NAME = rf"(?:{'|'.join(RETIRED)})(?![\w-])"
 USES = re.compile("|".join((
     rf"spt-{NAME}",                                       # image reference
@@ -20,7 +21,7 @@ USES = re.compile("|".join((
     r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|"
     r"symbolize-stack|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
     rf"images/{NAME}/(?:Dockerfile(?!\.(?:reader|rocky8))|run-)",                # recipe or launcher
-    r"images/(?:corpus-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner)(?![\w-])",  # these folders are gone
+    r"images/(?:codeql|corpus-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner|semgrep|symbolic|yara)(?![\w-])",  # these folders are gone
     rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
     rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
     rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
@@ -80,7 +81,7 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
 
 
 @pytest.mark.parametrize("path,text", [
-    ("Makefile", "IMAGES := base \\\n\tpython-runtime \\\n\tschema-validator \\\n\tyara\n"),
+    ("Makefile", "IMAGES := base \\\n\tpython-runtime \\\n\tschema-validator \\\n\tsbom\n"),
     ("Makefile", "re-lightweight: base ## Build it\n"),
     ("docker-compose.yml", "services:\n  dependency-review:\n    image: x\n"),
     ("README.md", "WORKSPACE=. docker-compose run --rm dependency-review\n"),
@@ -88,7 +89,7 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("README.md", "make re-lightweight TAG=1\n"),
     ("examples/pipelines/x.yaml", '    image: spt-re-lightweight\n'),
     ("examples/x.sh", 'docker run "$(image schema-validator)"\n'),
-    ("offline-bundles/README.md", "for img in base schema-validator yara; do\n"),
+    ("offline-bundles/README.md", "for img in base schema-validator sbom; do\n"),
     ("scripts/tool-version-inventory.sh", '    "schema-validator|jsonschema|none|python3"\n'),
     ("ci.yml", "- images/dependency-review/Dockerfile\n"),
     ("ci.yml", "- images/dependency-review/**\n"),
@@ -104,6 +105,10 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("examples/x.sh", "docker run spt run-libfuzzer\n"),
     ("README.md", "docker run --rm registry.internal/spt-fuzzing:latest\n"),
     ("Makefile", "IMAGES := base fuzzing protocol-fuzzing\n"),
+    ("Makefile", "IMAGES := base image-scanner yara\n"),
+    ("Makefile", "symbolic: python-runtime ## Build it\n"),
+    ("README.md", "docker run --rm registry.internal/spt-semgrep:latest\n"),
+    ("ci.yml", "- images/codeql/**\n"),
     ("Makefile", "ghidra-mcp: base ## Build it\n"),
     ("README.md", "make TAG=1 re-lightweight\n"),
     ("README.md", "make -C . build-all schema-validator\n"),
@@ -131,6 +136,7 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "docker run spt-protocol-fuzzing run-protocol-fuzzing",
     "IMAGES := base protocol-fuzzing",
     "results/fuzzing/normalized/crashes.json",
+    "--input examples/normalizer-fixtures/semgrep/raw/semgrep.json",
     "https://github.com/bethington/ghidra-mcp",
     "https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-base/Dockerfile#L12-L31",
     "results/crash-triage/normalized/crash-triage.json",

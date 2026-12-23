@@ -792,7 +792,24 @@ def test_the_raw_output_of_a_copy_is_kept_only_on_request(server):
     assert path.stat().st_mode & 0o777 == 0o600 and "copy.log" not in str(snapshot(server.tmp / "export").keys())
     with pytest.raises(ve.ExportError) as exc:
         ve.run(saved(server, "second", backend_log=path))
-    assert exc.value.code == "TARGET_EXISTS"
+    assert exc.value.code == "TARGET_EXISTS" and not (server.tmp / "second").exists()
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, "second", backend_log=server.tmp / "missing/copy.log"))
+    assert exc.value.code == "OUTPUT_UNWRITABLE" and not (server.tmp / "second").exists()
+
+
+def test_a_resume_after_the_copy_accepts_the_same_command(server):
+    path = server.tmp / "copy.log"
+    server.script.stop_at = ("function", 3)
+    with pytest.raises(ve.ExportError):
+        ve.run(saved(server, backend_log=path))
+    kept = path.read_bytes()
+    # A refused resume makes no log, so the corrected command can use the name.
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, resume=True, revision=9, backend_log=server.tmp / "other.log"))
+    assert exc.value.code == "CHECKPOINT_MISMATCH" and not (server.tmp / "other.log").exists()
+    assert ve.run(saved(server, resume=True, backend_log=path))["state"] == "complete"
+    assert path.read_bytes() == kept
 
 
 @pytest.mark.parametrize("outcome,detail", [

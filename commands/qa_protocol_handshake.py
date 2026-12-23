@@ -29,7 +29,7 @@ import qa_tools
 from qa_protocol_record import open_regular
 
 # Raise it with every change that the other side must know of: both sides must come from the same SPT.
-VERSION = 2
+VERSION = 4
 RUNNER_DIR, FUZZER_DIR = "runner", "fuzzer"
 LOCK_NAME, STATE_NAME, STARTS_NAME, REQUEST_NAME = "lock", "target.json", "starts.jsonl", "request.json"
 SIGNALS_NAME, TIMES_NAME = "signals.jsonl", "case-times.txt"
@@ -40,8 +40,9 @@ MAX_LINES_BYTES = 1 << 30
 MAX_STATE_BYTES = 1 << 20
 
 # look: read the log file of the target now, which is ready and gets its first case next.
-WANTS = ("reset", "stop", "look")
-WHY = ("first_start", "start_failed", "target_died", "not_answering", "schedule", "session_ended")
+# check: ask the engine whether the target still runs, and say how it ended if not.
+WANTS = ("reset", "stop", "look", "check")
+WHY = ("first_start", "start_failed", "target_died", "not_answering", "schedule", "session_ended", "replay")
 # failed: the host command can start no more targets, and error says why.
 STATES = ("waiting", "running", "exited", "stopped", "failed")
 # clean: the start had nothing of an earlier target. unknown: it had data that outlives a container.
@@ -77,7 +78,10 @@ def _load(path: Path, limit: int) -> dict[str, Any]:
         data = handle.read(limit + 1)
     if len(data) > limit:
         raise ValueError(f"{path.name} is longer than {limit} bytes")
-    value = json.loads(data)
+    try:
+        value = json.loads(data)
+    except RecursionError as exc:
+        raise ValueError(f"{path.name} is nested too deeply") from exc
     if not isinstance(value, dict):
         raise ValueError(f"{path.name} is not a JSON object")
     return value

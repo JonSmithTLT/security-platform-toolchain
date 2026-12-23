@@ -49,5 +49,5 @@ jq -e 'if .error.code == "IMAGE_ID" and .error.completed == {} then true
        else error(.error.message // "Wrong rejection stage") end' "$work/rejected.json"
 make -s python-runtime-offline | tee "$work/build.json"
 python3.12 -I -B scripts/qualify_python_runtime.py --engine docker --build-receipt "$work/build.json" \
-    --profile-sha256 "$WHEEL_PROFILE_SHA256" --output "$work/checked" --defer-symbolic \
-    | jq -c '{status,stage,error,symbolic,checks:(.checks | keys)}'
+    --profile-sha256 "$WHEEL_PROFILE_SHA256" --output "$work/checked" \
+    | jq -c '{status,stage,error,checks:(.checks | keys)}'

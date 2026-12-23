@@ -38,6 +38,7 @@ import qa_protocol_findings  # noqa: E402
 import qa_protocol_hangs  # noqa: E402
 from qa_protocol_handshake import HANG_SKIP  # noqa: E402
 import qa_protocol_record  # noqa: E402
+import qa_protocol_replay  # noqa: E402
 import qa_protocol_watch  # noqa: E402
 import qa_tools  # noqa: E402
 
@@ -1183,6 +1184,25 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Set by qa_protocol_target.py, the host command that runs the target's container: where they meet.
     run.add_argument("--target-container", type=Path, default=None, help=argparse.SUPPRESS)
 
+    replay = subparsers.add_parser("replay", help="Replay the findings of a job (started by qa_protocol_target.py replay)",
+                                   allow_abbrev=False)
+    replay.add_argument("--finding", action="append", default=[], metavar="ID",
+                        help="Only the finding with this ID or fingerprint. Can be given more than once (default: all)")
+    replay.add_argument("--attempts", type=int, default=3, help="How often a finding is tried, each time with a new target (default 3)")
+    replay.add_argument("--settle-seconds", type=float, default=5.0,
+                        help="How long a target gets after the last message to show a late effect (default 5)")
+    replay.add_argument("--pace", choices=["fast", "recorded"], default="fast",
+                        help="fast: send each message as soon as the last answer came. recorded: keep the campaign's pauses")
+    replay.add_argument("--timeout", type=int, default=600, help="Time budget in seconds (default 600). Findings after it are not_run")
+    replay.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
+    replay.add_argument("--port", type=int, required=True, help=argparse.SUPPRESS)
+    replay.add_argument("--protocol", required=True, help=argparse.SUPPRESS)
+    for option in ("--from-job", "--target-container"):
+        replay.add_argument(option, type=Path, required=True, help=argparse.SUPPRESS)
+    for option in ("--from-state-dir", "--heartbeat-file"):
+        replay.add_argument(option, type=Path, default=None, help=argparse.SUPPRESS)
+    replay.add_argument("--artifacts-dir", type=Path, default=Path(os.environ.get("ARTIFACTS_DIR", "/artifacts")), help=argparse.SUPPRESS)
+
     # No abbreviations: a flag the run command passes under another name must fail, not match a prefix.
     child = subparsers.add_parser("session-child", help="Internal: run SPT's boofuzz Session (started by run)",
                                   allow_abbrev=False)
@@ -1211,7 +1231,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     args = parser.parse_args(argv)
     args.job_id = os.environ.get("JOB_ID", "").strip()
-    if args.command == "run" and not args.job_id:
+    if args.command in ("run", "replay") and not args.job_id:
         parser.error("set JOB_ID to a unique job identifier")
     return args
 
@@ -2065,7 +2085,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"qa-protocol: {exc}", file=sys.stderr)
             return 1
     try:
-        return _run_campaign(args)
+        return qa_protocol_replay.run(args, _JobHeartbeat(args), _sarif_writer) if args.command == "replay" else _run_campaign(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"qa-protocol: {exc}", file=sys.stderr)
         return 1
