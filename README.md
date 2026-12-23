@@ -6,8 +6,8 @@ air-gapped network without internet access. The repo provides pinned images,
 wrappers, schemas, rules, queries, and examples so external tools emit
 consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 
-**Try a task** · [Check a job report](docs/tasks/validate-job-report.md)
-with two small examples, using a preloaded image or Python.
+**Try a task** · [Check a job report](docs/tasks/file-validation.md)
+with a small example that needs Python and no image.
 The [repository guide](docs/architecture/repository.md) explains how
 to find a task, its runtime, inputs, results and acceptance checks.
 
@@ -28,7 +28,7 @@ bundle loader.
 | A previous installation | [Run `spt tasks` without the transfer drive](docs/tasks/receiver-tasks.md#come-back-without-the-transfer-drive) | Verify installed files and find the next check. [Compare a new delivery](docs/tasks/receiver-tasks.md#compare-a-later-delivery) to see missing parts and reusable prerequisites before updating. |
 | A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
 | A [build image](docs/tasks/native-ci.md), loaded or saved as `native.tar` | [List its packages](docs/tasks/package-list.md) and keep a list of the static libraries you link | [Check it for fixes offline](docs/tasks/vulnerability-check.md) every month, with the Grype database carried as a separate file. [Rebuild it from a local mirror](docs/tasks/offline-image-maintenance.md). |
-| A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify the parent, schema-validator and the file jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
+| A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify the parent and the file jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
 | A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
 | A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | SPT has [no call graph](KNOWN_LIMITATIONS.md#no-call-graph). For callers and impact, search names with `search_source`, follow a function with `git log -L`, and compare two commits with the `diff` command of the [`source-diff`](docs/tasks/file-diff.md) file job. Keep the Git citations. |
@@ -68,7 +68,7 @@ security-platform-toolchain/
 │
 ├── images/                     # one sub-directory per tool image
 │   ├── base/                   # Ubuntu 24.04 base layer + shared scripts
-│   ├── schema-validator/       # validates emitted SPT JSON artifacts
+│   ├── schema-validator/       # worker that checks reports, used by the validate file job (image retired)
 │   ├── result-normalizers/     # worker for the convert file job (image retired)
 │   ├── c-cpp-analysis/         # clang-tidy, cppcheck, sanitizers (ASan/UBSan/TSan), scan-build, Valgrind/Helgrind, compiler hardening, libFuzzer
 │   ├── coverage-tools/         # gcovr/lcov coverage reports
@@ -81,12 +81,10 @@ security-platform-toolchain/
 │   ├── osv-scanner/            # OSV dependency scanning
 │   ├── secrets/                # Gitleaks secret scanning
 │   ├── image-scanner/          # Grype image/filesystem scanning
-│   ├── re-lightweight/         # lightweight RE triage
 │   ├── yara/                   # YARA scanning
 │   ├── intel-ingest/           # worker for the export file job (image retired)
 │   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
 │   ├── diff-impact/            # worker for the diff file job (image retired)
-│   ├── dependency-review/       # lockfile/SBOM review against offline CVE index
 │   ├── ghidra-base/            # shared Ghidra runtime
 │   ├── ghidra-exporter/        # controlled Ghidra exports
 │   ├── ghidra-mcp/             # analyst/MCP Ghidra workflows
@@ -265,7 +263,6 @@ make cve-index-cache-store
 make cve-index-smoke TAG=2026-04-25
 make tool-catalog TAG=2026-04-25
 make candidate-correlations
-WORKSPACE=./examples/cve-index-smoke DEPENDENCY_INPUT=/workspace/bom.json docker-compose run --rm dependency-review
 ```
 
 Use this for OSV databases, CWE, CAPEC, MITRE ATT&CK, CVE/NVD, CISA KEV,
@@ -303,17 +300,17 @@ into one stable handoff layout.
 digest. Restore with
 `make release-sboms-cache-restore RELEASE_SBOMS_DIGEST=sha256:<digest>`.
 
-`make cve-index-smoke` and the dependency triage example query the offline
-index with the [CycloneDX sample](examples/cve-index-smoke/bom.json).
+`make cve-index-smoke` queries the offline index with the
+[CycloneDX sample](examples/cve-index-smoke/bom.json).
 The historical versions are query data. Do not install them. The smoke writes
 `artifacts/cve-index-smoke/enrichment-candidate.json` with aliases, CVSS,
 EPSS, KEV, affected ranges and source records for each candidate.
 
-Both readers match package names only. A candidate can belong to another
+The smoke and the [`candidates` file job](docs/tasks/file-candidates.md)
+match package names only. A candidate can belong to another
 ecosystem or fall outside an affected range. Check the ecosystem and version
 before acting. Each raw candidate carries `match_status: candidate`,
-`match_basis: package_name` and `version_evaluated: false`. Use a rebuilt
-`spt-dependency-review` image for these labels when running the pipeline.
+`match_basis: package_name` and `version_evaluated: false`.
 
 `make cve-index-cache-store` caches the generated SQLite index by SHA-256.
 Restore with `make cve-index-cache-restore CVE_INDEX_DIGEST=sha256:<digest>`.
@@ -367,10 +364,11 @@ and emits per-tool `candidate-correlations.json` artifacts under
 looks up CVEs in the offline CVE index, and emits non-authoritative
 `vulnerability-enrichments.json` context with CVSS, EPSS, KEV, CWE, and aliases.
 
-`spt-dependency-review` consumes a lockfile/SBOM and an offline CVE index
-(`CVE_INDEX_DB`) and emits candidate matches under
-`artifacts/results/dependency-review/`. The tool report counts candidates by
-advisory severity. These counts do not establish which versions are affected.
+The `candidates` file job reads a requirements file or a CycloneDX SBOM and a
+[dated snapshot of the CVE index](docs/tasks/file-candidate-data.md). It writes
+candidate matches under `results/dependency-review/` in its output folder. The
+tool report counts candidates by advisory severity. These counts do not
+establish which versions are affected.
 
 ### Run a thin local pipeline
 
@@ -378,8 +376,8 @@ advisory severity. These counts do not establish which versions are affected.
 parses YAML, runs declared containers, passes artifact directories, checks
 expected artifacts, validates declared JSON schemas, and emits
 `pipeline-report.json`. It does not create canonical findings or write platform
-state. For a local review without an image engine see the [file versions
-of dependency triage and release evidence review](examples/pipelines/README.md).
+state. File jobs do [dependency triage and release evidence
+review](examples/pipelines/README.md) without an image engine.
 
 ```bash
 make pipeline-validate PIPELINE_FILE=examples/pipelines/pipeline-smoke.yaml
@@ -433,18 +431,19 @@ The example uses a local folder and requires no running service.
 
 ## Planned image phases
 
-The current platform spine is `base`, `schema-validator` and `semgrep`. The
+The current platform spine is `base` and `semgrep`. The
 newer images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
 1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `fuzzing`, `protocol-fuzzing`, `crash-triage`, `replay-runner`
 2. `sbom`, `osv-scanner`, `secrets`, `image-scanner`
-3. `re-lightweight`, `yara`
+3. `yara`
 4. `ghidra-base`, `ghidra-exporter`, `ghidra-mcp`, `codeql`, `symbolic`
 
 File jobs replace the retired `result-normalizers`, `intel-ingest`,
-`rag-indexer`, `diff-impact` and `eval-runner` images. See
+`rag-indexer`, `diff-impact`, `eval-runner`, `schema-validator`,
+`dependency-review` and `re-lightweight` images. See
 [MIGRATING-1.0.md](MIGRATING-1.0.md).
 
 `ghidra-exporter` should be the controlled batch producer for platform

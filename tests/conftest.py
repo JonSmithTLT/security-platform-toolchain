@@ -24,8 +24,7 @@ def installed(tmp_path):
         shutil.copy(ROOT / f"common/{program}.py", lib / program)
         (lib / program).chmod(0o700)
     for image in (
-        "schema-validator", "crash-triage", "replay-runner", "dependency-review", "re-lightweight", "secrets",
-        "osv-scanner", "image-scanner",
+        "crash-triage", "replay-runner", "secrets", "osv-scanner", "image-scanner",
     ):
         directory = ROOT / "images" / image
         for program in directory.glob("*.py"):
@@ -42,8 +41,7 @@ def installed(tmp_path):
             env={
                 "PATH": os.pathsep.join((str(lib), str(Path(sys.executable).parent), os.defpath)),
                 "SPT_LIB": str(lib), "SPT_SCHEMA": str(ROOT / "schemas/job-report.schema.json"),
-                "SCHEMAS_DIR": str(ROOT / "schemas"), "JOB_ID": job_id,
-                "ARTIFACTS_DIR": str(out), **env,
+                "JOB_ID": job_id, "ARTIFACTS_DIR": str(out), **env,
             },
         )
 

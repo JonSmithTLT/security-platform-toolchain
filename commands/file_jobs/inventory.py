@@ -29,9 +29,10 @@ def configure(parser, command):
 def _name(value):
     if (not isinstance(value, str) or not value or "\\" in value or PureWindowsPath(value).drive
             or any(s in ("", ".", "..") for s in value.split("/"))
-            or any(ord(c) < 32 or ord(c) == 127 for c in value)):
-        raise ValueError("Use a relative file path without links, traversal, drives or control characters.")
-    value.encode("utf-8")
+            or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF or ord(c) == 127 for c in value)):
+        # Bytes that are not UTF-8 arrive as surrogates.
+        raise ValueError(f"Unsupported path {value!r}. Use a relative UTF-8 path without backslashes, "
+                         "traversal, drives or control characters.")
     return value
 
 

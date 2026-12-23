@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3.11 -I -B
-"""Build a local Python parent, optionally with its offline image consumer."""
+"""Build a local Python parent from a verified wheel profile."""
 
 import json
 import os
@@ -21,9 +21,7 @@ from scripts import wheel_profile
 from scripts.research_delivery import spt
 
 
-# Stage only the job sources. A checkout can contain unrelated data bundles.
-# The file jobs run in the parent itself; qualify_python_runtime.py checks them there.
-JOBS = ("schema-validator",)
+# The file jobs run in the parent itself. qualify_python_runtime.py checks them there.
 PARENT = "python-runtime"
 RECIPE = ROOT / "images" / PARENT / "Dockerfile.offline"
 ID = re.compile(r"(?:sha256:)?([0-9a-f]{64})")
@@ -46,9 +44,9 @@ def identity(tool, ref):
     return "sha256:" + ID.fullmatch(fields[0])[1]
 
 
-def check_tags(tool, tags):
-    existing = set(engine(tool, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}").splitlines())
-    spt.require(not existing.intersection(tags), "TAG_EXISTS", "Choose a new tag for the whole build.")
+def check_tag(tool, tag):
+    existing = engine(tool, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}").splitlines()
+    spt.require(tag not in existing, "TAG_EXISTS", "Choose a new tag for the build.")
 
 
 def default_driver():
@@ -57,30 +55,18 @@ def default_driver():
     return re.findall(r"(?m)^Driver:[ \t]*(\S+)[ \t]*$", details) == ["docker"]
 
 
-def check_inputs(args, tags):
+def check_inputs(args, tag):
     if args.engine == "docker":
         spt.require(os.environ.get("BUILDX_BUILDER", "default") == "default" and not os.environ.get("BUILDKIT_HOST")
                     and os.environ.get("DOCKER_BUILDKIT") != "0"
                     and default_driver(),
                     "BUILDER", "Use the default Docker daemon builder with BuildKit and preloaded images.")
-    check_tags(args.engine, tags.values())
+    check_tag(args.engine, tag)
     for ref, digest in ((args.base, args.base_id), (args.python, args.python_id)):
         spt.require(REF.fullmatch(ref) and ID.fullmatch(digest), "USAGE",
                     "Supply local repository:tag references and full image configuration IDs.")
         spt.require(identity(args.engine, ref) == "sha256:" + ID.fullmatch(digest)[1],
                     "IMAGE_ID", f"Check the trusted configuration ID and local tag for {ref}.")
-
-
-def job_context(folder, job):
-    relative = Path("images") / job
-    source, target = ROOT / relative, folder / relative
-    target.mkdir(parents=True)
-    for name in ("Dockerfile", f"{job}.py", f"run-{job}.sh"):
-        with spt.file(source / name) as stream:
-            (target / name).write_bytes(stream.read())
-        # The wrapper invokes its Python source as the non-root image user.
-        (target / name).chmod(0o644)
-    return target / "Dockerfile"
 
 
 def build(args, completed):
@@ -89,8 +75,7 @@ def build(args, completed):
                 "UNSUPPORTED", "Use CPython 3.11 on Linux x86-64.")
     spt.require(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", args.tag) and args.tag != "latest",
                 "USAGE", "Use a new lowercase tag suffix other than latest.")
-    jobs = JOBS if args.with_jobs else ()
-    tags = {job: f"localhost/spt-{job}:{args.tag}" for job in (PARENT, *jobs)}
+    tag = f"localhost/spt-{PARENT}:{args.tag}"
     source = spt.directory(args.profile.absolute())
     spt.inventory(source)
     with tempfile.TemporaryDirectory() as tmp:
@@ -103,25 +88,16 @@ def build(args, completed):
         for wheel in spt.read(profile / "wheel-profile.json", args.profile_sha256)["wheels"]:
             name = "core-python/" + wheel["filename"]
             spt.require(approved.get(name) == wheel["sha256"], "WHEEL_APPROVAL", f"Check py311-wheels.sha256 for {name}.")
-        recipes = {PARENT: RECIPE, **{job: job_context(stage / job, job) for job in jobs}}
-        check_inputs(args, tags)
+        check_inputs(args, tag)
         pull = "--pull=never" if args.engine == "podman" else "--pull=false"
-        for job, recipe in recipes.items():
-            tag = tags[job]
-            options = ["--format=docker"] if args.engine == "podman" else ["--builder", "default"]
-            base = args.base if job == PARENT else tags[PARENT]
-            if job == PARENT:
-                options.extend(["--build-arg", "PYTHON_IMAGE=" + args.python,
-                                "--build-arg", "PROFILE_SHA256=" + args.profile_sha256])
-            else:
-                check_tags(args.engine, [tag])
-                spt.require(identity(args.engine, base) == completed[PARENT]["id"],
-                            "IMAGE_ID", "The parent tag changed during the build.")
-            print(f"Building {tag} from {base}", file=sys.stderr, flush=True)
-            engine(args.engine, "build", pull, "--platform=linux/amd64", "--network=none", *options,
-                   "--build-arg", "BASE_IMAGE=" + base,
-                   "-t", tag, "-f", str(recipe), str(stage / job), build=True)
-            completed[job] = {"tag": tag, "id": identity(args.engine, tag)}
+        options = ["--format=docker"] if args.engine == "podman" else ["--builder", "default"]
+        print(f"Building {tag} from {args.base}", file=sys.stderr, flush=True)
+        engine(args.engine, "build", pull, "--platform=linux/amd64", "--network=none", *options,
+               "--build-arg", "PYTHON_IMAGE=" + args.python,
+               "--build-arg", "PROFILE_SHA256=" + args.profile_sha256,
+               "--build-arg", "BASE_IMAGE=" + args.base,
+               "-t", tag, "-f", str(RECIPE), str(stage / PARENT), build=True)
+        completed[PARENT] = {"tag": tag, "id": identity(args.engine, tag)}
     return {"profile_sha256": args.profile_sha256, "images": completed, "deferred": ["symbolic"]}
 
 
@@ -137,7 +113,6 @@ def main():
     parser.add_argument("--profile", required=True, type=Path, action=spt.Once)
     for key in ("profile-sha256", "base", "base-id", "python", "python-id", "tag"):
         parser.add_argument("--" + key, required=True, action=spt.Once)
-    parser.add_argument("--with-jobs", action="store_true", help="also build all six local-only jobs")
     completed = {}
     try:
         result = build(parser.parse_args(), completed)

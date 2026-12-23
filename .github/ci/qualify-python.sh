@@ -42,13 +42,13 @@ export WHEEL_PROFILE="$pack/profile"
 cmp requirements/py311/core-python.lock "$pack/requirements/py311/core-python.lock"
 
 # Reject a wrong parent before tagging anything. A generic engine failure cannot satisfy the control.
-if OFFLINE_PYTHON_ID="$OFFLINE_BASE_ID" make -s python-jobs-offline > "$work/rejected.json"; then
+if OFFLINE_PYTHON_ID="$OFFLINE_BASE_ID" make -s python-runtime-offline > "$work/rejected.json"; then
     echo "Unexpected acceptance of the wrong CPython image" >&2
     exit 1
 fi
 jq -e 'if .error.code == "IMAGE_ID" and .error.completed == {} then true
        else error(.error.message // "Wrong rejection stage") end' "$work/rejected.json"
-make -s python-jobs-offline | tee "$work/build.json"
+make -s python-runtime-offline | tee "$work/build.json"
 python3.11 -I -B scripts/qualify_python_runtime.py --engine docker --build-receipt "$work/build.json" \
     --profile-sha256 "$WHEEL_PROFILE_SHA256" --output "$work/checked" --defer-symbolic \
     | jq -c '{status,stage,error,symbolic,checks:(.checks | keys)}'

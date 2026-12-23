@@ -68,10 +68,13 @@ finalize_artifacts() {
         -v "${dir}:/artifacts" \
         "$(image base)" \
         emit-artifact-manifest --artifacts-dir /artifacts --job-id "functional-${name}"
+    # The images run as spt, and AFL++ keeps private folders. Let the host user check every file.
+    docker run --rm --network none --user 0 -v "${dir}:/artifacts" "$(image base)" \
+        chmod -R a+rX /artifacts
 }
 
 # Run a file job from this checkout inside the Python runtime image, as the host user.
-# The job writes its own report and manifest. Let the validator image read them.
+# The job writes its own report and manifest. Let later containers read them.
 file_job() {
     local name="$1"
     shift
@@ -103,7 +106,7 @@ assert_contract() {
             --artifacts "${OUT_DIR}/validation/${name}"
     else
         python3 "${ROOT_DIR}/scripts/check_smoke_job.py" "${name}" "${dir}" \
-            "${OUT_DIR}/validation/${name}" "$(image schema-validator)"
+            "${OUT_DIR}/validation/${name}" "$(image python-runtime)"
     fi
 }
 
@@ -114,7 +117,6 @@ covered:
   base
   python-wheelhouse-py311
   python-runtime
-  schema-validator
   c-cpp-analysis
   coverage-tools
   harness-builder
@@ -126,9 +128,7 @@ covered:
   secrets
   osv-scanner
   image-scanner
-  re-lightweight
   yara
-  dependency-review
   ghidra-base
   ghidra-mcp
   semgrep
@@ -145,6 +145,9 @@ covered-by-file-jobs-in-python-runtime:
   rag-indexer (index)
   diff-impact (diff)
   eval-runner (eval)
+  re-lightweight (inventory)
+  dependency-review (candidates)
+  schema-validator (validate, for every job above)
 
 notes:
   ghidra-base is exercised indirectly through ghidra-mcp.
@@ -273,40 +276,24 @@ docker run --rm --network none \
     sh -c 'test -f /requirements/py311/core-python.lock && test -d /wheelhouse/py311/core-python && find /wheelhouse/py311/core-python -name "*.whl" | grep -q .'
 
 mkdir -p "${OUT_DIR}/dependency-db"
-python3 - "${OUT_DIR}/dependency-db/spt-cve-index.sqlite" <<'PY'
+python3 - "${ROOT_DIR}/scripts/build-cve-index.py" "${OUT_DIR}/dependency-db/spt-cve-index.sqlite" <<'PY'
+import runpy
 import sqlite3
 import sys
 
-db = sys.argv[1]
-conn = sqlite3.connect(db)
+conn = sqlite3.connect(sys.argv[2])
+runpy.run_path(sys.argv[1])["init_db"](conn)
 conn.executescript(
     """
-    CREATE TABLE packages (name TEXT, cve TEXT, source TEXT, ranges_json TEXT);
-    CREATE TABLE vulnerabilities (
-        cve TEXT PRIMARY KEY,
-        summary TEXT,
-        cvss_score REAL,
-        cvss_vector TEXT,
-        source_nvd INTEGER,
-        source_osv INTEGER,
-        source_ghsa INTEGER,
-        source_kev INTEGER
-    );
-    CREATE TABLE epss (cve TEXT PRIMARY KEY, epss REAL, percentile REAL);
-    CREATE TABLE kev (cve TEXT PRIMARY KEY, date_added TEXT);
-    CREATE TABLE aliases (cve TEXT, alias TEXT);
-    INSERT INTO packages VALUES ('requests', 'CVE-2099-0001', 'fixture', '[]');
-    INSERT INTO vulnerabilities VALUES (
+    INSERT INTO packages VALUES ('PyPI', 'requests', 'CVE-2099-0001', 'fixture', '[]');
+    INSERT INTO vulnerabilities (cve, summary, cvss_score, cvss_vector, source_nvd) VALUES (
         'CVE-2099-0001',
         'Functional smoke fixture dependency match',
         7.5,
         'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N',
-        1,
-        0,
-        0,
-        0
+        1
     );
-    INSERT INTO epss VALUES ('CVE-2099-0001', 0.42, 0.9);
+    INSERT INTO epss (cve, epss, percentile) VALUES ('CVE-2099-0001', 0.42, 0.9);
     """
 )
 conn.commit()
@@ -587,15 +574,9 @@ assert_contract yara "${OUT_DIR}/yara"
 assert_file "${OUT_DIR}/yara/results/yara/tool-result.json"
 assert_json_number_gt "${OUT_DIR}/yara/results/yara/tool-result.json" "len(data.get('findings', []))" 0
 
-log "Lightweight RE triage inventories files"
-mkdir -p "${OUT_DIR}/re-lightweight"
-docker run --rm --network none \
-    -e JOB_ID=functional-re-lightweight \
-    -e ARTIFACTS_DIR=/artifacts \
-    -v "${FIXTURE_DIR}:/workspace:ro" \
-    -v "${OUT_DIR}/re-lightweight:/artifacts" \
-    "$(image re-lightweight)"
-finalize_artifacts re-lightweight "${OUT_DIR}/re-lightweight"
+# python-runtime has no file or strings command, so this leaves out --inspect.
+log "The inventory file job lists the fixture files"
+file_job re-lightweight inventory --input "${FIXTURE_DIR}"
 assert_contract re-lightweight "${OUT_DIR}/re-lightweight"
 assert_file "${OUT_DIR}/re-lightweight/results/re-lightweight/raw/inventory.jsonl"
 
@@ -615,19 +596,17 @@ file_job diff-impact diff --input "${FIXTURE_DIR}"
 assert_contract diff-impact "${OUT_DIR}/diff-impact"
 assert_file "${OUT_DIR}/diff-impact/results/diff-impact/raw/impact.json"
 
-log "Dependency review queries a local CVE index offline"
-mkdir -p "${OUT_DIR}/dependency-review"
-docker run --rm --network none \
-    -e JOB_ID=functional-dependency-review \
-    -e ARTIFACTS_DIR=/artifacts \
-    -e TARGET_REPO=/workspace \
-    -e DEPENDENCY_INPUT=/workspace/requirements.txt \
-    -e CVE_INDEX_DB=/data/spt-cve-index.sqlite \
-    -v "${FIXTURE_DIR}:/workspace:ro" \
-    -v "${OUT_DIR}/dependency-db/spt-cve-index.sqlite:/data/spt-cve-index.sqlite:ro" \
-    -v "${OUT_DIR}/dependency-review:/artifacts" \
-    "$(image dependency-review)"
-finalize_artifacts dependency-review "${OUT_DIR}/dependency-review"
+log "The candidates file job looks up packages in a dated local snapshot"
+snapshot="${OUT_DIR}/dependency-db/snapshot"
+docker run --rm --network none --user "${HOST_UID}:${HOST_GID}" \
+    -v "${ROOT_DIR}:${ROOT_DIR}:ro" \
+    -v "${OUT_DIR}:${OUT_DIR}" \
+    "$(image python-runtime)" \
+    python3 -I -B "${ROOT_DIR}/scripts/candidate_data.py" prepare \
+    --index "${OUT_DIR}/dependency-db/spt-cve-index.sqlite" --as-of "$(date -u +%F)" \
+    --source functional-smoke --output "${snapshot}"
+file_job dependency-review candidates --input "${FIXTURE_DIR}/requirements.txt" --data "${snapshot}" \
+    --data-sha256 "$(sha256sum "${snapshot}/snapshot.json" | cut -d' ' -f1)" --max-age-days 1
 assert_contract dependency-review "${OUT_DIR}/dependency-review"
 assert_file "${OUT_DIR}/dependency-review/results/dependency-review/raw/enrichment-candidates.json"
 assert_json_number_gt "${OUT_DIR}/dependency-review/results/dependency-review/tool-result.json" "len(data.get('findings', []))" 0

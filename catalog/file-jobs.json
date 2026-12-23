@@ -95,7 +95,7 @@
       ]
     },
     "report-directory": {
-      "version": 2,
+      "version": 3,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
         "job-output": 2
@@ -125,7 +125,7 @@
       ]
     },
     "candidate-lookup": {
-      "version": 1,
+      "version": 2,
       "title": "Look up package names against a separate dated index",
       "requires": {
         "job-output": 2
@@ -143,7 +143,7 @@
       ]
     },
     "file-inventory": {
-      "version": 1,
+      "version": 2,
       "title": "Record and verify file sets, sizes and hashes",
       "requires": {
         "job-output": 2
