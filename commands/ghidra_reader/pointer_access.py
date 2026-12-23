@@ -375,10 +375,12 @@ class _Types:
         by, end = offset - begin, min(begin + max(1, width), size)
         for index, member in enumerate(members):
             start, last = member["offset"], member["offset"] + member["size"]
+            if last <= begin or start >= end:
+                continue
             self.looked += 1
             if self.looked > MAX_LOOKED:
                 return
-            if not member["name"] or last <= begin or start >= end:
+            if not member["name"]:
                 continue
             first, stop = max(begin, start), min(end, last)
             shared = index in self._shared(kind)
@@ -484,7 +486,7 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
                     types.records[struct][0] in value.steps else ()), MAX_FIELDS + 1))
                 first = [one for one in islice(types.members(
                     struct, beside, 1 if kind == "addr" else width, value.steps), MAX_FIELDS) if one not in fields]
-                fields = first + fields if len(fields) > MAX_FIELDS else fields + first
+                fields = first + fields if len(fields) + len(first) > MAX_FIELDS else fields + first
             else:
                 fields = list(islice(types.members(struct, value.offset, far, steps), MAX_FIELDS + 1))
             size = types.records.get(struct, (0,))[0]
