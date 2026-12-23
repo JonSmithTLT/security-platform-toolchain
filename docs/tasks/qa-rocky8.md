@@ -33,6 +33,20 @@ A resume also compares the shared libraries that the loader maps when the target
 - Anything that a script used as `--target` runs. The job says so in `limitations`.
 - A change made before the first job with this check, when the campaign is older than the check. That job says so in `limitations` and records the libraries.
 
+A new build is another product, so give it its own campaign and let it start from what the old one learned:
+
+```bash
+qa-native fuzz --engine afl --target bin/decoder-v2 --state-dir /state/v2 --from-campaign /state/v1 --timeout 3600
+```
+
+`--from-campaign` takes the state directory of the earlier campaign, of either engine, and only reads it. The job runs each of its inputs once with the new target. An input that the target survives becomes a seed. One that crashes it, or runs longer than 1 second (AFL++) or 10 seconds (libFuzzer), does not: it is copied to `results/fuzzing/evidence/rejected-seeds/` and reported as a finding, since the old build survived it. `from_campaign` in `fuzz-campaign.json` has the counts and lists every such input. Points to know:
+
+- The check may take as long as `--timeout`, before the campaign's own time starts. Inputs left after that are not used, and `not_checked_count` counts them.
+- Seeds from `--corpus` are added, without this check.
+- The check tells whether the new build can run an input, not whether the input still makes sense to it. The engine sorts that out by coverage.
+- The crashes of the old campaign are not used as seeds. Run them on the new build with `replay`, for example `--cases` on the `evidence/crashes` folder of the old job.
+- Use it in the first job only. Later jobs of the new campaign use `--resume`.
+
 Pass an argument to the target with `--target-arg`, once for each: `--target bin/decoder --target-arg=--strict --target-arg=--in=@@`. `@@` is the input file. Without `@@` the input file goes last. Write `--target-arg=-x`, with the equals sign, for one that starts with a dash. The target runs in a private directory, so give files as absolute paths. `triage-log`, `replay` and `fixtures --mode minimise` take the same option: give them the arguments that the campaign had. `replay_commands` shows them. A libFuzzer target gets the arguments after `-ignore_remaining_args=1`, so only its `LLVMFuzzerInitialize` reads them, and `@@` is refused. To replay an input with such a target, pass `--target-arg=@@ --target-arg=-ignore_remaining_args=1` before them. A resume with other arguments is refused (`RESUME_MISMATCH`).
 
 `fuzz`, `triage-log` and `replay` report each crash as a finding, in `tool-result.json` and in a SARIF file: see [Findings](crash-key.md#findings). A libFuzzer campaign also counts the errors that did not stop it, such as UBSan's: see [Errors that did not stop a campaign](crash-key.md#errors-that-did-not-stop-a-campaign). `summary` counts findings, not crashes: several crashes of one bug are one finding.

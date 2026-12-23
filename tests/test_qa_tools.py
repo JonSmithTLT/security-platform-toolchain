@@ -1598,7 +1598,8 @@ def test_resume_refuses_a_changed_shared_library(tmp_path):
     assert qa_tools.hash_regular_file(target) == program
     with pytest.raises(qa_tools.QAToolError) as changed:
         _fuzz_libfuzzer(tmp_path, "three", target, state_dir=state, resume=True)
-    assert changed.value.code == "RESUME_MISMATCH" and str(changed.value).endswith(": libcommon.so.1 changed")
+    assert changed.value.code == "RESUME_MISMATCH" and ": libcommon.so.1 changed. " in str(changed.value)
+    assert "--from-campaign" in str(changed.value)
     # A refusal leaves the campaign as it was, so the old library still resumes it.
     assert (state / "campaign-state.json").read_bytes() == before
     (tmp_path / "build/libcommon.so.1").unlink()
@@ -1705,3 +1706,83 @@ def test_replay_and_triage_pass_target_arguments(tmp_path, monkeypatch):
                     "--target-arg=--strict", "--workspace", str(tmp_path), "--artifacts-dir", str(out)])
     triage = json.loads((out / "results/crash-triage/normalized/crash-triage.json").read_text(encoding="utf-8"))
     assert triage["reproduction"]["status"] == "reproduced"
+
+
+def _campaign(tmp_path: Path, engine: str, inputs: dict[str, bytes]) -> Path:
+    """The state directory of an earlier campaign."""
+    folder = tmp_path / f"earlier-{engine}"
+    corpus = folder / {"afl": "afl-state/default/queue", "libfuzzer": "libfuzzer-corpus"}[engine]
+    corpus.mkdir(parents=True)
+    for name, data in inputs.items():
+        (corpus / name).write_bytes(data)
+    (folder / "campaign-state.json").write_text(
+        json.dumps({"engine": engine, "target_sha256": "ab" * 32, "last_job_id": "job-old"}), encoding="utf-8")
+    return folder
+
+
+# Run on one file it is a check of a seed: "boom" crashes it, "slow" hangs it. Run on a folder it is a campaign.
+_PICKY = """#!/bin/bash
+if [ -f "$1" ]; then
+  case "$(cat "$1")" in boom*) echo changed > "$1"; kill -SEGV $$ ;; slow*) exec sleep 30 ;; esac
+  exit 0
+fi
+ls "$1" > "%s"
+echo "stat::number_of_executed_units: 7"
+"""
+
+
+def test_a_new_build_starts_from_the_inputs_it_survives(tmp_path, monkeypatch):
+    monkeypatch.setitem(qa_tools.SEED_CHECK_SECONDS, "libfuzzer", 1)
+    seen = tmp_path / "seen"
+    target = tmp_path / "picky"
+    _exe(target, _PICKY % seen)
+    earlier = _campaign(tmp_path, "libfuzzer", {"a": b"good", "b": b"boom", "c": b"slow", "d": b"good", "e": b"fine"})
+    before = {p: p.read_bytes() for p in earlier.rglob("*") if p.is_file()}
+    state = tmp_path / "state"
+    state.mkdir()
+    findings: list = []
+    camp, status = _fuzz_libfuzzer(tmp_path, "new", target, state_dir=state, from_campaign=earlier, findings=findings)
+    assert status == "success" and camp["resumed"] is False and camp["default_seed_used"] is False
+    record = camp["from_campaign"]
+    assert (record["input_count"], record["used_count"], record["crash_count"], record["hang_count"],
+            record["not_checked_count"]) == (4, 2, 1, 1, 0)
+    assert (record["target_sha256"], record["last_job_id"]) == ("ab" * 32, "job-old")
+    assert seen.read_text(encoding="utf-8").split() == ["campaign-000000-a", "campaign-000003-e"]
+    assert [item["reason"] for item in record["rejected"]] == ["crash", "hang"]
+    kept = [(tmp_path / "new" / item["file"].replace("evidence", "ev", 1)).read_bytes() for item in record["rejected"]]
+    assert kept == [b"boom", b"slow"]  # as they were, although the target wrote to the file it got
+    assert [item["rule_id"] for item in findings] == ["campaign-input-crash", "campaign-input-hang"]
+    assert {p: p.read_bytes() for p in earlier.rglob("*") if p.is_file()} == before
+    schema = json.loads((ROOT / "schemas/fuzz-campaign.schema.json").read_text(encoding="utf-8"))
+    Draft7Validator(schema).validate(camp)
+    # Later jobs resume the new campaign, and its state still says where it came from.
+    camp, _ = _fuzz_libfuzzer(tmp_path, "next", target, state_dir=state, resume=True)
+    assert camp["resumed"] is True and camp["from_campaign"] is None
+    assert json.loads((state / "campaign-state.json").read_text())["from_campaign"]["last_job_id"] == "job-old"
+
+
+def test_the_seed_check_ends_and_its_mistakes_are_refused(tmp_path, monkeypatch):
+    target = tmp_path / "picky"
+    _exe(target, _PICKY % (tmp_path / "seen"))
+    earlier = _campaign(tmp_path, "afl", {"id:000000,orig:a": b"good", "id:000001,src:000000": b"boom"})
+
+    def refused(name: str, **options) -> qa_tools.QAToolError:
+        with pytest.raises(qa_tools.QAToolError) as caught:
+            _fuzz_libfuzzer(tmp_path, name, target, **options)
+        return caught.value
+
+    assert refused("same", state_dir=earlier, from_campaign=earlier).code == "BAD_ARGS"
+    assert refused("both", state_dir=earlier, resume=True, from_campaign=earlier).code == "BAD_ARGS"
+    assert refused("none", from_campaign=tmp_path).code == "CAMPAIGN_MISSING"
+    # An AFL++ campaign can feed a libFuzzer target.
+    camp, _ = _fuzz_libfuzzer(tmp_path, "other", target, from_campaign=earlier)
+    assert camp["from_campaign"]["engine"] == "afl" and camp["from_campaign"]["used_count"] == 1
+    # A stopped job checks nothing more, and says how much is left.
+    stop = threading.Event()
+    stop.set()
+    camp, _ = _fuzz_libfuzzer(tmp_path, "stopped", target, from_campaign=earlier, cancel_event=stop)
+    assert camp["from_campaign"]["not_checked_count"] == 2 and camp["cancelled"] is True
+    queue = earlier / "afl-state/default/queue"
+    queue.rename(tmp_path / "elsewhere")
+    queue.symlink_to(tmp_path / "elsewhere")
+    assert refused("link", from_campaign=earlier).code == "SYMLINK_REJECTED"

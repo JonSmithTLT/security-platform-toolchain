@@ -16,6 +16,33 @@
     "target_build_id": { "type": "string", "description": "The GNU build ID of the target, or empty if it has none." },
     "target_libraries": { "type": ["object", "null"], "additionalProperties": { "type": "string" }, "description": "The SHA-256 of each shared library that the loader maps when the target starts, by name. Empty for a static target, null if they could not be listed. A library that was not found has an empty hash. One that the target opens with dlopen is not here." },
     "target_args": { "type": "array", "items": { "type": "string" }, "description": "The arguments of the target from --target-arg." },
+    "from_campaign": {
+      "type": ["object", "null"],
+      "description": "The earlier campaign whose inputs this one started from, with --from-campaign.",
+      "required": ["engine", "target_sha256", "input_count", "used_count", "crash_count", "hang_count", "not_checked_count", "rejected"],
+      "properties": {
+        "engine": { "type": "string" },
+        "target_sha256": { "type": "string" },
+        "last_job_id": { "type": "string" },
+        "input_count": { "type": "integer", "minimum": 0, "description": "Its different inputs." },
+        "used_count": { "type": "integer", "minimum": 0 },
+        "crash_count": { "type": "integer", "minimum": 0, "description": "Inputs that crash this target." },
+        "hang_count": { "type": "integer", "minimum": 0, "description": "Inputs that do not finish in time with this target." },
+        "not_checked_count": { "type": "integer", "minimum": 0, "description": "Inputs left when the check reached the time budget of the campaign or was stopped. They were not used." },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "sha256", "reason"],
+            "properties": {
+              "file": { "type": "string", "description": "Its copy, below results/fuzzing." },
+              "sha256": { "type": "string" },
+              "reason": { "type": "string", "enum": ["crash", "hang"] }
+            }
+          }
+        }
+      }
+    },
     "harness": { "type": "string" },
     "compiler": { "type": "string" },
     "instrumentation": { "type": "string" },

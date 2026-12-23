@@ -70,6 +70,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     fuzz.add_argument("--build-source", type=Path, default=None, help="C/C++ source file to compile inside /tmp")
     fuzz.add_argument("--corpus", type=Path, default=None, help="Read-only seed corpus directory")
+    fuzz.add_argument(
+        "--from-campaign", type=Path, default=None, metavar="STATE_DIR",
+        help="State directory of an earlier campaign, of another build. Its inputs that this target survives become seeds",
+    )
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
     fuzz.add_argument("--timeout", type=int, default=15, help="Campaign duration cap in seconds")
     fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
@@ -275,6 +279,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         job_id=args.job_id,
                         findings=findings,
                         target_args=args.target_args,
+                        from_campaign=_resolve_input_path(args.from_campaign, workspace),
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
