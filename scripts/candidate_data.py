@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I -B
+#!/usr/bin/env -S python3.12 -I -B
 """Prepare an independent, dated candidate index or verify it without writing to it."""
 
 import argparse

@@ -57,9 +57,9 @@ The program source is authorized by your site. A hash alone cannot do that.
 
 ## Prepare the offline receiver
 
-Run from the matching source root on Linux with CPython 3.11, SQLite and
+Run from the matching source root on Linux with CPython 3.12, SQLite and
 the [reporting dependencies](../contributing/wheel-profiles.md). If you
-[installed saved-jobs version 4](saved-job-components.md), start in the
+[installed saved-jobs version 5](saved-job-components.md), start in the
 selected client directory with its virtual environment on `PATH`. Skip
 this packaging block. For a source-only transfer, stage the following
 files on the sender.
@@ -90,7 +90,7 @@ program and encoder profile.
 
 For [shared vector storage](saved-vector-recovery.md#choose-how-to-store-vectors),
 use a matching client that supports `--shared-vectors` in
-`python3.11 -B -m commands.program_job prepare --help`. Start with empty state and use
+`python3.12 -B -m commands.program_job prepare --help`. Start with empty state and use
 `ProgramImport(state, store, PROFILE, shared_vectors=True)` in the
 function below on every visit. The default keeps the original format.
 
@@ -109,7 +109,7 @@ store=$(mktemp -d "$HOME/spt-keywords.XXXXXXXX")
 printf 'State %s\nKeyword store %s\n' "$state" "$store"
 
 exercise() {
-  python3.11 -B -E -s - "$state" "$store" "$@" <<'PY'
+  python3.12 -B -E -s - "$state" "$store" "$@" <<'PY'
 import json, sys
 from pathlib import Path
 from commands.program_import import ProgramImport
@@ -194,7 +194,7 @@ model.
 
 ```bash
 read -r manifest address < <(
-  python3.11 -B -E -s - "$store" "${first[1]}" <<'PY'
+  python3.12 -B -E -s - "$store" "${first[1]}" <<'PY'
 import sys
 from pathlib import Path
 from commands.ghidra_reader.profile import digest
@@ -209,7 +209,7 @@ if receipt["source"] != page["source"] or digest(store / (manifest + ".sqlite"))
 print(manifest, page["records"][0]["address"])
 PY
 )
-python3.11 -B -E -s -m commands.saved_search query "$address" --limit 1 \
+python3.12 -B -E -s -m commands.saved_search query "$address" --limit 1 \
   --store "$store" --manifest-sha256 "$manifest" --server "${first[2]}" \
   --repository "${first[3]}" --path "${first[4]}" --revision "${first[5]}"
 ```
@@ -326,7 +326,7 @@ api.search(job, snapshot, receipt, query, limit=5)
   scan. A wrong job or receipt fails. Validate ranking and latency on
   representative searches before using this as a production index.
 
-Run `python3.11 -B -m pytest -q tests/test_program_import.py` in the
+Run `python3.12 -B -m pytest -q tests/test_program_import.py` in the
 [Linux test environment](../ci.md#reproduce-locally) for a synthetic
 export, interrupted submission, failed encoder, restart, citation
 mismatch, offline transfer and rollback.

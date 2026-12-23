@@ -73,19 +73,6 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  - package-ecosystem: pip
-    directory: /requirements/py311
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: deps
-    labels:
-      - dependencies
-      - release-review-required
-
   - package-ecosystem: docker
     directory: /images/frontend-node-toolchain
     schedule:

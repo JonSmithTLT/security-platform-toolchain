@@ -159,7 +159,7 @@ def test_upgrade_walkthrough_reuses_reporting_and_reverts_without_media(tmp_path
     invoke(*select("update", root, [delta, "--sha256", bundle["sha256"]], "report-directory"),
            error="DEPENDENCY")
     env = dict(tools=tools, receipt=saved, root=root, media=delta, next_receipt=receipt, launcher=launcher)
-    start = 'set -euo pipefail\nspt=(python3.11 -I "$launcher")\n'
+    start = 'set -euo pipefail\nspt=(python3.12 -I "$launcher")\n'
     (delta / "START-HERE.md").write_text("other guide")
     bash(tmp_path, start + UPDATE_PREVIEW, failure=True, **env)
     assert invoke("status", "--root", root)["active"] == baseline
@@ -230,7 +230,7 @@ def test_independent_receipt_only_adds_the_reviewed_file_job(tmp_path, sender):
     extra.rename(tmp_path / "second detached")
     runner = Path(before["job-output"]["path"]) / "scripts/file_jobs.py"
     options = dict(tools=tmp_path, receipt=receipt, launcher=launcher, runner=runner, root=root, media=target)
-    step = 'set -euo pipefail\nspt=(python3.11 -I "$launcher")\n' + PREVIEW
+    step = 'set -euo pipefail\nspt=(python3.12 -I "$launcher")\n' + PREVIEW
     # Verify identity disagreement stops before any selection change.
     altered = json.loads(qa_receipt.read_bytes())
     altered["result"]["component_sha256"]["job-output"] = "0" * 64

@@ -7,38 +7,40 @@ packages, [install one pack](wheel-components.md) and skip the engine steps.
 
 | Choose on the sender | Install with SPT | What crosses the boundary |
 |---|---|---|
-| `runtime` | `runtime-wheels` | All 30 core wheels for the retained Python 3.11 parent |
+| `runtime` | `runtime-wheels` | All 35 core wheels for the Python 3.12 parent |
 | `security-research` | `research-wheels` | Eight wheels. Supply libmagic and its database on the host |
 | `rag` | `rag-wheels` | Ten wheels and the independently checked `cl100k_base` vocabulary |
 
 Each component has its own revision, lock, hash-pinned installation file,
 manifest and guide. The [six-wheel reporting component](reporting-component.md)
-keeps its existing identity. The new components use experimental catalog
-revision 1. The product release and existing installed revisions stay unchanged.
+has its own identity. These three components are at catalog revision 2.
+Revision 1 held wheels for CPython 3.11.
 
 ## Prerequisites and trust
 
 Use a trusted copy of the **same source revision** on each build host, with
 LF files, no local Make overrides, and no unreviewed changes. Start from the
-checkout root. Use Linux x86-64, CPython 3.11 with venv and pip, GNU Make,
+checkout root. Use Linux x86-64, CPython 3.12 with venv and pip, GNU Make,
 Bash, jq and Git. Run as an ordinary user. Use a dedicated local Docker
 daemon with its default BuildKit builder and Buildx, or rootless Podman
 with user namespaces. Keep the store single-writer and use new tags.
 Preflight checks are snapshots. A concurrent writer could move a tag.
 
-The builder needs two local image inputs, the SPT base and CPython 3.11 slim.
-The wheel transfer alone cannot reconstruct them. Reserve space for the
+The builder needs one local image input, the Rocky Linux 8 tools base
+`spt-tools-base`. It already has Rocky's own CPython 3.12, Git, jq and the
+shared SPT files. The wheel transfer alone cannot reconstruct it. Reserve space for the
 unnested archives, loaded layers, intermediate cache and final images.
-Confirm source revision, image inputs, hashes, software and data notices
+Confirm source revision, image input, hashes, software and data notices
 and redistribution rights before transferring. Never take trust values
 solely from the drive carrying the payload.
 
 ## Prepare wheels on a connected sender
 
-The helper uses PyPI and the reviewed [48 wheel hashes](../../requirements/py311-wheels.sha256).
-It accepts binaries for CPython 3.11, Linux x86-64, glibc 2.17 or newer.
+The helper uses PyPI and the reviewed [wheel hashes](../../requirements/py312-wheels.sha256).
+It accepts binaries for CPython 3.12, Linux x86-64, glibc 2.28 or newer,
+which is what Rocky Linux 8 has.
 It does not resolve new pins. For an approved mirror or existing extracted
-files, skip the fetch command and give `--source` the existing py311 root.
+files, skip the fetch command and give `--source` the existing py312 root.
 It must contain the selected group directories with exactly the approved
 wheels. An alternate lock on the drive cannot override these inputs.
 
@@ -47,7 +49,7 @@ set -euo pipefail
 umask 077
 work=$(mktemp -d)
 echo "Sender workspace $work"
-python3.11 -I -m venv "$work/verify"
+python3.12 -I -m venv "$work/verify"
 py="$work/verify/bin/python"
 grep '^packaging==' .github/ci/requirements.txt > "$work/packaging.txt"
 "$py" -I -m pip --isolated --no-cache-dir --disable-pip-version-check install \
@@ -85,29 +87,25 @@ You can also select multiple groups together. Include `--vocabulary` on
 the delivery command exactly when `rag` is selected. Each selection has
 the same component identity whether sent together or separately.
 
-## Prepare the two image inputs once
+## Prepare the image input once
 
-Skip this section when both approved images already exist on the receiver.
+Skip this section when the approved image already exists on the receiver.
 Use a clean sender store. Here and below choose `docker` or `podman`.
-The example uses single-platform Docker archives. The registry tags used
-to prepare the inputs can move. Approve the actual full configuration IDs
-and archive hashes and record them with the source revision.
+The example uses a single-platform Docker archive. Approve the actual full
+configuration ID and archive hash and record them with the source revision.
 
 ```bash
 engine=podman
 base=localhost/spt-input:batch1
-python=docker.io/library/python:3.11-slim
-"$engine" build --platform=linux/amd64 -t "$base" -f images/base/Dockerfile .
-"$engine" pull --platform=linux/amd64 "$python"
+"$engine" build --platform=linux/amd64 -t "$base" -f images/tools-base/Dockerfile .
 "$engine" save -o "$work/base.tar" "$base"
-"$engine" save -o "$work/python.tar" "$python"
-"$engine" image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$base" "$python"
-(cd "$work" && sha256sum base.tar python.tar)
+"$engine" image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$base"
+(cd "$work" && sha256sum base.tar)
 ```
 
 Transfer the `core` directory unchanged, the trusted source snapshot for
-the build and, when needed, both image archives. Provide the receipt,
-image configuration IDs, source identity and archive hashes through
+the build and, when needed, the image archive. Provide the receipt,
+image configuration ID, source identity and archive hash through
 an independent trusted channel. A receiver installing a later domain only
 needs that domain's kit and trusted receipt.
 
@@ -130,7 +128,7 @@ run=$(mktemp -d "$HOME/spt-build.XXXXXXXX")
 echo "Keep build evidence and installation under $run"
 root="$run/installed"
 launcher="$PWD/scripts/spt"
-python3.11 -I -B "$launcher" init "$drive/core" --root "$root" \
+python3.12 -I -B "$launcher" init "$drive/core" --root "$root" \
     --sha256 "$catalog" --select runtime-wheels
 ```
 
@@ -143,32 +141,28 @@ same root with the RAG catalog hash and `--select rag-wheels`. Use the
 ```bash
 export OFFLINE_ENGINE=podman OFFLINE_TAG=batch1
 export OFFLINE_BASE=localhost/spt-input:batch1
-export OFFLINE_PYTHON=docker.io/library/python:3.11-slim
 read -rp 'Trusted SPT base image configuration ID > ' OFFLINE_BASE_ID
-read -rp 'Trusted CPython image configuration ID > ' OFFLINE_PYTHON_ID
-export OFFLINE_BASE_ID OFFLINE_PYTHON_ID
-# Skip this subshell if both inputs are already loaded and approved.
+export OFFLINE_BASE_ID
+# Skip this subshell if the image is already loaded and approved.
 (
     cd "$drive"
-    for name in base python; do
-        read -rp "Trusted SHA-256 for $name.tar > " digest
-        [[ $digest =~ ^[0-9a-f]{64}$ ]]
-        printf '%s  %s.tar\n' "$digest" "$name" | sha256sum --check -
-        "$OFFLINE_ENGINE" load -i "$name.tar"
-    done
+    read -rp 'Trusted SHA-256 for base.tar > ' digest
+    [[ $digest =~ ^[0-9a-f]{64}$ ]]
+    printf '%s  base.tar\n' "$digest" | sha256sum --check -
+    "$OFFLINE_ENGINE" load -i base.tar
 )
 ```
 
 For the verifier, use the packaging wheel already in the authenticated
-core pack. Set `VERIFY_PY` to your trusted CPython 3.11 with packaging
+core pack. Set `VERIFY_PY` to your trusted CPython 3.12 with packaging
 instead if one is already available. The build verifies against the
 checkout's core lock and reviewed wheel list again.
 
 ```bash
-python3.11 -I -B "$launcher" status --root "$root" --json | tee "$run/verified.json"
+python3.12 -I -B "$launcher" status --root "$root" --json | tee "$run/verified.json"
 core=$(jq -er '.result.active["runtime-wheels"].path' "$run/verified.json")
 export WHEEL_PROFILE="$core/profile"
-python3.11 -I -m venv "$run/verifier"
+python3.12 -I -m venv "$run/verifier"
 export VERIFY_PY="$run/verifier/bin/python"
 grep '^packaging==' "$WHEEL_PROFILE/requirements.txt" > "$run/packaging.txt"
 PIP_CONFIG_FILE=/dev/null "$VERIFY_PY" -I -m pip --isolated --disable-pip-version-check \
@@ -195,7 +189,7 @@ mapping to 1001:1001. Use a writable local filesystem with matching
 ownership and SELinux support where applicable.
 
 ```bash
-python3.11 -I -B scripts/qualify_python_runtime.py --engine "$OFFLINE_ENGINE" \
+python3.12 -I -B scripts/qualify_python_runtime.py --engine "$OFFLINE_ENGINE" \
     --build-receipt "$run/build.json" --profile-sha256 "$WHEEL_PROFILE_SHA256" \
     --output "$run/qualification" --defer-symbolic
 jq '{status, stage, symbolic, jobs: (.checks | keys)}' "$run/qualification/qualification.json"
@@ -228,8 +222,8 @@ requires a child built from this same staged parent with both receipts.
 For that child only, replace `--defer-symbolic` with `--symbolic ID`
 using its full local ID without the `sha256:` prefix. This checks imports
 and the missing-input diagnostic only. The original parent has no receipts.
-The check refuses the image from `make symbolic`. That image does not come
-from this staged parent, and it uses CPython 3.12.
+The check refuses the image from `make symbolic`, because that image does not
+come from this staged parent.
 
 ## Recovery and extraction
 
@@ -240,8 +234,8 @@ covers the previous file selection only. It cannot undo an image load,
 tag, environment installation or any job's output.
 
 For tools that accept directories, use the selected component's
-`profile/wheels` and `requirements/py311/<group>.lock`. The hashed input for
+`profile/wheels` and `requirements/py312/<group>.lock`. The hashed input for
 pip is `profile/requirements.txt`. The full
-[wheelhouse image](../../images/python-wheelhouse-py312/README.md) holds
-CPython 3.12 wheels under `/wheelhouse/py312`. Do not mix them with this
-parent. `make python-runtime` uses them for its own CPython 3.12 image.
+[wheelhouse image](../../images/python-wheelhouse-py312/README.md) holds the
+same core wheels under `/wheelhouse/py312`. `make python-runtime` uses them
+for its own CPython 3.12 image.

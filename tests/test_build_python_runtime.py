@@ -21,7 +21,7 @@ def options(tmp_path, monkeypatch):
         monkeypatch.delenv(key, raising=False)
     return Namespace(engine="podman", profile=profile, profile_sha256=digest,
                      base="localhost/base:prepared", base_id="a" * 64,
-                     python="docker.io/library/python:3.11-slim", python_id="sha256:" + "b" * 64,
+                     python="docker.io/library/python:3.12-slim", python_id="sha256:" + "b" * 64,
                      tag="local-preview")
 
 

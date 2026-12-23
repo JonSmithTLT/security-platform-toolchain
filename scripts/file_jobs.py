@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I -B
+#!/usr/bin/env -S python3.12 -I -B
 """Run a selected SPT file job in a private directory, without a container engine."""
 
 import argparse
@@ -132,8 +132,8 @@ def installed(options):
 
 def check_runtime(profile):
     """An installed receiver uses its approved reporting environment, even after a restart."""
-    require(sys.version_info[:2] == (3, 11) and sys.implementation.name == "cpython",
-            "Run file jobs with CPython 3.11.", "RUNTIME")
+    require(sys.version_info[:2] == (3, 12) and sys.implementation.name == "cpython",
+            "Run file jobs with CPython 3.12.", "RUNTIME")
     for line in (profile / "requirements.txt").read_text(encoding="ascii").splitlines():
         name, expected = line.split()[0].split("==")
         try:

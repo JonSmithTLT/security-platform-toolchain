@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the file jobs from this checkout inside a locally loaded Python image.
 
-The image must provide CPython 3.11 or 3.12, the reporting wheels and Git, as
+The image must provide CPython 3.12, the reporting wheels and Git, as
 the python-runtime image does. Each job runs as the calling user, offline, with
 a read-only copy of the job files and a private work directory.
 """

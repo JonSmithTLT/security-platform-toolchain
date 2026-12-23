@@ -178,7 +178,7 @@ def test_recovery_reader_and_smaller_selection_then_checked_update(tmp_path, tri
     after = json.loads((visit / "after.json").read_bytes())["result"]["active"]
     assert after["reporting"] == before["active"]["reporting"]
     assert after["saved-jobs"]["sha256"] == result["component_sha256"]["saved-jobs"]
-    bash(t.home, 'set -euo pipefail\nspt=(python3.11 -I "$launcher")\n' + UNDO + RESTORE, visit=visit, **env)
+    bash(t.home, 'set -euo pipefail\nspt=(python3.12 -I "$launcher")\n' + UNDO + RESTORE, visit=visit, **env)
     assert invoke("status", "--root", root, launcher=env["launcher"])["active"] == before["active"]
 
 

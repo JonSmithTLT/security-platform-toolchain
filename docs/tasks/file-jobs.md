@@ -15,8 +15,8 @@ and file paths in QA cases. Keep private reports on private storage.
 | `candidate-lookup` | `candidates` | Compare a dependency list with a separately dated index. |
 | `file-inventory` | `inventory`, `verify` | Transfer files and reject an altered or missing file. |
 
-Use Linux x86-64 with glibc 2.17 or later (the wheel target is
-`manylinux_2_17_x86_64`), CPython 3.11, `venv`, Bash, GNU coreutils and
+Use Linux x86-64 with glibc 2.28 or later, such as Rocky Linux 8 (the
+wheel target is `manylinux_2_28_x86_64`), CPython 3.12, `venv`, Bash, GNU coreutils and
 `jq`. Git comparisons need a local Git executable in `/usr/bin` or
 `/bin`. Only document indexing and queries need SQLite FTS5. No job
 requires a model, image pull, Internet access or a running service.
@@ -24,7 +24,8 @@ Candidate lookup needs Python's SQLite module and a separate data
 directory. See `docs/tasks/file-candidate-data.md` in the candidate
 component for a synthetic example and data-only updates. Optional
 `inventory --inspect` needs `file` with magic data and GNU `strings`.
-For a previous file delivery see [upgrade](#upgrade-an-installation-with-job-output-1).
+For an earlier file delivery see [upgrade](#upgrade-an-earlier-installation).
+Setup stops before it writes anything if `python3.12` does not run it.
 
 ## First visit
 
@@ -58,7 +59,7 @@ printf '%s  %s\n' "$launcher_sha" "$tools/spt" \
     "$catalog_sha" "$media/catalog.json" "$start_sha" "$tools/START-HERE.md" \
     | sha256sum --strict --check -
 root="$tools/components"
-spt=(python3.11 -I "$tools/spt")
+spt=(python3.12 -I "$tools/spt")
 "${spt[@]}" tasks "$media" --root "$root" --sha256 "$catalog_sha"
 ```
 
@@ -86,10 +87,10 @@ plan=$(jq -er --slurpfile approved "$tools/receipt.json" '
     | .plan_sha256' "$tools/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan" | tee "$tools/applied.json"
 "${spt[@]}" status --root "$root" --json > "$tools/selection.json"
-deps=$(jq -er '.result.active.reporting | select(.version==1) | .path' "$tools/selection.json")
+deps=$(jq -er '.result.active.reporting | select(.version==2) | .path' "$tools/selection.json")
 profile_sha=$(trusted profile_sha256)
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --strict --check -
-python3.11 -I -m venv "$tools/env"
+python3.12 -I -m venv "$tools/env"
 pip=("$tools/env/bin/python" -I -m pip --isolated --disable-pip-version-check --no-cache-dir)
 "${pip[@]}" install --no-index --only-binary=:all: --require-hashes \
     --find-links "$deps/profile/wheels" -r "$deps/profile/requirements.txt"
@@ -99,10 +100,8 @@ pip=("$tools/env/bin/python" -I -m pip --isolated --disable-pip-version-check --
 ## Return without the drive
 
 Disconnect the media. In a fresh Bash session set `tools` to the
-saved absolute path. For a fresh install leave `file_record` unset.
-After an upgrade set it to the saved upgrade directory. Each installation
-or upgrade record retains `START-HERE.md`. Check its hash against that
-record's `result.start_sha256` before following it offline.
+saved absolute path. It retains `START-HERE.md`. Check its hash against
+the receipt's `result.start_sha256` before following it offline.
 Keep this directory, its original receipt and
 your inputs and data private. Repeat these checks after any change.
 
@@ -110,13 +109,13 @@ your inputs and data private. Repeat these checks after any change.
 set -euo pipefail
 umask 077
 root="${tools:?}/components"
-receipt="${file_record:-$tools}/receipt.json"
+receipt="$tools/receipt.json"
 launcher="$tools/spt"
 launcher_sha=$(jq -er '.result.launcher_sha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
 runner_sha=$(jq -er '.result.runner_sha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
 printf '%s  %s\n' "$launcher_sha" "$launcher" | sha256sum --strict --check -
-spt=(python3.11 -I "$launcher")
-common=$(jq -er '.result.active["job-output"].path | select(type=="string")' "${file_record:-$tools}/applied.json")
+spt=(python3.12 -I "$launcher")
+common=$(jq -er '.result.active["job-output"].path | select(type=="string")' "$tools/applied.json")
 runner="$common/scripts/file_jobs.py"
 printf '%s  %s\n' "$runner_sha" "$runner" | sha256sum --strict --check -
 jobs=("$tools/env/bin/python" -I -B "$runner" --root "$root" --launcher "$launcher" --receipt "$receipt")
@@ -229,7 +228,7 @@ applying it. An earlier plan cannot authorize a different selection.
 
 ```bash
 plan=$(jq -er --slurpfile approved "$qa_receipt" '
-    .result | select(.changes=={"qa-checks":[null,2]}) | .proposed as $items |
+    .result | select(.changes=={"qa-checks":[null,3]}) | .proposed as $items |
     select(["reporting","job-output","qa-checks"] |
         all($items[.].sha256 == $approved[0].result.component_sha256[.])) |
     .plan_sha256' "$tools/add.json")
@@ -250,101 +249,38 @@ using the prior receipt and compatible environment. Rollback affects one
 component selection. Environments, jobs and databases retain their own
 state.
 
-## Upgrade an installation with job-output 1
+## Upgrade an earlier installation
 
-Keep the original tools directory, approved receipts, environment and
-applied record. Pause jobs and further updates. This walkthrough covers a
-dedicated file-job root at revision 1 of the runner. It keeps every active
-task and adds the three new choices. To add fewer, edit `extra`. Use a
-fresh root instead if the launcher, wheel profile or reporting identity
-differs, if the root is shared with another kit or if prior state is missing.
+Earlier deliveries have `reporting` 1 and `job-output` 1 or 2. Their wheels
+and their environment are for CPython 3.11. This delivery has `reporting` 2
+and `job-output` 3 for CPython 3.12, so every file job, the launcher and the
+environment change together. Install it beside the old one. Do not update the
+old root.
 
-Run the return checks with the **old** receipt first. Set `media` to the
-new transfer and `next_receipt` to its separately trusted receipt. Verify
-the new starter against `result.start_sha256` before reading it. Request
-a single catalog covering **all** your active tasks plus your additions.
-The old tasks pin the previous runner. Upgrading one of them in isolation
-would leave incompatible requirements. Component revisions are install
-identifiers. No previously distributed files have been renumbered.
+1. Install `python3.12`. The old installation keeps using `python3.11`.
+2. Follow [First visit](#first-visit) with the new transfer and its own
+   trusted receipt. It makes a new `tools` directory with its own launcher,
+   component root and environment. Choose every task you use now.
+3. Follow [Return without the drive](#return-without-the-drive) with the new
+   `tools`. Run a known task and its negative control. Compare the result
+   with an earlier one. The type of `.js`, `.md` and `.rst` files in
+   `manifest.json` can differ. Reports, exports and indexes keep their format.
+4. Point your scripts at the new `jobs` array. Give new jobs new artifact
+   folders, as always.
 
-```bash
-set -euo pipefail
-umask 077
-extra=(report-directory candidate-lookup file-inventory)
-upgrade=$(mktemp -d "$tools/upgrade.XXXXXXXX")
-echo "$upgrade"
-install -m 0600 "${next_receipt:?}" "$upgrade/receipt.json"
-install -m 0600 "${media:?}/START-HERE.md" "$upgrade/START-HERE.md"
-start_sha=$(jq -er '.result.start_sha256 | select(test("^[0-9a-f]{64}$"))' "$upgrade/receipt.json")
-printf '%s  %s\n' "$start_sha" "$upgrade/START-HERE.md" | sha256sum --strict --check -
-"${spt[@]}" status --root "$root" --json > "$upgrade/before.json"
-jq -e --slurpfile old "$receipt" --slurpfile state "$upgrade/before.json" '
-    .result as $r | $old[0].result as $p | $state[0].result.active as $a |
-    .status=="ok" and $r.kind=="file-jobs" and $r.launcher_sha256==$p.launcher_sha256
-    and $r.profile_sha256==$p.profile_sha256 and $r.versions["job-output"]==2
-    and $a.reporting.sha256==$r.component_sha256.reporting
-    and $a["job-output"].version==1 and $a["job-output"].sha256==$p.component_sha256["job-output"]
-    and ($a|keys - ["reporting","job-output"] | length>0 and
-        all(.[]; .=="documents" or .=="qa-checks" or .=="source-diff" or .=="report-convert"))' \
-    "$upgrade/receipt.json"
-prior=$(jq -er '.result.active | keys - ["job-output","reporting"] | .[]' "$upgrade/before.json")
-mapfile -t retained <<<"$prior"
-new_sha=$(jq -er '.result.sha256 | select(test("^[0-9a-f]{64}$"))' "$upgrade/receipt.json")
-update=(update "${media:?}" --root "$root" --sha256 "$new_sha" --json --select "${retained[@]}" "${extra[@]}")
-"${spt[@]}" "${update[@]}" | tee "$upgrade/preview.json"
-```
+Keep the old `tools` directory with its receipt, and `python3.11`, until your
+own checks pass. To go back, use the old `tools` directory in the return
+block of its own `START-HERE.md`. Both installations can stay side by side,
+because neither reads the other's files. Your inputs, snapshots, indexes and
+reports are outside both.
 
-Compare `changes` with your request. Expect `job-output` and all old
-tasks to change from 1 to 2. The new choices are `candidate-lookup` 2,
-`file-inventory` 2 and `report-directory` 3. The runner now
-checks a command map in each task against `result.tasks` in the trusted
-receipt, so adding future choices need not change the shared component.
-The verified six-wheel component stays at 1 and can be omitted from
-the drive when bringing only `START-HERE.md`, `catalog.json` and the changed parts.
-
-```bash
-plan=$(jq -er --slurpfile receipt "$upgrade/receipt.json" '
-    .result | select(.changes["job-output"]==[1,2] and (.changes|has("reporting")|not)) |
-    select(.proposed | to_entries | all(.value.sha256==$receipt[0].result.component_sha256[.key]))
-    | .plan_sha256' "$upgrade/preview.json")
-"${spt[@]}" "${update[@]}" --apply "$plan" | tee "$upgrade/applied.json"
-file_record="$upgrade"
-```
-
-Return without the media using the same `tools` and the saved absolute
-`file_record`. Run a known task and its negative control. Keep the latest
-record with your installation. Use a separate trusted receipt for any
-subsequently added task. To undo **this** update, before making any other
-change, preview a rollback and compare with the saved active identities.
-
-```bash
-upgrade="${file_record:?}"
-undo=(rollback --root "$root" --json)
-"${spt[@]}" "${undo[@]}" | tee "$upgrade/rollback.json"
-```
-
-Proceed only if this restores the intended selection.
-
-```bash
-plan=$(jq -er --slurpfile before "$upgrade/before.json" '
-    .result | select(.proposed==$before[0].result.active) | .plan_sha256' "$upgrade/rollback.json")
-"${spt[@]}" "${undo[@]}" --apply "$plan"
-unset file_record
-```
-
-Repeat the original return checks and a known task. Rollback restores
-one selection. It leaves user inputs, candidate snapshots, generated
-reports and inactive files alone. A later selection replaces the undo
-point. After an interruption, run `spt status` with the retained verified
-launcher. If the old set is active, preview again. If the new set matches
-the approved proposal exactly, save a fresh status response as the new
-record's `applied.json` and resume return checks. Stop on any other state
-or a verification failure. Recover in a separate clean root from retained
-approved media, receipts and data.
+If you did select this delivery in an old root with `update`, the old
+environment no longer fits, and every job stops with `RUNTIME`. Review a
+`rollback`, or make a new environment as in **First visit**.
 
 ## Prepare a delivery on the sender
 
-Start in a trusted Linux source checkout. Use Python 3.11 with the
+Start in a trusted Linux source checkout. Use Python 3.12 with the
 `packaging` library and local storage supporting atomic no-replace
 rename. Follow `docs/contributing/wheel-profiles.md` to prepare the
 six reporting wheels. Keep `folder` set to the profile directory,
@@ -371,7 +307,7 @@ jq -e --argjson count "${#roles[@]}" '
 Compare `result.component_sha256.reporting` with any earlier approved
 reporting installation before reuse. Preserve exact bytes and version
 numbers. Assign a new component revision before distributing changed
-materials. Retain the original source, licenses, receipt and any required
+materials. A task and its prerequisites must name each other's new revisions. Retain the original source, licenses, receipt and any required
 notices. The catalog and part hashes cover the selected files. They do
 not enumerate transitive contents of wheels. Send the delivery folder
 and provide the receipt through a separate trusted channel. Tell the

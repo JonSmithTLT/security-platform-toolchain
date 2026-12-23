@@ -2,7 +2,7 @@
 
 Choose `source-search` to answer “Which file contains this name, and
 what did that line say in this revision?” You need Linux x86-64, Bash,
-CPython 3.11, Git in `/usr/bin` or `/bin`, GNU coreutils and a writable
+CPython 3.12, Git in `/usr/bin` or `/bin`, GNU coreutils and a writable
 `/tmp`. The installed reader needs no network, container, wheel or graph.
 It reports text matches. A match by itself cannot establish a call or
 prove that code ran. The optional [agent server](#connect-an-agent)
@@ -30,13 +30,13 @@ IFS= read -rp 'Verified launcher path > ' launcher
 IFS= read -rp 'Installation root > ' root
 [[ $launcher == /* && $root == /* ]]
 source_dir() {
-    python3.11 -I "$launcher" status --root "$root" --json | python3.11 -I -S -c '
+    python3.12 -I "$launcher" status --root "$root" --json | python3.12 -I -S -c '
 import json, sys
 reply = json.load(sys.stdin)
 if reply["status"] != "ok":
     raise SystemExit(reply["error"]["message"])
 task = reply["result"]["active"].get("source-search")
-if not task or task["version"] != 4:
+if not task or task["version"] != 5:
     raise SystemExit("Select source-search or open the guide for its active version.")
 print(task["path"])
 '
@@ -44,13 +44,13 @@ print(task["path"])
 find_text() (
     reader=$(source_dir) || exit 1
     cd -- "$reader" || exit 1
-    python3.11 -B -E -s -S -m commands.source_search "$@"
+    python3.12 -B -E -s -S -m commands.source_search "$@"
 )
 source_dir
 ```
 
 The printed path belongs to the active reader. If verification fails,
-stop and check `python3.11 -I "$launcher" tasks --root "$root"`. Never
+stop and check `python3.12 -I "$launcher" tasks --root "$root"`. Never
 pick a retained directory by guessing its version. Older launchers can
 show the current guide with `status`.
 
@@ -191,8 +191,9 @@ previous selection as a whole. Project data stays separate.
 Revision 2 adds `commands/source_mcp.py`. It is a read-only stdio MCP
 server with one tool, `search_source`, for one repository at one commit.
 Attach only clients allowed to see all searchable text at that commit.
-The server needs the MCP Python SDK in a separate CPython 3.11
-environment. This component carries no wheels. Ask the sender for the
+The server needs the MCP Python SDK in a separate CPython **3.11**
+environment, because the SDK wheels are still for 3.11. The search and
+the launcher use 3.12. This component carries no wheels. Ask the sender for the
 SDK from the SPT guide `docs/tasks/source-agent.md`, section “Send only
 the SDK to a component receiver”, and install it as that section shows.
 
@@ -221,14 +222,15 @@ chmod 700 "$agent"
 Register the script as a **stdio** server in the client, with the actual
 project values from above as arguments:
 `--repo "$project" --repository "$project_id" --commit "$revision"`.
-The client must find `python3.11` on its `PATH`. If the check fails, the
+The client must find `python3.12` on its `PATH`. If the check fails, the
 script prints the reason on standard error and the server does not start.
 A new component revision needs its own guide and a new script.
 Revision 4 adds the search modes to the reader and the server: regex,
 ignore case, whole words and query lists. The tool takes `mode`,
 `ignore_case`, `word` and a `query` list. A default request gets the same
 answer as before. The sample bundle is the same bytes as in revisions 2
-and 3. After an update, create the launch script again.
+and 3. Revision 5 runs on CPython 3.12. The reader, the server and their
+answers stay the same. After an update, create the launch script again.
 
 ## Prepare the delivery on the sender
 
@@ -246,7 +248,7 @@ task="$src/source-search"
 mkdir -p "$task"
 cp --parents -- LICENSE commands/source_git.py commands/source_search.py \
     commands/source_mcp.py docs/tasks/source-component.md "$task/"
-python3.11 -B -E -s -S - "$task/meter.bundle" <<'PY'
+python3.12 -B -E -s -S - "$task/meter.bundle" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
 from scripts.source_sample import history
@@ -260,12 +262,12 @@ PY
 cat > "$src/components.json" <<'JSON'
 {
   "source-search": {
-    "version": 4, "title": "Find exact text and cite the Git commit, file and line",
+    "version": 5, "title": "Find exact text and cite the Git commit, file and line",
     "requires": {}, "guide": "docs/tasks/source-component.md"
   }
 }
 JSON
-python3.11 -I scripts/spt pack "$src" "$work/delivery" --json
+python3.12 -I scripts/spt pack "$src" "$work/delivery" --json
 ```
 
 Check `status=ok` and send only `result.delivery`. Share

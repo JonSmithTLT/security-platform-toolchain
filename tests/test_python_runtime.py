@@ -83,14 +83,14 @@ def test_offline_runtime_uses_preloaded_parents_and_no_final_wheel_layer():
         "ARG BASE_IMAGE",
         "ARG PYTHON_IMAGE",
         "FROM scratch AS wheels",
-        "FROM ${PYTHON_IMAGE} AS py311",
+        "FROM ${PYTHON_IMAGE} AS py312",
         "FROM ${BASE_IMAGE}",
         "ARG PROFILE_SHA256",
     ]
     scratch = recipe.index("FROM scratch AS wheels")
     assert recipe[scratch + 1] == "COPY profile/ /profile/"
     assert [line for line in recipe[scratch + 2:] if line.startswith(("COPY ", "ADD "))] == [
-        line.replace(STAGE, "py311") for line in commands(RUNTIME) if line.startswith(f"COPY --from={STAGE} ")
+        line.replace(STAGE, "py312") for line in commands(RUNTIME) if line.startswith(f"COPY --from={STAGE} ")
     ]
     install, check = [line for line in recipe if line.startswith("RUN ")]
     assert install.startswith("RUN --mount=type=bind,from=wheels,source=/profile,target=/tmp/spt-profile,ro ")
@@ -112,7 +112,7 @@ def test_offline_runtime_uses_preloaded_parents_and_no_final_wheel_layer():
     }
     aliases = {"python-dotenv": "dotenv", "python-dateutil": "dateutil", "pyyaml": "yaml"}
     assert {"attr", "ssl", "sqlite3"} <= imports
-    for name in commands("requirements/py311/core-python.in"):
+    for name in commands("requirements/py312/core-python.in"):
         assert aliases.get(name, name.replace("-", "_")) in imports
     assert "USING fts5(" in check
 
@@ -136,7 +136,7 @@ def test_offline_runtime_integrity_before_install(tmp_path, case):
     elif case == "wrong-target":
         manifest = profile / "wheel-profile.json"
         data = json.loads(manifest.read_bytes())
-        data["target"] = data["target"].replace("cp311", "cp312")
+        data["target"] = data["target"].replace("cp312", "cp312")
         manifest.write_text(json.dumps(data))
         digest = sha(manifest)
     elif case == "requirements":

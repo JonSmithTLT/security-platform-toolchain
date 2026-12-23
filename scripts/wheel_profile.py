@@ -1,9 +1,8 @@
-"""Assemble or verify one offline CPython 3.11 wheel profile from local files."""
+"""Assemble or verify one offline CPython 3.12 wheel profile from local files."""
 
 import argparse
 import hashlib
 import json
-import platform
 import re
 import shutil
 import sys
@@ -18,9 +17,15 @@ from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
 
-LOCKS = Path(__file__).resolve().parents[1] / "requirements" / "py311"
-# Outside py311/ so the legacy carrier never overlays this ledger with unrelated staged locks.
-CHECKSUMS = LOCKS.parent / "py311-wheels.sha256"
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import lock_wheels
+
+
+LOCKS = lock_wheels.REQUIREMENTS / "py312"
+# This ledger covers every wheel group. A profile needs only its own rows.
+CHECKSUMS = LOCKS.parent / "py312-wheels.sha256"
 # Reporting can reuse the runtime supply, but has its own six-wheel identity.
 GROUPS = {
     "reporting": "core-python",
@@ -29,10 +34,11 @@ GROUPS = {
     "rag": "rag-light",
 }
 REPORTING = {"attrs", "jsonschema", "jsonschema-specifications", "referencing", "rpds-py", "typing-extensions"}
-PLATFORMS = [f"manylinux_2_{minor}_x86_64" for minor in range(5, 18)] + [
-    "manylinux1_x86_64", "manylinux2010_x86_64", "manylinux2014_x86_64",
-]
-TAGS = set(cpython_tags((3, 11), ["cp311"], PLATFORMS)) | set(compatible_tags((3, 11), "cp311", PLATFORMS))
+# Rocky Linux 8. A wheel must suit this release, whatever Python patch or glibc the checking machine has.
+TARGET = "cp312-manylinux_2_28_x86_64"
+PYTHON = lock_wheels.PYTHONS["3.12"]
+PLATFORMS = lock_wheels.PLATFORMS
+TAGS = set(cpython_tags((3, 12), ["cp312"], PLATFORMS)) | set(compatible_tags((3, 12), "cp312", PLATFORMS))
 
 
 def require(condition, message):
@@ -112,7 +118,7 @@ def check_metadata(path, name, version):
         require(canonicalize_name(metadata.get("Name", "")) == name, f"wrong metadata name for {name}")
         require(str(Version(metadata.get("Version", ""))) == version, f"wrong metadata version for {name}")
         python = SpecifierSet(metadata.get("Requires-Python", ""))
-        require(python.contains(platform.python_version()), f"incompatible Python requirement for {name}")
+        require(python.contains(PYTHON), f"incompatible Python requirement for {name}")
         advertised = parse_wheel_filename(path.name)[3] & TAGS
         require(any(parse_tag(tag) & advertised for tag in headers("WHEEL").get_all("Tag", [])),
                 f"wrong internal wheel tag for {name}")
@@ -138,8 +144,8 @@ def describe(profile, wheels, *, approved=None, expected=None):
     manifest = {
         "format": "spt.wheel-profile/1",
         "profile": profile,
-        "target": "cp311-manylinux_2_17_x86_64",
-        "source_lock": f"requirements/py311/{group}.lock",
+        "target": TARGET,
+        "source_lock": f"requirements/py312/{group}.lock",
         "source_lock_sha256": lock_hash,
         "requirements_sha256": hashlib.sha256(requirements).hexdigest(),
         "wheels": entries,
@@ -191,7 +197,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     build = commands.add_parser("assemble", help="copy selected wheels to a new folder")
     build.add_argument("profile", choices=GROUPS)
-    build.add_argument("source", type=Path, help="existing py311 root containing group directories")
+    build.add_argument("source", type=Path, help="existing py312 root containing group directories")
     build.add_argument("destination", type=Path)
     build.add_argument("--checksums", type=Path, required=True, help="independently approved SHA256SUMS")
     check = commands.add_parser("verify", help="check a profile before installing")
@@ -200,7 +206,7 @@ def main():
     check.add_argument("--manifest-sha256", required=True, help="independently supplied manifest digest")
     args = parser.parse_args()
     try:
-        require(sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11), "use CPython 3.11")
+        require(sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12), "use CPython 3.12")
         if args.command == "assemble":
             digest = assemble(args.profile, args.source, args.destination, args.checksums)
         else:

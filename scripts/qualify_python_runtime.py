@@ -17,7 +17,7 @@ else:  # Direct invocation with python -I.
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = "requirements/py311/core-python.lock"
+LOCK = "requirements/py312/core-python.lock"
 PARENT = "python-runtime"
 # Probe the actual default interpreter and UID before applying any mount mapping.
 PROBE = """
@@ -68,7 +68,7 @@ def check_runtime(engine, image, digest, symbolic=False):
     proc = run([*command(engine), image, "python3", "-I", "-B", "-c", PROBE, json.dumps([list(pins), modules])])
     data = json.loads(proc.stdout)
     expect(data, uid=1001, gid=1001, implementation="cpython", imports=modules, fts5=["quiet ferry"])
-    require(data["python"].startswith("3.11.") and data["ssl"].startswith("OpenSSL "), "wrong Python or SSL")
+    require(data["python"].startswith("3.12.") and data["ssl"].startswith("OpenSSL "), "wrong Python or SSL")
     require(sha(data["manifest"].encode()) == digest, "unapproved runtime profile")
     expect(json.loads(data["manifest"]), format="spt.wheel-profile/1", profile="runtime",
            source_lock=LOCK, source_lock_sha256=sha(raw), requirements_sha256=sha(data["requirements"].encode()))

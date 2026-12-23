@@ -7,7 +7,7 @@ Linux x86-64 with glibc 2.28 or newer, such as Rocky Linux 8. The image
 shows how to extract and install them.
 
 To send only the reporting, security research or RAG wheels, use the smaller
-[wheel components](tasks/wheel-components.md). They are still for CPython 3.11.
+[wheel components](tasks/wheel-components.md). They hold the same files.
 
 ## Build and check
 

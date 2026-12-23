@@ -47,7 +47,7 @@ cp --parents -- "${files[@]}" "$package/"
 For a source transfer, verify the digest of `SHA256SUMS` through a trusted
 channel and run `sha256sum --check SHA256SUMS`. For an installed component,
 verify `spt status` and the file list as in [setup](saved-job-components.md).
-Use CPython 3.11 with SQLite and the [reporting wheels](../contributing/wheel-profiles.md).
+Use CPython 3.12 with SQLite and the [reporting wheels](../contributing/wheel-profiles.md).
 Set `jobs` to the absolute directory holding `reading-001` and the
 approved `import.json` from
 `import --with-index-sha256`. Set `store` to the immutable keyword index
@@ -58,7 +58,7 @@ Replace the sample source with your selection. Use a fresh private directory
 for this example. Keep it separate from real encoder state.
 
 To try [shared vector storage](saved-vector-recovery.md#choose-how-to-store-vectors),
-check that `python3.11 -B -m commands.saved_job_demo --help` lists
+check that `python3.12 -B -m commands.saved_job_demo --help` lists
 `--shared-vectors`. Insert `demo+=(--shared-vectors)` after defining
 `demo` and before running it. Keep the option on every visit to this
 state directory.
@@ -69,7 +69,7 @@ umask 077
 sha256sum --check SHA256SUMS
 state=$(mktemp -d "$HOME/saved-job-demo.XXXXXXXX")
 printf 'Demo state for restart %s\n' "$state"
-demo=(python3.11 -B -E -s -m commands.saved_job_demo --state "$state" --store "$store"
+demo=(python3.12 -B -E -s -m commands.saved_job_demo --state "$state" --store "$store"
       --server weather-lab --repository Weather --path /products/v1/temperature)
 first=("$jobs/reading-001" --receipt "$jobs/import.json" --revision 4
        --job schedule-001 --expected-revision 0)
@@ -248,4 +248,4 @@ Keep independent publication records, receipts, snapshots and
 
 For synthetic controller, worker-loss, refresh and transfer checks in the
 full [Linux CI environment](../ci.md#reproduce-locally), run
-`python3.11 -B -m pytest -q tests/test_saved_jobs.py tests/test_saved_vectors.py tests/test_vector_recovery.py`.
+`python3.12 -B -m pytest -q tests/test_saved_jobs.py tests/test_saved_vectors.py tests/test_vector_recovery.py`.

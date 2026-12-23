@@ -61,7 +61,7 @@ def source(monkeypatch, tmp_path):
             sys.executable, "-I", "-B", "-m", "pip", "--isolated", "--no-input",
             "--disable-pip-version-check", "--no-cache-dir", "download", "--index-url", "https://pypi.org/simple",
             "--platform", "manylinux_2_17_x86_64", "--platform", "manylinux2014_x86_64",
-            "--python-version", "3.11", "--implementation", "cp", "--abi", "cp311",
+            "--python-version", "3.11", "--implementation", "cp", "--abi", "cp312",
             "--no-deps", "--require-hashes", "--only-binary=:all:", "--dest", folder, "-r", pins,
         ]
         original, versions = groups[folder.name]
@@ -112,7 +112,7 @@ def test_all_requested_approvals_checked_before_network(tmp_path, capsys, source
     if problem == "wrong-target":
         lines.append(row.replace("py3-none-any", "cp312-cp312-manylinux2014_x86_64"))
     elif problem == "duplicate":
-        lines += [row, row.replace("py3-none-any", "cp311-cp311-manylinux2014_x86_64")]
+        lines += [row, row.replace("py3-none-any", "cp312-cp312-manylinux2014_x86_64")]
     elif problem == "version":
         lines.append(row.split("numpy-")[0] + "numpy-0.0.1-py3-none-any.whl")
     sender.SUMS.write_text("\n".join(lines) + "\n")

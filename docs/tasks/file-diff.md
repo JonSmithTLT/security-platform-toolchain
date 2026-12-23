@@ -3,7 +3,7 @@
 Choose `source-diff` for a file-level comparison. Follow the file jobs
 setup guide to prepare the verified Bash array `jobs`. For a development
 checkout with the reporting environment active, the equivalent array is
-`jobs=(python3.11 -I -B scripts/file_jobs.py)` from the checkout root.
+`jobs=(python3.12 -I -B scripts/file_jobs.py)` from the checkout root.
 Use Git in `/bin` or `/usr/bin` for comparisons and the sample. Loose
 file inventory needs no Git. Neither task requires a container or graph.
 
@@ -83,4 +83,4 @@ and no count or raw list. Check local history, file permissions and path
 encoding. Paths containing a line break cannot fit the text format.
 Select a fresh destination before retrying. A missing job report or a
 report from an earlier run cannot prove a clean tree. This job replaces
-the retired `run-diff-impact` image. See [MIGRATING-1.0.md](../../MIGRATING-1.0.md).
+the retired `run-diff-impact` image. See `MIGRATING-1.0.md` in the source checkout.

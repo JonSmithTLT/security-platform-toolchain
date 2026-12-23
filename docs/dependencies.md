@@ -12,11 +12,10 @@ Check the files changed by a PR before deciding which verification applies.
 | Frontend npm lock in `requirements/frontend/` | 5 | Check the resolved versions, peer requirements and the offline build. |
 | Node base in `images/frontend-node-toolchain/` | 1 | Verify the multi-platform digest, refetch the cache and rebuild with the same base. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
-| Python wheels in `requirements/py311/` | 5 | Three groups for the [wheel components](tasks/wheel-components.md) and the [offline parent](tasks/offline-python-runtime.md). Check both. |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
 | Dockerfiles in `images/base`, `images/python-runtime` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
 
-The npm and both Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
+The npm and CI Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
 to routine version updates. Security updates remain eligible immediately.
 Review publication times for indirect changes and hand-generated locks too.
 The schedule is separate from the merge gate.
@@ -90,11 +89,12 @@ the ledger `requirements/py3XX-wheels.sha256`, which names one exact wheel and i
 SHA-256 for every pin. It installs nothing and accepts wheels only, so no package code runs.
 
 Both `make` targets below use `requirements/py312` only. The
-[wheelhouse](python-wheelhouse.md) and the `python-runtime` image use those locks.
-The wheel components and the offline parent still use three groups in
-`requirements/py311`. Those locks come from an older script. The new script needs
-`--python`. Do not give it `3.11`: `--check` would always fail there, and a run
-would replace those locks.
+[wheelhouse](python-wheelhouse.md), the `python-runtime` image, the
+[wheel components](tasks/wheel-components.md) and the
+[offline parent](tasks/offline-python-runtime.md) all use those locks.
+Dependabot does not update them. A change of the `core-python`, `rag-light` or
+`security-research-python` lock changes what a receiver installs, so raise the
+version of each component that holds it before the next delivery.
 
 In a `.in` file, write one package name per line, with version limits if you need them.
 The script refuses options, URLs, paths and `@` references, because they could change
@@ -105,7 +105,7 @@ releases without a usable wheel, so a missing wheel is not a reason.
 
 The script fixes the resolver version, the Python patch release and a cutoff date.
 The same inputs give the same bytes, as long as PyPI still offers the same files.
-To refresh them, use a connected Linux x86-64 host with Python 3.11. The script does
+To refresh them, use a connected Linux x86-64 host with Python 3.12. The script does
 not pass proxy or certificate variables to the resolver, so the host must reach PyPI
 directly.
 

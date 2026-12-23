@@ -7,7 +7,7 @@ private because the original fields can appear in the results.
 
 Use the verified Bash array `jobs` from file jobs setup. In a trusted
 development checkout with the reporting environment active, run from
-the checkout root with `jobs=(python3.11 -I -B scripts/file_jobs.py)`.
+the checkout root with `jobs=(python3.12 -I -B scripts/file_jobs.py)`.
 This example uses Bash, `jq` and GNU coreutils.
 
 ## Convert a single report
@@ -147,4 +147,4 @@ Use the summary's `normalized[].output` for each result. A second
 report for the same output slot gets a distinct directory. The file
 command confines all writes to the chosen job directory. It replaces the
 retired `run-result-normalizers` image, which also accepted custom
-output locations. See [MIGRATING-1.0.md](../../MIGRATING-1.0.md).
+output locations. See `MIGRATING-1.0.md` in the source checkout.

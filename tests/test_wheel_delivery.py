@@ -87,7 +87,7 @@ def test_select_then_add_just_rag_and_rollback_without_media(tmp_path, sender):
         assert entry["version"] == 1 and entry["requires"] == {}
         assert entry["sha256"] == all_profiles["component_sha256"][component]
         assert Path(entry["guide"]).read_text(encoding="utf-8").strip()
-        lock = f"requirements/py311/{group}.lock"
+        lock = f"requirements/py312/{group}.lock"
         assert (folder / lock).read_bytes() == (ROOT / lock).read_bytes().replace(b"\r\n", b"\n")
         digest = all_profiles["profile_sha256"][key]
         assert wheel_profile.verify(key, folder / "profile", digest) == digest
