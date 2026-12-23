@@ -8,5 +8,9 @@ Ghidra 12.2, and `record.py` keeps the part of them that `commands/ghidra_reader
 | `cases.jsonl` | `gcc -g -O0 -no-pie cases.c` |
 | `cases-no-types.jsonl` | the same program after `strip --strip-debug` |
 | `big_endian.jsonl` | `clang --target=mips-linux-gnu -O1 -g -fno-inline -ffreestanding -nostdlib -static -mno-abicalls -fuse-ld=lld big_endian.c` |
+| `compiled-gcc.jsonl` | `gcc -g -O2 -fno-inline -fno-builtin -fno-tree-loop-distribute-patterns -ffreestanding -nostdlib -static -fcf-protection=none -no-pie compiled.c` |
+| `compiled-stripped.jsonl` | the same program after `strip -s`, with `*` for `record.py` |
+| `compiled-clang.jsonl` | `clang -g -O2 -fno-inline -fno-builtin -fno-vectorize -ffreestanding -nostdlib -static compiled.c` |
+| `compiled-thumb.jsonl` | the same with `--target=armv7m-none-eabi -fuse-ld=lld -Wl,--entry=_start` |
 
-`cases.c` has one function for each way to reach a field. Every name and value in it is invented.
+`compiled.c` has what an optimizing compiler does with an index, a copy and a loop. `cases.c` has one function for each way to reach a field. Every name and value in it is invented.

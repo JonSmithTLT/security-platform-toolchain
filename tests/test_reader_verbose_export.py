@@ -56,7 +56,7 @@ FUNCTION = {
     "decompiled": {"c": "int main(void)\n{\n  return 0;\n}\n", "signature": "int main(void);", "error": None},
     "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
         {"instruction": "00401010", "base": {"kind": "global"}, "offset": 0x404000, "width": 4, "kind": "read",
-         "steps": [], "certain": True}]},
+         "steps": [], "anchor": 0x404000, "loop": False, "certain": True}]},
 }
 DATA_TYPE = {
     "format": ve.FORMAT, "kind": "data_type", "id": "data_type:/demo/point", "name": "point", "status": "complete",
@@ -79,7 +79,7 @@ GLOBAL = {
     "data_type": {"name": "int", "path": "/int", "size": 4}, "references": [], "namespace": "Global",
     "length_from": "data", "inside": None, "typed": True, "leaf_count": 1, "chunk_ids": ["global_fields:00404000+0-4"],
     "block": {"name": ".data", "initialized": True, "write": True, "execute": False}, "fields_left_out": None,
-    "structs": [], "folded_arrays": [], "bytes_sha256": "a" * 64,
+    "structs": [], "long_arrays": [], "bytes_sha256": "a" * 64,
 }
 GLOBAL_FIELDS = {
     "format": ve.FORMAT, "status": "complete", "global": "global:00404000", "address": "00404000",
@@ -715,7 +715,6 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     env.script.crash_after = 16
     with pytest.raises(ve.ExportError):
         ve.run(args(env))
-    monkeypatch.setattr(ve, "CHECK_BEAT_RECORDS", 1)
     beats = []
     real = ve.finalize
     monkeypatch.setattr(ve, "finalize", lambda *a, **k: real(*a, **{**k, "beat_seconds": 0}))
@@ -728,9 +727,10 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     monkeypatch.setattr(ve, "heartbeat", record_beat)
     ve.run(args(env, resume=True))
     checking = [progress for phase, progress in beats if phase == "checking"]
-    # One beat as checking starts, one per record here, and one at the end.
+    # One beat as checking starts, one per record here, and more while the uses of the globals are joined.
     assert checking[0] == {"checked": 0, "records": None}
-    assert [p["checked"] for p in checking[1:]] == list(range(1, 19)) + [18]
+    assert [p["checked"] for p in checking[1:19]] == list(range(1, 19))
+    assert len(checking) > 19 and {p["checked"] for p in checking[19:]} == {18}
     assert all(p["records"] == 18 for p in checking[1:]) and beats[-1][0] == "finished"
 
 
@@ -920,8 +920,8 @@ def test_the_uses_of_the_globals_are_written_beside_the_records(env):
     assert listed["sha256"] == hashlib.sha256(data).hexdigest() and listed["bytes"] == len(data)
     rows = [json.loads(line) for line in data.splitlines()]
     assert len(rows) == listed["records"] == env.script.items["function"]
-    assert {(row["global"], row["path"], row["access_kind"], row["method"]) for row in rows} == {
-        ("global:00404000", "", "read", "direct")}
+    assert {(row["address"], row["path"], row["access_kind"], row["method"]) for row in rows} == {
+        ("00404000", "", "read", "direct")}
     assert manifest["derived_errors"] == [] and result["derived_errors"] == 0
 
 
@@ -932,7 +932,7 @@ def test_no_uses_without_functions_or_globals(env):
 
 
 def test_the_export_is_complete_when_the_uses_cannot_be_joined(env, monkeypatch):
-    def fail(_self):
+    def fail(_self, _tick):
         raise KeyError("base")
 
     monkeypatch.setattr(ve.global_access.Join, "rows", fail)

@@ -56,11 +56,13 @@
     "steps": {"description": "The bytes between the elements that an index or a loop chooses. Empty if there is none.", "type": "array", "items": {"type": "integer", "minimum": 0}},
     "place": {
       "type": "object",
-      "required": ["kind", "offset", "steps"],
+      "required": ["kind", "offset", "steps", "anchor", "loop"],
       "description": "A base with an offset.",
       "properties": {
         "kind": {"type": "string"},
         "offset": {"type": "integer"},
+        "anchor": {"description": "The offset that an index counts from. Without an index, the offset at first.", "type": "integer"},
+        "loop": {"description": "True if a loop moves the pointer.", "type": "boolean"},
         "steps": {"$ref": "#/definitions/steps"}
       }
     },
@@ -79,11 +81,13 @@
     },
     "access": {
       "type": "object",
-      "required": ["instruction", "base", "offset", "width", "kind", "steps", "certain"],
+      "required": ["instruction", "base", "offset", "width", "kind", "steps", "anchor", "loop", "certain"],
       "properties": {
         "instruction": {"$ref": "#/definitions/address"},
         "base": {"$ref": "#/definitions/base"},
         "offset": {"type": "integer"},
+        "anchor": {"description": "The offset that an index counts from. Without an index, the offset at first.", "type": "integer"},
+        "loop": {"description": "True if a loop moves the pointer.", "type": "boolean"},
         "width": {"type": "integer", "minimum": 1},
         "kind": {"enum": ["read", "write"]},
         "steps": {"$ref": "#/definitions/steps"},
@@ -94,11 +98,13 @@
     },
     "handed": {
       "type": "object",
-      "required": ["instruction", "base", "offset", "steps", "certain", "use", "points_to"],
+      "required": ["instruction", "base", "offset", "steps", "anchor", "loop", "certain", "use", "points_to"],
       "properties": {
         "instruction": {"$ref": "#/definitions/address"},
         "base": {"$ref": "#/definitions/base"},
         "offset": {"type": "integer"},
+        "anchor": {"description": "The offset that an index counts from. Without an index, the offset at first.", "type": "integer"},
+        "loop": {"description": "True if a loop moves the pointer.", "type": "boolean"},
         "steps": {"$ref": "#/definitions/steps"},
         "certain": {"type": "boolean"},
         "use": {"enum": ["passed", "stored", "returned"]},
@@ -132,8 +138,9 @@
       }
     },
     "global": {
-      "required": ["length_from", "inside", "typed", "block", "leaf_count", "chunk_ids", "fields_left_out", "structs", "folded_arrays", "bytes_sha256"],
+      "required": ["length_from", "inside", "typed", "block", "leaf_count", "chunk_ids", "fields_left_out", "structs", "long_arrays", "bytes_sha256"],
       "properties": {
+        "symbol_length": {"description": "What the symbol table says, if it has this global.", "type": ["integer", "null"]},
         "length_from": {"description": "symbol: the symbol table says that the global is longer than the data that Ghidra has there.", "enum": ["data", "symbol"]},
         "inside": {"description": "The longer global that has this data in it.", "$ref": "#/definitions/text"},
         "typed": {"type": "boolean"},
@@ -142,7 +149,7 @@
         "chunk_ids": {"type": "array", "items": {"type": "string"}},
         "fields_left_out": {"$ref": "#/definitions/text"},
         "structs": {"type": "array", "items": {"type": "object", "required": ["path", "offset", "length", "type", "arrays"], "properties": {"path": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "length": {"type": "integer", "minimum": 0}, "type": {"type": "string"}, "arrays": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0}}}}}},
-        "folded_arrays": {"type": "array", "items": {"type": "object", "required": ["path", "offset", "element_length", "elements"], "properties": {"path": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "element_length": {"type": "integer", "minimum": 0}, "elements": {"type": "integer", "minimum": 0}}}},
+        "long_arrays": {"type": "array", "items": {"type": "object", "required": ["path", "offset", "element_length", "elements", "listed"], "properties": {"listed": {"description": "first: only the first element has rows. Every element has the same fields.", "enum": ["all", "first"]}, "path": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "element_length": {"type": "integer", "minimum": 0}, "elements": {"type": "integer", "minimum": 0}}}},
         "bytes_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"}
       }
     },

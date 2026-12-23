@@ -17,6 +17,7 @@ import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.data.AbstractFloatDataType;
 import ghidra.program.model.data.AbstractIntegerDataType;
 import ghidra.program.model.data.Array;
+import ghidra.program.model.data.ArrayDataType;
 import ghidra.program.model.data.BitFieldDataType;
 import ghidra.program.model.data.BooleanDataType;
 import ghidra.program.model.data.BuiltInDataType;
@@ -56,6 +57,7 @@ import ghidra.program.model.symbol.ExternalLocation;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceIterator;
 import ghidra.program.model.symbol.Symbol;
+import ghidra.program.model.symbol.SymbolIterator;
 import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import ghidra.util.task.TaskMonitorAdapter;
@@ -77,6 +79,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -897,6 +900,8 @@ public class SptVerboseExport extends HeadlessScript {
 
     // About this many fields, or this many bytes without a type, go into one record.
     static final int CHUNK_FIELDS = 2000;
+    // A smaller number is not taken for an address, also in a program that starts at address 0.
+    static final long LEAST_ADDRESS = 0x1000;
     static final int CHUNK_BYTES = 65536;
     // Tables that the loader of a program reads. Nobody's code has fields there.
     static final Set<String> LOADER_BLOCKS = Set.of(".dynsym", ".dynstr", ".symtab", ".strtab", ".shstrtab", ".hash",
@@ -909,7 +914,7 @@ public class SptVerboseExport extends HeadlessScript {
         boolean typed;
         long fields;
         final List<Chunk> chunks = new ArrayList<>();
-        final List<Object> folded = new ArrayList<>();
+        final List<Object> longArrays = new ArrayList<>();
     }
 
     static DataType resolve(DataType t) {
@@ -937,15 +942,15 @@ public class SptVerboseExport extends HeadlessScript {
         void leaf(String path, long offset, int length, DataType type, DataTypeComponent bits, long first, long count)
                 throws Exception;
         void union(boolean begin);
-        /** Say how many elements of an array of structs to go through. */
-        default int elements(String path, long offset, Array array) { return array.getNumElements(); }
+        /** Return the first element of an array of structs to go through, and the one to stop before. */
+        default int[] elements(String path, long offset, Array array) { return new int[] {0, array.getNumElements()}; }
     }
 
     // In a longer array of structs without initial values, the first element stands for all of them.
-    static final int MOST_EMPTY_ELEMENTS = 64;
+    static final int LONG_ARRAY = 64;
 
-    boolean folds(MemoryBlock block, Array array) {
-        return !block.isInitialized() && array.getNumElements() > MOST_EMPTY_ELEMENTS;
+    static boolean folds(MemoryBlock block, Array array) {
+        return !block.isInitialized() && array.getNumElements() > LONG_ARRAY;
     }
 
     static void walk(String path, long offset, DataType type, DataTypeComponent component, Leaves to) throws Exception {
@@ -962,7 +967,7 @@ public class SptVerboseExport extends HeadlessScript {
                 to.union(true);
             }
             for (DataTypeComponent c : ((Composite) t).getDefinedComponents()) {
-                String name = c.getFieldName() == null ? c.getDefaultFieldName() : c.getFieldName();
+                String name = name(c);
                 if (c.getLength() > 0) {
                     walk(path.isEmpty() ? name : path + "." + name, offset + c.getOffset(), c.getDataType(), c, to);
                 }
@@ -978,8 +983,8 @@ public class SptVerboseExport extends HeadlessScript {
             int size = array.getElementLength();
             if (element instanceof Composite || element instanceof Array) {
                 if (to.enter(offset, t.getLength())) {
-                    int count = to.elements(path, offset, array);
-                    for (int i = 0; i < count; i++) {
+                    int[] range = to.elements(path, offset, array);
+                    for (int i = range[0]; i < range[1]; i++) {
                         walk(path + "[" + i + "]", offset + (long) i * size, array.getDataType(), null, to);
                     }
                 }
@@ -1005,6 +1010,12 @@ public class SptVerboseExport extends HeadlessScript {
         return new int[] {skipped, (first % 8 + size + 7) / 8, first % 8, size};
     }
 
+    static byte[] whole(MemoryBlock block) throws Exception {
+        byte[] bytes = new byte[(int) Math.min(Integer.MAX_VALUE - 16, block.getSize())];
+        int got = block.getBytes(block.getStart(), bytes);
+        return Arrays.copyOf(bytes, Math.max(0, got));
+    }
+
     /** Return the size that the symbol table of an ELF program gives each variable. Ghidra does not use it for data. */
     TreeMap<Address, Long> symbolSizes() throws Exception {
         TreeMap<Address, Long> sizes = new TreeMap<>();
@@ -1014,13 +1025,22 @@ public class SptVerboseExport extends HeadlessScript {
         boolean wide = currentProgram.getDefaultPointerSize() == 8;
         Long original = ElfLoader.getElfOriginalImageBase(currentProgram);
         long moved = original == null ? 0 : currentProgram.getImageBase().getOffset() - original;
+        String kind = currentProgram.getOptions(Program.PROGRAM_INFO).getString("ELF File Type", "");
+        boolean relocatable = kind.toLowerCase().startsWith("reloc");
         int entry = wide ? 24 : 16;
         for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
             if (!Set.of(".symtab", ".dynsym").contains(block.getName()) || !block.isInitialized()) {
                 continue;
             }
-            byte[] bytes = new byte[(int) Math.min(Integer.MAX_VALUE - 16, block.getSize())];
-            int got = block.getBytes(block.getStart(), bytes);
+            byte[] bytes = whole(block);
+            int got = bytes.length;
+            byte[] names = null;
+            for (MemoryBlock other : currentProgram.getMemory().getBlocks()) {
+                String wanted = block.getName().equals(".symtab") ? ".strtab" : ".dynstr";
+                if (other.isInitialized() && other.getName().equals(wanted)) {
+                    names = whole(other);
+                }
+            }
             for (int i = 0; i + entry <= got; i += entry) {
                 long value = number(bytes, i + (wide ? 8 : 4), wide ? 8 : 4, false).longValue();
                 long size = number(bytes, i + (wide ? 16 : 8), wide ? 8 : 4, false).longValue();
@@ -1029,11 +1049,36 @@ public class SptVerboseExport extends HeadlessScript {
                 if (type != 1 || section == 0 || size <= 0 || size > Integer.MAX_VALUE) {
                     continue;
                 }
-                Address at;
-                try {
-                    at = currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(value + moved);
-                } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
-                    continue;
+                Address at = null;
+                if (relocatable) {
+                    // The value counts from the start of the section. Only the name says where Ghidra put it.
+                    int name = number(bytes, i, 4, false).intValue();
+                    int end = name;
+                    while (names != null && end >= 0 && end < names.length && names[end] != 0) {
+                        end++;
+                    }
+                    SymbolIterator same = end <= name ? null : currentProgram.getSymbolTable()
+                            .getSymbols(new String(names, name, end - name, StandardCharsets.UTF_8));
+                    while (same != null && same.hasNext()) {
+                        Symbol symbol = same.next();
+                        if (symbol.getAddress().isMemoryAddress() && !symbol.isExternal()) {
+                            if (at != null && !at.equals(symbol.getAddress())) {
+                                // Two variables have this name.
+                                at = null;
+                                break;
+                            }
+                            at = symbol.getAddress();
+                        }
+                    }
+                    if (at == null) {
+                        continue;
+                    }
+                } else {
+                    try {
+                        at = currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(value + moved);
+                    } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
+                        continue;
+                    }
                 }
                 MemoryBlock home = currentProgram.getMemory().getBlock(at);
                 // A label shows that Ghidra put this symbol at the same place.
@@ -1047,6 +1092,7 @@ public class SptVerboseExport extends HeadlessScript {
     }
 
     TreeMap<Address, Data> allGlobals;
+    TreeMap<Address, Long> symbolLengths = new TreeMap<>();
     // The globals without a type that their symbol makes longer than what Ghidra has there.
     final TreeMap<Address, Long> extents = new TreeMap<>();
 
@@ -1055,21 +1101,76 @@ public class SptVerboseExport extends HeadlessScript {
         if (allGlobals == null) {
             TreeMap<Address, Data> all = new TreeMap<>();
             for (Data data : listing.getDefinedData(true)) {
-                if (!data.hasStringValue()) {
+                // An array of characters is a variable. A string without a type of its own is text of the code.
+                if (!data.hasStringValue() || resolve(data.getDataType()) instanceof Array) {
                     all.put(data.getAddress(), data);
                 }
             }
-            for (Map.Entry<Address, Long> one : symbolSizes().entrySet()) {
+            symbolLengths = symbolSizes();
+            for (Map.Entry<Address, Long> one : symbolLengths.entrySet()) {
                 Data data = listing.getDataAt(one.getKey());
-                if (data != null && data.getLength() < one.getValue()
-                        && (data.hasStringValue() || isUndefined(data.getDataType()) || isScalar(data.getDataType()))) {
+                if (data == null || data.getLength() > one.getValue()) {
+                    continue;
+                }
+                boolean string = data.hasStringValue() && !(resolve(data.getDataType()) instanceof Array);
+                if (string || data.getLength() < one.getValue() && (isUndefined(data.getDataType())
+                        || isScalar(data.getDataType()) || flexible(data.getDataType()) != null)) {
                     all.put(one.getKey(), data);
                     extents.put(one.getKey(), one.getValue());
+                }
+            }
+            Address longer = null;
+            Address end = null;
+            for (Data data : all.values()) {
+                Address at = data.getAddress();
+                if (longer != null && at.getAddressSpace().equals(longer.getAddressSpace()) && at.compareTo(end) <= 0) {
+                    outer.put(at, longer);
+                } else {
+                    longer = at;
+                    end = at.add(Math.max(1, extents.getOrDefault(at, (long) data.getLength())) - 1);
                 }
             }
             allGlobals = all;
         }
         return allGlobals.values();
+    }
+
+    /** Return the array without a length at the end of a struct, or null. */
+    static DataTypeComponent flexible(DataType type) {
+        DataType t = resolve(type);
+        DataTypeComponent last = null;
+        if (t instanceof Structure) {
+            for (DataTypeComponent c : ((Structure) t).getDefinedComponents()) {
+                last = c;
+            }
+        }
+        return last != null && last.getLength() == 0 && !last.isBitFieldComponent()
+                && resolve(last.getDataType()) instanceof Array ? last : null;
+    }
+
+    /** Return the type of the array at the end of a global, with as many elements as the global has room for. */
+    ArrayDataType tail(Data data) {
+        DataTypeComponent last = flexible(data.getDataType());
+        if (last == null) {
+            return null;
+        }
+        Array array = (Array) resolve(last.getDataType());
+        long count = (extent(data) - last.getOffset()) / Math.max(1, array.getElementLength());
+        return count < 1 ? null : new ArrayDataType(array.getDataType(), (int) count, array.getElementLength());
+    }
+
+    static String name(DataTypeComponent c) {
+        return c.getFieldName() == null ? c.getDefaultFieldName() : c.getFieldName();
+    }
+
+    /** Go through all fields of a global. */
+    void walk(Data data, Leaves to) throws Exception {
+        walk("", 0, data.getDataType(), null, to);
+        ArrayDataType tail = tail(data);
+        if (tail != null) {
+            DataTypeComponent last = flexible(data.getDataType());
+            walk(name(last), last.getOffset(), tail, null, to);
+        }
     }
 
     static boolean isScalar(DataType type) {
@@ -1081,11 +1182,12 @@ public class SptVerboseExport extends HeadlessScript {
         return extents.getOrDefault(data.getAddress(), (long) data.getLength());
     }
 
+    // For each global that starts in a longer one: the longer one.
+    final Map<Address, Address> outer = new HashMap<>();
+
     /** Return the longer global that has this one in it, or null. */
     Address inside(Data data) {
-        Map.Entry<Address, Long> before = extents.lowerEntry(data.getAddress());
-        return before != null && data.getAddress().getAddressSpace().equals(before.getKey().getAddressSpace())
-                && data.getAddress().subtract(before.getKey()) < before.getValue() ? before.getKey() : null;
+        return outer.get(data.getAddress());
     }
 
     // The last answer of plan(). The records of one global follow each other.
@@ -1115,7 +1217,7 @@ public class SptVerboseExport extends HeadlessScript {
             plan.without = "loader_table";
             return plan;
         }
-        if (data.getLength() < type.getLength() || length > data.getLength()) {
+        if (data.getLength() < type.getLength() || length > data.getLength() && tail(data) == null) {
             // The program or other data ends inside of it, or it is the first number of a longer global.
             plan.typed = false;
         }
@@ -1129,22 +1231,31 @@ public class SptVerboseExport extends HeadlessScript {
         long[] state = {0, 0, 0, 0};
         List<Long> cuts = new ArrayList<>();
         Set<String> union = new TreeSet<>();
-        walk("", 0, data.getDataType(), null, new Leaves() {
+        walk(data, new Leaves() {
+            final List<long[]> arrays = new ArrayList<>();
             int inside;
             long bytes;
 
             public boolean enter(long offset, long length) { return true; }
-            public int elements(String path, long offset, Array array) {
-                if (!folds(block, array)) {
-                    return array.getNumElements();
+            public int[] elements(String path, long offset, Array array) {
+                boolean first = folds(block, array);
+                boolean known = false;
+                for (long[] one : arrays) {
+                    known |= offset >= one[0] + one[1] && offset < one[2];
                 }
-                Map<String, Object> item = new TreeMap<>();
-                item.put("path", path);
-                item.put("offset", offset);
-                item.put("element_length", array.getElementLength());
-                item.put("elements", array.getNumElements());
-                plan.folded.add(item);
-                return 1;
+                if (array.getNumElements() > LONG_ARRAY && !known
+                        && resolve(array.getDataType()) instanceof Composite) {
+                    // Every element has the same fields. In a later element this is known already.
+                    arrays.add(new long[] {offset, array.getElementLength(), offset + array.getLength()});
+                    Map<String, Object> item = new TreeMap<>();
+                    item.put("path", path);
+                    item.put("offset", offset);
+                    item.put("element_length", array.getElementLength());
+                    item.put("elements", array.getNumElements());
+                    item.put("listed", first ? "first" : "all");
+                    plan.longArrays.add(item);
+                }
+                return new int[] {0, first ? 1 : array.getNumElements()};
             }
             public void union(boolean begin) {
                 inside += begin ? 1 : -1;
@@ -1175,7 +1286,7 @@ public class SptVerboseExport extends HeadlessScript {
         });
         plan.fields = state[0];
         long start = 0;
-        cuts.add((long) data.getLength());
+        cuts.add(length);
         for (long end : cuts) {
             plan.chunks.add(new Chunk(at, start, end));
             start = end;
@@ -1211,7 +1322,7 @@ public class SptVerboseExport extends HeadlessScript {
             item.put("arrays", dims);
             to.add(item);
             for (DataTypeComponent c : ((Composite) t).getDefinedComponents()) {
-                String name = c.getFieldName() == null ? c.getDefaultFieldName() : c.getFieldName();
+                String name = name(c);
                 if (!c.isBitFieldComponent() && c.getLength() > 0) {
                     structs(path.isEmpty() ? name : path + "." + name, offset + c.getOffset(), c.getDataType(), dims,
                             to);
@@ -1230,18 +1341,24 @@ public class SptVerboseExport extends HeadlessScript {
         in.put("execute", block != null && block.isExecute());
         r.put("block", in);
         r.put("length", extent(d));
+        Long symbolLength = symbolLengths.get(d.getAddress());
+        r.put("symbol_length", symbolLength);
         r.put("length_from", extents.containsKey(d.getAddress()) ? "symbol" : "data");
-        Address outer = inside(d);
-        r.put("inside", outer == null ? null : "global:" + outer);
+        Address around = inside(d);
+        r.put("inside", around == null ? null : "global:" + around);
         r.put("typed", plan.typed);
         r.put("leaf_count", plan.typed ? (Object) plan.fields : null);
         r.put("fields_left_out", plan.without);
         List<Object> structs = new ArrayList<>();
         if (plan.typed) {
             structs("", 0, d.getDataType(), List.of(), structs);
+            if (tail(d) != null) {
+                DataTypeComponent last = flexible(d.getDataType());
+                structs(name(last), last.getOffset(), tail(d), List.of(), structs);
+            }
         }
         r.put("structs", structs);
-        r.put("folded_arrays", plan.folded);
+        r.put("long_arrays", plan.longArrays);
         List<Object> ids = new ArrayList<>();
         for (Chunk chunk : plan.chunks) {
             ids.add(chunk.id());
@@ -1277,15 +1394,18 @@ public class SptVerboseExport extends HeadlessScript {
         r.put("typed", plan.typed);
         LinkedHashMap<String, Map<String, Object>> rows = new LinkedHashMap<>();
         if (plan.typed) {
-            walk("", 0, data.getDataType(), null, new Leaves() {
+            walk(data, new Leaves() {
                 int count;
 
                 public boolean enter(long offset, long length) {
                     return offset < chunk.end && offset + length > chunk.start;
                 }
                 public void union(boolean begin) { }
-                public int elements(String path, long offset, Array array) {
-                    return folds(block, array) ? 1 : array.getNumElements();
+                public int[] elements(String path, long offset, Array array) {
+                    int size = Math.max(1, array.getElementLength());
+                    int count = folds(block, array) ? 1 : array.getNumElements();
+                    return new int[] {(int) Math.max(0, Math.min(count, (chunk.start - offset) / size)),
+                        (int) Math.max(0, Math.min(count, (chunk.end - offset + size - 1) / size))};
                 }
                 public void leaf(String path, long offset, int length, DataType t, DataTypeComponent c, long first,
                         long number) throws Exception {
@@ -1336,8 +1456,9 @@ public class SptVerboseExport extends HeadlessScript {
             List<Object> pointers = new ArrayList<>();
             int size = currentProgram.getDefaultPointerSize();
             for (int i = (int) (-chunk.start & (size - 1)); i + size <= got; i += size) {
-                Map<String, Object> target = pointer(number(bytes, i, size, false).longValue());
-                if (target.size() > 1) {
+                long value = number(bytes, i, size, false).longValue();
+                Map<String, Object> target = pointer(value, false);
+                if (target.containsKey("block") && (value < 0 || value >= LEAST_ADDRESS)) {
                     target.put("offset", chunk.start + i);
                     pointers.add(target);
                 }
@@ -1443,7 +1564,7 @@ public class SptVerboseExport extends HeadlessScript {
 
     Object scalar(byte[] bytes, int from, int size, DataType t) {
         if (t instanceof Pointer) {
-            return pointer(number(bytes, from, size, false).longValue());
+            return pointer(number(bytes, from, size, false).longValue(), fieldClass(t).equals("str"));
         }
         if (t instanceof ghidra.program.model.data.Enum) {
             ghidra.program.model.data.Enum e = (ghidra.program.model.data.Enum) t;
@@ -1466,8 +1587,44 @@ public class SptVerboseExport extends HeadlessScript {
         return hex(Arrays.copyOfRange(bytes, from, from + size));
     }
 
+    /** Return the function at an address. The lowest bit of an Arm or MIPS pointer can choose the instruction set. */
+    Function function(Address at) {
+        Function f = currentProgram.getFunctionManager().getFunctionAt(at);
+        String processor = currentProgram.getLanguage().getProcessor().toString();
+        if (f == null && (at.getOffset() & 1) == 1 && Set.of("ARM", "MIPS").contains(processor.toUpperCase())) {
+            f = currentProgram.getFunctionManager().getFunctionAt(at.subtract(1));
+        }
+        return f;
+    }
+
+    /** Return the text that ends with a zero byte at an address, or null if this is not text. */
+    String text(Address at) {
+        byte[] bytes = new byte[4096];
+        int got;
+        try {
+            got = currentProgram.getMemory().getBytes(at, bytes);
+        } catch (ghidra.program.model.mem.MemoryAccessException none) {
+            return null;
+        }
+        int end = 0;
+        while (end < got && bytes[end] != 0) {
+            if ((bytes[end] & 0xff) < 32 && !(bytes[end] >= 7 && bytes[end] <= 13) && bytes[end] != 27) {
+                return null;
+            }
+            end++;
+        }
+        if (end == got) {
+            return null;
+        }
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes, 0, end)).toString();
+        } catch (java.nio.charset.CharacterCodingException other) {
+            return null;
+        }
+    }
+
     /** Return a pointer with what it points to, if that is in the program. */
-    Map<String, Object> pointer(long number) {
+    Map<String, Object> pointer(long number, boolean text) {
         Map<String, Object> item = new TreeMap<>();
         Address to;
         try {
@@ -1481,19 +1638,31 @@ public class SptVerboseExport extends HeadlessScript {
         if (block == null || !block.isLoaded()) {
             return item;
         }
-        Function f = currentProgram.getFunctionManager().getFunctionAt(to);
+        item.put("block", block.getName());
+        Function f = function(to);
         if (f != null) {
             item.put("function", f.getName());
+            if (!f.getEntryPoint().equals(to)) {
+                item.put("function_address", f.getEntryPoint().toString());
+            }
             return item;
+        }
+        if (text) {
+            // Ghidra does not make a string of each short one.
+            String found = text(to);
+            if (found != null) {
+                item.put("string", found);
+                return item;
+            }
         }
         Data data = listing.getDefinedDataContaining(to);
         if (data == null) {
             return item;
         }
         long offset = to.subtract(data.getAddress());
-        Object text = data.hasStringValue() ? data.getValue() : null;
-        if (text != null) {
-            String all = String.valueOf(text);
+        Object string = data.hasStringValue() ? data.getValue() : null;
+        if (string != null) {
+            String all = String.valueOf(string);
             // The compiler can store a string as the end of a longer one.
             if (offset == 0 || data.getDataType().getName().equals("string") && offset <= all.length()) {
                 item.put("string", all.substring((int) offset));
@@ -1521,10 +1690,19 @@ public class SptVerboseExport extends HeadlessScript {
         // The struct that the program says is there, and where it starts, counted from the base.
         final DataType type;
         final long typeOffset;
+        // The offset that the index counts from, or without an index the offset that this place was made with.
+        // The compiler and the decompiler can add a constant to the index, so the sum can be in another object.
+        final long anchor;
+        // True if a loop moves the pointer itself.
+        boolean loop;
 
-        Place(String base, Object of, long offset, Set<Long> steps, DataType type, long typeOffset) {
+        Place(String base, Object of, long offset, Set<Long> steps, DataType type, long typeOffset, long anchor) {
             this.base = base; this.of = of; this.offset = offset; this.steps = steps;
-            this.type = type; this.typeOffset = typeOffset;
+            this.type = type; this.typeOffset = typeOffset; this.anchor = anchor;
+        }
+
+        static Place at(String base, Object of, long offset) {
+            return new Place(base, of, offset, Set.of(), null, 0, offset);
         }
 
         Place move(long by, Set<Long> more) {
@@ -1533,15 +1711,32 @@ public class SptVerboseExport extends HeadlessScript {
                 all = new TreeSet<>(steps);
                 all.addAll(more);
             }
-            return new Place(base, of, offset + by, all, type, typeOffset);
+            return like(new Place(base, of, offset + by, all, type, typeOffset,
+                    steps.isEmpty() && !more.isEmpty() ? offset : anchor));
+        }
+
+        Place like(Place made) {
+            made.loop = loop;
+            return made;
         }
 
         Place typed(DataType t) {
-            return t == null || type != null ? this : new Place(base, of, offset, steps, t, offset);
+            return t == null || type != null ? this
+                    : like(new Place(base, of, offset, steps, t, offset, anchor));
         }
 
         String key() {
-            return base + "\t" + (of instanceof Place ? ((Place) of).key() : String.valueOf(of)) + "\t" + offset;
+            return base + "\t" + (of instanceof Place ? ((Place) of).key() : String.valueOf(of)) + "\t" + offset + "\t"
+                    + steps;
+        }
+
+        /** Add the offset, and what an index does to it, to a record. */
+        Map<String, Object> position(Map<String, Object> item) {
+            item.put("offset", offset);
+            item.put("steps", steps);
+            item.put("anchor", anchor);
+            item.put("loop", loop);
+            return item;
         }
 
         Map<String, Object> record() {
@@ -1550,10 +1745,7 @@ public class SptVerboseExport extends HeadlessScript {
             if (base.equals("parameter")) item.put("index", of);
             if (base.equals("result")) item.put("function", of);
             if (base.equals("loaded") && of != null) {
-                Map<String, Object> from = ((Place) of).record();
-                from.put("offset", ((Place) of).offset);
-                from.put("steps", ((Place) of).steps);
-                item.put("from", from);
+                item.put("from", ((Place) of).position(((Place) of).record()));
             }
             if (type != null && !base.equals("global")) {
                 item.put("type", type.getPathName());
@@ -1567,7 +1759,9 @@ public class SptVerboseExport extends HeadlessScript {
     final class Memory {
         static final int PLACES = 8;
         static final int DEPTH = 400;
-        static final long STEPS = 5_000_000;
+        // The most work for one value. A loop with many pointers in it can need far more than this.
+        static final long STEPS = 50_000;
+        static final long ALL_STEPS = 20_000_000;
         final HighFunction high;
         final TaskMonitor monitor;
         final Map<Varnode, List<Place>> known = new HashMap<>();
@@ -1578,6 +1772,9 @@ public class SptVerboseExport extends HeadlessScript {
         final Varnode stackPointer;
         long steps;
         long unknown;
+        long spent;
+        // True if the value at hand needed too much work, and if any value did.
+        boolean over;
         boolean cut;
 
         Memory(HighFunction high, TaskMonitor monitor) {
@@ -1613,6 +1810,11 @@ public class SptVerboseExport extends HeadlessScript {
                 // The decompiler adds these where a function returns. They change nothing.
                 return;
             }
+            if (code == PcodeOp.PIECE && within(op.getInput(0), out) && within(op.getInput(1), out)
+                    || code == PcodeOp.SUBPIECE && within(out, op.getInput(0))) {
+                // The parts of one variable, as one value or apart. The parts have their own reads and writes.
+                return;
+            }
             for (int i = 0; i < op.getNumInputs(); i++) {
                 Varnode in = op.getInput(i);
                 if (i == 0 && (code == PcodeOp.CALL || code == PcodeOp.BRANCH || code == PcodeOp.CBRANCH)
@@ -1625,7 +1827,7 @@ public class SptVerboseExport extends HeadlessScript {
                         write(in.getDef() == null ? op : in.getDef(), out, in);
                     }
                 } else if (global(in)) {
-                    Place place = new Place("global", null, in.getOffset(), Set.of(), null, 0);
+                    Place place = Place.at("global", null, in.getOffset());
                     access(op, place, in.getSize(), "read", true, null, used(op, in, List.of(place), 0));
                 }
             }
@@ -1659,13 +1861,19 @@ public class SptVerboseExport extends HeadlessScript {
             }
         }
 
+        /** True if one part of the program's memory is inside of another. */
+        boolean within(Varnode part, Varnode whole) {
+            return global(part) && global(whole) && part.getOffset() >= whole.getOffset()
+                    && part.getOffset() + part.getSize() <= whole.getOffset() + whole.getSize();
+        }
+
         boolean global(Varnode v) {
             return v != null && v.isAddress() && v.getAddress().getAddressSpace()
                     .equals(currentProgram.getAddressFactory().getDefaultAddressSpace());
         }
 
         void write(PcodeOp op, Varnode to, Varnode value) throws CancelledException {
-            Place place = new Place("global", null, to.getOffset(), Set.of(), null, 0);
+            Place place = Place.at("global", null, to.getOffset());
             access(op, place, to.getSize(), "write", true, value, changed(value, List.of(place), 0));
             handed(op, value, "stored", null, 0, List.of(place));
         }
@@ -1679,6 +1887,9 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         void access(PcodeOp op, Place p, int width, String kind, boolean certain, Varnode value, long bits) {
+            if (p.base.equals("number") && inData(p.offset)) {
+                p = Place.at("global", null, p.offset);
+            }
             if (p.base.equals("stack") || p.base.equals("number")) {
                 return;
             }
@@ -1693,10 +1904,9 @@ public class SptVerboseExport extends HeadlessScript {
             String site = op.getSeqnum().getTarget().toString();
             row.put("instruction", site);
             row.put("base", p.record());
-            row.put("offset", p.offset);
+            p.position(row);
             row.put("width", width);
             row.put("kind", kind);
-            row.put("steps", p.steps);
             row.put("certain", certain);
             if (value != null && value.isConstant()) {
                 row.put("stored_value", new Raw(Long.toUnsignedString(value.getOffset())));
@@ -1714,7 +1924,7 @@ public class SptVerboseExport extends HeadlessScript {
             for (Place p : places) {
                 boolean number = p.base.equals("number");
                 DataType at = pointed(value);
-                if (number && !inData(p.offset) || p.base.equals("stack")
+                if (number && !inData(p.offset) && !isFunction(p.offset) || p.base.equals("stack")
                         || Set.of("unknown", "computed").contains(p.base) && struct(value) == null) {
                     continue;
                 }
@@ -1722,8 +1932,7 @@ public class SptVerboseExport extends HeadlessScript {
                 row.put("instruction", op.getSeqnum().getTarget().toString());
                 row.put("use", use);
                 row.put("base", number ? Map.of("kind", "global") : p.record());
-                row.put("offset", p.offset);
-                row.put("steps", p.steps);
+                p.position(row);
                 row.put("certain", places.size() == 1);
                 row.put("points_to", at == null ? null : type(at));
                 if (use.equals("passed")) {
@@ -1742,10 +1951,7 @@ public class SptVerboseExport extends HeadlessScript {
                     List<Object> stored = new ArrayList<>();
                     for (Place one : to) {
                         if (!one.base.equals("stack") && !one.base.equals("unknown") && !one.base.equals("number")) {
-                            Map<String, Object> item = one.record();
-                            item.put("offset", one.offset);
-                            item.put("steps", one.steps);
-                            stored.add(item);
+                            stored.add(one.position(one.record()));
                         }
                     }
                     row.put("to", stored);
@@ -1927,6 +2133,25 @@ public class SptVerboseExport extends HeadlessScript {
             }
         }
 
+        /** True if the program's data starts soon after this address. */
+        boolean beforeData(long number) {
+            for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
+                long gap = block.getStart().getOffset() - number;
+                if (gap > 0 && gap <= 0x1000 && inData(block.getStart().getOffset())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        boolean isFunction(long number) {
+            try {
+                return function(currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(number)) != null;
+            } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
+                return false;
+            }
+        }
+
         /** The type that a pointer points to, or null. */
         DataType pointed(Varnode v) {
             DataType t = v.getHigh() == null ? null : resolve(v.getHigh().getDataType());
@@ -1943,7 +2168,7 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         List<Place> root(String base, Object of, Varnode v) {
-            return List.of(new Place(base, of, 0, Set.of(), null, 0).typed(struct(v)));
+            return List.of(Place.at(base, of, 0).typed(struct(v)));
         }
 
         List<Place> moved(List<Place> places, long by, Set<Long> steps) {
@@ -1954,22 +2179,100 @@ public class SptVerboseExport extends HeadlessScript {
             return result;
         }
 
-        /** Where this value can point at. A value of a loop comes back as the base "loop". */
+        /** Where this value can point at. */
         List<Place> places(Varnode v, int depth) throws CancelledException {
+            if (depth > 0) {
+                return find(v, depth);
+            }
+            // This can be called in the middle of another value.
+            long outer = spent;
+            boolean outerOver = over;
+            over = false;
+            Set<Varnode> outerOpen = new HashSet<>(open);
+            open.clear();
+            spent = 0;
+            List<Place> places = find(v, 0);
+            if (over) {
+                places = reach(v);
+                known.put(v, places);
+            }
+            open.clear();
+            open.addAll(outerOpen);
+            spent = outer;
+            over = outerOver;
+            return places;
+        }
+
+        /** Go through everything that a value comes from once. This finds the bases, but not each offset. */
+        List<Place> reach(Varnode from) throws CancelledException {
+            Map<String, Place> found = new LinkedHashMap<>();
+            Set<Varnode> seen = new HashSet<>(List.of(from));
+            java.util.ArrayDeque<Object[]> queue = new java.util.ArrayDeque<>();
+            queue.add(new Object[] {from, 0L, new TreeSet<Long>()});
+            while (!queue.isEmpty()) {
+                Object[] item = queue.remove();
+                Varnode v = (Varnode) item[0];
+                long offset = (Long) item[1];
+                @SuppressWarnings("unchecked")
+                Set<Long> by = (Set<Long>) item[2];
+                if (++steps % 256 == 0) {
+                    check(monitor);
+                }
+                PcodeOp op = v.getDef();
+                int code = op == null || global(v) && op.getOpcode() == PcodeOp.INDIRECT ? -1 : op.getOpcode();
+                List<Varnode> next = new ArrayList<>();
+                if (Set.of(PcodeOp.COPY, PcodeOp.CAST, PcodeOp.INDIRECT).contains(code)) {
+                    next.add(op.getInput(0));
+                } else if (code == PcodeOp.MULTIEQUAL) {
+                    next.addAll(List.of(op.getInputs()));
+                } else if ((code == PcodeOp.PTRSUB || code == PcodeOp.INT_ADD) && op.getInput(1).isConstant()
+                        && !op.getInput(0).isConstant()) {
+                    offset += op.getInput(1).getOffset();
+                    next.add(op.getInput(0));
+                } else if (code == PcodeOp.PTRADD) {
+                    by = new TreeSet<>(by);
+                    offset += index(op.getInput(1), op.getInput(2).getOffset(), 0, by, new ArrayList<>());
+                    next.add(op.getInput(0));
+                } else {
+                    // A base, or a sum of two values. What it is made of has its own limit.
+                    List<Place> base = code == PcodeOp.LOAD ? root(struct(v) == null ? "unknown" : "loaded", null, v)
+                            : v.isConstant() || code == -1 || code == PcodeOp.CALL || code == PcodeOp.PTRSUB
+                            ? make(v, DEPTH) : root("unknown", null, v);
+                    for (Place p : base) {
+                        Place moved = p.move(offset, by);
+                        if (!(p.base.equals("number") && p.offset == 0)) {
+                            found.putIfAbsent(moved.key(), moved);
+                        }
+                    }
+                }
+                for (Varnode one : next) {
+                    if (seen.add(one)) {
+                        queue.add(new Object[] {one, offset, by});
+                    }
+                }
+            }
+            return found.isEmpty() || found.size() > PLACES ? root("unknown", null, from)
+                    : new ArrayList<>(found.values());
+        }
+
+        /** The same as places(). A value of a loop comes back as the base "loop". */
+        List<Place> find(Varnode v, int depth) throws CancelledException {
             if (v.isConstant()) {
-                return List.of(new Place("number", null, v.getOffset(), Set.of(), null, 0));
+                return List.of(Place.at("number", null, v.getOffset()));
             }
             List<Place> found = known.get(v);
             if (found != null) {
                 return found;
             }
             if (open.contains(v)) {
-                return List.of(new Place("loop", v, 0, Set.of(), null, 0));
+                return List.of(Place.at("loop", v, 0));
             }
-            if (depth > DEPTH || steps > STEPS) {
+            if (depth > DEPTH || spent > STEPS || steps > ALL_STEPS) {
                 cut = true;
+                over = true;
                 return root("unknown", null, v);
             }
+            spent++;
             if (++steps % 256 == 0) {
                 check(monitor);
             }
@@ -1994,6 +2297,7 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 inLoop |= p.base.equals("loop");
                 Place one = p.typed(struct).move(0, moves);
+                one.loop |= !moves.isEmpty();
                 if (seen.add(one.key())) {
                     places.add(one);
                 }
@@ -2003,17 +2307,20 @@ public class SptVerboseExport extends HeadlessScript {
                 places = root("unknown", null, v);
                 inLoop = false;
             }
-            if (!inLoop) {
+            if (!inLoop && !over) {
                 known.put(v, places);
             }
             return places;
         }
 
         List<Place> make(Varnode v, int depth) throws CancelledException {
+            if (v.isConstant()) {
+                return List.of(Place.at("number", null, v.getOffset()));
+            }
             PcodeOp op = v.getDef();
             if (op == null) {
                 if (global(v)) {
-                    return root("loaded", new Place("global", null, v.getOffset(), Set.of(), null, 0), v);
+                    return root("loaded", Place.at("global", null, v.getOffset()), v);
                 }
                 if (stackPointer != null && v.getAddress().equals(stackPointer.getAddress())) {
                     return root("stack", null, v);
@@ -2032,7 +2339,7 @@ public class SptVerboseExport extends HeadlessScript {
                 case PcodeOp.INDIRECT:
                     if (global(v)) {
                         // A call can have changed it.
-                        return root("loaded", new Place("global", null, v.getOffset(), Set.of(), null, 0), v);
+                        return root("loaded", Place.at("global", null, v.getOffset()), v);
                     }
                     return places(op.getInput(0), depth + 1);
                 case PcodeOp.MULTIEQUAL: {
@@ -2050,7 +2357,7 @@ public class SptVerboseExport extends HeadlessScript {
                 case PcodeOp.PTRSUB: {
                     Varnode base = op.getInput(0);
                     if (base.isConstant() && base.getOffset() == 0) {
-                        return List.of(new Place("global", null, op.getInput(1).getOffset(), Set.of(), null, 0));
+                        return List.of(Place.at("global", null, op.getInput(1).getOffset()));
                     }
                     return moved(places(base, depth + 1), op.getInput(1).getOffset(), Set.of());
                 }
@@ -2063,7 +2370,26 @@ public class SptVerboseExport extends HeadlessScript {
                     Varnode b = op.getInput(1);
                     boolean minus = op.getOpcode() == PcodeOp.INT_SUB;
                     if (b.isConstant()) {
-                        return moved(places(a, depth + 1), minus ? -b.getOffset() : b.getOffset(), Set.of());
+                        List<Place> from = places(a, depth + 1);
+                        // An index plus the address of a global, which the decompiler shows as a plain number.
+                        if (!minus && b.getOffset() >= LEAST_ADDRESS && weight(from) == 0 && pointed(a) == null) {
+                            Set<Long> by = new TreeSet<>();
+                            index(a, 1, 0, by, new ArrayList<>());
+                            long step = by.isEmpty() ? 0 : Collections.min(by);
+                            if (inData(b.getOffset())) {
+                                return indexed(List.of(Place.at("global", null, b.getOffset())), a, 1);
+                            }
+                            if (step > 1 && inData(b.getOffset() + step)) {
+                                // For list[i - 1] the sum can start before the list, where the program has nothing.
+                                return moved(indexed(List.of(Place.at("global", null, b.getOffset() + step)), a, 1),
+                                        -step, Set.of());
+                            }
+                            if (step > 1 && beforeData(b.getOffset())) {
+                                // For list[c - 'a'] it starts further before. A reference can still say which list.
+                                return indexed(List.of(Place.at("global", null, b.getOffset())), a, 1);
+                            }
+                        }
+                        return moved(from, minus ? -b.getOffset() : b.getOffset(), Set.of());
                     }
                     if (minus) {
                         return indexed(places(a, depth + 1), b, -1);
@@ -2097,7 +2423,7 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         /** Add how far apart the elements are that an index chooses, and return what is added to all of them. */
-        long index(Varnode v, long factor, int depth, Set<Long> steps) {
+        long index(Varnode v, long factor, int depth, Set<Long> steps, List<Long> choices) {
             if (v.isConstant()) {
                 int unused = 64 - 8 * Math.min(8, v.getSize());
                 return factor * (v.getOffset() << unused >> unused);
@@ -2109,31 +2435,73 @@ public class SptVerboseExport extends HeadlessScript {
                 case PcodeOp.CAST:
                 case PcodeOp.INT_SEXT:
                 case PcodeOp.INT_ZEXT:
-                    return index(op.getInput(0), factor, depth + 1, steps);
+                    return index(op.getInput(0), factor, depth + 1, steps, choices);
+                case PcodeOp.INT_2COMP:
+                    return index(op.getInput(0), -factor, depth + 1, steps, choices);
                 case PcodeOp.INT_ADD:
-                    return index(op.getInput(0), factor, depth + 1, steps)
-                            + index(op.getInput(1), factor, depth + 1, steps);
+                case PcodeOp.INT_SUB:
+                    return index(op.getInput(0), factor, depth + 1, steps, choices)
+                            + index(op.getInput(1), code == PcodeOp.INT_SUB ? -factor : factor, depth + 1, steps,
+                                    choices);
                 case PcodeOp.INT_MULT:
                     if (op.getInput(1).isConstant()) {
-                        return index(op.getInput(0), index(op.getInput(1), factor, 0, steps), depth + 1, steps);
+                        return index(op.getInput(0), index(op.getInput(1), factor, 0, steps, choices), depth + 1, steps,
+                                choices);
                     }
                     break;
                 case PcodeOp.INT_LEFT:
                     if (constants(op, 1)) {
-                        return index(op.getInput(0), factor << constant(op, 1), depth + 1, steps);
+                        return index(op.getInput(0), factor << constant(op, 1), depth + 1, steps, choices);
                     }
                     break;
                 default:
             }
-            steps.add(Math.abs(factor));
+            if (op != null && set(v, 0) == 1) {
+                // A condition: 0 or 1. The compiler uses it to choose between two fields.
+                choices.add(factor);
+            } else if (factor != 0) {
+                steps.add(Math.abs(factor) == 1 ? turn(v) : Math.abs(factor));
+            }
             return 0;
+        }
+
+        /** Return by how much a loop changes a number of bytes in each turn, or 1. */
+        long turn(Varnode v) {
+            PcodeOp op = v.getDef();
+            long by = 0;
+            for (int i = 0; op != null && op.getOpcode() == PcodeOp.MULTIEQUAL && i < op.getNumInputs(); i++) {
+                Varnode in = op.getInput(i);
+                PcodeOp next = in.getDef();
+                if (in.isConstant() || next != null && next.getOpcode() == PcodeOp.COPY
+                        && next.getInput(0).isConstant()) {
+                    continue;
+                }
+                if (next == null || next.getOpcode() != PcodeOp.INT_ADD || next.getInput(0) != v
+                        || !next.getInput(1).isConstant() || by != 0) {
+                    return 1;
+                }
+                int unused = 64 - 8 * Math.min(8, v.getSize());
+                by = Math.abs(next.getInput(1).getOffset() << unused >> unused);
+            }
+            return Math.max(1, by);
         }
 
         /** Move places by a number that the program computes. */
         List<Place> indexed(List<Place> places, Varnode index, long factor) {
             Set<Long> steps = new TreeSet<>();
-            long by = index(index, factor, 0, steps);
-            return moved(places, by, steps);
+            List<Long> choices = new ArrayList<>();
+            long by = index(index, factor, 0, steps, choices);
+            if (choices.size() > 2) {
+                choices.forEach(choice -> steps.add(Math.abs(choice)));
+                choices.clear();
+            }
+            List<Place> all = moved(places, by, steps);
+            for (long choice : choices) {
+                List<Place> both = new ArrayList<>(all);
+                both.addAll(moved(all, choice, Set.of()));
+                all = both;
+            }
+            return all;
         }
 
         int nested(Place p) {
@@ -2291,6 +2659,22 @@ public class SptVerboseExport extends HeadlessScript {
         info.put("compiler", p.getCompilerSpec().getCompilerSpecID().getIdAsString());
         info.put("processor", p.getLanguage().getProcessor().toString());
         info.put("image_base", p.getImageBase().toString());
+        List<Object> blocks = new ArrayList<>();
+        for (MemoryBlock block : p.getMemory().getBlocks()) {
+            Map<String, Object> item = new TreeMap<>();
+            item.put("name", block.getName());
+            item.put("start", block.getStart().toString());
+            item.put("end", block.getEnd().toString());
+            item.put("length", block.getSize());
+            item.put("read", block.isRead());
+            item.put("write", block.isWrite());
+            item.put("execute", block.isExecute());
+            item.put("initialized", block.isInitialized());
+            item.put("loaded", block.isLoaded() && !block.isOverlay() && !block.isArtificial());
+            item.put("source", block.getSourceName());
+            blocks.add(item);
+        }
+        info.put("memory_blocks", blocks);
         info.put("function_count", p.getFunctionManager().getFunctionCount());
         info.put("analyzed", p.getOptions(Program.PROGRAM_INFO).getBoolean(Program.ANALYZED_OPTION_NAME, false));
         // Recorded by the analysis launch; this launch opens the saved program without analysis.

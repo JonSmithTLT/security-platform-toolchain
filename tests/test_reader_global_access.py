@@ -42,7 +42,8 @@ def cases():
     ("by_name", {("main_plant", "mode", "write", "direct"), ("main_plant", "limits[2].high", "rmw", "direct")}),
     ("by_parameter", {("main_plant", "mode", "write", "alias"), ("copy", "mode", "write", "alias")}),
     ("calls_by_parameter", {("main_plant", "", "addr", "direct"), ("copy", "", "addr", "direct")}),
-    ("nobody_calls", {("main_plant", "limits[1].low", "write", "type")}),
+    ("nobody_calls", {("main_plant", "limits[1].low", "write", "type"), ("copy", "limits[1].low", "write", "type"),
+                      ("spare", "[*].limits[1].low", "write", "type")}),
     ("field_address", {("main_plant", "limits[3].high", "write", "alias")}),
     ("calls_field_address", {("main_plant", "limits[3]", "addr", "direct")}),
     ("select_current", {("spare", "[*]", "addr", "direct"), ("current", "", "write", "direct")}),
@@ -86,8 +87,9 @@ def test_what_is_not_certain_is_marked(cases):
     assert marked["by_parameter"] == (True, False)
     # Nobody is seen to call it. Its type says which globals it can get.
     assert marked["nobody_calls"] == (True, True)
-    [row] = [row for row in cases if row["function_name"] == "nobody_calls"]
-    assert row["could_be"] == ["spare[*]", "copy"] and row["stored_value"] == 4
+    rows = {row["global_name"]: row for row in cases if row["function_name"] == "nobody_calls"}
+    assert rows["main_plant"]["could_be"] == ["spare[*]", "copy"] and rows["main_plant"]["could_be_count"] == 2
+    assert rows["copy"]["could_be"] == ["main_plant", "spare[*]"] and rows["copy"]["stored_value"] == 4
 
 
 def test_a_pointer_that_the_program_stores(cases):
@@ -158,15 +160,20 @@ def number(address, name, length=8):
             "label": name, "length": length, "data_type": None, "typed": False}
 
 
+def access(offset, *, base=None, steps=(), anchor=None, width=4, kind="read", at="00001000", **more):
+    return {"instruction": at, "base": base or {"kind": "global"}, "offset": offset, "steps": list(steps),
+            "anchor": offset if anchor is None else anchor, "loop": False, "certain": True, "width": width,
+            "kind": kind, **more}
+
+
 def passed(base, offset, callee, argument=0):
-    return {"instruction": "00001000", "base": base, "offset": offset, "steps": [], "certain": True, "use": "passed",
-            "points_to": None, "callee": callee, "argument": argument, "constant_arguments": {}}
+    return {"instruction": "00001000", "base": base, "offset": offset, "anchor": offset, "loop": False, "steps": [],
+            "certain": True, "use": "passed", "points_to": None, "callee": callee, "argument": argument, "constant_arguments": {}}
 
 
 def test_a_function_that_calls_itself_with_the_next_address_ends():
     first = {"kind": "parameter", "index": 0}
-    read = {"instruction": "00001004", "base": first, "offset": 0, "steps": [], "certain": True, "width": 4,
-            "kind": "read"}
+    read = access(0, base=first)
     rows = join([number("00004000", "table", 4096),
                  function("00001000", "start", addresses=[passed({"kind": "global"}, 0x4000, "00001100")]),
                  function("00001100", "next", accesses=[read], addresses=[passed(first, 8, "00001100")])])
@@ -179,8 +186,7 @@ def test_a_value_passes_through_a_thunk_and_several_functions():
     first = {"kind": "parameter", "index": 0}
     thunk = function("00001200", "thunk")
     thunk["thunk_final_target"] = {"address": "00001300"}
-    write = {"instruction": "00001304", "base": first, "offset": 4, "steps": [], "certain": True, "width": 4,
-             "kind": "write", "stored_value": 1}
+    write = access(4, base=first, kind="write", stored_value=1)
     rows = join([number("00004000", "table", 64),
                  function("00001000", "start", addresses=[passed({"kind": "global"}, 0x4010, "00001100")]),
                  function("00001100", "middle", addresses=[passed(first, 8, "00001200")]), thunk,
@@ -190,8 +196,138 @@ def test_a_value_passes_through_a_thunk_and_several_functions():
 
 
 def test_a_wide_read_and_a_write_past_the_end():
-    whole = {"instruction": "00001000", "base": {"kind": "global"}, "offset": 0x4000, "steps": [], "certain": True,
-             "width": 32, "kind": "write"}
+    whole = access(0x4000, width=32, kind="write")
     rows = join([number("00004000", "table", 8), function("00001000", "start", accesses=[whole])])
     assert [(row["offset"], row["width"]) for row in rows] == [(0, 8)]
+    # The compiler can use two globals that are next to each other with one instruction.
+    rows = join([number("00004000", "table", 8), number("00004008", "after", 4),
+                 function("00001000", "start", accesses=[access(0x4000, width=16)])])
+    assert [(row["global_name"], row["offset"], row["width"]) for row in rows] == [("table", 0, 8), ("after", 0, 4)]
     assert join([]) == []
+
+
+COMPILERS = "gcc", "clang", "thumb"
+
+
+@pytest.fixture(scope="module")
+def compiled():
+    return {name: join(load(f"compiled-{name}.jsonl"), blocks=[
+        {"start": "00001000", "end": "00001fff", "loaded": True, "execute": True}]) for name in COMPILERS}
+
+
+def fields(rows, function, *kinds):
+    """Return the fields that a function reads or writes, and whether that is certain."""
+    return {(row["global_name"], row["path"], row["access_kind"], not row["possible"]) for row in rows
+            if row["function_name"] == function and row["access_kind"] in (kinds or ("read", "write", "rmw"))}
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+@pytest.mark.parametrize("function,expected", [
+    # The address in the code is before the array, in another field.
+    ("before_first", {("first", "ranges[*].low", "write", True)}),
+    ("set_letters", {("title", "[*]", "write", True), ("title", "[2]", "write", True)}),
+    ("get_byte", {("buffer", "[*]", "read", True), ("buffer", "[5]", "read", True)}),
+    # The last member has no length in the type.
+    ("of_entry", {("catalog", "entries[*].size", "read", True)}),
+    ("set_entry", {("catalog", "entries[1].id", "write", True)}),
+    ("choose", {("first", "last", "write", False), ("second", "last", "write", False)}),
+])
+def test_what_an_optimizing_compiler_makes_of_a_field(compiled, compiler, function, expected):
+    assert fields(compiled[compiler], function) == expected
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_a_loop_from_the_last_element_to_the_first(compiled, compiler):
+    found = fields(compiled[compiler], "downward")
+    # Clang takes four elements in each turn. Then the loop alone does not say which array it is.
+    assert {item[:3] for item in found} == {("pairs", "[*].high", "read")}
+
+
+def test_an_index_that_counts_from_far_before_the_array(compiled):
+    assert fields(compiled["gcc"], "from_letter") == {("pairs", "[*].high", "read", True)}
+    assert fields(compiled["gcc"], "letter_of_table") == {("first", "table[*]", "read", True)}
+    # Clang subtracts the letter from the address. Only a reference still says which global it is.
+    assert fields(compiled["clang"], "from_letter") == {("pairs", "[*].high", "read", False)}
+    [row] = [row for row in compiled["clang"] if row["function_name"] == "letter_of_table"]
+    assert (row["global_name"], row["path"], row["offset"], row["width"]) == ("first", None, 0, 232)
+    assert "does not show which field" in row["note"]
+    # For ARM there is no reference. The row says that a use is not known, and does not name a wrong global.
+    [row] = [row for row in compiled["thumb"] if row["function_name"] == "from_letter"]
+    assert row["global"] is None and row["possible"] and "outside the program" in row["note"]
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+@pytest.mark.parametrize("function,used", [
+    ("copy_all", {"first": "read", "second": "write"}), ("clear_all", {"second": "write"})])
+def test_a_copy_of_a_whole_struct_uses_every_field(compiled, compiler, function, used):
+    records = load(f"compiled-{compiler}.jsonl")
+    for name, kind in used.items():
+        rows = [row for row in compiled[compiler] if row["function_name"] == function and row["global_name"] == name
+                and row["access_kind"] == kind]
+        covered = set()
+        for row in rows:
+            covered.update(range(row["offset"], row["offset"] + row["width"]))
+        wanted = [row for item in records if item["kind"] == "global_fields" and item["name"] == name
+                  for row in item["rows"]]
+        missing = [row["views"][0]["path"] for row in wanted if row["offset"] not in covered]
+        assert wanted and missing == []
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_a_function_that_is_only_called_through_a_table(compiled, compiler):
+    # The struct comes from a call through a pointer. Its type says which globals it can be.
+    assert fields(compiled[compiler], "open_plant") == {("first", "last", "write", False),
+                                                        ("second", "last", "write", False)}
+    table = {row["path"] for row in compiled[compiler] if row["function_name"] == "call_handler"
+             and row["global_name"] == "handlers"}
+    assert table == {"[*].open"}
+
+
+def test_without_symbols_every_use_has_an_address():
+    records = load("compiled-stripped.jsonl")
+    blocks = [{"start": "00401000", "end": "00401359", "loaded": True, "execute": True},
+              {"start": "00403000", "end": "004034a7", "loaded": True, "execute": False}]
+    rows = join(records, blocks=blocks)
+    known = join(load("compiled-gcc.jsonl"))
+    entries = {row["function"]: row["function_name"] for row in known}
+    # Where Ghidra has no data, the row has an address and no global.
+    assert {row["global"] is None for row in rows} == {True, False}
+    found = {(entries.get(row["function"]), int(row["address"], 16) + by) for row in rows for by in range(row["width"])}
+    # Only a table has the addresses of these two, so without symbols Ghidra has no function there.
+    listed = {item["id"] for item in records if item["kind"] == "function"}
+    assert entries.keys() - listed - {None} == {
+        row["function"] for row in known if row["function_name"] in ("open_plant", "close_plant")}
+    for row in known:
+        if row["function"] in listed and row["access_kind"] in ("read", "write") and not row["indexed"] and row["method"] == "direct":
+            assert (row["function_name"], int(row["address"], 16)) in found
+
+
+def test_an_address_outside_the_data():
+    blocks = [{"start": "00004000", "end": "00004fff", "loaded": True, "execute": False},
+              {"start": "00001000", "end": "00001fff", "loaded": True, "execute": True}]
+    code = access(0x1800, steps=[4])
+    before = access(0x3f00, steps=[8], at="00001004")
+    unlisted = access(0x4800, at="00001008")
+    end = access(0x4040, at="0000100c")
+    rows = join([number("00004000", "table", 64), function("00001000", "start", accesses=[code, before, unlisted, end])],
+                blocks=blocks)
+    # A table in the code itself is not a global.
+    assert [(row["address"], row["global"], row["possible"]) for row in rows] == [
+        ("00003f00", None, True), ("00004040", None, False), ("00004800", None, False)]
+
+
+def test_only_the_first_of_many_possible_globals_get_rows():
+    def struct(place):
+        address = f"{0x4000 + place * 16:08x}"
+        return [{**number(address, f"unit_{place}", 16), "typed": True,
+                 "structs": [{"type": "/unit", "path": "", "offset": 0, "length": 16, "arrays": []}]},
+                {"kind": "global_fields", "id": "global_fields:" + address, "name": f"unit_{place}",
+                 "status": "complete", "address": address, "references": [],
+                 "rows": [{"key": f"{address}+0x4/4", "offset": 4, "length": 4, "bit_offset": None, "bit_size": None,
+                           "views": [{"path": "speed"}]}]}]
+    pointer = {"kind": "parameter", "index": 0, "type": "/unit", "type_offset": 0}
+    rows = join([item for place in range(20) for item in struct(place)]
+                + [function("00001000", "start", accesses=[access(4, base=pointer)], called=False)])
+    assert len(rows) == global_access.MAX_HOMES
+    assert {row["could_be_count"] for row in rows} == {19}
+    assert {(row["struct"], row["struct_offset"], row["path"]) for row in rows} == {("/unit", 4, "speed")}

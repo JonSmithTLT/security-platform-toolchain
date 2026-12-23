@@ -76,7 +76,6 @@ REFUSED = {
 }
 STOP_GRACE_SECONDS = 300
 MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024
-CHECK_BEAT_RECORDS = 1024
 
 
 class ExportError(RuntimeError):
@@ -475,7 +474,9 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
               for kind in data["kinds"]}
     timeouts, errors, undecompiled, seen = [], [], [], set()
     used = {"global", "global_fields", "function"}
-    join = global_access.Join(":BE:" in data["program"]["language"]) if used <= set(data["kinds"]) else None
+    join = None
+    if used <= set(data["kinds"]):
+        join = global_access.Join(":BE:" in data["program"]["language"], data["program"].get("memory_blocks"))
     total_records = sum(part["records"] for part in data["parts"])
     checked = 0
     next_beat = time.monotonic() + beat_seconds
@@ -489,7 +490,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 checksum.update(line)
                 number += 1
                 checked += 1
-                if beat is not None and checked % CHECK_BEAT_RECORDS == 0 and time.monotonic() >= next_beat:
+                if beat is not None and time.monotonic() >= next_beat:
                     beat({"checked": checked, "records": total_records})
                     next_beat = time.monotonic() + beat_seconds
                 require(line.endswith(b"\n"), "INVALID_EXPORT", "a part ends inside a record")
@@ -525,10 +526,16 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 f"the {kind} records do not match the expected count")
     if beat is not None:
         beat({"checked": checked, "records": total_records})
+    def tick():
+        nonlocal next_beat
+        if beat is not None and time.monotonic() >= next_beat:
+            beat({"checked": checked, "records": total_records})
+            next_beat = time.monotonic() + beat_seconds
+
     derived, derived_errors = [], []
     if join is not None:
         try:
-            rows = join.rows()
+            rows = join.rows(tick)
         except Exception as failed:  # noqa: BLE001
             # The records are good and took much longer to make. Say that this file is missing.
             derived_errors.append({"kind": "global_access", "type": type(failed).__name__})

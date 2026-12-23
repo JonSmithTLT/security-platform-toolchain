@@ -150,11 +150,13 @@ initial value:
 
 - Members of a union at the same place are `views` of one row.
 - An array of numbers or characters is one row. A bit field has
-  `bit_offset` and `bit_size`, and the key ends with them.
+  `bit_offset` and `bit_size`, and the key ends with them. A global that
+  is one number, string or array has one row too.
 - A pointer value names the function, string or global that it points to.
-- Without initial values (`.bss`) there is no `value`. Of an array of
-  more than 64 structs there, only the first element is listed, and
-  `folded_arrays` in the `global` record says so.
+- Without initial values (`.bss`) there is no `value`. `long_arrays` in
+  the `global` record names each array of more than 64 structs. `listed`
+  is `first` if only the first element has rows, because no element has a
+  value, and `all` if every element has them.
 - A global without a type has `typed` set to false. Then the record has
   the bytes and the pointers in them. Its length comes from the symbol
   table of an ELF program, if it still has one. Data that Ghidra made
@@ -182,10 +184,33 @@ jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .meth
 | `data` | No function: another global has the address as its initial value. |
 
 `possible` is true when this is one of several places that the pointer
-can have. `others` is true when the pointer can also have a place that
-is not known. In a path, `[*]` is an element that the code chooses.
-Without a type `path` is null, and `offset`, `width` and `steps` (the
-distance between elements) say what the function uses.
+can have, or when the code does not show which field it is. `others` is
+true when the pointer can also have a place that is not known. In a path,
+`[*]` is an element that the code chooses.
+
+Some rows have no `path`. To find every use of a field, take these too:
+
+- Without a type, `offset`, `width` and `steps` (the distance between
+  elements) say what the function uses.
+- For more than 64 fields, or if only the global is known, one row stands
+  for all fields in its bytes. `note` says which of the two it is.
+- `global` is null if Ghidra has no data there. This is common in a
+  program without symbols. `address` says where it is.
+
+```bash
+# Every use of the bytes at offset 104, with or without a name
+jq -c 'select(.global_name == "config" and .offset <= 104 and .offset + .width > 104)' \
+  "$work/out/temperature/derived/global_access-00001.jsonl"
+```
+
+A loop that copies or clears a struct in steps of one word has a row for
+each field from its start to the end of the global. `note` says that, and
+`possible` is true, because the length is not known.
+
+For the method `type`, up to 8 globals get a row, and `could_be_count`
+says how many more fit. `struct` and `struct_offset` say what the code
+uses, so you can find the rest: every global that has this type in
+`structs`.
 
 **No row does not prove that nobody uses a field.** These uses are missing
 or listed only as `reference`:
@@ -194,6 +219,10 @@ or listed only as `reference`:
 - a pointer that was saved in allocated memory or in a local struct
 - a function that timed out, or whose `memory.status` is not `complete`
 - code that Ghidra did not find
+- variables that each thread has its own copy of
+- an index with a constant that the compiler took from the address, as in
+  `list[c - 'a']`, when nothing else in the function names the list. The
+  row then has no `global`, and `note` says why
 
 A pointer with more than 64 known places keeps 64 and has `others` set.
 
