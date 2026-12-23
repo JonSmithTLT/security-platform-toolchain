@@ -2,8 +2,7 @@
 """Report pins that are behind upstream and version holds that are due for review.
 
 Read-only, standard library only. Each pin's version is read from the repository file that holds it.
-Most pins are read from the build input itself. A pin read from a comment, such as the Playwright browser
-image, is only as current as that comment. The pins are listed in .github/version-pins.json and the
+Pins are read from the build input itself. The pins are listed in .github/version-pins.json and the
 deliberate holds in .github/version-holds.json. Upstream text never reaches the report: only values that
 pass a strict version or commit pattern are shown.
 """

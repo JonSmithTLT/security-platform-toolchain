@@ -15,6 +15,7 @@ on:
       - docs/tasks/frontend-build.md
       - docs/tasks/frontend-components.md
       - examples/frontend-build/**
+      - images/frontend-browser/**
       - images/frontend-node-toolchain/Dockerfile
       - requirements/frontend/**
       - scripts/frontend_component.py
