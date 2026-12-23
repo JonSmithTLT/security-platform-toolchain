@@ -973,15 +973,18 @@ class Replay:
                     return "a target that gets no traffic does the same, so the recorded messages are not the cause"
             enough = [idle for seconds, idle, _ in self._idle if seconds >= need]
             unread = [idle["target_log_unread"] for idle in enough if idle["target_log_unread"]] if plan.rule.startswith(findings_of.LOG_RULE) else []
+            if plan.by_memory:
+                unread = ["the host command got nothing" for idle in enough if not idle["memory_known"]]
             if len(enough) - len(unread) >= wanted:
                 return ""
             if len(unread) >= UNREAD_CONTROLS:
-                return f"the log of a target that gets no traffic could not be read in full, so there is nothing to compare with: {unread[-1]}"
+                what = "memory" if plan.by_memory else "log"
+                return f"the {what} of a target that gets no traffic could not be read in full, so there is nothing to compare with: {unread[-1]}"
             self.controls += 1
             idle = self._with_target(lambda ended: self._settle(ended, need + CONTROL_MARGIN_SECONDS))
             if idle is None:
                 return "no control"
-            self._idle.append((need, idle, self._failed_after))
+            self._idle.append((need, {**idle, "memory_known": self._memory_known()}, self._failed_after))
 
     def _changes_by_itself(self, plan: Plan, need: float, wanted: int) -> str:
         """Whether a target without traffic changes its answer to a state check, as _by_itself says it."""

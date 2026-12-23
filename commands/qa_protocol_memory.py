@@ -47,16 +47,18 @@ AGE_MARGIN_SECONDS = 1.0
 # How long the campaign's own messages may take when SPT looks whether they need as much memory.
 NORMAL_SECONDS, MAX_NORMAL = 10.0, 50
 FRESH_SECONDS = 1.0
+# After so many targets in a row that could not be read, the next ones do not wait for that.
+MAX_UNREAD = 3
 MAX_CASES = 10_000
-_FIELDS = re.compile(rb"^(VmPeak|VmSize|VmHWM|VmData|RssAnon|RssFile):\s+([0-9]+) kB$", re.MULTILINE)
+_FIELDS = re.compile(rb"^(VmPeak|VmSize|VmHWM|VmData|RssAnon|RssFile|RssShmem):\s+([0-9]+) kB$", re.MULTILINE)
 
 
 class Memory(NamedTuple):
     """What Linux says of one process, in KiB."""
 
     used: int  # now, without files
-    used_peak: int  # with files
-    files: int
+    used_peak: int  # with files and shared memory
+    files: int  # and shared memory
     reserved: int  # now, private and writable
     reserved_peak: int  # all address space
     other: int  # address space that is not in reserved
@@ -65,9 +67,9 @@ class Memory(NamedTuple):
 def parse(status: bytes) -> Memory | None:
     """The memory in a /proc/PID/status, None for a process that is ending and has none."""
     found = {name: int(value) for name, value in _FIELDS.findall(status)}
-    if len(found) < 6:
+    if len(found) < 7:
         return None
-    return Memory(found[b"RssAnon"], found[b"VmHWM"], found[b"RssFile"], found[b"VmData"], found[b"VmPeak"],
+    return Memory(found[b"RssAnon"], found[b"VmHWM"], found[b"RssFile"] + found[b"RssShmem"], found[b"VmData"], found[b"VmPeak"],
                   max(0, found[b"VmSize"] - found[b"VmData"]))
 
 
@@ -241,7 +243,7 @@ class Watch:
         self.limit, self._window = limit_mb << 10, window
         self._place = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
         self._start = self._number = 0
-        self._waits = True
+        self._unread = 0  # targets in a row
         self._seen: collections.deque[Reading] = collections.deque()
         # Of the last cases: when each was sent, when it had its last answer, and (index, name).
         self._cases: collections.deque[list[Any]] = collections.deque(maxlen=MAX_CASES)
@@ -254,16 +256,17 @@ class Watch:
     def ready(self, stop: Callable[[], bool] = lambda: False) -> None:
         """What the target took until now was its start. Waits for the first reading: a jump before it would not be seen."""
         self._seen.clear()
-        if self._waits and not self.known():
+        if self._unread < MAX_UNREAD and not self.known():
             self.fresh(stop)
-            self._waits = self.known()  # else it cannot be read, and the next target does not have to wait for that
+        self._unread = 0 if self.known() else self._unread + 1
         last = self._newest()
         if last is not None:
             self._number = last.number
             self._seen.append(last)
 
-    def sent(self, case: tuple[int, str]) -> None:
-        self._cases.append([time.monotonic(), None, case])
+    def sent(self, case: tuple[int, str], at: float | None = None) -> None:
+        """at: when sending began. The target can work on a message before all of it is sent."""
+        self._cases.append([time.monotonic() if at is None else at, None, case])
 
     def answered(self) -> None:
         if self._cases:
@@ -273,6 +276,11 @@ class Watch:
         """How long ago the target was started, 0 when nothing was read of it. The port can answer much later than that."""
         last = self._newest()
         return time.monotonic() - last.born if last is not None else 0.0
+
+    def current(self) -> bool:
+        """Whether it is still being read. If not, the target has ended."""
+        last = self._newest()
+        return last is not None and time.monotonic() - last.ended <= FRESH_SECONDS
 
     def known(self) -> bool:
         """Whether the memory of this target was read at least once."""
@@ -335,13 +343,14 @@ class Watch:
         used, reserved = max(item.most_used for item in rest) - low_used, max(item.most_reserved for item in rest) - low_reserved
         self._seen.clear()
         self._seen.append(rest[-1])
-        return Jump(max(0, used), max(0, reserved), begun.began, now.ended, now.ended - now.born, tuple(self._between(begun.began, now.ended)))
+        return Jump(max(0, used), max(0, reserved), begun.began, now.ended, now.ended - now.born, tuple(self._between(begun.began)))
 
-    def _between(self, since: float, until: float) -> list[tuple[int, str]]:
-        """The cases that ran in this time. The one before it too, unless it had its answer by then."""
+    def _between(self, since: float) -> list[tuple[int, str]]:
+        """The cases since then, up to the last one, whose records the finding refers to. The one before too, unless it had its
+        answer by then."""
         earlier = [item for item in self._cases if item[0] < since]
         found = [case for _, answered, case in earlier[-1:] if answered is None or answered >= since]
-        found += [case for sent, _, case in self._cases if since <= sent <= until]
+        found += [case for sent, _, case in self._cases if since <= sent]
         return found or [case for _, _, case in earlier[-1:]]
 
 
@@ -356,15 +365,25 @@ def words(used: int, reserved: int) -> str:
     return f"It asked for {megabytes(reserved)} more" + (f" and used {megabytes(used)} of that" if used >= 1024 else " and used none of that")
 
 
+def _like(jump: Jump, used: int, reserved: int) -> bool:
+    """Whether a jump is not much larger than this, in KiB."""
+    return jump.used < 2 * used + 1024 and jump.reserved < 2 * reserved + 1024
+
+
 class Judge:
     """What a jump is worth, over all targets of a session: what a target does by itself, or for each good message, is none."""
 
     def __init__(self, limit_mb: int) -> None:
         self.facts: dict[str, Any] = {"limit_mb": limit_mb, "jumps": 0, "by_itself": 0, "like_normal": 0, "not_compared": 0,
                                       "normal_used_mb": None, "normal_reserved_mb": None}
-        self._own_ages: list[float] = []
+        self._own: list[Jump] = []
         self._calm = self._spent = 0.0
         self._began = time.monotonic()
+
+    @property
+    def alone(self) -> int:
+        """How often a target without traffic had a jump."""
+        return len(self._own)
 
     @property
     def calm(self) -> float:
@@ -375,9 +394,9 @@ class Judge:
         """A target got this old without a jump, so its age alone is no cause of one."""
         self._calm = max(self._calm, age)
 
-    def own(self, age: float) -> bool:
-        """Whether a target without traffic did this at about this age."""
-        return any(abs(age - own) <= max(AGE_MARGIN_SECONDS, own / 10) for own in self._own_ages)
+    def own(self, jump: Jump) -> bool:
+        """Whether a target without traffic did about the same at about this age."""
+        return any(abs(jump.age - own.age) <= max(AGE_MARGIN_SECONDS, own.age / 10) and _like(jump, own.used, own.reserved) for own in self._own)
 
     def worth_a_target(self) -> bool:
         return self.facts["jumps"] < FREE_FINDS or self._spent <= SHARE * (time.monotonic() - self._began)
@@ -389,13 +408,13 @@ class Judge:
         """How long to watch a target without traffic."""
         return 0.0 if self._calm >= age + AGE_MARGIN_SECONDS else min(age + AGE_MARGIN_SECONDS, IDLE_SECONDS)
 
-    def grew_alone(self, age: float) -> None:
-        self._own_ages.append(age)
+    def grew_alone(self, jump: Jump) -> None:
+        self._own.append(jump)
 
     def is_normal(self, jump: Jump) -> bool:
         """Whether the campaign's own messages, unchanged, need about as much."""
         used, reserved = self.facts["normal_used_mb"], self.facts["normal_reserved_mb"]
-        return used is not None and jump.used < 2 * (used << 10) + 1024 and jump.reserved < 2 * (reserved << 10) + 1024
+        return used is not None and _like(jump, used << 10, reserved << 10)
 
     def normal(self, used: int, reserved: int) -> None:
         self.facts.update(normal_used_mb=used >> 10, normal_reserved_mb=reserved >> 10)

@@ -32,10 +32,10 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
 MIB = 1 << 10  # in KiB
 
 
-def status(size=100, peak=None, used=10, used_peak=None, files=4, private=50):
+def status(size=100, peak=None, used=10, used_peak=None, files=4, private=50, shared=0):
     """A /proc/PID/status, in MiB."""
-    return (f"Name:\tsrv\nVmPeak:\t{(peak or size) * MIB} kB\nVmSize:\t{size * MIB} kB\nVmHWM:\t{(used_peak or used + files) * MIB} kB\n"
-            f"RssAnon:\t{used * MIB} kB\nRssFile:\t{files * MIB} kB\nRssShmem:\t0 kB\nVmData:\t{private * MIB} kB\nThreads:\t1\n").encode()
+    return (f"Name:\tsrv\nVmPeak:\t{(peak or size) * MIB} kB\nVmSize:\t{size * MIB} kB\nVmHWM:\t{(used_peak or used + files + shared) * MIB} kB\n"
+            f"RssAnon:\t{used * MIB} kB\nRssFile:\t{files * MIB} kB\nRssShmem:\t{shared * MIB} kB\nVmData:\t{private * MIB} kB\nThreads:\t1\n").encode()
 
 
 def totals(*looks):
@@ -60,6 +60,11 @@ def test_memory_that_was_given_back_at_once_is_seen():
 
 def test_mapped_files_and_address_space_without_access_do_not_count():
     _, now = totals({1: status()}, {1: status(size=5100, files=2004)})
+    assert now == (10, 10, 50, 50)
+
+
+def test_shared_memory_does_not_count():
+    _, now = totals({1: status()}, {1: status(size=500, shared=400)})
     assert now == (10, 10, 50, 50)
 
 
@@ -285,11 +290,17 @@ def test_the_first_case_waits_for_the_first_reading_but_not_for_ever(meter, seen
     assert seen.look().cases == ((1, "m1"),)
     meter.silent, waited = True, []
     monkeypatch.setattr(qpm.time, "sleep", lambda seconds: (waited.append(seconds), tick(seconds)))
-    for start in (3, 4):
+    for start in range(3, 9):
         meter.restart()
         seen.new_target(start)
         seen.ready()
-        assert 0 < sum(waited) <= qpm.FRESH_SECONDS + 0.01  # only for the first of the two
+    assert sum(waited) == pytest.approx(qpm.MAX_UNREAD * qpm.FRESH_SECONDS, rel=0.05)
+    meter.silent = False
+    meter.restart()
+    meter.read()
+    seen.new_target(9)
+    seen.ready()
+    assert seen.known() and seen._unread == 0  # so the next one is waited for again
 
 
 def test_the_same_request_with_each_case_does_not_add_up(meter, seen):
@@ -372,6 +383,70 @@ def test_a_jump_is_a_finding_with_its_message_and_the_target_is_replaced(tmp_pat
     assert (finding["rule_id"], finding["severity"], finding["confidence"], finding["cwe"], finding["fields"]) == (
         "target-huge-allocation", "high", "medium", ["CWE-789"], ["kv.key"])
     assert "asked for 3000 MiB more and used none of that" in finding["message"] and "did not do that within" in finding["message"]
+
+
+def test_a_target_that_works_on_a_message_before_all_of_it_is_sent(job):
+    job.fuzz()
+    transmit = job.wire.send
+
+    def slowly(data):
+        job.meter.tick()
+        job.meter.brief(3000)
+        job.meter.tick()
+        return transmit(data)
+
+    job.wire.send = slowly
+    job.fuzz()
+    job.wire.send = transmit
+    job.fuzz()
+    assert [end[:3] for end in job.ends()] == [("by_memory", 2, 2)]
+
+
+def test_an_answer_that_leads_to_the_next_message_is_not_one_to_the_last_case(job):
+    job.fuzz()
+    job.meter.tick()
+    job.tracker.watch.memory._cases[-1][1] = done = Clock.now
+    Clock.now += 1
+    job.tracker.current_index = 2
+    job.watch.answered()  # a login, before case 2 sends its own message
+    assert job.watch.memory._cases[-1][1] == done
+
+
+def test_a_new_target_that_ends_while_it_is_watched_compares_nothing(job):
+    job.fuzz()
+    for _ in range(100):
+        job.meter.tick(0.1)
+    restart = job.meter.restart
+
+    def dies_soon():
+        restart()
+        job.meter.tick(0.1)
+        job.meter.silent = True
+
+    job.meter.restart = dies_soon
+    job.watch.judge._calm = 0
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    assert job.watch.judge.facts["not_compared"] == 1 and job.watch.judge.calm < 10.5
+
+
+def test_small_growth_without_traffic_does_not_excuse_a_much_larger_one(job):
+    job.meter.alone = (2, 1200)
+    Clock.now += 0.9
+    job.fuzz()
+    job.fuzz(lambda: job.meter.brief(50_000))
+    job.fuzz()
+    assert [end[:3] for end in job.ends()] == [("by_memory", 2, 2)] and job.watch.judge.facts["by_itself"] == 0
+
+
+def test_a_target_that_jumped_says_nothing_of_calm(job, monkeypatch):
+    monkeypatch.setattr(qpm, "FREE_FINDS", 0)
+    job.watch.judge.spent(1000)
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    Clock.now += 300
+    job.fuzz()
+    assert job.watch.judge.calm < 5
 
 
 def test_a_second_jump_is_found_on_the_new_target(job):
@@ -502,14 +577,16 @@ def replayed(world, tmp_path, monkeypatch):  # noqa: F811
         now = time.monotonic()
         qpm.write(handle, qpm.Reading(state["number"], client.starts, now, now, time.monotonic(), 0, 0, 0, reserved * MIB))
 
-    def go(act, *, limit=1024, own=1024, alone=0, **options):
+    def go(act, *, limit=1024, own=1024, alone=0, unread=0, **options):
         def setup(client):
             state["client"], before = client, client.state
             begin = client.start
 
             def start(*args, **more):
                 said = begin(*args, **more)
-                read(client)
+                state["on"] = client.starts != unread
+                if state["on"]:
+                    read(client)
                 state["asked"] = 0
                 return said
 
@@ -534,6 +611,13 @@ def replayed(world, tmp_path, monkeypatch):  # noqa: F811
 
     yield go
     os.close(handle)
+
+
+def test_a_control_whose_memory_was_not_read_is_none(world, replayed):  # noqa: F811
+    world.job.part((b"PING\n", b"OK\r\n"), (b"HUGE\n", b"OK\r\n"))
+    _found(world, 2)
+    (said,) = replayed(lambda server, line: 3000 if line == "HUGE" else 0, attempts=1, unread=2)
+    assert said["verdict"] == "reproduced" and world.client.starts == 4  # an attempt, two controls and the one that names the case
 
 
 def _found(world, case, first=None):  # noqa: F811

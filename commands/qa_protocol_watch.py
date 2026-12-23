@@ -340,7 +340,7 @@ class TargetWatch:
         self.memory = client.memory(limit) if limit else None
         self.judge = qa_protocol_memory.Judge(limit)
         # Linux keeps the highest values of a process, so after a jump of this target a smaller one would not be seen.
-        self._masked = False
+        self._masked = self._jumped = False
         # Gives the campaign's own messages with nothing in them fuzzed (qa_protocol._normal_messages).
         self.normal: Callable[[], Iterable[tuple[str, Callable[[], None]]]] | None = None
         self.cases_skipped = 0
@@ -349,7 +349,7 @@ class TargetWatch:
 
     def _new_target(self, start: int, clean: str, seconds: float) -> None:
         self._start = start
-        self._masked = False
+        self._masked = self._jumped = False
         if self.memory is not None:
             self.memory.new_target(start)
         self._clean = clean
@@ -434,7 +434,7 @@ class TargetWatch:
             if self.checks is not None:
                 self.checks.sent(case)
             if self.memory is not None:
-                self.memory.sent(case)
+                self.memory.sent(case, self._sent_at)
             port = self._client_port()
             for own in (qa_protocol_state.OWN_PORTS, self._old_ports):
                 own.discard(port)  # the kernel gives a port again
@@ -465,7 +465,7 @@ class TargetWatch:
             self._answered_case = case
             self._answered_since += 1
         self._cases_answered = True
-        if self.memory is not None:
+        if self.memory is not None and self._last is not None and self._last[0] == case[0]:  # else its own message comes later
             self.memory.answered()
         self._heard()
 
@@ -937,11 +937,13 @@ class TargetWatch:
             return
         facts = self.judge.facts
         if jump is None:
-            self.judge.lived(self.memory.age())
+            if not self._jumped:
+                self.judge.lived(self.memory.age())
             return
+        self._jumped = True
         if not jump.cases:
             return
-        if self.judge.own(jump.age):
+        if self.judge.own(jump):
             facts["by_itself"] += 1
         elif self.judge.is_normal(jump):
             facts["like_normal"] += 1
@@ -956,15 +958,18 @@ class TargetWatch:
         new target: the old one can keep the memory, and then a second jump would hide."""
         assert self.memory is not None
         began, start, tape, result, seconds = time.monotonic(), None, qa_protocol_state.Tape(), "not_compared", 0.0
+        alone = self.judge.alone
+        if self.checks is not None:
+            # The last chance to see other damage of this target. It is not compared, because that needs new targets of its own.
+            self._ask(self.checks.due(True), last=True)
         try:
             start = self._client.start("memory_jump", self._port, cancelled=self._stopping)
             if start is not None:
                 born = time.monotonic()
                 self._count_previous()
                 self.memory.new_target(start["container_start"])
-                self.memory.fresh(self._stopping)
-                self.memory.ready()
-                result, seconds = self._grows_alone(jump.age)
+                self.memory.ready(self._stopping)
+                result, seconds = self._grows_alone(jump)
                 if result == "kept" and self.judge.facts["normal_used_mb"] is None:
                     self._try_normal(tape)
         finally:  # also when no new target starts
@@ -976,6 +981,7 @@ class TargetWatch:
                 self._count_jump(jump, result, seconds)
         if start is not None:
             self._adopt("memory_jump", start, born - began, born)
+            self._jumped = self.judge.alone > alone
             if self._store is not None:
                 tape.play(self._store)
             if self.checks is not None:
@@ -986,21 +992,23 @@ class TargetWatch:
             self._memory_ready()
         self.judge.spent(time.monotonic() - began)
 
-    def _grows_alone(self, age: float) -> tuple[str, float]:
+    def _grows_alone(self, found: qa_protocol_memory.Jump) -> tuple[str, float]:
         """What a target without a case did, and for how long that is known."""
         assert self.memory is not None
-        wait = self.judge.idle_seconds(age)
+        wait, before = self.judge.idle_seconds(found.age), self.judge.alone
         if not wait:
             return "kept", self.judge.calm
         while self.memory.age() < wait:
             jump = self.memory.look()
             if jump is not None:
-                self.judge.grew_alone(jump.age)
-                return "by_itself", 0.0
-            if self._stopping() or not self.memory.known():
+                self.judge.grew_alone(jump)
+                if self.judge.own(found):
+                    return "by_itself", 0.0
+            if self._stopping() or not self.memory.current():
                 return "not_compared", 0.0
             time.sleep(10 * POLL_SECONDS)
-        self.judge.lived(wait)
+        if self.judge.alone == before:
+            self.judge.lived(wait)
         return "kept", wait
 
     def _try_normal(self, tape: qa_protocol_state.Tape) -> None:
