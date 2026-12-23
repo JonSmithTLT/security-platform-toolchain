@@ -44,6 +44,22 @@ services:
         read_only: true
         bind: {create_host_path: false}
 
+  search:
+    <<: *server
+    command: [commands.search_http]
+    mem_limit: 3g   # Mostly SQLite's cache. One exported function can take hundreds of megabytes while it is indexed.
+    ports: ["127.0.0.1:${SPT_SEARCH_PORT:-8803}:8000"]
+    volumes:
+      - type: bind
+        source: ${SPT_EXPORTS:?Run setup.py}
+        target: /exports
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./index
+        target: /index
+        bind: {create_host_path: false}
+
 secrets:
   spt_mcp_token:
     file: ./token

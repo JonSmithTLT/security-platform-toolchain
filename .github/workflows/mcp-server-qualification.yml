@@ -11,6 +11,8 @@ on:
       - .github/ci/requirements.txt
       - .github/workflows/mcp-server-qualification.yml
       - commands/mcp_http.py
+      - commands/program_search.py
+      - commands/search_*.py
       - commands/source_git.py
       - commands/source_http.py
       - commands/source_mcp.py
@@ -22,6 +24,7 @@ on:
       - requirements/py312-wheels.sha256
       - requirements/py312/**
       - schemas/**
+      - scripts/export_sample.py
       - scripts/fetch_wheelhouse.py
       - scripts/qualify_mcp_servers.py
       - scripts/source_sample.py

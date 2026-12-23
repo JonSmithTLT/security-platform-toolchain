@@ -185,7 +185,7 @@ def test_the_image_has_every_module_the_server_needs():
     # A syntax line makes BuildKit fetch a frontend image, which an offline builder cannot.
     assert not any(line.replace(" ", "").lower().startswith("#syntax=") for line in recipe.splitlines())
     copied = set(re.findall(r"commands/(\w+)\.py", recipe))
-    needed, new = set(), {"source_http"}
+    needed, new = set(), {"source_http", "search_http"}
     while new:
         name = new.pop()
         needed.add(name)
