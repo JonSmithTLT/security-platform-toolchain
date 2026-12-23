@@ -169,7 +169,8 @@ if there is none, it looks for a part of the name, and the row has
 `method` `contains`. `elements` is the number of array elements that the
 path stands for. `struct_offset` counts from the start of `struct`, and
 `offset` from the start of the global. A field of a type that no global
-has gets a path that starts with the type.
+has gets a path that starts with the type. So does a query that itself
+starts with a type, as `endpoint.port`.
 
 What Ghidra's bridge does not report:
 
@@ -222,7 +223,8 @@ combination of flags.
 
 **`find_number`** finds a number in instructions and in saved data. It also
 tries the number in network byte order and, in instructions, the negated
-number. `encoding` says which one matched. `kind` is `immediate` for a constant,
+number. `encoding` says which one matched. An instruction that holds the
+number twice has one row, with the constant before the offset. `kind` is `immediate` for a constant,
 `displacement` for an offset from a pointer, `address` or `data`.
 
 - **Give `function` for a small number.** `0` or `8` is everywhere.

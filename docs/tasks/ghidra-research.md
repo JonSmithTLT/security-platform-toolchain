@@ -309,9 +309,11 @@ of a structure use
 [`field_accesses`](ghidra-globals.md#who-uses-a-field-field_accesses),
 which follows pointers.
 
-Of an item larger than 1 MiB only the first 1 MiB is searched. `unknown`
-then has `match_limit` with the address where the search stopped. Go on
-from there with that address and `length`.
+Of an item larger than 1 MiB only the first 1 MiB is searched. If the
+address that you gave lies after that, the 8,000 bytes around it are
+searched too. `unknown` then has
+`match_limit` with the address where the first part ends. Go on from there
+with that address and `length`.
 
 ### find_string
 
@@ -334,7 +336,10 @@ places in data, such as a table of messages. Ask `references` about such a
 place. A string inside a structure is not in Ghidra's list. The tool also
 searches the bytes for it, and the row has `method` `raw_bytes`. That
 needs at least 6 characters and does not work with `ignore_case` or
-`line`. `unknown` has `raw_bytes` if it was not done.
+`line`. `unknown` has `raw_bytes` if it was not done. With `exact`, a
+place where a longer text ends with yours is only counted, as
+`longer_strings`. Compilers share such ends, so look at them with
+`contains`.
 
 ## Questions about every function
 
