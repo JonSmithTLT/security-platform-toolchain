@@ -9,7 +9,6 @@ This script writes nowhere else.
 """
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -72,17 +71,17 @@ def verify(group, folder, wheels):
     require(not different, f"{group}: these files differ from the ledger: {', '.join(different)}")
 
 
-def manifest(groups, now):
+def manifest(groups):
     entries = []
     for group, wheels in groups.items():
         for filename, digest in sorted(wheels.values()):
             package, version = filename.split("-")[:2]
             entries.append({
                 "package": package, "version": version, "filename": filename, "group": group, "sha256": digest,
-                "python_target": ABI, "platform_target": "linux_x86_64", "generated_at": now,
+                "python_target": ABI, "platform_target": "linux_x86_64",
                 "source_lock": f"{group}.lock",
             })
-    return {"schema_version": "1.0.0", "python": PYTHON, "platform": "linux_x86_64", "generated_at": now,
+    return {"schema_version": "1.0.0", "python": PYTHON, "platform": "linux_x86_64",
             "wheels": entries}
 
 
@@ -117,10 +116,9 @@ def fetch(destination, selected=(), locks=None):
         require(not problems, "\n".join(problems))
         rows = [f"{digest}  {group}/{filename}\n"
                 for group, wheels in groups.items() for filename, digest in wheels.values()]
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         (stage / "SHA256SUMS").write_bytes("".join(rows).encode("utf-8"))
         (stage / "wheelhouse-manifest.json").write_bytes(
-            (json.dumps(manifest(groups, now), indent=2) + "\n").encode("utf-8"))
+            (json.dumps(manifest(groups), indent=2) + "\n").encode("utf-8"))
         stage.rename(destination)
     return len(groups), len(rows)
 

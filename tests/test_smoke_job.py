@@ -278,7 +278,7 @@ def test_driver_checks_every_finalized_job_and_propagates_command_failures():
     assert not any("||" in line for line in commands if line.startswith("docker run "))
     assert 'file_job normalizers convert --input "${ROOT_DIR}/examples/normalizer-fixtures/semgrep/raw/semgrep.json"' in script
     # The default checker runs the validate file job in the Python runtime image.
-    assert re.search(r'scripts/check_smoke_job\.py" "\$\{name\}" "\$\{dir\}" \\\n.*"\$\(image python-runtime\)"', script)
+    assert re.search(r'scripts/check_smoke_job\.py" "\$\{name\}" "\$\{dir\}" \\\n.*"\$\(image search\)"', script)
     # The fixtures hold findings, so each scanner must give the findings code 10.
     for status in ("secrets_status", "osv_status", "scanner_status"):
         assert f'if [[ "${{{status}}}" != 10 ]]; then' in script

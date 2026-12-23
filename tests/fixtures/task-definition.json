@@ -3,7 +3,7 @@
   "id": "validate-job-report",
   "purpose": "Check the structure of one job-report.json before importing it.",
   "owner_role": "report-directory-maintainer",
-  "runtime": "python-runtime",
+  "runtime": "search",
   "command": [
     "python3", "-I", "-B", "/spt/scripts/file_jobs.py", "validate",
     "--input", "/incoming/job-report.json", "--artifacts", "/artifacts/check"

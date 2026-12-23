@@ -25,7 +25,7 @@ GUIDE = "docs/tasks/wheel-components.md"
 VOCAB_FILENAME = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
 VOCAB_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
 COMPONENTS = {
-    "runtime": ("runtime-wheels", "Build the Python 3.12 parent from the core lock"),
+    "runtime": ("runtime-wheels", "Build the search image from the core lock"),
     "security-research": ("research-wheels", "Install research libraries with system libmagic"),
     "rag": ("rag-wheels", "Install local ranking and the cl100k_base vocabulary"),
 }

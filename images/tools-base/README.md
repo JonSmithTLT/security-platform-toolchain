@@ -45,7 +45,7 @@ make tools-base SITE_REPOS="$HOME/site-repos"
 ```
 
 Give `SITE_REPOS` to every Make command that builds an image on this base,
-such as `make python-runtime`. Make builds the base again first, and without
+such as `make search`. Make builds the base again first, and without
 `SITE_REPOS` it uses the public mirrors.
 
 The build still downloads `tini` from GitHub and the six `jsonschema` wheels
