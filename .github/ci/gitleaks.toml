@@ -1,4 +1,4 @@
-# Only the exact, intentionally invalid three-line control in the scanner smoke test.
+# Only exact values: the intentionally invalid three-line control in the scanner smoke test, and one version label.
 [extend]
 useDefault = true
 
@@ -9,3 +9,9 @@ condition = "AND"
 paths = ['''^examples/functional-smoke/run-functional-smoke\.sh$''']
 regexTarget = "secret"
 regexes = ['''^-{5}BEGIN RSA PRIVATE KEY-{5}\r?\nMIIEpAIBAAKCAQEA(testonly){6}\r?\n-{5}END RSA PRIVATE KEY-{5}$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Version label of the crash key, not a credential"
+regexTarget = "secret"
+regexes = ['''^sptCrashKey/v1$''']
