@@ -1,0 +1,216 @@
+"""Serve one MCP server over HTTP for as long as the machine runs.
+
+Every SPT server that Docker keeps running uses this module, so they share one
+address form, one token and one way to recover: a server that cannot answer
+exits, and Docker's restart policy starts it again.
+"""
+
+import asyncio
+import contextlib
+import contextvars
+import hmac
+import http.client
+import json
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+PATH = "/mcp"
+HEALTH = "/healthz"
+PROBE_SECONDS = 5
+PROBE_FAILURES = 3
+START_SECONDS = 60
+STUCK = 70
+
+
+# Set for each HTTP request: an event that says its client has disconnected.
+GONE = contextvars.ContextVar("GONE", default=None)
+
+
+class Busy(Exception):
+    """The queue did not reach this call in time, or its client has gone."""
+
+
+class Queue:
+    """Run blocking calls in threads, a few at a time, in the order they arrive.
+
+    A caller that is cancelled or disconnects leaves the queue. A call that already
+    runs keeps its slot until it ends, because a thread cannot be cancelled.
+    """
+
+    def __init__(self, workers, wait, limit):
+        self._slots = asyncio.Semaphore(workers)
+        self._wait = wait
+        self._limit = limit
+        self._started = {}
+
+    async def run(self, function, *args):
+        try:
+            async with asyncio.timeout(self._wait):
+                await self._slots.acquire()
+        except TimeoutError:
+            raise Busy from None
+        gone = GONE.get()
+        if gone is not None and gone.is_set():
+            self._slots.release()
+            raise Busy
+        key = object()
+        self._started[key] = time.monotonic()
+        call = asyncio.create_task(asyncio.to_thread(function, *args))
+
+        def done(task):
+            del self._started[key]
+            self._slots.release()
+            if not task.cancelled():
+                task.exception()  # Mark it as seen when the caller has gone.
+
+        call.add_done_callback(done)
+        return await asyncio.shield(call)
+
+    def healthy(self):
+        """A call past its own time limit will never free its slot."""
+        now = time.monotonic()
+        return all(now - start < self._limit for start in list(self._started.values()))
+
+
+def read_token(path):
+    """Read the shared token. A short or empty one stops the start."""
+    token = Path(path).read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
+        raise ValueError("The token file must hold 32 to 256 letters, digits, - or _.")
+    return token
+
+
+async def _until_gone(handle, scope, receive, send):
+    """Handle one request, and drop it when its client disconnects. The SDK alone would let it run on."""
+    sent, gone = asyncio.Event(), asyncio.Event()
+
+    async def body():
+        if sent.is_set():
+            await gone.wait()
+            return {"type": "http.disconnect"}
+        message = await receive()
+        if message["type"] == "http.disconnect" or not message.get("more_body"):
+            sent.set()
+        return message
+
+    async def watch():
+        await sent.wait()
+        while (await receive())["type"] != "http.disconnect":
+            pass
+        gone.set()
+
+    GONE.set(gone)
+    watching = asyncio.create_task(watch())
+    try:
+        await handle(scope, body, send)
+    finally:
+        watching.cancel()
+
+
+def application(server, token, healthy, hosts):
+    """Build the ASGI application: a token check in front of stateless MCP requests."""
+    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    # Stateless: each request stands alone, so a client carries on after a restart
+    # and never has a session here that could be lost.
+    manager = StreamableHTTPSessionManager(
+        server, json_response=True, stateless=True,
+        security_settings=TransportSecuritySettings(
+            allowed_hosts=[f"{host}:*" for host in hosts],
+            allowed_origins=[f"http://{host}:*" for host in hosts]))
+    expected = b"Bearer " + token.encode("ascii")
+
+    async def reply(send, status, body, *headers):
+        data = json.dumps(body).encode()
+        await send({"type": "http.response.start", "status": status, "headers": [
+            (b"content-type", b"application/json"), (b"content-length", str(len(data)).encode()), *headers]})
+        await send({"type": "http.response.body", "body": data})
+
+    async def lifespan(receive, send):
+        await receive()
+        async with manager.run():
+            await send({"type": "lifespan.startup.complete"})
+            await receive()
+        await send({"type": "lifespan.shutdown.complete"})
+
+    async def app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            await lifespan(receive, send)
+            return
+        if scope["type"] != "http":
+            return
+        path, method = scope["path"], scope["method"]
+        if path == HEALTH and method == "GET":
+            good = healthy()
+            await reply(send, 200 if good else 503, {"status": "ok" if good else "stuck"})
+            return
+        given = [value for name, value in scope["headers"] if name == b"authorization"]
+        if len(given) != 1 or not hmac.compare_digest(given[0], expected):
+            await reply(send, 401, {"error": "Send the SPT token as a bearer token."},
+                        (b"www-authenticate", b"Bearer"))
+        elif path != PATH:
+            await reply(send, 404, {"error": f"The MCP endpoint is {PATH}."})
+        elif method != "POST":
+            # No server-sent stream and no session to end. Clients then use POST only.
+            await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
+        else:
+            await _until_gone(manager.handle_request, scope, receive, send)
+
+    return app
+
+
+def _probe(port):
+    # The container publishes its port, so the server listens on the loopback address too.
+    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=PROBE_SECONDS)) as client:
+        client.request("GET", HEALTH)
+        return client.getresponse().status == 200
+
+
+def supervise(command, port, *, start=START_SECONDS, interval=PROBE_SECONDS, failures=PROBE_FAILURES):
+    """Run the server as a child process and return its exit status. End it when its address stops answering.
+
+    Docker restarts only a container that exits. A separate process also notices
+    a server whose threads are all blocked, or one that is frozen.
+    """
+    child = subprocess.Popen(command)
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda number, frame: child.send_signal(number))
+    deadline = time.monotonic() + start
+    ready, failed = False, 0
+    while True:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            # Look often at first, so that a server which hangs soon after its start is noticed as one.
+            return child.wait(interval if ready else min(interval, 1))
+        try:
+            good = _probe(port)
+        except (OSError, http.client.HTTPException):
+            good = False
+        if good:
+            ready, failed = True, 0
+        elif ready:
+            failed += 1
+        if failed >= failures or not ready and time.monotonic() > deadline:
+            print("The server stopped answering. Exiting so that it is started again.", file=sys.stderr, flush=True)
+            child.kill()
+            child.wait()
+            return STUCK
+
+
+def run(server, *, token_file, healthy, host="0.0.0.0", port=8000, hosts=("127.0.0.1", "localhost")):
+    """Serve until a stop signal. `healthy` says whether the server can still do its work.
+
+    It runs on the event loop for each probe, so it must return at once. Keep it
+    true while a backend starts, and answer tool calls with a "starting" error.
+    """
+    import uvicorn
+
+    app = application(server, read_token(token_file), healthy, hosts)
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False, ws="none",
+                            lifespan="on", server_header=False, timeout_graceful_shutdown=5)
+    uvicorn.Server(config).run()

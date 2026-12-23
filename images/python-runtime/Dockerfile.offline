@@ -58,5 +58,5 @@ RUN test "$(id -u):$(id -g)" = "1001:1001" \
     && python3 -I -B -m pip --isolated --disable-pip-version-check --no-cache-dir check \
     && python3 -I -B -c 'import ssl, sqlite3, jsonschema, yaml, requests, urllib3, certifi, charset_normalizer, \
         idna, click, typer, rich, dotenv, packaging, tenacity, attr, attrs, dateutil, six, typing_extensions, \
-        jinja2, tabulate, structlog, tomli; \
+        jinja2, tabulate, structlog, tomli, mcp; \
         sqlite3.connect(":memory:").execute("CREATE VIRTUAL TABLE probe USING fts5(body)")'

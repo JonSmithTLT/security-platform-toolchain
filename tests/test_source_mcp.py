@@ -173,3 +173,25 @@ def test_cancelled_call_still_owns_worker_slot(session, monkeypatch):
             release.set()
 
     asyncio.run(exercise())
+
+
+def test_submodule_rows_and_worktrees_fit_the_schema(tmp_path):
+    sample.history(tmp_path)
+    app = tmp_path / "app"
+    app.mkdir()
+    sample.git(app, "init", "-q", "-b", "main")
+    sample.git(app, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(tmp_path / "original"), "lib/meter")
+    sample.git(app, "commit", "-qm", "pin")
+    linked = tmp_path / "linked"
+    sample.git(app, "worktree", "add", "-q", "--detach", str(linked))
+    commit = sample.git(app, "rev-parse", "HEAD")
+    types = SimpleNamespace(Tool=SimpleNamespace, ToolAnnotations=SimpleNamespace,
+                            CallToolResult=SimpleNamespace, TextContent=SimpleNamespace)
+    for root in (app, linked):
+        target = source_mcp.selection(["--repo", str(root), "--repository", "app", "--commit", commit])
+        assert target.repo == root
+        server = Registry()
+        source_mcp.register(server, types, target)
+        reply = call(server, dict(query="meter_report", path="lib/meter/src/meter.c"))
+        row, = reply["result"]["records"]
+        assert row["submodule"]["path"] == "lib/meter" and reply["result"]["coverage"]["submodules"][0]["searched"]

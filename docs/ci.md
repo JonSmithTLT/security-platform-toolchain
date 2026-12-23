@@ -188,6 +188,23 @@ as a non-root user on a disposable Linux x86-64 Docker host with Git, curl,
 Python 3, jq and about 10 GB free. The build and the Grype database need
 internet access. It removes its images and files when it ends.
 
+## MCP server qualification
+
+The [MCP server workflow](../.github/workflows/mcp-server-qualification.yml)
+runs on manual dispatch, [nightly](#nightly-qualification) and on pull
+requests that change the [always-running servers](tasks/mcp-servers.md).
+Check **Always-running MCP servers** alongside the required SPT CI gate.
+It builds the [search image](../images/search/README.md), runs the setup, and searches from six clients at once.
+Then it kills the server process, freezes it, and restarts Docker. After
+each one a client that stayed open must get the right answer again, and
+nothing but Docker may start the server.
+
+To repeat, build with `make search`, then run
+`python scripts/qualify_mcp_servers.py --image IMAGE` from the
+[CI environment](#reproduce-locally) as a user who may use Docker. Add
+`--restart-docker "sudo systemctl restart docker"` only on a disposable
+host, because it stops every container there.
+
 ## Frontend qualification
 
 The [frontend workflow](../.github/workflows/frontend-qualification.yml)
@@ -214,7 +231,7 @@ Check the actual application and target user separately.
 
 ## Nightly qualification
 
-The seven qualification workflows also run every night on `main`. This catches
+The eight qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -228,6 +245,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
+| [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
 The nightly image run covers **Offline Python parent and file jobs** and
 **Offline parents and file jobs**. A failed QA or chain run keeps its evidence

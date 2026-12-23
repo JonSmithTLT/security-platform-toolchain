@@ -118,6 +118,7 @@ def test_offline_runtime_uses_preloaded_parents_and_no_final_wheel_layer():
     aliases = {"python-dotenv": "dotenv", "python-dateutil": "dateutil", "pyyaml": "yaml"}
     assert {"attr", "ssl", "sqlite3"} <= imports
     for name in commands("requirements/py312/core-python.in"):
+        name = name.split("==")[0]
         assert aliases.get(name, name.replace("-", "_")) in imports
     assert "USING fts5(" in check
 
