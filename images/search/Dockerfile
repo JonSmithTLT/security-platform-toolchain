@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # images/search/Dockerfile
 # SPT's search servers for agents, with Python 3.12 and the core-python packages, on the Rocky Linux 8 tools base.
 # mcp-servers/compose.yml runs one container per server.

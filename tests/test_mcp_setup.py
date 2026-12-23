@@ -187,6 +187,8 @@ def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, 
     path.write_text(path.read_text().replace("= 120", "= 300") + added)
     before = path.read_text()
     assert setup.codex(home, URLS) is True and path.read_text() == before
+    # Header names ignore case, so a second one would send the old token too.
+    path.write_text(before.replace('"X-Team"', '"authorization" = "old", "X-Team"'))
     setup.configure(home, options(home, new_token=True))
     setup.codex(home, {"spt-source": "http://127.0.0.1:9/mcp"})
     after = tomllib.loads(path.read_text())
@@ -238,6 +240,12 @@ def test_an_old_claude_entry_that_stays_is_said(home, tmp_path, monkeypatch, pro
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 1, "", "no"))
     with pytest.raises(setup.Failure, match="still the old one: no" if program else "PATH"):
         setup.claude(home, URLS)
+    (tmp_path / ".claude.json").write_text("{")
+    if program:
+        with pytest.raises(setup.Failure, match="cannot be read as JSON"):
+            setup.claude(home, URLS)
+    else:
+        assert setup.claude(home, URLS) is False
 
 
 def test_a_linked_codex_config_stays_a_link(home, tmp_path, monkeypatch):
@@ -301,7 +309,7 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     assert commands == []
 
 
-@pytest.mark.parametrize("bad, words", [("timeout", None), ("url", "no entry for spt-source now")])
+@pytest.mark.parametrize("bad, words", [("timeout", None), ("url", "no entry for spt-source now.*yours: timeout[.]$")])
 def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path, monkeypatch, capsys, bad, words):
     setup.configure(home, options(home))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -316,7 +324,7 @@ def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
     monkeypatch.setattr(setup.subprocess, "run", run)
     if words:
-        with pytest.raises(setup.Failure, match=words + ".*no url"):
+        with pytest.raises(setup.Failure, match=words):
             setup.claude(home, URLS)
     else:
         assert setup.claude(home, URLS) is True and "no timeout" in capsys.readouterr().out

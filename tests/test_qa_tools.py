@@ -760,15 +760,15 @@ def _fake_libfuzzer(tmp_path: Path, tag: str, *, extra: str = "", sleep: float =
     return target
 
 
-def _fuzz_libfuzzer(tmp_path: Path, name: str, target: Path, **kwargs):
+def _fuzz_libfuzzer(tmp_path: Path, name: str, target: Path | None, **kwargs):
     out = tmp_path / name
     with (tmp_path / f"{name}.log").open("w", encoding="utf-8") as log_stream:
         return qa_tools.run_fuzz_native(
             "libfuzzer",
             target_path=target,
-            build_source=None,
+            build_source=kwargs.pop("build_source", None),
             corpus_dir=kwargs.pop("corpus_dir", None),
-            allow_default_seed=True,
+            allow_default_seed=kwargs.pop("allow_default_seed", True),
             timeout_seconds=5,
             max_runs=1,
             raw_dir=out / "raw",
@@ -1775,14 +1775,16 @@ def test_the_seed_check_ends_and_its_mistakes_are_refused(tmp_path, monkeypatch)
     assert refused("both", state_dir=earlier, resume=True, from_campaign=earlier).code == "BAD_ARGS"
     assert refused("none", from_campaign=tmp_path).code == "CAMPAIGN_MISSING"
     # An AFL++ campaign can feed a libFuzzer target.
-    camp, _ = _fuzz_libfuzzer(tmp_path, "other", target, from_campaign=earlier)
-    assert camp["from_campaign"]["engine"] == "afl" and camp["from_campaign"]["used_count"] == 1
+    ran, _ = _fuzz_libfuzzer(tmp_path, "other", target, from_campaign=earlier)
+    assert ran["from_campaign"]["engine"] == "afl" and ran["from_campaign"]["used_count"] == 1
     # A stopped job starts no campaign from half of the inputs.
     stop = threading.Event()
     stop.set()
     state = tmp_path / "state"
     state.mkdir()
-    assert refused("stopped", from_campaign=earlier, cancel_event=stop, state_dir=state).code == "CANCELLED"
+    camp, status = _fuzz_libfuzzer(tmp_path, "stopped", target, from_campaign=earlier, cancel_event=stop, state_dir=state)
+    assert status == "success" and camp["cancelled"] and camp["from_campaign"]["not_checked_count"] == 2
+    assert set(camp) == set(ran) and camp["built_target"] is None
     assert not list(state.iterdir())  # so the same command can start again
     queue = earlier / "afl-state/default/queue"
     queue.rename(tmp_path / "elsewhere")
@@ -1833,17 +1835,6 @@ def test_a_build_that_crashes_on_every_old_input_is_reported(tmp_path, monkeypat
     assert result["summary"]["high"] == 2 and list(out.glob("results/fuzzing/normalized/*.sarif"))
 
 
-def test_minimise_refuses_an_argument_that_its_shell_would_read(tmp_path):
-    (tmp_path / "in").mkdir()
-    (tmp_path / "in/a").write_bytes(b"x")
-    target = _fake_libfuzzer(tmp_path, "M")
-    with (tmp_path / "m.log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as bad:
-        qa_tools.manage_fixtures(
-            "minimise", [tmp_path / "in"], tmp_path / "out", target_path=target, target_args=["a'; id; '"],
-            raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep", log_stream=log_stream)
-    assert bad.value.code == "BAD_ARGS"
-
-
 def test_a_stop_during_the_seed_check_is_a_clean_end(tmp_path, monkeypatch):
     monkeypatch.setenv("JOB_ID", "stopped")
     target = tmp_path / "target"
@@ -1857,8 +1848,61 @@ def test_a_stop_during_the_seed_check_is_a_clean_end(tmp_path, monkeypatch):
                            "--artifacts-dir", str(out)]) == 0
     report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
     assert (report["status"], report["cancelled"], report["stop_reason"]) == ("success", True, "cancelled")
+    camp = json.loads((out / "results/fuzzing/normalized/fuzz-campaign.json").read_text(encoding="utf-8"))
+    assert camp == report["campaign"] and camp["exec_count"] == 0 and "did not start" in camp["limitations"][0]
+    schema = json.loads((ROOT / "schemas/fuzz-campaign.schema.json").read_text(encoding="utf-8"))
+    Draft7Validator(schema).validate(camp)
     assert json.loads(beats.read_text(encoding="utf-8").splitlines()[-1])["state"] == "cancelled"
     assert (out / "manifest.json").is_file()
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_the_seed_check_keeps_the_binary_it_built(tmp_path, monkeypatch, stopped):
+    def build(spec, source_path, work_dir, env, log_stream):
+        binary = work_dir / "libfuzzer_target"
+        _exe(binary, "#!/bin/bash\nkill -SEGV $$\n")
+        return binary
+
+    monkeypatch.setattr(qa_tools, "_build_fuzz_target", build)
+    source = tmp_path / "harness.c"
+    source.write_text("int x;\n", encoding="utf-8")
+    stop = threading.Event()
+    options = {"build_source": source, "cancel_event": stop, "allow_default_seed": False,
+               "from_campaign": _campaign(tmp_path, "libfuzzer", {"a": b"one"})}
+    kept = tmp_path / "job/ev/target/libfuzzer_target"
+    if stopped:
+        stop.set()
+        camp, _ = _fuzz_libfuzzer(tmp_path, "job", None, **options)
+        assert camp["built_target"] == kept.as_posix()
+        assert qa_tools.hash_regular_file(kept) == camp["target_sha256"]
+    else:
+        # Every input crashes the new build, so its findings need the binary.
+        with pytest.raises(qa_tools.QAToolError, match="can be a seed"):
+            _fuzz_libfuzzer(tmp_path, "job", None, **options)
+        assert kept.is_file()
+
+
+@pytest.mark.parametrize("script", [True, False])
+def test_minimise_takes_a_quote_unless_afl_cmin_uses_a_shell(tmp_path, monkeypatch, script):
+    target = tmp_path / "target"
+    _exe(target, "#!/bin/bash\nexit 0\n")
+    source = tmp_path / "corpus"
+    source.mkdir()
+    (source / "a").write_bytes(b"one")
+    cmin = tmp_path / "afl-cmin"
+    if script:
+        _exe(cmin, "#!/bin/sh\nexit 0\n")
+    monkeypatch.setattr(qa_tools.shutil, "which", lambda _name: str(cmin) if script else "/bin/echo")
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as caught:
+        qa_tools.manage_fixtures("minimise", [source], tmp_path / "kept", target_path=target, target_args=["it's"],
+                                 raw_dir=raw, normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep",
+                                 log_stream=log_stream)
+    assert (caught.value.code == "BAD_ARGS") == script
+    if not script:  # echo stands in for the C program and prints what it was given
+        assert "it's @@" in (raw / "afl-cmin.log").read_text(encoding="utf-8")
+        assert caught.value.code == "EMPTY_OUTPUT"
 
 
 def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monkeypatch):
@@ -1875,4 +1919,5 @@ def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monk
     out.mkdir()
     assert qa_native.main(["fuzz", "--engine", "libfuzzer", "--target", str(target), "--from-campaign", str(earlier),
                            "--workspace", str(tmp_path), "--artifacts-dir", str(out)]) == 1
-    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == "EMPTY_CORPUS"
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert report["error_code"] == "EMPTY_CORPUS" and "findings could not be written" in report["message"]

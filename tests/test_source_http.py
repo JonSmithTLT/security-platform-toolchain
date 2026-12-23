@@ -90,13 +90,15 @@ def test_a_link_into_a_closed_folder_does_not_hide_the_others(projects, tmp_path
     (tmp_path / "root/link").symlink_to(tmp_path / "closed/inside")
     (tmp_path / "root/other").symlink_to(tmp_path / "closed")
     (tmp_path / "root/notes.txt").write_text("not a folder")
+    (tmp_path / "root/lost+found").mkdir(0)
     (tmp_path / "closed").chmod(0)
     try:
         reply = source_http.list_repositories(tmp_path / "root")
     finally:
         (tmp_path / "closed").chmod(0o700)
     assert [row["repository"] for row in reply["repositories"]] == ["meter"]
-    assert [row["folder"] for row in reply["skipped"]] == ["link", "other"]
+    assert [row["folder"] for row in reply["skipped"]] == ["link", "lost+found", "other"]
+    assert reply["skipped"][1]["reason"] == "It cannot be read."
 
 
 def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):
@@ -180,6 +182,8 @@ def test_every_wait_and_search_fits_in_the_time_a_client_allows():
 
 def test_the_image_has_every_module_the_server_needs():
     recipe = (ROOT / "images/search/Dockerfile").read_text(encoding="utf-8")
+    # A syntax line makes BuildKit fetch a frontend image, which an offline builder cannot.
+    assert not any(line.replace(" ", "").lower().startswith("#syntax=") for line in recipe.splitlines())
     copied = set(re.findall(r"commands/(\w+)\.py", recipe))
     needed, new = set(), {"source_http"}
     while new:

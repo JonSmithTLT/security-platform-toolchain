@@ -134,7 +134,13 @@ def ours(entry):
 def claude(home, urls):
     """Register the servers for this user. The token stays in its file, which Claude Code reads when it connects."""
     program = shutil.which("claude")
-    entries = claude_entries()
+    try:
+        entries = claude_entries()
+    except Failure:
+        # Settings that nothing uses here are no reason to fail.
+        if program:
+            raise
+        entries = {}
     if not program:
         if any(ours(entries.get(name)) for name in urls):
             raise Failure("the claude command is not on your PATH, so the entry from an earlier setup was not updated. "
@@ -163,7 +169,10 @@ def claude(home, urls):
                 break
             problem = problem or done.stderr.strip() or done.stdout.strip()
         else:
-            raise Failure(f"it has no entry for {name} now, because it did not accept one: {problem}")
+            # Name what is gone, but not its value, which can be a secret.
+            added = ", ".join(key for key in config if key not in plain)
+            raise Failure(f"it has no entry for {name} now, because it did not accept one: {problem}"
+                          + (f" The old entry also had these settings of yours: {added}." if added else ""))
         if problem:
             print(f"Claude Code did not accept what was added to its entry for {name}, so that is gone: {problem}")
     return True
@@ -174,7 +183,8 @@ def codex_text(text, name, url, header):
     before = tomllib.loads(text)
     old = before.get("mcp_servers", {}).get(name, {"tool_timeout_sec": TIMEOUT})
     # Keep a header that you added.
-    headers = old.get("http_headers", {}) | {"Authorization": header}
+    headers = {key: value for key, value in old.get("http_headers", {}).items() if key.lower() != "authorization"}
+    headers["Authorization"] = header
     values = {"url": json.dumps(url), "http_headers": "{ " + ", ".join(
         f"{json.dumps(key)} = {json.dumps(value)}" for key, value in headers.items()) + " }"}
     table = re.search(rf"^\[mcp_servers\.{re.escape(name)}\]\n{re.escape(MARK)}\n(?:(?!\[).*\n?)*", text, re.MULTILINE)

@@ -557,7 +557,7 @@ Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 6 and
-the `report-directory` file job is revision 6.
+the `report-directory` file job is revision 7.
 
 ## Python 3.12
 
@@ -640,7 +640,7 @@ finish running exports with the old image first.
 | `reporting` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `runtime-wheels`, `research-wheels`, `rag-wheels` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `saved-jobs` | Revision 4 or lower. Needs `reporting` 1 | Revision 5. Needs `reporting` 2 |
-| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 6, the others 3) and needs `reporting` 2 |
+| File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 7, `documents` 4, the others 3) and needs `reporting` 2 |
 | Base of the [offline Python parent](docs/tasks/offline-python-runtime.md) | Two inputs: the Ubuntu `spt-base` image and a Debian Python image | One input: the Rocky Linux 8 image `spt-tools-base` |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 

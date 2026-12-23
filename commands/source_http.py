@@ -133,7 +133,8 @@ def list_repositories(root):
         name = folder.name.encode("utf-8", "replace").decode()
         if not re.fullmatch(NAME, name):
             skipped.append({"folder": name, "reason":
-                            "Rename the folder: use up to 64 letters, digits, dots, hyphens or underscores."})
+                            "Rename the folder: use up to 64 letters, digits, dots, hyphens or underscores."
+                            if os.access(folder, os.X_OK) else "It cannot be read."})
             continue
         if folder.is_symlink() and not os.path.exists(folder):
             skipped.append({"folder": name, "reason": "It is a link to a place that cannot be read here."})

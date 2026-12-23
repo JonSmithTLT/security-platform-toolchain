@@ -37,7 +37,10 @@ The setup:
 Start a new Codex or Claude Code session and ask it to list the repositories.
 With `--no-clients` the setup leaves both clients alone. If a client already
 has an entry of your own named `spt-source`, the setup does not change it and
-says so. The servers and the other client are still set up. What you add to the entries of the setup, such as a timeout, stays.
+says so. The servers and the other client are still set up, but the exit status
+is 1. What you add to the entries of the setup, such as a timeout, stays, unless
+Claude Code refuses it. Then the setup says so and writes the entry without
+your additions.
 
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
