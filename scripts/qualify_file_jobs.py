@@ -2,7 +2,7 @@
 """Run the file jobs from this checkout inside a locally loaded Python image.
 
 The image must provide CPython 3.12, the reporting wheels and Git, as
-the python-runtime image does. Each job runs as the calling user, offline, with
+the spt-search image does. Each job runs as the calling user, offline, with
 a read-only copy of the job files and a private work directory.
 """
 

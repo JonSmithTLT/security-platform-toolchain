@@ -1,4 +1,4 @@
-"""Fetch and smoke synthetic wheel groups with stand-ins for pip and Docker. No test uses the network."""
+"""Fetch and smoke synthetic wheel groups with stand-ins for pip, Python and Docker. No test uses the network."""
 
 import hashlib
 import json
@@ -113,12 +113,13 @@ def test_published_folder_repeats_the_ledger(tmp_path, folder, pip):
     assert {key: data[key] for key in ("schema_version", "python", "platform")} == {
         "schema_version": "1.0.0", "python": "3.12", "platform": "linux_x86_64"}
     entry = next(row for row in data["wheels"] if row["package"] == "two_parts")
-    assert entry.pop("generated_at") == data["generated_at"]
     file = WHEELS["core-python"]["two-parts"][1]
     assert entry == {"package": "two_parts", "version": "3.0", "filename": file, "group": "core-python",
                      "sha256": sha(file), "python_target": "cp312", "platform_target": "linux_x86_64",
                      "source_lock": "core-python.lock"}
     assert {path.name for path in tmp_path.iterdir()} == {"requirements", "out"}
+    # No date, or two archives of the same wheels would differ.
+    assert not re.search(r"\d{4}-\d\d-\d\d", json.dumps(data))
 
 
 def test_one_group_only(tmp_path, folder, pip):
@@ -160,15 +161,8 @@ def test_licence_inventory_lists_the_manifest_that_the_fetch_writes(tmp_path, fo
     wheels.parent.mkdir()
     sender.fetch(wheels, locks=folder)
     inventory = runpy.run_path(str(ROOT / "scripts/license-inventory.py"))
-    entry, = (row for row in inventory["wheel_entries"](tmp_path) if row["name"] == "python-wheelhouse-py312")
+    entry, = (row for row in inventory["wheel_entries"](tmp_path) if row["name"] == "python-wheels-py312")
     assert Path(entry["source"]) == wheels / "wheelhouse-manifest.json"
-
-
-def test_default_command_of_the_image_fits_busybox():
-    """The find of busybox has no -printf. This reads the text only: no unit test starts the image."""
-    recipe = (ROOT / "images/python-wheelhouse-py312/Dockerfile").read_text(encoding="utf-8")
-    assert "\nFROM busybox\n" in recipe
-    assert json.loads(re.search(r"^CMD (.+)$", recipe, re.M)[1]) == ["find", "/wheelhouse/py312", "-name", "*.whl"]
 
 
 def test_target_accepts_every_committed_wheel():
@@ -180,16 +174,10 @@ def test_target_accepts_every_committed_wheel():
     assert all(parse_wheel_filename(file)[3] & tags for wheels in groups.values() for file, _ in wheels.values())
 
 
-FAKE_DOCKER = r"""#!/bin/sh
-# Stands in for "docker run ... IMAGE python3 -I -B .../fetch_wheelhouse.py /out/wheels". A build does nothing.
+FAKE_PYTHON = r"""#!/bin/sh
+# Stands in for "python3.12 -I -B .../scripts/fetch_wheelhouse.py FOLDER".
 printf '%s\n' "$*" >> "$FAKE_LOG"
-[ "$1" = run ] || exit 0
-for arg in "$@"; do
-    case "$arg" in
-        *:/src/requirements:ro) ledger=${arg%:/src/requirements:ro}/py312-wheels.sha256 ;;
-        *:/out) out=${arg%:/out}/wheels ;;
-    esac
-done
+ledger=${3%/scripts/*}/requirements/py312-wheels.sha256 out=$4
 [ "${FAKE_RESULT:-ok}" != fail ] || { echo "core-python: pip download failed" >&2; exit 1; }
 mkdir "$out"
 cp "$ledger" "$out/SHA256SUMS"
@@ -206,19 +194,19 @@ done
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
-    for path in ("Makefile", FETCH, "scripts/artifact-cache.sh", "images/python-wheelhouse-py312/Dockerfile"):
+    for path in ("Makefile", FETCH, "scripts/artifact-cache.sh"):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, repo / path)
     write_locks(repo / "requirements" / "py312")
     tools = tmp_path / "tools"
     tools.mkdir()
-    (tools / "docker").write_text(FAKE_DOCKER)
+    (tools / "python3.12").write_text(FAKE_PYTHON)
     # Without rsync the cache uses cp. That copy must not flatten the group folders.
     (tools / "rsync").write_text("#!/bin/sh\nexit 1\n")
     for tool in tools.iterdir():
         tool.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "docker.log"))
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "python.log"))
     monkeypatch.setenv("SPT_ARTIFACT_CACHE", str(tmp_path / "cache"))
     monkeypatch.delenv("FORCE_FETCH", raising=False)
     monkeypatch.delenv("WHEELHOUSE_LOG_DIR", raising=False)
@@ -230,8 +218,8 @@ def fetch(repo, data, **env):
                           capture_output=True, text=True, timeout=60)
 
 
-def docker_calls(repo):
-    log = repo.parent / "docker.log"
+def downloads(repo):
+    log = repo.parent / "python.log"
     return log.read_text().splitlines() if log.exists() else []
 
 
@@ -240,16 +228,13 @@ def tree(folder):
 
 
 @linux
-def test_shell_fetch_uses_the_pinned_image_and_read_only_inputs(checkout):
+def test_shell_fetch_writes_only_the_wheels_and_a_log(checkout):
     before = tree(checkout)
     data = checkout.parent / "data"
     result = fetch(checkout, data)
     assert result.returncode == 0, result.stderr
-    image = re.search(r"^FROM (\S+) AS py312$", (ROOT / "images/python-wheelhouse-py312/Dockerfile").read_text(), re.M)[1]
-    call, = docker_calls(checkout)
-    assert f" {image} python3 -I -B /src/scripts/fetch_wheelhouse.py /out/wheels" in call
-    mounts = re.findall(r"-v (\S+)", call)
-    assert {mount.rpartition(":")[2] for mount in mounts if str(checkout) in mount} == {"ro"}
+    call, = downloads(checkout)
+    assert call.startswith(f"-I -B {checkout}/scripts/fetch_wheelhouse.py {data}/python-wheels/.fetch.")
     after = tree(checkout)
     assert after.pop("artifacts/python-wheelhouse-fetch/py312-fetch.log") == b"" and after == before
     wheels = data / "python-wheels"
@@ -266,7 +251,7 @@ def test_shell_fetch_restores_only_a_cached_copy_that_the_ledger_approves(checko
     stale.parent.mkdir(parents=True)
     stale.touch()
     result = fetch(checkout, second)
-    assert result.returncode == 0 and "cache hit" in result.stdout and len(docker_calls(checkout)) == 1
+    assert result.returncode == 0 and "cache hit" in result.stdout and len(downloads(checkout)) == 1
     assert tree(second) == tree(first), "an old wheel must not stay next to the new ones"
 
     # A damaged entry with matching cache checksums is not enough. The ledger decides.
@@ -277,15 +262,15 @@ def test_shell_fetch_restores_only_a_cached_copy_that_the_ledger_approves(checko
     sums.write_text(re.sub(r"\w{64}(  \./rag-light/)", hashlib.sha256(b"other bytes").hexdigest() + r"\1",
                            sums.read_text()))
     result = fetch(checkout, second)
-    assert result.returncode == 0 and "do not match" in result.stderr and len(docker_calls(checkout)) == 2
+    assert result.returncode == 0 and "do not match" in result.stderr and len(downloads(checkout)) == 2
     assert tree(second).keys() == tree(first).keys()
 
     # A changed lock or ledger needs new wheels. FORCE_FETCH skips a good entry.
-    assert fetch(checkout, second, FORCE_FETCH="1").returncode == 0 and len(docker_calls(checkout)) == 3
+    assert fetch(checkout, second, FORCE_FETCH="1").returncode == 0 and len(downloads(checkout)) == 3
     lock = checkout / "requirements/py312/rag-light.lock"
     lock.write_bytes(lock.read_bytes() + b"# later\n")
     result = fetch(checkout, second)
-    assert "cache hit" not in result.stdout and len(docker_calls(checkout)) == 4
+    assert "cache hit" not in result.stdout and len(downloads(checkout)) == 4
 
 
 @linux
@@ -298,14 +283,6 @@ def test_failed_shell_fetch_keeps_the_last_good_wheels_and_caches_nothing(checko
     assert result.returncode == 1 and "ERROR" in result.stderr
     assert [path.name for path in (data / "python-wheels").iterdir()] == ["py312"] and old.is_dir()
     assert not (checkout.parent / "cache").exists()
-
-
-@linux
-def test_shell_fetch_needs_a_pinned_image(checkout):
-    recipe = checkout / "images/python-wheelhouse-py312/Dockerfile"
-    recipe.write_text(re.sub(r"@sha256:[0-9a-f]{64}", "", recipe.read_text()))
-    result = fetch(checkout, checkout.parent / "data")
-    assert result.returncode == 2 and "pinned python:3.12-slim" in result.stderr and not docker_calls(checkout)
 
 
 def add(name):
@@ -336,7 +313,7 @@ DAMAGE = {
     "higher-build-tag": (add("beta-1.5-1-py3-none-any.whl"), r"^not approved: {group}/beta-1\.5-1-py3-none-any\.whl$"),
     "source-archive": (add("beta-1.5+x.tar.gz"), r"^not approved: {group}/beta-1\.5\+x\.tar\.gz$"),
     "broken-link": (replace_with_link, r"^not approved: {group}/\S+\.whl \(not a regular file\)$"),
-    # The wheels are right, but the image would carry a checksum file that nobody approved.
+    # The wheels are right, but the archive would carry a checksum file that nobody approved.
     "other-checksums": (change_sums, r"^missing or different: .*/SHA256SUMS$"),
 }
 damaged = pytest.mark.parametrize("case", DAMAGE)
@@ -363,7 +340,7 @@ def test_verify_target_names_every_wrong_file(checkout, case):
     before = tree(wheels)
     result = make(checkout, "python-wheelhouse-verify")
     assert result.returncode == 0 and "exactly the 3 approved wheels" in result.stdout, result.stderr
-    assert tree(wheels) == before and len(docker_calls(checkout)) == 1
+    assert tree(wheels) == before and len(downloads(checkout)) == 1
 
     message = damage(case, wheels, "rag-light")
     result = make(checkout, "python-wheelhouse-verify")
@@ -384,38 +361,39 @@ def test_check_names_all_wrong_files_in_one_run(checkout):
 
 @linux
 @damaged
-def test_image_target_builds_only_from_approved_wheels(checkout, case):
-    def image():
-        result = make(checkout, "python-wheelhouse-image")
-        calls = docker_calls(checkout)
-        assert result.returncode == 0 and "images/python-wheelhouse-py312/Dockerfile" in calls[-1], result.stderr
-        return result, sum("fetch_wheelhouse.py" in call for call in calls)
+def test_archive_holds_only_approved_wheels_and_is_the_same_each_time(checkout, case):
+    wheels = checkout.parent / "data/python-wheels/py312"
+    archive = checkout / "data-bundles/spt-python-wheels-py312.tar"
 
-    result, downloads = image()
-    assert downloads == 1 and "Fetching or restoring" in result.stderr
-    wheels, staged = (folder / "python-wheels/py312" for folder in (
-        checkout.parent / "data", checkout / "data-bundles/sources"))
-    good = tree(wheels)
-    assert tree(staged) == good
-    result, downloads = image()
-    assert downloads == 1 and "Fetching" not in result.stderr, "good wheels need no new fetch"
+    def pack(date="0"):
+        return subprocess.run(["make", "-s", "python-wheelhouse-archive", f"DATA_DIR={checkout.parent / 'data'}",
+                               "DATA_BUNDLE_DIR=data-bundles", f"SOURCE_DATE_EPOCH={date}"], cwd=checkout,
+                              capture_output=True, text=True, timeout=60)
+
+    assert pack().returncode != 0 and not archive.exists(), "without wheels there is nothing to pack"
+    assert fetch(checkout, checkout.parent / "data").returncode == 0
+    result = pack()
+    first = archive.read_bytes()
+    assert result.returncode == 0, result.stderr
+    assert (archive.parent / (archive.name + ".sha256")).read_text() == (
+        f"{hashlib.sha256(first).hexdigest()}  {archive.name}\n")
+    (wheels / "SHA256SUMS").touch()
+    # The date of another commit changes nothing.
+    assert pack("86400").returncode == 0 and archive.read_bytes() == first
+    # The receiving side unpacks it and runs the same check.
+    there = checkout.parent / "there/python-wheels"
+    there.mkdir(parents=True)
+    subprocess.run(["tar", "-xf", str(archive), "-C", str(there)], check=True)
+    packed = tree(wheels)
+    del packed["wheelhouse-manifest.json"]
+    assert tree(there / "py312") == packed
+    check = subprocess.run(["bash", str(checkout / FETCH), "--check", str(there / "py312")], capture_output=True, text=True)
+    assert check.returncode == 0, check.stderr
 
     message = damage(case, wheels, "rag-light")
-    result, _ = image()
-    assert message.search(result.stderr) and "Fetching or restoring" in result.stderr
-    assert tree(wheels) == good and tree(staged) == good
-
-
-@linux
-def test_image_target_builds_nothing_when_the_new_fetch_fails(checkout, monkeypatch):
-    assert make(checkout, "python-wheelhouse-image").returncode == 0
-    calls = len(docker_calls(checkout))
-    damage("altered-wheel", checkout.parent / "data/python-wheels/py312", "rag-light")
-    monkeypatch.setenv("FORCE_FETCH", "1")
-    monkeypatch.setenv("FAKE_RESULT", "fail")
-    assert make(checkout, "python-wheelhouse-image").returncode != 0
-    call, = docker_calls(checkout)[calls:]
-    assert "fetch_wheelhouse.py" in call
+    result = pack()
+    assert result.returncode != 0 and message.search(result.stderr), result.stderr
+    assert archive.read_bytes() == first
 
 
 def probes():
@@ -446,16 +424,15 @@ def test_smoke_accepts_only_a_named_missing_library(tmp_path):
     skipped = run("assert needs_library('broken', 'libexample') is None")
     assert skipped.returncode == 0 and "no system library libexample" in skipped.stdout
     assert run("needs_library('broken', 'libother')").returncode != 0
+    assert run("assert needs_library('broken', 'libother', 'libexample') is None").returncode == 0
     assert run("needs_library('silent', 'libexample')").returncode != 0
     assert run("needs_library('absent_package', 'libexample')").returncode != 0
     assert run("assert needs_library('json', 'libexample').dumps(1) == '1'").returncode == 0
 
 
 FAKE_SMOKE_DOCKER = r"""#!/bin/sh
-# "create" and "cp" serve the extracted image, "run" stands in for one group.
+# "run" stands in for one group.
 case "$1" in
-create) echo container ;;
-cp) case "$2" in */wheelhouse/*) cp -R "$FAKE_IMAGE/wheelhouse/." "$3" ;; *) cp -R "$FAKE_IMAGE/locks/." "$3" ;; esac ;;
 run)
     for arg in "$@"; do case "$arg" in *:/wheels:ro) wheels=${arg%:/wheels:ro} ;; esac; done
     echo "ran ${wheels##*/}"
@@ -465,66 +442,68 @@ esac
 
 
 @pytest.fixture
-def image(tmp_path, monkeypatch):
-    """An image with the real 25 groups and one synthetic wheel in each. A wheel's bytes are its own name."""
-    repo, image, tools = tmp_path / "repo", tmp_path / "image", tmp_path / "tools"
-    for path in (SMOKE, FETCH, "images/python-wheelhouse-py312/Dockerfile"):
+def wheels(tmp_path, monkeypatch):
+    """The real 25 groups with one synthetic wheel in each. A wheel's bytes are its own name."""
+    repo, wheels, tools = tmp_path / "repo", tmp_path / "data/python-wheels/py312", tmp_path / "tools"
+    for path in (SMOKE, FETCH):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, repo / path)
-    shutil.copytree(ROOT / "requirements/py312", image / "locks")
+    locks = repo / "requirements/py312"
+    shutil.copytree(ROOT / "requirements/py312", locks)
     rows = []
-    for group in sorted(path.stem for path in (image / "locks").glob("*.lock")):
+    for group in sorted(path.stem for path in locks.glob("*.lock")):
         file = f"{group.replace('-', '_')}-1.0-py3-none-any.whl"
-        (image / "wheelhouse" / group).mkdir(parents=True)
-        (image / "wheelhouse" / group / file).write_text(file)
+        (wheels / group).mkdir(parents=True)
+        (wheels / group / file).write_text(file)
         rows.append(f"{sha(file)}  {group}/{file}\n")
-    (image / "wheelhouse/wheelhouse-manifest.json").write_text("{}\n")
-    for sums in (image / "wheelhouse/SHA256SUMS", repo / "requirements/py312-wheels.sha256"):
-        sums.parent.mkdir(exist_ok=True)
+    (wheels / "wheelhouse-manifest.json").write_text("{}\n")
+    for sums in (wheels / "SHA256SUMS", repo / "requirements/py312-wheels.sha256"):
         sums.write_text("".join(rows))
     tools.mkdir()
     (tools / "docker").write_text(FAKE_SMOKE_DOCKER)
     (tools / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_IMAGE", str(image))
-    return image
+    return wheels
 
 
-def smoke(image):
-    result = subprocess.run(["bash", str(image.parent / "repo" / SMOKE), "registry", "tag"], capture_output=True,
+def smoke(wheels):
+    data = wheels.parents[1]
+    result = subprocess.run(["bash", str(data.parent / "repo" / SMOKE), "registry", "tag", str(data)], capture_output=True,
                             text=True, timeout=60)
     return result, re.findall(r"^ran (\S+)$", result.stdout, re.M)
 
 
 @linux
 @damaged
-def test_smoke_installs_nothing_from_an_image_with_other_files(image, case):
-    message = damage(case, image / "wheelhouse", "rag-light")
-    result, ran = smoke(image)
+def test_smoke_installs_nothing_from_a_folder_with_other_files(wheels, case):
+    message = damage(case, wheels, "rag-light")
+    result, ran = smoke(wheels)
     assert result.returncode == 1 and not ran and "does not hold exactly the wheels" in result.stderr
     assert message.search(result.stderr), result.stderr
 
 
 @linux
-def test_smoke_fails_for_a_group_without_a_probe(image):
-    for folder, suffix in (("wheelhouse", ""), ("locks", ".lock")):
-        (image / folder / f"rag-light{suffix}").rename(image / folder / f"new-group{suffix}")
-    for sums in (image / "wheelhouse/SHA256SUMS", image.parent / "repo/requirements/py312-wheels.sha256"):
+def test_smoke_fails_for_a_group_without_a_probe(wheels):
+    requirements = wheels.parents[2] / "repo/requirements"
+    (wheels / "rag-light").rename(wheels / "new-group")
+    (requirements / "py312/rag-light.lock").rename(requirements / "py312/new-group.lock")
+    for sums in (wheels / "SHA256SUMS", requirements / "py312-wheels.sha256"):
         sums.write_text(sums.read_text().replace("  rag-light/", "  new-group/"))
-    result, ran = smoke(image)
+    result, ran = smoke(wheels)
     assert result.returncode == 1 and len(ran) == 24 and "no import probe for new-group" in result.stderr
 
 
 @linux
 @pytest.mark.parametrize("case", ["pass", "two-groups", "lock"])
-def test_smoke_fails_when_any_group_fails(image, monkeypatch, case):
-    groups = sorted(path.stem for path in (image / "locks").glob("*.lock"))
+def test_smoke_fails_when_any_group_fails(wheels, monkeypatch, case):
+    locks = wheels.parents[2] / "repo/requirements/py312"
+    groups = sorted(path.stem for path in locks.glob("*.lock"))
     failed = {"two-groups": ["ci-integration", "testing-extended"], "lock": ["rag-light"]}.get(case, [])
     if case == "two-groups":
         monkeypatch.setenv("FAKE_FAIL", " ".join(failed))
     elif case == "lock":
-        (image / "locks/rag-light.lock").unlink()
-    result, ran = smoke(image)
+        (locks / "rag-light.lock").unlink()
+    result, ran = smoke(wheels)
     assert ran == [group for group in groups if case != "lock" or group not in failed]
     assert re.findall(r"^\[PASS\] ([a-z-]+)$", result.stdout, re.M) == [g for g in groups if g not in failed]
     if case == "pass":

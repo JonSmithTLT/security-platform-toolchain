@@ -82,9 +82,9 @@ to fill gaps. This check provides neither a model nor a search service.
 
 ## Use the core pack in a build or an existing tool
 
-For a parent build, use the matching trusted source checkout, its
-`docs/tasks/offline-python-runtime.md` instructions, a local SPT base and a
-local CPython image. The profile directory is `$pack/profile`. The source
+To build the `spt-search` image without a network, use the matching trusted
+source checkout, its `docs/tasks/offline-search-image.md` instructions and a
+local `spt-tools-base` image. The profile directory is `$pack/profile`. The source
 lock is under `$pack/requirements/py312`. Programs accepting a flat wheel
 directory can use `$pack/profile/wheels` directly. Use the generated
 `profile/requirements.txt` for hashed installation.

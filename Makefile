@@ -12,7 +12,7 @@ SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
 # The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
 SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing scanners
+IMAGES     := base tools-base frontend-node-toolchain search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing scanners
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
@@ -85,8 +85,7 @@ ALLOW_NATIVE_DELETE ?= 0
 GZIP_CMD               := $(shell command -v pigz 2>/dev/null || echo gzip)
 GZIP_ARGS              ?= -n
 TAR_REPRO_ARGS         ?= --sort=name --mtime=@$(SOURCE_DATE_EPOCH) --owner=0 --group=0 --numeric-owner
-PYTHON_RUNTIME_IMAGE   ?= $(REGISTRY)/spt-python-runtime:$(TAG)
-WHEELHOUSE_IMAGE       ?= $(REGISTRY)/spt-python-wheelhouse-py312:$(TAG)
+WHEEL_ARCHIVE           = $(DATA_BUNDLE_DIR)/spt-python-wheels-py312.tar
 FRONTEND_NODE_IMAGE    ?= $(REGISTRY)/spt-frontend-node-toolchain:$(TAG)
 RESET_NATIVE_WORKTREE ?= 0
 BUILD_JOBS          ?= $(shell nproc 2>/dev/null || echo 4)
@@ -113,8 +112,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
     lint test test-normalizers test-offline verify-offline \
 	functional-smoke data-bundle-smoke offline-egress-audit \
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
-    python-runtime python-runtime-offline \
-    python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
+    python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-archive python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
     frontend-npm-fetch frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
 	data-fetch data-fetch-quick data-fetch-full data-fetch-grype-db data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
 	cve-index-smoke cve-api \
@@ -249,46 +247,24 @@ data-bundle-smoke: ## Verify data bundle integrity
 
 ## ── Python Wheelhouse (CPython 3.12 / linux_x86_64) ────────────────────────
 
-python-runtime-offline: ## Build only the staged Python parent from verified local inputs
-	@"$${VERIFY_PY:-python3.12}" -I -B scripts/build_python_runtime.py \
-	    --engine "$${OFFLINE_ENGINE:-docker}" --profile "$$WHEEL_PROFILE" \
-	    --profile-sha256 "$$WHEEL_PROFILE_SHA256" --tag "$$OFFLINE_TAG" \
-	    --base "$$OFFLINE_BASE" --base-id "$$OFFLINE_BASE_ID"
-
-python-runtime: tools-base python-wheelhouse-image ## Build spt-python-runtime (Rocky Linux 8)
-	$(DOCKER_BUILD) \
-	    --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) \
-	    --build-arg WHEELHOUSE_IMAGE=$(WHEELHOUSE_IMAGE) \
-	    -t $(PYTHON_RUNTIME_IMAGE) \
-	    -f images/python-runtime/Dockerfile .
-
 python-wheel-locks: ## Resolve every CPython 3.12 wheel group for Rocky 8 and write the locks and checksums (requires internet)
 	@python3.12 -I -B scripts/lock_wheels.py --python 3.12
 
 python-wheel-locks-check: ## Check offline that the CPython 3.12 wheel inputs, locks and checksums agree
 	@python3.12 -I -B scripts/lock_wheels.py --python 3.12 --check
 
-python-wheelhouse-fetch: ## Download the CPython 3.12 wheels that the checksum file approves (requires internet + Docker)
+python-wheelhouse-fetch: ## Download the CPython 3.12 wheels that the checksum file approves (requires internet)
 	@bash data-bundles/fetch/fetch-python-wheels.sh "$(DATA_DIR)"
 
-python-wheelhouse-image: ## Build the spt-python-wheelhouse-py312 data carrier image
-	@bash data-bundles/fetch/fetch-python-wheels.sh --check "$(DATA_DIR)/python-wheels/py312" || \
-	    { printf '==> Fetching or restoring the approved wheels into %s/python-wheels/py312\n' "$(DATA_DIR)" >&2; \
-	      $(MAKE) python-wheelhouse-fetch DATA_DIR="$(DATA_DIR)"; }
-	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \
-	    printf '==> Staging wheelhouse from %s into Docker build context\n' "$(DATA_DIR)"; \
-	    mkdir -p data-bundles/sources/python-wheels; \
-	    rm -rf data-bundles/sources/python-wheels/py312; \
-	    cp -a "$(DATA_DIR)/python-wheels/py312" data-bundles/sources/python-wheels/; \
-	fi
-	$(DOCKER_BUILD) \
-	    -t $(REGISTRY)/spt-python-wheelhouse-py312:$(TAG) \
-	    -f images/python-wheelhouse-py312/Dockerfile .
-
-python-wheelhouse-py312: python-wheelhouse-image ## Alias target for IMAGES/bundle inclusion
+python-wheelhouse-archive: python-wheelhouse-verify ## Pack the approved wheels into one archive for an offline host
+	@mkdir -p "$(DATA_BUNDLE_DIR)"
+	@# A fixed date, so that the hash changes only when a wheel does, not with every commit.
+	@tar --sort=name --mtime=@315532800 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --exclude=py312/wheelhouse-manifest.json -cf "$(WHEEL_ARCHIVE).part" -C "$(DATA_DIR)/python-wheels" py312
+	@mv -f "$(WHEEL_ARCHIVE).part" "$(WHEEL_ARCHIVE)"
+	@cd "$(DATA_BUNDLE_DIR)" && sha256sum "$(notdir $(WHEEL_ARCHIVE))" | tee "$(notdir $(WHEEL_ARCHIVE)).sha256"
 
 python-wheelhouse-smoke: ## Offline install and import smoke for all wheel groups
-	@bash examples/python-wheelhouse-smoke/run-python-wheelhouse-smoke.sh "$(REGISTRY)" "$(TAG)"
+	@bash examples/python-wheelhouse-smoke/run-python-wheelhouse-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
 
 python-wheelhouse-verify: ## Compare the fetched wheels with the checksum file of this checkout
 	@bash data-bundles/fetch/fetch-python-wheels.sh --check "$(DATA_DIR)/python-wheels/py312"

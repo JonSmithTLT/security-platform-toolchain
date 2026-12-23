@@ -38,13 +38,13 @@ folder that exists, and a folder inside its input. Set `JOB_ID` in the
 environment to name the job in its report.
 
 A host with a container engine but no CPython 3.12 can run the jobs in the
-`python-runtime` image, from a trusted checkout. Set `work` to the absolute
+`spt-search` image, from a trusted checkout. Set `work` to the absolute
 path of a folder for your inputs and results, and `TAG` to your tag:
 
 ```bash
 jobs=(docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" -e JOB_ID
     -v "$PWD:$PWD:ro,z" -v "${work:?}:$work:rw,z" -w "$work"
-    "registry.internal/security-platform/spt-python-runtime:${TAG:?}"
+    "registry.internal/security-platform/spt-search:${TAG:?}"
     python3 -I -B "$PWD/scripts/file_jobs.py")
 ```
 
@@ -627,24 +627,23 @@ native images still call `python3.11`.
 
 ### Wheelhouse and `python-runtime`
 
-| Subject | v0.1.2 | 1.0 |
-|---|---|---|
-| Wheelhouse image | `spt-python-wheelhouse-py311`, CPython 3.11 wheels under `/wheelhouse/py311` | `spt-python-wheelhouse-py312`, CPython 3.12 wheels under `/wheelhouse/py312`. Wheels tagged `cp311-cp311` do not install on 3.12, and wheels tagged `cp312` do not install on 3.11 |
-| `python-runtime` image | CPython 3.11 on Ubuntu 24.04 | CPython 3.12 on Rocky Linux 8, from `spt-tools-base` |
-| `orjson` in the wheelhouse | In `api-future-fastapi`. Later builds from `main` also had it in `large-artifact-compression` and `security-parsers` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
+Both images are removed.
 
-- **Change the names in your scripts.** The Make target is
-  `python-wheelhouse-py312`. The locks in the image are under
-  `/requirements/py312`.
+| v0.1.2 | 1.0 |
+|---|---|
+| `spt-python-wheelhouse-py311`, CPython 3.11 wheels | A [package archive](docs/python-wheelhouse.md) with CPython 3.12 wheels. `make python-wheelhouse-archive` writes it. Wheels tagged `cp311-cp311` do not install on 3.12 |
+| `spt-python-runtime`, for file jobs | [`spt-search`](images/search/README.md). It has the same `core-python` packages, on Rocky Linux 8 with CPython 3.12, and it also runs the search servers |
+| `spt-python-runtime`, as the base of your own images | Start from `spt-tools-base` and install the groups that you need from the archive |
+| `orjson` in `api-future-fastapi` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
+
 - **Delete the old wheels.** Nothing reads `python-wheels/py311` in your
   data folder any more, but a new data bundle would still include it.
 - **Check glibc on the target.** The wheels need glibc 2.28 or newer, such
   as Rocky Linux 8. The v0.1.2 wheels needed 2.17.
 - **Build your own images again** if they start from `python-runtime`.
-  Python 3.12 has no `distutils` module, and the image no longer has
+  Python 3.12 has no `distutils` module, and a new environment has no
   `setuptools` or `wheel`. Use `dnf` in place of `apt-get`,
-  with Rocky's package names. The Python packages are in `/opt/spt/python`,
-  which is first on `PATH`. `/usr/bin/python3` does not have them.
+  with Rocky's package names.
 
 ### `native-rocky8` and `qa-native`
 
@@ -696,7 +695,6 @@ finish running exports with the old image first.
 | `runtime-wheels`, `research-wheels`, `rag-wheels` | Revision 1 | Revision 2, with wheels for 3.12 |
 | `saved-jobs` | Revision 4 or lower. Needs `reporting` 1 | Revision 5. Needs `reporting` 2 |
 | File job components | Need `reporting` 1 | Each has a higher revision (`report-directory` 8, `documents` 4, the others 3) and needs `reporting` 2 |
-| Base of the [offline Python parent](docs/tasks/offline-python-runtime.md) | Two inputs: the Ubuntu `spt-base` image and a Debian Python image | One input: the Rocky Linux 8 image `spt-tools-base` |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
 - **Install Python 3.12 first.** On Rocky Linux 8, install the `python3.12`
@@ -704,13 +702,10 @@ finish running exports with the old image first.
 - **Install beside the old components, not over them.** Use a new folder
   and a new environment, and keep the old ones until your checks pass. See
   [upgrade an earlier installation](docs/tasks/file-jobs.md#upgrade-an-earlier-installation).
-- **Build the offline parent with one image.** `make python-runtime-offline`
-  reads only `OFFLINE_BASE` and `OFFLINE_BASE_ID`.
-  `scripts/build_python_runtime.py` no longer has `--python` and
-  `--python-id`.
-- **Check images that you build on the offline parent.** It has `dnf` in
-  place of `apt-get`. Its Python packages are in `/opt/spt/python`, which
-  is first on `PATH`. `/usr/bin/python3` does not have them.
+- **Build `spt-search` in place of the offline Python parent.**
+  `make python-runtime-offline` and `scripts/build_python_runtime.py` are
+  gone. See [the offline build](docs/tasks/offline-search-image.md), which
+  is written for Docker only.
 
 ## Ghidra reader results
 

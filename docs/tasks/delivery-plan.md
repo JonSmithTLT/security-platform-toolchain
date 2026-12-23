@@ -67,7 +67,7 @@ rollback. Never use a preview as an installation catalog.
   the reader follow the [isolated build procedure](ghidra-reader.md).
 * `comparison` lists the 21 literal Make names and their direct Make
   prerequisites. It also lists the alternate recipes for Rocky Native, the
-  reader, the [staged Python parent](offline-python-runtime.md) and the
+  reader, and the
   [browser image](../../images/frontend-browser/README.md).
   These have separate identities from the standard Make images.
   Building an image can need intermediate targets. Those targets do
