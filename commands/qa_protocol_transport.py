@@ -134,6 +134,8 @@ class Transport(NamedTuple):
         For UDP on this host it is refused when nothing has the port open. Nothing is sent for this.
         """
         if self.name == "udp":
+            if ":" in host:
+                raise socket.gaierror(socket.EAI_FAMILY, "SPT sends UDP over IPv4 only")
             if is_this_host(host) and udp_unread(port) is None:
                 raise ConnectionRefusedError(f"no UDP socket is open at port {port}")
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

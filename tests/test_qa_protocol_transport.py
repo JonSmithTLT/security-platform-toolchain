@@ -689,7 +689,6 @@ def test_a_host_that_cannot_be_used_ends_the_session_with_its_reason(transport, 
     def _lookup(*_args, **_more):
         raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
     monkeypatch.setattr(socket, "getaddrinfo", _lookup)
-    monkeypatch.setattr(qpx, "is_this_host", lambda _host: False)
     conn = qpx.connection(BOOFUZZ, transport, host, 9, OPTIONS)
     if transport is UDP and host != "::1":  # the kernel's own lookup, which needs a name server
         monkeypatch.setattr(qpx.Transport, "connect", _lookup)
