@@ -582,6 +582,7 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
         sections = ["disassembly"] if around else ["c"] if match else {
             "brief": [], "standard": ["c", "callers", "callees"], "full": list(_SECTIONS)}[detail]
     near, shown_near = None if around is None else int(around, 16), False
+    unread = False
     lines, candidates, heads, absent, chosen = [], [], [], [], []
     for text in functions:
         before = len(call.unknown)
@@ -620,6 +621,7 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
                       for one in facts["comments"]]
         code = facts.get("decompiled_code", "").strip("\n").split("\n") if facts.get("decompiled_code") else []
         listed = await _instructions(call, program_id, facts) if "disassembly" in sections else None
+        unread = unread or listed is None and "disassembly" in sections
         for section, texts in (("c", code if "c" in sections else []),
                                ("disassembly", [f"{address:08x} {text}" for address, text in listed or ()])):
             if not texts:
@@ -637,7 +639,7 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
                 numbered = section == "c"
             lines += [[number, section, f"{at + 1}: {texts[at]}" if numbered else texts[at], at + 1, len(texts)]
                       for at in wanted]
-    if near is not None and not shown_near and chosen and not call.unfinished:
+    if near is not None and not shown_near and not unread and chosen and not call.unfinished:
         call.miss("instructions", "not_read", address=f"0x{near:x}", program=label,
                   subject="around is not in these functions" if "disassembly" in sections else "around needs disassembly")
     asked = _asked(cursor, program_id=program_id, functions=functions, sections=sections, context=context, detail=detail,
@@ -719,12 +721,16 @@ async def _references(call, *, program_id, target, length=None, detail="standard
             blocks.loaded_at(start) or start in functions.placeholders):
         call.miss("target", "outside_program", address=f"0x{start:x}", program=label)
     elif start is not None and blocks is not None and functions is not None:
-        item = None if data is None or start in functions.entries else _item_at(data, start)
+        item, near = None if data is None or start in functions.entries else _item_at(data, start), ()
         if length is None:
             length = 1
             if item is not None:
                 # Code mostly refers to the start of a table and not to one slot, so take the whole item.
-                start, length = _entry(item), min(item["size"], SPAN)
+                asked_for, start, length = start, _entry(item), min(item["size"], SPAN)
+                if asked_for >= start + SPAN:
+                    # What is around the address itself is not left out.
+                    first = max(start + SPAN, asked_for - MAX_ADDRESSES // 2)
+                    near = range(first, min(first + MAX_ADDRESSES, start + item["size"]))
                 if item["size"] > SPAN:
                     call.miss("references", "match_limit", address=f"0x{start + SPAN:x}", program=label)
         if item is not None:
@@ -732,8 +738,9 @@ async def _references(call, *, program_id, target, length=None, detail="standard
         elif start in functions.entries:
             about.update(_named(call, program_id, functions.entries[start]))
         about.update(address=f"{start:08x}", length=length)
-        found = await _refs(call, program_id, range(start, start + length))
-        if len(found) < length and data is not None and not call.unfinished:
+        wanted = [*range(start, start + length), *near]
+        found = await _refs(call, program_id, wanted)
+        if len(found) < len(wanted) and data is not None and not call.unfinished:
             call.miss("references", "not_read", address=f"0x{start:x}", program=label)
         pairs = [(address - start, one) for address, all_ in sorted(found.items()) for one in all_]
         around = await _users(call, program_id, [one for _, one in pairs if "from_function" in one])
@@ -831,6 +838,11 @@ def _extent(item):
     return min(MAX_ADDRESSES, unit * (len(item["value"]) + 1) if unit > 1 else len(item["value"].encode()) + 1)
 
 
+def _subject(query):
+    """Return the start of the text as a subject, or nothing if that has no visible character."""
+    return {"subject": query[:80]} if query[:80].strip() else {}
+
+
 async def _find_string(call, *, program_ids, query, mode="contains", ignore_case=False, detail="standard", cursor=None):
     fold = str.casefold if ignore_case else str
     rows, searched, places = [], [], {}
@@ -850,9 +862,11 @@ async def _find_string(call, *, program_ids, query, mode="contains", ignore_case
             # A string inside a structure is not in Ghidra's list of strings.
             raw = await call.attempt(handle, _raw, query, mode == "exact") if mode != "line" and not ignore_case else None
             if raw is None and not (call.unknown and call.unknown[-1]["fact"] == "raw_bytes"):
-                call.miss("raw_bytes", "not_searched", subject=query[:80], program=label)
-            listed = sorted((_entry(item), _entry(item) + len(item["value"].encode())) for item in strings
-                            if "address_space" not in item) if raw else []
+                call.miss("raw_bytes", "not_searched", program=label, **_subject(query))
+            # Ghidra can list only a part of a text, so a match is only known already if its string was found too.
+            # A byte that it could not read is one mark, which takes three bytes in UTF-8.
+            listed = sorted((_entry(item), _entry(item) + len(item["value"].replace("\ufffd", "?").encode()))
+                            for item in found if "address_space" not in item) if raw else []
             for item in raw or ():
                 at = bisect_right(listed, (_entry(item), 1 << 64)) - 1
                 if at < 0 or listed[at][1] <= _entry(item):
@@ -935,7 +949,10 @@ async def _raw(call, handle, query, whole):
                 if not before.value or not 32 <= before.value[0] < 127:
                     begins.append(item)
             if len(found) > RAW:
-                gaps.append(call.miss("raw_bytes", "match_limit", subject=query[:80], program=await call.program(handle)))
+                gaps.append(call.miss("raw_bytes", "match_limit", program=await call.program(handle), **_subject(query)))
+            if ends := min(len(found), RAW) - len(begins):
+                gaps.append(call.miss("longer_strings", "not_searched", program=await call.program(handle),
+                                      subject=f"{ends} places where a longer text ends with this one, use contains"))
             found = begins
         kept[data] = found, gaps
     found, gaps = kept[data]
