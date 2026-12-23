@@ -315,7 +315,7 @@ PY
 
 rc=0
 "${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \
-    -v "$work/local:/project:ro,Z" "$image" mcp --research --local-project /project \
+    -v "$work/local:/project:ro,Z" "$image" mcp --local-project /project \
     > /dev/null 2> "$work/local-guard.json" < /dev/null || rc=$?
 [[ $rc == 1 ]]
 jq -e '.error.code == "SERVER_WRITE_FORBIDDEN"' "$work/local-guard.json"

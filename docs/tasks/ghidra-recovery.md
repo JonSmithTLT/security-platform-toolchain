@@ -4,7 +4,7 @@ Use this experimental option if repeating a long read after a disconnect
 would be expensive. It captures one exact saved program at the server's
 current matching revision. The result is a complete
 [function listing](ghidra-export.md). It excludes decompilation, data
-types and unsaved changes. The six default MCP tools stay the same.
+types and unsaved changes. The MCP tools stay the same.
 For a short job, use the [ordinary export](ghidra-export.md#run-and-verify).
 
 Long listings have been seen to stop partway, or to stall on one call
@@ -39,7 +39,8 @@ resume from.
    these options nothing changes. Candidate `0.11.0-dev.1` lets
    `export-verbose` read a saved program from a server, makes `ca.crt`
    optional, logs in to servers that never ask for a user name, and says
-   why a login failed.
+   why a login failed. Candidate `0.12.0-dev.1` makes `mcp` the one
+   research server and removes its options `--research` and `--with-data`.
    Exports and progress events keep their shape. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions

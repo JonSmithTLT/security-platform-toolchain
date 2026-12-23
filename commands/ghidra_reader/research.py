@@ -1,4 +1,4 @@
-"""The opt-in, experimental research tools: their registry, their one record and its strict schemas.
+"""The research tools of the MCP server: their registry, their one record and its strict schemas.
 
 Every tool answers with one record. Its `answer` is none only if nothing
 matched and nothing was skipped. What was skipped is always in `unknown`.
@@ -100,14 +100,14 @@ def validate(name, arguments):
 
 
 def output_schema():
-    """Return the one small schema advertised for every research tool. Each strict reply satisfies it.
+    """Return the one small schema advertised for every tool. Each strict reply satisfies it.
 
     A client gets a copy with every tool, so it holds only what a reader needs first. strict_schema() also
     says which keys are always there.
     """
     record = {"type": "object", "properties": {"answer": _ANSWER}}
     return deepcopy({"type": "object", "required": ["status", "records"], "properties": {
-        "schema": {"const": "spt.tool-result/2"}, "status": {"enum": ["ok", "error"]},
+        "schema": {"const": "spt.tool-result/2"}, "status": {"type": "string"},
         "records": {"type": "array", "items": record}}})
 
 

@@ -1,7 +1,7 @@
 # Structured results for the saved-program reader
 
-This contract covers six default reader operations and two additional
-read-only operations enabled by [`mcp --with-data`](../tasks/ghidra-data.md).
+This contract covers the operations that list programs and functions and two
+that [read saved data](../tasks/ghidra-data.md).
 Local image diagnostics use a [separate command interface](../tasks/ghidra-reader.md).
 
 ## Consume one object
@@ -194,7 +194,7 @@ again.
 
 ## The source of a local project
 
-`mcp --research --local-project DIR` [reads a project on
+`mcp --local-project DIR` [reads a project on
 disk](../tasks/ghidra-local.md#read-a-local-project-with-an-agent). Its
 results have the same shape, but another `source`:
 
@@ -256,9 +256,8 @@ its replies by the name in the program.
 
 ## The research record
 
-`mcp --research` offers `struct_layout`, which keeps its own record and
-page, and [three research tools](../tasks/ghidra-server.md#find-functions):
-`program_info`, `find_function` and `at_address`. The [tools
+The [research tools](../tasks/ghidra-research.md) share one record.
+`struct_layout` and `defined_data` keep their own. The [tools
 module](../../commands/ghidra_reader/research_find.py) has only what each
 tool does. They share the [record, its schemas and the
 limits](../../commands/ghidra_reader/research.py) and the

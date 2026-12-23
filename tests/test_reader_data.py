@@ -14,6 +14,7 @@ from jsonschema import Draft7Validator
 from commands.ghidra_reader import responses, routes, service, transport
 from commands.ghidra_reader.config import ReaderError
 from commands.ghidra_reader.session import Reader
+from commands.ghidra_reader.research_routes import Reply
 from test_reader_session import FIRST, SECOND, Station, open_saved, page, rejected, selector
 
 
@@ -27,6 +28,13 @@ class Meter(Station):
         self.change = change
         self.lookups = []
         self.searches = []
+
+    def free(self):
+        return 2 ** 30
+
+    async def read(self, route, /, program):
+        assert route == "get_change_token" and program in self.opened
+        return Reply({"token": "17:a1:3"}, [])
 
     def list_program_items(self, program, kind, offset, limit):
         if kind == "imports":
@@ -89,11 +97,13 @@ class Meter(Station):
         return result
 
 
-def test_only_enable_additional_routes_on_request():
+def test_only_the_mcp_server_can_use_the_additional_routes(monkeypatch):
+    monkeypatch.setattr(transport.research_routes, "ROUTES", {})
     cli = argparse.ArgumentParser()
     service.arguments(cli.add_subparsers(dest="task"))
-    assert not cli.parse_args(["mcp"]).with_data
-    assert cli.parse_args(["mcp", "--with-data"]).with_data
+    for gone in ("--with-data", "--research"):
+        with pytest.raises(SystemExit):
+            cli.parse_args(["mcp", gone])
 
     async def run():
         assert len(routes.TOOLS) == 6
@@ -108,7 +118,7 @@ def test_only_enable_additional_routes_on_request():
         client.list_tools.return_value = SimpleNamespace(tools=tools, nextCursor=None)
         base = transport.Upstream(client, None)
         await base.discover()
-        extra = transport.Upstream(client, None, with_data=True)
+        extra = transport.Upstream(client, None, research=True)
         with pytest.raises(ReaderError, match="BRIDGE_INCOMPATIBLE"):
             await extra.discover()
         tools.extend(SimpleNamespace(name=k, inputSchema={"properties": dict.fromkeys(v)})
@@ -123,9 +133,9 @@ def test_only_enable_additional_routes_on_request():
 def test_handles_keep_layout_and_data_distinct_across_calls_and_close():
     async def run():
         meter = Meter()
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             a, b = await open_saved(reader, FIRST), await open_saved(reader, SECOND)
-            assert len(reader.tools) == 8
+            assert routes.TOOLS.keys() | routes.DATA_TOOLS.keys() < reader.tools.keys()
             for handle, path, size, first in ((a, FIRST, 4, "row"), (b, SECOND, 16, "sum"), (a, FIRST, 4, "row")):
                 info = await reader.dispatch("struct_layout", layout(handle))
                 data = await reader.dispatch("defined_data", page(handle))
@@ -151,7 +161,7 @@ def test_handles_keep_layout_and_data_distinct_across_calls_and_close():
 def test_refuse_ambiguous_or_missing_names_before_requesting_layout():
     async def run():
         meter = Meter()
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             for name, code in (("Duplicate", "AMBIGUOUS_TYPE"), ("Scalar", "UNSUPPORTED_TYPE"),
                                ("Broad", "TYPE_MATCH_LIMIT"), ("a/b", "INVALID_ARGUMENT"),
@@ -171,7 +181,7 @@ def test_refuse_ambiguous_or_missing_names_before_requesting_layout():
 def test_page_the_type_search_instead_of_refusing_past_100_matches():
     async def run():
         meter = Meter()
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", layout(handle, "Paged"))
             assert result["status"] == "ok" and result["page"] is None
@@ -192,7 +202,7 @@ def test_page_the_type_search_instead_of_refusing_past_100_matches():
 
 def test_small_structure_reply_adds_only_the_field_total():
     async def run():
-        async with Reader(Meter(), "example", with_data=True) as reader:
+        async with Reader(Meter(), "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", layout(handle))
         # The bytes as the MCP adapter writes them. Only the last two record keys are new.
@@ -224,7 +234,7 @@ def test_small_structure_reply_adds_only_the_field_total():
 
 def test_an_empty_structure_is_whole_with_no_fields():
     async def run():
-        async with Reader(Meter(lambda r: r["fields"].clear()), "example", with_data=True) as reader:
+        async with Reader(Meter(lambda r: r["fields"].clear()), "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             return await reader.dispatch("struct_layout", layout(handle))
     record, = asyncio.run(run())["records"]
@@ -237,7 +247,7 @@ def test_an_empty_structure_is_whole_with_no_fields():
 ])
 def test_refuse_malformed_paging_arguments(arguments):
     async def run():
-        async with Reader(Meter(), "example", with_data=True) as reader:
+        async with Reader(Meter(), "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", {**layout(handle), **arguments})
             rejected(result)
@@ -253,7 +263,7 @@ def test_refuse_malformed_paging_arguments(arguments):
 ])
 def test_accept_ordinary_c_shapes_and_keep_the_session(change):
     async def run():
-        async with Reader(Meter(change), "example", with_data=True) as reader:
+        async with Reader(Meter(change), "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", layout(handle))
             assert result["status"] == "ok" and not reader.stopped
@@ -271,7 +281,7 @@ def test_accept_ordinary_c_shapes_and_keep_the_session(change):
 def test_malformed_repeated_or_drifting_page_returns_no_rows(change):
     async def run():
         meter = Meter(change)
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             first = await reader.dispatch("defined_data", page(handle))
             assert first["status"] == "ok"
@@ -300,7 +310,7 @@ def test_malformed_repeated_or_drifting_page_returns_no_rows(change):
 ])
 def test_never_emit_a_misleading_layout(change):
     async def run():
-        async with Reader(Meter(change), "example", with_data=True) as reader:
+        async with Reader(Meter(change), "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             rejected(await reader.dispatch("struct_layout", layout(handle)))
     asyncio.run(run())
@@ -309,7 +319,7 @@ def test_never_emit_a_misleading_layout(change):
 def test_changed_revision_and_bad_page_receipt():
     async def run():
         meter = Meter()
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("defined_data", page(handle))
             for key, value in (("returned", 1), ("next_offset", 0)):

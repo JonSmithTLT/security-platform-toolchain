@@ -449,8 +449,8 @@ File jobs replace the retired `result-normalizers`, `intel-ingest`,
 For Ghidra work, follow the
 [headless reader build and transfer guide](docs/tasks/ghidra-reader.md).
 Then [browse and read a saved server program](docs/tasks/ghidra-server.md)
-from the command line or through six default read-only MCP tools.
-Launch `mcp --with-data` for two additional [saved data and structure
+from the command line, or let an agent [research it](docs/tasks/ghidra-research.md)
+through read-only MCP tools, with [saved data and structure
 lookups](docs/tasks/ghidra-data.md).
 For an unattended import, [export and verify a complete function listing](docs/tasks/ghidra-export.md).
 The candidate is opt-in and leaves the standard bundle unchanged.
