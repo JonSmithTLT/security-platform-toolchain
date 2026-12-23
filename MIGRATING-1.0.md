@@ -418,8 +418,14 @@ scripts that run inside one of these images:
 ### Delivered components and file jobs
 
 v0.1.2 had no components. For them, "Before" is an earlier build from
-`main`. The Ghidra reader and frontend images are the same as before. Only
-the host commands in their guides changed, to `python3.12`.
+`main`. The guides of the Ghidra reader and the frontend images now use
+`python3.12` on the host. The frontend images are the same as before.
+
+A Ghidra reader built from this version has a new build fingerprint and tag,
+because the manifest command in it changed. Give its component a higher
+version. It cannot
+[continue a checkpoint](docs/tasks/ghidra-recovery.md) of an earlier build, so
+finish running exports with the old image first.
 
 | Subject | Before | 1.0 |
 |---|---|---|
