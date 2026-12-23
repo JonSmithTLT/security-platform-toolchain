@@ -330,11 +330,11 @@ def _manifest(source, scope, coverage, deadline, wanted=None):
             coverage["entries"] += 1
             continue
         coverage["entries"] += 1
-        if mode == b"120000":
-            skipped["symlink"] += 1
-            continue
         if wanted is not None and not wanted(raw):
             skipped["unwanted"] = skipped.get("unwanted", 0) + 1
+            continue
+        if mode == b"120000":
+            skipped["symlink"] += 1
             continue
         check(mode in (b"100644", b"100755") and kind == b"blob" and size.isdigit())
         try:

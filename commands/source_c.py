@@ -14,6 +14,7 @@ MAX_PASSES = 8
 MAX_VARIANTS = 4
 MAX_EXPANSION = 50_000
 MAX_NESTED = 120         # macros inside macros
+MAX_KEY = 200            # characters of a printed name
 MAX_CONDITION = 600      # words in one #if
 MAX_DEPTH = 150
 MAX_RETRIES = 50        # statements in one function that do not parse
@@ -2045,7 +2046,7 @@ class Walker:
                 position += sum(star is not None for star in conversion.groups())
                 if position >= len(rest):
                     break
-                key = KEY.search(arg[1][start:conversion.start()])
+                key = KEY.search(arg[1][max(start, conversion.start() - MAX_KEY):conversion.start()])
                 value = rest[position]
                 chain = self.chain(value)
                 if key and chain:

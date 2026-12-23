@@ -90,7 +90,8 @@ the checkout or in its `build` folder, or you name one with
 `--compile-commands`, sites also get `built`: `true` if that build includes
 the line, `false` if it does not, and no key if that cannot be told. It also
 settles which of two headers with the same name a file includes. It never
-removes a site from the answer.
+removes a site from the answer. If it could not be used,
+`coverage.build_problem` says why.
 
 ## What it cannot tell you
 

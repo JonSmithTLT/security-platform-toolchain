@@ -165,7 +165,7 @@ def test_a_compile_database_only_adds_to_the_answer(fixture, tmp_path):
         (copied / "compile_commands.json").write_bytes(bad)
         after = result((copied, commit), name="g_link.stats.traced", kinds="all")
         assert after["coverage"]["build"] == "not used" and places(after) == places(before)
-        assert any("compile_commands.json" in gap["why"] for gap in after["gaps"])
+        assert "compile_commands.json" in after["coverage"]["build_problem"] and after["gaps"] == before["gaps"]
 
 
 # ---------------------------------------------------------------- the questions people ask
@@ -344,6 +344,41 @@ def test_no_use_is_empty_only_if_nothing_could_hide_one(tmp_path):
     assert trace(clean, function="nope")["status"] == trace(clean, at="nope.c:1")["status"] == "unknown"
 
 
+def test_an_address_kept_in_a_table_is_a_gap_and_a_symbolic_link_elsewhere_is_not(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct s { int hits, idle; } g;\nstruct row { const char *name; int *at; };\n"
+        'struct row rows[] = { { "hits", &g.hits } };\nvoid zero(void *any) { *((int **)any)[1] = 0; }\n')})
+    (where[0] / "docs").symlink_to("a.c")
+    sample.git(where[0], "add", "-A")
+    sample.git(where[0], "commit", "-qm", "link")
+    where = where[0], sample.git(where[0], "rev-parse", "HEAD")
+    reply = trace(where, name="g.hits")
+    assert reply["status"] == "unknown" and reply["result"]["gaps"][-1]["at"] == ["a.c:3"]
+    assert trace(where, name="g.idle")["status"] == "empty"
+
+
+def test_a_failed_read_is_an_error_and_does_not_stick(port, monkeypatch):
+    def fail(index):
+        raise RecursionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(source_index.Index, "_callers", fail)
+        assert trace(port, name="dropped")["error"]["code"] == "SOURCE_READ_FAILED"
+    assert trace(port, name="dropped")["status"] == "ok"
+    # One file that cannot be read leaves the others.
+    real = source_trace.source_index.source_c.read
+
+    def read(source, *rest):
+        if source.path == "src/port.c":
+            raise RecursionError
+        return real(source, *rest)
+
+    source_trace._projects.clear()
+    monkeypatch.setattr(source_trace.source_index.source_c, "read", read)
+    reply = trace(port, name="struct rx_stats.dropped")
+    assert any(gap["at"] == ["src/port.c"] for gap in reply["result"]["gaps"])
+
+
 def test_a_pointer_that_could_be_several_objects_is_not_sure(tmp_path):
     where = project(tmp_path / "app", {"a.c": (
         "struct s { int hits; } g_a, g_b;\nstruct s *pick(int);\n"
@@ -409,7 +444,9 @@ def test_product_callers_come_before_tests(tmp_path):
     "#if " + "(" * 3000 + "X" + ")" * 3000 + "\n#endif\n#if " + " && ".join(["X"] * 5000) + "\nvoid f(void) { g++; }\n#endif\n",
     "#define R R2\n#define R2 R\n#if R\nvoid f(void) { R; }\n#endif\n#include \"a.c\"\n",
     "void f(void) { g++; }\n" + "#if X\n" * 3000,
-], ids=["doubling-arguments", "doubling-names", "parentheses", "blocks", "open-text", "condition", "circular", "open-ifs"])
+    'void f(void) { printf("' + "a" * 400_000 + '%d", g); }\n',
+], ids=["doubling-arguments", "doubling-names", "parentheses", "blocks", "open-text", "condition", "circular", "open-ifs",
+        "long-text"])
 def test_hostile_text_ends_quickly_and_does_not_hide_other_files(tmp_path, text):
     where = project(tmp_path / "app", {"a.c": "extern int g;\n" + text, "b.c": "int g;\nvoid h(void) { g = 7; }\n"})
     began = time.monotonic()

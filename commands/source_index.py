@@ -73,7 +73,7 @@ class Index:
                 pass
 
     def _work(self):
-        self.sources = {}
+        self.sources, self.unread = {}, []
         for path, text in self.texts.items():
             if path.endswith(C_FILES + TEXTUAL):
                 self.sources[path] = source_c.Source(path, text)
@@ -86,8 +86,13 @@ class Index:
         self.facts = {}
         for path, source in self.sources.items():
             if path.endswith(C_FILES):
-                self.facts[path] = source_c.read(source, self._macro_lookup(path), self._resolver, typedefs,
-                                                 self.build.truths(self, path) if self.build else None)
+                try:
+                    self.facts[path] = source_c.read(source, self._macro_lookup(path), self._resolver, typedefs,
+                                                     self.build.truths(self, path) if self.build else None)
+                except RecursionError:
+                    # One file with absurd nesting must not take the answer about all others away.
+                    self.facts[path] = source_c.Facts(path)
+                    self.unread.append(path)
                 yield
         self._names()
         self._instances()

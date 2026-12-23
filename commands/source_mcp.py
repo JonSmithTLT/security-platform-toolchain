@@ -101,7 +101,7 @@ def _trace_output():
     gap = _some(("why",), why=text, **_lists(at=text))
     module = _some(("path", "commit", "searched"), path=text, commit=commit, searched={"type": "boolean"}, reason=text)
     coverage = _some(("files", "lines", "build"), files=number, lines=number, path=text,
-                     build={"enum": ["used", "not used"]}, submodules={"type": "array", "items": module})
+                     build={"enum": ["used", "not used"]}, build_problem=text, submodules={"type": "array", "items": module})
     result = _some(
         ("source", "coverage", "gaps"), source=_object(repository=text, commit=commit), name=text, at=text,
         # A request for a function echoes its name. The answer then describes that function.

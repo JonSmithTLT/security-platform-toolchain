@@ -64,7 +64,8 @@ class Project:
         self.lock = threading.Lock()
         self.index = self.names = None
         self.coverage, self.modules, self.notes = {}, {}, []
-        self.expires = None
+        self.expires, self.problem = None, None
+        self.broken = False
 
     def load(self):
         """Read the files. This part cannot be continued, so it has its own limit, whatever is left of the call."""
@@ -89,7 +90,9 @@ class Project:
                 if source.path:
                     self.modules[name] = {"path": source.path, "commit": source.commit}
         build = self._build(texts)
-        self.coverage = {"files": 0, "lines": 0}
+        self.coverage = {"files": 0, "lines": 0, "build": "used" if build else "not used"}
+        if self.problem:
+            self.coverage["build_problem"] = self.problem
         for name, text in texts.items():
             if not name.endswith(source_index.OTHER_C):
                 self.coverage["files"] += 1
@@ -115,10 +118,10 @@ class Project:
         try:
             build = source_index.Build(self.database.decode("utf-8"), list(texts))
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            self.notes.append({"why": "compile_commands.json could not be read, so it was not used"})
+            self.problem = "compile_commands.json could not be read"
             return None
         if not build.units:
-            self.notes.append({"why": "compile_commands.json names no file of this commit, so it was not used"})
+            self.problem = "compile_commands.json names no file of this commit"
             return None
         return build
 
@@ -126,6 +129,8 @@ class Project:
         """Go on reading until the index is complete or the time is up."""
         check(self.lock.acquire(timeout=max(0, deadline - time.monotonic())), "TRACE_NOT_READY")
         try:
+            # Someone else's call may have failed while this one waited. A half-read index answers nothing.
+            check(not self.broken)
             if self.index is None:
                 self.load()
             if self.names is None:
@@ -139,6 +144,9 @@ class Project:
                     if collecting:
                         gc.enable()
                 self.names = Names(self.index)
+        except BaseException as exc:
+            self.broken = str(exc) != "TRACE_NOT_READY"
+            raise
         finally:
             self.lock.release()
 
@@ -431,6 +439,13 @@ class Answer:
         cut(out, "initializers", (place(*at) for name in leaves for at in self.index.unexplained(name)[1]))
         chosen = [group for group in rows if kinds == "all" or self.changing(group[0]) is (kinds == "changes")]
         out["gaps"] = self.gaps(found)
+        if not chosen and kinds == "changes":
+            taken = [place(row.path, row.line) for path in found for row in self.index.rows.get(path, ())
+                     if row.kind in ("addr", "escape")]
+            if taken:
+                gap = {"why": "its address is taken here, and a change through that pointer may not have been followed"}
+                cut(gap, "at", dict.fromkeys(taken))
+                out["gaps"].append(gap)
         return None, out, [(group, tuple(found)) for group in chosen]
 
     def changing(self, row):
@@ -494,6 +509,9 @@ class Answer:
             if not module["searched"]:
                 gaps.append({"why": "this submodule could not be read" if module["reason"] == "unavailable"
                              else "this submodule is over the size limit", "at": [module["path"]]})
+        for path in self.index.unread:
+            if any(name in self.index.texts[path] for name in names):
+                gaps.append({"why": "this file is nested too deeply to read", "at": [path]})
         if self.index.truncated:
             gaps.append({"why": "the project has more fields than one trace can list"})
         return gaps
@@ -748,7 +766,7 @@ def _trace(project, request, offset, limit, path):
         else:
             where = dict.fromkeys((rows[0].function.name, rows[0].path) for rows, _ in page if rows[0].function.name)
             result["paths"] = answer.routes(where)
-    result["coverage"] = {**project.coverage, "build": "used" if project.index.build else "not used"}
+    result["coverage"] = project.coverage
     result["gaps"] = [*out.get("gaps", ()), *project.notes]
     if status is None:
         status = "ok" if groups or "name" not in request else "unknown" if result["gaps"] else "empty"
@@ -779,7 +797,7 @@ def trace_source(repo, commit, *, repository, name=None, function=None, at=None,
     except SourceError as exc:
         code = {"SEARCH_LIMIT": "TRACE_LIMIT", "SEARCH_TIMEOUT": "TRACE_LIMIT"}.get(str(exc), str(exc))
         return _error(code if code in MESSAGES else "SOURCE_READ_FAILED")
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError, MemoryError):
         return _error("SOURCE_READ_FAILED")
 
 
