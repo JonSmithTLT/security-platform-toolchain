@@ -18,6 +18,7 @@ import os
 import select
 import socket
 import ssl
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -76,19 +77,32 @@ def is_this_host(host: str) -> bool:
     return True
 
 
-def udp_unread(port: int, proc_net: Path | None = None) -> int | None:
-    """The bytes that wait in the UDP sockets at this port of this network namespace. None: no socket is open there.
+@functools.lru_cache(maxsize=16)
+def _bound_to(host: str) -> tuple[str, ...]:
+    """How the kernel writes the addresses of the sockets that get what is sent to this host. Empty: not known."""
+    try:
+        address = socket.inet_aton(socket.gethostbyname(host))
+    except OSError:
+        return ()
+    word = f"{int.from_bytes(address if any(address) else socket.inet_aton('127.0.0.1'), sys.byteorder):08X}"
+    mapped = f"{0:016X}{int.from_bytes(bytes((0, 0, 255, 255)), sys.byteorder):08X}"
+    return f"{0:08X}", word, f"{0:032X}", mapped + word, mapped + f"{0:08X}"
+
+
+def udp_unread(port: int, proc_net: Path | None = None, host: str = "127.0.0.1") -> int | None:
+    """The bytes that wait in the UDP sockets at this address of this network namespace. None: no socket is open there.
 
     A socket that is tied to one peer does not count: it takes nothing from others. 0 when the kernel does not tell.
     """
-    want, found = f":{port:04X}", None
+    want, bound, found = f"{port:04X}", _bound_to(host), None
     for name in ("udp", "udp6"):
         try:
             with open((proc_net or PROC_NET) / name, encoding="ascii") as lines:
                 next(lines, None)
                 for line in lines:
                     fields = line.split(None, 5)
-                    if fields[1].endswith(want) and fields[2].endswith(":0000"):
+                    address, _, at = fields[1].partition(":")
+                    if at == want and (not bound or address in bound) and fields[2].endswith(":0000"):
                         found = (found or 0) + int(fields[4].partition(":")[2], 16)
         except FileNotFoundError:
             if name == "udp":
@@ -131,16 +145,18 @@ class Transport(NamedTuple):
     # The name that a TLS client asks for (SNI). Empty: none.
     server_name: str = ""
 
-    def connect(self, host: str, port: int, seconds: float, opened: Callable[[int], Any] = lambda _port: None) -> socket.socket:
+    def connect(self, host: str, port: int, seconds: float, opened: Callable[[int], Any] = lambda _port: None, *,
+                may_be_elsewhere: bool = False) -> socket.socket:
         """A socket that sends to the target and receives from it, or OSError. For TLS, after the handshake.
 
-        For UDP on this host it is refused when nothing has the port open. Nothing is sent for this.
+        For UDP on this host it is refused when nothing has the port open. Nothing is sent for this. may_be_elsewhere: do not
+        do that, because the port can be forwarded to a target in another network namespace.
         opened: called with this end's port once a TCP connection is there, so also when the handshake then fails.
         """
         if self.name == "udp":
             if ":" in host:
                 raise socket.gaierror(socket.EAI_FAMILY, "SPT sends UDP over IPv4 only")
-            if is_this_host(host) and udp_unread(port) is None:
+            if not may_be_elsewhere and is_this_host(host) and udp_unread(port, host=host) is None:
                 raise ConnectionRefusedError(f"no UDP socket is open at port {port}")
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
@@ -216,7 +232,7 @@ def refused(sock: socket.socket, port: int, local: bool) -> int:
     Not every datagram to a target that is dying is refused: while its socket is open, the kernel takes them.
     """
     code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-    if not code and local and udp_unread(port) is None:
+    if not code and local and udp_unread(port, host=sock.getpeername()[0]) is None:
         # Closed just before the datagram came, which the kernel says soon, or just after it.
         events = select.poll()
         events.register(sock, 0)
@@ -252,6 +268,8 @@ class UdpReads:
         # The case that was sent last, and the last one that the target is known to have read in full.
         self._last: Case | None = None
         self.read: Case | None = None
+        # Whether nothing waited any more when the last case began. Else the target can be at any case since read.
+        self.caught_up = True
         # Whether nothing was read since then. Else it is at a later case, and it is not known at which.
         self.exact = False
         # When it was last seen to have read something.
@@ -267,6 +285,8 @@ class UdpReads:
     def sent(self, case: Case) -> None:
         """A message of this case went out. To be called at once: a read is seen as fewer bytes that wait, and the next message
         would hide it."""
+        if case != self._last:
+            self.caught_up = not self.left
         self._note(udp_unread(self._port), arrived=False)
         self._last = case
 
@@ -350,9 +370,9 @@ class _Connection:
     def info(self) -> str:
         return f"{self.host}:{self.port}"
 
-    def _connect(self, seconds: float) -> None:
+    def _connect(self, seconds: float, **how: Any) -> None:
         try:
-            self._sock = self._transport.connect(self.host, self.port, seconds)
+            self._sock = self._transport.connect(self.host, self.port, seconds, **how)
             self._connected = True
         except OSError as exc:
             if not self._connected:
@@ -380,15 +400,28 @@ class UDPConnection(_Connection):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._local = is_this_host(self.host)
+        # Whether the target's socket was seen here. Else it can be on another host, or a port that is forwarded.
+        self._local = False
         # The last datagram that is known of did not reach a socket of the target.
         self.refused = False
+        # Only a datagram can tell whether the target takes any.
+        self._ask = is_this_host(self.host)
+
+    def _open_here(self) -> bool:
+        return is_this_host(self.host) and udp_unread(self.port, host=self.host) is not None
+
+    def gone(self) -> bool:
+        """Whether the target is known to be gone, for the end of a session."""
+        return self.refused or (self._local and not self._open_here())
 
     def open(self) -> None:
         """Fails while the target is known to be gone, as with TCP. boofuzz then tries again until its time is up."""
-        self._connect(self._send_timeout)
-        if self.refused and not self._local:
-            # Of another host only its refusal tells. So ask with an empty datagram whether it still refuses.
+        seen = self._open_here()
+        if seen and not self._local:
+            self._local, self._ask = True, False
+        self._connect(self._send_timeout, may_be_elsewhere=not self._local)
+        if self._ask:
+            # No socket is seen, or it refuses although one is. So ask with an empty datagram whether it is refused.
             try:
                 self._sock.send(b"")
                 self._sock.settimeout(REMOTE_REFUSAL_SECONDS)
@@ -397,7 +430,11 @@ class UDPConnection(_Connection):
                 pass
             except OSError as exc:
                 raise self._lost(exc, self._errors.BoofuzzTargetConnectionFailedError) from exc
-        self.refused = False
+        self.refused = self._ask = False
+
+    def _refused(self) -> None:
+        self.refused = True
+        self._ask = not self._local or self._open_here()
 
     def send(self, data: bytes) -> int:
         self.refused = False
@@ -408,7 +445,7 @@ class UDPConnection(_Connection):
             if code:
                 raise OSError(code, "the datagram was refused")
         except OSError as exc:
-            self.refused = True
+            self._refused()
             raise self._lost(exc) from exc
         return count
 
@@ -422,7 +459,7 @@ class UDPConnection(_Connection):
         except TimeoutError:
             return b""
         except OSError as exc:
-            self.refused = True
+            self._refused()
             raise self._lost(exc) from exc
 
 

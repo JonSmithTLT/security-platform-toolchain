@@ -207,6 +207,63 @@ def test_an_address_of_this_host_that_is_not_loopback_can_be_looked_at(udp):
         UDP.check("0.0.0.0", port, 0.1)
 
 
+def test_a_udp_port_that_is_forwarded_is_used_although_no_socket_is_seen(udp, monkeypatch):
+    monkeypatch.setattr(qpx, "udp_unread", lambda _port, **_more: None)
+    monkeypatch.setattr(qpx, "REMOTE_REFUSAL_SECONDS", 0.05)
+    conn = connected(UDP, port_of(udp))
+    conn.send(b"A")
+    conn.close()
+    conn.open()
+    conn.send(b"B")
+    assert [udp.recv(10) for _ in range(3)] == [b"", b"A", b"B"] and not conn.gone()  # it is asked once
+    conn.close()
+
+
+def test_no_case_is_spent_on_a_udp_target_that_is_not_there(udp):
+    port = port_of(udp)
+    udp.close()
+    conn = qpx.connection(BOOFUZZ, UDP, "127.0.0.1", port, OPTIONS)
+    for _ in range(2):
+        with pytest.raises(Failed):
+            conn.open()
+
+
+def test_a_udp_target_that_ends_in_the_last_case_is_gone(udp):
+    conn = connected(UDP, port_of(udp))
+    conn.send(b"A")
+    assert not conn.gone()
+    udp.recv(10)
+    udp.close()
+    assert conn.recv(10) == b"" and conn.gone() and not conn.refused
+    conn.close()
+
+
+def test_a_udp_socket_at_another_address_is_not_the_target(tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+        other.bind(("127.0.0.2", 0))
+        port = port_of(other)
+        with pytest.raises(ConnectionRefusedError):
+            UDP.check("127.0.0.1", port, 0.1)
+        UDP.check("127.0.0.2", port, 0.1)
+    head = "  sl  local_address rem_address st tx_queue rx_queue\n"
+    (tmp_path / "udp").write_text(head)
+    for address, seen in (("0" * 32, 5), ("0000000000000000FFFF00000100007F", 5), ("00000000000000000000000001000000", None)):
+        (tmp_path / "udp6").write_text(f"{head}  1: {address}:0009 {'0' * 32}:0000 07 00000000:00000005\n")
+        assert qpx.udp_unread(9, tmp_path) == seen
+
+
+def test_a_udp_target_that_refuses_although_a_socket_is_open_is_not_there(udp, monkeypatch):
+    conn = connected(UDP, port_of(udp))
+    udp.close()
+    monkeypatch.setattr(qpx, "udp_unread", lambda _port, **_more: 0)  # such as one that takes only IPv6
+    with pytest.raises(Reset):
+        conn.send(b"A")
+        conn.recv(10)
+    conn.close()
+    with pytest.raises(Failed):
+        conn.open()
+
+
 def test_a_udp_target_that_dies_of_the_message_refuses_nothing(udp):
     conn = connected(UDP, port_of(udp))
     dies = in_thread(lambda: (udp.recv(10), udp.close()))
@@ -450,6 +507,21 @@ def test_a_second_message_does_not_hide_that_the_first_was_read(monkeypatch):
         clock.now += 1
     waits.left = None  # it read that one and ended
     assert not reads.look() and not reads.unread
+
+
+def test_a_udp_target_that_ends_with_several_cases_unread_leaves_the_range(world, monkeypatch):
+    monkeypatch.setattr(qpx, "READ_SECONDS", 0.0)
+    monkeypatch.setattr(qpx, "UNREAD_SECONDS", 1e9)  # it read a part just before its end
+    known = world.case()
+    left = [0]
+    monkeypatch.setattr(qpx, "udp_unread", lambda _port, **_more: left[0] if world.queue.open else None)
+    for waits in (700, 1400):
+        left[0] = waits
+        world.case(lost=True)
+    left[0] = 700
+    last = world.case(lost=True, dies=134)
+    end, = world.job.ends()
+    assert end[:3] == ("silent", known, last)
 
 
 def test_what_a_udp_target_read_is_noted_before_each_message_of_a_case(world):

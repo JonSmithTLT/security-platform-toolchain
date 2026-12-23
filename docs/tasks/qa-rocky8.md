@@ -138,7 +138,7 @@ A campaign script defines `define_campaign(session, ctx)`. In it, the script add
 
 - **UDP.** Each message is one datagram of at most 65,507 bytes, and each case has a socket of its own. A receive takes one datagram from the target's address and port.
   - *Silence is normal.* A server may drop a wrong message without a word, and a datagram can get lost. SPT counts neither as a failure. A check of your own script still can: the template has its "no reply" check only when `ctx.transport` is not `udp`. A case without an answer takes as long as `recv_timeout`, so set that low in `CONNECTION_OPTIONS` for a server that seldom answers.
-  - *Is it there?* UDP has no connection that shows it. On this host the kernel says whether a UDP socket is open at the port, and SPT asks it at the start, before each case and after a case without an answer. This sends nothing.
+  - *Is it there?* UDP has no connection that shows it. On this host the kernel says whether a UDP socket is open at the port, and SPT asks it at the start, before each case, after a case without an answer and at the end. This sends nothing. When no socket is seen for a target that SPT did not start, its port can be forwarded, for example by Docker. Then SPT treats it like a target on another host (see below), and asks once with an empty datagram before the first case. It also asks when a datagram is refused although a socket is open, for example one that takes only IPv6.
   - *Does it read?* The kernel also says how many bytes wait in that socket. With a target container, SPT gives the target up to half a second to read each case before the next one, so a slow target does not lose messages.
   - *A hang* (`target-not-answering`, with a target container) means that the target read nothing for `--target-silence-seconds` although at least 10 cases came, and that a target of this job had read before. The case that it read last is the first suspect, and `attribution.unread_after` is true. **Hang skipping** works from that case.
   - *A crash* is seen as with TCP. Cases that the target was seen to read before the last one are not among the suspects, answered or not.
@@ -150,7 +150,7 @@ A campaign script defines `define_campaign(session, ctx)`. In it, the script add
   - A UDP server that goes on reading while the thread that does the work hangs. It looks healthy, unless the script has a state check (see **State checks**) or its log or its thread count shows it (see **Signals of a target that lives**).
   - A UDP server that ties its socket to its first client. Its port then looks closed to everybody else.
   - UDP over IPv6.
-  - A UDP target on another host (`--allow-non-loopback`): SPT cannot see whether it reads. It notices the end only when that host refuses a datagram, so the last case named can be one too late. From then on SPT asks with empty datagrams whether the target is back, and sends no more cases until then.
+  - A UDP target on another host (`--allow-non-loopback`) or behind a forwarded port: SPT cannot see whether it reads. It notices the end only when that host refuses a datagram, so the last case named can be one too late. From then on SPT asks with empty datagrams whether the target is back, and sends no more cases until then.
   - A second datagram in answer to the same message is only received when the script asks for it with another `target.recv(...)`.
 
 ### Counts, logs and database size

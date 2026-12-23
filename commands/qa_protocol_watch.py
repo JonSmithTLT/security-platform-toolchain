@@ -659,8 +659,11 @@ class TargetWatch:
             # What the target did not read cannot be the cause.
             basis, end["first_case"], end["unread_after"] = "silent", reads.read[0], True
         elif reads is not None and reads.read is not None and silent is not None:
-            last = silent[1][0]  # it read all that came before this one, answered or not
-            basis, end["first_case"] = "in_flight" if last == open_case else "silent", last
+            last = silent[1]
+            if reads.caught_up or reads.read == last:  # it read all that came before this one, answered or not
+                basis, end["first_case"] = "in_flight" if last[0] == open_case else "silent", last[0]
+            else:
+                basis, end["first_case"] = "silent", reads.read[0]
         elif silent is not None:
             first, last = silent[0][0], silent[1][0]
             if not self._answered_ever:
