@@ -7,21 +7,32 @@ import ghidra.app.decompiler.DecompileOptions;
 import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.decompiler.DecompiledFunction;
 import ghidra.app.util.headless.HeadlessScript;
+import ghidra.app.util.opinion.ElfLoader;
 import ghidra.framework.Application;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.address.AddressRange;
+import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
+import ghidra.program.model.data.AbstractFloatDataType;
+import ghidra.program.model.data.AbstractIntegerDataType;
 import ghidra.program.model.data.Array;
+import ghidra.program.model.data.ArrayDataType;
+import ghidra.program.model.data.BitFieldDataType;
+import ghidra.program.model.data.BooleanDataType;
 import ghidra.program.model.data.BuiltInDataType;
+import ghidra.program.model.data.CharDataType;
 import ghidra.program.model.data.Composite;
 import ghidra.program.model.data.DataType;
 import ghidra.program.model.data.DataTypeComponent;
+import ghidra.program.model.data.DefaultDataType;
 import ghidra.program.model.data.FunctionDefinition;
 import ghidra.program.model.data.ParameterDefinition;
 import ghidra.program.model.data.Pointer;
 import ghidra.program.model.data.SourceArchive;
 import ghidra.program.model.data.Structure;
 import ghidra.program.model.data.TypeDef;
+import ghidra.program.model.data.Undefined;
 import ghidra.program.model.data.Union;
 import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
@@ -34,11 +45,23 @@ import ghidra.program.model.listing.Parameter;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.listing.StackFrame;
 import ghidra.program.model.listing.Variable;
+import ghidra.program.model.block.BasicBlockModel;
+import ghidra.program.model.block.CodeBlockIterator;
+import ghidra.program.model.block.CodeBlockReference;
+import ghidra.program.model.block.CodeBlockReferenceIterator;
+import ghidra.program.model.mem.MemoryBlock;
+import ghidra.program.model.pcode.HighFunction;
+import ghidra.program.model.pcode.HighParam;
+import ghidra.program.model.pcode.HighVariable;
+import ghidra.program.model.pcode.PcodeOp;
+import ghidra.program.model.pcode.PcodeOpAST;
+import ghidra.program.model.pcode.Varnode;
 import ghidra.program.model.scalar.Scalar;
 import ghidra.program.model.symbol.ExternalLocation;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceIterator;
 import ghidra.program.model.symbol.Symbol;
+import ghidra.program.model.symbol.SymbolIterator;
 import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import ghidra.util.task.TaskMonitorAdapter;
@@ -47,6 +70,7 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.math.BigInteger;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -59,9 +83,14 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -81,7 +110,9 @@ import java.util.concurrent.TimeoutException;
 public class SptVerboseExport extends HeadlessScript {
     static final String FORMAT = "spt.ghidra-verbose/1-draft";
     static final String CHECKPOINT = "spt.ghidra-verbose-checkpoint/1-draft";
-    static final String[] ORDER = {"data_type", "string", "global", "function"};
+    // The bytes in one record of memory.
+    static final int MEMORY_BYTES = 4096;
+    static final String[] ORDER = {"memory", "data_type", "string", "global", "global_fields", "function"};
     static final long GRACE_MS = 5000;
     // Owner-only, like the reader's own files; the Ghidra launcher may use a wider umask.
     static final FileAttribute<Set<PosixFilePermission>> PRIVATE_FILE =
@@ -121,6 +152,19 @@ public class SptVerboseExport extends HeadlessScript {
 
         Item(String kind, String id, String name, Object target, String summary) {
             this.kind = kind; this.id = id; this.name = name; this.target = target; this.summary = summary;
+        }
+    }
+
+    /** A part of one global: the fields that start at these offsets, or these bytes if it has no type. */
+    static final class Chunk {
+        final Address address;
+        final long start;
+        final long end;
+
+        Chunk(Address address, long start, long end) { this.address = address; this.start = start; this.end = end; }
+
+        String id() {
+            return "global_fields:" + address + "+" + Long.toHexString(start) + "-" + Long.toHexString(end);
         }
     }
 
@@ -285,7 +329,7 @@ public class SptVerboseExport extends HeadlessScript {
 
     // ---- Items ---------------------------------------------------------------------------------
 
-    List<Item> collect(String kind) {
+    List<Item> collect(String kind) throws Exception {
         List<Item> list = new ArrayList<>();
         switch (kind) {
             case "function": {
@@ -298,6 +342,20 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 for (Function f : external.values()) {
                     list.add(new Item(kind, "function:" + f.getEntryPoint(), f.getName(), f, functionSummary(f)));
+                }
+                break;
+            }
+            case "memory": {
+                for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
+                    if (!block.isInitialized() || !loaded(block)) {
+                        continue;
+                    }
+                    for (long at = 0; at < block.getSize(); at += MEMORY_BYTES) {
+                        Address start = block.getStart().add(at);
+                        int length = (int) Math.min(MEMORY_BYTES, block.getSize() - at);
+                        list.add(new Item(kind, "memory:" + start, block.getName(), new Piece(block, start, length),
+                                String.valueOf(length)));
+                    }
                 }
                 break;
             }
@@ -317,10 +375,27 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 break;
             }
+            case "global_fields": {
+                for (Data data : globals()) {
+                    Symbol symbol = data.getPrimarySymbol();
+                    for (Chunk chunk : plan(data).chunks) {
+                        list.add(new Item(kind, chunk.id(), symbol == null ? "" : symbol.getName(), chunk,
+                                data.getDataType().getPathName()));
+                    }
+                }
+                break;
+            }
+            case "global": {
+                for (Data data : globals()) {
+                    Symbol symbol = data.getPrimarySymbol();
+                    list.add(new Item(kind, "global:" + data.getAddress(), symbol == null ? "" : symbol.getName(), data,
+                            data.getDataType().getPathName() + "\t" + extent(data)));
+                }
+                break;
+            }
             default: {
-                boolean strings = kind.equals("string");
                 for (Data data : listing.getDefinedData(true)) {
-                    if (data.hasStringValue() == strings) {
+                    if (data.hasStringValue()) {
                         Symbol symbol = data.getPrimarySymbol();
                         String name = symbol == null ? "" : symbol.getName();
                         list.add(new Item(kind, kind + ":" + data.getAddress(), name, data,
@@ -421,18 +496,71 @@ public class SptVerboseExport extends HeadlessScript {
                 stage.name = "data_type";
                 dataType(record, (DataType) item.target);
                 break;
+            case "memory":
+                stage.name = item.kind;
+                memory(record, (Piece) item.target);
+                break;
+            case "global_fields":
+                stage.name = item.kind;
+                fields(record, (Chunk) item.target, monitor);
+                break;
             default:
                 stage.name = item.kind;
                 data(record, (Data) item.target, monitor);
+                if (item.kind.equals("global")) {
+                    header(record, (Data) item.target);
+                }
         }
         record.put("status", "complete");
         return record;
+    }
+
+    /** A part of the program's memory. */
+    record Piece(MemoryBlock block, Address start, int length) { }
+
+    static boolean loaded(MemoryBlock block) {
+        return block.isLoaded() && !block.isOverlay() && !block.isArtificial();
+    }
+
+    /** The bytes themselves, for tables that Ghidra did not recognize. */
+    void memory(Map<String, Object> r, Piece piece) throws Exception {
+        byte[] bytes = new byte[piece.length()];
+        int read = piece.block().getBytes(piece.start(), bytes);
+        r.put("address", piece.start().toString());
+        r.put("block", piece.block().getName());
+        r.put("length", read);
+        r.put("bytes_hex", hex(Arrays.copyOf(bytes, Math.max(0, read))));
     }
 
     static void check(TaskMonitor monitor) throws CancelledException {
         if (Thread.currentThread().isInterrupted() || monitor.isCancelled()) {
             throw new CancelledException();
         }
+    }
+
+    /** Edges - blocks + exits + 1, over the basic blocks and the jumps inside the function. */
+    static int complexity(Function f, TaskMonitor monitor) throws Exception {
+        int blocks = 0, edges = 0, exits = 0;
+        CodeBlockIterator all = new BasicBlockModel(f.getProgram()).getCodeBlocksContaining(f.getBody(), monitor);
+        while (all.hasNext()) {
+            blocks++;
+            CodeBlockReferenceIterator to = all.next().getDestinations(monitor);
+            int inside = 0, outside = 0;
+            while (to.hasNext()) {
+                CodeBlockReference next = to.next();
+                if (!next.getFlowType().isCall()) {
+                    if (f.getBody().contains(next.getDestinationAddress())) {
+                        inside++;
+                    } else {
+                        // It ends with a jump to another function, perhaps only in one case.
+                        outside++;
+                    }
+                }
+            }
+            edges += inside;
+            exits += inside + outside == 0 ? 1 : outside;
+        }
+        return blocks == 0 ? 0 : edges - blocks + Math.max(1, exits) + 1;
     }
 
     void function(Map<String, Object> r, Function f, TaskMonitor monitor, Stage stage) throws Exception {
@@ -452,6 +580,7 @@ public class SptVerboseExport extends HeadlessScript {
         r.put("no_return", f.hasNoReturn());
         r.put("has_varargs", f.hasVarArgs());
         r.put("custom_storage", f.hasCustomVariableStorage());
+        r.put("cyclomatic_complexity", f.isExternal() ? null : complexity(f, monitor));
         r.put("signature", f.getPrototypeString(false, false));
         r.put("signature_source", String.valueOf(f.getSignatureSource()));
         r.put("calling_convention", f.getCallingConventionName());
@@ -642,6 +771,7 @@ public class SptVerboseExport extends HeadlessScript {
             decompiled.put("c", null);
             decompiled.put("signature", null);
             decompiled.put("error", "external function");
+            r.put("memory", Map.of("status", "external", "accesses", List.of(), "addresses", List.of()));
         } else {
             check(monitor);
             long left = functionMs - (System.currentTimeMillis() - currentStarted);
@@ -652,10 +782,31 @@ public class SptVerboseExport extends HeadlessScript {
                 throw new TimedOut();
             }
             DecompiledFunction c = result.getDecompiledFunction();
+            HighFunction high = result.getHighFunction();
+            if (c == null && high == null) {
+                // The syntax tree makes the reply larger. Without it, a very large function may still have its C.
+                left = functionMs - (System.currentTimeMillis() - currentStarted);
+                decompiler.toggleSyntaxTree(false);
+                try {
+                    result = decompiler.decompileFunction(f, (int) Math.max(1, (left + 999) / 1000), monitor);
+                } finally {
+                    decompiler.toggleSyntaxTree(true);
+                }
+                check(monitor);
+                if (result.isTimedOut()) {
+                    throw new TimedOut();
+                }
+                c = result.getDecompiledFunction();
+            }
+            stage.name = "memory";
+            r.put("memory", high == null
+                    ? Map.of("status", "no_syntax_tree", "accesses", List.of(), "addresses", List.of())
+                    : memory(high, monitor));
             decompiled.put("c", c == null ? null : c.getC());
             decompiled.put("signature", c == null ? null : c.getSignature());
             String message = result.getErrorMessage();
-            decompiled.put("error", c == null ? (message == null || message.isBlank() ? "no result" : message.strip()) : null);
+            decompiled.put("error", c != null ? null
+                    : message == null || message.isBlank() ? "no result" : message.strip());
         }
         r.put("decompiled", decompiled);
     }
@@ -781,7 +932,8 @@ public class SptVerboseExport extends HeadlessScript {
         r.put("length", d.getLength());
         if (d.hasStringValue()) {
             r.put("value", String.valueOf(d.getValue()));
-        } else {
+        }
+        if (allGlobals != null && allGlobals.get(at) == d || !d.hasStringValue()) {
             r.put("value", d.getDefaultValueRepresentation());
             r.put("namespace", symbol == null ? null : symbol.getParentNamespace().getName(true));
         }
@@ -810,6 +962,2264 @@ public class SptVerboseExport extends HeadlessScript {
             refs.put(ref.getFromAddress() + "\t" + refs.size(), use);
         }
         r.put("references", new ArrayList<>(refs.values()));
+    }
+
+    // ---- The fields of a global -----------------------------------------------------------------
+
+    // About this many fields, or this many bytes without a type, go into one record.
+    static final int CHUNK_FIELDS = 2000;
+    // A smaller number is not taken for an address, also in a program that starts at address 0.
+    static final long LEAST_ADDRESS = 0x1000;
+    static final int CHUNK_BYTES = 65536;
+    // Tables that the loader of a program reads. Nobody's code has fields there.
+    static final Set<String> LOADER_BLOCKS = Set.of(".dynsym", ".dynstr", ".symtab", ".strtab", ".shstrtab", ".hash",
+            ".gnu.hash", ".gnu.version", ".gnu.version_r", ".gnu.version_d", ".eh_frame", ".eh_frame_hdr", ".interp",
+            ".gcc_except_table", "segment_2.1");
+
+    static final class Plan {
+        // Null, or why there are no fields.
+        String without;
+        boolean typed;
+        long fields;
+        final List<Chunk> chunks = new ArrayList<>();
+        final List<Object> longArrays = new ArrayList<>();
+    }
+
+    static DataType resolve(DataType t) {
+        while (t instanceof TypeDef) {
+            t = ((TypeDef) t).getBaseDataType();
+        }
+        return t;
+    }
+
+    /** True for a string that Ghidra found itself. Its type is one of these, and not an array of char. */
+    static boolean isText(DataType t) {
+        return Set.of("string", "TerminatedCString").contains(t.getName())
+                && t instanceof ghidra.program.model.data.AbstractStringDataType;
+    }
+
+    static boolean isCharacter(DataType t) {
+        return t instanceof CharDataType;
+    }
+
+    static boolean isUndefined(DataType t) {
+        while (t instanceof Array) {
+            t = resolve(((Array) t).getDataType());
+        }
+        return Undefined.isUndefined(t) || t instanceof DefaultDataType;
+    }
+
+    /** Receives each field: a member that is not itself a struct, a union or an array of those. */
+    interface Leaves {
+        /** Return true to enter a struct, a union or an array of them that has these bytes. */
+        boolean enter(long offset, long length);
+        void leaf(String path, long offset, int length, DataType type, DataTypeComponent bits, long first, long count)
+                throws Exception;
+        void union(boolean begin);
+        /** Return the first element of an array of structs to go through, and the one to stop before. */
+        default int[] elements(String path, long offset, Array array) { return new int[] {0, array.getNumElements()}; }
+    }
+
+    // In a longer array of structs without initial values, the first element stands for all of them.
+    static final int LONG_ARRAY = 64;
+
+    static boolean folds(MemoryBlock block, Array array) {
+        return !block.isInitialized() && array.getNumElements() > LONG_ARRAY;
+    }
+
+    static void walk(String path, long offset, DataType type, DataTypeComponent component, Leaves to) throws Exception {
+        DataType t = resolve(type);
+        if (t instanceof BitFieldDataType || component != null && component.isBitFieldComponent()) {
+            to.leaf(path, offset, component.getLength(), type, component, 0, 1);
+            return;
+        }
+        if (t instanceof Composite) {
+            if (!to.enter(offset, t.getLength())) {
+                return;
+            }
+            if (t instanceof Union) {
+                to.union(true);
+            }
+            for (DataTypeComponent c : ((Composite) t).getDefinedComponents()) {
+                String name = name(c);
+                if (c.getLength() > 0) {
+                    walk(path.isEmpty() ? name : path + "." + name, offset + c.getOffset(), c.getDataType(), c, to);
+                }
+            }
+            if (t instanceof Union) {
+                to.union(false);
+            }
+            return;
+        }
+        if (t instanceof Array) {
+            Array array = (Array) t;
+            DataType element = resolve(array.getDataType());
+            int size = array.getElementLength();
+            if (element instanceof Composite || element instanceof Array) {
+                if (to.enter(offset, t.getLength())) {
+                    int[] range = to.elements(path, offset, array);
+                    for (int i = range[0]; i < range[1]; i++) {
+                        walk(path + "[" + i + "]", offset + (long) i * size, array.getDataType(), null, to);
+                    }
+                }
+                return;
+            }
+            // One field, in slices if it is large.
+            int most = Math.max(1, CHUNK_BYTES / Math.max(1, size));
+            for (int i = 0; i < array.getNumElements(); i += most) {
+                int count = Math.min(most, array.getNumElements() - i);
+                to.leaf(path, offset + (long) i * size, count * size, type, null, i, count);
+            }
+            return;
+        }
+        // A string has no length of its own.
+        to.leaf(path, offset, t.getLength() > 0 || component == null ? t.getLength() : component.getLength(), type,
+                null, 0, 1);
+    }
+
+    /** Return the bytes and bits of a bit field: its first byte, the bytes that hold it, its first bit and its bits. */
+    static int[] bits(DataTypeComponent c) {
+        BitFieldDataType field = (BitFieldDataType) c.getDataType();
+        int first = field.getBitOffset();
+        int size = field.getBitSize();
+        int skipped = first / 8;
+        return new int[] {skipped, (first % 8 + size + 7) / 8, first % 8, size};
+    }
+
+    static byte[] whole(MemoryBlock block) throws Exception {
+        byte[] bytes = new byte[(int) Math.min(Integer.MAX_VALUE - 16, block.getSize())];
+        int got = block.getBytes(block.getStart(), bytes);
+        return Arrays.copyOf(bytes, Math.max(0, got));
+    }
+
+    /** Return the size that the symbol table of an ELF program gives each variable. Ghidra does not use it for data. */
+    TreeMap<Address, Long> symbolSizes() throws Exception {
+        TreeMap<Address, Long> sizes = new TreeMap<>();
+        if (!ElfLoader.ELF_NAME.equals(currentProgram.getExecutableFormat())) {
+            return sizes;
+        }
+        boolean wide = currentProgram.getDefaultPointerSize() == 8;
+        Long original = ElfLoader.getElfOriginalImageBase(currentProgram);
+        long moved = original == null ? 0 : currentProgram.getImageBase().getOffset() - original;
+        String kind = currentProgram.getOptions(Program.PROGRAM_INFO).getString("ELF File Type", "");
+        boolean relocatable = kind.toLowerCase().startsWith("reloc");
+        int entry = wide ? 24 : 16;
+        for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
+            if (!Set.of(".symtab", ".dynsym").contains(block.getName()) || !block.isInitialized()) {
+                continue;
+            }
+            byte[] bytes = whole(block);
+            int got = bytes.length;
+            byte[] names = null;
+            for (MemoryBlock other : currentProgram.getMemory().getBlocks()) {
+                String wanted = block.getName().equals(".symtab") ? ".strtab" : ".dynstr";
+                if (other.isInitialized() && other.getName().equals(wanted)) {
+                    names = whole(other);
+                }
+            }
+            for (int i = 0; i + entry <= got; i += entry) {
+                long value = number(bytes, i + (wide ? 8 : 4), wide ? 8 : 4, false).longValue();
+                long size = number(bytes, i + (wide ? 16 : 8), wide ? 8 : 4, false).longValue();
+                int type = bytes[i + (wide ? 4 : 12)] & 15;
+                int section = number(bytes, i + (wide ? 6 : 14), 2, false).intValue();
+                if (type != 1 || section == 0 || size <= 0 || size > Integer.MAX_VALUE) {
+                    continue;
+                }
+                Address at = null;
+                if (relocatable) {
+                    // The value counts from the start of the section. Only the name says where Ghidra put it.
+                    int name = number(bytes, i, 4, false).intValue();
+                    int end = name;
+                    while (names != null && end >= 0 && end < names.length && names[end] != 0) {
+                        end++;
+                    }
+                    SymbolIterator same = end <= name ? null : currentProgram.getSymbolTable()
+                            .getSymbols(new String(names, name, end - name, StandardCharsets.UTF_8));
+                    while (same != null && same.hasNext()) {
+                        Symbol symbol = same.next();
+                        if (symbol.getAddress().isMemoryAddress() && !symbol.isExternal()) {
+                            if (at != null && !at.equals(symbol.getAddress())) {
+                                // Two variables have this name.
+                                at = null;
+                                break;
+                            }
+                            at = symbol.getAddress();
+                        }
+                    }
+                    if (at == null) {
+                        continue;
+                    }
+                } else {
+                    try {
+                        at = currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(value + moved);
+                    } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
+                        continue;
+                    }
+                }
+                MemoryBlock home = currentProgram.getMemory().getBlock(at);
+                // A label shows that Ghidra put this symbol at the same place.
+                if (home != null && at.add(size - 1).compareTo(home.getEnd()) <= 0
+                        && currentProgram.getSymbolTable().hasSymbol(at)) {
+                    sizes.merge(at, size, Math::max);
+                }
+            }
+        }
+        return sizes;
+    }
+
+    TreeMap<Address, Data> allGlobals;
+    TreeMap<Address, Long> symbolLengths = new TreeMap<>();
+    // The globals without a type that their symbol makes longer than what Ghidra has there.
+    final TreeMap<Address, Long> extents = new TreeMap<>();
+
+    /** Return the globals in the order of their addresses. */
+    Collection<Data> globals() throws Exception {
+        if (allGlobals == null) {
+            TreeMap<Address, Data> all = new TreeMap<>();
+            for (Data data : listing.getDefinedData(true)) {
+                // An array of characters is a variable. A string without a type of its own is text of the code.
+                if (!data.hasStringValue() || resolve(data.getDataType()) instanceof Array) {
+                    all.put(data.getAddress(), data);
+                }
+            }
+            symbolLengths = symbolSizes();
+            for (Map.Entry<Address, Long> one : symbolLengths.entrySet()) {
+                Data data = listing.getDataAt(one.getKey());
+                if (data == null || data.getLength() > one.getValue()) {
+                    continue;
+                }
+                boolean string = data.hasStringValue() && !(resolve(data.getDataType()) instanceof Array);
+                if (string || data.getLength() < one.getValue() && (isUndefined(data.getDataType())
+                        || isScalar(data.getDataType()) || flexible(data.getDataType()) != null)) {
+                    all.put(one.getKey(), data);
+                    extents.put(one.getKey(), one.getValue());
+                }
+            }
+            Address longer = null;
+            Address end = null;
+            for (Data data : all.values()) {
+                Address at = data.getAddress();
+                if (longer != null && at.getAddressSpace().equals(longer.getAddressSpace()) && at.compareTo(end) <= 0) {
+                    outer.put(at, longer);
+                } else {
+                    longer = at;
+                    end = at.add(Math.max(1, extents.getOrDefault(at, (long) data.getLength())) - 1);
+                }
+            }
+            allGlobals = all;
+        }
+        return allGlobals.values();
+    }
+
+    /** Return the array without a length at the end of a struct, or null. */
+    static DataTypeComponent flexible(DataType type) {
+        DataType t = resolve(type);
+        DataTypeComponent last = null;
+        if (t instanceof Structure) {
+            for (DataTypeComponent c : ((Structure) t).getDefinedComponents()) {
+                last = c;
+            }
+        }
+        return last != null && last.getLength() == 0 && !last.isBitFieldComponent()
+                && resolve(last.getDataType()) instanceof Array ? last : null;
+    }
+
+    /** Return the type of the array at the end of a global, with as many elements as the global has room for. */
+    ArrayDataType tail(Data data) {
+        DataTypeComponent last = flexible(data.getDataType());
+        if (last == null) {
+            return null;
+        }
+        Array array = (Array) resolve(last.getDataType());
+        long count = (extent(data) - last.getOffset()) / Math.max(1, array.getElementLength());
+        return count < 1 ? null : new ArrayDataType(array.getDataType(), (int) count, array.getElementLength());
+    }
+
+    static String name(DataTypeComponent c) {
+        return c.getFieldName() == null ? c.getDefaultFieldName() : c.getFieldName();
+    }
+
+    /** Go through all fields of a global. */
+    void walk(Data data, Leaves to) throws Exception {
+        if (resolve(data.getDataType()).getLength() <= 0) {
+            to.leaf("", 0, data.getLength(), data.getDataType(), null, 0, 1);
+            return;
+        }
+        walk("", 0, data.getDataType(), null, to);
+        ArrayDataType tail = tail(data);
+        if (tail != null) {
+            DataTypeComponent last = flexible(data.getDataType());
+            walk(name(last), last.getOffset(), tail, null, to);
+        }
+    }
+
+    static boolean isScalar(DataType type) {
+        DataType t = resolve(type);
+        return !(t instanceof Composite) && !(t instanceof Array);
+    }
+
+    long extent(Data data) {
+        return extents.getOrDefault(data.getAddress(), (long) data.getLength());
+    }
+
+    // For each global that starts in a longer one: the longer one.
+    final Map<Address, Address> outer = new HashMap<>();
+
+    /** Return the longer global that has this one in it, or null. */
+    Address inside(Data data) {
+        return outer.get(data.getAddress());
+    }
+
+    // The last answer of plan(). The records of one global follow each other.
+    Data planned;
+    Plan plan;
+
+    /** Say which records hold the fields of a global. It depends only on the saved program. */
+    Plan plan(Data data) throws Exception {
+        globals();
+        if (planned == null || !planned.getAddress().equals(data.getAddress())) {
+            plan = makePlan(data);
+            planned = data;
+        }
+        return plan;
+    }
+
+    Plan makePlan(Data data) throws Exception {
+        long length = extent(data);
+        Plan plan = new Plan();
+        Address at = data.getAddress();
+        MemoryBlock block = currentProgram.getMemory().getBlock(at);
+        DataType type = resolve(data.getDataType());
+        plan.typed = !isUndefined(type);
+        if (block == null || !block.isLoaded() || block.isOverlay() || block.isArtificial()
+                || LOADER_BLOCKS.contains(block.getName()) || block.getName().startsWith(".note")
+                || block.getName().startsWith(".rel")) {
+            plan.without = "loader_table";
+            return plan;
+        }
+        if (data.getLength() < type.getLength() || length > data.getLength() && tail(data) == null) {
+            // The program or other data ends inside of it, or it is the first number of a longer global.
+            plan.typed = false;
+        }
+        if (!plan.typed) {
+            plan.fields = 0;
+            for (long start = 0; start < length; start += CHUNK_BYTES) {
+                plan.chunks.add(new Chunk(at, start, Math.min(length, start + CHUNK_BYTES)));
+            }
+            return plan;
+        }
+        long[] state = {0, 0, 0, 0};
+        List<Long> cuts = new ArrayList<>();
+        Set<String> union = new TreeSet<>();
+        walk(data, new Leaves() {
+            final List<long[]> arrays = new ArrayList<>();
+            int inside;
+            long bytes;
+
+            public boolean enter(long offset, long length) { return true; }
+            public int[] elements(String path, long offset, Array array) {
+                boolean first = folds(block, array);
+                boolean known = false;
+                for (long[] one : arrays) {
+                    known |= offset >= one[0] + one[1] && offset < one[2];
+                }
+                if (array.getNumElements() > LONG_ARRAY && !known
+                        && resolve(array.getDataType()) instanceof Composite) {
+                    // Every element has the same fields. In a later element this is known already.
+                    arrays.add(new long[] {offset, array.getElementLength(), offset + array.getLength()});
+                    Map<String, Object> item = new TreeMap<>();
+                    item.put("path", path);
+                    item.put("offset", offset);
+                    item.put("element_length", array.getElementLength());
+                    item.put("elements", array.getNumElements());
+                    item.put("listed", first ? "first" : "all");
+                    plan.longArrays.add(item);
+                }
+                return new int[] {0, first ? 1 : array.getNumElements()};
+            }
+            public void union(boolean begin) {
+                inside += begin ? 1 : -1;
+                if (inside == 0) {
+                    union.clear();
+                }
+            }
+            public void leaf(String path, long offset, int length, DataType t, DataTypeComponent c, long first,
+                    long count) {
+                int[] bits = c != null && c.isBitFieldComponent() ? bits(c) : null;
+                offset += bits == null ? 0 : bits[0];
+                length = bits == null ? length : bits[1];
+                if (inside == 0 && offset >= state[2] && (state[1] >= CHUNK_FIELDS || bytes + length > 4 * CHUNK_BYTES
+                        && state[1] > 0)) {
+                    cuts.add(offset);
+                    state[1] = 0;
+                    bytes = 0;
+                }
+                state[2] = Math.max(state[2], offset + length);
+                bytes += length;
+                // Members of a union at the same place are one field.
+                String place = offset + "/" + length + (bits == null ? "" : "." + bits[2] + "." + bits[3]);
+                if (inside == 0 || union.add(place)) {
+                    state[0]++;
+                    state[1]++;
+                }
+            }
+        });
+        plan.fields = state[0];
+        long start = 0;
+        cuts.add(length);
+        for (long end : cuts) {
+            plan.chunks.add(new Chunk(at, start, end));
+            start = end;
+        }
+        return plan;
+    }
+
+    /** List each struct and union in a type once for each place, with an array of them as one place. */
+    static void structs(String path, long offset, DataType type, List<Object> dims, List<Object> to) {
+        DataType t = resolve(type);
+        if (t instanceof Array) {
+            Array array = (Array) t;
+            List<Object> more = new ArrayList<>(dims);
+            more.add(List.of(array.getElementLength(), array.getNumElements()));
+            DataType element = resolve(array.getDataType());
+            if (element instanceof Array && !(resolve(((Array) element).getDataType()) instanceof Composite)) {
+                // Rows of numbers. They have no struct, but an index can choose the row.
+                Map<String, Object> item = new TreeMap<>();
+                item.put("path", path + "[*]");
+                item.put("offset", offset);
+                item.put("length", element.getLength());
+                item.put("type", element.getPathName());
+                item.put("arrays", more);
+                to.add(item);
+            }
+            structs(path + "[*]", offset, array.getDataType(), more, to);
+        } else if (t instanceof Composite) {
+            Map<String, Object> item = new TreeMap<>();
+            item.put("path", path);
+            item.put("offset", offset);
+            item.put("length", t.getLength());
+            item.put("type", t.getPathName());
+            item.put("arrays", dims);
+            to.add(item);
+            for (DataTypeComponent c : ((Composite) t).getDefinedComponents()) {
+                String name = name(c);
+                if (!c.isBitFieldComponent() && c.getLength() > 0) {
+                    structs(path.isEmpty() ? name : path + "." + name, offset + c.getOffset(), c.getDataType(), dims,
+                            to);
+                }
+            }
+        }
+    }
+
+    void header(Map<String, Object> r, Data d) throws Exception {
+        Plan plan = plan(d);
+        MemoryBlock block = currentProgram.getMemory().getBlock(d.getAddress());
+        Map<String, Object> in = new TreeMap<>();
+        in.put("name", block == null ? null : block.getName());
+        in.put("initialized", block != null && block.isInitialized());
+        in.put("write", block != null && block.isWrite());
+        in.put("execute", block != null && block.isExecute());
+        r.put("block", in);
+        r.put("length", extent(d));
+        Long symbolLength = symbolLengths.get(d.getAddress());
+        r.put("symbol_length", symbolLength);
+        r.put("length_from", extents.containsKey(d.getAddress()) ? "symbol" : "data");
+        Address around = inside(d);
+        r.put("inside", around == null ? null : "global:" + around);
+        r.put("typed", plan.typed);
+        r.put("leaf_count", plan.typed ? (Object) plan.fields : null);
+        r.put("fields_left_out", plan.without);
+        List<Object> structs = new ArrayList<>();
+        if (plan.typed) {
+            structs("", 0, d.getDataType(), List.of(), structs);
+            if (tail(d) != null) {
+                DataTypeComponent last = flexible(d.getDataType());
+                structs(name(last), last.getOffset(), tail(d), List.of(), structs);
+            }
+        }
+        r.put("structs", structs);
+        r.put("long_arrays", plan.longArrays);
+        List<Object> ids = new ArrayList<>();
+        for (Chunk chunk : plan.chunks) {
+            ids.add(chunk.id());
+        }
+        r.put("chunk_ids", ids);
+        String digest = null;
+        if (block != null && block.isInitialized() && plan.without == null) {
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = new byte[1 << 16];
+            long left = extent(d);
+            Address from = d.getAddress();
+            while (left > 0) {
+                int count = currentProgram.getMemory().getBytes(from, bytes, 0, (int) Math.min(left, bytes.length));
+                sha.update(bytes, 0, count);
+                left -= count;
+                from = left > 0 ? from.add(count) : from;
+            }
+            digest = hex(sha.digest());
+        }
+        r.put("bytes_sha256", digest);
+    }
+
+    void fields(Map<String, Object> r, Chunk chunk, TaskMonitor monitor) throws Exception {
+        Data data = listing.getDataAt(chunk.address);
+        MemoryBlock block = currentProgram.getMemory().getBlock(chunk.address);
+        Plan plan = plan(data);
+        r.put("global", "global:" + chunk.address);
+        r.put("address", chunk.address.toString());
+        Map<String, Object> range = new TreeMap<>();
+        range.put("start", chunk.start);
+        range.put("end", chunk.end);
+        r.put("range", range);
+        r.put("typed", plan.typed);
+        LinkedHashMap<String, Map<String, Object>> rows = new LinkedHashMap<>();
+        if (plan.typed) {
+            walk(data, new Leaves() {
+                int count;
+
+                public boolean enter(long offset, long length) {
+                    return offset < chunk.end && offset + length > chunk.start;
+                }
+                public void union(boolean begin) { }
+                public int[] elements(String path, long offset, Array array) {
+                    int size = Math.max(1, array.getElementLength());
+                    int count = folds(block, array) ? 1 : array.getNumElements();
+                    return new int[] {(int) Math.max(0, Math.min(count, (chunk.start - offset) / size)),
+                        (int) Math.max(0, Math.min(count, (chunk.end - offset + size - 1) / size))};
+                }
+                public void leaf(String path, long offset, int length, DataType t, DataTypeComponent c, long first,
+                        long number) throws Exception {
+                    int[] bits = c != null && c.isBitFieldComponent() ? bits(c) : null;
+                    offset += bits == null ? 0 : bits[0];
+                    length = bits == null ? length : bits[1];
+                    if (offset < chunk.start || offset >= chunk.end) {
+                        return;
+                    }
+                    if (++count % 256 == 0) {
+                        check(monitor);
+                    }
+                    String key = chunk.address + "+0x" + Long.toHexString(offset) + "/" + length
+                            + (bits == null ? "" : "." + bits[2] + "." + bits[3]);
+                    Map<String, Object> row = rows.computeIfAbsent(key, k -> new TreeMap<>());
+                    row.put("key", key);
+                    row.put("offset", offset);
+                    row.put("length", length);
+                    row.put("bit_offset", bits == null ? null : bits[2]);
+                    row.put("bit_size", bits == null ? null : bits[3]);
+                    Map<String, Object> view = new TreeMap<>();
+                    DataType whole = resolve(t);
+                    if (whole instanceof Array || isText(whole)) {
+                        Map<String, Object> slice = new TreeMap<>();
+                        slice.put("elements", isText(whole) ? length : number);
+                        slice.put("element_length", isText(whole) ? 1 : ((Array) whole).getElementLength());
+                        slice.put("first", first);
+                        view.put("array", slice);
+                    }
+                    view.put("path", path);
+                    view.put("type", t.getPathName());
+                    view.put("type_class", fieldClass(t));
+                    if (block.isInitialized()) {
+                        view.put("value", value(chunk.address.add(offset), length, t, bits, number));
+                    }
+                    @SuppressWarnings("unchecked")
+                    List<Object> views = (List<Object>) row.computeIfAbsent("views", k -> new ArrayList<Object>());
+                    views.add(view);
+                }
+            });
+        } else if (block.isInitialized()) {
+            int length = (int) (chunk.end - chunk.start);
+            byte[] bytes = new byte[length];
+            Address from = chunk.address.add(chunk.start);
+            int got = currentProgram.getMemory().getBytes(from, bytes);
+            r.put("bytes_hex", hex(Arrays.copyOf(bytes, got)));
+            // A number that is an address in the program is probably a pointer.
+            List<Object> pointers = new ArrayList<>();
+            int size = currentProgram.getDefaultPointerSize();
+            for (int i = (int) (-chunk.start & (size - 1)); i + size <= got; i += size) {
+                long value = number(bytes, i, size, false).longValue();
+                Map<String, Object> target = pointer(value, false);
+                if (target.containsKey("block") && (value < 0 || value >= LEAST_ADDRESS)) {
+                    target.put("offset", chunk.start + i);
+                    pointers.add(target);
+                }
+            }
+            r.put("pointers", pointers);
+        }
+        r.put("rows", new ArrayList<>(rows.values()));
+
+        List<Object> refs = new ArrayList<>();
+        AddressSet set = new AddressSet(chunk.address.add(chunk.start), chunk.address.add(chunk.end - 1));
+        AddressIterator places = currentProgram.getReferenceManager().getReferenceDestinationIterator(set, true);
+        int count = 0;
+        while (places.hasNext()) {
+            Address to = places.next();
+            for (Reference ref : currentProgram.getReferenceManager().getReferencesTo(to)) {
+                if (++count % 256 == 0) {
+                    check(monitor);
+                }
+                Function from = currentProgram.getFunctionManager().getFunctionContaining(ref.getFromAddress());
+                Map<String, Object> use = new TreeMap<>();
+                use.put("from", ref.getFromAddress().toString());
+                use.put("offset", to.subtract(chunk.address));
+                use.put("type", ref.getReferenceType().getName());
+                use.put("function", from == null ? null : from.getEntryPoint().toString());
+                use.put("function_name", from == null ? null : from.getName());
+                refs.add(use);
+            }
+        }
+        r.put("references", refs);
+    }
+
+    static String fieldClass(DataType type) {
+        DataType t = resolve(type);
+        if (t instanceof BitFieldDataType) {
+            return fieldClass(((BitFieldDataType) t).getBaseDataType());
+        }
+        if (isText(t)) {
+            return "char[]";
+        }
+        if (t instanceof Array) {
+            return isCharacter(resolve(((Array) t).getDataType())) ? "char[]" : "array";
+        }
+        if (t instanceof Pointer) {
+            DataType to = resolve(((Pointer) t).getDataType());
+            return to instanceof FunctionDefinition ? "fnptr" : to != null && isCharacter(to) ? "str" : "ptr";
+        }
+        if (t instanceof ghidra.program.model.data.Enum) return "enum";
+        if (t instanceof BooleanDataType) return "bool";
+        if (t instanceof AbstractFloatDataType) return "f" + 8 * t.getLength();
+        if (Undefined.isUndefined(t) || t instanceof DefaultDataType) return "undefined" + t.getLength();
+        if (t instanceof AbstractIntegerDataType) {
+            return (((AbstractIntegerDataType) t).isSigned() ? "s" : "u") + 8 * t.getLength();
+        }
+        return "other";
+    }
+
+    BigInteger number(byte[] bytes, int from, int size, boolean signed) {
+        byte[] big = new byte[size];
+        boolean reverse = !currentProgram.getMemory().isBigEndian();
+        for (int i = 0; i < size; i++) {
+            big[reverse ? size - 1 - i : i] = bytes[from + i];
+        }
+        return signed ? new BigInteger(big) : new BigInteger(1, big);
+    }
+
+    Object value(Address at, int length, DataType type, int[] bits, long elements) throws Exception {
+        byte[] bytes = new byte[length];
+        if (currentProgram.getMemory().getBytes(at, bytes) != length) {
+            return null;
+        }
+        DataType t = resolve(type);
+        if (bits != null) {
+            DataType base = resolve(((BitFieldDataType) t).getBaseDataType());
+            BigInteger mask = BigInteger.ONE.shiftLeft(bits[3]).subtract(BigInteger.ONE);
+            BigInteger raw = number(bytes, 0, length, false).shiftRight(bits[2]).and(mask);
+            boolean signed = base instanceof AbstractIntegerDataType && ((AbstractIntegerDataType) base).isSigned();
+            if (signed && raw.testBit(bits[3] - 1)) {
+                raw = raw.subtract(mask).subtract(BigInteger.ONE);
+            }
+            return new Raw(raw.toString());
+        }
+        if (isText(t) || t instanceof Array && isCharacter(resolve(((Array) t).getDataType()))) {
+            int end = 0;
+            while (end < bytes.length && bytes[end] != 0) {
+                end++;
+            }
+            Map<String, Object> text = new TreeMap<>();
+            text.put("text", new String(bytes, 0, end, StandardCharsets.UTF_8));
+            text.put("hex", hex(bytes));
+            return text;
+        }
+        if (t instanceof Array) {
+            DataType element = resolve(((Array) t).getDataType());
+            int size = ((Array) t).getElementLength();
+            if (size == 1 && !(element instanceof ghidra.program.model.data.Enum)) {
+                return hex(bytes);
+            }
+            List<Object> values = new ArrayList<>();
+            for (int i = 0; i < elements; i++) {
+                values.add(scalar(bytes, i * size, size, element));
+            }
+            return values;
+        }
+        return scalar(bytes, 0, length, t);
+    }
+
+    Object scalar(byte[] bytes, int from, int size, DataType t) {
+        if (t instanceof Pointer) {
+            return pointer(number(bytes, from, size, false).longValue(), fieldClass(t).equals("str"));
+        }
+        if (t instanceof ghidra.program.model.data.Enum) {
+            ghidra.program.model.data.Enum e = (ghidra.program.model.data.Enum) t;
+            long number = number(bytes, from, size, e.isSigned()).longValue();
+            Map<String, Object> item = new TreeMap<>();
+            item.put("value", number);
+            item.put("name", e.getName(number));
+            return item;
+        }
+        if (t instanceof AbstractFloatDataType && (size == 4 || size == 8)) {
+            long raw = number(bytes, from, size, false).longValue();
+            double number = size == 4 ? Float.intBitsToFloat((int) raw) : Double.longBitsToDouble(raw);
+            return Double.isFinite(number) ? (Object) number : String.valueOf(number);
+        }
+        if (t instanceof BooleanDataType || t instanceof AbstractIntegerDataType || Undefined.isUndefined(t)
+                || t instanceof DefaultDataType) {
+            boolean signed = t instanceof AbstractIntegerDataType && ((AbstractIntegerDataType) t).isSigned();
+            return new Raw(number(bytes, from, size, signed).toString());
+        }
+        return hex(Arrays.copyOfRange(bytes, from, from + size));
+    }
+
+    /** Return the function at an address. The lowest bit of an Arm or MIPS pointer can choose the instruction set. */
+    Function function(Address at) {
+        Function f = currentProgram.getFunctionManager().getFunctionAt(at);
+        String processor = currentProgram.getLanguage().getProcessor().toString();
+        if (f == null && (at.getOffset() & 1) == 1 && Set.of("ARM", "MIPS").contains(processor.toUpperCase())) {
+            f = currentProgram.getFunctionManager().getFunctionAt(at.subtract(1));
+        }
+        return f;
+    }
+
+    /** Return the text that ends with a zero byte at an address, or null if this is not text. */
+    String text(Address at) {
+        byte[] bytes = new byte[4096];
+        int got;
+        try {
+            got = currentProgram.getMemory().getBytes(at, bytes);
+        } catch (ghidra.program.model.mem.MemoryAccessException none) {
+            return null;
+        }
+        int end = 0;
+        while (end < got && bytes[end] != 0) {
+            if ((bytes[end] & 0xff) < 32 && !(bytes[end] >= 7 && bytes[end] <= 13) && bytes[end] != 27) {
+                return null;
+            }
+            end++;
+        }
+        if (end == got) {
+            return null;
+        }
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes, 0, end)).toString();
+        } catch (java.nio.charset.CharacterCodingException other) {
+            return null;
+        }
+    }
+
+    /** Return a pointer with what it points to, if that is in the program. */
+    Map<String, Object> pointer(long number, boolean text) {
+        Map<String, Object> item = new TreeMap<>();
+        Address to;
+        try {
+            to = currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(number);
+        } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
+            item.put("address", Long.toHexString(number));
+            return item;
+        }
+        item.put("address", to.toString());
+        MemoryBlock block = number == 0 ? null : currentProgram.getMemory().getBlock(to);
+        if (block == null || !block.isLoaded()) {
+            return item;
+        }
+        item.put("block", block.getName());
+        Function f = function(to);
+        if (f != null) {
+            item.put("function", f.getName());
+            if (!f.getEntryPoint().equals(to)) {
+                item.put("function_address", f.getEntryPoint().toString());
+            }
+            return item;
+        }
+        if (text) {
+            // Ghidra does not make a string of each short one.
+            String found = text(to);
+            if (found != null) {
+                item.put("string", found);
+                return item;
+            }
+        }
+        Data data = listing.getDefinedDataContaining(to);
+        if (data == null) {
+            return item;
+        }
+        long offset = to.subtract(data.getAddress());
+        Object string = data.hasStringValue() ? data.getValue() : null;
+        if (string != null) {
+            String all = String.valueOf(string);
+            // The compiler can store a string as the end of a longer one.
+            if (offset == 0 || data.getDataType().getName().equals("string") && offset <= all.length()) {
+                item.put("string", all.substring((int) offset));
+            }
+            return item;
+        }
+        Symbol symbol = data.getPrimarySymbol();
+        item.put("object", symbol == null ? data.getAddress().toString() : symbol.getName(true));
+        item.put("object_address", data.getAddress().toString());
+        if (offset != 0) {
+            item.put("object_offset", offset);
+        }
+        return item;
+    }
+
+    // ---- What a function does with memory -------------------------------------------------------
+
+    /** A place that a value can point at: an offset from a base. */
+    static final class Place {
+        final String base;
+        final Object of;
+        final long offset;
+        // The bytes between the elements that an index or a loop can choose. Empty if there is none.
+        final Set<Long> steps;
+        // The struct that the program says is there, and where it starts, counted from the base.
+        final DataType type;
+        final long typeOffset;
+        // The offset that the index counts from, or without an index the offset that this place was made with.
+        // The compiler and the decompiler can add a constant to the index, so the sum can be in another object.
+        final long anchor;
+        // True if a loop moves the pointer itself.
+        boolean loop;
+        // For a list: where the next address is, counted from this one, and what is added to it. And the offset of
+        // this address, before something was added for a read or write.
+        // True if the offset is the one of the first turn of a loop. Then it is in the right object itself.
+        boolean exact;
+        // True if the address was rounded down. It can be a few bytes lower than the offset says.
+        boolean rounded;
+        Set<List<Long>> next = Set.of();
+        long nextAt;
+
+        Place(String base, Object of, long offset, Set<Long> steps, DataType type, long typeOffset, long anchor) {
+            this.base = base; this.of = of; this.offset = offset; this.steps = steps;
+            this.type = type; this.typeOffset = typeOffset; this.anchor = anchor;
+        }
+
+        static Place at(String base, Object of, long offset) {
+            return new Place(base, of, offset, Set.of(), null, 0, offset);
+        }
+
+        Place move(long by, Set<Long> more) {
+            Set<Long> all = steps;
+            if (!more.isEmpty()) {
+                all = new TreeSet<>(steps);
+                all.addAll(more);
+            }
+            return like(new Place(base, of, offset + by, all, type, typeOffset,
+                    exact ? offset + by : steps.isEmpty() && !more.isEmpty() ? offset : anchor));
+        }
+
+        /** The ways to the next address, for an address that is this many bytes further on. */
+        Set<List<Long>> links(long by) {
+            Set<List<Long>> all = new LinkedHashSet<>();
+            next.forEach(link -> all.add(List.of(link.get(0) - by, link.get(1) + by)));
+            return all;
+        }
+
+        Place like(Place made) {
+            made.loop = loop;
+            made.exact = exact;
+            made.rounded = rounded;
+            made.next = next;
+            made.nextAt = nextAt;
+            return made;
+        }
+
+        Place typed(DataType t) {
+            return t == null || type != null ? this
+                    : like(new Place(base, of, offset, steps, t, offset, anchor));
+        }
+
+        String key() {
+            return key(true);
+        }
+
+        /** The same with or without the call that returned it. Two calls of one function return the same kind of thing. */
+        String key(boolean calls) {
+            String what = of instanceof Place ? ((Place) of).key(calls)
+                    : base.equals("result") && !calls ? String.valueOf(((Object[]) of)[0]) : of instanceof Object[] ? Arrays.toString((Object[]) of) : String.valueOf(of);
+            return base + "\t" + what + "\t" + offset + "\t"
+                    + steps + (next.isEmpty() ? "" : "\t" + next + nextAt);
+        }
+
+        /** Add the offset, and what an index does to it, to a record. */
+        Map<String, Object> position(Map<String, Object> item) {
+            item.put("offset", offset);
+            item.put("steps", steps);
+            item.put("anchor", anchor);
+            item.put("loop", loop);
+            if (exact) {
+                item.put("exact", true);
+            }
+            return item;
+        }
+
+        Map<String, Object> record() {
+            Map<String, Object> item = new TreeMap<>();
+            item.put("kind", base);
+            if (base.equals("parameter")) item.put("index", of);
+            if (base.equals("result")) {
+                item.put("function", ((Object[]) of)[0]);
+                item.put("call", ((Object[]) of)[1].toString());
+            }
+            if (base.equals("loaded") && of != null) {
+                item.put("from", ((Place) of).position(((Place) of).record()));
+            }
+            if (type != null && !base.equals("global")) {
+                item.put("type", type.getPathName());
+                item.put("type_offset", typeOffset);
+            }
+            if (!next.isEmpty()) {
+                item.put("next", Map.of("at", nextAt, "links", next));
+            }
+            return item;
+        }
+    }
+
+    /** Return what a function does with memory. A fault in this part does not lose the rest of the record. */
+    Map<String, Object> memory(HighFunction high, TaskMonitor monitor) throws CancelledException {
+        try {
+            return new Memory(high, monitor).record();
+        } catch (RuntimeException fault) {
+            println("no memory part for " + high.getFunction().getEntryPoint() + ": " + fault);
+            return Map.of("status", "error", "accesses", List.of(), "addresses", List.of());
+        }
+    }
+
+    /** Every read and write through a base that is not the function's own frame, and every address handed on. */
+    final class Memory {
+        static final int PLACES = 32;
+        static final int DEPTH = 400;
+        // The most work for one value. A loop with many pointers in it can need far more than this.
+        static final long STEPS = 50_000;
+        static final long ALL_STEPS = 20_000_000;
+        final HighFunction high;
+        final TaskMonitor monitor;
+        final Map<Varnode, List<Place>> known = new HashMap<>();
+        final Set<Varnode> open = new HashSet<>();
+        final LinkedHashMap<String, Map<String, Object>> accesses = new LinkedHashMap<>();
+        final LinkedHashMap<String, Map<String, Object>> addresses = new LinkedHashMap<>();
+        final int pointerSize = currentProgram.getDefaultPointerSize();
+        final Varnode stackPointer;
+        long steps;
+        long unknown;
+        long spent;
+        // True if the value at hand needed too much work, and if any value did.
+        boolean over;
+        boolean cut;
+        // True if the pointer at hand can have a place that is not known.
+        boolean others;
+        // The arguments that get an address that is not in a global, or that is not known.
+        final Set<List<Object>> openArguments = new LinkedHashSet<>();
+        boolean openResult;
+        // The first value of the loops in the index at hand.
+        long begin;
+        boolean exact;
+        final Map<Long, Object> tables = new TreeMap<>();
+        // Uses of the function's own frame, by the row with its place there. Few of them are kept: see frame().
+        final List<Map.Entry<Map<String, Object>, Place>> framed = new ArrayList<>();
+        final Map<Object, List<PcodeOp>> blocks = new HashMap<>();
+
+        Memory(HighFunction high, TaskMonitor monitor) {
+            this.high = high;
+            this.monitor = monitor;
+            ghidra.program.model.lang.Register register = currentProgram.getCompilerSpec().getStackPointer();
+            stackPointer = register == null ? null : new Varnode(register.getAddress(), register.getMinimumByteSize());
+        }
+
+        Map<String, Object> record() throws CancelledException {
+            Iterator<PcodeOpAST> all = high.getPcodeOps();
+            while (all.hasNext()) {
+                PcodeOp op = all.next();
+                if (++steps % 256 == 0) {
+                    check(monitor);
+                }
+                operation(op);
+            }
+            frame();
+            Map<String, Object> r = new TreeMap<>();
+            r.put("status", cut ? "partial" : "complete");
+            r.put("accesses", new ArrayList<>(accesses.values()));
+            r.put("addresses", new ArrayList<>(addresses.values()));
+            r.put("unknown_bases", unknown);
+            r.put("open_arguments", new ArrayList<>(openArguments));
+            r.put("open_result", openResult);
+            r.put("tables", new ArrayList<>(tables.values()));
+            return r;
+        }
+
+        /**
+         * Keep the uses of a struct in the function's frame if the function saves its address, as main does with the
+         * settings of a program. Others can then reach it through that pointer. The offset counts from the saved address.
+         */
+        void frame() {
+            TreeMap<Long, Long> structs = new TreeMap<>();
+            for (Map.Entry<Map<String, Object>, Place> one : framed) {
+                if (one.getKey().get("to") instanceof List && !((List<?>) one.getKey().get("to")).isEmpty()
+                        && one.getValue().steps.isEmpty()) {
+                    structs.put(one.getValue().offset, Long.MAX_VALUE);
+                }
+            }
+            if (structs.isEmpty()) {
+                return;
+            }
+            Iterator<ghidra.program.model.pcode.HighSymbol> symbols = high.getLocalSymbolMap().getSymbols();
+            while (symbols.hasNext()) {
+                ghidra.program.model.pcode.HighSymbol symbol = symbols.next();
+                DataType t = plain(symbol.getDataType());
+                // Ghidra guesses the type of a single value. Only one that the program or a person gave says how long it is.
+                if (!symbol.getStorage().isStackStorage()
+                        || !(t instanceof Composite || t instanceof Array) && !symbol.isTypeLocked()) {
+                    continue;
+                }
+                long start = symbol.getStorage().getStackOffset();
+                for (long at : structs.subMap(start, start + Math.max(1, t.getLength())).keySet()) {
+                    structs.put(at, start + end(t, at - start));
+                }
+            }
+            for (Map.Entry<Map<String, Object>, Place> one : framed) {
+                Place p = one.getValue();
+                boolean direct = one.getKey().remove("direct") != null;
+                // One struct can be in another one whose address is saved too. Each use then counts for both.
+                int near = 0;
+                for (Map.Entry<Long, Long> struct : structs.headMap(p.offset, true).descendingMap().entrySet()) {
+                    boolean open = struct.getValue() == Long.MAX_VALUE;
+                    if (p.offset >= struct.getValue() || direct && open) {
+                        // Another variable, or perhaps another one: without a type nothing says where the struct ends.
+                        continue;
+                    }
+                    if (++near > 8) {
+                        break;
+                    }
+                    long from = struct.getKey();
+                    Map<String, Object> row = new TreeMap<>(one.getKey());
+                    row.put("base", Map.of("kind", "stack", "start", from));
+                    row.put("offset", p.offset - from);
+                    row.put("anchor", (p.steps.isEmpty() ? p.offset : p.anchor) - from);
+                    String key = from + "\t" + row.get("instruction") + "\t" + p.key() + "\t" + row.get("width")
+                            + row.get("kind") + row.get("use") + row.get("argument") + row.get("to");
+                    (row.containsKey("use") ? addresses : accesses).putIfAbsent(key, row);
+                    if (open || "stored".equals(row.get("use"))) {
+                        // Where the address is saved says what this struct is, and not the one around it.
+                        break;
+                    }
+                }
+            }
+        }
+
+        DataType plain(DataType t) {
+            return t instanceof TypeDef ? ((TypeDef) t).getBaseDataType() : t;
+        }
+
+        /** Return where the struct or the array ends that starts at this offset in a type, or that has it as an element. */
+        long end(DataType t, long at) {
+            long start = 0;
+            while (at > start) {
+                if (t instanceof Array) {
+                    return start + t.getLength();
+                }
+                DataTypeComponent part = t instanceof Structure
+                        ? ((Structure) t).getComponentContaining((int) (at - start)) : null;
+                if (part == null) {
+                    break;
+                }
+                start += part.getOffset();
+                t = plain(part.getDataType());
+            }
+            return start + Math.max(1, t.getLength());
+        }
+
+        /** A read or write of a local variable by its name. */
+        void local(PcodeOp op, Varnode v, String kind) {
+            if (v != null && v.getAddress().isStackAddress()) {
+                Place p = Place.at("stack", null, v.getOffset());
+                Map<String, Object> row = new TreeMap<>();
+                row.put("instruction", op.getSeqnum().getTarget().toString());
+                row.put("width", v.getSize());
+                row.put("kind", kind);
+                row.put("certain", true);
+                row.put("others", false);
+                row.put("direct", true);
+                p.position(row);
+                framed.add(new java.util.AbstractMap.SimpleEntry<>(row, p));
+            }
+        }
+
+        void operation(PcodeOp op) throws CancelledException {
+            int code = op.getOpcode();
+            Varnode out = op.getOutput();
+            boolean joins = code == PcodeOp.INDIRECT || code == PcodeOp.MULTIEQUAL;
+            if (code == PcodeOp.COPY && global(out) && global(op.getInput(0))
+                    && out.getAddress().equals(op.getInput(0).getAddress())) {
+                // The decompiler adds these where a function returns. They change nothing.
+                return;
+            }
+            if (code == PcodeOp.PIECE && within(op.getInput(0), out) && within(op.getInput(1), out)
+                    || code == PcodeOp.SUBPIECE && within(out, op.getInput(0))) {
+                // The parts of one variable, as one value or apart. The parts have their own reads and writes.
+                return;
+            }
+            for (int i = 0; i < op.getNumInputs(); i++) {
+                Varnode in = op.getInput(i);
+                if (i == 0 && (code == PcodeOp.CALL || code == PcodeOp.BRANCH || code == PcodeOp.CBRANCH)
+                        || i == 1 && code == PcodeOp.INDIRECT || in.isConstant()) {
+                    continue;
+                }
+                if (joins) {
+                    if (out != null && out.getAddress().isStackAddress() && !in.getAddress().equals(out.getAddress())) {
+                        local(in.getDef() == null ? op : in.getDef(), out, "write");
+                    }
+                    if (global(out) && !(global(in) && in.getAddress().equals(out.getAddress()))) {
+                        // The value of the global from here on: this is where the decompiler put the write.
+                        write(in.getDef() == null ? op : in.getDef(), out, in);
+                    }
+                } else if (!global(in)) {
+                    local(op, in, "read");
+                } else {
+                    Place place = Place.at("global", null, in.getOffset());
+                    access(op, place, in.getSize(), "read", true, null, used(op, in, new Spot(List.of(place), null, op, in), 0));
+                }
+            }
+            if (!joins && out != null && out.getAddress().isStackAddress() && out.getSize() == pointerSize
+                    && Set.of("global", "number").contains(places(out, 0).get(0).base)) {
+                // An address in a local variable or a local struct.
+                handed(op, out, "stored", null, 0, List.of());
+            }
+            if (!joins) {
+                local(op, out, "write");
+            }
+            if (!joins && global(out)) {
+                write(op, out, code == PcodeOp.COPY || code == PcodeOp.CAST ? op.getInput(0) : out);
+            }
+            switch (code) {
+                case PcodeOp.LOAD:
+                    through(op, op.getInput(1), out.getSize(), "read", null,
+                            used(out, new Spot(places(op.getInput(1), 0), op.getInput(1), op, out), 0));
+                    break;
+                case PcodeOp.STORE:
+                    through(op, op.getInput(1), op.getInput(2).getSize(), "write", op.getInput(2),
+                            changed(op.getInput(2), new Spot(places(op.getInput(1), 0), op.getInput(1), op, null), 0));
+                    handed(op, op.getInput(2), "stored", null, 0, places(op.getInput(1), 0));
+                    break;
+                case PcodeOp.CALL:
+                case PcodeOp.CALLIND: {
+                    String callee = code == PcodeOp.CALL ? op.getInput(0).getAddress().toString() : null;
+                    for (int i = 1; i < op.getNumInputs(); i++) {
+                        handed(op, op.getInput(i), "passed", callee, i - 1, null);
+                    }
+                    break;
+                }
+                case PcodeOp.CALLOTHER:
+                    // An instruction that Ghidra has no exact meaning for.
+                    for (int i = 1; i < op.getNumInputs(); i++) {
+                        handed(op, op.getInput(i), "passed", null, i - 1, null);
+                    }
+                    break;
+                case PcodeOp.RETURN:
+                    if (op.getNumInputs() > 1) {
+                        handed(op, op.getInput(1), "returned", null, 0, null);
+                    }
+                    break;
+                default:
+            }
+        }
+
+        /** True if one part of the program's memory, or of the function's frame, is inside of another. */
+        boolean within(Varnode part, Varnode whole) {
+            return (global(part) && global(whole) || part != null && whole != null
+                    && part.getAddress().isStackAddress() && whole.getAddress().isStackAddress()) && part.getOffset() >= whole.getOffset()
+                    && part.getOffset() + part.getSize() <= whole.getOffset() + whole.getSize();
+        }
+
+        boolean global(Varnode v) {
+            return v != null && v.isAddress() && v.getAddress().getAddressSpace()
+                    .equals(currentProgram.getAddressFactory().getDefaultAddressSpace());
+        }
+
+        void write(PcodeOp op, Varnode to, Varnode value) throws CancelledException {
+            Place place = Place.at("global", null, to.getOffset());
+            access(op, place, to.getSize(), "write", true, value,
+                    changed(value, new Spot(List.of(place), null, op, null), 0));
+            handed(op, value, "stored", null, 0, List.of(place));
+        }
+
+        void through(PcodeOp op, Varnode pointer, int width, String kind, Varnode value, long bits)
+                throws CancelledException {
+            List<Place> places = places(pointer, 0);
+            others = open(places);
+            for (Place p : places) {
+                access(op, p, width, kind, single(places), value, bits);
+            }
+            others = false;
+        }
+
+        /** True if all of these places are the same thing. */
+        boolean single(List<Place> places) {
+            for (Place p : places) {
+                if (!p.key(false).equals(places.get(0).key(false))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** True if a pointer can have a place that is not known, or one that is not in a global. */
+        boolean open(List<Place> places) {
+            for (Place p : places) {
+                if (Set.of("unknown", "computed", "stack", "loop", "next").contains(p.base)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Read a table of pointers where Ghidra has no array, such as the one that a compiler makes of a switch. */
+        void table(Place p) {
+            long step = Collections.min(p.steps);
+            ghidra.program.model.address.AddressSpace space = currentProgram.getAddressFactory()
+                    .getDefaultAddressSpace();
+            if (step < pointerSize || step > 64 || tables.containsKey(p.offset) || !inData(p.offset)) {
+                return;
+            }
+            Data data = currentProgram.getListing().getDefinedDataContaining(space.getAddress(p.offset));
+            if (data != null && data.getLength() > step) {
+                return;
+            }
+            List<Object> found = new ArrayList<>();
+            int length = 0;
+            try {
+                for (int i = 0; i < 1024; i++) {
+                    Address at = space.getAddress(p.offset + i * step);
+                    long to = pointerSize == 8 ? currentProgram.getMemory().getLong(at)
+                            : pointerSize == 4 ? currentProgram.getMemory().getInt(at) & 0xffffffffL : 0;
+                    // After an empty place, the table goes on only to the next thing that the program names.
+                    boolean named = i > 0 && (to == 0 || found.size() > length) && currentProgram.getSymbolTable().hasSymbol(at);
+                    if (named || to != 0 && !inData(to) && !isFunction(to)) {
+                        break;
+                    }
+                    found.add(new Raw(Long.toUnsignedString(to)));
+                    length = to == 0 ? length : found.size();
+                }
+            } catch (ghidra.program.model.mem.MemoryAccessException
+                    | ghidra.program.model.address.AddressOutOfBoundsException end) {
+                // The table ends with the memory.
+            }
+            if (length > 0) {
+                tables.put(p.offset, Map.of("offset", p.offset, "step", step, "values",
+                        new ArrayList<>(found.subList(0, length))));
+            }
+        }
+
+        void access(PcodeOp op, Place p, int width, String kind, boolean certain, Varnode value, long bits) {
+            if (p.base.equals("number") && inData(p.offset)) {
+                p = p.like(new Place("global", null, p.offset, p.steps, null, 0, p.anchor));
+            }
+            if (p.base.equals("number")) {
+                return;
+            }
+            if (Set.of("unknown", "loop", "next").contains(p.base)) {
+                unknown++;
+                return;
+            }
+            Map<String, Object> row = new TreeMap<>();
+            if (width <= 8 && (bits & all(width)) != all(width)) {
+                row.put("bits", Long.toHexString(bits & all(width)));
+            }
+            String site = op.getSeqnum().getTarget().toString();
+            row.put("instruction", site);
+            row.put("base", p.base.equals("stack") ? null : p.record());
+            p.position(row);
+            row.put("width", width);
+            row.put("kind", kind);
+            row.put("certain", certain && !p.rounded);
+            row.put("others", others);
+            if (kind.equals("read") && width == pointerSize && p.base.equals("global") && !p.steps.isEmpty()) {
+                table(p);
+            }
+            if (value != null && value.isConstant()) {
+                row.put("stored_value", new Raw(Long.toUnsignedString(value.getOffset())));
+            }
+            if (p.base.equals("stack")) {
+                framed.add(new java.util.AbstractMap.SimpleEntry<>(row, p));
+                return;
+            }
+            accesses.putIfAbsent(site + "\t" + p.key() + "\t" + width + "\t" + kind + "\t" + p.steps
+                    + "\t" + row.get("bits"), row);
+        }
+
+        void handed(PcodeOp op, Varnode value, String use, String callee, int argument, List<Place> to)
+                throws CancelledException {
+            if (value.getSize() != pointerSize) {
+                return;
+            }
+            List<Place> places = places(value, 0);
+            if (open(places)) {
+                if (use.equals("passed") && callee != null) {
+                    openArguments.add(List.of(callee, argument));
+                }
+                openResult |= use.equals("returned");
+            }
+            for (Place p : places) {
+                boolean number = p.base.equals("number");
+                DataType at = pointed(value);
+                if (number && !inData(p.offset) && !isFunction(p.offset)
+                        || Set.of("unknown", "computed", "loop", "next").contains(p.base) && struct(value) == null) {
+                    continue;
+                }
+                Map<String, Object> row = new TreeMap<>();
+                row.put("instruction", op.getSeqnum().getTarget().toString());
+                row.put("use", use);
+                row.put("base", number ? Map.of("kind", "global") : p.base.equals("stack") ? null : p.record());
+                p.position(row);
+                row.put("certain", single(places) && !p.rounded);
+                row.put("others", open(places));
+                row.put("points_to", at == null ? null : type(at));
+                if (use.equals("passed")) {
+                    row.put("callee", callee);
+                    row.put("argument", argument);
+                    Map<String, Object> constants = new TreeMap<>();
+                    for (int i = 1; i < op.getNumInputs(); i++) {
+                        if (op.getInput(i).isConstant()) {
+                            constants.put(String.valueOf(i - 1),
+                                    new Raw(Long.toUnsignedString(op.getInput(i).getOffset())));
+                        }
+                    }
+                    row.put("constant_arguments", constants);
+                }
+                if (to != null) {
+                    List<Object> stored = new ArrayList<>();
+                    for (Place one : to) {
+                        if (!one.base.equals("stack") && !one.base.equals("unknown") && !one.base.equals("number")) {
+                            stored.add(one.position(one.record()));
+                        }
+                    }
+                    row.put("to", stored);
+                }
+                if (p.base.equals("stack")) {
+                    framed.add(new java.util.AbstractMap.SimpleEntry<>(row, p));
+                    continue;
+                }
+                addresses.putIfAbsent(row.get("instruction") + "\t" + p.key() + "\t" + p.steps + "\t" + use + "\t"
+                        + argument + "\t" + row.get("to"), row);
+            }
+        }
+
+        long all(int bytes) {
+            return bytes >= 8 ? -1 : (1L << 8 * bytes) - 1;
+        }
+
+        long constant(PcodeOp op, int input) {
+            return op.getInput(input).getOffset();
+        }
+
+        boolean constants(PcodeOp op, int from) {
+            for (int i = from; i < op.getNumInputs(); i++) {
+                if (!op.getInput(i).isConstant() || op.getInput(i).getOffset() < 0 || op.getInput(i).getOffset() > 63) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        long field(PcodeOp op, int from) {
+            long size = constant(op, from + 1);
+            return (size > 63 ? -1 : (1L << size) - 1) << constant(op, from);
+        }
+
+        /** The bits of a value that can be other than zero. */
+        long set(Varnode v, int depth) {
+            long all = all(v.getSize());
+            if (v.isConstant()) {
+                return v.getOffset() & all;
+            }
+            PcodeOp op = v.getDef();
+            if (op == null || depth > 12) {
+                return all;
+            }
+            switch (op.getOpcode()) {
+                case PcodeOp.COPY:
+                case PcodeOp.CAST:
+                case PcodeOp.INT_ZEXT:
+                    return set(op.getInput(0), depth + 1) & all;
+                case PcodeOp.INT_AND:
+                    return set(op.getInput(0), depth + 1) & set(op.getInput(1), depth + 1);
+                case PcodeOp.INT_OR:
+                case PcodeOp.INT_XOR:
+                    return set(op.getInput(0), depth + 1) | set(op.getInput(1), depth + 1);
+                case PcodeOp.INT_LEFT:
+                    return constants(op, 1) ? set(op.getInput(0), depth + 1) << constant(op, 1) & all : all;
+                case PcodeOp.SUBPIECE:
+                    return op.getInput(0).getSize() <= 8
+                            ? set(op.getInput(0), depth + 1) >>> 8 * constant(op, 1) & all : all;
+                case PcodeOp.INT_RIGHT:
+                    return constants(op, 1) ? set(op.getInput(0), depth + 1) >>> constant(op, 1) : all;
+                case PcodeOp.INT_MULT:
+                case PcodeOp.INT_ADD: {
+                    // The highest value says which bits can be set, if nothing goes over the end.
+                    long a = set(op.getInput(0), depth + 1);
+                    long b = set(op.getInput(1), depth + 1);
+                    boolean times = op.getOpcode() == PcodeOp.INT_MULT;
+                    if (a == 0 || b == 0) {
+                        return times ? 0 : a | b;
+                    }
+                    long most = times ? a * b : a + b;
+                    int low = times ? Long.numberOfTrailingZeros(a) + Long.numberOfTrailingZeros(b)
+                            : Math.min(Long.numberOfTrailingZeros(a), Long.numberOfTrailingZeros(b));
+                    boolean large = a < 0 || b < 0 || a > Integer.MAX_VALUE || b > Integer.MAX_VALUE;
+                    return (large || (most & ~all) != 0 ? all : below(most)) & (low > 63 ? 0 : -1L << low);
+                }
+                case PcodeOp.ZPULL:
+                    return constants(op, 1) ? field(op, 1) >>> constant(op, 1) & all : all;
+                default:
+                    return Set.of(PcodeOp.INT_EQUAL, PcodeOp.INT_NOTEQUAL, PcodeOp.INT_LESS, PcodeOp.INT_SLESS,
+                            PcodeOp.INT_LESSEQUAL, PcodeOp.INT_SLESSEQUAL, PcodeOp.BOOL_AND, PcodeOp.BOOL_OR,
+                            PcodeOp.BOOL_XOR, PcodeOp.BOOL_NEGATE).contains(op.getOpcode()) ? 1 : all;
+            }
+        }
+
+        /** Every bit up to the highest one of this number. */
+        long below(long bits) {
+            return bits == 0 ? 0 : -1L >>> Long.numberOfLeadingZeros(bits);
+        }
+
+        /** What one operation reads or writes: the place, the pointer to it if there is one, and the value it read. */
+        record Spot(List<Place> places, Varnode pointer, PcodeOp op, Varnode value) {
+            boolean global(Varnode v) {
+                return places.size() == 1 && places.get(0).base.equals("global") && places.get(0).steps.isEmpty()
+                        && places.get(0).offset == v.getOffset();
+            }
+        }
+
+        /** True if a pointer has the address of this spot. Two elements of one array have the same Place. */
+        boolean same(Varnode pointer, Spot spot) throws CancelledException {
+            List<Place> a = places(pointer, 0);
+            List<Place> b = spot.places;
+            if (a.size() != 1 || b.size() != 1 || !a.get(0).key().equals(b.get(0).key())
+                    || Set.of("unknown", "computed", "loop", "next").contains(a.get(0).base)) {
+                return false;
+            }
+            return a.get(0).steps.isEmpty() && Set.of("global", "parameter", "stack").contains(a.get(0).base)
+                    || spot.pointer != null && alike(pointer, spot.pointer, 0);
+        }
+
+        /** True if two values are computed in the same way from the same values. */
+        boolean alike(Varnode a, Varnode b, int depth) {
+            if (a == b) {
+                return true;
+            }
+            if (depth > 6) {
+                return false;
+            }
+            List<Object[]> first = new ArrayList<>();
+            List<Object[]> second = new ArrayList<>();
+            if (terms(a, 1, 0, first) != terms(b, 1, 0, second) || first.size() != second.size()) {
+                return false;
+            }
+            for (Object[] one : first) {
+                Object[] other = null;
+                for (Object[] each : second) {
+                    if (each[1].equals(one[1]) && equal((Varnode) one[0], (Varnode) each[0], depth + 1)) {
+                        other = each;
+                        break;
+                    }
+                }
+                if (other == null) {
+                    return false;
+                }
+                second.remove(other);
+            }
+            return true;
+        }
+
+        /** Take a sum apart: add each value that is not constant with its factor, and return the constant part. */
+        long terms(Varnode v, long factor, int depth, List<Object[]> found) {
+            if (v.isConstant()) {
+                return factor * signed(v);
+            }
+            PcodeOp op = v.getDef();
+            switch (op == null || depth > 12 ? -1 : op.getOpcode()) {
+                case PcodeOp.COPY:
+                case PcodeOp.CAST:
+                case PcodeOp.INT_SEXT:
+                case PcodeOp.INT_ZEXT:
+                    return terms(op.getInput(0), factor, depth + 1, found);
+                case PcodeOp.INT_ADD:
+                case PcodeOp.PTRSUB:
+                    return terms(op.getInput(0), factor, depth + 1, found)
+                            + terms(op.getInput(1), factor, depth + 1, found);
+                case PcodeOp.PTRADD:
+                    return terms(op.getInput(0), factor, depth + 1, found)
+                            + terms(op.getInput(1), factor * op.getInput(2).getOffset(), depth + 1, found);
+                case PcodeOp.INT_MULT:
+                    if (op.getInput(1).isConstant()) {
+                        return terms(op.getInput(0), factor * terms(op.getInput(1), 1, 0, found), depth + 1, found);
+                    }
+                    break;
+                case PcodeOp.INT_LEFT:
+                    if (constants(op, 1)) {
+                        return terms(op.getInput(0), factor << constant(op, 1), depth + 1, found);
+                    }
+                    break;
+                default:
+            }
+            found.add(new Object[] {v, factor});
+            return 0;
+        }
+
+        /** The same for a value that is not a sum. Two calls can give two results. */
+        boolean equal(Varnode a, Varnode b, int depth) {
+            PcodeOp one = a.getDef();
+            PcodeOp two = b.getDef();
+            if (a == b) {
+                return true;
+            }
+            if (one == null || two == null || global(a) || global(b) || one.getOpcode() != two.getOpcode()
+                    || one.getNumInputs() != two.getNumInputs() || Set.of(PcodeOp.CALL, PcodeOp.CALLIND,
+                            PcodeOp.CALLOTHER, PcodeOp.MULTIEQUAL, PcodeOp.INDIRECT).contains(one.getOpcode())) {
+                return false;
+            }
+            for (int i = 0; i < one.getNumInputs(); i++) {
+                if (!alike(one.getInput(i), two.getInput(i), depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** True if something can have changed a place between the read of a value and this write to the place. */
+        boolean stale(PcodeOp write, Varnode read) throws CancelledException {
+            ghidra.program.model.pcode.PcodeBlockBasic block = write.getParent();
+            Set<Object> seen = new HashSet<>();
+            int count = 0;
+            PcodeOp load = global(read) ? null : read.getDef();
+            Spot spot = load == null || load.getOpcode() != PcodeOp.LOAD ? null
+                    : new Spot(places(load.getInput(1), 0), load.getInput(1), load, read);
+            boolean before = false;
+            while (block != null && seen.add(block)) {
+                List<PcodeOp> all = blocks.get(block);
+                if (all == null) {
+                    all = new ArrayList<>();
+                    block.getIterator().forEachRemaining(all::add);
+                    blocks.put(block, all);
+                }
+                for (int i = all.size() - 1; i >= 0; i--) {
+                    PcodeOp op = all.get(i);
+                    if (!before) {
+                        before = op == write;
+                        continue;
+                    }
+                    if (++count > 1000 || op == load || op.getOutput() == read) {
+                        return false;
+                    }
+                    int code = op.getOpcode();
+                    if (spot != null) {
+                        if (Set.of(PcodeOp.CALL, PcodeOp.CALLIND).contains(code)
+                                || code == PcodeOp.STORE && op != write && same(op.getInput(1), spot)) {
+                            return true;
+                        }
+                    } else if (global(op.getOutput()) && op != write && op.getOutput().getSize() == read.getSize()
+                            && op.getOutput().getOffset() == read.getOffset()) {
+                        PcodeOp by = code == PcodeOp.INDIRECT ? high.getOpRef((int) op.getInput(1).getOffset()) : null;
+                        if (code != PcodeOp.INDIRECT || by != null && by.getOpcode() != PcodeOp.STORE) {
+                            return true;
+                        }
+                    }
+                }
+                before = true;
+                block = block.getInSize() == 0 ? null
+                        : (ghidra.program.model.pcode.PcodeBlockBasic) block.getIn(0);
+            }
+            return false;
+        }
+
+        /** The bits of a value that can differ from what this place had before. */
+        long changed(Varnode v, Spot place, int depth) throws CancelledException {
+            long all = all(v.getSize());
+            PcodeOp op = v.getDef();
+            if (v.getSize() > 8 || depth > 12) {
+                return -1;
+            }
+            if (global(v) && depth > 0 && place.global(v) && !stale(place.op, v)) {
+                return 0;
+            }
+            if (op == null) {
+                return all;
+            }
+            switch (op.getOpcode()) {
+                case PcodeOp.LOAD:
+                    return same(op.getInput(1), place) && !stale(place.op, v) ? 0 : all;
+                case PcodeOp.COPY:
+                case PcodeOp.CAST:
+                    return changed(op.getInput(0), place, depth + 1);
+                case PcodeOp.INT_AND: {
+                    boolean second = op.getInput(1).isConstant();
+                    return second ? (changed(op.getInput(0), place, depth + 1) | ~constant(op, 1)) & all : all;
+                }
+                case PcodeOp.INT_ADD:
+                    if (!apart(op)) {
+                        return all;
+                    }
+                    // Fall through.
+                case PcodeOp.INT_OR:
+                case PcodeOp.INT_XOR: {
+                    // A bit stays if one side has it from before, and the other side has it too or not at all.
+                    long first = ~changed(op.getInput(0), place, depth + 1);
+                    long second = ~changed(op.getInput(1), place, depth + 1);
+                    long both = op.getOpcode() != PcodeOp.INT_XOR ? first & second : 0;
+                    return ~(both | first & ~set(op.getInput(1), 0) | second & ~set(op.getInput(0), 0)) & all;
+                }
+                case PcodeOp.ZPULL:
+                    return constants(op, 1) && constant(op, 1) == 0 && op.getInput(0).getSize() == v.getSize()
+                            ? (changed(op.getInput(0), place, depth + 1) | ~field(op, 1)) & all : all;
+                case PcodeOp.INT_ZEXT:
+                    return changed(op.getInput(0), place, depth + 1) | ~all(op.getInput(0).getSize()) & all;
+                case PcodeOp.SUBPIECE:
+                    return op.getInput(1).getOffset() == 0 && op.getInput(0).getSize() <= 8
+                            ? changed(op.getInput(0), place, depth + 1) & all : all;
+                case PcodeOp.INSERT:
+                    return constants(op, 2) ? (changed(op.getInput(0), place, depth + 1) | field(op, 2)) & all : all;
+                default:
+                    return all;
+            }
+        }
+
+        /** The bits of a value that the function uses for more than to write them back. */
+        long used(Varnode v, Spot place, int depth) throws CancelledException {
+            long all = all(v.getSize());
+            if (v.getSize() > 8 || depth > 12) {
+                return -1;
+            }
+            long bits = 0;
+            Iterator<PcodeOp> uses = v.getDescendants();
+            if (uses == null || !uses.hasNext()) {
+                return all;
+            }
+            while (uses.hasNext() && (bits & all) != all) {
+                bits |= used(uses.next(), v, place, depth);
+            }
+            return bits & all;
+        }
+
+        /** The same for a value that was made of others: to write it back is to use what it was made of. */
+        long moved(Varnode v, Spot place, int depth) throws CancelledException {
+            long bits = used(v, place, depth + 1);
+            if (bits != 0) {
+                return bits;
+            }
+            Iterator<PcodeOp> uses = v.getDescendants();
+            while (uses != null && uses.hasNext()) {
+                PcodeOp op = uses.next();
+                bits |= op.getOpcode() == PcodeOp.INT_AND && op.getInput(1).isConstant() ? constant(op, 1) : -1;
+            }
+            return bits == 0 ? all(v.getSize()) : bits & all(v.getSize());
+        }
+
+        /** True for a sum that is the same as an or, because no bit is in both numbers. */
+        boolean apart(PcodeOp op) {
+            return op.getOpcode() == PcodeOp.INT_ADD && (set(op.getInput(0), 0) & set(op.getInput(1), 0)) == 0;
+        }
+
+        long used(PcodeOp op, Varnode v, Spot place, int depth) throws CancelledException {
+            long all = v.getSize() > 8 ? -1 : all(v.getSize());
+            Varnode out = op.getOutput();
+            if (v.getSize() > 8 || depth > 12) {
+                return -1;
+            }
+            // The value that is written back to the place that it came from.
+            boolean back = op.getOpcode() == PcodeOp.STORE && op.getInput(2) == v
+                    && same(op.getInput(1), place) && !stale(op, place.value);
+            if (back) {
+                return changed(v, new Spot(place.places, op.getInput(1), op, null), 0) == 0 ? all : 0;
+            }
+            boolean ends = global(out) && place.global(out) && out.getSize() == v.getSize()
+                    && !stale(op, place.value);
+            switch (op.getOpcode()) {
+                case PcodeOp.INT_AND:
+                    if (op.getInput(1).isConstant()) {
+                        return ends ? 0 : used(out, place, depth + 1) & constant(op, 1);
+                    }
+                    return all;
+                case PcodeOp.INT_OR:
+                    return ends ? 0 : used(out, place, depth + 1);
+                case PcodeOp.INT_XOR: {
+                    // To turn a bit over needs its value.
+                    long other = set(op.getInput(0) == v ? op.getInput(1) : op.getInput(0), 0);
+                    return (ends ? 0 : used(out, place, depth + 1)) | other;
+                }
+                case PcodeOp.INSERT:
+                    if (op.getInput(0) == v && op.getInput(1) != v && constants(op, 2)) {
+                        return ends ? 0 : used(out, place, depth + 1) & ~field(op, 2);
+                    }
+                    return op.getInput(0) != v && op.getInput(1) == v && constants(op, 2)
+                            ? field(op, 2) >>> constant(op, 2) : all;
+                case PcodeOp.ZPULL:
+                    if (!constants(op, 1)) {
+                        return all;
+                    }
+                    return field(op, 1) & (constant(op, 1) == 0 ? ends ? 0 : used(out, place, depth + 1)
+                            : moved(out, place, depth) << constant(op, 1));
+                case PcodeOp.SPULL:
+                    return constants(op, 1) ? field(op, 1) : all;
+                case PcodeOp.COPY:
+                case PcodeOp.CAST:
+                case PcodeOp.INT_ZEXT:
+                    return ends ? 0 : used(out, place, depth + 1);
+                case PcodeOp.SUBPIECE:
+                    return op.getInput(1).getOffset() == 0 ? used(out, place, depth + 1)
+                            : op.getInput(1).getOffset() < 8 ? moved(out, place, depth) << 8 * constant(op, 1) : all;
+                case PcodeOp.INT_RIGHT:
+                    return constants(op, 1) ? moved(out, place, depth) << constant(op, 1) : all;
+                case PcodeOp.INT_SRIGHT: {
+                    if (!constants(op, 1)) {
+                        return all;
+                    }
+                    // The highest bit fills the places that become free.
+                    long wanted = moved(out, place, depth);
+                    long sign = all ^ all >>> 1;
+                    return wanted << constant(op, 1) & all
+                            | (Long.compareUnsigned(wanted, all >>> constant(op, 1)) > 0 ? sign : 0);
+                }
+                case PcodeOp.INT_NEGATE:
+                    return ends ? all : moved(out, place, depth);
+                case PcodeOp.INT_LEFT:
+                    return constants(op, 1) && !ends ? moved(out, place, depth) >>> constant(op, 1) : all;
+                case PcodeOp.INT_ADD:
+                case PcodeOp.INT_SUB: {
+                    // A bit of the sum depends on those below it, from the first one that the other number has.
+                    Varnode other = op.getInput(0) == v ? op.getInput(1) : op.getInput(0);
+                    if (apart(op)) {
+                        return ends ? 0 : used(out, place, depth + 1);
+                    }
+                    if (ends || other == v) {
+                        return all;
+                    }
+                    long wanted = moved(out, place, depth);
+                    long carry = set(other, 0);
+                    long low = carry == 0 ? 0 : -1L << Long.numberOfTrailingZeros(carry);
+                    return wanted & ~low | below(wanted) & low;
+                }
+                default:
+                    return all;
+            }
+        }
+
+        boolean inData(long number) {
+            try {
+                MemoryBlock block = currentProgram.getMemory().getBlock(
+                        currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(number));
+                return number != 0 && block != null && block.isLoaded() && !block.isExecute();
+            } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
+                return false;
+            }
+        }
+
+        /** True if the program's data starts soon after this address. */
+        boolean beforeData(long number) {
+            for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
+                long gap = block.getStart().getOffset() - number;
+                if (gap > 0 && gap <= 0x1000 && inData(block.getStart().getOffset())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        boolean isFunction(long number) {
+            try {
+                return function(currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(number)) != null;
+            } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
+                return false;
+            }
+        }
+
+        /** The type that a pointer points to, or null. */
+        DataType pointed(Varnode v) {
+            DataType t = v.getHigh() == null ? null : resolve(v.getHigh().getDataType());
+            return t instanceof Pointer ? ((Pointer) t).getDataType() : null;
+        }
+
+        /** The struct that a pointer points to, or null. */
+        DataType struct(Varnode v) {
+            DataType t = resolve(pointed(v));
+            while (t instanceof Array) {
+                t = resolve(((Array) t).getDataType());
+            }
+            return t instanceof Composite ? t : null;
+        }
+
+        List<Place> root(String base, Object of, Varnode v) {
+            return List.of(Place.at(base, of, 0).typed(struct(v)));
+        }
+
+        List<Place> moved(List<Place> places, long by, Set<Long> steps) {
+            List<Place> result = new ArrayList<>();
+            for (Place p : places) {
+                result.add(p.move(by, steps));
+            }
+            return result;
+        }
+
+        /** Where this value can point at. */
+        List<Place> places(Varnode v, int depth) throws CancelledException {
+            if (depth > 0) {
+                return find(v, depth);
+            }
+            // This can be called in the middle of another value.
+            long outer = spent;
+            boolean outerOver = over;
+            over = false;
+            Set<Varnode> outerOpen = new HashSet<>(open);
+            open.clear();
+            spent = 0;
+            List<Place> places = find(v, 0);
+            if (over) {
+                places = reach(v);
+                known.put(v, places);
+            }
+            if (places.isEmpty()) {
+                places = root("unknown", null, v);
+            }
+            open.clear();
+            open.addAll(outerOpen);
+            spent = outer;
+            over = outerOver;
+            return places;
+        }
+
+        /** Go through everything that a value comes from once. This finds the bases, but not each offset. */
+        List<Place> reach(Varnode from) throws CancelledException {
+            Map<String, Place> found = new LinkedHashMap<>();
+            Set<Varnode> seen = new HashSet<>(List.of(from));
+            java.util.ArrayDeque<Object[]> queue = new java.util.ArrayDeque<>();
+            queue.add(new Object[] {from, 0L, new TreeSet<Long>()});
+            while (!queue.isEmpty()) {
+                Object[] item = queue.remove();
+                Varnode v = (Varnode) item[0];
+                long offset = (Long) item[1];
+                @SuppressWarnings("unchecked")
+                Set<Long> by = (Set<Long>) item[2];
+                if (++steps % 256 == 0) {
+                    check(monitor);
+                }
+                PcodeOp op = v.getDef();
+                int code = op == null || global(v) && op.getOpcode() == PcodeOp.INDIRECT ? -1 : op.getOpcode();
+                List<Varnode> next = new ArrayList<>();
+                if (Set.of(PcodeOp.COPY, PcodeOp.CAST, PcodeOp.INDIRECT).contains(code)) {
+                    next.add(op.getInput(0));
+                } else if (code == PcodeOp.MULTIEQUAL) {
+                    next.addAll(List.of(op.getInputs()));
+                } else if ((code == PcodeOp.PTRSUB || code == PcodeOp.INT_ADD) && op.getInput(1).isConstant()
+                        && !op.getInput(0).isConstant()) {
+                    offset += signed(op.getInput(1));
+                    next.add(op.getInput(0));
+                } else if (code == PcodeOp.PTRADD) {
+                    by = new TreeSet<>(by);
+                    offset += index(op.getInput(1), op.getInput(2).getOffset(), 0, by, new ArrayList<>());
+                    next.add(op.getInput(0));
+                } else {
+                    // A base, or a sum of two values. What it is made of has its own limit.
+                    List<Place> base = code == PcodeOp.LOAD ? root(struct(v) == null ? "unknown" : "loaded", null, v)
+                            : v.isConstant() || code == -1 || code == PcodeOp.CALL || code == PcodeOp.PTRSUB
+                            ? make(v, DEPTH) : root("unknown", null, v);
+                    for (Place p : base) {
+                        Place moved = p.move(offset, by);
+                        if (!(p.base.equals("number") && p.offset == 0)) {
+                            found.putIfAbsent(moved.key(), moved);
+                        }
+                    }
+                }
+                for (Varnode one : next) {
+                    if (seen.add(one)) {
+                        queue.add(new Object[] {one, offset, by});
+                    }
+                }
+            }
+            return found.isEmpty() || found.size() > PLACES ? root("unknown", null, from)
+                    : new ArrayList<>(found.values());
+        }
+
+        /** The same as places(). A value of a loop comes back as the base "loop". */
+        List<Place> find(Varnode v, int depth) throws CancelledException {
+            if (v.isConstant()) {
+                return List.of(Place.at("number", null, v.getOffset()));
+            }
+            List<Place> found = known.get(v);
+            if (found != null) {
+                return found;
+            }
+            if (open.contains(v)) {
+                return List.of(Place.at("loop", v, 0));
+            }
+            if (depth > DEPTH || spent > STEPS || steps > ALL_STEPS) {
+                cut = true;
+                over = true;
+                return root("unknown", null, v);
+            }
+            spent++;
+            if (++steps % 256 == 0) {
+                check(monitor);
+            }
+            open.add(v);
+            List<Place> places = new ArrayList<>();
+            boolean inLoop = false;
+            DataType struct = struct(v);
+            Set<String> seen = new HashSet<>();
+            List<Place> made = make(v, depth);
+            Set<Long> moves = new TreeSet<>();
+            Set<List<Long>> links = new LinkedHashSet<>();
+            for (Place p : made) {
+                if (p.base.equals("next") && ((Object[]) p.of)[0] == v && p.steps.isEmpty()) {
+                    links.add(List.of((Long) ((Object[]) p.of)[1], p.offset));
+                    links.addAll(p.links(-p.nextAt));
+                }
+                if (p.base.equals("loop") && p.of == v) {
+                    moves.addAll(p.steps);
+                    if (p.offset != 0) {
+                        moves.add(Math.abs(p.offset));
+                    }
+                    links.addAll(p.links(-p.nextAt));
+                }
+            }
+            for (Place p : made) {
+                if (p.base.equals("loop") && p.of == v
+                        || p.base.equals("next") && ((Object[]) p.of)[0] == v && p.steps.isEmpty()) {
+                    continue;
+                }
+                inLoop |= Set.of("loop", "next").contains(p.base);
+                if (p.base.equals("next") && ((Object[]) p.of)[0] == v) {
+                    p = root("unknown", null, v).get(0);
+                }
+                Place one = p.typed(struct).move(0, moves);
+                one.loop |= !moves.isEmpty();
+                if (!links.isEmpty()) {
+                    // A loop in a loop, or a tree, has more than one way to the next address.
+                    Set<List<Long>> all = new LinkedHashSet<>(one.next);
+                    long by = one.next.isEmpty() ? 0 : one.offset - one.nextAt;
+                    links.forEach(link -> all.add(List.of(link.get(0) + by, link.get(1) - by)));
+                    one.nextAt = one.offset - by;
+                    one.next = all;
+                }
+                if (seen.add(one.key())) {
+                    places.add(one);
+                }
+            }
+            open.remove(v);
+            if (places.size() > PLACES) {
+                // More calls of one function than this are one place.
+                Set<String> kinds = new HashSet<>();
+                places = new ArrayList<>(places);
+                places.removeIf(one -> !kinds.add(one.key(false)));
+            }
+            if (places.size() > PLACES) {
+                cut = true;
+                places = root("unknown", null, v);
+                inLoop = false;
+            }
+            if (!inLoop && !over) {
+                known.put(v, places);
+            }
+            return places;
+        }
+
+        List<Place> make(Varnode v, int depth) throws CancelledException {
+            if (v.isConstant()) {
+                return List.of(Place.at("number", null, v.getOffset()));
+            }
+            PcodeOp op = v.getDef();
+            if (op == null) {
+                if (global(v)) {
+                    return root("loaded", Place.at("global", null, v.getOffset()), v);
+                }
+                if (stackPointer != null && v.getAddress().equals(stackPointer.getAddress())) {
+                    return root("stack", null, v);
+                }
+                HighVariable variable = v.getHigh();
+                if (variable instanceof HighParam && ((HighParam) variable).getSlot() >= 0
+                        && v.getSize() == pointerSize) {
+                    return root("parameter", ((HighParam) variable).getSlot(), v);
+                }
+                return root("unknown", null, v);
+            }
+            switch (op.getOpcode()) {
+                case PcodeOp.COPY:
+                case PcodeOp.CAST:
+                    return places(op.getInput(0), depth + 1);
+                case PcodeOp.INDIRECT:
+                    if (global(v)) {
+                        // A call can have changed it.
+                        return root("loaded", Place.at("global", null, v.getOffset()), v);
+                    }
+                    return places(op.getInput(0), depth + 1);
+                case PcodeOp.MULTIEQUAL: {
+                    List<Place> all = new ArrayList<>();
+                    for (Varnode in : op.getInputs()) {
+                        for (Place p : places(in, depth + 1)) {
+                            // A pointer that starts as null points nowhere.
+                            if (!(p.base.equals("number") && p.offset == 0)) {
+                                all.add(p);
+                            }
+                        }
+                    }
+                    return all.isEmpty() ? root("number", null, v) : all;
+                }
+                case PcodeOp.PTRSUB: {
+                    Varnode base = op.getInput(0);
+                    if (base.isConstant() && base.getOffset() == 0) {
+                        return List.of(Place.at("global", null, op.getInput(1).getOffset()));
+                    }
+                    return moved(places(base, depth + 1), signed(op.getInput(1)), Set.of());
+                }
+                case PcodeOp.PTRADD: {
+                    return indexed(places(op.getInput(0), depth + 1), op.getInput(1), op.getInput(2).getOffset());
+                }
+                case PcodeOp.INT_ADD:
+                case PcodeOp.INT_SUB: {
+                    Varnode a = op.getInput(0);
+                    Varnode b = op.getInput(1);
+                    boolean minus = op.getOpcode() == PcodeOp.INT_SUB;
+                    if (b.isConstant()) {
+                        List<Place> from = places(a, depth + 1);
+                        // An index plus the address of a global, which the decompiler shows as a plain number.
+                        if (!minus && b.getOffset() >= LEAST_ADDRESS && weight(from) == 0 && pointed(a) == null) {
+                            Set<Long> by = new TreeSet<>();
+                            index(a, 1, 0, by, new ArrayList<>());
+                            long step = by.isEmpty() ? 0 : Collections.min(by);
+                            if (inData(b.getOffset())) {
+                                return indexed(List.of(Place.at("global", null, b.getOffset())), a, 1);
+                            }
+                            if (step > 1 && inData(b.getOffset() + step)) {
+                                // For list[i - 1] the sum can start before the list, where the program has nothing.
+                                return moved(indexed(List.of(Place.at("global", null, b.getOffset() + step)), a, 1),
+                                        -step, Set.of());
+                            }
+                            if (step > 1 && beforeData(b.getOffset())) {
+                                // For list[c - 'a'] it starts further before. A reference can still say which list.
+                                return indexed(List.of(Place.at("global", null, b.getOffset())), a, 1);
+                            }
+                        }
+                        return moved(from, minus ? -signed(b) : signed(b), Set.of());
+                    }
+                    if (minus) {
+                        return indexed(places(a, depth + 1), b, -1);
+                    }
+                    if (a.isConstant()) {
+                        return moved(places(b, depth + 1), signed(a), Set.of());
+                    }
+                    boolean first = isBase(a, b, depth);
+                    return indexed(places(first ? a : b, depth + 1), first ? b : a, 1);
+                }
+                case PcodeOp.INT_AND: {
+                    long mask = op.getInput(1).isConstant() ? signed(op.getInput(1)) : 0;
+                    if (v.getSize() == pointerSize && mask <= -2 && mask >= -16 && Long.bitCount(-mask) == 1) {
+                        // Rounded down to a whole word, as at the start of a fast copy. Allocated memory starts at one,
+                        // but a pointer into the middle of something need not.
+                        List<Place> all = new ArrayList<>();
+                        for (Place p : places(op.getInput(0), depth + 1)) {
+                            Place down = p.move((p.offset & mask) - p.offset, Set.of());
+                            down.rounded = true;
+                            all.add(down);
+                        }
+                        return all;
+                    }
+                    return root(struct(v) == null ? "unknown" : "computed", null, v);
+                }
+                case PcodeOp.LOAD: {
+                    if (v.getSize() != pointerSize) {
+                        return root("unknown", null, v);
+                    }
+                    List<Place> from = places(op.getInput(1), depth + 1);
+                    List<Place> all = new ArrayList<>();
+                    for (Place p : from) {
+                        if (Set.of("loop", "next").contains(p.base) && p.steps.isEmpty()) {
+                            // The next element of a list. The way to it can have other elements.
+                            Object of = p.base.equals("loop") ? p.of : ((Object[]) p.of)[0];
+                            all.add(Place.at("next", new Object[] {of, p.offset}, 0));
+                            if (p.base.equals("next")) {
+                                all.add(Place.at("next", p.of, 0));
+                            }
+                            for (List<Long> link : p.links(-p.nextAt)) {
+                                all.add(Place.at("next", new Object[] {of, link.get(0)}, link.get(1)));
+                            }
+                            continue;
+                        }
+                        boolean nameless = Set.of("unknown", "stack", "loop", "next", "number").contains(p.base)
+                                || nested(p) > 4;
+                        all.addAll(root(nameless && struct(v) == null ? "unknown" : "loaded", nameless ? null : p, v));
+                    }
+                    return all;
+                }
+                case PcodeOp.CALL:
+                    return root("result", new Object[] {op.getInput(0).getAddress().toString(), op.getSeqnum().getTarget()}, v);
+                case PcodeOp.CALLIND:
+                    return root("result", new Object[] {null, op.getSeqnum().getTarget()}, v);
+                default:
+                    return root(struct(v) == null ? "unknown" : "computed", null, v);
+            }
+        }
+
+        /** The value of a constant. In a 32-bit program -4 is otherwise a large number. */
+        static long signed(Varnode v) {
+            int unused = 64 - 8 * Math.min(8, v.getSize());
+            return v.getOffset() << unused >> unused;
+        }
+
+        /** Add how far apart the elements are that an index chooses, and return what is added to all of them. */
+        long index(Varnode v, long factor, int depth, Set<Long> steps, List<Long> choices) {
+            if (v.isConstant()) {
+                return factor * signed(v);
+            }
+            PcodeOp op = v.getDef();
+            int code = op == null || depth > 12 ? -1 : op.getOpcode();
+            switch (code) {
+                case PcodeOp.COPY:
+                case PcodeOp.CAST:
+                case PcodeOp.INT_SEXT:
+                case PcodeOp.INT_ZEXT:
+                    return index(op.getInput(0), factor, depth + 1, steps, choices);
+                case PcodeOp.INT_2COMP:
+                    return index(op.getInput(0), -factor, depth + 1, steps, choices);
+                case PcodeOp.INT_ADD:
+                case PcodeOp.INT_SUB:
+                    return index(op.getInput(0), factor, depth + 1, steps, choices)
+                            + index(op.getInput(1), code == PcodeOp.INT_SUB ? -factor : factor, depth + 1, steps,
+                                    choices);
+                case PcodeOp.INT_MULT:
+                    if (op.getInput(1).isConstant()) {
+                        return index(op.getInput(0), index(op.getInput(1), factor, 0, steps, choices), depth + 1, steps,
+                                choices);
+                    }
+                    break;
+                case PcodeOp.INT_LEFT:
+                    if (constants(op, 1)) {
+                        return index(op.getInput(0), factor << constant(op, 1), depth + 1, steps, choices);
+                    }
+                    break;
+                case PcodeOp.INT_OR:
+                    // How some code widens a signed index: the shifted index, and copies of its sign above it.
+                    for (int i = 0; i < 2; i++) {
+                        PcodeOp side = op.getInput(i).getDef();
+                        while (side != null && Set.of(PcodeOp.COPY, PcodeOp.CAST, PcodeOp.INT_ZEXT)
+                                .contains(side.getOpcode())) {
+                            side = side.getInput(0).getDef();
+                        }
+                        boolean shifted = side != null && side.getInput(1) != null && side.getInput(1).isConstant()
+                                && (side.getOpcode() == PcodeOp.INT_LEFT && constants(side, 1)
+                                        || side.getOpcode() == PcodeOp.INT_MULT);
+                        if (shifted && (set(op.getInput(1 - i), 0) & 0xffff) == 0) {
+                            return index(side.getOutput(), factor, depth + 1, steps, choices);
+                        }
+                    }
+                    break;
+                default:
+            }
+            if (op != null && set(v, 0) == 1) {
+                // A condition: 0 or 1. The compiler uses it to choose between two fields.
+                choices.add(factor);
+            } else if (factor != 0) {
+                long[] turn = Math.abs(factor) == 1 ? turn(v) : new long[] {Math.abs(factor), 0};
+                exact &= Math.abs(factor) == 1;
+                steps.add(turn[0]);
+                begin += factor * turn[1];
+                exact &= turn[0] > 1;
+                return factor * turn[1];
+            }
+            return 0;
+        }
+
+        /** Return the value that this one is a copy of. */
+        Varnode source(Varnode v) {
+            for (int i = 0; i < 12 && v.getDef() != null && Set.of(PcodeOp.COPY, PcodeOp.CAST)
+                    .contains(v.getDef().getOpcode()); i++) {
+                v = v.getDef().getInput(0);
+            }
+            return v;
+        }
+
+        /** Return by how much a loop changes a number of bytes in each turn, or 1, and what the number is at first. */
+        long[] turn(Varnode v) {
+            long[] unknown = {1, 0};
+            PcodeOp op = v.getDef();
+            long by = 0;
+            Long start = null;
+            int unused = 64 - 8 * Math.min(8, v.getSize());
+            for (int i = 0; op != null && op.getOpcode() == PcodeOp.MULTIEQUAL && i < op.getNumInputs(); i++) {
+                Varnode in = source(op.getInput(i));
+                if (in.isConstant()) {
+                    long value = in.getOffset() << unused >> unused;
+                    if (start != null && start != value) {
+                        return unknown;
+                    }
+                    start = value;
+                    continue;
+                }
+                PcodeOp next = in.getDef();
+                if (next == null || next.getOpcode() != PcodeOp.INT_ADD || source(next.getInput(0)) != v
+                        || !next.getInput(1).isConstant() || by != 0) {
+                    return unknown;
+                }
+                by = Math.abs(next.getInput(1).getOffset() << unused >> unused);
+            }
+            return by == 0 || start == null ? unknown : new long[] {by, start};
+        }
+
+        /** Move places by a number that the program computes. */
+        List<Place> indexed(List<Place> places, Varnode index, long factor) {
+            Set<Long> steps = new TreeSet<>();
+            List<Long> choices = new ArrayList<>();
+            begin = 0;
+            exact = true;
+            // For list[i - 1] in a 32-bit program the index can be i + 0xfffffff, times 16.
+            int unused = 64 - 8 * Math.min(8, pointerSize);
+            long by = index(index, factor, 0, steps, choices) << unused >> unused;
+            long first = begin << unused >> unused;
+            boolean known = exact && steps.size() == 1;
+            if (choices.size() > 2) {
+                choices.forEach(choice -> steps.add(Math.abs(choice)));
+                choices.clear();
+            }
+            // Where a loop starts is a part of the address, and not of what the index adds to it.
+            List<Place> all = moved(moved(places, first, Set.of()), by - first, steps);
+            if (known) {
+                for (int i = 0; i < all.size(); i++) {
+                    Place p = all.get(i);
+                    if (places.get(i).steps.isEmpty()) {
+                        p.exact = true;
+                        all.set(i, p.move(0, Set.of()));
+                    }
+                }
+            }
+            for (long choice : choices) {
+                List<Place> both = new ArrayList<>(all);
+                both.addAll(moved(all, choice, Set.of()));
+                all = both;
+            }
+            return all;
+        }
+
+        int nested(Place p) {
+            int count = 0;
+            while (p.of instanceof Place) {
+                p = (Place) p.of;
+                count++;
+            }
+            return count;
+        }
+
+        /** Say which of two added values is the pointer. */
+        boolean isBase(Varnode a, Varnode b, int depth) throws CancelledException {
+            boolean first = pointed(a) != null;
+            boolean second = pointed(b) != null;
+            if (first != second) {
+                return first;
+            }
+            return weight(places(a, depth + 1)) >= weight(places(b, depth + 1));
+        }
+
+        int weight(List<Place> places) {
+            int best = 0;
+            for (Place p : places) {
+                best = Math.max(best, p.base.equals("unknown") ? 0 : p.base.equals("number") ? inData(p.offset) ? 3 : 0
+                        : p.base.equals("global") ? 4 : p.type != null ? 3 : 1);
+            }
+            return best;
+        }
     }
 
     // ---- Parts and checkpoints -----------------------------------------------------------------
@@ -938,6 +3348,22 @@ public class SptVerboseExport extends HeadlessScript {
         info.put("compiler", p.getCompilerSpec().getCompilerSpecID().getIdAsString());
         info.put("processor", p.getLanguage().getProcessor().toString());
         info.put("image_base", p.getImageBase().toString());
+        List<Object> blocks = new ArrayList<>();
+        for (MemoryBlock block : p.getMemory().getBlocks()) {
+            Map<String, Object> item = new TreeMap<>();
+            item.put("name", block.getName());
+            item.put("start", block.getStart().toString());
+            item.put("end", block.getEnd().toString());
+            item.put("length", block.getSize());
+            item.put("read", block.isRead());
+            item.put("write", block.isWrite());
+            item.put("execute", block.isExecute());
+            item.put("initialized", block.isInitialized());
+            item.put("loaded", loaded(block));
+            item.put("source", block.getSourceName());
+            blocks.add(item);
+        }
+        info.put("memory_blocks", blocks);
         info.put("function_count", p.getFunctionManager().getFunctionCount());
         info.put("analyzed", p.getOptions(Program.PROGRAM_INFO).getBoolean(Program.ANALYZED_OPTION_NAME, false));
         // Recorded by the analysis launch; this launch opens the saved program without analysis.
@@ -1004,7 +3430,7 @@ public class SptVerboseExport extends HeadlessScript {
         options.grabFromProgram(currentProgram);
         decompiler.setOptions(options);
         decompiler.toggleCCode(true);
-        decompiler.toggleSyntaxTree(false);
+        decompiler.toggleSyntaxTree(true);
         decompiler.setSimplificationStyle("decompile");
         decompiler.openProgram(currentProgram);
     }

@@ -1,7 +1,8 @@
 # Export everything about a program (experimental)
 
 `export-verbose` writes one JSON Lines record per function, data type,
-string and global of a program. The program is a local binary, or one
+string and global of a program. It also lists which functions read and
+write [each field of a global struct](#fields-of-global-structs). The program is a local binary, or one
 saved on a Ghidra Server. Each function record holds what
 Ghidra knows about it: decompiled C, disassembly, callers, callees,
 strings, constants, types and comments. Use it to keep a full copy of
@@ -42,7 +43,7 @@ disk mount for a large binary.
 | Option | Default | Meaning |
 |---|---|---|
 | `--repository`, `--path`, `--revision` | none | Export this saved program instead of a file. |
-| `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, or `all`. |
+| `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, `memory`, or `all`. |
 | `--function-seconds` | 120 | Time limit for one item, 1 to 86400. |
 | `--total-seconds` | 172800 (48 hours) | Time limit for the export step of one run, 60 to 1209600 (14 days). Import and analysis are not counted. |
 | `--checkpoint-every` | 100 | Items between checkpoints. |
@@ -106,16 +107,20 @@ temperature/
   manifest.json         only when the export is complete
   checkpoint.json       position and part digests, rewritten at each checkpoint
   heartbeat.json        last heartbeat
+  records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
   records/global-00001.jsonl
+  records/global_fields-00001.jsonl
   records/function-00001.jsonl
+  derived/global_access-00001.jsonl    which functions use which fields of the globals
+  derived/pointer_access-00001.jsonl   the same for the memory that a global points to
   logs/analyzeHeadless.log
   project/              the program with its analysis, removed when the export is complete
 ```
 
-Kinds are written in that order, each sorted: data types by path,
-strings and globals by address, functions by entry address with
+Kinds are written in that order, each sorted: memory, strings and
+globals by address, data types by path, functions by entry address with
 external functions last. Every record has `format`, `kind`, `id`,
 `name` and `status`. The [record schema](../../schemas/ghidra-verbose-record.schema.json)
 lists every field. A complete function record has:
@@ -131,10 +136,216 @@ lists every field. A complete function record has:
 - disassembly with address, bytes and text for each instruction
 - callers and callees with call sites, imported calls, referenced
   strings, other data references and scalar constants with counts
+- `cyclomatic_complexity`: edges - basic blocks + exits + 1, over the
+  jumps inside the function. A call that does not return is an exit too
+- `memory`: each read and write through a global or a pointer, and each
+  address that the function passes, stores or returns
 
 A data type record has its path, class, size, alignment and members,
 enum values, base type or prototype. A string or global record has its
 address, label, type, length, value, comments and references.
+
+A memory record has up to 4096 bytes in `bytes_hex`, with the address and
+the block. Use it for a table that Ghidra did not recognize, which has no
+records or only a few. The bytes of the code are there too, but not the few
+between two sections. Where Ghidra fills in an address, as in `.got`, they
+are the bytes that it filled in. `--kinds memory` writes only these.
+
+## Functions that Ghidra leaves out
+
+In a program without symbols, Ghidra often finds the code of `main` and of
+functions that are only reached through a pointer, but makes no functions of
+it. The export adds these, with the tag `found-by-reader` in `tags`.
+
+It takes each address in the program's own list of functions
+(`.eh_frame_hdr`), if no instruction just before it runs into it. It leaves
+out one that is only reached by a direct jump: GCC lists the parts of a
+function that it moved away in the same way. In a program without that list,
+or with one that leaves most functions out, it also takes code whose address
+is in an instruction or in writable data. A function that only a read-only
+table has is then still missing.
+
+Code that Ghidra took for a part of another function stays there. That can
+happen after a call that does not return, and it can be `main`.
+
+If the search fails, `derived_errors` in the manifest has `found_by_reader`.
+With `--no-analysis` nothing is added. A saved program of a Ghidra Server
+gets them too, but only in the export: the server is only read.
+
+## Fields of global structs
+
+A large configuration struct is one `global` record, one or more
+`global_fields` records, and rows in `derived/global_access-00001.jsonl`.
+`--kinds globals` writes the first two. The rows also need `functions`.
+
+`global_fields` has a row for each field, with its full path, type and
+initial value:
+
+```json
+{"key": "00407040+0x68/2", "offset": 104, "length": 2, "bit_offset": null, "bit_size": null,
+ "views": [{"path": "net.backup.port", "type": "/uint16_t", "type_class": "u16", "value": 8080}]}
+```
+
+- Members of a union at the same place are `views` of one row.
+- An array of numbers or characters is one row. A bit field has
+  `bit_offset` and `bit_size`, and the key ends with them. A global that
+  is one number, string or array has one row too.
+- A pointer value names the function, string or global that it points to.
+- Without initial values (`.bss`) there is no `value`. `long_arrays` in
+  the `global` record names each array of more than 64 structs. `listed`
+  is `first` if only the first element has rows, because no element has a
+  value, and `all` if every element has them.
+- A global without a type has `typed` set to false. Then the record has
+  the bytes and the pointers in them. Its length comes from the symbol
+  table of an ELF program, if it still has one. Data that Ghidra made
+  inside of it has `inside` with the id of the longer global.
+- `references` has everything that Ghidra knows to point into the range.
+
+A `global_access` row says that a function reads (`read`), writes
+(`write`) or does both (`rmw`) with a field, or uses its address
+(`addr`). The [row schema](../../schemas/ghidra-global-access.schema.json)
+lists every field.
+
+```bash
+jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .method, .possible]' \
+  "$work/out/temperature/derived/global_access-00001.jsonl"
+```
+
+| `method` | How the function reaches the field |
+|---|---|
+| `direct` | It names the global. |
+| `alias` | Through a parameter or the result of a call. The rows follow the pointer from function to function. |
+| `global-alias` | Through a pointer that is stored in a global. |
+| `join` | Through one of several globals, chosen while it runs. |
+| `type` | Through a pointer whose source is not known. The type of the pointer fits this global. `could_be` lists the others with that type. |
+| `reference` | Ghidra has a reference, but the decompiled code does not show the use. |
+| `data` | No function: another global has the address as its initial value. |
+
+`possible` is true when this is one of several places that the pointer
+can have, or when the code does not show which field it is. `others` is
+true when the pointer can also have a place that is not known or not in a
+global, such as a local variable or new memory. In a path, `[*]` is an
+element that the code chooses. `offset` and `width` are the bytes of the
+field that the function uses. For a chosen element they are the bytes of
+the first one that the code can mean.
+
+Some rows have no `path`. To find every use of a field, take these too:
+
+- Without a type, `offset`, `width` and `steps` (the distance between
+  elements) say what the function uses.
+- For more than 64 fields, or if only the global is known, one row stands
+  for all fields in its bytes. `note` says which of the two it is.
+- `global` is null if Ghidra has no data there. This is common in a
+  program without symbols. `address` says where it is.
+
+```bash
+# Every use of the bytes at offset 104, with or without a name
+jq -c 'select(.global_name == "config" and .offset <= 104 and .offset + .width > 104)' \
+  "$work/out/temperature/derived/global_access-00001.jsonl"
+```
+
+A loop that copies or clears a struct in steps of one word has a row for
+each field from its start to the end of the global. `note` says that, and
+`possible` is true, because the length is not known. A loop over one
+element of an array goes only to the end of that element.
+
+A `reference` row for an address (`addr`) with a `note` can be only a
+step on the way to another field that the function uses.
+
+For the method `type`, up to 8 globals get a row, and `could_be_count`
+says how many more fit. `struct` and `struct_offset` say what the code
+uses, so you can find the rest: every global that has this type in
+`structs`.
+
+**No row does not prove that nobody uses a field.** These uses are missing
+or listed only as `reference`, here and in the rows of the next section:
+
+- a call through a function pointer does not pass on what it is given
+- a use through a pointer to a global that was saved in allocated memory,
+  in a local struct or in a local array. The function that saves it has an
+  `addr` row
+- a function that timed out, or whose `memory.status` is not `complete`
+- code that Ghidra did not find
+- variables that each thread has its own copy of
+- an index with a constant that the compiler took from the address, as in
+  `list[c - 'a']`, when nothing else in the function names the list. The
+  row then has no `global`, and `note` says why
+
+One use can have two rows. In `list[i - 3]` the compiler can take the
+constant from the address, which is then in the array before `list`. If
+that array has elements of the same size, the code can mean both. So both
+get a row with `possible`, and the `note` of the second one says why.
+
+A `read` or `write` with the method `reference` can also be one that the
+decompiled code leaves out, for example a value that is saved over a
+call.
+
+A pointer with more than 64 known places keeps 64 and has `others` set.
+
+## Fields behind a global pointer
+
+Many programs keep their state in allocated memory, and only a pointer to
+it in a global, as in `daemon->port`. That memory has no address in the
+export. `derived/pointer_access-00001.jsonl` names it by the pointer:
+
+```json
+{"function_name": "set_name", "access_kind": "write", "name": "station->port", "offset": 4, "width": 2,
+ "pointer": {"global_name": "station", "address": "00104128", "offset": 0, "path": null, "steps": []},
+ "way": [], "struct": "/station", "path": "port", "possible": false, "others": false}
+```
+
+```bash
+# Who writes station->port, with types
+jq -c 'select(.name == "station->port" and (.access_kind == "write" or .access_kind == "rmw")) | .function_name' \
+  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+
+# The same without types: the bytes at offset 4 behind the pointer at 00104128
+jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and .offset + .width > 4)' \
+  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+```
+
+- `pointer` is the global that holds the pointer, or the field in it.
+- `way` has the pointers to follow from there. For
+  `station->backup->port` it has one, with the offset of `backup`. At most
+  three are followed.
+- `offset` counts bytes from the start of the struct. Decompiled C counts
+  in the size of what it takes the pointer for: `station[1]` can be offset
+  4 or 8. Go by `offset`.
+- `possible` and `others` mean the same as for a global. The [row
+  schema](../../schemas/ghidra-pointer-access.schema.json) lists every
+  field.
+- For a list, `station->history->next` is a use of the link. A loop over
+  the list has rows for its first element only, and they stand for all.
+- An instruction or a copy that covers several fields has a row for each.
+  Bit fields in the same bytes all get a row with `possible`.
+  So do the members of a union.
+- Code that takes the struct for an array, as in `((int *)device)[i]`, or
+  that clears it in a loop, has a `possible` row for each field that it can
+  reach. `note` says so.
+- For `list[i - 1]`, up to `list[i - 8]`, the compiler counts from the member before the list.
+  Then that member and the list both have a `possible` row.
+- An offset after the end of a struct is named as a later element, such as
+  `items[2].count`, and is `possible`.
+- A function can fill new memory, an argument or a struct in its own frame
+  and save the address in a global, before or after that. Those uses count
+  too, and so do those of a helper that gets the address. They are
+  `possible`, because the function does not always save it. New memory that
+  goes into a list or a hash table is named by the nearest pointer.
+- After 64 fields, one row without a name stands for the rest.
+- A pointer whose target is a global has its rows in `global_access`.
+
+A row says which pointer the code used, not which block of memory it was
+in. If a program changes the pointer, the rows of the old and the new
+memory are the same. These uses have no row, or one without a name:
+
+- a local struct that is used by its variables in a program without types,
+  where nothing says how far it goes. Uses through its address have a row
+- a local struct in a program for 32-bit PowerPC with 64-bit registers
+- through a pointer that the code rounds down to more than 16 bytes
+- more than three pointers away from the first one
+
+In a shared library, `others` does not count the callers outside of it for
+a function that is also called inside.
 
 ## Time limits
 
@@ -225,10 +436,11 @@ per-item limit is part of the identity and cannot change.
 It records the program identity, tool versions with the reader
 candidate, the options of the last run, the analysis, counts per kind
 and status, timed-out and failed items, decompiler failures, every part
-with its size, record count and SHA-256, and each run with its own
+and every `derived` file with its size, record count and SHA-256, and each run with its own
 options. Before writing it, the reader checks every record against the
 record schema and the counts against the checkpoint. Then it deletes
-`project/`. The following checks the parts again offline.
+`project/`. If the rows on the uses of globals cannot be made, the export
+is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
 ```bash
 python3.12 - "$work/out/temperature" <<'PY'
@@ -237,7 +449,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 manifest = json.loads((root / "manifest.json").read_bytes())
-for part in manifest["parts"]:
+for part in manifest["parts"] + manifest["derived"]:
     data = (root / part["path"]).read_bytes()
     if hashlib.sha256(data).hexdigest() != part["sha256"] or data.count(b"\n") != part["records"]:
         raise SystemExit("Part differs from the manifest: " + part["path"])

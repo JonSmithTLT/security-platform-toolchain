@@ -26,16 +26,19 @@ import tempfile
 import time
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from jsonschema import Draft7Validator
 
 from . import config as server_config
-from . import local_batch, local_mcp, local_project, profile, routes, runtime
+from . import global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime
 
 
 FORMAT = "spt.ghidra-verbose/1-draft"
 CHECKPOINT_FORMAT = "spt.ghidra-verbose-checkpoint/1-draft"
+# How many functions SptFindFunctions added.
+FOUND = "logs/functions-added.txt"
 HEARTBEAT_FORMAT = "spt.ghidra-verbose-heartbeat/1-draft"
 SCRIPT = Path(__file__).with_name("SptVerboseExport.java")
 COPY_SCRIPT = Path(__file__).with_name("SptServerCopy.java")
@@ -43,9 +46,10 @@ COMPATIBILITY = Path(__file__).with_name("compatibility.json")
 RECORD_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-record.schema.json"
 MANIFEST_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-manifest.schema.json"
 # Kinds in the order the script exports them. The filter names are plural, the record kinds singular.
-ORDER = ("data_type", "string", "global", "function")
-FILTERS = {"data-types": "data_type", "strings": "string", "globals": "global", "functions": "function"}
-PART = re.compile(r"records/(data_type|string|global|function)-[0-9]{5}\.jsonl")
+ORDER = ("memory", "data_type", "string", "global", "global_fields", "function")
+FILTERS = {"data-types": ("data_type",), "strings": ("string",), "globals": ("global", "global_fields"),
+           "functions": ("function",), "memory": ("memory",)}
+PART = re.compile(r"records/(memory|data_type|string|global|global_fields|function)-[0-9]{5}\.jsonl")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 PROJECT = "project"
 PROJECT_NAME = "spt-verbose"
@@ -77,7 +81,6 @@ LOG_EXISTS = "--backend-log already exists; use a new name"
 LOG_UNWRITABLE = "--backend-log cannot be created"
 STOP_GRACE_SECONDS = 300
 MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024
-CHECK_BEAT_RECORDS = 1024
 
 
 class ExportError(RuntimeError):
@@ -108,7 +111,7 @@ def arguments(commands) -> None:
     export.add_argument("--resume", action="store_true",
                         help="continue an interrupted export in --output from its last checkpoint")
     export.add_argument("--kinds", default="all",
-                        help="comma list of functions, data-types, strings, globals, or all (default)")
+                        help="comma list of functions, data-types, strings, globals, memory, or all (default)")
     export.add_argument("--function-seconds", type=float, default=DEFAULT_FUNCTION_SECONDS,
                         help="time limit for one item, 1-86400 (default 120)")
     export.add_argument("--total-seconds", type=int, default=DEFAULT_TOTAL_SECONDS,
@@ -140,8 +143,8 @@ def parse_kinds(text: str) -> tuple[str, ...]:
     if names == ["all"]:
         return ORDER
     unknown = [name for name in names if name not in FILTERS]
-    require(not unknown, "INVALID_ARGUMENT", "--kinds accepts functions, data-types, strings, globals or all")
-    chosen = {FILTERS[name] for name in names}
+    require(not unknown, "INVALID_ARGUMENT", "--kinds accepts functions, data-types, strings, globals, memory or all")
+    chosen = {kind for name in names for kind in FILTERS[name]}
     return tuple(kind for kind in ORDER if kind in chosen)
 
 
@@ -454,6 +457,16 @@ def heartbeat(output: Path, phase: str, run_started: str, started: float, *, pro
     return beat
 
 
+def _write_rows(output: Path, module, kind: str, rows: list) -> dict:
+    """Write rows that follow from the records, and describe the file."""
+    encoded = b"".join(canonical(row) + b"\n" for row in rows)
+    path = output / module.PATH
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    _replace(path, encoded)
+    return {"path": module.PATH, "kind": kind, "format": module.FORMAT,
+            "records": len(rows), "bytes": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
+
+
 def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat=None,
              beat_seconds: float = 30) -> dict:
     """Check every part against the checkpoint and the record schema, then write the manifest."""
@@ -465,6 +478,12 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
     counts = {kind: {"total": data["totals"][kind], "complete": 0, "timed_out": 0, "error": 0}
               for kind in data["kinds"]}
     timeouts, errors, undecompiled, seen = [], [], [], set()
+    used = {"global", "global_fields", "function", "data_type"}
+    join = None
+    # Without the data types, the rows have offsets and no names.
+    if used - {"data_type"} <= set(data["kinds"]):
+        join = global_access.Join(":BE:" in data["program"]["language"], data["program"].get("memory_blocks"),
+                                  4 if ":32:" in data["program"]["language"] else 8)
     total_records = sum(part["records"] for part in data["parts"])
     checked = 0
     next_beat = time.monotonic() + beat_seconds
@@ -478,7 +497,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 checksum.update(line)
                 number += 1
                 checked += 1
-                if beat is not None and checked % CHECK_BEAT_RECORDS == 0 and time.monotonic() >= next_beat:
+                if beat is not None and time.monotonic() >= next_beat:
                     beat({"checked": checked, "records": total_records})
                     next_beat = time.monotonic() + beat_seconds
                 require(line.endswith(b"\n"), "INVALID_EXPORT", "a part ends inside a record")
@@ -493,6 +512,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 require(key not in seen, "INVALID_EXPORT", "a record appears twice")
                 seen.add(key)
                 counts[record["kind"]][record["status"]] += 1
+                if join is not None and record["kind"] in used:
+                    join.add(record)
                 if record["status"] == "timed_out":
                     timeouts.append({"kind": record["kind"], "id": record["id"], "name": record["name"],
                                      "stage": record["stage"]})
@@ -512,6 +533,26 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 f"the {kind} records do not match the expected count")
     if beat is not None:
         beat({"checked": checked, "records": total_records})
+    def tick():
+        nonlocal next_beat
+        if beat is not None and time.monotonic() >= next_beat:
+            beat({"checked": checked, "records": total_records})
+            next_beat = time.monotonic() + beat_seconds
+
+    derived, derived_errors = [], []
+    if join is not None:
+        # The second one uses what the first has found.
+        for kind, module, rows in (("global_access", global_access, join.rows),
+                                   ("pointer_access", pointer_access, partial(pointer_access.rows, join))):
+            try:
+                made = rows(tick)
+            except Exception as failed:  # noqa: BLE001
+                # The records are good and took much longer to make. Say that this file is missing.
+                derived_errors.append({"kind": kind, "type": type(failed).__name__})
+            else:
+                derived.append(_write_rows(output, module, kind, made))
+    if options.get("analysis") != "disabled" and not _functions_added(output):
+        derived_errors.append({"kind": "found_by_reader", "type": "ScriptFailed"})
     profile_sha = None
     with suppress(Exception):
         profile_sha = profile.profile_id(profile.load(profile.DEFAULT))
@@ -543,6 +584,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "errors": errors,
         "decompile_errors": undecompiled,
         "parts": data["parts"],
+        "derived": derived,
+        "derived_errors": derived_errors,
         "runs": data["runs"],
         "record_schema": "schemas/" + RECORD_SCHEMA.name,
     }
@@ -561,11 +604,19 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "timeouts": len(timeouts),
         "errors": len(errors),
         "decompile_errors": len(undecompiled),
+        "derived_errors": len(derived_errors),
         "analysis_timed_out": data["analysis"]["timed_out"],
         "parts": len(data["parts"]),
         "runs": len(data["runs"]),
         "format": FORMAT,
     }
+
+
+def _functions_added(output: Path) -> bool:
+    """Return whether the script that adds the functions that Ghidra leaves out came to its end."""
+    with suppress(OSError, ValueError):
+        return int((output / FOUND).read_text(encoding="ascii")) >= 0
+    return False
 
 
 @contextmanager
@@ -793,7 +844,7 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     log = output / "logs" / "analyzeHeadless.log"
     scripts = root / "scripts"
     scripts.mkdir()
-    for script in (SCRIPT, COPY_SCRIPT) if settings else (SCRIPT,):
+    for script in (SCRIPT, local_batch.FIND_SCRIPT, *((COPY_SCRIPT,) if settings else ())):
         (scripts / script.name).write_bytes(script.read_bytes())
     env = local_batch._child_env(root)
     # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.
@@ -846,8 +897,11 @@ def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path
     # The project of a server program holds only that one, and -process would read a * in its name as a pattern.
     names = [] if settings else [program["name"]]
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", *names,
-               "-noanalysis", "-readOnly", "-max-cpu", str(args.max_cpu),
-               "-scriptPath", str(root / "scripts"), "-postScript", SCRIPT.name, str(config)]
+               "-noanalysis", "-readOnly", "-max-cpu", str(args.max_cpu), "-scriptPath", str(root / "scripts"),
+               *(() if args.no_analysis else ("-postScript", local_batch.FIND_SCRIPT.name, str(output.resolve() / FOUND))),
+               "-postScript", SCRIPT.name, str(config)]
+    with suppress(FileNotFoundError):
+        (output / FOUND).unlink()
     heartbeat(output, "export", run_started, started)
     _run_ghidra(command, env, root, log, output=output, phase="export", run_started=run_started,
                 started=started, heartbeat_seconds=args.heartbeat_seconds,

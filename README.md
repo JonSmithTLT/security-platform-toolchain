@@ -412,6 +412,8 @@ The [shared schemas](schemas/) include these interfaces.
 | `capability.schema.json` | Definition of an offline batch task |
 | `spt-export.schema.json` | Draft evidence snapshot header and records |
 | `ghidra-verbose-record.schema.json` | Experimental verbose Ghidra export records |
+| `ghidra-global-access.schema.json` | Which functions use which fields of the globals, in a verbose Ghidra export |
+| `ghidra-pointer-access.schema.json` | Which functions use which fields of the structs that a global points to, in a verbose Ghidra export |
 | `ghidra-verbose-manifest.schema.json` | Experimental verbose Ghidra export manifest and checkpoint |
 
 For text with traceable source bytes, [write and verify a sample export](docs/contributing/evidence-export.md).

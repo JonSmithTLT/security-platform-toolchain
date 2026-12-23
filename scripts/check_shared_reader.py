@@ -29,10 +29,10 @@ class Client:
                         "Accept": "application/json, text/event-stream"}
         # This address is on this machine, so no proxy.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        self._send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+        self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                   "clientInfo": {"name": "check", "version": "1"}})
 
-    def _send(self, method, params):
+    def request(self, method, params):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
         headers = self.headers if self.name is None else {**self.headers, "Mcp-Session-Id": self.name}
         with self.opener.open(urllib.request.Request(self.url, body, headers), timeout=150) as reply:
@@ -40,12 +40,41 @@ class Client:
             return json.load(reply)["result"]
 
     def __call__(self, tool, **arguments):
-        return self._send("tools/call", {"name": tool, "arguments": arguments})["structuredContent"]
+        return self.request("tools/call", {"name": tool, "arguments": arguments})["structuredContent"]
 
     def open(self, repository, path, revision):
         result = self("open_program", repository=repository, program_path=path, revision=revision)
         assert result["status"] == "ok", result
         return result["records"][0]["program_id"]
+
+
+def every_tool(client, repository, path, revision):
+    """Call each tool that the server offers at least once, on the program station of tests/fixtures/ghidra-server."""
+    handle = client.open(repository, path, revision)
+    one, many = {"program_id": handle}, {"program_ids": [handle]}
+    main_function = client("find_function", **many, query="main", mode="exact")["records"][0]["rows"][0]
+    address = "0x" + main_function["id"].removeprefix("function:")
+    calls = {
+        "repositories": {}, "browse": {"repository": repository, "path": path.rpartition("/")[0] or "/"}, "programs": {},
+        "open_program": {"repository": repository, "program_path": path, "revision": revision},
+        "functions": {**one, "offset": 0, "limit": 5}, "defined_data": {**one, "offset": 0, "limit": 5},
+        "struct_layout": {**one, "name": "station_config"},
+        "program_info": one, "find_function": {**many, "query": "main"},
+        "at_address": {"modules": [{"name": "station", **one}], "frames": [{"module": "station", "address": address}]},
+        "read_function": {**one, "functions": ["main"]}, "calls": {**one, "function": "main", "direction": "callees"},
+        "references": {**one, "target": "g_station"}, "find_string": {**many, "query": "gave no reading"},
+        "find_global": {**many, "query": "g_station"}, "find_field": {**many, "query": "interval_seconds"},
+        "find_type": {**many, "query": "station_config"}, "find_number": {**one, "value": "0x57a71011"},
+        "read_data": {**one, "target": "g_station.interval_seconds"}, "field_accesses": {**one, "field": "g_station.magic"},
+        "close_program": one}
+    offered = [tool["name"] for tool in client.request("tools/list", {})["tools"]]
+    assert sorted(offered) == sorted(calls), f"no call here for {set(offered) ^ set(calls)}"
+    for name, arguments in calls.items():
+        result = client(name, **arguments)
+        assert result["status"] == "ok" and result["records"], (name, result)
+        # A research tool answers with one record, also when it found nothing.
+        assert result["records"][0].get("rows", True), (name, result)
+    return list(calls)
 
 
 def main():
@@ -70,6 +99,8 @@ def main():
     foreign = ask(clients[0], handles[1])
     assert foreign["error"] == {"code": "UNKNOWN_PROGRAM", "session": "open"}, foreign
     print("PASS two clients at once, each with its own program")
+    names = every_tool(Client(args.url, token), args.repository, *selections[0])
+    print(f"PASS each of the {len(names)} tools: {', '.join(names)}")
 
     def processes(text):
         rows = run("docker", "top", args.container, "-eo", "pid,args").splitlines()[1:]

@@ -275,7 +275,7 @@ class Shared:
                 return await self._open(reader, client, arguments)
             if tool == "programs":
                 return response(tool, list(client.programs.values()))
-            asked = arguments["program_ids"] if "program_ids" in arguments else [arguments["program_id"]]
+            asked = _programs(arguments)
             require(all(handle in client.programs for handle in asked), "UNKNOWN_PROGRAM")
             if tool == "close_program":
                 return await self._close(reader, client, *asked)
@@ -300,6 +300,10 @@ class Shared:
             return self._failed(tool, exc.args[0]["code"], reason=exc.args[0].get("reason"))
         except ReaderError as exc:
             return self._failed(tool, str(exc))
+        except Exception as exc:
+            # A mistake in this module. The client still gets an answer that it can read.
+            print(f"{tool} failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+            return self._failed(tool, "INCONSISTENT_RESULT", reason="validation_failed")
 
     async def _open(self, reader, client, selection):
         handle, path = self._handle(selection), selection["program_path"]
@@ -367,6 +371,13 @@ class Shared:
         result = await work
         if result["status"] == "error":
             raise _Refused(result["error"])
+
+
+def _programs(arguments):
+    """Return the handles that a call names, each once. at_address has them in its modules."""
+    if "modules" in arguments:
+        return list(dict.fromkeys(module["program_id"] for module in arguments["modules"]))
+    return arguments["program_ids"] if "program_ids" in arguments else [arguments["program_id"]]
 
 
 def _page(tool, arguments):

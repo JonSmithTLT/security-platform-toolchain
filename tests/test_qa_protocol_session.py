@@ -160,6 +160,11 @@ def fake_boofuzz(monkeypatch):
     module.IFuzzLoggerBackend = FakeBackend
     module.exception = types.SimpleNamespace(BoofuzzTargetConnectionFailedError=FakeConnectionFailed)
     monkeypatch.setitem(sys.modules, "boofuzz", module)
+    # qa_protocol_fields guards its boofuzz imports and falls back to placeholders against this bare module;
+    # qa_protocol_boundary.fuzz then delegates to FakeSession.fuzz() (no _main_fuzz_loop seam). Re-import both
+    # fresh so the fallback happens against this fake rather than a cached real-boofuzz import.
+    for name in ("qa_protocol_fields", "qa_protocol_boundary"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
     FakeSession.plan = []
     FakeSession.last = None
     FakeTarget.down = False
