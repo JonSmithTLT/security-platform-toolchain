@@ -97,6 +97,11 @@ def input_schema(name):
 
 def validate(name, arguments):
     require(_Validator(input_schema(name)).is_valid(arguments), "INVALID_ARGUMENT")
+    for key in ("function", "functions", "target", "reach", "field"):
+        value = arguments.get(key, [])
+        # Upstream cannot find what has no visible character, and it refuses a control character.
+        require(all(text.strip() and min(text) >= " " for text in ([value] if type(value) is str else value)),
+                "INVALID_ARGUMENT")
 
 
 def output_schema():

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from commands.ghidra_reader import research, research_read
+from commands.ghidra_reader.config import ReaderError
 from test_reader_research import running
 from test_reader_research_find import REVISION, Shelf, ask, code, made, opened, pages, sent
 from test_reader_research_limits import block, function, no_endless_call  # noqa: F401
@@ -518,3 +519,13 @@ def test_nothing_but_plain_addresses_is_sent(monkeypatch):
             for key in {"function", "functions", "address", "addresses"} & given.keys():
                 assert re.fullmatch("0x[0-9a-f]+(,0x[0-9a-f]+)*", given[key]), (route, given[key])
     session(monkeypatch, work)
+
+
+@pytest.mark.parametrize("name", ["", " ", "a\x00b", "\n"])
+def test_a_name_that_no_function_can_have_is_an_input_error(name):
+    for tool, key in (("read_function", "functions"), ("calls", "function"), ("references", "target")):
+        arguments = {"program_id": "0" * 32, key: [name] if key == "functions" else name}
+        if tool == "calls":
+            arguments["direction"] = "callers"
+        with pytest.raises(ReaderError, match="^INVALID_ARGUMENT$"):
+            research.validate(tool, arguments)
