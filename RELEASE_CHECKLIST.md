@@ -69,20 +69,24 @@ iteration.
 scans, tool inventories, image sizes, checksums, and an artifact manifest.
 Grype findings in an image (exit 10) are recorded as evidence; review
 `images/spt-<image>/grype/job-report.json`. A Grype scan that did not run
-(exit 20), for example with a database over 90 days old, fails.
+(exit 20), for example with a database over 90 days old, fails. The database
+comes from the fetched bundle in `GRYPE_DB_BUNDLE_DIR` (default
+`$DATA_DIR/grype-db`), which must be there. The import needs about
+4.3 GB of temporary space.
 The secret scan reads a clean export of `HEAD` with `.github/ci/gitleaks.toml`.
 Findings are recorded as evidence; review `repo/secrets/job-report.json` and
 the redacted report before sign-off. A scan that did not complete fails.
 The OSV scan reads the same export, with the OSV database in `OSV_DB_DIR`
-(default `data-bundles/sources/osv`). It is skipped when that folder is
+(default `$DATA_DIR/osv`). It is skipped when that folder is
 missing. It reads the lockfiles OSV Scanner finds by name (today
 `.github/ci/requirements.txt` and `requirements/frontend/package-lock.json`)
 and the pip-compile files `requirements/**/*.lock`, which pin the Python
-packages built into the images. It skips `examples/`, which holds test
-fixtures with old pins. Findings are recorded as evidence; review
-`repo/osv-scanner/job-report.json`. A scan that did not complete, or a failed
-export, fails, for example when the database lacks an ecosystem the repository
-uses.
+packages built into the images. That includes `requirements/py312/` for the
+package archive and the wheel components. It skips
+`examples/`, which holds test fixtures with old pins. Findings are recorded as
+evidence; review `repo/osv-scanner/job-report.json`. A scan that did not
+complete, or a failed export, fails, for example when the database lacks an
+ecosystem the repository uses.
 `make container-structure-test` validates built image labels, entrypoints,
 non-root users, and expected environment shape before evidence collection.
 `make platform-handoff-bundle` packages normalized findings, release evidence,
@@ -109,7 +113,7 @@ make release-smoke REGISTRY=$REGISTRY TAG=$TAG DATA_DIR=$DATA_DIR RESUME_FROM=fu
 ```
 
 Supported resume aliases include `fetch`, `data-smoke`, `build`,
-`verify-offline`, `functional-smoke`, `honggfuzz-smoke`, `image-bundle`,
+`verify-offline`, `functional-smoke`, `image-bundle`,
 `data-bundle`, `data-verify`, `split`, `verify-split`, `verify-data`, and
 `upload`.
 
@@ -135,8 +139,8 @@ Expected result:
 - OSV offline DBs are present.
 - GitHub Advisory Database is present only when
   `INCLUDE_GITHUB_ADVISORY_DB=1` or `make data-fetch-full` is used.
-- YARA, Semgrep, and CodeQL data are present.
-- LadybugDB `fts` and `vector` extensions are present.
+- The Grype database is present in `grype-db`. The functional smoke test and the
+  release evidence need it, and it must be less than 90 days old.
 
 ## 3. Build And Validate Images
 
@@ -144,17 +148,14 @@ Expected result:
 make build-all REGISTRY=$REGISTRY TAG=$TAG
 make verify-offline REGISTRY=$REGISTRY TAG=$TAG
 make functional-smoke REGISTRY=$REGISTRY TAG=$TAG DATA_DIR=$DATA_DIR
-make smoke-honggfuzz REGISTRY=$REGISTRY TAG=$TAG || true
 ```
 
 Expected result:
 
 - `verify-offline` starts every image with `--network none`.
 - `functional-smoke` passes schema validation and fixture assertions.
-- GitNexus indexes a real fixture git repo, loads Ladybug extensions offline,
-  emits index evidence, and does not attempt `extension.ladybugdb.com`.
-- AFL++ and libFuzzer run real tiny fuzz campaigns.
-- honggfuzz is installed and reports `engine_status=experimental`.
+- `functional-smoke` does not fuzz. AFL++ and libFuzzer are in `qa-native`, and
+  the [QA qualification](docs/tasks/qa-rocky8.md) runs real campaigns with both.
 
 ## 4. Export Bundles
 

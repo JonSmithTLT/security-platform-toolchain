@@ -1,0 +1,117 @@
+{
+  "format": "trace-bench-questions/1",
+  "note": "Five example questions. They show the format and calibrate the scorer. They are not a scored set.",
+  "questions": [
+    {
+      "id": "example-log-line",
+      "case": "log_line",
+      "builds": ["O0", "O2"],
+      "prompt": "relayd was run with one scenario and wrote these lines to standard error:\n[info] relayd: running scenario bad-magic\n[warn] relayd: record rejected (code 737): bad magic\nWhich function holds the format string of the warning, and through which chain of callers was it reached from main?",
+      "answer": {
+        "O0": {
+          "function": {"program": "relayd", "name": "report_reject"},
+          "chain": [
+            {"program": "relayd", "name": "main"},
+            {"program": "relayd", "name": "run_scenario"},
+            {"program": "relayd", "name": "scenario_bad_magic", "edge": "indirect"},
+            {"program": "relayd", "name": "batch_run"},
+            {"program": "relayd", "name": "ingest_batch"},
+            {"program": "relayd", "name": "ingest_one"},
+            {"program": "relayd", "name": "report_reject"}
+          ]
+        },
+        "O2": {
+          "function": {"program": "relayd", "name": "report_reject"},
+          "chain": [
+            {"program": "relayd", "name": "main"},
+            {"program": "relayd", "name": "run_scenario"},
+            {"program": "relayd", "name": "scenario_bad_magic", "edge": "indirect"},
+            {"program": "relayd", "name": "ingest_batch"},
+            {"program": "relayd", "name": "ingest_one"},
+            {"program": "relayd", "name": "report_reject"}
+          ]
+        }
+      },
+      "seeded": true
+    },
+    {
+      "id": "example-stack-trace",
+      "case": "stack_trace",
+      "builds": ["O0", "O2"],
+      "prompt": "relayd died of SIGILL. Its crash report listed these frames, innermost first:\n#0 {trap|libvault.so|compact_move|base=0x7f3a5c200000}\n#1 {ret|libvault.so|vault_compact|compact_move|base=0x7f3a5c200000}\n#2 {ret|libvault.so|vault_reserve|vault_compact|base=0x7f3a5c200000}\n#3 {ret|libvault.so|vault_put|vault_reserve|base=0x7f3a5c200000}\n#4 {ret|relayd|ingest_one|vault_put}\n#5 {ret|relayd|ingest_batch|ingest_one}\nlibvault.so was loaded at 0x7f3a5c200000. Which function was executing at frame #0, and what is the chain of callers in these frames?",
+      "answer": {
+        "function": {"program": "libvault.so", "name": "compact_move"},
+        "chain": [
+          {"program": "relayd", "name": "ingest_batch"},
+          {"program": "relayd", "name": "ingest_one"},
+          {"program": "libvault.so", "name": "vault_put"},
+          {"program": "libvault.so", "name": "vault_reserve"},
+          {"program": "libvault.so", "name": "vault_compact"},
+          {"program": "libvault.so", "name": "compact_move"}
+        ]
+      },
+      "seeded": true
+    },
+    {
+      "id": "example-constant",
+      "case": "constant",
+      "builds": ["O0", "O2"],
+      "prompt": "A frame was refused with error code 739 (0x2e3) because its checksum did not match. Which function in the case decides this, and through which callers does relayd's frame decoding reach it?",
+      "answer": {
+        "function": {"program": "libframe.so", "name": "frame_verify"},
+        "chain": [
+          {"program": "relayd", "name": "ingest_one"},
+          {"program": "libframe.so", "name": "frame_decode"},
+          {"program": "libframe.so", "name": "frame_verify"}
+        ]
+      },
+      "seeded": false
+    },
+    {
+      "id": "example-indirect-call",
+      "case": "indirect_call",
+      "builds": ["O0", "O2"],
+      "prompt": "relayd wrote these lines:\n[info] relayd: running scenario long-key\n[warn] relayd: record rejected (code 946)\nWhich function in the case produced error code 946, and through which chain of callers was it reached from main?",
+      "answer": {
+        "O0": {
+          "function": {"program": "libvault.so", "name": "vault_put"},
+          "chain": [
+            {"program": "relayd", "name": "main"},
+            {"program": "relayd", "name": "run_scenario"},
+            {"program": "relayd", "name": "scenario_long_key", "edge": "indirect"},
+            {"program": "relayd", "name": "batch_run"},
+            {"program": "relayd", "name": "ingest_batch"},
+            {"program": "relayd", "name": "ingest_one"},
+            {"program": "libvault.so", "name": "vault_put"}
+          ]
+        },
+        "O2": {
+          "function": {"program": "libvault.so", "name": "vault_put"},
+          "chain": [
+            {"program": "relayd", "name": "main"},
+            {"program": "relayd", "name": "run_scenario"},
+            {"program": "relayd", "name": "scenario_long_key", "edge": "indirect"},
+            {"program": "relayd", "name": "ingest_batch"},
+            {"program": "relayd", "name": "ingest_one"},
+            {"program": "libvault.so", "name": "vault_put"}
+          ]
+        }
+      },
+      "seeded": false
+    },
+    {
+      "id": "example-plt-thunk",
+      "case": "plt_thunk",
+      "builds": ["O0", "O2"],
+      "prompt": "In relayd, the instruction at {call|relayd|ingest_one|frame_decode} calls address {plt|relayd|frame_decode}. Which function runs when this call executes, in which program, and which relayd function makes the call?",
+      "answer": {
+        "function": {"program": "libframe.so", "name": "frame_decode"},
+        "chain": [
+          {"program": "relayd", "name": "ingest_one"},
+          {"program": "libframe.so", "name": "frame_decode"}
+        ]
+      },
+      "seeded": false
+    }
+  ]
+}

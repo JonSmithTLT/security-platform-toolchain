@@ -10,12 +10,14 @@ import argparse
 import json
 import os
 import platform
+import runpy
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +25,23 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import crash_report  # noqa: E402
+import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
 
+# The SARIF writer that the report conversion job uses too.
+SARIF_WRITER = ROOT / "images/result-normalizers/result-normalizers.py"
 BUILTIN_NATIVE_EXAMPLES = ROOT / "examples/qa/native"
 RPM_LIST = ROOT / "qa-native-rpms.txt"
 AFL_VERSION = ROOT / "afl-version.txt"
+TARGET_ARG_HELP = (
+    "An argument for the target; repeat it for more. @@ in one is the input file, which otherwise goes last. "
+    "Write --target-arg=-x for one that starts with a dash"
+)
+PACKAGE_HELP = (
+    "A fuzz package made by spt-fuzz-package on the build side, instead of a target path. Its files are checked "
+    "against its manifest before the target runs, with the shared libraries of the package"
+)
 
 
 def _os_release() -> str:
@@ -56,8 +70,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fuzz = subparsers.add_parser("fuzz", help="Run a bounded offline native fuzzing campaign")
     fuzz.add_argument("--engine", required=True, help="Fuzz engine (libfuzzer, afl; honggfuzz is deferred)")
     fuzz.add_argument("--target", type=Path, default=None, help="Prebuilt executable target path")
+    fuzz.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
+    fuzz.add_argument(
+        "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
+    )
     fuzz.add_argument("--build-source", type=Path, default=None, help="C/C++ source file to compile inside /tmp")
     fuzz.add_argument("--corpus", type=Path, default=None, help="Read-only seed corpus directory")
+    fuzz.add_argument(
+        "--from-campaign", type=Path, default=None, metavar="STATE_DIR",
+        help="State directory of an earlier campaign, of another build. Its inputs that this target survives become seeds",
+    )
     fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
     fuzz.add_argument("--timeout", type=int, default=15, help="Campaign duration cap in seconds")
     fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
@@ -70,25 +92,48 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     triage = subparsers.add_parser("triage-log", help="Deterministically classify a saved crash log")
     triage.add_argument("--log", type=Path, required=True, help="Saved sanitizer or Valgrind crash log")
-    triage.add_argument("--binary", type=Path, default=None, help="Optional binary for reproduction check")
+    program = triage.add_mutually_exclusive_group()
+    program.add_argument("--binary", type=Path, default=None, help="Optional binary for reproduction check")
+    program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
+    triage.add_argument(
+        "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
+    )
     triage.add_argument("--input", dest="crash_input", type=Path, default=None, help="Optional input for reproduction")
+    triage.add_argument(
+        "--campaign", type=Path, default=None, help="Output directory of the fuzz job that found --input, to name it"
+    )
     triage.add_argument("--repro-timeout", type=int, default=15)
     triage.add_argument("--require-repro", action="store_true", help="Fail unless reproduction succeeds")
+    triage.add_argument("--no-gdb", action="store_true", help="Do not run a reproduced crash again under gdb")
     triage.add_argument("--workspace", type=Path, default=None)
     triage.add_argument("--artifacts-dir", type=Path, default=None)
 
     replay = subparsers.add_parser("replay", help="Replay regression cases with 1:1 per-case outcomes")
-    replay.add_argument("--target", type=Path, required=True, help="Executable target binary")
+    program = replay.add_mutually_exclusive_group(required=True)
+    program.add_argument("--target", type=Path, default=None, help="Executable target binary")
+    program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
+    replay.add_argument(
+        "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
+    )
     replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
     replay.add_argument("--timeout", type=int, default=15, help="Per-case timeout in seconds")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
+    replay.add_argument(
+        "--baseline", type=Path, default=None,
+        help="crashes.json, crash-triage.json or replay-result.json of an earlier job, to compare each crash with",
+    )
     replay.add_argument("--workspace", type=Path, default=None)
     replay.add_argument("--artifacts-dir", type=Path, default=None)
 
     fix = subparsers.add_parser("fixtures", help="Manage fixture collections without mutating inputs")
     fix.add_argument("--mode", choices=["deduplicate", "merge", "minimise"], required=True)
     fix.add_argument("--input", dest="inputs", type=Path, action="append", required=True)
-    fix.add_argument("--target", type=Path, default=None, help="Executable target (required for minimise)")
+    program = fix.add_mutually_exclusive_group()
+    program.add_argument("--target", type=Path, default=None, help="Executable target (required for minimise)")
+    program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
+    fix.add_argument(
+        "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
+    )
     fix.add_argument("--timeout", type=int, default=120)
     fix.add_argument("--workspace", type=Path, default=None)
     fix.add_argument("--artifacts-dir", type=Path, default=None)
@@ -108,6 +153,36 @@ def _resolve_input_path(path: Path | None, workspace: Path) -> Path | None:
     return workspace / path
 
 
+def _open_package(path: Path, *, engine: str | None = None) -> tuple[fuzz_package.Package, dict[str, Any]]:
+    """Check a fuzz package. Return it with what the job's results record of it.
+
+    engine names the engine that will fuzz the target, and so what must be compiled into it.
+    """
+    try:
+        package = fuzz_package.verify(path)
+    except fuzz_package.PackageError as exc:
+        raise qa_tools.QAToolError(exc.code, str(exc)) from exc
+    manifest = package.manifest
+    if engine is not None and manifest["instrumentation"] != engine:
+        raise qa_tools.QAToolError(
+            "PACKAGE_NOT_INSTRUMENTED",
+            f"The target of this package is built for {manifest['instrumentation']!r}, not for {engine!r}. For AFL++, "
+            "compile and link it with afl-gcc-fast or afl-g++-fast",
+        )
+    own = fuzz_package.AFL_COMMIT.read_text(encoding="ascii").strip() if fuzz_package.AFL_COMMIT.is_file() else ""
+    if engine == "afl" and own and manifest["afl_commit"] != own:
+        raise qa_tools.QAToolError(
+            "PACKAGE_AFL_MISMATCH",
+            f"The target was compiled with AFL++ {manifest['afl_commit'] or 'of an unknown version'}, and this image "
+            f"has {own}. Use a build image and a qa-native image of the same SPT release",
+        )
+    record = {
+        "manifest_sha256": package.manifest_sha256,
+        **{key: manifest[key] for key in ("instrumentation", "compilers", "flags", "sanitizers", "afl_commit")},
+    }
+    return package, record
+
+
 def _doctor_info() -> dict[str, Any]:
     engines = {
         name: {
@@ -121,9 +196,11 @@ def _doctor_info() -> dict[str, Any]:
     tools = {
         tool: shutil.which(tool) or ""
         for tool in (
-            "clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-gcc-fast", "afl-g++-fast", "afl-cmin", "gdb", "valgrind", "strace"
+            "clang", "gcc", "afl-fuzz", "afl-clang-fast", "afl-gcc-fast", "afl-g++-fast", "afl-cmin", "valgrind", "strace"
         )
     }
+    # The gdb that triage-log runs, which need not be on PATH.
+    tools["gdb"] = qa_tools.find_gdb()
     afl_ver = AFL_VERSION.read_text(encoding="utf-8", errors="replace").strip() if AFL_VERSION.is_file() else ""
     rpm_count = (
         len(RPM_LIST.read_text(encoding="utf-8", errors="replace").splitlines()) if RPM_LIST.is_file() else 0
@@ -136,6 +213,7 @@ def _doctor_info() -> dict[str, Any]:
         "engines": engines,
         "tools": tools,
         "afl_version": afl_ver,
+        "gdb_version": qa_tools.gdb_version(tools["gdb"]),
         "rpm_count": rpm_count,
         "builtin_examples": BUILTIN_NATIVE_EXAMPLES.is_dir(),
         "lifecycle": {
@@ -144,6 +222,18 @@ def _doctor_info() -> dict[str, Any]:
             "heartbeat_jsonl": True,
         },
     }
+
+
+def _sarif_writer() -> dict[str, Any]:
+    """The shared result writer: tool_result_to_sarif and summarize."""
+    if not SARIF_WRITER.is_file():
+        raise qa_tools.QAToolError("SARIF_WRITER_MISSING", f"The SARIF writer is not installed: {SARIF_WRITER}")
+    return runpy.run_path(str(SARIF_WRITER))
+
+
+def _add_findings(tool_result: dict[str, Any], findings: list[dict[str, Any]], writer: dict[str, Any]) -> None:
+    tool_result["findings"] = crash_report.job_findings(findings)
+    tool_result["summary"] = writer["summarize"](tool_result["findings"])
 
 
 def _run_job(args: argparse.Namespace) -> int:
@@ -196,6 +286,7 @@ def _run_job(args: argparse.Namespace) -> int:
         "summary": {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
         "findings": [],
     }
+    findings: list[dict[str, Any]] = []
     log_path = logs_dir / f"{tool_name}.log"
     cancel_event = threading.Event()
     prev_sigterm = signal.getsignal(signal.SIGTERM)
@@ -209,8 +300,20 @@ def _run_job(args: argparse.Namespace) -> int:
     try:
         with log_path.open("x", encoding="utf-8") as log_stream:
             try:
+                writer = _sarif_writer() if args.command != "fixtures" else None
+                package = None
+                if args.package is not None:
+                    engine = qa_tools.get_engine_spec(args.engine).name if args.command == "fuzz" else None
+                    if args.command == "fixtures" and args.mode == "minimise":
+                        engine = "afl"
+                    package, report["package"] = _open_package(
+                        _resolve_input_path(args.package, workspace), engine=engine
+                    )
+                library_dir = package.library_dir if package is not None else None
                 if args.command == "fuzz":
-                    target = _resolve_input_path(args.target, workspace)
+                    if package is not None and args.target is not None:
+                        raise qa_tools.QAToolError("BAD_ARGS", "Specify --package or --target, not both")
+                    target = package.target if package is not None else _resolve_input_path(args.target, workspace)
                     build_src = _resolve_input_path(args.build_source, workspace)
                     corpus = _resolve_input_path(args.corpus, workspace)
                     campaign, status = qa_tools.run_fuzz_native(
@@ -232,32 +335,45 @@ def _run_job(args: argparse.Namespace) -> int:
                         heartbeat_file=args.heartbeat_file,
                         heartbeat_interval=args.heartbeat_interval,
                         job_id=args.job_id,
+                        findings=findings,
+                        target_args=args.target_args,
+                        from_campaign=_resolve_input_path(args.from_campaign, workspace),
+                        library_dir=library_dir,
+                        package=report.get("package"),
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
                     report["cancelled"] = bool(campaign.get("cancelled", False))
                     report["stop_reason"] = campaign["stop_reason"]
-                    crashes = int(campaign["crash_count"])
                     tool_result["target"] = campaign["target"]
-                    tool_result["summary"].update(total=crashes, high=crashes)
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
+                    if campaign["runtime_error_count"]:
+                        at_least = "at least " if campaign["runtime_error_count_is_minimum"] else ""
+                        report["message"] += f"; runtime errors that did not stop it: {at_least}{campaign['runtime_error_count']}"
                 elif args.command == "triage-log":
                     log_in = _resolve_input_path(args.log, workspace)
                     assert log_in is not None
-                    binary = _resolve_input_path(args.binary, workspace)
+                    binary = package.target if package is not None else _resolve_input_path(args.binary, workspace)
                     crash_in = _resolve_input_path(args.crash_input, workspace)
                     triage, status = qa_tools.triage_crash_log(
                         log_in,
                         binary_path=binary,
                         crash_input_path=crash_in,
+                        target_args=args.target_args,
+                        library_dir=library_dir,
+                        campaign_dir=_resolve_input_path(args.campaign, workspace),
+                        job_id=args.job_id,
                         repro_timeout=args.repro_timeout,
                         require_repro=args.require_repro,
+                        gdb_backtrace=not args.no_gdb,
+                        cancel_event=cancel_event,
                         raw_dir=raw_dir,
                         normalized_dir=normalized_dir,
                         report_dir=report_dir,
                         log_stream=log_stream,
+                        findings=findings,
                     )
                     report["triage"] = triage
                     tool_result["target"] = log_in.name
@@ -265,7 +381,7 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"triage {triage['parse_status']} ({triage['reproduction']['status']})"
                 elif args.command == "replay":
-                    target = _resolve_input_path(args.target, workspace)
+                    target = package.target if package is not None else _resolve_input_path(args.target, workspace)
                     cases = _resolve_input_path(args.cases, workspace)
                     assert target is not None and cases is not None
                     replay_res, status = qa_tools.replay_cases(
@@ -273,19 +389,22 @@ def _run_job(args: argparse.Namespace) -> int:
                         cases,
                         timeout_seconds=args.timeout,
                         use_valgrind=args.valgrind,
+                        baseline_path=_resolve_input_path(args.baseline, workspace),
+                        target_args=args.target_args,
+                        library_dir=library_dir,
                         raw_dir=raw_dir,
                         evidence_dir=evidence_dir,
                         normalized_dir=normalized_dir,
                         report_dir=report_dir,
                         log_stream=log_stream,
+                        findings=findings,
                     )
                     report["replay"] = {
                         k: replay_res.get(k)
-                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count", "environment_error_count")
+                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count",
+                                  "environment_error_count", "baseline", "comparison_counts")
                     }
-                    reproduced = int(replay_res.get("reproduced_count", 0))
                     tool_result["target"] = target.name
-                    tool_result["summary"].update(total=reproduced, high=reproduced)
                     report["status"] = status
                     if status == "success":
                         report["exit_code"] = 0
@@ -294,15 +413,20 @@ def _run_job(args: argparse.Namespace) -> int:
                     else:
                         report["exit_code"] = 2
                     report["message"] = f"replay {replay_res['status']}"
+                    if replay_res.get("baseline"):
+                        compared = ", ".join(f"{n} {name}" for name, n in replay_res["comparison_counts"].items() if n)
+                        report["message"] += f"; against the baseline: {compared}"
                 elif args.command == "fixtures":
                     inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
                     input_dirs = [p for p in inputs if p is not None]
-                    target = _resolve_input_path(args.target, workspace)
+                    target = package.target if package is not None else _resolve_input_path(args.target, workspace)
                     summary, status = qa_tools.manage_fixtures(
                         args.mode,
                         input_dirs,
                         results_dir / "corpus-out",
                         target_path=target,
+                        target_args=args.target_args,
+                        library_dir=library_dir,
                         timeout_seconds=args.timeout,
                         raw_dir=raw_dir,
                         normalized_dir=normalized_dir,
@@ -317,12 +441,36 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fixtures {args.mode} completed"
+                if writer is not None:
+                    _add_findings(tool_result, findings, writer)
+                    # An empty SARIF file says that nothing is wrong. A crash log without a finding was not understood.
+                    if report["status"] != "error" and (findings or args.command != "triage-log"):
+                        qa_tools.write_json_atomic(
+                            normalized_dir / f"{tool_name}.sarif", writer["tool_result_to_sarif"](tool_result)
+                        )
             except qa_tools.UnsupportedEngineError as exc:
                 report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
             except qa_tools.QAToolError as exc:
                 report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
+                if findings:
+                    # For example every input of an earlier campaign crashes the new build. A fault in this must not
+                    # cost the job its report.
+                    try:
+                        writer = _sarif_writer()
+                        _add_findings(tool_result, findings, writer)
+                        qa_tools.write_json_atomic(
+                            normalized_dir / f"{tool_name}.sarif", writer["tool_result_to_sarif"](tool_result)
+                        )
+                    except Exception as fault:  # noqa: BLE001
+                        traceback.print_exc(file=log_stream)
+                        report["message"] += f". Its findings could not be written ({type(fault).__name__}: {fault})"
             except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 report.update(status="error", exit_code=1, message=str(exc))
+            except Exception as exc:  # noqa: BLE001 - a fault in this code must not cost the job its report
+                traceback.print_exc(file=log_stream)
+                report.update(
+                    status="error", exit_code=1, error_code="INTERNAL_ERROR", message=f"{type(exc).__name__}: {exc}"
+                )
             print(report.get("message", ""), file=log_stream, flush=True)
 
         # Keep the cancellation handlers installed until the report and manifest
@@ -355,4 +503,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    qa_tools.skip_core_dumps()
     sys.exit(main())

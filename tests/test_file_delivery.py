@@ -1,6 +1,8 @@
 """Exercise the transferable file CLI. Only the Linux receiver trial installs real wheels."""
 
 import json
+import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -18,8 +20,7 @@ from test_wheel_profile import approve, supply
 RUNNER = ROOT / "scripts/file_jobs.py"
 PACK = ROOT / "scripts/file_job_pack.py"
 GUIDE = ROOT / "docs/tasks/file-jobs.md"
-(DISCOVER, CHOOSE, INSTALL, RETURN, PIPELINE, PREVIEW, ADD,
- UPDATE_PREVIEW, UPDATE, UNDO_PREVIEW, UNDO, SEND) = blocks(GUIDE)
+DISCOVER, CHOOSE, INSTALL, RETURN, PIPELINE, PREVIEW, ADD, SEND = blocks(GUIDE)
 LEGACY = {"documents", "source-diff", "report-convert", "qa-checks"}
 NEW = {"report-directory", "candidate-lookup", "file-inventory"}
 
@@ -60,10 +61,21 @@ def pack(home, sender, role="all"):
     assert result["profile_sha256"] == sender["digest"]
     roles = LEGACY | NEW if role == "all" else {role}
     assert result["tasks"].keys() == roles
-    versions = {name: 2 if name in LEGACY else 1 for name in roles}
-    assert result["versions"] == dict(versions, **{"job-output": 2, "reporting": 1})
+    versions = {name: {"report-directory": 8, "documents": 4}.get(name, 3) for name in roles}
+    assert result["versions"] == dict(versions, **{"job-output": 3, "reporting": 2})
     assert result["versions"].keys() == result["component_sha256"].keys()
     return media, receipt, result
+
+
+def test_new_guides_link_only_to_files_in_their_own_component():
+    roles = json.loads((ROOT / "catalog/file-jobs.json").read_bytes())["roles"]
+    for name in NEW:
+        shipped = {roles[name]["guide"], *roles[name]["files"]}
+        for guide in (path for path in shipped if path.endswith(".md")):
+            text = (ROOT / guide).read_text(encoding="utf-8")
+            links = {posixpath.normpath(posixpath.join(posixpath.dirname(guide), link))
+                     for link in re.findall(r"\]\(([^)#:]+)[^):]*\)", text)}
+            assert links <= shipped, (name, guide, links - shipped)
 
 
 def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):
@@ -95,60 +107,44 @@ def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):
     cli(*args, "validate", error="DAMAGED_STATE")
 
 
-def test_upgrade_walkthrough_reuses_reporting_and_reverts_without_media(tmp_path, sender):
-    # Synthetic old tasks pin runner 1. Use the actual reporting payload, just as the prior catalog did.
-    media, receipt, bundle = pack(tmp_path, sender)
-    entries, split = SETUP["receive"](media, bundle["sha256"])
+def test_installed_conversion_has_all_it_needs_to_read_a_crash_log(tmp_path, sender):
+    media, _receipt, bundle = pack(tmp_path, sender, "report-convert")
+    active = apply(select("init", tmp_path / "components", [media, "--sha256", bundle["sha256"]], "report-convert"))["active"]
+    worker = Path(active["report-convert"]["path"]) / "images/result-normalizers/result-normalizers.py"
+    log = tmp_path / "sanitizer.log"
+    log.write_text("/src/app/a.c:3:4: runtime error: division by zero\n", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, "-I", "-B", worker, "--input", log, "--output", tmp_path / "result.json",
+         "--summary-out", tmp_path / "summary.json", "--aggregate-out", tmp_path / "aggregate.json"],
+        cwd=tmp_path, check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=20,
+    )
+    finding, = json.loads((tmp_path / "result.json").read_bytes())["findings"]
+    assert finding["rule_id"] == "crash-arithmetic"
+
+
+def test_new_installation_beside_an_earlier_one_leaves_it_usable(tmp_path, sender):
+    """The guide moves to new wheels in a new root. The earlier root and its launcher stay the way back."""
+    media, _, bundle = pack(tmp_path, sender)
     old = tmp_path / "prior source"
-    prior = tmp_path / "prior kit"
-    tools = tmp_path / "private install"
-    tools.mkdir()
-    root = tools / "components"
-    SETUP["assemble"](media, "reporting", entries["reporting"], split, old / "reporting")
-    spec = {"reporting": {key: entries["reporting"][key] for key in SETUP["FIELDS"]}}
-    for name in ("job-output", "documents", "qa-checks"):
-        spec[name] = dict(version=1, guide="prior.md", title="Prior " + name,
-                          requires={"reporting" if name == "job-output" else "job-output": 1})
-        (old / name).mkdir()
+    spec = {}
+    for name, needs in (("reporting", {}), ("job-output", {"reporting": 1}), ("documents", {"job-output": 2})):
+        spec[name] = dict(version=2 if needs else 1, guide="prior.md", title="Prior " + name, requires=needs)
+        (old / name).mkdir(parents=True)
         (old / name / "prior.md").write_text("Original material.")
     (old / "components.json").write_text(json.dumps(spec))
-    previous = invoke("pack", old, prior)
-    original = apply(select("init", root, [prior, "--sha256", previous["sha256"]], "documents", "qa-checks"))
-    baseline = original["active"]
-    launcher = tools / "spt"
-    shutil.copyfile(prior / "spt", launcher)
-    saved = tools / "receipt.json"
-    saved.write_text(json.dumps({"result": dict(launcher_sha256=previous["launcher_sha256"],
-                                                profile_sha256=bundle["profile_sha256"],
-                                                component_sha256={k: v["sha256"] for k, v in baseline.items()})}))
-    delta = tmp_path / "task update"
-    delta.mkdir()
-    for name in ("catalog.json", "START-HERE.md"):
-        shutil.copyfile(media / name, delta / name)
-    selected = NEW | {"documents", "qa-checks", "job-output"}
-    for name in selected:
-        shutil.copytree(media / "parts" / name, delta / "parts" / name)
-    invoke(*select("update", root, [delta, "--sha256", bundle["sha256"]], "report-directory"),
-           error="DEPENDENCY")
-    env = dict(tools=tools, receipt=saved, root=root, media=delta, next_receipt=receipt, launcher=launcher)
-    start = 'set -euo pipefail\nspt=(python3.11 -I "$launcher")\n'
-    (delta / "START-HERE.md").write_text("other guide")
-    bash(tmp_path, start + UPDATE_PREVIEW, failure=True, **env)
-    assert invoke("status", "--root", root)["active"] == baseline
-    shutil.copyfile(media / "START-HERE.md", delta / "START-HERE.md")
-    lines = bash(tmp_path, start + UPDATE_PREVIEW + UPDATE + 'echo "$file_record"', **env)
-    record = Path(lines[-1])
-    delta.rename(tmp_path / "detached")
-    assert (record / "START-HERE.md").read_bytes() == GUIDE.read_bytes()
-    result = invoke("status", "--root", root)["active"]
-    assert result.keys() == selected | {"reporting"}
-    assert result["reporting"] == baseline["reporting"]
-    runner = Path(result["job-output"]["path"]) / "scripts/file_jobs.py"
-    commands = cli(runner, "--root", root, "--launcher", launcher, "--receipt", record / "receipt.json", "list")
-    assert set(commands["commands"]) == {"export", "index", "query", "eval", "validate", "candidates",
-                                         "inventory", "verify"}
-    bash(tmp_path, start + UNDO_PREVIEW + UNDO, file_record=record, **env)
-    assert invoke("status", "--root", root)["active"] == baseline
+    previous = invoke("pack", old, tmp_path / "prior kit")
+    before = apply(select("init", tmp_path / "old tools", [previous["delivery"], "--sha256", previous["sha256"]],
+                          "documents"))["active"]
+    fresh = [media, "--sha256", bundle["sha256"]]
+    after = apply(select("init", tmp_path / "new tools", fresh, "documents", "qa-checks"))["active"]
+    assert {name: row["version"] for name, row in after.items()} == {
+        "reporting": 2, "job-output": 3, "documents": 4, "qa-checks": 3}
+    assert invoke("status", "--root", tmp_path / "old tools")["active"] == before
+    # Whoever updates the old root instead changes all of it at once, and can review a rollback.
+    changed = apply(select("update", tmp_path / "old tools", fresh, "documents"))["active"]
+    assert changed == {name: dict(after[name], path=changed[name]["path"], guide=changed[name]["guide"])
+                       for name in before}
+    assert apply(["rollback", "--root", tmp_path / "old tools"])["active"] == before
 
 
 def test_reporting_is_identical_to_the_saved_jobs_delivery(tmp_path, sender):
@@ -202,7 +198,7 @@ def test_independent_receipt_only_adds_the_reviewed_file_job(tmp_path, sender):
     extra.rename(tmp_path / "second detached")
     runner = Path(before["job-output"]["path"]) / "scripts/file_jobs.py"
     options = dict(tools=tmp_path, receipt=receipt, launcher=launcher, runner=runner, root=root, media=target)
-    step = 'set -euo pipefail\nspt=(python3.11 -I "$launcher")\n' + PREVIEW
+    step = 'set -euo pipefail\nspt=(python3.12 -I "$launcher")\n' + PREVIEW
     # Verify identity disagreement stops before any selection change.
     altered = json.loads(qa_receipt.read_bytes())
     altered["result"]["component_sha256"]["job-output"] = "0" * 64

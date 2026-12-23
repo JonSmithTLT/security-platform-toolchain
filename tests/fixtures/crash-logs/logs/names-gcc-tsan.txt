@@ -1,0 +1,68 @@
+>>> count-hits
+==================
+WARNING: ThreadSanitizer: data race (pid=2595)
+  Read of size 4 at 0x000000608198 by thread T2:
+    #0 operator() /src/app/names.cc:47 (names_gcc_tsan+0x401c1b)
+    #1 __invoke_impl<void, count_hits()::<lambda()> > /usr/include/c++/8/bits/invoke.h:60 (names_gcc_tsan+0x401c1b)
+    #2 __invoke<count_hits()::<lambda()> > /usr/include/c++/8/bits/invoke.h:95 (names_gcc_tsan+0x401c1b)
+    #3 _M_invoke<0> /usr/include/c++/8/thread:244 (names_gcc_tsan+0x401c1b)
+    #4 operator() /usr/include/c++/8/thread:253 (names_gcc_tsan+0x401c1b)
+    #5 _M_run /usr/include/c++/8/thread:196 (names_gcc_tsan+0x401c1b)
+    #6 <null> <null> (libstdc++.so.6+0xc2b22)
+
+  Previous write of size 4 at 0x000000608198 by thread T1:
+    #0 operator() /src/app/names.cc:47 (names_gcc_tsan+0x401c35)
+    #1 __invoke_impl<void, count_hits()::<lambda()> > /usr/include/c++/8/bits/invoke.h:60 (names_gcc_tsan+0x401c35)
+    #2 __invoke<count_hits()::<lambda()> > /usr/include/c++/8/bits/invoke.h:95 (names_gcc_tsan+0x401c35)
+    #3 _M_invoke<0> /usr/include/c++/8/thread:244 (names_gcc_tsan+0x401c35)
+    #4 operator() /usr/include/c++/8/thread:253 (names_gcc_tsan+0x401c35)
+    #5 _M_run /usr/include/c++/8/thread:196 (names_gcc_tsan+0x401c35)
+    #6 <null> <null> (libstdc++.so.6+0xc2b22)
+
+  Location is global 'hits' of size 4 at 0x000000608198 (names_gcc_tsan+0x000000608198)
+
+  Thread T2 (tid=2598, running) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xc2e08)
+    #2 main /src/app/names.cc:93 (names_gcc_tsan+0x403d06)
+
+  Thread T1 (tid=2597, finished) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xc2e08)
+    #2 main /src/app/names.cc:93 (names_gcc_tsan+0x403d06)
+
+SUMMARY: ThreadSanitizer: data race /src/app/names.cc:47 in operator()
+>>> count-misses
+==================
+WARNING: ThreadSanitizer: data race (pid=2614)
+  Read of size 4 at 0x000000608194 by thread T2:
+    #0 operator() /src/app/names.cc:48 (names_gcc_tsan+0x401bcd)
+    #1 __invoke_impl<void, count_misses()::<lambda()> > /usr/include/c++/8/bits/invoke.h:60 (names_gcc_tsan+0x401bcd)
+    #2 __invoke<count_misses()::<lambda()> > /usr/include/c++/8/bits/invoke.h:95 (names_gcc_tsan+0x401bcd)
+    #3 _M_invoke<0> /usr/include/c++/8/thread:244 (names_gcc_tsan+0x401bcd)
+    #4 operator() /usr/include/c++/8/thread:253 (names_gcc_tsan+0x401bcd)
+    #5 _M_run /usr/include/c++/8/thread:196 (names_gcc_tsan+0x401bcd)
+    #6 <null> <null> (libstdc++.so.6+0xc2b22)
+
+  Previous write of size 4 at 0x000000608194 by thread T1:
+    #0 operator() /src/app/names.cc:48 (names_gcc_tsan+0x401be7)
+    #1 __invoke_impl<void, count_misses()::<lambda()> > /usr/include/c++/8/bits/invoke.h:60 (names_gcc_tsan+0x401be7)
+    #2 __invoke<count_misses()::<lambda()> > /usr/include/c++/8/bits/invoke.h:95 (names_gcc_tsan+0x401be7)
+    #3 _M_invoke<0> /usr/include/c++/8/thread:244 (names_gcc_tsan+0x401be7)
+    #4 operator() /usr/include/c++/8/thread:253 (names_gcc_tsan+0x401be7)
+    #5 _M_run /usr/include/c++/8/thread:196 (names_gcc_tsan+0x401be7)
+    #6 <null> <null> (libstdc++.so.6+0xc2b22)
+
+  Location is global 'misses' of size 4 at 0x000000608194 (names_gcc_tsan+0x000000608194)
+
+  Thread T2 (tid=2617, running) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xc2e08)
+    #2 main /src/app/names.cc:94 (names_gcc_tsan+0x403d20)
+
+  Thread T1 (tid=2616, finished) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xc2e08)
+    #2 main /src/app/names.cc:94 (names_gcc_tsan+0x403d20)
+
+SUMMARY: ThreadSanitizer: data race /src/app/names.cc:48 in operator()

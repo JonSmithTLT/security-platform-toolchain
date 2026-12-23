@@ -1,0 +1,22 @@
+>>> found
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 2658056683
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+/src/bin/planted_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/found/crash-2b353bac7070eb4ca0440df570b21309d0767866
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1513==ERROR: AddressSanitizer: ABRT on unknown address 0x03e8000005e9 (pc 0x7696d5bae52f bp 0x7fff35d4d0d0 sp 0x7fff35d4ce50 T0)
+    #0 0x7696d5bae52f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x7696d5b81e64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x000000400c37 in spt_abort /src/app/./campaign_bugs.h:92:5
+    #3 0x000000520ea6 in spt_campaign_one_input /src/app/./campaign_bugs.h:137:18
+    #4 0x000000520ea6 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #5 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #8 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #9 0x7696d5b9a7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #10 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+

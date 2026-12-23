@@ -1,7 +1,7 @@
 # Preview a saved-program delivery on the sender
 
 Use this read-only preview to plan a receiver's component selection.
-Run from a trusted checkout with Python 3.11. It uses
+Run from a trusted checkout with Python 3.12. It uses
 the standard library and reads local files only. It leaves the current
 [Make targets](../../Makefile), Compose services and CI checks in place.
 
@@ -9,10 +9,10 @@ the standard library and reads local files only. It leaves the current
 
 ```bash
 # File-only host with an existing saved export and a Git checkout
-python3.11 -I scripts/delivery_plan.py --select saved-jobs source-search
+python3.12 -I scripts/delivery_plan.py --select saved-jobs source-search
 
 # Also let this host read a saved program on a shared server
-python3.11 -I scripts/delivery_plan.py --select saved-jobs source-search ghidra-reader --json
+python3.12 -I scripts/delivery_plan.py --select saved-jobs source-search ghidra-reader --json
 ```
 
 The first preview selects four file components and zero images. The second
@@ -29,9 +29,9 @@ the component set. No task is selected by default.
 | Task ID | What the receiver would get | First useful check |
 |---|---|---|
 | `verify` | Inventory and checks included with every task | Compare the delivered files with a trusted inventory. |
-| [`reporting`](reporting-component.md) | Revision 1 validator, samples, schemas and six wheels | Accept a valid report and reject an invalid one. |
-| [`saved-jobs`](saved-job-components.md) | Revision 4 client, which adds reporting revision 1 | Import a saved export with its independent controls and reopen a citation without the reader. |
-| [`source-search`](source-component.md) | Revision 2 Git search, stdio agent server and example history. The server's SDK wheels are separate. | Search at two commits and check the cited line. No graph provider is needed. |
+| [`reporting`](reporting-component.md) | Revision 2 validator, samples, schemas and six wheels | Accept a valid report and reject an invalid one. |
+| [`saved-jobs`](saved-job-components.md) | Revision 5 client, which adds reporting revision 2 | Import a saved export with its independent controls and reopen a citation without the reader. |
+| [`source-search`](source-component.md) | Revision 7 Git search, submodules included, with literal, regex and multi-spelling modes, C field tracing, stdio agent server and example history. The server's SDK wheels are separate. | Search at two commits and check the cited line. No graph provider is needed. |
 | [`ghidra-reader`](reader-component.md) | One reader image with profile, receipt, tools and sample | Load explicitly and check a local example offline. Verify shared server access separately. |
 
 Choose a task alongside `verify`. The reader alone does not include saved
@@ -65,10 +65,10 @@ rollback. Never use a preview as an installation catalog.
   The saved client uses Python's SQLite module. It needs no FTS5 extension.
   `sender.image_recipes` is empty for file-only plans. For
   the reader follow the [isolated build procedure](ghidra-reader.md).
-* `comparison` lists the 32 literal Make names and their direct Make
+* `comparison` lists the literal Make names and their direct Make
   prerequisites. It also lists the alternate recipes for Rocky Native, the
-  reader and the [staged Python parent](offline-python-runtime.md), plus
-  the external browser pinned in frontend qualification.
+  reader, and the
+  [browser image](../../images/frontend-browser/README.md).
   These have separate identities from the standard Make images.
   Building an image can need intermediate targets. Those targets do
   not become separate receiver selections.
@@ -97,7 +97,7 @@ Read `error.code` and `error.message`.
 | `USAGE`, `SELECTION`, `UNSUPPORTED` | Check `--help`, choose a supported task and only set a reader revision with the reader. |
 | `VERSION`, `DEPENDENCY` | Check revision bounds and bring the exact approved dependency set. |
 | `MISSING_INPUT`, `READ_ERROR` | Restore the indicated source file or check read access and UTF-8 encoding. |
-| `INVENTORY_DRIFT` | Review the literal Make declaration and targets, recipes, browser pin or release evidence tools before updating the comparison. |
+| `INVENTORY_DRIFT` | Review the literal Make declaration and targets, recipes, browser build or release evidence tools before updating the comparison. |
 
 For tooling, `scripts.delivery_plan.pilot_ids()` gives the complete role
 order. `pilot_versions()` accepts `verify_version` and `reader_version`

@@ -15,7 +15,7 @@ folder holds both shared commands. Open `$node_dir/docs/tasks/frontend-component
 for working links to the helper and the build walkthrough. The Docker
 qualification link at the end points to the full source checkout.
 
-Use Linux x86-64, Bash, Python 3.11, jq and either Docker or rootless Podman
+Use Linux x86-64, Bash, Python 3.12, jq and either Docker or rootless Podman
 as an ordinary user. Use the same engine on both ends. Work on a private
 local filesystem with executable mounts. Use trusted images and unused
 tags. Review redistribution terms before sending anything.
@@ -53,9 +53,9 @@ for file in requirements/frontend/package{,-lock}.json images/frontend-node-tool
     install -D -m 0600 "$file" "$stage/$file"
 done
 FRONTEND_ENGINE="$engine" bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
-"$engine" build --network=none -f "$stage/images/frontend-node-toolchain/Dockerfile" \
+"$engine" build -f "$stage/images/frontend-node-toolchain/Dockerfile" \
     -t localhost/spt-frontend-build:1 "$stage"
-pack=(python3.11 -B -E -s scripts/frontend_component.py pack)
+pack=(python3.12 -B -E -s scripts/frontend_component.py pack)
 "${pack[@]}" frontend-build --engine "$engine" --version 1 \
     --delivery "$out/node" | tee "$out/node.json"
 ```
@@ -71,14 +71,13 @@ installed files, build output and the engine's own storage and scratch.
 
 ## Send the optional browser when needed
 
-Use the same reviewed source and sender settings. This Linux amd64 runtime
-matches the example's Playwright 1.66.1 lock. Chromium revision 1260 is the
-only browser checked. The image contains other browsers too.
+Use the same reviewed source and sender settings. The [browser image](../../images/frontend-browser/README.md)
+matches the Playwright version in the example's lock. It has Chromium and
+Firefox on Rocky Linux 8. The build starts both. The receiver checks the
+saved UI with Chromium.
 
 ```bash
-runtime=mcr.microsoft.com/playwright@sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e
-"$engine" pull "$runtime"
-"$engine" tag "$("$engine" image inspect --format '{{.Id}}' "$runtime")" localhost/spt-frontend-browser:1
+"$engine" build -f images/frontend-browser/Dockerfile.rocky8 -t localhost/spt-frontend-browser:1 .
 "${pack[@]}" frontend-browser --engine "$engine" --version 1 --build-version 1 \
     --delivery "$out/browser" | tee "$out/browser.json"
 ```
@@ -143,15 +142,15 @@ read -rp 'Trusted build catalog SHA-256 > ' node_sha
 [[ $launcher_sha =~ ^[0-9a-f]{64}$ && $node_sha =~ ^[0-9a-f]{64}$ ]]
 install -m 0600 "$node_media/spt" "$run/spt"
 (cd "$run" && printf '%s  spt\n' "$launcher_sha" | sha256sum --check -)
-spt=(python3.11 -I "$run/spt")
+spt=(python3.12 -I "$run/spt")
 "${spt[@]}" init "$node_media" --sha256 "$node_sha" --root "$state" --select frontend-build
 "${spt[@]}" status --root "$state" --json > "$run/initial.json"
 node_dir=$(jq -er '.result.active["frontend-build"].path' "$run/initial.json")
-load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
+load=(python3.12 -B -E -s "$node_dir/scripts/frontend_component.py" load
       --engine "$engine" --launcher "$run/spt" --root "$state")
 "${load[@]}" frontend-build | tee "$run/node-image.json"
 node_id=$(jq -er '.result.image_id' "$run/node-image.json")
-check=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine"
+check=(python3.12 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine"
        --output "$run/build")
 "${check[@]}" "$node_id" | tee "$run/build-only.json"
 jq -e '.status == "ok" and .result.build.tests == 2 and .result.browser.status == "unavailable"' \

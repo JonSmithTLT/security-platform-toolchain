@@ -9,8 +9,21 @@ on:
     paths:
       - .github/workflows/qa-qualification.yml
       - .dockerignore
+      - commands/crash_report.py
+      - commands/fuzz_package.py
       - commands/qa_native.py
       - commands/qa_protocol.py
+      - commands/qa_protocol_findings.py
+      - commands/qa_protocol_handshake.py
+      - commands/qa_protocol_hangs.py
+      - commands/qa_protocol_replay.py
+      - commands/qa_protocol_record.py
+      - commands/qa_protocol_signals.py
+      - commands/qa_protocol_state.py
+      - commands/qa_protocol_target.py
+      - commands/qa_protocol_target_line.py
+      - commands/qa_protocol_transport.py
+      - commands/qa_protocol_watch.py
       - commands/qa_tools.py
       - common/emit-artifact-manifest.py
       - docs/tasks/qa-rocky8.md
@@ -19,8 +32,11 @@ on:
       - examples/pipelines/qa-protocol-rocky8.yaml
       - images/fuzzing/Dockerfile.rocky8
       - images/protocol-fuzzing/Dockerfile.rocky8
+      - images/result-normalizers/result-normalizers.py
       - scripts/check_runtime_mounts.py
       - scripts/qualify_qa.py
+      - tests/test_crash_findings.py
+      - tests/test_crash_report.py
       - tests/test_qa_tools.py
 
 permissions: {}

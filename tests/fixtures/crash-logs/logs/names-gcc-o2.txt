@@ -1,0 +1,20 @@
+>>> lose-name
+
+=================================================================
+==2560==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 20 byte(s) in 1 object(s) allocated from:
+    #0 0x77375b76bbb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4064f8 in new_text(unsigned long) /src/app/names.cc:69
+
+SUMMARY: AddressSanitizer: 20 byte(s) leaked in 1 allocation(s).
+>>> lose-page
+
+=================================================================
+==2581==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 5000 byte(s) in 1 object(s) allocated from:
+    #0 0x7a7cb3d64bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4064f8 in new_text(unsigned long) /src/app/names.cc:69
+
+SUMMARY: AddressSanitizer: 5000 byte(s) leaked in 1 allocation(s).

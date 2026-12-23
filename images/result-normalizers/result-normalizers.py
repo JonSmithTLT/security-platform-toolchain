@@ -7,10 +7,12 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote, unquote
 
 
 SEVERITIES = {"critical", "high", "medium", "low", "info"}
@@ -84,6 +86,31 @@ def tool_result(tool: str, target: str, findings: list[dict[str, Any]]) -> dict[
     }
 
 
+def is_url(text: str) -> bool:
+    return re.match(r"[A-Za-z][A-Za-z0-9+.-]+://", text) is not None
+
+
+def sarif_uri(path: str) -> str:
+    """The path as a URI reference, which SARIF asks for: "my app/a.c" is "my%20app/a.c". A URL stays as it is."""
+    return path if is_url(path) else quote(path, safe="/:@!$&'()*+,;=", errors="replace")
+
+
+# What a finding can say about where its raw records are, by name and type.
+RECORD_REFERENCE = {
+    "segment": int, "part": int, "offset": int, "sequence_from": int, "sequence": str, "clean_start": str, "gaps": int,
+    "file": str, "file_sha256": str, "file_omitted": str,
+}
+
+
+def record_reference(evidence: Any) -> dict[str, Any] | None:
+    """A finding's reference to raw records, or None. Any other evidence of a tool can hold target data."""
+    records = evidence.get("records") if isinstance(evidence, dict) else None
+    if not (isinstance(records, list) and len(records) == 2 and all(type(item) is int for item in records)):
+        return None
+    return {"records": list(records),
+            **{name: evidence[name] for name, kind in RECORD_REFERENCE.items() if type(evidence.get(name)) is kind}}
+
+
 def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
     tool = str(result.get("tool") or "spt")
     rules: dict[str, dict[str, Any]] = {}
@@ -131,11 +158,35 @@ def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
             sarif_result["locations"] = [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": str(file_path)},
+                        "artifactLocation": {"uri": sarif_uri(str(file_path))},
                         "region": region,
                     }
                 }
             ]
+
+        # Optional fields, for findings that name a place instead of a file: the place, how often the
+        # finding was seen in this run, and fingerprints that stay the same from one run to the next.
+        if finding.get("logical_locations"):
+            places = [
+                {
+                    "name": str(place["name"]),
+                    "fullyQualifiedName": str(place["fully_qualified_name"]),
+                    "kind": str(place["kind"]),
+                }
+                for place in finding["logical_locations"]
+            ]
+            sarif_result.setdefault("locations", [{}])[0]["logicalLocations"] = places
+        if finding.get("occurrences"):
+            sarif_result["occurrenceCount"] = finding["occurrences"]
+        if finding.get("partial_fingerprints"):
+            sarif_result["partialFingerprints"] = dict(finding["partial_fingerprints"])
+        # Where the raw records of the finding are, and the earlier job that found it when that one could not
+        # report it.
+        reference = record_reference(finding.get("evidence"))
+        if reference is not None:
+            sarif_result["properties"]["evidence"] = reference
+        if finding.get("carried_from"):
+            sarif_result["properties"]["carried_from"] = finding["carried_from"]
 
         sarif_results.append(sarif_result)
 
@@ -212,7 +263,7 @@ def normalize_sarif(path: Path) -> tuple[str, dict[str, Any]]:
                     "severity": severity(level),
                     "rule_id": rule_id,
                     "location": location(
-                        artifact,
+                        artifact if not artifact or is_url(str(artifact)) else unquote(str(artifact)),
                         region.get("startLine"),
                         region.get("endLine"),
                         region.get("startColumn"),
@@ -325,25 +376,28 @@ def normalize_jsonl(path: Path, tool: str) -> tuple[str, dict[str, Any]]:
     return tool, tool_result(tool, str(path), findings)
 
 
+def crash_report() -> Any:
+    """commands/crash_report.py. Loaded only when needed: the qa-protocol image has this file but not that one."""
+    commands = str(Path(__file__).resolve().parents[2] / "commands")
+    if commands not in sys.path:
+        sys.path.insert(0, commands)
+    import crash_report as module
+
+    return module
+
+
 def normalize_sanitizer(path: Path) -> tuple[str, dict[str, Any]]:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    findings = []
-    for line_number, line in enumerate(text.splitlines(), start=1):
-        if "ERROR:" not in line or "Sanitizer" not in line:
-            continue
-        title = line.split("ERROR:", 1)[1].strip() or "Sanitizer finding"
-        findings.append(
-            {
-                "id": stable_id("sanitizer", path, line_number, line),
-                "title": title[:160],
-                "severity": "high",
-                "rule_id": "sanitizer-error",
-                "location": location(str(path), line_number),
-                "message": line.strip(),
-                "raw": {"line": line, "line_number": line_number},
-            }
-        )
+    # The whole log, and null bytes that the program printed do not hide its reports.
+    report = crash_report().parse_log(path.read_bytes().replace(b"\x00", b"?"))
+    findings = crash_report().job_findings(crash_report().log_findings(report, str(path), log=path.name))
     return "sanitizer", tool_result("sanitizer", str(path), findings)
+
+
+def join_crashes(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The findings of several reports, where crashes with one crash key become one finding that names its sources."""
+    if any(finding.get("partial_fingerprints") for finding in findings):
+        return crash_report().join_findings(findings)
+    return findings
 
 
 def normalize_valgrind_xml(path: Path) -> tuple[str, dict[str, Any]]:
@@ -509,6 +563,7 @@ def main() -> int:
                 aggregate_findings.append(copied)
         except Exception as exc:  # noqa: BLE001 - capture normalizer failure as summary data.
             errors.append({"input": str(raw_path), "error": str(exc)})
+    aggregate_findings = join_crashes(aggregate_findings)
 
     summary = {
         "schema_version": "1.0.0",

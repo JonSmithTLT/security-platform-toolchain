@@ -1,6 +1,7 @@
 """Check explicit offline task definitions against the source and generated inventory."""
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -11,6 +12,9 @@ from jsonschema import Draft7Validator, ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "catalog" / "capabilities"
+GENERATOR = ROOT / "scripts/generate-tool-catalog.py"
+# A complete definition for the checks below. No image has a defined task now.
+SAMPLE = ROOT / "tests/fixtures/task-definition.json"
 
 
 def unique_keys(pairs):
@@ -51,62 +55,67 @@ def check_task(task, name):
             assert (ROOT / item["schema"]).is_file(), "missing output schema"
 
 
+def generate(script, out):
+    return subprocess.run(
+        [sys.executable, script, "--registry", "registry.invalid/example", "--tag", "fixture", "--out-dir", out],
+        cwd=out.parent, timeout=10, capture_output=True, text=True,
+    )
+
+
 def test_catalog_includes_only_declared_tasks(tmp_path):
     expected = []
     for path in sorted(CATALOG.glob("*.json")):
         task = read(path)
         check_task(task, path.stem)
         expected.append(task)
-    assert expected
 
-    subprocess.run(
-        [sys.executable, str(ROOT / "scripts/generate-tool-catalog.py"),
-         "--registry", "registry.invalid/example", "--tag", "fixture", "--out-dir", str(tmp_path)],
-        cwd=tmp_path, check=True, timeout=10,
-    )
-    catalog = read(tmp_path / "task-catalog.json")
-    inventory = read(tmp_path / "tool-catalog.json")
-    summary = (tmp_path / "tool-catalog.md").read_text(encoding="utf-8")
+    out = tmp_path / "out"
+    proc = generate(GENERATOR, out)
+    assert proc.returncode == 0, proc.stderr
+    catalog = read(out / "task-catalog.json")
+    inventory = read(out / "tool-catalog.json")
+    summary = (out / "tool-catalog.md").read_text(encoding="utf-8")
     assert catalog["tasks"] == expected
     images = {p.parent.name for p in (ROOT / "images").glob("*/Dockerfile")}
     assert catalog["images"] == {name: f"registry.invalid/example/spt-{name}:fixture" for name in images}
-    assert {item["id"] for item in inventory["tools"]} >= {f"spt-{name}" for name in images}
+    assert {item["id"] for item in inventory["tools"]} == {f"spt-{name}" for name in images}
     assert catalog["images_without_tasks"] == sorted(images - {t["runtime"] for t in expected})
     for task in expected:
         assert task["id"] in summary and task["guide"] in summary
 
 
-def test_job_report_task_matches_the_image():
-    task = read(CATALOG / "validate-job-report.json")
-    image = ROOT / "images/schema-validator"
-    recipe = (image / "Dockerfile").read_text(encoding="utf-8")
-    assert task["runtime"] == image.name
-    assert f'CMD {json.dumps(task["command"])}' in recipe
-    assert task["environment"] == {"VALIDATE_TARGET": "/incoming/job-report.json"}
-    assert [(m["path"], m["mode"]) for m in task["mounts"]] == [("/incoming", "ro"), ("/artifacts", "rw")]
-    assert task["persistent_state"] == []
-    assert {item["path"] for item in task["outputs"]} == {
-        "/artifacts/job-report.json",
-        "/artifacts/results/schema-validator/tool-result.json",
-        "/artifacts/results/schema-validator/raw/validation-summary.json",
-    }
-    guide = (ROOT / task["guide"]).read_text(encoding="utf-8")
-    assert "VALIDATE_TARGET=/incoming/job-report.json" in guide
-    assert "spt-schema-validator:" in guide
-    assert "--network none" in guide
-    for path in task["examples"].values():
-        assert path in guide
+def test_generator_lists_a_defined_task_and_rejects_an_unknown_runtime(tmp_path):
+    task = read(SAMPLE)
+    check_task(task, "validate-job-report")
+    script = tmp_path / "scripts/generate-tool-catalog.py"
+    definition = tmp_path / "catalog/capabilities/validate-job-report.json"
+    for name in ("search", "other"):
+        (tmp_path / "images" / name).mkdir(parents=True)
+        (tmp_path / "images" / name / "Dockerfile").touch()
+    for path in (script, definition):
+        path.parent.mkdir(parents=True)
+    shutil.copyfile(GENERATOR, script)
+    shutil.copyfile(SAMPLE, definition)
+    proc = generate(script, tmp_path / "out")
+    assert proc.returncode == 0, proc.stderr
+    catalog = read(tmp_path / "out/task-catalog.json")
+    assert catalog["tasks"] == [task] and catalog["images_without_tasks"] == ["other"]
+    summary = (tmp_path / "out/tool-catalog.md").read_text(encoding="utf-8")
+    assert task["id"] in summary and task["guide"] in summary
+    definition.write_text(json.dumps({**task, "runtime": "no-such-image"}), encoding="utf-8")
+    proc = generate(script, tmp_path / "bad")
+    assert proc.returncode and "Check task ID and runtime" in proc.stderr
 
 
 @pytest.mark.parametrize("change", ["owner", "runtime", "mount", "example", "state"])
 def test_broken_task_is_rejected(change):
-    task = read(CATALOG / "validate-job-report.json")
+    task = read(SAMPLE)
     if change == "owner":
         del task["owner_role"]
     elif change == "runtime":
         task["runtime"] = "no-such-image"
     elif change == "mount":
-        task["mounts"][1]["mode"] = "ro"
+        task["mounts"][2]["mode"] = "ro"
     elif change == "example":
         task["examples"]["reject"] = "examples/validate-job-report/missing.json"
     else:

@@ -7,7 +7,7 @@ private because the original fields can appear in the results.
 
 Use the verified Bash array `jobs` from file jobs setup. In a trusted
 development checkout with the reporting environment active, run from
-the checkout root with `jobs=(python3.11 -I -B scripts/file_jobs.py)`.
+the checkout root with `jobs=(python3.12 -I -B scripts/file_jobs.py)`.
 This example uses Bash, `jq` and GNU coreutils.
 
 ## Convert a single report
@@ -47,6 +47,15 @@ across reports or even within one report. Keep every occurrence. For a
 fixed input set, use `raw_source` with the finding's position in that
 source. Deduplicating solely by ID can lose evidence.
 
+Crashes are the exception. Sanitizer reports with the same
+[crash key](crash-key.md) are one finding, in one report and in the
+aggregate. `occurrences` counts them. In the aggregate `raw_sources` lists
+the reports they came from, if there are several, and `raw_source` is the
+first. So `finding_count` can be lower than the sum of `findings` in
+`raw/normalization-summary.json`. Each report keeps its own
+`tool-result.json`. A crash without a key is joined only with repeats of it
+in the same log.
+
 ## Select the right format
 
 Use `--format` for a single file with an unusual name. Its default
@@ -70,12 +79,26 @@ unreadable branch or a symbolic link there fails the batch.
 | `valgrind-text` | `*valgrind*.log`, `*valgrind*.txt` |
 | `afl-crash` | `afl-out/*/crashes/id*` records filename and size only |
 
+`sanitizer` reads the reports of AddressSanitizer, LeakSanitizer,
+MemorySanitizer, ThreadSanitizer, UBSan and libFuzzer, also those that
+start with `WARNING:` or `runtime error:`. A finding has the kind of
+failure as its rule, such as `crash-use-after-free`, the first functions of
+your program, and the source line if the log names it. It is `high` if
+the report stopped the program and `medium` if not. A log with more than 200
+findings gets one more that counts the rest. `valgrind-text` lists the
+lines with a memory error or a leak, without crash keys.
+
+Paths in the SARIF file are percent-encoded, as SARIF asks: `my app/a.c` is
+`my%20app/a.c`. When `sarif` reads a report, `location.file` in
+`tool-result.json` gets the decoded path. URLs such as `https://...` stay
+as they are.
+
 Use UTF-8 for JSON, JSONL, sanitizer and Valgrind text reports. The
 file command rejects undecodable text and records a conversion error.
 Preserve the original bytes. If you know the encoding, convert a copy
-and retain the mapping to its source. For workflows that depend on
-replacement characters in sanitizer or Valgrind text, keep using the
-original `run-result-normalizers` wrapper and review the original log.
+and retain the mapping to its source. The retired
+`run-result-normalizers` image read such text with replacement
+characters. The file command does not.
 
 Gitleaks accepts an empty array or records with a nonblank `RuleID`
 or `rule`. Semgrep records require a nonblank `check_id`. Each SARIF run
@@ -87,6 +110,9 @@ each associated finding retains it under `raw.source`. Its explicit
 `source.path` becomes `location.file` in the individual and aggregate
 results. The aggregate's `raw_source` still identifies the saved OSV
 report. A missing manifest path stays unknown.
+
+No SPT image produces `trufflehog.jsonl`: run TruffleHog elsewhere
+and convert its saved output here.
 
 A zero-byte `trufflehog.jsonl` is a stream with zero records. It cannot
 prove that the producer finished. Check its run and exit status before
@@ -118,7 +144,7 @@ and `logs/result-normalizers.log`, correct the input or format and
 retry in a new directory. Retain the previous verified results.
 
 Use the summary's `normalized[].output` for each result. A second
-report for the same output slot gets a distinct directory. The original
-`run-result-normalizers` image remains available for workflows requiring
-custom output locations. The file command confines all writes to the
-chosen job directory.
+report for the same output slot gets a distinct directory. The file
+command confines all writes to the chosen job directory. It replaces the
+retired `run-result-normalizers` image, which also accepted custom
+output locations. See `MIGRATING-1.0.md` in the source checkout.

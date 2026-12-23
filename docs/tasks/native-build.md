@@ -118,9 +118,9 @@ docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
     project-build:1 build -- invoke test --preset gcc16
 ```
 
-Python 3.11 in the image has no `pip` module, but `python3.11 -m venv` installs
-`pip` into the environment it creates. The example installs its tools there, with their
-checksums, and links the runner into `/usr/local/bin`. The image build needs the Rocky repositories and PyPI or your mirrors.
+Python 3.12 in the image has no `pip` module. `python3.12 -m venv` installs `pip`, but not `setuptools`, into the
+environment it creates. The example installs its tools there, with their checksums, and links the runner into
+`/usr/local/bin`. The image build needs the Rocky repositories and PyPI or your mirrors.
 Without internet, give it the site's repository files and a directory of wheels instead, as in
 [Maintain the images without internet](offline-image-maintenance.md). The template needs BuildKit (Docker 23 or later)
 or `podman build`.
@@ -144,6 +144,9 @@ A build tree that the old build left behind still belongs to root. The checks ab
 ```bash
 docker run --rm --user 0:0 -v "$PWD:$PWD" -w "$PWD" --entrypoint chown "$image" -R "$(id -u):$(id -g)" .
 ```
+
+To fuzz the project, compile it once more in the same image: see
+[Compile a fuzz build in your project image](fuzz-build.md).
 
 ## Static libraries
 
@@ -196,3 +199,7 @@ the entrypoint (they bypass the checks above), and real project libraries.
 The [sample multi-module project](../../examples/sample-multimodule-project/README.md) has the shape of a team's
 build: modules with their own CMake files, static libraries in a shared library, a static zlib, CMock mocks and
 Valgrind. Its script builds it in a root image and in a project image in build mode, and compares the build folders.
+
+The [trace bench](../../examples/trace-bench/README.md) also compiles in build mode. It builds small C programs at
+`-O0` and `-O2` and records which function and callers produce each log line, error code and crash, to score
+answers to tracing questions.

@@ -93,8 +93,8 @@ def test_detached_guide_and_exact_source_then_explicit_load(tmp_path, trial, mon
     bash(t.builder, PACK, builder=True, failure=True, **t.params)
     assert t.receipt.read_bytes() == original
     assert digest((t.media / "catalog.json").read_bytes()) == result["sha256"]
-    assert result["versions"] == {"verify": 1, "saved-jobs": 4, "reporting": 1,
-                                  "ghidra-reader": 1, "source-search": 2}
+    assert result["versions"] == {"verify": 1, "saved-jobs": 5, "reporting": 2,
+                                  "ghidra-reader": 1, "source-search": 7}
     # A changed transport split may change the catalog, never a component.
     other = invoke(*t.command, "--delivery", t.builder / "other", "--part-bytes", 8192,
                    "--verify-version", 1, launcher=COMPOSE)
@@ -151,7 +151,7 @@ def test_recovery_reader_and_smaller_selection_then_checked_update(tmp_path, tri
     assert verification["result"]["omitted"] == ["ghidra-reader", "reporting", "saved-jobs"]
     assert set(json.loads((tools / "selection.json").read_bytes())["result"]["active"]) == {"verify", "source-search"}
 
-    # Simulate an older client independently. Never relabel the new payload.
+    # Simulate an older client with the same prerequisite. Never relabel the new payload.
     old = t.builder / "old"
     prior = old / "saved-jobs"
     prior.mkdir(parents=True)
@@ -159,7 +159,7 @@ def test_recovery_reader_and_smaller_selection_then_checked_update(tmp_path, tri
     (prior / "SHA256SUMS").write_text(digest((prior / "guide.md").read_bytes()) + "  guide.md\n")
     saved = Path(t.packs["saved"]["delivery"]).parent / "source"
     descriptors = json.loads((saved / "components.json").read_bytes())
-    descriptors["saved-jobs"] = entry(3, reporting=1)
+    descriptors["saved-jobs"] = entry(4, reporting=2)
     (old / "components.json").write_text(json.dumps(descriptors))
     shutil.copytree(saved / "reporting", old / "reporting")
     original = invoke("pack", old, t.builder / "prior")
@@ -172,13 +172,13 @@ def test_recovery_reader_and_smaller_selection_then_checked_update(tmp_path, tri
     t.media.rename(t.home / "full drive removed")
     t.builder.rename(tmp_path / "sender detached")
     env = dict(launcher=tools / "spt", launcher_sha=result["launcher_sha256"], change=change,
-               root=root, client_sha=t.client["sha256"], full_sha=result["sha256"])
+               root=root, client_sha=t.client["sha256"], new="5", full_sha=result["sha256"])
     visit = Path(bash(t.home, CHANGE + UPDATE, **env)[0])
     change.rename(t.home / "update removed")
     after = json.loads((visit / "after.json").read_bytes())["result"]["active"]
     assert after["reporting"] == before["active"]["reporting"]
     assert after["saved-jobs"]["sha256"] == result["component_sha256"]["saved-jobs"]
-    bash(t.home, 'set -euo pipefail\nspt=(python3.11 -I "$launcher")\n' + UNDO + RESTORE, visit=visit, **env)
+    bash(t.home, 'set -euo pipefail\nspt=(python3.12 -I "$launcher")\n' + UNDO + RESTORE, visit=visit, **env)
     assert invoke("status", "--root", root, launcher=env["launcher"])["active"] == before["active"]
 
 

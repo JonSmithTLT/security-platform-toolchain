@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from commands.ghidra_reader import config, service, transport
+from commands.ghidra_reader import config, local_project, service, transport
 
 
 def settings(path, **overrides):
@@ -35,6 +35,25 @@ def test_restricted_child_environment(tmp_path, monkeypatch):
     assert transport.Upstream(None, s).project_url("Winter Sun") == "ghidra://192.0.2.10:13100/Winter%20Sun"
 
 
+# An extra variable can change what upstream does. One of them makes a read take a checkout on the server.
+BACKEND = {"HOME", "TMPDIR", "JAVA_HOME", "PATH", "LANG", "NO_PROXY", "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE",
+           "GHIDRA_MCP_AUTH_TOKEN", "GHIDRA_MCP_ALLOW_SCRIPTS", "GHIDRA_MCP_BIND_ADDRESS"}
+SERVER = {"GHIDRA_SERVER_HOST", "GHIDRA_SERVER_PORT", "GHIDRA_SERVER_USER", "GHIDRA_SERVER_PASSWORD",
+          "GHIDRA_MCP_SHARED_PROJECT_DIR"}
+
+
+def test_the_backend_gets_exactly_these_variables(tmp_path, monkeypatch):
+    monkeypatch.setattr(transport.runtime, "classpath", lambda: "example")
+    server, env = transport._command(settings(tmp_path), tmp_path, "test", 20000)
+    assert set(env) == BACKEND | SERVER
+    local, env = transport._command(local_project.Project("work", tmp_path, "0" * 64), tmp_path, "test", 20000)
+    assert set(env) == BACKEND
+    # A local backend also has no option that belongs to a server, and is otherwise started the same way.
+    assert [part for part in server if part not in local] == ["-Duser.name=viewer",
+                                                              f"-Dghidra.cacerts={tmp_path / 'ca.crt'}"]
+    assert [part for part in local if part not in server] == []
+
+
 @pytest.mark.parametrize("change", [
     {"host": "192.0.2.300"}, {"host": "example.invalid/path"}, {"host": "name:2"},
     {"port": 65534}, {"port": True}, {"id": "a/b"}, {"username": " "}, {"unknown": 1},
@@ -54,6 +73,67 @@ def test_no_linked_or_multiline_credential(tmp_path):
     path.symlink_to(tmp_path / "ca.crt")
     with pytest.raises(config.ReaderError, match="CONFIG_INVALID"):
         config.load(tmp_path)
+
+
+def test_the_certificate_is_optional_but_never_ignored(tmp_path):
+    settings(tmp_path)
+    ca = tmp_path / "ca.crt"
+    ca.unlink()
+    s = config.load(tmp_path)
+    # Ghidra then trusts what the image trusts. There is no option that turns the check off.
+    assert s.ca is None and s.java() == ["-Duser.name=viewer"]
+    ca.symlink_to(tmp_path / "missing")
+    with pytest.raises(config.ReaderError, match="CONFIG_INVALID"):
+        config.load(tmp_path)
+    ca.unlink()
+    ca.write_text("")
+    with pytest.raises(config.ReaderError, match="CONFIG_INVALID"):
+        config.load(tmp_path)
+
+
+@pytest.mark.parametrize("chunks,code", [
+    ([b"ERROR Server access denied (example.invalid:13100). (RepositoryServerAdapter)\n"], "LOGIN_REFUSED"),
+    ([b"INFO  x\n(certificate_unknown) Server authentic", b"ation failed: unable to find\n"],
+     "CERTIFICATE_NOT_TRUSTED"),
+    ([b"x" * 70000, b"ERROR Server Not Found (example.invalid).\n", b"Server access denied (\n"],
+     "SERVER_NOT_FOUND"),
+])
+def test_a_failed_login_says_why(tmp_path, chunks, code):
+    async def run():
+        stream = asyncio.StreamReader()
+        login = transport.LoginWatch()
+        client = AsyncMock()
+        client.call_tool.side_effect = [
+            SimpleNamespace(content=[SimpleNamespace(type="text", text='{"connected": false}')], isError=False),
+            SimpleNamespace(content=[SimpleNamespace(type="text", text="Not connected")], isError=True)]
+        upstream = transport.Upstream(client, settings(tmp_path), login=login)
+        pump = asyncio.create_task(login.pump(stream, None))
+
+        async def later():
+            # The output can come after the reply.
+            for chunk in chunks:
+                await asyncio.sleep(0.01)
+                stream.feed_data(chunk)
+            stream.feed_eof()
+
+        _, result = await asyncio.gather(later(), upstream.connect(), return_exceptions=True)
+        await pump
+        assert isinstance(result, config.ReaderError) and str(result) == code
+
+    asyncio.run(run())
+
+
+def test_an_unknown_login_failure_keeps_its_general_code(monkeypatch):
+    async def run():
+        login = transport.LoginWatch()
+        stream = asyncio.StreamReader()
+        stream.feed_data(b"ERROR Something new\n")
+        stream.feed_eof()
+        await login.pump(stream, None)
+        monkeypatch.setattr(login.found, "wait", AsyncMock(side_effect=TimeoutError))
+        return await login.why()
+
+    assert asyncio.run(run()) == "CONNECTION_FAILED"
 
 
 def test_advertised_parameters_and_cursors():
@@ -101,7 +181,7 @@ def test_stop_backend_on_cancel(tmp_path, monkeypatch):
     s = settings(tmp_path)
     monkeypatch.setattr(transport.runtime, "classpath", lambda: "example")
     stopped = []
-    child = SimpleNamespace(returncode=None, terminate=lambda: stopped.append("terminate"),
+    child = SimpleNamespace(returncode=None, stdout=SimpleNamespace(read=AsyncMock(return_value=b"")), terminate=lambda: stopped.append("terminate"),
                             kill=lambda: stopped.append("kill"), wait=AsyncMock(side_effect=[TimeoutError, 0]))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
     stream = SimpleNamespace(close=lambda: None, wait_closed=AsyncMock())

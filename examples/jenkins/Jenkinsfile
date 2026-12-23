@@ -1,6 +1,6 @@
 // examples/jenkins/Jenkinsfile
 // Declarative Jenkins pipeline for security-platform-toolchain.
-// Runs the full toolchain (secrets → semgrep → codeql → sbom → fuzzing) and
+// Runs the full toolchain (secrets → sbom → fuzzing) and
 // archives all artifacts.
 
 pipeline {
@@ -11,7 +11,7 @@ pipeline {
         string(name: 'GIT_REF',         defaultValue: 'main',    description: 'Branch, tag, or SHA to check out')
         string(name: 'REGISTRY',        defaultValue: 'registry.internal/security-platform', description: 'Image registry prefix')
         string(name: 'TAG',             defaultValue: 'latest',  description: 'Image tag')
-        string(name: 'CODEQL_LANGUAGE', defaultValue: 'cpp',     description: 'CodeQL language pack')
+        string(name: 'FUZZ_TARGET',     defaultValue: '',        description: 'Path of the fuzz target in the container, such as /workspace/fuzz/target')
         booleanParam(name: 'RUN_FUZZING', defaultValue: false,   description: 'Enable fuzzing stage (slow)')
     }
 
@@ -34,15 +34,18 @@ pipeline {
             steps {
                 sh 'mkdir -p "${ARTIFACTS}"'
                 // Clone target repository into workspace/src
+                // GIT_REF is free text: refuse option-like values, and say
+                // which ref failed when the clone does not have it.
                 sh '''
-                    docker run --rm \
-                        -e JOB_ID="${JOB_ID}" \
-                        -e GIT_REPO="${TARGET_REPO}" \
-                        -e GIT_REF="${GIT_REF}" \
-                        -e GITNEXUS_MODE=clone \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        -v "${WORKSPACE}/src:/workspace" \
-                        "${SPT_REGISTRY}/spt-gitnexus:${SPT_TAG}"
+                    case "${GIT_REF}" in
+                        ''|-*) echo "GIT_REF must be a branch, tag or commit, not '${GIT_REF}'" >&2; exit 2 ;;
+                    esac
+                    rm -rf "${WORKSPACE}/src"
+                    git clone --quiet -- "${TARGET_REPO}" "${WORKSPACE}/src"
+                    git -C "${WORKSPACE}/src" checkout --quiet "${GIT_REF}" -- || {
+                        echo "GIT_REF '${GIT_REF}' is not a branch, tag or commit in the clone of TARGET_REPO" >&2
+                        exit 1
+                    }
                 '''
             }
         }
@@ -58,7 +61,7 @@ pipeline {
                             -e JOB_ID="${JOB_ID}" \
                             -v "${WORKSPACE}/src:/workspace:ro" \
                             -v "${ARTIFACTS}/secrets:/artifacts" \
-                            "${SPT_REGISTRY}/spt-secrets:${SPT_TAG}"
+                            "${SPT_REGISTRY}/spt-scanners:${SPT_TAG}" run-secrets
                     ''')
                     if (secretsStatus == 10) {
                         // Use error() instead to stop the pipeline on findings.
@@ -77,43 +80,6 @@ pipeline {
             }
         }
 
-        stage('Semgrep SAST') {
-            steps {
-                sh '''
-                    docker run --rm \
-                        -e JOB_ID="${JOB_ID}" \
-                        -v "${WORKSPACE}/src:/workspace:ro" \
-                        -v "${WORKSPACE}/rules/semgrep:/rules:ro" \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        "${SPT_REGISTRY}/spt-semgrep:${SPT_TAG}"
-                '''
-            }
-            post {
-                always {
-                    archiveArtifacts artifacts: 'artifacts/results/semgrep/**', allowEmptyArchive: true
-                }
-            }
-        }
-
-        stage('CodeQL analysis') {
-            steps {
-                sh '''
-                    docker run --rm \
-                        -e JOB_ID="${JOB_ID}" \
-                        -e CODEQL_LANGUAGE="${CODEQL_LANGUAGE}" \
-                        -v "${WORKSPACE}/src:/workspace:ro" \
-                        -v "${WORKSPACE}/queries/codeql:/queries:ro" \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        "${SPT_REGISTRY}/spt-codeql:${SPT_TAG}"
-                '''
-            }
-            post {
-                always {
-                    archiveArtifacts artifacts: 'artifacts/results/codeql/**', allowEmptyArchive: true
-                }
-            }
-        }
-
         stage('SBOM generation') {
             steps {
                 sh '''
@@ -122,7 +88,7 @@ pipeline {
                         -e SBOM_FORMAT=cyclonedx-json \
                         -v "${WORKSPACE}/src:/workspace:ro" \
                         -v "${ARTIFACTS}:/artifacts" \
-                        "${SPT_REGISTRY}/spt-sbom:${SPT_TAG}"
+                        "${SPT_REGISTRY}/spt-scanners:${SPT_TAG}" run-sbom
                 '''
             }
             post {
@@ -153,20 +119,25 @@ pipeline {
         stage('Fuzzing') {
             when { expression { params.RUN_FUZZING } }
             steps {
+                // Make does not build qa-native: see docs/tasks/qa-rocky8.md. Push it to
+                // the registry first. The job needs an empty folder, so it has its own.
+                // FUZZ_TARGET is a path in the container, built with afl-clang-fast there.
                 sh '''
-                    docker run --rm \
-                        --security-opt seccomp:unconfined \
+                    rm -rf "${ARTIFACTS}/fuzzing"
+                    mkdir -p "${ARTIFACTS}/fuzzing"
+                    docker run --rm --network none --user "$(id -u):$(id -g)" \
                         -e JOB_ID="${JOB_ID}" \
-                        -e FUZZ_TARGET="${FUZZ_TARGET}" \
-                        -e FUZZ_TIMEOUT=300 \
+                        -e ARTIFACTS_DIR=/artifacts \
                         -v "${WORKSPACE}/src:/workspace:ro" \
-                        -v "${ARTIFACTS}:/artifacts" \
-                        "${SPT_REGISTRY}/spt-fuzzing:${SPT_TAG}"
+                        -v "${ARTIFACTS}/fuzzing:/artifacts" \
+                        "${SPT_REGISTRY}/spt-qa-native:${SPT_TAG}" \
+                        fuzz --engine afl --target "${FUZZ_TARGET}" \
+                        --corpus /workspace/corpus --timeout 300
                 '''
             }
             post {
                 always {
-                    archiveArtifacts artifacts: 'artifacts/results/fuzzing/**', allowEmptyArchive: true
+                    archiveArtifacts artifacts: 'artifacts/fuzzing/**', allowEmptyArchive: true
                 }
             }
         }

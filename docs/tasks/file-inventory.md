@@ -8,7 +8,7 @@ executes input files.
 
 Use the verified Bash array `jobs` from file jobs setup. In a trusted
 development checkout with the reporting environment active, run from
-the checkout root with `jobs=(python3.11 -I -B scripts/file_jobs.py)`.
+the checkout root with `jobs=(python3.12 -I -B scripts/file_jobs.py)`.
 The examples use Bash, standard Linux utilities and `jq`. Keep the
 same shell open. Use private, stable copies and a new artifact
 directory outside the inputs for each run. Job reports and logs can
@@ -39,6 +39,25 @@ approved `inventory_sha256` through an independent trusted channel.
 Someone able to replace both the inventory and its digest could
 substitute different files. The example retains the original digest
 in the sender's shell to simulate this separation.
+
+## Make a plain copy of a tree with links
+
+An unpacked root file system or a cloned Git repository often holds
+symbolic links, hard links or names that the job refuses. One of them
+fails the whole inventory. Make a plain copy, then inventory and send the
+copy. Set `tree` to the original and `plain` to a new path outside it.
+
+```bash
+cp -r "${tree:?}" "${plain:?}"
+# Print and remove symbolic links, pipes, sockets and devices.
+find "$plain" ! -type d ! -type f -print -delete
+# Print names with a backslash, a control character or bytes that are not UTF-8.
+find "$plain" | LC_ALL=C.UTF-8 grep -avxE '[^\\[:cntrl:]]*' || true
+```
+
+The copy holds hard-linked files as separate files. Rename or remove the
+files that the last command prints. Keep both lists: the inventory does
+not cover what you removed.
 
 ## Verify the relocated copy
 
@@ -111,7 +130,9 @@ interpreting coverage. Identification can vary by host. Ordinary
 inventory and verification need neither utility. Verification checks
 the payload without regenerating identification data.
 
-The existing `run-re-lightweight` image command remains available.
-Its capped output and original paths cannot establish a complete
-transfer. Generate a fresh inventory with this command before moving
-files.
+The `re-lightweight` image and its `run-re-lightweight` command are
+retired. Its inventories stop at 100 files by default and name container
+paths, and on larger trees it failed without a job report. They cannot
+establish a complete transfer. Generate a fresh inventory with this
+command before moving files. For the other differences see
+`MIGRATING-1.0.md` in the source checkout.

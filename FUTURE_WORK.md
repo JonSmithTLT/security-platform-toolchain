@@ -1,7 +1,7 @@
 # Future Work
 
 Working notes after the `0.1.1` offline bundle and restore validation, updated
-after `0.1.2` wheelhouse and gitnexus offline work.
+after `0.1.2` wheelhouse and offline work.
 
 ---
 
@@ -31,7 +31,7 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Host path safety guard** — warn or fail release targets when running
   from `/mnt/c`, OneDrive, or other known slow/sync-heavy paths unless
   `ALLOW_SLOW_WORKTREE=1` is set
-- [x] **Python 3.11 wheelhouse** (`spt-python-wheelhouse-py311`) — scaffolding complete in v0.1.2
+- [x] **Python 3.12 package archive** — replaces the Python wheelhouse image; see `docs/python-wheelhouse.md`
 - [x] **`make help`** — self-documenting Makefile via inline `##` comments
 - [x] **Explicit cleanup targets** — `make clean-bundles`, `clean-artifacts`, `clean-data-sources`, `clean-all-generated`
 - [x] **Image size tracking** — `make image-sizes` emits a markdown table; catches silent bloat before release
@@ -46,7 +46,6 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Data bundle freshness dashboard** — `make data-check-freshness` reads `metadata.json` timestamps and reports age vs. expected cadence
 - [x] **Incremental NVD fetch** — `NVD_INCREMENTAL=1 make data-fetch` uses `lastModStartDate`/`lastModEndDate` from prior metadata when available and falls back to full feeds otherwise
 - [x] **Auto core count for builds** — `BUILD_JOBS=$(shell nproc 2>/dev/null || echo 4)` with fallback
-- [x] **Default `SKIP_HONGGFUZZ=1`** — skip by default; opt in with `SKIP_HONGGFUZZ=0`
 
 ### Tier 2 — High-value capabilities, after release discipline is solid
 
@@ -67,7 +66,7 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Delta data bundles** — `make data-delta-bundle` compares current sources against prior source checksums and publishes added/modified files plus removed-path manifest metadata
 - [x] **Sanitized data bundle mode** — `make data-bundle-sanitized` via `create-sanitized-data-view.py`
 - [x] **Offline egress audit mode** — `make offline-egress-audit` via `offline-egress-audit.py`
-- [x] **`spt-python-runtime` base** — `images/python-runtime/Dockerfile`; promoted into `IMAGES` for v0.1.2; multi-stage COPY from the py311 wheelhouse carrier with a CPython 3.11 runtime so lock files and interpreter ABI match
+- [x] **`spt-search`** — the search servers and the Python environment of the file jobs; replaces the `python-runtime` image
 
 ### Tier 2.5 — Platform handoff contracts
 
@@ -84,8 +83,8 @@ identity, and final deduplication belong in platform/importer contracts.
   - [x] Data bundle tarballs, checksums, manifests, source checksums, and split
     parts can now be stored/restored by bundle SHA-256 via
     `make data-bundle-cache-*`.
-  - [x] Python 3.11 wheelhouse fetches restore from a cache keyed by the
-    requirement input files in `fetch-python-wheels.sh`.
+  - [x] Python 3.12 wheelhouse fetches restore from a cache keyed by the
+    locks and the checksum file in `fetch-python-wheels.sh`.
   - [x] CVE SQLite index artifacts can be checksummed and stored/restored by
     SHA-256 via `make cve-index-cache-*`.
   - [x] Generated release SBOM evidence can be stored/restored by SBOM tree
@@ -95,7 +94,7 @@ identity, and final deduplication belong in platform/importer contracts.
     checksums.
   - [x] Artifact cache maintenance commands: list entries, show size by type,
     prune old entries, and verify all cached checksums.
-- [x] **`spt-dependency-review`** — full image in `images/dependency-review/`; in `IMAGES` list; uses CVE index
+- [x] **Dependency review** — the `candidates` [file job](docs/tasks/file-candidates.md) replaced the `dependency-review` image; uses a dated snapshot of the CVE index
 - [x] **EPSS/KEV enrichment** — enrich observations with CVSS score/vector, EPSS probability/percentile, KEV presence, advisory aliases, fix version; part of the intelligence index path, not a separate subsystem
 - [x] **Candidate finding correlation adapter** — `make candidate-correlations` via `generate-candidate-correlations.py`; emits `candidate-correlations.json` alongside tool artifacts
 - [x] **Thin YAML pipeline runner (`spt-pipeline`)** — chains containers and passes artifact directories; no scheduler, no mini-Airflow; good scope is `steps[]: image, command, inputs, outputs, env, depends_on, expected_artifacts, schema_validation`
@@ -103,7 +102,7 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Data bundle signing** — GPG or sigstore over the bundle manifest
 - [x] **Compact release summary generator** — inputs: manifests, checksums, smoke logs; output: markdown release evidence block
 - [x] **`--cache-from` registry cache** — push built images with `--cache-to type=registry` after release so subsequent builds only rebuild changed layers; mainly useful for CI/CD or multi-machine builds; local BuildKit cache handles the single-machine case already; requires verifying registry supports OCI cache manifests
-- [x] **Trivy image evaluation** — deferred for now; current release evidence already covers SBOM, image vulnerability scanning, secrets, Semgrep rules, and container structure checks. Add Trivy later only with a concrete IaC/misconfiguration lane and offline DB/cache plan.
+- [x] **Trivy image evaluation** — deferred for now; current release evidence already covers SBOM, image vulnerability scanning, secrets, and container structure checks. Add Trivy later only with a concrete IaC/misconfiguration lane and offline DB/cache plan.
 
 ### Tier 4 — Future, after platform stabilizes
 
@@ -115,8 +114,7 @@ there is a concrete workflow that needs them.
 #### Tier 4A — Near-term polish on existing contracts
 
 - [x] **Offline analyst playbooks** — curated `spt-pipeline` YAML workflows for
-  dependency triage, release evidence review, fuzz crash replay,
-  reverse-engineering export, and protocol fuzzing; no platform authority or
+  fuzz crash replay, reverse-engineering export, and protocol fuzzing; no platform authority or
   canonical finding writes
 - [x] **Interactive local TUI for release operations** — thin terminal UI over
   the release stage ledger for viewing step status, logs, artifacts, and safe
@@ -136,8 +134,6 @@ there is a concrete workflow that needs them.
 - [x] **SLSA / sigstore / cosign** — after release pipeline is boring; extend
   beyond current data-manifest signing into image signatures and build
   attestations
-- [ ] **Python 3.12 wheelhouse** — after py311 baseline is proven stable; useful
-  for Ubuntu 24.04/system Python compatibility, not a replacement for py311
 - [ ] **Multi-architecture support** — linux/arm64; not while x86_64 toolchain
   and release restore flow are still the primary stabilization target
 
@@ -162,7 +158,7 @@ there is a concrete workflow that needs them.
   - Exclude or redact advisory PoC text, exploit commands, webshell snippets, and other AV/DLP-sensitive content.
   - Preserve reduced metadata useful for indexing and triage.
 - Split data bundle variants.
-  - Core: OSV, NVD, CISA KEV, CWE, CAPEC, ATT&CK, EPSS, YARA, Semgrep, CodeQL packs, Ladybug extensions.
+  - Core: OSV, NVD, CISA KEV, CWE, CAPEC, ATT&CK, EPSS.
   - Full: core plus GitHub Advisory DB and vendor advisories.
   - Sanitized: core plus redacted advisory/intel datasets.
 - Record source versions and commits more completely.
@@ -212,7 +208,7 @@ there is a concrete workflow that needs them.
   - YAML-driven step runner that chains tool containers and passes artifact directories between steps.
   - No external workflow engine required; just `docker run` sequences with artifact handoff.
   - FastAPI wheelhouse group is the natural runtime for the orchestrator.
-- Add `spt-dependency-review` image.
+- Extend dependency review, now the `candidates` [file job](docs/tasks/file-candidates.md).
   - Accepts repo lockfiles (requirements.txt, package-lock.json, go.sum, Cargo.lock, pom.xml).
   - Scores them against the CVE cross-reference index offline.
   - Distinct from image scanning; covers source-level dependency risk.
@@ -231,13 +227,7 @@ there is a concrete workflow that needs them.
 
 ## Build Efficiency
 
-- Added `spt-python-runtime` intermediate base image.
-  - Python 3.11 base built from `spt-base` with `core-python` wheelhouse pre-installed.
-  - Promoted for v0.1.2 after the Python 3.11 wheelhouse artifact, lock groups, and smoke tests passed release validation.
-  - Tool images that need Python inherit from it rather than rebuilding from scratch.
-  - Reduces build time and total image layer duplication.
 - Completed build-efficiency quick wins are tracked in Tier 1 only: parallel builds, auto-detected build job count, BuildKit cache mounts, `make help`, image size tracking, pigz compression, and gzip bundle output.
-- Default `SKIP_HONGGFUZZ=1` in release smoke — honggfuzz is always non-gating, always prints confusing warnings, and never contributes release evidence; skip it by default and require opt-in with `SKIP_HONGGFUZZ=0`.
 - `--cache-from` registry cache — after a successful release, push images with `--cache-to type=registry` so subsequent builds pull the previous layer cache and only rebuild changed layers; large saving when only wrapper scripts changed.
 
 ## Platform Self-Security
@@ -253,21 +243,17 @@ there is a concrete workflow that needs them.
 ## Missing Tools
 
 - **Trivy** — evaluated for v0.1.2 Tier 3 and deferred. Add later only if IaC/container misconfiguration coverage becomes a real lane and the offline Trivy DB/cache/update pattern is specified.
-- **`spt-dependency-review`** — described above under Analysis Pipeline.
 - **Nuclei** — web/API vulnerability scanner; offline template bundle follows existing fetch pattern. Useful for API and web app security research workflows.
 - **Container structure test** (Google) — owned by Tier 2 Platform Self-Security; listed here only as a candidate implementation.
-- **Bandit** — Python-specific security linting; may be redundant given semgrep coverage but worth evaluating.
+- **Bandit** — Python-specific security linting; worth evaluating, because no image checks Python source for security bugs.
 
-## Python Wheelhouse
+## Python Package Archive
 
-- Add Python 3.12 wheelhouse variant (`spt-python-wheelhouse-py312`).
-  - Ubuntu 24.04 system Python; complement to the existing py311 wheelhouse.
-  - py311 remains the explicit dependency contract; py312 is convenience for scripts targeting system Python.
 - Add internal PyPI seeding automation.
-  - `make python-wheelhouse-seed-pypi` — extracts wheels from image and runs `twine upload` against configured internal PyPI.
+  - `make python-wheelhouse-seed-pypi` — runs `twine upload` against configured internal PyPI.
   - Parameterize: `INTERNAL_PYPI_URL`, `INTERNAL_PYPI_USER`, `INTERNAL_PYPI_PASS`.
 - Add incremental wheel update workflow.
-  - Re-run only groups where `.in` file has changed since last lock compilation.
+  - Download only the groups whose lock changed since the last fetch.
   - Avoids full re-download of all groups on minor version bumps.
 - Track which tool images use which wheelhouse groups.
   - Document in a matrix; prevents silent breakage when a group is updated.
@@ -296,27 +282,16 @@ there is a concrete workflow that needs them.
   - Open a tiny fixture project or binary.
   - Request function list, symbols, comments, and/or decompiler output.
   - Assert expected fixture output.
-- Add an automated reader check against a saved server program.
-  - The reader qualification job runs no MCP session and uses no Ghidra Server.
-  - Start a disposable Ghidra Server with a tiny saved fixture program.
-  - Open it read-only through `mcp`, page the full listing and close it.
+- Add an MCP session to the reader check against a real Ghidra Server.
+  - The reader qualification job reads and exports saved programs of a
+    disposable server, but opens no MCP session with it.
+  - Open a saved program read-only through `mcp`, page the full listing and close it.
   - Assert expected fixture output, revision and a saved annotation.
-- Add `ghidra-exporter` smoke for all export modes.
-  - `GHIDRA_EXPORT_MODE=headless-basic`
-  - `GHIDRA_EXPORT_MODE=direct-script`
-  - `GHIDRA_EXPORT_MODE=mcp-scripted`
 - Validate existing Ghidra server/project workflows.
   - Record provenance difference between fresh local binary analysis and analyst-enriched server/project state.
 
 ## Fuzzing And Triage
 
-- Promote honggfuzz from experimental when it meets the same bar as AFL++ and libFuzzer.
-  - Real toy smoke.
-  - Artifact collection.
-  - Crash collection.
-  - Normalized `fuzz-campaign.json` and `crashes.json`.
-  - Replay command metadata.
-  - Documentation.
 - Expand harness-builder templates.
   - `afl-c`
   - `libfuzzer-c`
@@ -325,22 +300,17 @@ there is a concrete workflow that needs them.
   - `packet-replay`
   - `boofuzz-protocol`
   - `unit-derived`
-- Add crash-triage fixture coverage.
+- Add `qa-native triage-log` fixture coverage.
   - ASAN, UBSAN, TSAN, MSAN, Valgrind, signal/core dump examples.
   - Verify stack hash and dedup behavior.
-- Add corpus-tools functional fixtures with before/after corpus assertions.
+- Add `qa-native fixtures` functional fixtures with before/after corpus assertions.
 
-## GitNexus
+## Source graph
 
-- Keep the LadybugDB offline extension smoke in the main functional gate.
-  - Real git repo target.
-  - Git metadata path exercised.
-  - Ladybug extensions staged and loaded offline.
-  - Index artifact exists.
-  - No `extension.ladybugdb.com` fetch attempted.
-- Track upstream GitNexus changes that could break the build-time offline Ladybug patch.
-  - Patch should fail loudly if upstream code layout changes.
-  - Record GitNexus package version/source ref in job reports.
+- [Source tracing](docs/tasks/source-trace.md) reads callers, conditions and
+  field uses of C code from Git. Still to add: the impact of a change and the
+  tests it affects, ranking the sites of a whole counter dump, and C++. See
+  [Known Limitations](KNOWN_LIMITATIONS.md#no-call-graph).
 
 ## Platform Quality
 

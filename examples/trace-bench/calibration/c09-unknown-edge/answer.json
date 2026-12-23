@@ -1,0 +1,14 @@
+{
+  "function": {"program": "libvault.so", "address": "0x5e0"},
+  "chain": [
+    {"program": "relayd", "name": "main"},
+    {"unknown": true},
+    {"program": "relayd", "name": "scenario_long_key"},
+    {"program": "relayd", "name": "ingest_batch"},
+    {"program": "relayd", "name": "ingest_one"},
+    {"program": "libvault.so", "address": "0x5e0"}
+  ],
+  "citations": [
+    {"program": "libvault.so", "address": "0x7e4", "function": "vault_put", "claim": "loads 0x3b2"}
+  ]
+}

@@ -5,6 +5,11 @@ reopening the project per page or decoding upstream bridge messages.
 The consumer can use the same [SPT verifier](../contributing/evidence-export.md)
 as any other producer of `spt.export/1-draft`.
 
+This is the listing: name, address, signature and comment of up to
+50,000 functions. For decompiled C, disassembly, callers, strings and
+types, without a cap, use the
+[verbose export](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
+
 ## Run and verify
 
 Keep `image` and the offline `local_run` array from the transfer guide.
@@ -33,7 +38,7 @@ snapshot. After an interruption, inspect existing output before retrying.
 Verify the files offline, without mounting settings or starting Java.
 
 ```bash
-digest=$(python3.11 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["manifest_sha256"])' "$jobs/result.json")
+digest=$(python3.12 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["manifest_sha256"])' "$jobs/result.json")
 "${local_run[@]}" -v "$jobs:/artifacts:ro,Z" "$image" verify-export \
   /artifacts/reading-001 --manifest-sha256 "$digest"
 ```
@@ -51,7 +56,7 @@ address and name from the evidence bytes after checking the span. A
 zero-function program has only the overview.
 
 ```bash
-python3.11 - "$jobs/reading-001" <<'PY'
+python3.12 - "$jobs/reading-001" <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -130,7 +135,7 @@ program=(--repository Weather --path /products/v1/temperature --revision 4)
 "${local_run[@]}" "$image" doctor > "$jobs/doctor.json"
 "${reader[@]}" "$image" read "${program[@]}" --limit 1 > "$jobs/page.json"
 read -r build profile_id count address < <(
-  python3.11 - "$jobs/doctor.json" "$jobs/page.json" <<'PY'
+  python3.12 - "$jobs/doctor.json" "$jobs/page.json" <<'PY'
 import json, sys
 doctor, page = (json.load(open(path)) for path in sys.argv[1:])
 reader = doctor["result"]
@@ -162,7 +167,7 @@ app=("$image" -m commands.saved_search)
 cat "$jobs/import.json"
 search=("${search_run[@]}" -v "$store:/index:ro,Z" "${app[@]}")
 "${search[@]}" query "$address" "${selection[@]}" --limit 1 > "$jobs/hit.json"
-python3.11 - "$jobs/page.json" "$jobs/hit.json" "$jobs/reading-001/evidence/source.bin" <<'PY'
+python3.12 - "$jobs/page.json" "$jobs/hit.json" "$jobs/reading-001/evidence/source.bin" <<'PY'
 import hashlib, json, sys
 
 page, reply = (json.load(open(path)) for path in sys.argv[1:3])
@@ -203,12 +208,12 @@ and protected like its source. If a digest was never retained or a file
 is damaged, import the approved export into a fresh store. Repeating
 `import` rebuilds a plain index. It refuses to overwrite a change list.
 
-You can also run `python3.11 -B -m commands.saved_search` directly from
+You can also run `python3.12 -B -m commands.saved_search` directly from
 `delivery/search` or the source root on Linux with SQLite and the
 [reporting wheels](../contributing/wheel-profiles.md) or [CI environment](../ci.md#reproduce-locally).
 Use host paths for the snapshot and `--store`. No FTS extension is needed.
 For synthetic checks in the full checkout, run
-`python3.11 -m pytest -q tests/test_saved_search.py`.
+`python3.12 -m pytest -q tests/test_saved_search.py`.
 
 ## Refresh one saved listing
 
@@ -233,7 +238,7 @@ next_program=(--repository Weather --path /products/v1/temperature --revision 5)
   --output /artifacts/reading-002 > "$jobs/result-002.json"
 "${reader[@]}" "$image" read "${next_program[@]}" --limit 1 > "$jobs/page-002.json"
 read -r prior_index next_digest next_count < <(
-  python3.11 - "$jobs" <<'PY'
+  python3.12 - "$jobs" <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -263,7 +268,7 @@ changes=("${search[@]}" changes "${next_selection[@]}" "${previous[@]}")
 "${changes[@]}" --inputs-only > "$jobs/inputs.json"
 "${search[@]}" query "$address" "${selection[@]}" --limit 1 > "$jobs/old-hit.json"
 "${search[@]}" query "$address" "${next_selection[@]}" --limit 1 > "$jobs/new-hit.json"
-python3.11 - "$jobs" "$store" <<'PY'
+python3.12 - "$jobs" "$store" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 

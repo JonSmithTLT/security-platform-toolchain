@@ -1,0 +1,2 @@
+A small synthetic C project with module counters, used as a test fixture.
+The tally library under lib/tally is a git submodule.

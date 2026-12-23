@@ -15,7 +15,7 @@ from commands.ghidra_reader import batch, local_batch
 
 DATA = b"local batch binary fixture"
 SHA = hashlib.sha256(DATA).hexdigest()
-RECORD = f"sample\n{SHA}\nx86\n3\n".encode()
+RECORD = f"sample\n{SHA}\nx86\n3\nfalse\n".encode()
 
 
 def _make_args(tmp_path, **overrides):
@@ -48,7 +48,8 @@ def fake_headless(tmp_path, monkeypatch):
                 "GHIDRA_SERVER_PASSWORD", "SPT_GHIDRA_CONFIG", "SPT_GHIDRA_SERVER_CONFIG"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("UNRELATED_SECRET", "do-not-leak")
-    state = SimpleNamespace(calls=[], staged_scripts={}, record=RECORD, child=MagicMock(), returncode=0)
+    state = SimpleNamespace(calls=[], staged_scripts={}, record=RECORD, child=MagicMock(), returncode=0,
+                            log=b"headless log line\n")
     state.child.__enter__.return_value = state.child
     state.child.wait.side_effect = lambda timeout: state.returncode
     state.child.pid = 4321
@@ -64,7 +65,8 @@ def fake_headless(tmp_path, monkeypatch):
         assert "UNRELATED_SECRET" not in options["env"]
         assert options["stdin"] == subprocess.DEVNULL
         assert options["stderr"] == subprocess.STDOUT
-        options["stdout"].write(b"headless log line\n")
+        options["stdout"].write(state.log)
+        options["stdout"].flush()
         script_path = Path(command[command.index("-scriptPath") + 1])
         for entry in script_path.iterdir():
             if entry.is_file():
@@ -85,7 +87,7 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert result["project_state"] == "fresh_headless_analysis"
     assert result["program"] == {
         "name": "sample", "sha256": SHA, "processor": "x86",
-        "function_count": 3, "analysis": "enabled",
+        "function_count": 3, "analysis": "enabled", "analysis_timed_out": False,
     }
     command, _ = fake_headless.calls[0]
     assert "-noanalysis" not in command
@@ -107,6 +109,20 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert "tool-result.json" in manifest_paths
     assert "job-report.json" in manifest_paths
     assert "raw/analyzeHeadless.log" in manifest_paths
+
+
+def test_analyze_reports_analysis_cut_by_the_time_limit(tmp_path, fake_headless):
+    # Ghidra stops analysis at the limit, runs the post-script and exits 0.
+    fake_headless.record = RECORD.replace(b"false", b"true")
+    args = _make_args(tmp_path)
+    result = local_batch.execute(args)
+    assert result["program"]["analysis"] == "enabled" and result["program"]["analysis_timed_out"] is True
+    export = json.loads((args.output / "normalized/ghidra-export.json").read_text(encoding="utf-8"))
+    assert export["program"]["analysis_timed_out"] is True
+    summary = (args.output / "reports/ghidra-export-summary.md").read_text(encoding="utf-8")
+    assert "- Analysis timed out: yes, partial analysis" in summary
+    job_report = json.loads((args.output / "job-report.json").read_text(encoding="utf-8"))
+    assert job_report["analysis_timed_out"] is True
 
 
 def test_analyze_no_analysis_and_persistent_project(tmp_path, fake_headless):
@@ -146,6 +162,28 @@ def test_run_script_allowlisted_and_hashed(tmp_path, fake_headless, script_name)
     script_path = Path(command[command.index("-scriptPath") + 1])
     assert script_path != script_dir.resolve()
     assert fake_headless.staged_scripts[script_name] == script_file.read_bytes()
+
+
+@pytest.mark.parametrize("line,fails", [
+    (b"ERROR REPORT SCRIPT ERROR:  (HeadlessAnalyzer) java.lang.IllegalStateException: boom", True),
+    (b"ERROR REPORT SCRIPT ERROR: Probe.java : The class could not be found.", True),
+    # What a script prints itself has its name in front.
+    (b"INFO  Probe.java> ERROR REPORT SCRIPT ERROR: quoted (GhidraScript)", False),
+])
+def test_a_failed_script_is_not_a_success(tmp_path, fake_headless, line, fails):
+    """Ghidra exits 0 for a script that throws, does not compile or cannot be loaded."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "Probe.java").write_text("// benign\n", encoding="utf-8")
+    fake_headless.log = b"INFO  before\n" + line + b"\nINFO  after\n"
+    args = _make_args(tmp_path, task="run-script", script_dir=tmp_path / "scripts", post_script="Probe.java",
+                      script_arg=[])
+    if not fails:
+        assert local_batch.execute(args)["post_script"] == "Probe.java"
+        return
+    with pytest.raises(batch.BatchError, match="script failed; see raw/analyzeHeadless.log"):
+        local_batch.execute(args)
+    assert (args.output / "raw/analyzeHeadless.log").read_bytes() == fake_headless.log
+    assert not (args.output / "tool-result.json").exists()
 
 
 @pytest.mark.parametrize("bad_script", [

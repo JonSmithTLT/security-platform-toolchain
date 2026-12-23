@@ -1,0 +1,28 @@
+>>> n
+
+Program received signal SIGSEGV, Segmentation fault.
+load (p=0x0) at values.c:14
+14	NI static int load(volatile int *p) { return *p; }
+#0  load (p=0x0) at values.c:14
+#1  0x00005d4dbfc00a79 in main (argc=2, argv=<optimized out>) at values.c:55
+>>> c
+
+Program received signal SIGABRT, Aborted.
+0x000072dc32a5b52f in raise () from /lib64/libc.so.6
+#0  0x000072dc32a5b52f in raise () from /lib64/libc.so.6
+#1  0x000072dc32a2ee65 in abort () from /lib64/libc.so.6
+#2  0x0000646751e00b15 in main (argc=2, argv=<optimized out>) at values.c:59
+>>> thread-null
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+[New Thread 0x7115dcbe5700 (LWP 1631)]
+[New Thread 0x7115dbaa3700 (LWP 1632)]
+
+Thread 3 "gcc_plain" received signal SIGSEGV, Segmentation fault.
+[Switching to Thread 0x7115dbaa3700 (LWP 1632)]
+0x00000000004017d1 in load_null () at bugs.cc:84
+84	NI int load_null() { return *nowhere; }
+#0  0x00000000004017d1 in load_null () at bugs.cc:84
+#1  0x00000000004017e7 in null_reader () at bugs.cc:85
+#2  0x00007115dc7b11ca in start_thread () from /lib64/libpthread.so.0
+#3  0x00007115dbadd8d3 in clone () from /lib64/libc.so.6

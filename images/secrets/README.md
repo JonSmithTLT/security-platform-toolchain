@@ -1,10 +1,11 @@
-# secrets
+# run-secrets
 
+A command of the [scanners image](../scanners/README.md).
 Detects secrets and credentials with **Gitleaks**. It scans the folder, and its
 git history when the folder holds a `.git`. Reports never contain secret values.
 
-TruffleHog is still installed, but it is not qualified for offline use. Selecting
-it gives "did not scan" (see below). It never runs.
+Gitleaks is the only secret scanner in the image. TruffleHog was removed; see
+[Changes](#changes).
 
 ## Run
 
@@ -13,7 +14,7 @@ mkdir -p artifacts/secrets
 docker run --rm --network none --user "$(id -u):$(id -g)" \
     -v "$PWD/src:/workspace:ro" \
     -v "$PWD/artifacts/secrets:/artifacts" \
-    registry.internal/security-platform/spt-secrets:latest
+    registry.internal/security-platform/spt-scanners:latest run-secrets
 echo "exit code: $?"
 ```
 
@@ -24,7 +25,7 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `TARGET_REPO` | `/workspace` | Folder to scan |
-| `SECRETS_TOOLS` | `gitleaks` | Comma-separated list of tools. `trufflehog` is accepted but not qualified. |
+| `SECRETS_TOOLS` | `gitleaks` | Comma-separated list of tools. `gitleaks` is the only one. |
 | `SECRETS_CONFIG` | `/usr/local/share/spt/secrets/gitleaks.toml` | Gitleaks policy. The image's file uses the built-in rules and their built-in exclusions, plus one narrow exception. See [Policy](#policy). |
 | `SECRETS_MAX_ARCHIVE_DEPTH` | `4` | How deep gitleaks reads into nested archives (0 to 99) |
 | `ARTIFACTS_DIR` | `/artifacts` | Output directory |
@@ -40,7 +41,7 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 "did not scan".
 
-The [secrets qualification](../../docs/ci.md#secrets-qualification) builds this
+The [scanners qualification](../../docs/ci.md#scanners-qualification) builds this
 image and checks these codes on each relevant pull request and every night.
 
 The image gives 20 when:
@@ -49,8 +50,8 @@ The image gives 20 when:
 - gitleaks cannot read some files or folders in it, for example because they
   belong to another user;
 - there is nothing to read: only symbolic links, empty files or empty folders;
-- `SECRETS_TOOLS` names an unknown tool or no tool;
-- `trufflehog` is selected (gitleaks still runs if it is also selected);
+- `SECRETS_TOOLS` names an unknown tool, such as `trufflehog`, or no tool.
+  Nothing is scanned, even if `gitleaks` is also named;
 - git cannot read the checkout;
 - gitleaks fails, reports an error, or writes no readable report;
 - the job report cannot be written, or `/tmp` is not writable (with
@@ -76,8 +77,7 @@ Look the commit up in git when you need them.
 The job report records:
 
 - `exit_code` and, when the status is `error`, `reason`;
-- `tools_requested`, and `gitleaks_state` and `trufflehog_state`, each `ran`,
-  `skipped`, `error` or `not-qualified`;
+- `tools_requested`, and `gitleaks_state`: `ran`, `skipped` or `error`;
 - `gitleaks_dir_state` and `gitleaks_git_state`, each `ran`, `skipped` or `error`;
 - `finding_count`, `gitleaks_dir_findings` and `gitleaks_git_findings`;
 - `unreadable_paths`: files and folders gitleaks could not read. The log
@@ -86,7 +86,8 @@ The job report records:
 - `gitleaks_version`, `gitleaks_config` and `gitleaks_config_sha256`;
 - `source_gitleaksignore` and its entry count, when the folder has one.
 
-The image writes no `tool-result.json`. The result normalizer creates one from
+The image writes no `tool-result.json`. The
+[`convert` file job](../../docs/tasks/file-conversion.md) creates one from
 `raw/gitleaks.json`.
 
 ## What the scan trusts
@@ -125,20 +126,41 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
     -v "$PWD/artifacts/secrets:/artifacts" \
     -v "$PWD/policy/gitleaks.toml:/policy/gitleaks.toml:ro" \
     -e SECRETS_CONFIG=/policy/gitleaks.toml \
-    registry.internal/security-platform/spt-secrets:latest
+    registry.internal/security-platform/spt-scanners:latest run-secrets
 ```
 
 Start it with `[extend]` and `useDefault = true` to keep the built-in rules.
 Keep each exception narrow: one path and one rule. The job report records the
 policy's path and sha256.
 
-## Changes since 0.1.2
+## Changes
+
+### TruffleHog removed
+
+The image no longer contains TruffleHog. It was downloaded without a checksum,
+and the image had already stopped running it. Gitleaks is the only secret
+scanner.
+
+- `SECRETS_TOOLS=trufflehog` or `gitleaks,trufflehog` is now an unknown tool:
+  the image scans nothing and exits 20. Set `SECRETS_TOOLS=gitleaks`, or leave
+  it unset.
+- The job report no longer has `trufflehog_state`, and no state is
+  `not-qualified`. In that case `tools_requested` no longer lists
+  `trufflehog` (it is empty, or `gitleaks`). With `gitleaks,trufflehog`,
+  `gitleaks_state` is `skipped`. There is no `finding_count`.
+- The `TRUFFLEHOG_VERSION` build argument is gone. Passing it has no effect.
+- If you need TruffleHog, run it outside SPT. The result normalizer and the
+  [`report-convert` file job](../../docs/tasks/file-conversion.md) still
+  convert its JSONL output into SPT results.
+
+### Since 0.1.2
 
 This is a breaking change for anyone who reads the result of this image.
 
 | | 0.1.2 | Now |
 |---|---|---|
 | Gitleaks | 8.18.4, not verified | 8.30.1, checked against its sha256 |
+| TruffleHog | 3.79.0, not verified, run by default | Not in the image |
 | Default `SECRETS_TOOLS` | `gitleaks,trufflehog` | `gitleaks` |
 | Exit code | Always 0 | 0 clean, 10 findings, 20 did not scan |
 | Did not scan | `success`, 0 findings | `error`, a `reason`, exit 20 |
@@ -162,7 +184,7 @@ jq -r .status artifacts/job-report.json
 - Remove `|| true` and other code that ignores the exit code. Handle 10 and 20
   separately.
 - If you set `SECRETS_TOOLS=gitleaks,trufflehog`, change it to `gitleaks` or
-  remove it. The old value now exits 20, although gitleaks still runs.
+  remove it. The old value now exits 20 without scanning.
 - Pass `--user` and `--network none`.
 - Expect more findings: the folder and history are both scanned, newer rules
   apply, and suppressions from the scanned code are ignored.

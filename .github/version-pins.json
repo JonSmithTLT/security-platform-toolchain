@@ -1,0 +1,125 @@
+{
+  "format": "spt.version-pins/1",
+  "pins": [
+    {
+      "name": "grype",
+      "file": "images/scanners/Dockerfile",
+      "pattern": "^ARG GRYPE_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "anchore/grype"}
+    },
+    {
+      "name": "osv-scanner",
+      "file": "images/scanners/Dockerfile",
+      "pattern": "^ARG OSV_SCANNER_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "google/osv-scanner"}
+    },
+    {
+      "name": "syft",
+      "file": "images/scanners/Dockerfile",
+      "pattern": "^ARG SYFT_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "anchore/syft"}
+    },
+    {
+      "name": "gitleaks (CI)",
+      "file": ".github/ci/check.sh",
+      "pattern": "/gitleaks/releases/download/v([^/]+)/",
+      "source": {"type": "github", "repo": "gitleaks/gitleaks"}
+    },
+    {
+      "name": "tini (tools base)",
+      "file": "images/tools-base/Dockerfile",
+      "pattern": "^ARG TINI_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "krallin/tini"}
+    },
+    {
+      "name": "AFL++ (QA native image)",
+      "file": "images/fuzzing/Dockerfile.rocky8",
+      "pattern": "^ARG AFLPP_COMMIT=([0-9a-f]{40})$",
+      "source": {"type": "github", "repo": "AFLplusplus/AFLplusplus", "compare": "commit"}
+    },
+    {
+      "name": "Ghidra (reader)",
+      "file": "catalog/versions/ghidra-reader.json",
+      "pattern": "\"ghidra\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "github", "repo": "NationalSecurityAgency/ghidra", "tag": "^Ghidra_(.+)_build$"}
+    },
+    {
+      "name": "GhidraMCP (reader)",
+      "file": "catalog/versions/ghidra-reader.json",
+      "pattern": "\"mcp\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "github", "repo": "bethington/ghidra-mcp"}
+    },
+    {
+      "name": "boofuzz (QA protocol image)",
+      "file": "images/protocol-fuzzing/Dockerfile.rocky8",
+      "pattern": "boofuzz==(\\S+)",
+      "source": {"type": "pypi", "package": "boofuzz"},
+      "hold": "boofuzz-0.4"
+    },
+    {
+      "name": "boofuzz (legacy protocol image)",
+      "file": "images/protocol-fuzzing/Dockerfile",
+      "pattern": "boofuzz==(\\S+)",
+      "source": {"type": "pypi", "package": "boofuzz"},
+      "hold": "boofuzz-0.4"
+    },
+    {
+      "name": "scapy (QA protocol image)",
+      "file": "images/protocol-fuzzing/Dockerfile.rocky8",
+      "pattern": "scapy==(\\S+)",
+      "source": {"type": "pypi", "package": "scapy"}
+    },
+    {
+      "name": "scapy (legacy protocol image)",
+      "file": "images/protocol-fuzzing/Dockerfile",
+      "pattern": "scapy==(\\S+)",
+      "source": {"type": "pypi", "package": "scapy"}
+    },
+    {
+      "name": "mcp (Ghidra reader bridge)",
+      "file": "requirements/ghidra/cp311/bridge-7.1.0.lock",
+      "pattern": "^mcp==(\\S+) ",
+      "source": {"type": "pypi", "package": "mcp"},
+      "hold": "mcp-1"
+    },
+    {
+      "name": "mcp (CI checks)",
+      "file": ".github/ci/requirements.txt",
+      "pattern": "^mcp==(\\S+) ",
+      "source": {"type": "pypi", "package": "mcp"},
+      "hold": "mcp-1"
+    },
+    {
+      "name": "Playwright (frontend npm lock)",
+      "file": "requirements/frontend/package-lock.json",
+      "pattern": "\"node_modules/playwright\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "npm", "package": "playwright"}
+    },
+    {
+      "name": "TypeScript (frontend npm lock)",
+      "file": "requirements/frontend/package-lock.json",
+      "pattern": "\"node_modules/typescript\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "npm", "package": "typescript"},
+      "hold": "typescript-5"
+    },
+    {
+      "name": "ESLint (frontend npm lock)",
+      "file": "requirements/frontend/package-lock.json",
+      "pattern": "\"node_modules/eslint\": \\{\\s*\"version\": \"([^\"]+)\"",
+      "source": {"type": "npm", "package": "eslint"},
+      "hold": "eslint-9"
+    },
+    {
+      "name": "Node (frontend toolchain)",
+      "file": "images/frontend-node-toolchain/Dockerfile",
+      "pattern": "module enable nodejs:([0-9]+) ",
+      "source": {"type": "node-lts"}
+    },
+    {
+      "name": "Node (browser image)",
+      "file": "images/frontend-browser/Dockerfile.rocky8",
+      "pattern": "module enable nodejs:([0-9]+) ",
+      "source": {"type": "node-lts"}
+    }
+  ]
+}

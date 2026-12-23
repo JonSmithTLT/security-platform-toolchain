@@ -106,12 +106,15 @@ def payload(with_recovery=False):
     for path in (
         "LICENSE", GUIDE, "docs/tasks/component-setup.md", "docs/tasks/linux-container-access.md",
         "docs/tasks/ghidra-reader.md", "docs/tasks/ghidra-server.md", "docs/tasks/ghidra-data.md",
-        "docs/tasks/ghidra-local.md", "docs/tasks/ghidra-export.md", "docs/contributing/ghidra-results.md",
+        "docs/tasks/ghidra-research.md", "docs/tasks/ghidra-globals.md",
+        "docs/tasks/ghidra-local.md", "docs/tasks/ghidra-export.md", "docs/tasks/ghidra-verbose-export.md",
+        "docs/contributing/ghidra-results.md",
         "docs/contributing/evidence-export.md", "scripts/reader_component.py", "scripts/image_component.py",
         "scripts/image_config_id.py", "scripts/check_runtime_mounts.py",
     ):
         yield path, path
-    yield "examples/ghidra-reader/temperature.c", "temperature.c"
+    for name in ("temperature.c", "settings.c", "local_session.py"):
+        yield "examples/ghidra-reader/" + name, name
     search = (ROOT / "commands/saved_search.files").read_text().splitlines()
     for path in [*search, "commands/listing_client.py", "commands/ghidra_reader/wire.py"]:
         require(path.startswith(("common/", "commands/", "schemas/"))

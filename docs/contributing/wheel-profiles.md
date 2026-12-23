@@ -1,19 +1,19 @@
-# Transfer one CPython 3.11 wheel profile
+# Transfer one CPython 3.12 wheel profile
 
 Use [wheel_profile.py](../../scripts/wheel_profile.py) to copy a selected set
 of already acquired wheels for an offline install. Each run makes one
-independent folder. The existing [carrier and Make commands](../../images/python-wheelhouse-py311/README.md)
-continue to deliver the full catalog.
+independent folder. The full [package archive](../python-wheelhouse.md)
+holds the same wheels for these groups, and 22 more groups.
 
 | Profile | Source group | Example task and other inputs |
 |---|---|---|
-| `reporting` | Six pins in [core-python.lock](../../requirements/py311/core-python.lock) | Validate an SPT job report with jsonschema. This selection excludes the broader report rendering and pipeline tools. |
-| `security-research` | All of [security-research-python.lock](../../requirements/py311/security-research-python.lock) | Classify a text sample. Provide the native libmagic library and its database on the receiver. |
-| `rag` | All of [rag-light.lock](../../requirements/py311/rag-light.lock) | Rank passages locally with BM25. Tokenization also needs separately provisioned encoding data. |
+| `reporting` | Six pins in [core-python.lock](../../requirements/py312/core-python.lock) | Validate an SPT job report with jsonschema. This selection excludes the broader report rendering and pipeline tools. |
+| `security-research` | All of [security-research-python.lock](../../requirements/py312/security-research-python.lock) | Classify a text sample. Provide the native libmagic library and its database on the receiver. |
+| `rag` | All of [rag-light.lock](../../requirements/py312/rag-light.lock) | Rank passages locally with BM25. Tokenization also needs separately provisioned encoding data. |
 
 ## Prepare the verifier
 
-Use Bash, Linux x86-64 and CPython 3.11 with pip and venv. Start at the
+Use Bash, Linux x86-64 and CPython 3.12 with pip and venv. Start at the
 same trusted source revision on both sides. The source lock digest uses
 LF line endings so a CRLF checkout gives the same identity. Transfer the
 generated profile byte for byte, including the generated text files.
@@ -26,7 +26,7 @@ set -eu
 tools=$(mktemp -d)
 grep '^packaging==' .github/ci/requirements.txt > "$tools/packaging.txt"
 test "$(wc -l < "$tools/packaging.txt")" -eq 1
-python3.11 -I -m pip --isolated --disable-pip-version-check --no-cache-dir download \
+python3.12 -I -m pip --isolated --disable-pip-version-check --no-cache-dir download \
   --only-binary=:all: --require-hashes --no-deps -d "$tools" -r "$tools/packaging.txt"
 ```
 
@@ -40,7 +40,7 @@ set -eu
 bootstrap=$(mktemp -d)
 grep '^packaging==' .github/ci/requirements.txt > "$bootstrap/packaging.txt"
 test "$(wc -l < "$bootstrap/packaging.txt")" -eq 1
-python3.11 -m venv "$bootstrap/env"
+python3.12 -m venv "$bootstrap/env"
 verify_py="$bootstrap/env/bin/python"
 "$verify_py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir install \
   --no-index --only-binary=:all: --require-hashes --no-deps \
@@ -49,14 +49,13 @@ verify_py="$bootstrap/env/bin/python"
 
 ## Assemble
 
-Set `PY311_ROOT` to the local `python-wheels/py311` directory with the
-[fetcher's layout](../../data-bundles/fetch/fetch-python-wheels.sh), or to
+Set `PY312_ROOT` to a folder that
+[fetch_wheel_inputs.py](../../scripts/fetch_wheel_inputs.py) made, or to
 a separate folder with just the selected group. For example, the reporting
-wheels go directly under `$PY311_ROOT/core-python/`. You may supply the whole
+wheels go directly under `$PY312_ROOT/core-python/`. You may supply the whole
 pinned core group or just the six wheels for attrs, jsonschema,
 jsonschema-specifications, referencing, rpds-py and typing-extensions.
-Other groups are ignored. Avoid running the fetcher as a preparation step
-on a reviewed checkout because it regenerates locks.
+Other groups are ignored.
 
 Set `APPROVED_SUMS` to an independently approved copy of `SHA256SUMS`.
 Each line contains a lowercase SHA-256, two spaces and `group/filename.whl`.
@@ -67,7 +66,7 @@ their origin.
 ```bash
 profile=reporting
 out=$(mktemp -d)
-"$verify_py" -I scripts/wheel_profile.py assemble "$profile" "${PY311_ROOT:?}" \
+"$verify_py" -I scripts/wheel_profile.py assemble "$profile" "${PY312_ROOT:?}" \
   "${out:?}/$profile" --checksums "${APPROVED_SUMS:?}"
 ```
 
@@ -84,7 +83,7 @@ parent. Failed validation leaves the destination unpublished.
 On the receiver set `profile` to the chosen name, `folder` to the transferred
 profile directory and `digest` to its independently supplied manifest SHA-256.
 Keep the files stable and read-only. Use a network-isolated Linux environment
-with CPython 3.11, venv support, pip and any required system libraries. Run
+with CPython 3.12, venv support, pip and any required system libraries. Run
 this block once per profile. It creates a fresh environment and stops on the
 first failing check.
 
@@ -93,7 +92,7 @@ first failing check.
   set -eu
   "$verify_py" -I scripts/wheel_profile.py verify "$profile" "$folder" --manifest-sha256 "$digest"
   work=$(mktemp -d)
-  python3.11 -m venv "$work/env"
+  python3.12 -m venv "$work/env"
   py="$work/env/bin/python"
   "$py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir install \
     --no-index --only-binary=:all: --require-hashes --find-links "$folder/wheels" \
@@ -151,7 +150,7 @@ fi
 Failures leave prior profiles alone. Use a new folder for a replacement and
 retain the previous verified folder and digest until its replacement passes.
 The verifier checks exact files, natively compatible or pure Python wheel tags
-for the `manylinux_2_17_x86_64` baseline and the wheel's declared package,
+for the `manylinux_2_28_x86_64` baseline and the wheel's declared package,
 version and Python requirement. Run the install and task on each actual target
 to test the dependency closure, native libraries and runtime behavior.
 
@@ -160,6 +159,6 @@ approved vocabulary for the chosen encoding, set `TIKTOKEN_CACHE_DIR` and
 test that encoding with the network disabled. Model weights, embedding
 services and search indexes are outside these wheel profiles.
 
-For fast source checks use `python3.11 -m pytest -q tests/test_wheel_profile.py`.
+For fast source checks use `python3.12 -m pytest -q tests/test_wheel_profile.py`.
 The fixtures contain synthetic wheel metadata. Only a real install exercises
 the packages.

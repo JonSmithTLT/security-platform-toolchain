@@ -40,6 +40,7 @@ case "${FAKE_PACKAGES:-1}" in
 esac
 [ -z "${FAKE_STDERR:-}" ] || printf '%b\n' "$FAKE_STDERR" >&2
 [ "$FAKE_REPORT" = none ] || printf '%s' "$FAKE_REPORT" | sed "s#@TARGET@#$target#g" > "$out"
+[ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
 exit "${FAKE_RC:-0}"
 """
 
@@ -91,6 +92,12 @@ def scan(tmp_path, installed):
 
     run.target, run.db, run.out = target, db, out
     return run
+
+
+@pytest.mark.parametrize("env", [{"FAKE_REPORT": "\n"}, {"FAKE_NULS": "1"}])
+def test_a_damaged_report_is_not_clean_with_rocky_jq(rocky_jq, scan, env):
+    proc, job, _ = scan(**env)
+    assert proc.returncode == 20 and "unreadable report" in job["reason"]
 
 
 def tool_result(scan):
@@ -341,7 +348,7 @@ def test_a_folder_that_cannot_be_listed_is_not_a_clean_result(scan, mode):
 
 
 def test_image_pins_a_checked_release():
-    dockerfile = (ROOT / "images/osv-scanner/Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8")
     version = re.search(r"^ARG OSV_SCANNER_VERSION=(\S+)$", dockerfile, re.M)[1]
     assert re.search(r"^ARG OSV_SCANNER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
     assert "sha256sum --check --strict" in dockerfile and not re.search(r"\| *(ba)?sh\b", dockerfile)

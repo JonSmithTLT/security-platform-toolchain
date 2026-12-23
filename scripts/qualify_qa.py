@@ -4,15 +4,21 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
+import statistics
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
+import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +41,18 @@ PLANTED_BUGS: dict[bytes, dict] = {
     b"LOP": {"libfuzzer": None, "plain": "hang", "gcc": None},
 }
 PLANTED_SOURCES = ("campaign_bugs.h", "campaign_libfuzzer.c", "campaign_file.c")
+# The function in campaign_bugs.h that each planted bug fires from: triage's gdb backtrace must name it.
+PLANTED_FUNCTIONS = {
+    b"HOF": "spt_heap_overflow",
+    b"UAF": "spt_use_after_free",
+    b"SBO": "spt_stack_overflow",
+    b"DFR": "spt_double_free",
+    b"NUL": "spt_null_write",
+    b"DIV": "spt_divide_by_zero",
+    b"ABR": "spt_abort",
+}
+# qa-native's gdb: gcc-toolset-16's, linked into /usr/local/bin.
+GDB_MAJOR = "17."
 # AFL++ must find at least this many of the plain build's crashing bugs from the benign seeds.
 # On the Docker lab host (~3k execs/s) every campaign that ran its full time found 1-3 of the 4 in
 # 30 s and 2-4 in 60 s. The floor is 1, and 60 s leaves room for slower CI runners; the summary and
@@ -98,6 +116,337 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 '''
+
+# Answers 40 connections (one OK line per request line), then exits: the target dies mid-campaign.
+DYING_TARGET = '''#!/usr/bin/env python3
+"""Benign loopback target that serves 40 connections and then exits."""
+import argparse
+import socket
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    args = parser.parse_args()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((args.host, args.port))
+    server.listen(16)
+    for _ in range(40):
+        conn, _peer = server.accept()
+        with conn:
+            conn.settimeout(2.0)
+            try:
+                while conn.recv(4096):
+                    conn.sendall(b"OK\\r\\n")
+            except OSError:
+                pass
+    server.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+NO_HOOK_CAMPAIGN = '''"""A campaign script without define_campaign: qa-protocol refuses it."""
+from boofuzz import s_initialize
+
+s_initialize("unused")
+'''
+
+# The target of the checks with a target container: threads, state for all connections, no SO_REUSEADDR.
+CONTAINER_TARGET = '''#!/usr/bin/env python3
+"""Loopback target that ends in the way that a message names."""
+import os
+import signal
+import socket
+import ssl
+import sys
+import threading
+import time
+
+LOCK = threading.Lock()
+WORKERS = []
+ARMED = []
+KEPT = {}
+
+
+def say(text):
+    if os.environ.get("MODE") == "file":
+        with open("/tmp/srv.log", "a") as file:
+            file.write(text + "\\n")
+    else:
+        print(text, flush=True)
+
+
+class Datagrams:
+    """A UDP socket in the place of a connection."""
+
+    def __init__(self, sock):
+        self.sock = sock
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.sock.close()
+
+    def recv(self, size):
+        line, self.peer = self.sock.recvfrom(size)
+        return line
+
+    def sendall(self, line):
+        self.sock.sendto(line, self.peer)
+
+
+def serve_tls(context, conn):
+    try:
+        serve(context.wrap_socket(conn, server_side=True))
+    except OSError:
+        pass
+
+
+def serve(conn):
+    with conn:
+        while line := conn.recv(4096):
+            with LOCK:
+                if "stalled" in KEPT:
+                    continue  # it reads on, but the part that does the work is stuck
+                if line.startswith(b"ABORT") and os.environ.get("MODE") != "fixed":
+                    os.abort()
+                if line.startswith(b"ARM"):
+                    ARMED.append(1)
+                if line.startswith(b"FIRE") and ARMED and os.environ.get("MODE") != "fixed":
+                    os.abort()
+                if line.startswith(b"EXIT"):
+                    os._exit(0)
+                if line.startswith(b"LATE"):
+                    threading.Timer(0.1, os.abort).start()
+                if line.startswith(b"HANG") and os.environ.get("MODE") != "lazy":
+                    time.sleep(3600)
+                if line.startswith(b"MUTE") or os.environ.get("MODE") == "mute":
+                    continue
+                if line.startswith(b"LOCK"):
+                    say("srv: pthread_mutex_lock: Resource deadlock avoided")
+                if line.startswith(b"NOISE"):
+                    print(("x" * 99 + "\\n") * 100000, flush=True)
+                if line.startswith(b"ASSERT"):
+                    say("srv: serve: Assertion `length < 99' failed.")
+                    os.abort()
+                if line.startswith(b"ROTATE"):
+                    os.rename("/tmp/srv.log", "/tmp/srv.log.1")
+                    say("log was rotated")
+                if line.startswith(b"WORKER") and WORKERS:
+                    os.kill(WORKERS.pop(), signal.SIGSEGV)
+                if line.startswith(b"SET "):
+                    KEPT[line.split()[1]] = line.split()[2]
+                if line.startswith(b"SPOIL") and os.environ.get("MODE") != "fixed":
+                    KEPT.clear()  # damage that no answer to this message shows
+                if line.startswith(b"JAM"):
+                    KEPT["jammed"] = True
+                if line.startswith(b"STALL"):
+                    KEPT["stalled"] = True
+                    continue
+                if line.startswith(b"GET "):
+                    if "jammed" not in KEPT:
+                        conn.sendall(KEPT.get(line.split()[1], b"none") + b"\\r\\n")
+                    continue
+            if os.environ.get("MODE") == "lazy":
+                time.sleep(1.2)
+            conn.sendall(b"OK\\r\\n")
+
+
+def main():
+    mode = os.environ.get("MODE", "")
+    if mode == "bad":
+        sys.exit("bad configuration")
+    if mode == "slow":
+        time.sleep(3)
+    if mode == "dies":
+        threading.Timer(2.5, os.abort).start()  # later than the settle time of the replays
+    if mode == "ages":
+        threading.Timer(4, KEPT.clear).start()  # its state changes without any message
+    if mode == "worker":
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # a worker that is gone leaves no zombie
+        worker = os.fork()
+        if not worker:
+            signal.pause()
+        WORKERS.append(worker)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN if mode == "deaf" else lambda *_: os.abort() if mode == "clumsy" else os._exit(0))
+    if os.path.isdir("/data"):
+        with open("/data/starts", "a") as file:
+            file.write("start\\n")
+    net = os.environ.get("NET", "tcp")
+    server = socket.socket(type=socket.SOCK_DGRAM if net == "udp" else socket.SOCK_STREAM)
+    server.bind(("0.0.0.0", 9000))
+    if net == "udp":
+        print("listening", flush=True)
+        if mode == "never":
+            signal.pause()  # nothing is read
+        serve(Datagrams(server))
+    server.listen(64)
+    print("listening", flush=True)
+    if net == "tls":
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain("/ws/cert.pem", "/ws/key.pem")
+        while mode == "single":  # while it hangs, not even a handshake works
+            serve_tls(context, server.accept()[0])
+        while True:
+            threading.Thread(target=serve_tls, args=(context, server.accept()[0]), daemon=True).start()
+    while True:
+        threading.Thread(target=serve, args=(server.accept()[0],), daemon=True).start()
+
+
+main()
+'''
+
+IMAGE_PROTOCOL_EXAMPLES = "/opt/spt/examples/qa/protocol"
+
+
+def _heartbeats(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _protocol_findings(out: Path, record: dict) -> list[dict]:
+    """The findings of a protocol job, after checking that the record, the summary and the SARIF file agree."""
+    base = out / "results/protocol-fuzzing"
+    result = json.loads((base / "tool-result.json").read_bytes())
+    findings = result["findings"]
+    require(result["summary"]["total"] == record["finding_count"] == len(findings),
+            f"{out.name}: summary {result['summary']} and finding_count {record['finding_count']} "
+            f"for {len(findings)} findings")
+    # No finding limit is reached here, so the occurrences account for every failed check. The findings of an
+    # earlier job that was killed are listed too, but they are not in this job's counts.
+    # A sign of damage in a target that lives failed no check.
+    counted = sum(f["occurrences"] for f in findings if f["rule_id"] != "target-unreachable" and "carried_from" not in f
+                  and not f["rule_id"].startswith(("target-log-", "target-threads-")))
+    require(counted == record["failed_check_count"] >= record["failure_count"],
+            f"{out.name}: findings count {counted} failed checks, the record {record['failed_check_count']}")
+    sarif = json.loads((base / "normalized" / record["sarif_file"]).read_bytes())
+    results = sarif["runs"][0]["results"]
+    require(sarif["version"] == "2.1.0" and [r["properties"]["sptFindingId"] for r in results] == [f["id"] for f in findings],
+            f"{out.name}: the SARIF results are not the findings")
+    for finding, item in zip(findings, results, strict=True):
+        require(item["ruleId"] == finding["rule_id"] and item["occurrenceCount"] == finding["occurrences"]
+                and item["message"]["text"] == finding["message"]
+                and item["partialFingerprints"] == finding["partial_fingerprints"]
+                and all(item["properties"].get(key) == finding.get(key) for key in ("evidence", "carried_from")),
+                f"{out.name}: SARIF result {item} does not match its finding")
+    return findings
+
+
+def _planted_protocol_bug(findings: list[dict], name: str) -> dict:
+    """The one finding of stateful_target.py's planted bug: a SET whose value holds "%"."""
+    found = [f for f in findings if f["rule_id"] == "check-internal-error-reply"]
+    require(len(found) == 1, f"{name}: expected one planted-bug finding, got {findings}")
+    bug = found[0]
+    places = [place["kind"] for place in bug["logical_locations"]]
+    require(bug["message_path"] == "set" and len(bug["fields"]) == 1 and bug["fields"][0].startswith("set.")
+            and places == ["message", "field"], f"{name}: the planted bug is in the wrong place: {bug}")
+    # The reply check logs the reply. That text stays in raw/.
+    require("ERR INTERNAL" not in json.dumps(findings), f"{name}: a finding quotes what the target sent")
+    return bug
+
+
+SPR_OPEN_FAILED, SPR_SEND, SPR_RECV = 7, 9, 10
+SPR_TARGET_END = 16
+
+
+def _read_spr(path: Path) -> list[dict]:
+    """The records of a qa-protocol traffic file. Written from the format's description, not with SPT's reader."""
+    data, at, found = path.read_bytes(), 0, []
+    while at < len(data):
+        magic, length, crc = struct.unpack_from("<4sII", data, at)
+        body = data[at + 64:at + 64 + length]
+        require(magic == b"SPR1" and len(body) == length and zlib.crc32(data[at + 12:at + 64 + length]) == crc,
+                f"{path.name}: damaged record at byte {at}")
+        kind, traffic, flags, seq, case, conn, transferred, requested = struct.unpack_from("<BBHQQIII", data, at + 12)
+        found.append({"kind": kind, "traffic": traffic, "seq": seq, "case": case, "connection": conn,
+                      "transferred": transferred, "requested": requested,
+                      "body": zlib.decompress(body) if flags & 1 else body})
+        at += 64 + length
+    return found
+
+
+def _records_of(out: Path, finding: dict, name: str) -> list[dict]:
+    """The records that a finding refers to, whole and in the job's artifacts, with all that led to them."""
+    evidence, base = finding.get("evidence", {}), out / "results/protocol-fuzzing"
+    require(evidence.get("clean_start") == "clean" and evidence["sequence"] == "complete" and evidence["sequence_from"] == 1,
+            f"{name}: the sequence of {finding['id']} is not complete from a clean start: {evidence}")
+    copy = base / evidence["file"]
+    require(evidence["file"] and hashlib.sha256(copy.read_bytes()).hexdigest() == evidence["file_sha256"],
+            f"{name}: the evidence file does not match its SHA-256: {evidence}")
+    first, last = evidence["records"]
+    case = [item for item in _read_spr(copy) if first <= item["seq"] <= last]
+    require([item["seq"] for item in case] == list(range(first, last + 1)), f"{name}: records are missing: {evidence}")
+    index = json.loads((base / "raw/segments/index.json").read_bytes())
+    for entry in index["files"]:
+        path = base / "raw/segments" / entry["file"]
+        require(path.stat().st_size == entry["bytes"] and hashlib.sha256(path.read_bytes()).hexdigest() == entry["sha256"],
+                f"{name}: {entry['file']} does not match index.json")
+    # The whole sequence that led to the case is there too.
+    parts = sorted((base / "raw/segments").glob(f"seg-{evidence['segment']:06d}/part-*.spr"))
+    seqs = [item["seq"] for path in parts[:-1] for item in _read_spr(path)]
+    require(parts and seqs == list(range(1, len(seqs) + 1)), f"{name}: the parts before the failure are not whole")
+    return case
+
+
+def _planted_bug_records(out: Path, bug: dict, name: str) -> None:
+    """The finding's first case, in the job's artifacts: a SET with "%", and the error reply to it."""
+    case = _records_of(out, bug, name)
+    sent = b"".join(item["body"] for item in case if item["kind"] == SPR_SEND)
+    received = b"".join(item["body"] for item in case if item["kind"] == SPR_RECV)
+    require(sent.startswith(b"SET ") and b"%" in sent and received.startswith(b"ERR INTERNAL"),
+            f"{name}: the records of the first failing case are not the planted bug's")
+
+
+def _dead_target_records(out: Path, findings: list[dict], finding_id: str, name: str) -> dict:
+    """The one finding of a target that stopped accepting: the last case that reached it, and the failed connects."""
+    gone = [f for f in findings if f["rule_id"] == "target-unreachable"]
+    require(len(gone) == 1 and gone[0]["id"] == finding_id and ":[" in gone[0].get("last_case", {}).get("name", ""),
+            f"{name}: no {finding_id} finding that names the last case: {gone}")
+    case = _records_of(out, gone[0], name)
+    sent = {item["case"] for item in case if item["kind"] == SPR_SEND}
+    require(sent == {gone[0]["last_case"]["index"]} and any(item["kind"] == SPR_OPEN_FAILED for item in case),
+            f"{name}: the records are not those of the last case that reached the target: {gone[0]['last_case']}, {sent}")
+    return gone[0]
+
+
+def _kill_protocol_job(engine: str, image: str, out_root: Path, name: str, mounts: list[str], args: list[str],
+                       state_file: Path, ready: Callable[[dict], bool]) -> tuple[str, dict]:
+    """SIGKILL to a job's whole container a second after its state says that it is ready. Nothing gets to clean up."""
+    job_id = f"qa-{name}-{uuid.uuid4().hex[:10]}"
+    out = out_root / name
+    out.mkdir(mode=0o700)
+    print(f"Checking {name}", flush=True)
+    cmd = _base_cmd(engine, image, [*mounts, "-v", f"{out}:/artifacts:rw,Z", "--name", job_id], job_id)
+    proc = subprocess.Popen([*cmd, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        deadline, seen = time.monotonic() + 60, False
+        while not seen and time.monotonic() < deadline and proc.poll() is None:
+            if state_file.is_file():
+                job = json.loads(state_file.read_bytes()).get("job")
+                seen = job is not None and job["job_id"] == job_id and ready(job)
+            time.sleep(0.1)
+        time.sleep(1)
+        killed = subprocess.run([engine, "kill", "--signal", "KILL", job_id], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, timeout=30)
+        _, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    require(seen and killed.returncode == 0,
+            f"{name}: ready before the kill: {seen}; {killed.stderr!r} {err.decode('utf-8', 'replace')[:400]}")
+    left = json.loads(state_file.read_bytes())
+    require(left["last_stop_reason"] == "running" and not (out / "manifest.json").exists(),
+            f"{name}: the job was not killed while it ran: {left['last_stop_reason']}")
+    return job_id, left
 
 
 def verify_artifacts(out: Path, job_id: str) -> None:
@@ -219,10 +568,17 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         all(doc_data["tools"].get(tool) for tool in ("afl-gcc-fast", "afl-g++-fast")),
         f"AFL++ GCC plugin compilers missing: {doc_data['tools']}",
     )
+    gdb_words = doc_data["gdb_version"].split()
+    require(
+        doc_data["tools"]["gdb"] and doc_data["gdb_version"].startswith("GNU gdb ")
+        and bool(gdb_words) and gdb_words[-1].startswith(GDB_MAJOR),
+        f"qa-native gdb is not gdb {GDB_MAJOR}x: {doc_data['tools']['gdb']!r} {doc_data['gdb_version']!r}",
+    )
     summary["native_doctor"] = {
         "os": doc_data["os"],
         "python": doc_data["python"],
         "afl_version": doc_data["afl_version"],
+        "gdb_version": doc_data["gdb_version"],
         "rpm_count": doc_data["rpm_count"],
     }
 
@@ -391,6 +747,10 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     )
     rep_data = json.loads((rep_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())
     require(rep_data["reproduction"]["status"] == "reproduced", "expected reproduced status")
+    require(
+        (rep_data["debugger"]["status"], rep_data["debugger"]["signal"]) == ("captured", "SIGABRT"),
+        f"expected a gdb backtrace at SIGABRT: {rep_data['debugger']}",
+    )
 
     # 7. replay mixed (ok=fixed, crash=still_repro, hang=timeout)
     rpl_out, _rpl_rep, _ = _run_case(
@@ -567,6 +927,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     }
 
     qualify_planted(engine, image, ws, bin_dir, out_root, summary)
+    qualify_gdb(engine, image, ws, bin_dir, summary)
     qualify_planted_gcc(engine, image, ws, bin_dir, out_root, summary)
 
 
@@ -607,6 +968,41 @@ def _finding_keys(out: Path) -> dict[str, list[bytes]]:
         kind = "hang" if item.name.startswith("hang-") else "crash"
         found[kind].append(item.read_bytes()[:3])
     return found
+
+
+def _require_gdb_names(tri: dict, key: bytes, build: str) -> None:
+    """triage-log's gdb backtrace of a reproduced planted crash must name the function that fired it."""
+    debugger = tri["debugger"]
+    function = PLANTED_FUNCTIONS[key]
+    require(
+        debugger["status"] == "captured" and any(f" {function} (" in frame for frame in debugger["frames"]),
+        f"gdb on the {build} build of {key!r}: status={debugger['status']} detail={debugger['detail']!r} "
+        f"frames={debugger['frames'][:12]}",
+    )
+
+
+def qualify_gdb(engine: str, image: str, ws: Path, bin_dir: Path, summary: dict) -> None:
+    """Run gdb from PATH, as the caller and with the job's restrictions, on the planted NULL write."""
+    _compile_in_image(engine, image, ws, bin_dir, "clang", ["-g", "-O0", "/workspace/campaign_file.c"], "campaign_gdb")
+    keys = ws / "planted" / "gdb"
+    keys.mkdir(mode=0o755, parents=True)
+    (keys / "nul").write_bytes(b"NUL\n")
+    require(bin_dir == ws / "bin", f"unexpected binary directory {bin_dir}")
+    cmd = _base_cmd(engine, image, ["-v", f"{ws}:/workspace:ro,Z", "--entrypoint", "gdb"])
+    cmd += ["-nx", "-batch", "-ex", "set disable-randomization off", "-ex", "run", "-ex", "bt",
+            "--args", "/workspace/bin/campaign_gdb", "/workspace/planted/gdb/nul"]
+    print("Checking gdb on the planted NULL write", flush=True)
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    output = proc.stdout.decode("utf-8", "replace")
+    lines = output.splitlines()
+    stop = [line for line in lines if " received signal " in line and not line.startswith(" ")]
+    frames = [line for line in lines if line.startswith("#0 ")]
+    require(
+        len(stop) == 1 and stop[0].endswith(" received signal SIGSEGV, Segmentation fault.")
+        and len(frames) == 1 and " spt_null_write () at " in frames[0] and "campaign_bugs.h:" in frames[0],
+        f"gdb did not stop in spt_null_write: {output[-1200:]}",
+    )
+    summary["gdb_planted"] = {"signal": "SIGSEGV", "top_frame": frames[0].split(" at ")[-1].rsplit("/", 1)[-1]}
 
 
 def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
@@ -665,6 +1061,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         named = (tri["sanitizer"], tri["crash_type"])
         require(named == bug["libfuzzer"], f"triage named {key!r} as {named}, expected {bug['libfuzzer']}")
         require(tri["reproduction"]["status"] == "reproduced", f"{key!r} did not reproduce: {tri['reproduction']}")
+        _require_gdb_names(tri, key, "libFuzzer")
         report["libfuzzer_per_bug"][key.decode()] = "/".join(named)
 
     # P2. libFuzzer finds a planted bug on its own from benign seeds (built with --build-source).
@@ -680,7 +1077,44 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
         disc["stop_reason"] == "crash_found" and len(disc_found["crash"]) == 1 and disc_found["crash"][0] in sanitizer_keys,
         f"libFuzzer discovery: stop_reason={disc['stop_reason']} findings={disc_found}",
     )
-    report["libfuzzer_discovery"] = {"found": disc_found["crash"][0].decode(), "exec_count": disc["exec_count"]}
+    # This log has libFuzzer's status lines. Its crash key must be the one of the replay log, which has none.
+    found_in = ["-v", f"{disc_out}:/workspace:ro,Z"]
+    again_out, _rep, _ = _run_case(
+        "planted-libfuzzer-discovery-replay", engine, image, out_root, found_in,
+        ["replay", "--target", "results/fuzzing/evidence/target/libfuzzer_target",
+         "--cases", "results/fuzzing/evidence/crashes", "--timeout", "10",
+         "--baseline", "results/fuzzing/normalized/crashes.json"],
+        expect_exit=1,
+    )
+    (again,) = json.loads((again_out / "results/replay-runner/normalized/replay-result.json").read_bytes())["results"]
+    require(again["comparison"] == "same", f"libFuzzer discovery: its replay is {again['comparison']}: {again['comparison_reason']}")
+    crash_keys_seen = []
+    for label, mount, log in (
+        ("campaign", found_in, "results/fuzzing/raw/libfuzzer.log"),
+        ("replay", ["-v", f"{again_out}:/workspace:ro,Z"], "results/replay-runner/raw/case-0001.stderr.log"),
+    ):
+        tr_out, _rep, _ = _run_case(
+            f"planted-libfuzzer-discovery-triage-{label}", engine, image, out_root, mount,
+            ["triage-log", "--log", log], expect_exit=0,
+        )
+        crash_keys_seen.append(
+            json.loads((tr_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())["crash_key"]
+        )
+    require(b"\tINITED" in (disc_out / "results/fuzzing/raw/libfuzzer.log").read_bytes(), "the libFuzzer discovery log has no status lines")
+    require(
+        crash_keys_seen[0]["value"] is not None and crash_keys_seen[0] == crash_keys_seen[1],
+        f"libFuzzer discovery: the campaign and its replay have other crash keys: {crash_keys_seen}",
+    )
+    # Both jobs report the crash as one finding, also in SARIF.
+    for out, tool in ((disc_out, "fuzzing"), (again_out, "replay-runner")):
+        rows = json.loads((out / f"results/{tool}/normalized/{tool}.sarif").read_bytes())["runs"][0]["results"]
+        require(
+            [row["partialFingerprints"] for row in rows] == [{"sptCrashKey/v1": crash_keys_seen[0]["value"]}],
+            f"{out.name}: the SARIF results are not the one crash: {rows}",
+        )
+    report["libfuzzer_discovery"] = {
+        "found": disc_found["crash"][0].decode(), "exec_count": disc["exec_count"], "crash_key": crash_keys_seen[0]["value"],
+    }
 
     # P3. AFL++ finds the plain build's crashing bugs from benign seeds, and reports nothing else.
     afl_out, _rep, _ = _run_case(
@@ -798,6 +1232,63 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
             "seed_count_in": [c["seed_count_in"] for c in built],
             "seed_count_out": [c["seed_count_out"] for c in built],
         }
+
+    # P7. The code under test is in a shared library. A rebuilt library is another campaign, which can start from the
+    # inputs of the first one.
+    (ws / "shared_lib.c").write_bytes(
+        b"int shared(const unsigned char *d, unsigned long n) {\n"
+        b"  if (n > 2 && d[0] == 'a' && d[1] == 'b') return SPT_VALUE;\n  return 0;\n}\n")
+    (ws / "shared_main.c").write_bytes(
+        b"#include <stdio.h>\n#include <string.h>\nint shared(const unsigned char *, unsigned long);\n"
+        b"int main(int argc, char **argv) {\n  unsigned char data[64];\n"
+        b"  if (argc != 3 || strcmp(argv[1], \"--read\")) return 2;\n"
+        b"  FILE *file = fopen(argv[2], \"rb\");\n  if (!file) return 2;\n"
+        b"  unsigned long size = fread(data, 1, sizeof data, file);\n  fclose(file);\n"
+        b"  return shared(data, size);\n}\n")
+
+    def build_library(value: int) -> None:
+        _compile_in_image(
+            engine, image, ws, bin_dir, "afl-clang-fast",
+            ["-O1", "-shared", "-fPIC", "-Wl,-soname,libshared.so", f"-DSPT_VALUE={value}", "/workspace/shared_lib.c"], "libshared.so",
+        )
+
+    build_library(1)
+    _compile_in_image(
+        engine, image, ws, bin_dir, "afl-clang-fast",
+        ["-O1", "/workspace/shared_main.c", "/workspace/bin/libshared.so", "-Wl,-rpath,$ORIGIN"], "shared_target",
+    )
+    states = [ws.parent / name for name in ("shared-state-dir", "shared-state-dir-2")]
+    for folder in states:
+        folder.mkdir(mode=0o700)
+
+    def shared_job(label: str, expect_exit: int, state: Path, *options: str) -> tuple[Path, dict]:
+        job_out, job_report, _ = _run_case(
+            f"planted-shared-library-{label}", engine, image, out_root,
+            [*mounts, "-v", f"{state}:/state:rw,Z",
+             *(["-v", f"{states[0]}:/earlier:ro,Z"] if state is states[1] else [])],
+            ["fuzz", "--engine", "afl", "--target", "bin/shared_target", "--target-arg=--read", "--timeout", "4",
+             "--state-dir", "/state", *options],
+            expect_exit=expect_exit,
+        )
+        return job_out, job_report
+
+    corpus = ["--corpus", "planted/seeds"]
+    _out, first_job = shared_job("first", 0, states[0], *corpus)
+    libraries = first_job["campaign"]["target_libraries"]
+    require("libshared.so" in libraries and any(name.startswith("libc.so") for name in libraries),
+            f"the campaign did not record its shared libraries: {libraries}")
+    _out, same = shared_job("resume", 0, states[0], "--resume")
+    require(same["campaign"]["resumed"] is True, "an unchanged shared library did not resume")
+    build_library(2)
+    _out, refused = shared_job("changed", 1, states[0], "--resume")
+    require(refused.get("error_code") == "RESUME_MISMATCH" and "libshared.so changed" in refused["message"],
+            f"a changed shared library was not refused: {refused.get('error_code')} {refused.get('message')}")
+    _out, fresh = shared_job("new-campaign", 0, states[1], "--from-campaign", "/earlier")
+    seeded = fresh["campaign"]["from_campaign"]
+    require(fresh["campaign"]["resumed"] is False and seeded["used_count"] == seeded["input_count"] > 0
+            and fresh["campaign"]["target_libraries"]["libshared.so"] != libraries["libshared.so"],
+            f"the new campaign did not start from the earlier inputs: {seeded}")
+    report["shared_library"] = {"refused": refused["error_code"], "inputs_reused": seeded["used_count"]}
     summary["planted_bugs"] = report
     print(f"planted-bug results: {json.dumps(report, sort_keys=True)}", flush=True)
 
@@ -901,6 +1392,7 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
         got = (tri["sanitizer"], tri["crash_type"])
         require(got == PLANTED_BUGS[key]["gcc"], f"triage named GCC {key!r} as {got}, expected {PLANTED_BUGS[key]['gcc']}")
         require(tri["reproduction"]["status"] == "reproduced", f"GCC {key!r} did not reproduce: {tri['reproduction']}")
+        _require_gdb_names(tri, key, "GCC")
         named[key.decode()] = "/".join(got)
     require(sorted(named) == sorted(k.decode() for k in gcc_crash_keys), f"GCC triage covered {sorted(named)}")
 
@@ -952,6 +1444,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     pf_data = json.loads((pf_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(pf_data["test_case_count"] > 0, "boofuzz ran 0 test cases")
     require(pf_data["failure_count"] >= 1, "boofuzz fault mode recorded 0 failures")
+    require(_protocol_findings(pf_out, pf_data), "boofuzz fault mode reported no finding")
     require(pf_data["pcap_status"] in {"unavailable_unprivileged", "captured"}, f"unexpected pcap_status {pf_data['pcap_status']}")
     summary["protocol_fault"] = {
         "boofuzz_version": pf_data["boofuzz_version"],
@@ -973,6 +1466,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     pc_data = json.loads((pc_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(pc_data["test_case_count"] > 0, "clean boofuzz ran 0 test cases")
     require(pc_data["failure_count"] == 0, f"clean boofuzz expected 0 failures, got {pc_data['failure_count']}")
+    require(_protocol_findings(pc_out, pc_data) == [], "clean boofuzz reported findings")
 
     # 13. Non-loopback host guardrail
     _nl_out, nl_rep, _ = _run_case(
@@ -1088,6 +1582,894 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         "test_case_count": psig_camp["test_case_count"],
         "stop_reason": psig_camp["stop_reason"],
     }
+
+    qualify_protocol_template(engine, image, work, out_root, summary)
+    if engine == "docker":
+        qualify_protocol_target(image, work, out_root, summary)
+    else:
+        print("Not checked with this engine: a target container that SPT runs. It needs Docker.", flush=True)
+
+
+def qualify_protocol_template(engine: str, image: str, work: Path, out_root: Path, summary: dict) -> None:
+    """The campaign template, run by SPT's own Session against the stateful stand-in server in the image."""
+    template = f"{IMAGE_PROTOCOL_EXAMPLES}/campaign_template.py"
+    stand_in = f"{IMAGE_PROTOCOL_EXAMPLES}/stateful_target.py"
+    hb_dir = work / "proto-template-hb"
+    hb_dir.mkdir(mode=0o700)
+    hb_mount = ["-v", f"{hb_dir}:/hb:rw,Z"]
+    ws = work / "proto-template-ws"
+    ws.mkdir(mode=0o700)
+    ws_mount = ["-v", f"{ws}:/workspace:ro,Z"]
+    (ws / "dying_target.py").write_bytes(DYING_TARGET.encode("utf-8"))
+    (ws / "no_hook.py").write_bytes(NO_HOOK_CAMPAIGN.encode("utf-8"))
+    # The template's whole case space takes a few seconds on a fast host. A copy paced at most 50 cases
+    # a second, as an operator would adapt the template, outlasts the budget and the SIGTERM check on any host.
+    template_text = (ROOT / "examples/qa/protocol/campaign_template.py").read_text(encoding="utf-8")
+    anchor = '"receive_data_after_fuzz": True,'
+    require(anchor in template_text, "campaign_template.py no longer sets receive_data_after_fuzz")
+    paced = template_text.replace(anchor, anchor + '\n    "sleep_time": 0.02,', 1)
+    (ws / "paced_campaign.py").write_bytes(paced.encode("utf-8"))
+    # A script whose cases outlast every stop grace: 20 seconds of sleep_time after each case.
+    slow = template_text.replace(anchor, anchor + '\n    "sleep_time": 20,', 1)
+    (ws / "slow_campaign.py").write_bytes(slow.encode("utf-8"))
+
+    # 18. With no case limit, the campaign runs to its time budget, which is its planned end.
+    bud_out, _bud_rep, _ = _run_case(
+        "protocol-template-budget",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        [
+            "run", "--campaign", "paced_campaign.py", "--target-script", stand_in, "--max-cases", "0",
+            "--timeout", "12", "--db-pass-cases", "50",
+            "--heartbeat-file", "/hb/budget.jsonl", "--heartbeat-interval", "1",
+        ],
+        expect_exit=0,
+    )
+    bud = json.loads((bud_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(bud["stop_reason"] == "completed" and bud["budget_reached"] is True,
+            f"template budget run: stop_reason={bud['stop_reason']} budget_reached={bud.get('budget_reached')}")
+    require(bud["test_case_count"] > 0 and bud["failure_count"] >= 1,
+            f"template budget run: {bud['test_case_count']} cases, {bud['failure_count']} failures")
+    require(bud["db_file"] == "run-boofuzz.db" and bud["exhausted"] is False,
+            f"template budget run: db_file={bud['db_file']!r} exhausted={bud['exhausted']}")
+    require(len(bud["failing_cases"]) == len(bud["failing_case_ids"])
+            and all(":[" in item["name"] for item in bud["failing_cases"]),
+            f"template budget run: failing_cases {bud['failing_cases'][:3]}")
+    bud_hb = _heartbeats(hb_dir / "budget.jsonl")
+    require(bud_hb and bud_hb[0]["state"] == "starting", "template budget run: no starting heartbeat")
+    require(bud_hb[-1]["state"] == "completed" and bud_hb[-1].get("budget_reached") is True,
+            f"template budget run: final heartbeat {bud_hb[-1] if bud_hb else None}")
+    bud_bug = _planted_protocol_bug(_protocol_findings(bud_out, bud), "template budget run")
+    summary["protocol_template_budget"] = {
+        "test_case_count": bud["test_case_count"],
+        "failure_count": bud["failure_count"],
+        "finding_count": bud["finding_count"],
+        "last_case_index": bud["last_case_index"],
+        "duration_seconds": bud["duration_seconds"],
+    }
+
+    # 19. SIGTERM in the middle of the template campaign: SPT's session stops after the case in flight.
+    tsig_job = f"qa-protocol-template-sigterm-{uuid.uuid4().hex[:10]}"
+    tsig_out = out_root / "protocol-template-sigterm"
+    tsig_out.mkdir(mode=0o700)
+    tname = f"spt-ptsigterm-{uuid.uuid4().hex[:8]}"
+    print("Checking protocol-template-sigterm", flush=True)
+    tsig_cmd = _base_cmd(engine, image, [*ws_mount, *hb_mount, "-v", f"{tsig_out}:/artifacts:rw,Z"], tsig_job)
+    tsig_cmd.insert(2, f"--name={tname}")
+    tsig_cmd.extend([
+        "run", "--campaign", "paced_campaign.py", "--target-script", stand_in, "--max-cases", "0", "--timeout", "300",
+        "--heartbeat-file", "/hb/sigterm.jsonl", "--heartbeat-interval", "0.5",
+    ])
+    tproc = subprocess.Popen(tsig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + 60.0
+    seen = 0
+    while time.monotonic() < deadline and tproc.poll() is None and seen < 20:
+        for beat in _heartbeats(hb_dir / "sigterm.jsonl"):
+            seen = max(seen, int(beat.get("test_case_count", 0)))
+        time.sleep(0.25)
+    require(seen >= 20, f"template SIGTERM case saw only {seen} cases before the stop")
+    subprocess.run([engine, "kill", "--signal", "TERM", tname], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _tout, terr = tproc.communicate(timeout=30)
+    require(tproc.returncode == 0,
+            f"protocol-template-sigterm exited {tproc.returncode}; stderr={terr.decode('utf-8', 'replace')[:400]}")
+    tsig = json.loads((tsig_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(tsig["stop_reason"] == "cancelled" and tsig["budget_reached"] is False,
+            f"template SIGTERM: stop_reason={tsig['stop_reason']}")
+    require(tsig["test_case_count"] >= seen, f"template SIGTERM: {tsig['test_case_count']} cases, saw {seen}")
+    tsum = json.loads((tsig_out / "results/protocol-fuzzing/raw/boofuzz-results/campaign-summary.json").read_bytes())
+    require(tsum["stopped_early"] is True and tsum["status"] == "ok", f"template SIGTERM summary: {tsum}")
+    require(_heartbeats(hb_dir / "sigterm.jsonl")[-1]["state"] == "cancelled", "template SIGTERM: no final heartbeat")
+    verify_artifacts(tsig_out, tsig_job)
+    summary["protocol_template_sigterm"] = {"test_case_count": tsig["test_case_count"]}
+
+    # 20. A target that dies mid-campaign: at the budget the session still stops in time, and the record
+    # says the target no longer accepted connections (there is no liveness check yet).
+    die_out, die_rep, _ = _run_case(
+        "protocol-template-dead-target",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        ["run", "--campaign", template, "--target-script", "dying_target.py", "--max-cases", "0", "--timeout", "10",
+         "--heartbeat-file", "/hb/dead.jsonl"],
+        expect_exit=0,
+    )
+    die = json.loads((die_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(die["stop_reason"] == "completed" and die["budget_reached"] is True and die["test_case_count"] > 0,
+            f"dead-target run: {die['stop_reason']}, {die['test_case_count']} cases")
+    require(die["duration_seconds"] < 10 + 8, f"dead-target run took {die['duration_seconds']}s")
+    require(die["target_unreachable"] is True and 0 < die["connect_retries"] < 1000,
+            f"dead-target run: target_unreachable={die['target_unreachable']} retries={die['connect_retries']}")
+    # The next failed connect must end the run at the stop. A forced stop, or thousands of retries, means
+    # the session kept retrying until it was interrupted.
+    require(die["forced_stop"] is False, "dead-target run: the stop had to be forced while the target was down")
+    require(_heartbeats(hb_dir / "dead.jsonl")[-1].get("target_unreachable") is True,
+            "dead-target run: the final heartbeat does not report the unreachable target")
+    require(die_rep.get("target_unreachable") is True and "target unreachable" in die_rep.get("message", ""),
+            f"dead-target run: the job report does not say the target was unreachable: {die_rep.get('message')}")
+    _dead_target_records(die_out, _protocol_findings(die_out, die), "target-unreachable", "dead-target run")
+    summary["protocol_template_dead_target"] = {"test_case_count": die["test_case_count"],
+                                                "duration_seconds": die["duration_seconds"],
+                                                "connect_retries": die["connect_retries"]}
+
+    # 21. A case that outlasts the stop grace (20 s of sleep_time) at the end of the budget: the session
+    # child interrupts it and still writes its summary, so the budget end is not a kill.
+    slow_out, _slow_rep, _ = _run_case(
+        "protocol-slow-budget",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        ["run", "--campaign", "slow_campaign.py", "--target-script", stand_in, "--max-cases", "0", "--timeout", "8",
+         "--heartbeat-file", "/hb/slow-budget.jsonl"],
+        expect_exit=0,
+    )
+    slow_rec = json.loads((slow_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    slow_sum = json.loads((slow_out / "results/protocol-fuzzing/raw/boofuzz-results/campaign-summary.json").read_bytes())
+    require(slow_rec["stop_reason"] == "completed" and slow_rec["budget_reached"] is True
+            and slow_rec["forced_stop"] is True and slow_rec["test_case_count"] >= 1,
+            f"slow budget run: {slow_rec}")
+    require(slow_sum["stopped_early"] is True and slow_sum["status"] == "ok", f"slow budget summary: {slow_sum}")
+    require(slow_rec["duration_seconds"] < 8 + 8, f"slow budget run took {slow_rec['duration_seconds']}s")
+    summary["protocol_slow_budget"] = {"test_case_count": slow_rec["test_case_count"],
+                                       "duration_seconds": slow_rec["duration_seconds"]}
+
+    # 22. SIGTERM while such a case is in flight: the job still ends as cancelled with SPT's summary.
+    ssig_job = f"qa-protocol-slow-sigterm-{uuid.uuid4().hex[:10]}"
+    ssig_out = out_root / "protocol-slow-sigterm"
+    ssig_out.mkdir(mode=0o700)
+    sname = f"spt-pslowterm-{uuid.uuid4().hex[:8]}"
+    print("Checking protocol-slow-sigterm", flush=True)
+    ssig_cmd = _base_cmd(engine, image, [*ws_mount, *hb_mount, "-v", f"{ssig_out}:/artifacts:rw,Z"], ssig_job)
+    ssig_cmd.insert(2, f"--name={sname}")
+    ssig_cmd.extend([
+        "run", "--campaign", "slow_campaign.py", "--target-script", stand_in, "--max-cases", "0", "--timeout", "300",
+        "--heartbeat-file", "/hb/slow-sigterm.jsonl", "--heartbeat-interval", "0.5",
+    ])
+    sproc = subprocess.Popen(ssig_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Wait until the session child has started fuzzing, not only until the job is running.
+    slow_log = ssig_out / "results/protocol-fuzzing/raw/boofuzz.log"
+    deadline = time.monotonic() + 60.0
+    fuzzing = False
+    while time.monotonic() < deadline and sproc.poll() is None and not fuzzing:
+        try:
+            fuzzing = "--- fuzzing from case" in slow_log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+        time.sleep(0.25)
+    require(fuzzing, "slow SIGTERM: the session child never started fuzzing")
+    time.sleep(2.0)  # the first case has sent its messages and is in its 20 s sleep
+    stop_sent = time.monotonic()
+    subprocess.run([engine, "kill", "--signal", "TERM", sname], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _sout, serr = sproc.communicate(timeout=30)
+    stop_seconds = round(time.monotonic() - stop_sent, 2)
+    require(sproc.returncode == 0,
+            f"protocol-slow-sigterm exited {sproc.returncode}; stderr={serr.decode('utf-8', 'replace')[:400]}")
+    ssig = json.loads((ssig_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    ssum_path = ssig_out / "results/protocol-fuzzing/raw/boofuzz-results/campaign-summary.json"
+    require(ssum_path.is_file(), "slow SIGTERM: the session child was killed before it wrote its summary")
+    ssum = json.loads(ssum_path.read_bytes())
+    require(ssig["stop_reason"] == "cancelled" and ssum["stopped_early"] is True and ssum["forced_stop"] is True,
+            f"slow SIGTERM: stop_reason={ssig['stop_reason']} summary={ssum}")
+    require(ssig["test_case_count"] >= 1, f"slow SIGTERM: {ssig['test_case_count']} cases")
+    require(_heartbeats(hb_dir / "slow-sigterm.jsonl")[-1]["state"] == "cancelled", "slow SIGTERM: no final heartbeat")
+    verify_artifacts(ssig_out, ssig_job)
+    summary["protocol_slow_sigterm"] = {"test_case_count": ssig["test_case_count"], "stop_seconds": stop_seconds}
+
+    # 23. A script without define_campaign is refused, with a final heartbeat that names the error.
+    _nh_out, nh_rep, _ = _run_case(
+        "protocol-no-hook",
+        engine,
+        image,
+        out_root,
+        [*ws_mount, *hb_mount],
+        ["run", "--campaign", "no_hook.py", "--target-script", stand_in,
+         "--heartbeat-file", "/hb/nohook.jsonl"],
+        expect_exit=1,
+    )
+    require(nh_rep.get("error_code") == "CAMPAIGN_HOOK_MISSING", f"expected CAMPAIGN_HOOK_MISSING, got {nh_rep}")
+    nh_hb = _heartbeats(hb_dir / "nohook.jsonl")
+    require(nh_hb and nh_hb[-1]["state"] == "error" and nh_hb[-1].get("error_code") == "CAMPAIGN_HOOK_MISSING",
+            "no-hook run: final heartbeat does not name the error")
+
+    # 24. A chain of resumed jobs past the end of the campaign: the template runs out of cases, and each
+    # later --resume ends as completed with 0 cases and exhausted: true, not as an error.
+    ex_state = work / "proto-exhausted-state"
+    ex_state.mkdir(mode=0o700)
+    ex_mounts = [*hb_mount, "-v", f"{ex_state}:/state:rw,Z"]
+    ex_args = ["run", "--campaign", template, "--target-script", stand_in, "--max-cases", "0", "--timeout", "150",
+               "--state-dir", "/state", "--resume", "--db-pass-cases", "50"]
+    ex_out, _ex_rep, _ = _run_case("protocol-template-exhausted", engine, image, out_root, ex_mounts,
+                                   [*ex_args, "--heartbeat-file", "/hb/exhausted-1.jsonl"], expect_exit=0, timeout=240)
+    ex1 = json.loads((ex_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(ex1["stop_reason"] == "completed" and ex1["exhausted"] is True and ex1["budget_reached"] is False,
+            f"exhausted run 1: stop_reason={ex1['stop_reason']} exhausted={ex1['exhausted']} "
+            f"budget_reached={ex1['budget_reached']}")
+    ex_state_1 = json.loads((ex_state / "protocol-state.json").read_bytes())
+    require(ex_state_1.get("exhausted") is True, f"exhausted run 1: state {ex_state_1}")
+    # The planted bug fails in several cases, some with a second changed field: one finding, the same one
+    # (by fingerprint) as in the budget run, which ran another script file and fewer cases.
+    ex_bug = _planted_protocol_bug(_protocol_findings(ex_out, ex1), "exhausted run 1")
+    require(ex_bug["occurrences"] >= 2 and ex_bug["partial_fingerprints"] == bud_bug["partial_fingerprints"],
+            f"exhausted run 1: planted-bug finding {ex_bug}, budget run {bud_bug}")
+    chain = []
+    for run in (2, 3):
+        run_out, run_rep, _ = _run_case(f"protocol-template-exhausted-resume{run}", engine, image, out_root, ex_mounts,
+                                        [*ex_args, "--heartbeat-file", f"/hb/exhausted-{run}.jsonl"], expect_exit=0)
+        rec = json.loads((run_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+        require(run_rep["status"] == "success" and rec["stop_reason"] == "completed" and rec["resumed"] is True
+                and rec["exhausted"] is True and rec["test_case_count"] == 0,
+                f"exhausted resume {run}: {run_rep.get('message')} record={rec}")
+        require(rec["last_case_index"] == ex1["last_case_index"],
+                f"exhausted resume {run}: last_case_index {rec['last_case_index']} != {ex1['last_case_index']}")
+        final = _heartbeats(hb_dir / f"exhausted-{run}.jsonl")[-1]
+        require(final["state"] == "completed" and final.get("exhausted") is True,
+                f"exhausted resume {run}: final heartbeat {final}")
+        chain.append(rec["test_case_count"])
+    summary["protocol_template_exhausted"] = {"test_case_count": ex1["test_case_count"],
+                                              "last_case_index": ex1["last_case_index"],
+                                              "duration_seconds": ex1["duration_seconds"],
+                                              "resume_case_counts": chain}
+
+    # 25. The first job of a chain sees the planted bug with one changed field, the second only with two:
+    # both report it as the same finding.
+    pair_state = work / "proto-pair-state"
+    pair_state.mkdir(mode=0o700)
+    pair_mounts = ["-v", f"{pair_state}:/state:rw,Z"]
+    pair_bugs = []
+    for run, max_cases in ((1, "2000"), (2, "0")):
+        run_out, _run_rep, _ = _run_case(
+            f"protocol-template-chain{run}", engine, image, out_root, pair_mounts,
+            ["run", "--campaign", template, "--target-script", stand_in, "--max-cases", max_cases, "--timeout", "150",
+             "--state-dir", "/state", "--resume", "--db-pass-cases", "50"], expect_exit=0, timeout=240)
+        rec = json.loads((run_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+        require(rec["resumed"] is (run == 2), f"chain run {run}: resumed={rec['resumed']}")
+        pair_bugs.append(_planted_protocol_bug(_protocol_findings(run_out, rec), f"chain run {run}"))
+    one, two = pair_bugs
+    require(one["cases_with_other_fields"] == 0 and two["cases_with_other_fields"] == two["occurrences"],
+            f"chain: the second job did not see the bug with several changed fields only: {one} {two}")
+    require(one["partial_fingerprints"] == two["partial_fingerprints"],
+            f"chain: the planted bug changed its fingerprint: {one} {two}")
+    summary["protocol_template_chain"] = {"occurrences": [bug["occurrences"] for bug in pair_bugs]}
+    qualify_protocol_records(engine, image, work, out_root, ws_mount, stand_in, summary)
+    qualify_protocol_record_overhead(engine, image, out_root, ws, ws_mount, stand_in, template_text, summary)
+
+
+def qualify_protocol_records(engine: str, image: str, work: Path, out_root: Path, ws_mount: list[str], stand_in: str,
+                             summary: dict) -> None:
+    """Kill a campaign, damage the end of its records, and resume it."""
+    state = work / "proto-kill-state"
+    state.mkdir(mode=0o700)
+    mounts = [*ws_mount, "-v", f"{state}:/state:rw,Z"]
+    base_args = ["run", "--campaign", "paced_campaign.py", "--target-script", stand_in, "--timeout", "60",
+                 "--state-dir", "/state", "--resume"]
+    state_file = state / "protocol-state.json"
+
+    # 26. SIGKILL to the whole container once the state names a failure.
+    name, left = _kill_protocol_job(engine, image, out_root, "protocol-kill", mounts, [*base_args, "--max-cases", "0"],
+                                    state_file, lambda job: job["failure_count"] >= 1)
+    failures = left["job"]["failure_count"]
+
+    # 27. The last record is cut short. The resume reports what the killed job found, and goes on after it.
+    newest = max((state / "segments").glob("seg-*/part-*.spr"))
+    os.truncate(newest, newest.stat().st_size - 5)
+    res_out, res_rep, _ = _run_case("protocol-kill-resume", engine, image, out_root, mounts,
+                                    [*base_args, "--max-cases", "100"], expect_exit=0)
+    res = json.loads((res_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    findings = _protocol_findings(res_out, res)
+    require(len(res["carried_over"]) == 1, f"kill resume: carried_over {res['carried_over']}")
+    carried = res["carried_over"][0]
+    require(carried["job_id"] == name and carried["reason"] == "killed" and carried["torn_bytes"] > 0
+            and carried["failure_count"] >= failures, f"kill resume: {carried}, {failures} failures seen before the kill")
+    require(res["resumed"] is True and res["index_start"] >= left["last_case_index"] and res["test_case_count"] == 100,
+            f"kill resume: index_start {res['index_start']}, the last checkpoint {left['last_case_index']}")
+    require("earlier job(s)" in res_rep["message"], f"kill resume: message {res_rep['message']!r}")
+    theirs = [f for f in findings if f.get("carried_from") == {"job_id": name, "reason": "killed"}]
+    bug = _planted_protocol_bug(theirs, "kill resume")
+    require(bug["id"].endswith("-from-killed-job"), f"kill resume: finding ID {bug['id']}")
+
+    # 28. The bytes of the failing case are in this job's own artifacts, from a clean start on.
+    _planted_bug_records(res_out, bug, "kill resume")
+    require(b"ERR INTERNAL" not in (res_out / "logs/protocol-fuzzing.log").read_bytes(),
+            "kill resume: the job log quotes what the target sent")
+    after = json.loads(state_file.read_bytes())
+    require(after["last_stop_reason"] == "completed" and after["unreported"] == [] and after["run_count"] == 1,
+            f"kill resume: state {after['last_stop_reason']} {after['unreported']} {after['run_count']}")
+
+    # 29. Another campaign's state is refused. A state from before the traffic records is taken over.
+    _bad_out, bad_rep, _ = _run_case("protocol-other-identity", engine, image, out_root, mounts,
+                                     [*base_args, "--max-cases", "5", "--mode", "clean"], expect_exit=1)
+    require(bad_rep.get("error_code") == "RESUME_MISMATCH" and "mode was 'fault' and is now 'clean'" in bad_rep["message"],
+            f"other identity: {bad_rep.get('error_code')} {bad_rep['message']!r}")
+    require(json.loads(state_file.read_bytes()) == after, "other identity: the refused job changed the state")
+    old_state = work / "proto-old-state"
+    old_state.mkdir(mode=0o700)
+    kept = ("schema_version", "protocol", "mode", "script_sha256", "last_case_index", "run_count", "last_job_id",
+            "last_stop_reason", "exhausted", "known_failures", "known_failures_dropped", "updated_at")
+    (old_state / "protocol-state.json").write_text(json.dumps({key: after[key] for key in kept}), encoding="utf-8")
+    old_out, _old_rep, _ = _run_case("protocol-old-state", engine, image, out_root,
+                                     [*ws_mount, "-v", f"{old_state}:/state:rw,Z"],
+                                     [*base_args, "--max-cases", "5"], expect_exit=0)
+    old = json.loads((old_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    require(old["state_upgraded"] is True and old["index_start"] == after["last_case_index"] + 1,
+            f"old state: upgraded={old['state_upgraded']} index_start={old['index_start']}")
+
+    # 30. A job that is killed after its target stopped accepting: the next one, whose target is well, reports it.
+    dead_state = work / "proto-dead-state"
+    dead_state.mkdir(mode=0o700)
+    dead_mounts = [*ws_mount, "-v", f"{dead_state}:/state:rw,Z"]
+    dead_args = ["run", "--campaign", "paced_campaign.py", "--timeout", "60", "--state-dir", "/state", "--resume"]
+    dead_name, _left = _kill_protocol_job(
+        engine, image, out_root, "protocol-dead-kill", dead_mounts,
+        [*dead_args, "--target-script", "dying_target.py", "--max-cases", "0"], dead_state / "protocol-state.json",
+        lambda job: job["target_lost"] is not None)
+    well_out, _well_rep, _ = _run_case("protocol-dead-resume", engine, image, out_root, dead_mounts,
+                                       [*dead_args, "--target-script", stand_in, "--max-cases", "5"], expect_exit=0)
+    well = json.loads((well_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+    gone = _dead_target_records(well_out, _protocol_findings(well_out, well), "target-unreachable-from-killed-job",
+                                "dead-target resume")
+    require(gone["carried_from"] == {"job_id": dead_name, "reason": "killed"} and well["target_unreachable"] is False
+            and [item["target_unreachable"] for item in well["carried_over"]] == [True],
+            f"dead-target resume: {gone['carried_from']}, {well['carried_over']}")
+    require(well["index_start"] == gone["last_case"]["index"] + 1,
+            f"dead-target resume: starts at {well['index_start']} after case {gone['last_case']['index']}")
+    summary["protocol_records"] = {"carried_failures": carried["failure_count"], "torn_bytes": carried["torn_bytes"],
+                                   "resumed_at": res["index_start"], "state_lock": res["state_lock"],
+                                   "dead_target_case": gone["last_case"]["index"]}
+
+
+def qualify_protocol_record_overhead(engine: str, image: str, out_root: Path, ws: Path, ws_mount: list[str], stand_in: str,
+                                     template_text: str, summary: dict) -> None:
+    """31. What recording costs on the stand-in target. Reported, not a condition: a shared host is too noisy.
+
+    Timed in the session, around the cases alone: the start of the container and the reports would drown it.
+    """
+    check = "    session.register_post_test_case_callback(check_reply)\n"
+    require(check in template_text, "campaign_template.py no longer registers check_reply")
+    # Without the check no case fails, so boofuzz neither pauses nor skips.
+    (ws / "fast_campaign.py").write_bytes(template_text.replace(check, "", 1).encode("utf-8"))
+    seconds: dict[str, list[float]] = {"on": [], "off": []}
+    cases = written = 0
+    for run in range(1, 4):
+        for record in ("on", "off") if run % 2 else ("off", "on"):
+            out, _rep, _ = _run_case(
+                f"protocol-record-{record}{run}", engine, image, out_root, ws_mount,
+                ["run", "--campaign", "fast_campaign.py", "--target-script", stand_in, "--max-cases", "6000",
+                 "--timeout", "150", "--db-pass-cases", "50", "--record", record], expect_exit=0, timeout=240)
+            rec = json.loads((out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
+            require(rec["test_case_count"] == 6000 and rec["failure_count"] == 0
+                    and (rec["recording"]["records"] > 6000) is (record == "on"),
+                    f"record {record}: {rec['test_case_count']} cases, {rec['recording']}")
+            cases = rec["test_case_count"]
+            written = max(written, rec["recording"]["bytes"])
+            seconds[record].append(rec["fuzzing_seconds"])
+    on, off = (statistics.median(seconds[record]) for record in ("on", "off"))
+    summary["protocol_record_overhead"] = {
+        "cases": cases, "seconds_on": seconds["on"], "seconds_off": seconds["off"],
+        "cases_per_second_on": round(cases / on, 1), "cases_per_second_off": round(cases / off, 1),
+        "microseconds_per_case": round((on - off) / cases * 1e6, 1), "bytes_per_case": round(written / cases, 1),
+    }
+
+
+TARGET_LABEL = "spt.qa-target.job"
+
+
+def _docker(*args: str) -> str:
+    return subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=True).stdout.strip()
+
+
+class _TargetJobs:
+    """Jobs with a target container, started with the host command as a person would start them."""
+
+    def __init__(self, image: str, work: Path, out_root: Path) -> None:
+        self.image, self.out_root, self.ws = image, out_root, work / "proto-target-ws"
+        self.ids: list[str] = []
+        # The engine itself says what it makes. It keeps only its last events, so this has to run all the time.
+        self._said = work / "proto-target-events"
+        with self._said.open("wb") as said:
+            self.events = subprocess.Popen(
+                ["docker", "events", "--filter", "type=container", "--filter", "type=volume", "--filter", "event=create", "--filter",
+                 "event=mount", "--format", "{{json .}}"], stdin=subprocess.DEVNULL, stdout=said)
+        self.ws.mkdir(mode=0o700)
+        (self.ws / "target.py").write_bytes(CONTAINER_TARGET.encode("utf-8"))
+        # The key of the TLS targets is made for this run and deleted with it.
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=target", "-keyout", str(self.ws / "key.pem"),
+                        "-out", str(self.ws / "cert.pem")], stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
+
+    def line(self, *options: str) -> list[str]:
+        return ["docker", "run", "-d", "--restart", "always", "-p", "9000:9000", "-v", f"{self.ws}:/ws:ro", "-v", "/scratch",
+                "-u", f"{os.getuid()}:{os.getgid()}", *options, "--entrypoint", "/opt/spt/venv/bin/python", self.image, "-u", "/ws/target.py"]
+
+    def campaign(self, name: str, messages: list[list[str]], pause: float = 0, recv_timeout: float = 2,
+                 checks: list[dict] | None = None) -> str:
+        """A campaign that sends the named lines, one for each case."""
+        (self.ws / f"{name}.py").write_bytes(f"""from boofuzz import s_get, s_group, s_initialize, s_static
+SESSION_OPTIONS = {{"receive_data_after_fuzz": True, "sleep_time": {pause}}}
+CONNECTION_OPTIONS = {{"send_timeout": 2.0, "recv_timeout": {recv_timeout}}}
+STATE_CHECKS = {checks or []!r}
+
+
+def define_campaign(session, ctx):
+    for number, lines in enumerate({messages!r}, 1):
+        s_initialize(f"m{{number}}")
+        s_group("line", values=["", *lines])  # boofuzz does not send the first value as a case
+        s_static("\\r\\n")
+        session.connect(s_get(f"m{{number}}"))
+""".encode())
+        return f"{name}.py"
+
+    def start(self, name: str, campaign: str, *options: str, line: list[str] | None = None) -> tuple[subprocess.Popen, Path]:
+        return self._start(name, ["run", "--workspace", str(self.ws), "--campaign", campaign, "--port", "9000", "--max-cases", "0",
+                                  "--timeout", "60", *options], line)
+
+    def replay(self, name: str, source: tuple[subprocess.Popen, Path], *options: str, line: list[str] | None = None) -> tuple[subprocess.Popen, Path]:
+        """Replay the findings of a job that has ended."""
+        return self._start(name, ["replay", "--from-job", str(source[1]), "--settle-seconds", "2", *options], line)
+
+    def _start(self, name: str, command: list[str], line: list[str] | None) -> tuple[subprocess.Popen, Path]:
+        print(f"Checking {name}", flush=True)
+        out, job_id = self.out_root / name, f"qa-{name}-{uuid.uuid4().hex[:10]}"  # the host command makes the directory
+        self.ids.append(job_id)
+        words = [sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *command, "--fuzzer-image", self.image, "--artifacts-dir", str(out),
+                 "--", *(line or self.line())]
+        proc = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.ws,
+                                env={**os.environ, "JOB_ID": job_id})
+        return proc, out
+
+    def end(self, started: tuple[subprocess.Popen, Path], expect_exit: int = 0) -> tuple[dict, dict, list[dict]]:
+        """(job report, target_container, findings) of a job, after the checks that hold for each."""
+        proc, out = started
+        said = proc.communicate(timeout=240)[0].decode("utf-8", "replace")
+        require(proc.returncode == expect_exit, f"{out.name} exited {proc.returncode}, expected {expect_exit}: {said[-600:]}" + _job_evidence(out))
+        report = json.loads((out / "job-report.json").read_bytes())
+        verify_artifacts(out, report["job_id"])
+        require(not out.with_name(out.name + ".target").exists(), f"{out.name}: the private directory is left")
+        record = out / "results/protocol-fuzzing/normalized/protocol-campaign.json"
+        if record.is_file():
+            findings = _protocol_findings(out, json.loads(record.read_bytes()))
+        else:
+            findings = json.loads((out / "results/protocol-fuzzing/tool-result.json").read_bytes())["findings"]
+        return report, report["target_container"], findings
+
+    def nothing_left(self, *kept: str) -> int:
+        """Nothing that the engine made for these jobs is still there. Returns how many containers it made."""
+        events = [json.loads(line) for line in self._said.read_text(encoding="utf-8").splitlines()]
+        actors = {kind: [item["Actor"] for item in events if (item["Type"], item["Action"]) == kind]
+                  for kind in (("container", "create"), ("volume", "mount"))}
+        made = {item["ID"]: item["Attributes"]["name"] for item in actors["container", "create"]
+                if item["Attributes"].get(TARGET_LABEL) in self.ids}
+        volumes = {item["ID"] for item in actors["volume", "mount"] if item["Attributes"]["container"] in made} - set(kept)
+        left = [name for ident, name in made.items() if ident in _docker("ps", "-aq", "--no-trunc").split()]
+        left += sorted(volumes & set(_docker("volume", "ls", "-q").split()))
+        left += [name for name in _docker("network", "ls", "--format", "{{.Name}}").split() if name.startswith("spt-qa-")]
+        require(bool(made) and bool(volumes) and left == [], f"left of {len(made)} containers and {len(volumes)} volumes: {left}")
+        return len(made)
+
+
+def _crash_records(out: Path, findings: list[dict], start: str = "clean") -> int:
+    """Each crash in the records: the message that caused it is the last one of a segment that is there from its start."""
+    folder = out / "results/protocol-fuzzing/raw/segments"
+    for finding in findings:
+        evidence, index = finding["evidence"], finding["first_case"]["index"]
+        segment = [item for path in sorted((folder / f"seg-{evidence['segment']:06d}").glob("part-*.spr")) for item in _read_spr(path)]
+        sent = [(item["case"], item["body"]) for item in segment if item["kind"] == SPR_SEND]
+        first, last = evidence["records"]
+        require(evidence["clean_start"] == start and evidence["sequence"] == "complete" and evidence["sequence_from"] == 1
+                and [item["seq"] for item in segment] == list(range(1, len(segment) + 1)), f"{out.name}: not whole: {evidence}")
+        require(finding["rule_id"] == "target-died-sigabrt" and finding["attribution"]["basis"] == "in_flight"
+                and sent[-1] == (index, b"ABORT\r\n") and [body for _, body in sent].count(b"ABORT\r\n") == 1
+                and SPR_TARGET_END in {item["kind"] for item in segment[first - 1:last]},
+                f"{out.name}: {finding['id']} is not the crash: {finding['attribution']}, {sent[-3:]}")
+        copy = [item["body"] for item in _read_spr(folder / "cases.spr") if item["kind"] == SPR_SEND and item["case"] == index]
+        require(copy == [b"ABORT\r\n"], f"{out.name}: cases.spr does not have case {index}")
+    return len(findings)
+
+
+def qualify_protocol_target(image: str, work: Path, out_root: Path, summary: dict) -> None:
+    """The target in a container of its own, which the host command starts and replaces."""
+    jobs = _TargetJobs(image, work, out_root)
+    own = uuid.uuid4().hex[:10]
+    # What another job on this engine could have. None of it may change.
+    others = [_docker("run", "-d", "--name", f"qa-other-{own}", "-v", f"qa-other-{own}:/data", "--entrypoint", "sleep", image, "infinity")]
+    _docker("network", "create", f"qa-other-{own}")
+    (work / "proto-target-data").mkdir(mode=0o700)
+    try:
+        before = _docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.State.Running}}", *others)
+        _target_checks(jobs, work, own, summary)
+        with concurrent.futures.ThreadPoolExecutor(2) as both:
+            summary["protocol_target"]["transports"] = list(both.map(lambda net: _transport_checks(jobs, net), ("udp", "tls")))
+        require(_docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.State.Running}}", *others) == before, "another container changed")
+        require(f"qa-other-{own}" in _docker("volume", "ls", "-q").split()
+                and f"qa-other-{own}" in _docker("network", "ls", "--format", "{{.Name}}").split(), "a volume or network of another job is gone")
+        summary["protocol_target"]["containers"] = jobs.nothing_left(f"qa-named-{own}")
+    finally:
+        jobs.events.terminate()
+        jobs.events.wait()
+        subprocess.run(["docker", "rm", "-f", "-v", *others, f"qa-copy-{own}"], capture_output=True, timeout=120, check=False)
+        subprocess.run(["docker", "image", "rm", f"qa-copy-{own}"], capture_output=True, timeout=120, check=False)
+        subprocess.run(["docker", "volume", "rm", f"qa-other-{own}", f"qa-named-{own}"], capture_output=True, timeout=120, check=False)
+        subprocess.run(["docker", "network", "rm", f"qa-other-{own}"], capture_output=True, timeout=120, check=False)
+
+
+def _transport_checks(jobs: _TargetJobs, net: str) -> dict:
+    """36. The same over UDP and inside TLS: ends, hangs, values that are given up, and replays against new targets."""
+    def line(mode: str = "") -> list[str]:
+        # No core dumps, as in 32.
+        return jobs.line("-e", f"NET={net}", "-e", f"MODE={mode}", "--ulimit", "core=1")
+
+    def start(name: str, campaign: str, *options: str, target: list[str] | None = None) -> tuple[subprocess.Popen, Path]:
+        return jobs.start(f"protocol-{net}-{name}", campaign, "--transport", net, *options, line=target or line())
+
+    hang = jobs.campaign("hang", [["PING"] + ["HANG"] * 30], recv_timeout=0.3)
+    other = "tcp" if net == "udp" else "udp"
+    running = {
+        "crash": start("crash", jobs.campaign("crash-three", [["PING", "ABORT", "PONG"]] * 3)),
+        "again": start("again", jobs.campaign("again", [["PING", "ABORT", "PING"], ["ARM", "PING", "FIRE", "PING"]])),
+        "hang": start("hang", hang, "--target-silence-seconds", "3"),
+        "verbs": start("verbs", "verbs.py", "--target-silence-seconds", "3"),
+        # A target that speaks something else is refused, and the message says what may be meant.
+        "wrong": start("wrong", hang, "--target-ready-seconds", "3", target=jobs.line("-e", f"NET={other}")),
+    }
+    flag = {"name": "stored-flag", "setup": [b"SET flag ready\r\n"], "ask": [b"GET flag\r\n"], "expect": b"ready"}
+    states = {"spoil": ("target-state-changed-stored-flag", 11, 15)}
+    running["spoil"] = start("spoil", jobs.campaign("spoil-soon", [["PING"] * 10 + ["SPOIL"] + ["PING"] * 9], checks=[{**flag, "every": 5}]))
+    if net == "udp":
+        # It reads on and says nothing any more. Only a known-good request tells that from a server that drops wrong messages.
+        states["stall"] = ("target-state-silent-stored-flag", 2, 2)
+        running["stall"] = start("stall", jobs.campaign("stall", [["PING", "STALL", "PING"]], recv_timeout=0.3, checks=[{**flag, "every": 1}]))
+        # Healthy, but silent for longer than a hang needs: over UDP that is no failure. Nor is a target that never answers.
+        running["mute"] = start("mute", jobs.campaign("mute", [["PING"] + ["MUTE"] * 20], recv_timeout=0.3), "--target-silence-seconds", "3")
+        running["silent"] = start("silent", jobs.campaign("silent", [["PING"] * 21], recv_timeout=0.3), "--target-silence-seconds", "3", target=line("mute"))
+    else:
+        # Each of up to four hangs costs about 20 seconds here, because every handshake has to run out of time.
+        running["single"] = start("single", "verbs.py", "--target-silence-seconds", "3", "--timeout", "150", target=line("single"))
+    ended = {name: jobs.end(started, 1 if name == "wrong" else 0) for name, started in running.items()}
+
+    def rules(name: str) -> list[tuple[str, str]]:
+        return sorted((finding["rule_id"], finding["attribution"]["basis"]) for finding in ended[name][2])
+
+    report, target, findings = ended["crash"]
+    require(report["campaign"]["transport"] == net and report["campaign"]["test_case_count"] == 9 and target["starts"] == 4 and len(findings) == 3
+            and _crash_records(running["crash"][1], findings) == 3, f"{net} crash: {findings}, {target}")
+    report, target, findings = ended["hang"]
+    require(rules("hang") == [("target-not-answering", "silent")] and target["resets"].get("not_answering", 0) >= 2
+            and findings[0]["attribution"].get("unread_after", False) == (net == "udp"), f"{net} hang: {findings}, {target}")
+    # A server that can no longer finish a handshake gets fewer connections until it is replaced, so it can take a hang more to be sure.
+    for name, most in (("verbs", 2),) if net == "udp" else (("verbs", 2), ("single", 4)):
+        report, target, findings = ended[name]
+        (given,), (finding,), hangs = report["campaign"]["given_up"], findings, target["starts"] - 1
+        require((given["field"], given["value"]) == ("cmd.verb", 1) and 2 <= given["hangs"] <= hangs <= most and report["campaign"]["exhausted"]
+                and finding["rule_id"] == "target-not-answering" and finding["occurrences"] == hangs, f"{net} {name}: {given}, {finding}, {target}")
+    report, target, _ = ended["wrong"]
+    require(report["error_code"] == "TARGET_START_FAILED" and "--transport" in report["message"] and target["starts"] == 1, f"{net} wrong: {report['message']}")
+    for name, (rule, first, last) in states.items():
+        _report, target, findings = ended[name]
+        require([(item["rule_id"], item["attribution"]["first_case"], item["attribution"]["last_case"]) for item in findings] == [(rule, first, last)]
+                and target["resets"] == {"state_changed": 1}, f"{net} {name}: {findings}, {target}")
+    for name in ("mute", "silent") if net == "udp" else ():
+        report, target, findings = ended[name]
+        require(findings == [] and target["starts"] == 1 and report["campaign"]["failure_count"] == 0, f"{net} {name}: {findings}, {target}")
+
+    require(len(ended["again"][2]) == 2, f"{net} again: not two findings")
+    one = ["--attempts", "1"]
+    # Of the last ones, some have no such bug any more, and some do by themselves what the finding says.
+    replays = {
+        "again": ("again", "", [], [("target-died-sigabrt", "reproduced", "case", 3), ("target-died-sigabrt", "reproduced", "sequence", 3)]),
+        "fixed": ("again", "fixed", one, [("target-died-sigabrt", "not_reproduced", "", 0)] * 2),
+        "dies": ("again", "dies", one, [("target-died-sigabrt", "not_replayable", "", 1)] * 2),
+        "spoil": ("spoil", "", one, [("target-state-changed-stored-flag", "reproduced", "case", 1)]),
+        "hang": ("hang", "", one, [("target-not-answering", "reproduced", "case", 1)]),
+        "lazy": ("hang", "lazy", one, [("target-not-answering", "not_reproduced", "", 0)]),
+        # UDP: this one hangs too, and needs no answer to show it.
+        "mute": ("hang", "mute", one, [("target-not-answering", "reproduced", "case", 1) if net == "udp" else ("target-not-answering", "not_replayable", "", 1)]),
+    }
+    if net == "udp":
+        replays["stall"] = ("stall", "", one, [("target-state-silent-stored-flag", "reproduced", "case", 1)])
+        replays["never"] = ("hang", "never", one, [("target-not-answering", "not_replayable", "", 1)])
+    else:
+        replays["single"] = ("single", "single", one, [("target-not-answering", "reproduced", "case", 1)])
+    started = {name: jobs.replay(f"protocol-{net}-replay-{name}", running[source], *options, line=line(mode)) for name, (source, mode, options, _) in replays.items()}
+    for name, job in started.items():
+        _report, target, findings = jobs.end(job)
+        result = json.loads((job[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())
+        verdicts = [(item["rule_id"], item["verdict"], item["needs"], item["reproduced"]) for item in result["results"]]
+        require(verdicts == replays[name][3] and result["transport"] == net and target["starts"] == result["attempt_count"] + result["control_count"],
+                f"{net} replay {name}: {result}, {target}")
+    return {"transport": net, "jobs": len(running), "replays": len(replays)}
+def _state_checks(jobs: _TargetJobs) -> None:
+    """Damage that no answer to a case shows, found by state checks, and what must not be taken for it."""
+    flag = {"name": "stored-flag", "setup": [b"SET flag ready\r\n"], "ask": [b"GET flag\r\n"], "expect": b"ready"}
+    spoil = jobs.campaign("spoil", [["PING"] * 20 + ["SPOIL"] + ["PING"] * 30], checks=[{**flag, "every": 10}])
+    own = jobs.campaign("own", [["SET flag other", "PING"]], checks=[flag])
+    text = (jobs.ws / own).read_text(encoding="utf-8")
+    (jobs.ws / own).write_text(text.replace('values=["", *lines]', "values=lines"), encoding="utf-8")
+    running = {
+        "spoil": jobs.start("protocol-target-state-spoil", spoil),
+        "jam": jobs.start("protocol-target-state-jam", jobs.campaign("jam", [["PING", "JAM", "PING"]], checks=[{**flag, "every": 1}])),
+        # The same campaign, against a target without the bug.
+        "sound": jobs.start("protocol-target-state-sound", spoil, line=jobs.line("-e", "MODE=fixed")),
+        # This one loses its state after some seconds, with or without cases.
+        "ages": jobs.start("protocol-target-state-ages", jobs.campaign("ages", [["PING"] * 60], pause=0.1, checks=[flag]), line=jobs.line("-e", "MODE=ages")),
+        # The campaign's own message, with nothing in it fuzzed, changes what the check asks for.
+        "own": jobs.start("protocol-target-state-own", own),
+    }
+    ended = {name: jobs.end(started, 1 if name == "own" else 0) for name, started in running.items()}
+    for name, rule, first, last in (("spoil", "target-state-changed-stored-flag", 21, 30), ("jam", "target-state-silent-stored-flag", 2, 2)):
+        report, target, findings = ended[name]
+        require([(item["rule_id"], item["confidence"], item["attribution"]["basis"], item["attribution"]["first_case"], item["attribution"]["last_case"])
+                 for item in findings] == [(rule, "medium", "since_check", first, last)] and target["resets"] == {"state_changed": 1}
+                and target["ends"] == {} and report["campaign"]["exhausted"] and report["campaign"]["state_checks"]["checks"]["stored-flag"]["found"] == 1,
+                f"state {name}: {findings}, {target}, {report['campaign'].get('state_checks')}")
+    for name in ("sound", "ages"):
+        report, target, findings = ended[name]
+        facts = report["campaign"]["state_checks"]["checks"]["stored-flag"]
+        require(findings == [] and facts["asked"] >= 1 and facts["found"] == 0 and bool(facts["given_up"]) == (name == "ages"),
+                f"state {name}: {findings}, {facts}, {target}")
+    require(ended["own"][0]["error_code"] == "STATE_CHECK_UNUSABLE" and "own message" in ended["own"][0]["message"], f"state own: {ended['own'][0]}")
+    replays = {
+        "spoil": (jobs.replay("protocol-target-replay-spoil", running["spoil"]), ("reproduced", "case", 3)),
+        "jam": (jobs.replay("protocol-target-replay-jam", running["jam"], "--attempts", "1"), ("reproduced", "case", 1)),
+        "fixed": (jobs.replay("protocol-target-replay-unspoilt", running["spoil"], "--attempts", "1", line=jobs.line("-e", "MODE=fixed")),
+                  ("not_reproduced", "", 0)),
+    }
+    for name, (started, expected) in replays.items():
+        jobs.end(started)
+        (item,) = json.loads((started[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())["results"]
+        by = item.get("damaged_by") or {}
+        require((item["verdict"], item["needs"], item["reproduced"]) == expected and by.get("index") == {"spoil": 21, "jam": 2}.get(name), f"replay {name}: {item}")
+
+
+def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> None:
+    # For step 35, which takes longest: a target whose worker process dies after more than a minute.
+    worker = jobs.start("protocol-target-worker", jobs.campaign("worker", [["PING"] * 150 + ["WORKER"] + ["PING"] * 150], pause=0.5),
+                        "--timeout", "240", line=jobs.line("-e", "MODE=worker"))
+
+    # 32. The target crashes 30 times. The campaign goes on each time, and the records have the cause. With docker run,
+    # then with Compose, whose service also has a named volume and is never started on its own. No core dumps, as below,
+    # and time for a busy host: 30 new targets once took more than a minute.
+    crash = jobs.campaign("crash", [["PING", "ABORT", "PONG"]] * 30)
+    service = {"image": jobs.image, "entrypoint": ["/opt/spt/venv/bin/python", "-u", "/ws/target.py"], "restart": "always", "ulimits": {"core": 1},
+               "user": f"{os.getuid()}:{os.getgid()}", "ports": ["9000:9000"], "depends_on": ["db"],
+               "volumes": [f"{jobs.ws}:/ws:ro", "/scratch", "named:/named"]}
+    (jobs.ws / "compose.yaml").write_text(json.dumps({
+        "services": {"app": service, "db": {"image": jobs.image}}, "volumes": {"named": {"name": f"qa-named-{own}"}}}), encoding="utf-8")
+    seen: dict[str, dict] = {}
+    for name, line, start in (("run", jobs.line("--ulimit", "core=1"), "clean"), ("compose", ["docker", "compose", "-f", "compose.yaml", "up", "-d", "app"], "unknown")):
+        started = jobs.start(f"protocol-target-{name}", crash, "--timeout", "200", line=line)
+        report, target, findings = jobs.end(started)
+        campaign = report["campaign"]
+        require(campaign["test_case_count"] == 90 and campaign["exhausted"] and campaign["failure_count"] == len(findings) == 30
+                and target["ends"] == {"target-died-sigabrt": 30} and target["starts"] == campaign["recording"]["segments"] == 31
+                and target["resets"] == {"target_died": 30} and target["stop"] == "confirmed" and not campaign["target_unreachable"],
+                f"{name}: {campaign['test_case_count']} cases, {len(findings)} findings, {target}")
+        kept, not_started = ([], []) if start == "clean" else (["volume at /named"], ["db"])
+        require(target["start_state"] == start and _crash_records(started[1], findings, start) == 30 and target["kept_data"] == kept
+                and target["services_not_started"] == not_started, f"{name}: {target}")
+        seen[name] = {"reset_seconds_mean_of_30": round(target["reset_seconds_total"] / 30, 3), "reset_seconds_max": target["reset_seconds_max"]}
+
+    # 33. At the same time: a slow start, a bad start, ends that no message explains, and how a target can stop.
+    ping = jobs.campaign("ping", [["PING"] * 40], pause=0.1)
+    running = {
+        "slow": jobs.start("protocol-target-slow", ping, "--target-reset-seconds", "1", line=jobs.line("-e", "MODE=slow")),
+        "bad": jobs.start("protocol-target-bad", ping, line=jobs.line("-e", "MODE=bad")),
+        # No core dump: while a host program reads one, the port still answers and the next case looks like the cause.
+        # The limit is 1 because the kernel ignores 0 when a program takes the dump.
+        "ends": jobs.start("protocol-target-ends", jobs.campaign("ends", [["PING", "LATE", "PING", "EXIT", "PING"]], pause=1),
+                           line=jobs.line("--ulimit", "core=1")),
+        "deaf": jobs.start("protocol-target-deaf", ping, "--target-stop-seconds", "1", line=jobs.line("-e", "MODE=deaf")),
+        "clumsy": jobs.start("protocol-target-clumsy", ping, line=jobs.line("-e", "MODE=clumsy")),
+        "data": jobs.start("protocol-target-data", ping, "--target-reset-seconds", "1", line=jobs.line("-v", f"{work}/proto-target-data:/data")),
+        # A target that hangs, and a healthy one that never answers some messages: the same from outside.
+        # The next values hang the new target before its first answer.
+        "hang": jobs.start("protocol-target-hang", jobs.campaign("hang", [["PING"] + ["HANG"] * 30], recv_timeout=0.3),
+                           "--target-silence-seconds", "3"),
+        "mute": jobs.start("protocol-target-mute", jobs.campaign("mute", [["PING"] + ["MUTE"] * 20], recv_timeout=0.3),
+                           "--target-silence-seconds", "0"),
+        "paths": jobs.start("protocol-target-paths", ping, line=jobs.line("--security-opt", "systempaths=unconfined")),
+        "proc": jobs.start("protocol-target-proc", ping, line=jobs.line("-v", "/proc:/host:ro")),
+    }
+    ended = {name: jobs.end(started, 1 if name in ("bad", "proc") else 0) for name, started in running.items()}
+
+    def rules(name: str) -> list[tuple[str, str]]:
+        return sorted((finding["rule_id"], finding.get("attribution", {}).get("basis", "")) for finding in ended[name][2])
+
+    report, target, _ = ended["slow"]
+    require(target["resets"].get("schedule", 0) >= 1 and target["ends"] == {} and report["campaign"]["test_case_count"] == 40
+            and rules("slow") == [], f"slow start: {target}, {rules('slow')}")
+    report, target, _ = ended["bad"]
+    kept = running["bad"][1] / "results/protocol-fuzzing/raw/target/log-000001.txt"
+    require(report["error_code"] == "TARGET_START_FAILED" and "exit code 1" in report["message"] and target["starts"] == 1
+            and "bad configuration" in kept.read_text(encoding="utf-8"), f"bad start: {report['message']}")
+    require(rules("ends") == [("target-died-sigabrt", "later"), ("target-exited", "in_flight")] and ended["ends"][1]["starts"] == 3
+            and ended["ends"][0]["campaign"]["test_case_count"] == 5 and all("fields" not in f or not f["fields"] for f in ended["ends"][2]
+                                                                             if f["attribution"]["basis"] == "later"), f"ends: {ended['ends'][2]}")
+    require(rules("deaf") == [] and ended["deaf"][1]["ends"] == {}, f"a target that ignores SIGTERM: {rules('deaf')}")
+    require(rules("clumsy") == [("target-died-sigabrt", "later")], f"a target that crashes at its stop: {rules('clumsy')}")
+    _, target, _ = ended["data"]
+    starts = (work / "proto-target-data/starts").read_text(encoding="utf-8").count("start")
+    require(target["start_state"] == "unknown" and target["kept_data"] == ["bind at /data"] and starts == target["starts"] >= 2,
+            f"kept data: {target}, {starts} starts in the file")
+    count = ended["hang"][1]["resets"].get("not_answering", 0)
+    logs = [path.read_text(encoding="utf-8") for path in (running["hang"][1] / "results/protocol-fuzzing/raw/target").glob("log-*.txt")]
+    require(rules("hang") == [("target-not-answering", "silent")] and count >= 2 and logs == ["listening\n"] * (count + 1),
+            f"hang: {rules('hang')}, {ended['hang'][1]}, {logs}")
+    index = json.loads((running["hang"][1] / "results/protocol-fuzzing/raw/segments/index.json").read_bytes())
+    segments = [(segment["id"], segment["start"]["state"], segment["start"]["reason"]) for segment in index["segments"]]
+    require(segments == [(number, "clean", "container_started_by_spt") for number in range(1, ended["hang"][1]["starts"] + 1)]
+            and len(segments) == count + 1, f"hang: {ended['hang'][1]['starts']} starts, segments {segments}")
+    require(rules("mute") == [] and ended["mute"][1]["starts"] == 1, f"the silence rule is off: {rules('mute')}")
+    require(ended["paths"][1]["start_state"] == "unknown" and ended["paths"][1]["kept_data"] == ["/proc/sys"], f"systempaths: {ended['paths'][1]}")
+    report, target, _ = ended["proc"]
+    require(report["error_code"] == "TARGET_REFUSED" and "/host" in report["message"] and target["starts"] == 0, f"/proc: {report['message']}")
+
+    # Damage that the target survives, and an assertion that ends it after 10 MB of output, are read from its log.
+    signals = {
+        "lock": jobs.start("protocol-target-lock", jobs.campaign("lock", [["PING", "LOCK", "PING"]])),
+        # Replayed below: a message that crashes the target alone, and one that needs an earlier message.
+        "again": jobs.start("protocol-target-again", jobs.campaign("again", [["PING", "ABORT", "PING"], ["ARM", "PING", "FIRE", "PING"]])),
+        "assert": jobs.start("protocol-target-assert", jobs.campaign("assert", [["PING", "NOISE", "ASSERT", "PING"]])),
+        # The file is read every few seconds: the first line has to be read before the file is rotated.
+        "file": jobs.start("protocol-target-file", jobs.campaign("file", [["PING", "LOCK"] + ["PING"] * 40 + ["ROTATE", "LOCK", "PING"]], pause=0.5),
+                           "--target-log-file", "/tmp/srv.log", line=jobs.line("-e", "MODE=file")),
+    }
+    # A verb that hangs the target with each argument: after two hangs the campaign goes on without it.
+    (jobs.ws / "verbs.py").write_text("""from boofuzz import s_get, s_group, s_initialize, s_static
+SESSION_OPTIONS = {"receive_data_after_fuzz": True}
+CONNECTION_OPTIONS = {"send_timeout": 2.0, "recv_timeout": 0.3}
+
+
+def define_campaign(session, ctx):
+    s_initialize("cmd")
+    s_group("verb", values=["PING", "PONG", "HANG", "PUNG"])
+    s_static(" ")
+    s_group("arg", values=[f"a{number}" for number in range(40)])
+    s_static("\\r\\n")
+    session.connect(s_get("cmd"))
+""", encoding="utf-8")
+    verbs = jobs.start("protocol-target-verbs", "verbs.py", "--target-silence-seconds", "3")
+    again = signals.pop("again")
+    for name, started in signals.items():
+        report, target, findings = jobs.end(started)
+        facts, (finding,) = target["signals"], findings
+        found = finding if name != "assert" else {**finding, "target_log": finding["target_log_at_end"][0]}
+        marked = (started[1] / "results/protocol-fuzzing" / found["target_log"]["file"]).read_text(encoding="utf-8").splitlines()
+        line = marked[found["target_log"]["line"] - 1]
+        first, last = finding["attribution"]["first_case"], finding["attribution"]["last_case"]
+        if name == "assert":
+            require((finding["rule_id"], finding["attribution"]["basis"], first) == ("target-died-sigabrt", "in_flight", 3)
+                    and line == "srv: serve: Assertion `length < 99' failed." and facts["lines"] == {"assertion-failed": {"at_end": 1}}
+                    and facts["sources"]["output"]["bytes"] > 10_000_000 and target["starts"] == 2, f"assert: {finding}, {facts}")
+        else:
+            count = 1 if name == "lock" else 2
+            require((finding["rule_id"], finding["attribution"]["basis"]) == ("target-log-lock-error", "by_time") and first <= 2 <= last
+                    and line == "srv: pthread_mutex_lock: Resource deadlock avoided" and facts["lines"] == {"lock-error": {"counted": count}}
+                    and report["campaign"]["failure_count"] == 0 and target["starts"] == 1, f"{name}: {finding}, {facts}")
+        require(all(source["unread"] == "" and source["gaps"] == (kind == "file") for kind, source in facts["sources"].items())
+                and set(facts["sources"]) == ({"output", "file"} if name == "file" else {"output"})
+                and facts["threads"]["unread"] == "" and facts["threads"]["highest"] >= 2, f"{name}: {facts}")
+
+    report, target, findings = jobs.end(verbs)
+    campaign, (finding,) = report["campaign"], findings
+    (given,) = campaign["given_up"]
+    require(finding["rule_id"] == "target-not-answering" and finding["occurrences"] == 2 and target["starts"] == 3 and campaign["exhausted"]
+            and (given["field"], given["hangs"]) == ("cmd.verb", 2) and 0 < given["cases_skipped"] == campaign["cases_skipped"] < 40
+            and campaign["test_case_count"] + campaign["cases_skipped"] == campaign["last_case_index"]
+            and "SPT gave up value" in finding["message"], f"verbs: {campaign['given_up']}, {findings}, {target}")
+
+    # Replays, each attempt against a target of its own. The last two targets have no such bugs any more.
+    require(len(jobs.end(again)[2]) == 2, "again: not two findings")
+    replays = {
+        "again": (jobs.replay("protocol-target-replay-again", again), [("target-died-sigabrt", "reproduced", "case", 3), ("target-died-sigabrt", "reproduced", "sequence", 3)]),
+        "late": (jobs.replay("protocol-target-replay-late", running["ends"], line=jobs.line("--ulimit", "core=1")),
+                 [("target-died-sigabrt", "reproduced", "case", 3), ("target-exited", "reproduced", "case", 3)]),
+        "lock": (jobs.replay("protocol-target-replay-lock", signals["lock"]), [("target-log-lock-error", "reproduced", "case", 3)]),
+        "hang": (jobs.replay("protocol-target-replay-hang", running["hang"], "--attempts", "1"), [("target-not-answering", "reproduced", "case", 1)]),
+        "fixed": (jobs.replay("protocol-target-replay-fixed", again, line=jobs.line("-e", "MODE=fixed")),
+                  [("target-died-sigabrt", "not_reproduced", "", 0)] * 2),
+        # Targets that do by themselves what the finding says, or whose log cannot be read.
+        "mute": (jobs.replay("protocol-target-replay-mute", running["hang"], "--attempts", "1", line=jobs.line("-e", "MODE=mute")),
+                 [("target-not-answering", "not_replayable", "", 1)]),
+        "lazy": (jobs.replay("protocol-target-replay-lazy", running["hang"], "--attempts", "1", line=jobs.line("-e", "MODE=lazy")),
+                 [("target-not-answering", "not_reproduced", "", 0)]),
+        "dies": (jobs.replay("protocol-target-replay-dies", again, "--attempts", "1", line=jobs.line("-e", "MODE=dies", "--ulimit", "core=1")),
+                 [("target-died-sigabrt", "not_replayable", "", 1)] * 2),
+        "nolog": (jobs.replay("protocol-target-replay-nolog", signals["lock"], "--attempts", "1", line=jobs.line("--log-driver", "none")),
+                  [("target-log-lock-error", "not_replayable", "", 0)]),
+    }
+    for name, (started, expected) in replays.items():
+        report, target, findings = jobs.end(started)
+        result = json.loads((started[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())
+        verdicts = [(item["rule_id"], item["verdict"], item["needs"], item["reproduced"]) for item in result["results"]]
+        require(verdicts == expected and target["starts"] == result["attempt_count"] + result["control_count"] and target["stop"] == "confirmed"
+                and result["same_image"] and result["same_options"] == (name in ("again", "late", "lock", "hang"))
+                and len(findings) == sum(item[1] == "reproduced" for item in expected), f"replay {name}: {result}, {target}")
+
+    _state_checks(jobs)
+
+    # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at
+    # once. It reports what the first had found, lets the second's fuzzer write its report, and removes what the second
+    # left, but nothing of the live one, and not a copy that a person made of the second's target.
+    state = work / "proto-target-state"
+    state.mkdir(mode=0o700)
+    resume = ["--state-dir", str(state), "--resume"]
+    long = jobs.campaign("long", [["PING", "ABORT"], ["PING"] * 2000], pause=0.05)
+    live = jobs.start("protocol-target-live", jobs.campaign("live", [["PING"] * 2000], pause=0.05))
+
+    def wait_for(job: str, cases: int, role: str = "fuzzer") -> str:
+        """The ID of the job's container with this role, once its session ran that many cases."""
+        progress = jobs.out_root / job / "results/protocol-fuzzing/raw/boofuzz-results/progress.json"
+        deadline = time.monotonic() + 60
+        while not progress.is_file() or json.loads(progress.read_bytes())["test_case_count"] < cases:
+            require(time.monotonic() < deadline, f"{job}: no {cases} cases")
+            time.sleep(0.05)
+        job_id = next(item for item in jobs.ids if item.startswith(f"qa-{job}-"))
+        return _docker("ps", "-q", "--filter", f"label={TARGET_LABEL}={job_id}", "--filter", f"label=spt.qa-target.role={role}")
+
+    first = jobs.start("protocol-target-fuzzer-killed", long, *resume)
+    _docker("kill", wait_for("protocol-target-fuzzer-killed", 30))
+    report, target, _ = jobs.end(first, 1)
+    require(report["error_code"] == "FUZZER_DIED" and target["ends"] == {"target-died-sigabrt": 1}, f"killed fuzzer: {report['message']}")
+    second = jobs.start("protocol-target-command-killed", long)
+    _docker("commit", wait_for("protocol-target-command-killed", 30, "target"), f"qa-copy-{own}")  # which copies the labels
+    _docker("run", "-d", "--name", f"qa-copy-{own}", "--entrypoint", "sleep", f"qa-copy-{own}", "infinity")
+    second[0].kill()
+    second[0].communicate(timeout=30)
+    report, _, findings = jobs.end(jobs.start("protocol-target-resumed", long, *resume, "--max-cases", "50"))
+    theirs = [f for f in findings if f.get("carried_from", {}).get("reason") == "killed"]
+    require(len(findings) == 1 and _crash_records(jobs.out_root / "protocol-target-resumed", theirs) == 1, f"resume after a killed fuzzer: {findings}")
+    left = _docker("ps", "-a", "--filter", f"label={TARGET_LABEL}={jobs.ids[-2]}", "--format", "{{.Names}} {{.State}}")
+    require(left == f"qa-copy-{own} running", f"left of the killed command: {left}")
+    _docker("rm", "-f", "-v", f"qa-copy-{own}")
+    report = json.loads((second[1] / "job-report.json").read_bytes())
+    findings = json.loads((second[1] / "results/protocol-fuzzing/tool-result.json").read_bytes())["findings"]
+    require(report["target_container"]["stop"] == "not_confirmed" and [f["rule_id"] for f in findings] == ["target-died-sigabrt"],
+            f"killed command: {report['message']}, {findings}")
+    require(live[0].poll() is None and wait_for("protocol-target-live", 1) != "", "the live job was disturbed")
+    # Its session ends by the stop, as with docker stop.
+    live[0].terminate()
+    report, target, findings = jobs.end(live)
+    require(report["campaign"]["cancelled"] and target["starts"] == 1 and target["ends"] == {} and findings == [], f"live job: {target}")
+
+    # 35. The target went on without its worker, and only the number of its processes says so.
+    report, target, findings = jobs.end(worker)
+    require([finding["rule_id"] for finding in findings] == ["target-threads-gone"] and report["campaign"]["failure_count"] == 0
+            and findings[0]["target_threads"]["steady"] == findings[0]["target_threads"]["lowest"] + 1 and target["starts"] == 1,
+            f"worker: {findings}, {target}")
+
+    # 36. The options that SPT knows are Docker's. A name that only this Docker has is refused, so it is only listed.
+    sys.path.insert(0, str(ROOT / "commands"))
+    import qa_protocol_target_line as target_line  # noqa: PLC0415
+
+    options = re.findall(r"^\s+(?:-(\w), |    )--([a-z0-9-]+)( [a-z]\S*)?", _docker("run", "--help"), re.M)
+    known = target_line.NO_VALUE | target_line.WITH_VALUE
+    wrong = [name for short, name, value in options if name in known and (bool(value) != (name in target_line.WITH_VALUE)
+                                                                         or (short and target_line.SHORT.get(short) != name))]
+    require(len(options) > 90 and wrong == [], f"docker run --help: {len(options)} options, taken wrongly: {wrong}")
+    summary["protocol_target"] = {**seen, "engine": target["engine"], "options_unknown_to_spt": sorted({name for _, name, _ in options} - known)}
 
 
 def _make_writable_and_retry(_func, path, _exc_info) -> None:

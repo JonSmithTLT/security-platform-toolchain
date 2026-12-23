@@ -11,24 +11,21 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
-    base python-wheelhouse-py311 frontend-node-toolchain python-runtime
-    schema-validator result-normalizers c-cpp-analysis coverage-tools harness-builder
-    fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets
-    image-scanner re-lightweight yara intel-ingest rag-indexer diff-impact
-    dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner gitnexus
-    semgrep codeql corpus-tools symbolic
+    base tools-base frontend-node-toolchain search
+    c-cpp-analysis coverage-tools harness-builder protocol-fuzzing
+    scanners
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
+BROWSER = "images/frontend-browser/Dockerfile.rocky8"
 ALTERNATES = (
     "images/base/Dockerfile.rocky8",
     "images/c-cpp-analysis/Dockerfile.rocky8",
+    BROWSER,
     "images/fuzzing/Dockerfile.rocky8",
     READER,
     "images/protocol-fuzzing/Dockerfile.rocky8",
-    "images/python-runtime/Dockerfile.offline",
 )
-BROWSER = "mcr.microsoft.com/playwright@sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e"
-EVIDENCE = ("sbom", "image-scanner", "secrets", "osv-scanner")
+EVIDENCE = ("scanners",)
 DUTIES = (".github/workflows/ci.yml", "make test", "make verify-offline")
 
 
@@ -49,7 +46,7 @@ TASKS = {
     "reporting": Task(
         "reporting-component", "Validator, samples, schemas and six reporting wheels", ("venv", "jq"),
         "Accept the valid report and reject the invalid one.",
-        ("docs/tasks/saved-job-components.md", "scripts/wheel_profile.py", "requirements/py311/core-python.lock",
+        ("docs/tasks/saved-job-components.md", "scripts/wheel_profile.py", "requirements/py312/core-python.lock",
          "images/schema-validator/schema-validator.py"),
     ),
     "saved-jobs": Task(
@@ -62,7 +59,7 @@ TASKS = {
         ("Git in /usr/bin or /bin", "writable /tmp"),
         "Search the sample at two commits and reopen the cited line.",
         ("commands/source_git.py", "commands/source_search.py", "commands/source_mcp.py",
-         "scripts/qualify_gitnexus.py"),
+         "commands/source_c.py", "commands/source_index.py", "commands/source_trace.py", "scripts/source_sample.py"),
     ),
     "ghidra-reader": Task(
         "reader-component", "Headless reader image, profile, receipt, tools and sample",
@@ -72,7 +69,7 @@ TASKS = {
          "commands/ghidra_reader/build.py", "images/base/Dockerfile.rocky8", READER),
     ),
 }
-REQUIRES = {"saved-jobs": {"reporting": 1}}
+REQUIRES = {"saved-jobs": {"reporting": 2}}
 
 
 class PlanError(ValueError):
@@ -88,8 +85,8 @@ def pilot_ids() -> tuple[str, ...]:
 
 def pilot_versions(*, verify_version: int = 1, reader_version: int = 1) -> dict[str, int]:
     """Component revisions, distinct from tool versions and content digests."""
-    versions = {"verify": verify_version, "reporting": 1, "saved-jobs": 4,
-                "source-search": 2, "ghidra-reader": reader_version}
+    versions = {"verify": verify_version, "reporting": 2, "saved-jobs": 5,
+                "source-search": 7, "ghidra-reader": reader_version}
     for name, value in versions.items():
         if type(value) is not int or not 0 < value < 2**31:
             raise PlanError("VERSION", f"Choose a {name} revision from 1 through 2147483647.")
@@ -114,7 +111,8 @@ def comparison(root):
         if name not in MAKE_IMAGES:
             continue
         deps = line.partition("#")[0].split()
-        if name in prerequisites or set(deps) - {"base", "ghidra-base", "python-runtime", "python-wheelhouse-image"}:
+        known = {"base", "tools-base"}
+        if name in prerequisites or set(deps) - known:
             raise PlanError("INVENTORY_DRIFT", f"Review the single literal {name} rule in Makefile.")
         prerequisites[name] = deps
     if set(prerequisites) != set(MAKE_IMAGES):
@@ -126,14 +124,14 @@ def comparison(root):
     if expected != actual:
         raise PlanError("INVENTORY_DRIFT", "Review unlisted recipes under images/*/Dockerfile*.")
     browser = check_input(root, ".github/ci/qualify-frontend.sh").read_text(encoding="utf-8")
-    if re.findall(r"^runtime=(.*)$", browser, re.M) != [BROWSER]:
-        raise PlanError("INVENTORY_DRIFT", "Review the browser runtime in .github/ci/qualify-frontend.sh.")
+    if re.findall(r'^    docker build -t "\$browser" -f "\$stage/(.*?)"', browser, re.M) != [BROWSER]:
+        raise PlanError("INVENTORY_DRIFT", "Review the browser build in .github/ci/qualify-frontend.sh.")
     evidence = check_input(root, "scripts/collect-release-evidence.sh").read_text(encoding="utf-8")
     if set(re.findall(r"/spt-([a-z0-9-]+):\$\{TAG\}", evidence)) != set(EVIDENCE):
         raise PlanError("INVENTORY_DRIFT", "Review sender tools in scripts/collect-release-evidence.sh.")
     return {
         "make_images": match[1].split(), "alternate_recipes": list(ALTERNATES),
-        "external_browser": BROWSER, "make_prerequisites": prerequisites,
+        "make_prerequisites": prerequisites,
         "release_evidence_tools": list(EVIDENCE), "existing_checks": list(DUTIES),
     }
 
@@ -160,7 +158,7 @@ def plan(selected, *, verify_version=1, reader_version=None, root=ROOT):
             included.add(dep)
     baseline = comparison(root)
     components, sources, checks = {}, {}, {}
-    needs = ["Linux x86-64", "Bash", "CPython 3.11", "private local storage"]
+    needs = ["Linux x86-64", "Bash", "CPython 3.12", "private local storage"]
     for name in pilot_ids():
         if name not in included:
             continue
@@ -203,7 +201,6 @@ def describe(result):
     print("Existing release evidence tools:", ", ".join(old["release_evidence_tools"]))
     print("Keep existing checks:", ", ".join(old["existing_checks"]))
     print("Alternate recipes:", ", ".join(old["alternate_recipes"]))
-    print("External browser outside this plan:", old["external_browser"])
 
 
 class Parser(argparse.ArgumentParser):

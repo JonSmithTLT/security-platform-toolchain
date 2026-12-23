@@ -1,0 +1,147 @@
+"""No tracked file may offer a retired image as something to build or run."""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from test_trace_bench import repository_files
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RETIRED = ("codeql", "corpus-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "fuzzing",
+           "ghidra-base", "ghidra-exporter", "ghidra-mcp", "gitnexus", "intel-ingest",
+           "python-runtime", "python-wheelhouse-py312", "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator",
+           "semgrep", "symbolic", "yara")
+NAME = rf"(?:{'|'.join(RETIRED)})(?![\w-])"
+USES = re.compile("|".join((
+    rf"spt-{NAME}",                                       # image reference
+    rf"(?<![\w-])(?:run-{NAME}(?!-)|run-replay|manage-corpus|triage-crash|hash-crash|reproduce-crash|"
+    r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|"
+    r"symbolize-stack|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
+    rf"images/{NAME}/(?:Dockerfile(?!\.(?:reader|rocky8))|run-)",                # recipe or launcher
+    r"images/(?:codeql|python-runtime|corpus-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner|semgrep|symbolic|yara)(?![\w-])",  # these folders are gone
+    rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
+    rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
+    rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
+    rf"^{NAME}:",                                         # Make rule
+    rf"^  {NAME}:",                                       # Compose service
+    rf"^\s*depends_on:.*{NAME}",                          # Compose dependency
+    rf"^\s*- ['\"]?{NAME}['\"]?\s*$",                     # YAML list item
+    rf"\"runtime\": \"{NAME}\"",                          # task definition
+    rf"\bcompose\b.*\b(?:run|up|build)\b.* {NAME}",       # Compose command
+    rf"^\s*\"{NAME}\|",                                   # tool version probe
+    rf"\b(?:IMAGES|img in)\b.*(?<![\w-]){NAME}",          # image list
+)))
+# These files tell readers of an old version what replaced an image.
+HISTORY = re.compile(r"MIGRATING-1\.0\.md|RELEASE_NOTES_.*\.md")
+# Redirects and the guides of the new jobs may name an old command in a paragraph that calls it retired.
+REDIRECTS = {
+    "KNOWN_LIMITATIONS.md",
+    *(f"docs/tasks/{name}.md" for name in (
+        "diff-impact", "file-conversion", "file-diff", "file-documents", "file-evaluation",
+        "file-inventory", "index-documents", "ingest-documents", "validate-job-report")),
+    *(f"images/{name}/README.md" for name in RETIRED),
+}
+
+
+# A link to a file of a released version shows what the image was. It builds nothing.
+OLD_SOURCE = re.compile(r"https://github\.com/JonSmithTLT/security-platform-toolchain/blob/v\d[\w.-]*/[^\s)]*")
+
+
+def uses(path, text):
+    if HISTORY.fullmatch(path) or path == "tests/test_retired_images.py":
+        return []
+    text = OLD_SOURCE.sub("", text)
+    # Join continued lines, so a list or a command split with backslashes is one line.
+    blocks = re.split(r"\n\s*\n", text) if path in REDIRECTS else [text]
+    found = []
+    for block in blocks:
+        if path in REDIRECTS and re.search(r"\b(?:retired|removed)\b", block, re.I):
+            continue
+        found += [line.strip() for line in re.sub(r"\\\r?\n\s*", " ", block).splitlines() if USES.search(line)]
+    return found
+
+
+def test_no_tracked_file_builds_or_runs_a_retired_image():
+    files = [path for path in repository_files() if path.is_file()]
+    assert len(files) > 100
+    found = {}
+    for file in files:
+        path = file.relative_to(ROOT).as_posix()
+        try:
+            text = file.read_bytes().decode()
+        except UnicodeDecodeError:
+            continue
+        lines = uses(path, f"{path}\n\n{text}")
+        if lines:
+            found[path] = lines
+    assert not found, json.dumps(found, indent=2)
+
+
+@pytest.mark.parametrize("path,text", [
+    ("Makefile", "IMAGES := base \\\n\ttools-base \\\n\tschema-validator \\\n\tsbom\n"),
+    ("Makefile", "re-lightweight: base ## Build it\n"),
+    ("docker-compose.yml", "services:\n  dependency-review:\n    image: x\n"),
+    ("README.md", "WORKSPACE=. docker-compose run --rm dependency-review\n"),
+    ("README.md", "docker run --rm registry.internal/spt-schema-validator:latest\n"),
+    ("README.md", "make re-lightweight TAG=1\n"),
+    ("examples/pipelines/x.yaml", '    image: spt-re-lightweight\n'),
+    ("examples/x.sh", 'docker run "$(image schema-validator)"\n'),
+    ("offline-bundles/README.md", "for img in base schema-validator sbom; do\n"),
+    ("scripts/tool-version-inventory.sh", '    "schema-validator|jsonschema|none|python3"\n'),
+    ("ci.yml", "- images/dependency-review/Dockerfile\n"),
+    ("ci.yml", "- images/dependency-review/**\n"),
+    ("dependabot.yml", "    directory: /images/re-lightweight\n"),
+    ("examples/x.yaml", '    command: ["run-replay"]\n'),
+    ("examples/x.sh", "docker run spt manage-corpus\n"),
+    ("examples/x.sh", "parse-asan crash.log\n"),
+    ("ci.yml", "- images/crash-triage/**\n"),
+    ("ci.yml", "- images/ghidra-mcp/Dockerfile\n"),
+    ("ci.yml", "- images/ghidra-base/**\n"),
+    ("ci.yml", "- images/fuzzing/Dockerfile\n"),
+    ("examples/x.sh", "FUZZ_ENGINE=afl run-fuzzing\n"),
+    ("examples/x.sh", "docker run spt run-libfuzzer\n"),
+    ("README.md", "docker run --rm registry.internal/spt-fuzzing:latest\n"),
+    ("Makefile", "IMAGES := base fuzzing protocol-fuzzing\n"),
+    ("Makefile", "IMAGES := base image-scanner yara\n"),
+    ("Makefile", "symbolic: tools-base ## Build it\n"),
+    ("README.md", "docker run --rm registry.internal/spt-semgrep:latest\n"),
+    ("ci.yml", "- images/codeql/**\n"),
+    ("Makefile", "ghidra-mcp: base ## Build it\n"),
+    ("README.md", "make TAG=1 re-lightweight\n"),
+    ("README.md", "make -C . build-all schema-validator\n"),
+    ("Makefile", "\t$(MAKE) schema-validator\n"),
+    ("Makefile", ".PHONY: base \\\n    schema-validator\n"),
+    ("docker-compose.yml", "    depends_on: [schema-validator]\n"),
+    ("docker-compose.yml", "    depends_on:\n      - schema-validator\n"),
+    ("examples/x.sh", "docker run \"$(image 'schema-validator')\"\n"),
+    ("catalog/capabilities/x.json", '  "runtime": "schema-validator",\n'),
+    ("docs/tasks/diff-impact.md", "The old image is retired.\n\nRun `run-diff-impact` now.\n"),
+])
+def test_the_check_sees_each_kind_of_use(path, text):
+    assert uses(path, text)
+
+
+@pytest.mark.parametrize("text", [
+    "results/schema-validator/raw/validation-summary.json",
+    '"validate": "schema-validator"',
+    "python3 images/schema-validator/schema-validator.py --target x",
+    "--expect-tool schema-validator",
+    "file_job re-lightweight inventory --input x",
+    "- images/ghidra-mcp/Dockerfile.reader",
+    "docker run localhost/spt-ghidra-reader:1 doctor",
+    "- images/fuzzing/Dockerfile.rocky8",
+    "docker run spt-protocol-fuzzing run-protocol-fuzzing",
+    "IMAGES := base protocol-fuzzing",
+    "results/fuzzing/normalized/crashes.json",
+    "--input examples/normalizer-fixtures/semgrep/raw/semgrep.json",
+    "https://github.com/bethington/ghidra-mcp",
+    "https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-base/Dockerfile#L12-L31",
+    "results/crash-triage/normalized/crash-triage.json",
+    'tool="replay-runner", expect_exit=1',
+    'assert_contract dependency-review "${OUT_DIR}/dependency-review"',
+])
+def test_the_check_allows_result_folders_tool_names_and_kept_workers(text):
+    assert not uses("README.md", text + "\n")

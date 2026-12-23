@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3.11 -I
+#!/usr/bin/env -S python3.12 -I
 """Compose three independently approved Linux deliveries into one offline research preview."""
 
 import ctypes
@@ -129,6 +129,7 @@ def check_roles(items, verify_version):
         "examples/validate-job-report/valid/job-report.json", "examples/validate-job-report/invalid/job-report.json",
     }
     source = {"LICENSE", "commands/source_git.py", "commands/source_search.py", "commands/source_mcp.py",
+              "commands/source_c.py", "commands/source_index.py", "commands/source_trace.py",
               "docs/tasks/source-component.md", "meter.bundle"}
     for name, title, guide, required, files in (
         ("ghidra-reader", "Read one saved Ghidra program", reader_guide, {}, archive),
@@ -169,7 +170,7 @@ def check_records(stage, items):
     wheels = [{"filename": Path(p).name, "sha256": row["sha256"], "size_bytes": row["bytes"]}
               for p, row in files.items() if p.endswith(".whl")]
     require(isinstance(manifest, dict) and manifest.get("format") == "spt.wheel-profile/1"
-            and manifest.get("profile") == "reporting" and manifest.get("target") == "cp311-manylinux_2_17_x86_64"
+            and manifest.get("profile") == "reporting" and manifest.get("target") == "cp312-manylinux_2_28_x86_64"
             and manifest.get("requirements_sha256") == files["profile/requirements.txt"]["sha256"]
             and isinstance(manifest.get("wheels"), list)
             and sorted(map(spt.encode, manifest["wheels"])) == sorted(map(spt.encode, wheels)),

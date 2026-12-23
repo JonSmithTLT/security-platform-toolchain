@@ -1,9 +1,11 @@
 """Run the shipped report programs on small files, without a container daemon."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,13 @@ from scripts import check_smoke_job as smoke
 
 
 ROOT = Path(__file__).resolve().parents[1]
+RUN = subprocess.run
+
+
+def file_job(job_id, *arguments):
+    """Produce a fixture with the file job the functional smoke runs."""
+    return RUN([sys.executable, "-I", "-B", ROOT / "scripts/file_jobs.py", *arguments],
+               env={**os.environ, "JOB_ID": job_id}, capture_output=True, text=True, timeout=20)
 
 
 @pytest.fixture
@@ -25,18 +34,18 @@ def evaluate(tmp_path, installed, monkeypatch):
     cases = tmp_path / "cases.jsonl"
 
     def validator(argv, *, check):
-        # Simulate only the engine boundary. Run the real validator wrapper below.
-        assert check and argv[:3] == ["docker", "run", "--rm"]
-        assert argv[-1] == "test-validator" and "--pull=never" in argv
+        # Simulate only the engine boundary. Run the real validate job below.
+        assert check and argv[:3] == ["docker", "run", "--rm"] and "--pull=never" in argv
         assert argv[argv.index("--network") + 1] == "none"
-        assert argv[argv.index("-w") + 1] == "/incoming"
+        assert argv[argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
         assert [argv[i+1] for i, value in enumerate(argv) if value == "-v"] == [
-            f"{root}:/incoming:ro", f"{validation}:/artifacts:rw",
+            f"{ROOT}:{ROOT}:ro", f"{root}:{root}:ro", f"{validation.parent}:{validation.parent}:rw",
         ]
-        assert {"VALIDATE_TARGET=.", "ARTIFACTS_DIR=/artifacts", f"JOB_ID={job_id}-validator"} <= set(argv)
-        assert not list(validation.iterdir())
-        return installed("run-schema-validator", validation, f"{job_id}-validator",
-                         cwd=root, VALIDATE_TARGET=".")
+        assert argv[argv.index("-e") + 1] == f"JOB_ID={job_id}-validator"
+        command = argv[argv.index("test-runtime") + 1:]
+        assert command[:5] == ["python3", "-I", "-B", f"{ROOT}/scripts/file_jobs.py", "validate"]
+        return RUN([sys.executable, *command[1:]], env={**os.environ, "JOB_ID": f"{job_id}-validator"},
+                   check=True, capture_output=True, timeout=20)
 
     monkeypatch.setattr(smoke.subprocess, "run", validator)
 
@@ -44,15 +53,26 @@ def evaluate(tmp_path, installed, monkeypatch):
         if phrase is not None:
             case = {"name": "advisory mentions CWE", "file": str(text), "contains": phrase}
             cases.write_text(json.dumps(case) + "\n", encoding="utf-8")
-        # The wrapper returns zero even when it reports a failed evaluation.
-        installed("run-eval-runner", root, job_id, EVAL_CASES=str(cases))
+        # A failed evaluation exits 1. Its report must still stop the smoke.
+        file_job(job_id, "eval", "--cases", str(cases), "--artifacts", str(root))
         report = root / "job-report.json"
         if edits:
             report.write_text(json.dumps({**smoke.read(report), **edits}), encoding="utf-8")
-        installed("emit-artifact-manifest", root, job_id)
+            installed("emit-artifact-manifest", root, job_id)
         return root, validation
 
     return produce
+
+
+def refused(root, validation, reason, again):
+    """The validate job refuses the evidence. The separate check must refuse it too."""
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        smoke.check("eval-runner", root, validation, "test-runtime")
+    assert exc.value.returncode == 1
+    assert reason in json.loads(exc.value.stdout)["error"]["message"]
+    assert smoke.read(validation / "job-report.json")["status"] == "failure"
+    with pytest.raises((ValueError, OSError), match=again):
+        smoke.check_job("eval-runner", root, validation)
 
 
 @pytest.mark.parametrize("phrase,expected", [("example", "success"), ("absent", "failure")])
@@ -61,33 +81,33 @@ def test_validation_preserves_producer_and_verdict(evaluate, phrase, expected):
     originals = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert smoke.read(root / "job-report.json")["status"] == expected
     if expected == "success":
-        smoke.check("eval-runner", root, validation, "test-validator")
+        smoke.check("eval-runner", root, validation, "test-runtime")
+        assert smoke.read(validation / "job-report.json")["status"] == "success"
     else:
-        with pytest.raises(ValueError, match="status=success"):
-            smoke.check("eval-runner", root, validation, "test-validator")
-    assert smoke.read(validation / "job-report.json")["status"] == "success"
+        refused(root, validation, "status=success", "status=success")
     assert originals == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    with pytest.raises(FileExistsError):
-        smoke.check("eval-runner", root, validation, "test-validator")
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        smoke.check("eval-runner", root, validation, "test-runtime")
+    assert exc.value.returncode == 2 and b"NEW_DIRECTORY" in exc.value.stdout
 
 
-@pytest.mark.parametrize("edits,reason", [
-    ({"status": "finished"}, "status=success"),  # schema failure reported by a zero-exit wrapper
-    ({"status": "error"}, "status=success"),
-    ({"job_id": "unrelated"}, "job_id=functional-eval-runner"),
-    ({"tool": "schema-validator"}, "tool=eval-runner"),
-    ({"exit_code": 23}, "exit_code=0"),
+@pytest.mark.parametrize("edits,reason,again", [
+    ({"status": "finished"}, "Invalid field at $.status", "status=success"),
+    ({"status": "error"}, "status=success", "status=success"),
+    ({"job_id": "unrelated"}, "job_id=functional-eval-runner", "job_id=functional-eval-runner"),
+    ({"tool": "schema-validator"}, "tool=eval-runner", "tool=eval-runner"),
+    ({"exit_code": 23}, "exit_code=0", "exit_code=0"),
 ])
-def test_invalid_or_failed_report_stops_smoke(evaluate, edits, reason):
+def test_invalid_or_failed_report_stops_smoke(evaluate, edits, reason, again):
     root, validation = evaluate(**edits)
-    with pytest.raises(ValueError, match=reason):
-        smoke.check("eval-runner", root, validation, "test-validator")
+    refused(root, validation, reason, again)
 
 
 def test_no_evaluation_is_not_a_pass(evaluate):
+    # A missing case file is a failed job, not a zero-case pass.
     root, validation = evaluate(None)
-    with pytest.raises(ValueError, match="pass_count=1"):
-        smoke.check("eval-runner", root, validation, "test-validator")
+    assert smoke.read(root / "job-report.json")["case_count"] == 0
+    refused(root, validation, "status=success", "status=success")
 
 
 @pytest.mark.parametrize("rebuild_manifest", [False, True])
@@ -96,8 +116,14 @@ def test_missing_tool_result_cannot_shrink_required_coverage(evaluate, installed
     (root / "results/eval-runner/tool-result.json").unlink()
     if rebuild_manifest:
         installed("emit-artifact-manifest", root, "functional-eval-runner")
+    refused(root, validation, "Missing required evidence: results/eval-runner/tool-result.json",
+            "status=success" if rebuild_manifest else "inventory mismatch")
+    # A validator that passes the remaining files still falls short of the required count.
+    partial, job_id = root.parent / "partial", "functional-eval-runner-validator"
+    proc = file_job(job_id, "validate", "--mode", "schemas", "--input", str(root), "--artifacts", str(partial))
+    assert proc.returncode == 0, proc.stdout
     with pytest.raises(ValueError, match="validated_count"):
-        smoke.check("eval-runner", root, validation, "test-validator")
+        smoke.check_validation(root, partial, job_id, "eval-runner")
 
 
 def test_changed_raw_evaluation_is_rejected_even_if_the_case_still_passes(evaluate):
@@ -108,8 +134,7 @@ def test_changed_raw_evaluation_is_rejected_even_if_the_case_still_passes(evalua
     changed = raw.replace(b"generated_at", b"generated_on")
     assert changed != raw
     path.write_bytes(changed)
-    with pytest.raises(ValueError, match="sha256"):
-        smoke.check("eval-runner", root, validation, "test-validator")
+    refused(root, validation, "sha256", "sha256")
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -118,10 +143,10 @@ def test_missing_report_and_empty_validation_cannot_pass(evaluate, empty):
     if empty:
         root.rename(root.with_name("unused"))
         root.mkdir()
+        refused(root, validation, "No supported SPT JSON files", "manifest.json")
     else:
         (root / "job-report.json").unlink()
-    with pytest.raises(ValueError, match="validated_count"):
-        smoke.check("eval-runner", root, validation, "test-validator")
+        refused(root, validation, "Missing required evidence: job-report.json", "inventory mismatch")
 
 
 def test_failed_validator_command_cannot_pass(tmp_path, monkeypatch):
@@ -133,15 +158,29 @@ def test_failed_validator_command_cannot_pass(tmp_path, monkeypatch):
     producer = tmp_path / "producer"
     producer.mkdir()
     with pytest.raises(subprocess.CalledProcessError) as exc:
-        smoke.check("fixture", producer, tmp_path / "out", "test-validator")
+        smoke.check("fixture", producer, tmp_path / "out", "test-runtime")
     assert exc.value.returncode == 23
     with pytest.raises(ValueError, match="overlaps"):
-        smoke.check("fixture", producer, producer / "out", "test-validator")
+        smoke.check("fixture", producer, producer / "out", "test-runtime")
+
+
+def test_a_wrong_verdict_from_the_validator_still_stops_the_smoke(evaluate, monkeypatch):
+    root, validation = evaluate(status="error")
+
+    def accepts(argv, *, check):
+        # This mode checks the schemas only, so it passes a job that reports an error.
+        proc = file_job("functional-eval-runner-validator", "validate", "--mode", "schemas",
+                        "--input", str(root), "--artifacts", str(validation))
+        assert proc.returncode == 0, proc.stdout
+
+    monkeypatch.setattr(smoke.subprocess, "run", accepts)
+    with pytest.raises(ValueError, match="status=success"):
+        smoke.check("eval-runner", root, validation, "test-runtime")
 
 
 def test_incomplete_checks_and_changed_report_are_rejected(evaluate):
     root, validation = evaluate()
-    smoke.check("eval-runner", root, validation, "test-validator")
+    smoke.check("eval-runner", root, validation, "test-runtime")
     path = validation / "results/schema-validator/raw/validation-summary.json"
     summary = smoke.read(path)
     summary["validations"][-1] = summary["validations"][0]
@@ -207,41 +246,17 @@ def test_expected_failures_need_their_own_evidence(tmp_path):
         smoke.check_fixture("image-scanner", tmp_path, scanner)
     assert smoke.expected_exit_code("image-scanner") == 10 and "image-scanner" in smoke.EXPECTED_FAILURES
 
-    result = tmp_path / "results/replay-runner/normalized/replay-result.json"
-    result.parent.mkdir(parents=True)
-    report = {"crashes_total": 1, "crashes_reproduced": 1}
-    row = {"input": "/crashes/crash-1", "status": "still_repro", "timeout": False, "exit_code": 134}
-    result.write_text(json.dumps({"status": "still_repro", "results": [row]}), encoding="utf-8")
-    smoke.check_fixture("replay-runner", tmp_path, report)
-    row["exit_code"] = 124
-    result.write_text(json.dumps({"status": "still_repro", "results": [row]}), encoding="utf-8")
-    with pytest.raises(ValueError, match="exit_code=134"):
-        smoke.check_fixture("replay-runner", tmp_path, report)
 
-
-def test_triage_starts_with_empty_output(tmp_path, installed):
-    log = tmp_path / "sample.log"
-    log.write_text("ERROR: AddressSanitizer: example\n  #0 sample /workspace/demo.c:42:3\n",
-                   encoding="utf-8")
-    out = tmp_path / "blank"
-    out.mkdir()
-    installed("run-crash-triage", out, "fixture", CRASH_LOG=str(log),
-              CRASH_BINARY=str(tmp_path / "absent"), CRASH_INPUT=str(tmp_path / "absent"))
-    assert (out / "logs/crash-triage.log").is_file()
-    assert smoke.read(out / "job-report.json")["status"] == "success"
-    result = smoke.read(out / "results/crash-triage/normalized/crash-triage.json")
-    assert result["source_location"] == "/workspace/demo.c:42:3"
-
-
-def test_normalizer_preserves_original_results(tmp_path, installed):
-    producer = tmp_path / "producer"
+def test_normalizer_preserves_original_results(tmp_path):
+    producer = tmp_path / "semgrep"
     shutil.copytree(ROOT / "examples/normalizer-fixtures/semgrep", producer)
     old = producer / "tool-result.json"
     old.write_text("original", encoding="utf-8")
     out = tmp_path / "normalizers"
     normalized = out / "results/semgrep/tool-result.json"
-    installed("run-result-normalizers", out, "functional-normalizers",
-              NORMALIZER_INPUT=str(producer / "raw/semgrep.json"), NORMALIZER_OUTPUT=str(normalized))
+    proc = file_job("functional-normalizers", "convert", "--input", str(producer / "raw/semgrep.json"),
+                    "--artifacts", str(out))
+    assert proc.returncode == 0, proc.stdout
     assert old.read_text(encoding="utf-8") == "original"
     assert smoke.read(normalized)["findings"]
     smoke.check_report(out / "job-report.json", "functional-normalizers", "result-normalizers", "success")
@@ -250,16 +265,20 @@ def test_normalizer_preserves_original_results(tmp_path, installed):
 def test_driver_checks_every_finalized_job_and_propagates_command_failures():
     script = (ROOT / "examples/functional-smoke/run-functional-smoke.sh").read_text(encoding="utf-8")
     jobs = re.findall(r"^finalize_artifacts (\S+) (.+)$", script, re.MULTILINE)
+    # File jobs write their own manifest into "${OUT_DIR}/<name>".
+    files = [(name, f'"${{OUT_DIR}}/{name}"') for name in re.findall(r"^file_job (\S+) ", script, re.MULTILINE)]
     checked = re.findall(r"^assert_contract (\S+) (.+)$", script, re.MULTILINE)
-    assert jobs and jobs == checked
+    assert jobs and files and not {n for n, _ in jobs} & {n for n, _ in files}
+    assert sorted(jobs + files) == sorted(checked)
     for name, _ in jobs:
         assert f"JOB_ID=functional-{name} " in script
+    assert '-e JOB_ID="functional-${name}"' in script and 'chmod -R a+rwX "${OUT_DIR}/${name}"' in script
     # Cleanup has a separate best-effort ownership repair. Producer commands must stop on error.
     commands = script.replace("\\\n", " ").splitlines()
     assert not any("||" in line for line in commands if line.startswith("docker run "))
-    assert '-v "${OUT_DIR}/semgrep:/incoming:ro"' in script
-    assert '-v "${OUT_DIR}/normalizers:/artifacts"' in script
-    assert "scripts/check_smoke_job.py" in script
+    assert 'file_job normalizers convert --input "${ROOT_DIR}/examples/normalizer-fixtures/semgrep/raw/semgrep.json"' in script
+    # The default checker runs the validate file job in the Python runtime image.
+    assert re.search(r'scripts/check_smoke_job\.py" "\$\{name\}" "\$\{dir\}" \\\n.*"\$\(image search\)"', script)
     # The fixtures hold findings, so each scanner must give the findings code 10.
     for status in ("secrets_status", "osv_status", "scanner_status"):
         assert f'if [[ "${{{status}}}" != 10 ]]; then' in script

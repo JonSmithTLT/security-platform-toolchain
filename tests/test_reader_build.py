@@ -19,7 +19,8 @@ def test_reader_inputs_survive_windows_git_export(tmp_path):
         build.RECIPE, *build.SOURCES,
         profile.DEFAULT.relative_to(profile.ROOT).as_posix(),
         profile.lock_path(config).relative_to(profile.ROOT).as_posix(),
-        "examples/ghidra-reader/temperature.c",
+        "examples/ghidra-reader/temperature.c", "examples/ghidra-reader/local_session.py",
+        "examples/ghidra-reader/settings.c",
     )
 
     def git(*args):

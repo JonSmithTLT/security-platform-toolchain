@@ -8,7 +8,7 @@ querying require Python SQLite with FTS5. No container is required.
 Use the verified file-job launcher and reporting environment from setup.
 Keep its Bash array `jobs` for the examples below. When working in a
 trusted checkout instead, from its root with the reporting environment
-active, set `jobs=(python3.11 -I -B scripts/file_jobs.py)`. This example
+active, set `jobs=(python3.12 -I -B scripts/file_jobs.py)`. This example
 uses Linux, Bash, GNU coreutils, `jq` and a private working directory.
 
 ## Export without a database
@@ -39,10 +39,23 @@ timestamps, so a fresh export can have a different digest. Preserve the
 original source copy and path mapping.
 
 A directory includes UTF-8 `.txt`, `.md`, `.json`, `.jsonl`, `.csv`, `.yml`
-and `.yaml` files. A single explicit file is read as UTF-8 text. The
-worker skips unsupported suffixes during directory scans. It treats
+and `.yaml` files. A single explicit file is read as UTF-8 text. It treats
 structured files as text. It cannot read scans, render PDFs or select
-sections. Keep symlinks out of the input and its path. Invalid UTF-8 or
+sections.
+
+A directory scan leaves out every other type, such as `.pdf`, `.rst` and
+`.html`, and files with no text in them. The job still succeeds when it
+exported at least one file, so check what it left out before you rely on
+a search that finds nothing:
+
+- `result.warning` in the printed answer gives the number of files and
+  their types. It is there only when a file was left out.
+- `job-report.json` has `skipped_count`, `skipped_types` and the first 100
+  `skipped_files`, each with its path and a `reason`: `unsupported_type` or
+  `no_text`. `file_count` counts the files that were read.
+- `ingest-manifest.json` lists all of them.
+
+To include such a file, convert it to text first and export the result. Keep symlinks out of the input and its path. Invalid UTF-8 or
 a collection without any usable text fails the job.
 
 The original worker normalizes line endings, trims trailing whitespace on
@@ -119,6 +132,6 @@ lookup, so include verification in timing large collections.
   or transfer the chunks to a prepared host.
 - After an update, keep using the previous database and hash pair until
   a known hit and miss pass on the replacement. Roll back by selecting
-  the previous pair and database. Original `run-intel-ingest`,
-  `run-rag-indexer` and `search-documents` remain available in their
-  respective images.
+  the previous pair and database. These jobs replace the retired
+  `run-intel-ingest` and `run-rag-indexer` images and their
+  `search-documents` command. See `MIGRATING-1.0.md` in the source checkout.

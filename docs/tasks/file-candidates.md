@@ -94,13 +94,32 @@ the inputs and installation on every attempt.
 
 - `.txt`, `.in` and `.lock` accept one PyPI name or `name==version` per line,
   with blank lines and `#` comments. Put whitespace before inline comments.
-  Export a plain list first for ranges, markers, extras, URLs, includes or
-  installer-specific lock formats.
+  For ranges, markers, extras, hashes, URLs, includes or installer-specific
+  lock formats, [make a plain list first](#make-a-plain-list-from-a-lock-file).
 - `.json` requires `bomFormat` equal to `CycloneDX` and a nonempty
   `components` array. Nested components are included. Each needs a name.
   Version and `purl` strings are optional. The reader recognizes PyPI, npm and
   Maven URL prefixes and leaves other ecosystems unknown. It reads the
   component list without validating the full CycloneDX specification.
+
+### Make a plain list from a lock file
+
+Set `lock` to a requirements or lock file for `pip` and `plain` to a new
+file with a `.txt` name:
+
+```bash
+sed -E 's/[[:space:]]+(#|\\|--).*$//; s/[[:space:]]*;.*$//; s/\[[^]]*\]//
+    s/^([A-Za-z0-9._-]+)[[:space:]]*([<>~!]|===).*$/\1/
+    /^[[:space:]]*(-|#|$)/d' "${lock:?}" > "${plain:?}"
+```
+
+It drops hashes, comments, markers and extras, and the version of a line
+with a range. The lookup compares names only. It also drops lines that
+start with `-`, such as `-r other.txt` and `-e .`. Convert each included
+file too, and add the name of each local project yourself. The job still
+refuses a line that it cannot read, such as a URL.
+
+### Fix a failed lookup
 
 Check the process exit and launcher JSON before using any counts. For a
 failed lookup, `error.detail_code` matches `error_code` in the report.

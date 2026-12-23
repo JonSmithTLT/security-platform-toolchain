@@ -18,11 +18,7 @@ CADENCE_DAYS = {
     "cwe": 120,
     "capec": 120,
     "mitre-attack": 120,
-    "semgrep-rules": 30,
-    "codeql-packs": 30,
-    "yara-rules": 30,
     "vendor-advisories": 30,
-    "ladybug-extensions": 90,
     "python-wheels": 30,
     "grype-db": 30,
 }

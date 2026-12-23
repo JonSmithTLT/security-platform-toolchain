@@ -10,9 +10,9 @@ when the material must stay local.
 
 ## Bring the receiver and independent controls
 
-Use matching sources with CPython 3.11, SQLite and the offline
+Use matching sources with CPython 3.12, SQLite and the offline
 [reporting dependencies](../contributing/wheel-profiles.md). For
-[saved-jobs version 4](saved-job-components.md), start in the selected
+[saved-jobs version 5](saved-job-components.md), start in the selected
 client directory with its virtual environment on `PATH` and skip the
 packaging block. For a source transfer, run these commands at the approved
 sender root.
@@ -64,7 +64,7 @@ the initial local publication counter. A version in the path is part of
 the filename selection.
 
 For repeated revisions you can select [shared vectors](saved-vector-recovery.md#choose-how-to-store-vectors).
-Check that `python3.11 -B -m commands.program_job prepare --help` lists
+Check that `python3.12 -B -m commands.program_job prepare --help` lists
 `--shared-vectors`. With new, empty state insert `local_args+=(--shared-vectors)`
 immediately after defining `local_args` below, before constructing
 `first`. Retain the flag on every visit and on `commands.program_relevance`
@@ -80,7 +80,7 @@ read -rp 'Absolute path to the approved controls directory > ' approval
 work=$(mktemp -d "$HOME/spt-program.XXXXXXXX")
 mkdir -m 700 "$work/state" "$work/index" "$work/receipts"
 printf 'Keep for restart %s\n' "$work"
-op=(python3.11 -B -E -s -m commands.program_job)
+op=(python3.12 -B -E -s -m commands.program_job)
 local_args=(--config "$config" --state "$work/state" --store "$work/index")
 source_args=(--server weather-lab --repository Weather --path /products/v1/temperature)
 first=("${local_args[@]}" "${source_args[@]}" --revision 4 --job run-1
@@ -93,7 +93,7 @@ first=("${local_args[@]}" "${source_args[@]}" --revision 4 --job run-1
 and stages the job without calling the gateway. Its `result` contains
 `job` and `receipt`. The receipt file holds only the bare receipt, suitable
 for a later refresh or relevance check. A conflict leaves the existing
-file in place. For keyword lookup use `python3.11 -B -E -s -m commands.saved_search
+file in place. For keyword lookup use `python3.12 -B -E -s -m commands.saved_search
 query WORD --store "$work/index" "${source_args[@]}" --revision 4
 --manifest-sha256 "$manifest"` with the independently approved manifest
 digest. Check the retained index against `receipt.index_sha256` first.
@@ -217,5 +217,5 @@ before acting. With `set -e` a nonzero exit stops the example.
   selected returns the existing publication without another query.
 
 In the full Linux [test environment](../ci.md#reproduce-locally), run
-`python3.11 -B -m pytest -q tests/test_program_job.py` to exercise the
+`python3.12 -B -m pytest -q tests/test_program_job.py` to exercise the
 operator actions against a scripted transport and synthetic exports.

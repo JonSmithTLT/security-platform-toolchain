@@ -22,9 +22,6 @@ data-bundles/
 │   ├── osv/
 │   ├── epss/
 │   ├── github-advisory-db/
-│   ├── yara-rules/
-│   ├── semgrep-rules/
-│   ├── codeql-packs/
 │   └── vendor-advisories/
 └── out/
     ├── spt-data-bundle-<TAG>.tar
@@ -90,7 +87,7 @@ The data bundle is optional. Import the image bundle by itself for image-only
 or fixture-based smoke tests. Import the data bundle when full offline
 vulnerability/intelligence coverage is required.
 
-Full data bundles may trigger AV/DLP because public advisory and rule datasets
+Full data bundles may trigger AV/DLP because public advisory datasets
 can include PoC strings, exploit commands, webshell snippets, suspicious
 indicators, and scanner fixtures. See `SECURITY_NOTES.md`.
 
@@ -102,10 +99,10 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v /opt/spt-data/sources/osv:/osv-db:ro \
   -v "$PWD/project:/workspace:ro" \
   -v "$PWD/artifacts:/artifacts" \
-  "$REGISTRY/spt-osv-scanner:$TAG"
+  "$REGISTRY/spt-scanners:$TAG" run-osv-scanner
 ```
 
-The osv-scanner image exits 0 clean, 10 with findings and 20 when it did not
+`run-osv-scanner` exits 0 clean, 10 with findings and 20 when it did not
 scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/README.md).
 
 ## Recommended Sources
@@ -118,39 +115,25 @@ scan. It reads this fetcher's layout. See its [README](../images/osv-scanner/REA
 | CISA KEV | Known exploited vulnerability catalog |
 | NVD/CVE | CVE records and CVSS data |
 | OSV | Open source vulnerability database |
-| LadybugDB extensions | Offline `fts`/`vector` extensions used by GitNexus |
 | EPSS | Exploit prediction scores |
 | GitHub Advisory DB | Ecosystem advisories |
-| YARA rules | File and malware triage rules |
-| Semgrep rules | SAST rules |
-| CodeQL packs | CodeQL queries/packs |
 | Vendor advisories | Product-specific vulnerability intelligence |
 | Frontend npm cache | Offline Node/React/Vite dependency cache for the downstream web UI |
-| Grype database | Vulnerability database for the image-scanner image, fetched monthly (opt-in) |
+| Grype database | Vulnerability database for `run-image-scanner`, fetched monthly |
 
 Keep raw source metadata, dataset version, fetch date, checksum, and license
 notes with each dataset.
 
 ## Fetch Configuration
 
-Most public sources have default URLs. Organization-specific rule/advisory
+Most public sources have default URLs. Organization-specific advisory
 sources can be overridden through environment variables.
 
 | Variable | Purpose |
 |----------|---------|
 | `NVD_YEARS` | NVD feeds to fetch. Default: `modified recent`. Example: `2024 2025 modified recent` |
-| `YARA_RULES_REPO_URL` | Optional Git repo for approved YARA rules. If unset, fetches YARA Forge |
-| `YARA_FORGE_RULESET` | YARA Forge ruleset to fetch when `YARA_RULES_REPO_URL` is unset. Default: `extended` |
-| `SEMGREP_RULES_REPO_URL` | Semgrep rules repo. Default: `https://github.com/semgrep/semgrep-rules.git` |
-| `CODEQL_PACKS` | CodeQL packs to download with `codeql pack download`. Default: `codeql/cpp-queries codeql/python-queries codeql/rust-queries` |
-| `CODEQL_IMAGE` | CodeQL image used for pack downloads. Default: `$REGISTRY/spt-codeql:$TAG` |
-| `CODEQL_USE_DOCKER` | Use Docker for CodeQL pack downloads when available. Default: `auto`; set `0` to force local `codeql` |
 | `OSV_FETCH_MODE` | OSV DB fetch mode. Default: `direct`; set `scanner` to use local `osv-scanner` |
 | `OSV_ECOSYSTEMS` | Optional comma-separated OSV ecosystems to fetch, for example `PyPI,npm`. Names can contain spaces, such as `Rocky Linux`. Default: all ecosystems from OSV |
-| `LADYBUG_EXTENSION_VERSION` | Backward-compatible single LadybugDB extension version. Default: `v0.15.0` |
-| `LADYBUG_EXTENSION_VERSIONS` | Space-separated LadybugDB extension versions. Default: `v0.15.0` |
-| `LADYBUG_EXTENSION_PLATFORM` | LadybugDB extension platform. Default: `linux_amd64` |
-| `LADYBUG_EXTENSIONS` | LadybugDB extensions to fetch. Default: `fts vector` |
 | `VENDOR_ADVISORY_URLS` | Space-separated vendor advisory URLs to fetch |
 | `CISA_KEV_URL` | Override CISA KEV URL |
 | `CWE_URL` | Override CWE URL |
@@ -159,8 +142,8 @@ sources can be overridden through environment variables.
 | `EPSS_URL` | Override EPSS URL |
 | `NVD_FEED_BASE_URL` | Override NVD feed base URL |
 | `GHSA_REPO_URL` | Override GitHub Advisory Database repo URL |
-| `INCLUDE_GRYPE_DB` | Set `1` to fetch the Grype database with `make data-fetch`. Default: `0` |
-| `GRYPE_DB_GRYPE_VERSION` | The Grype version the database is for. Default: `GRYPE_VERSION` in `images/image-scanner/Dockerfile` |
+| `INCLUDE_GRYPE_DB` | Set `0` to leave the Grype database out of `make data-fetch`. Default: `1` |
+| `GRYPE_DB_GRYPE_VERSION` | The Grype version the database is for. Default: `GRYPE_VERSION` in `images/scanners/Dockerfile` |
 | `GRYPE_DB_BASE_URL` | Override the Grype database address. Default: `https://grype.anchore.io/databases/v6`. It is written into the bundle and the log, so it must not hold a user name or password: the fetcher refuses one that does |
 
 ## CVE Cross-Reference Index
@@ -188,7 +171,7 @@ The API opens SQLite read-only and serves `/healthz`, `/metadata`,
 ## OSV Offline Cache
 
 The OSV fetcher downloads OSV ecosystem zip databases directly into the cache
-layout of OSV Scanner 2.3 and earlier. The osv-scanner image also reads it:
+layout of OSV Scanner 2.3 and earlier. `run-osv-scanner` also reads it:
 
 ```text
 data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
@@ -196,18 +179,18 @@ data-bundles/sources/osv/osv-scanner/<ecosystem>/all.zip
 
 Set `OSV_FETCH_MODE=scanner` to use a locally installed `osv-scanner` instead.
 Scanner mode needs OSV Scanner 2.3 or earlier and lockfiles in the current
-folder. With the osv-scanner image, use the default direct mode.
+folder. With `run-osv-scanner`, use the default direct mode.
 
 ## Grype Database
 
-The image-scanner image needs a Grype database that is less than 90 days old,
+The scanners image has no Grype database. `run-image-scanner` needs one that is less than 90 days old,
 and warns after 35 days. Fetch a new one once a month on a connected machine:
 
 ```bash
 make data-fetch-grype-db DATA_DIR=data-bundles/sources
 ```
 
-`make data-fetch` skips it unless `INCLUDE_GRYPE_DB=1` is set. The fetcher
+`make data-fetch` fetches it too, unless `INCLUDE_GRYPE_DB=0` is set. The fetcher
 reads Grype's schema 6 list, downloads the newest archive (about 244 MB) and
 checks the sha256 that the list publishes. It writes:
 
@@ -222,7 +205,7 @@ data-bundles/sources/grype-db/
 
 `grype-db-manifest.json` gives the archive's `archive_sha256`, the `built`
 date, the `schema_version`, the `grype_version` it pairs with and
-`fetched_at`. The Grype version comes from `images/image-scanner/Dockerfile`;
+`fetched_at`. The Grype version comes from `images/scanners/Dockerfile`;
 set `GRYPE_DB_GRYPE_VERSION` to change it. The cache key holds the listed build,
 its checksum and the day, so an older database is never restored from the
 cache. A cached copy is checked against the listing's sha256 again before use.
@@ -234,48 +217,8 @@ cache keeps one of about 244 MB. A failed run keeps the last good folder.
 of the build context, and `data-check-freshness` skips hidden folders.
 
 On the offline side, import the folder with the image's `import-grype-db` and
-mount the result read-only. See
+mount the result read-only at `/grype-db`. See
 [Check a build image for fixes offline](../docs/tasks/vulnerability-check.md).
-
-## GitNexus / LadybugDB Extensions
-
-GitNexus uses LadybugDB for local graph storage. Some GitNexus versions try to
-load the `fts` and `vector` extensions at runtime. In an air-gapped
-environment, those downloads fail unless the extensions are staged locally.
-
-`make data-fetch` stores them under:
-
-```text
-data-bundles/sources/ladybug-extensions/<version>/<platform>/<extension>/lib<extension>.lbug_extension
-```
-
-Mount them into GitNexus with:
-
-```bash
-docker run --rm --network none \
-  -e GITNEXUS_MODE=analyze \
-  -e GITNEXUS_TARGET=/workspace \
-  -e GITNEXUS_REQUIRE_LADYBUG_EXTENSIONS=1 \
-  -e GITNEXUS_LADYBUG_EXTENSIONS_DIR=/data/ladybug-extensions \
-  -e GITNEXUS_OFFLINE=1 \
-  -e SPT_OFFLINE=1 \
-  -v /opt/spt-data/sources/ladybug-extensions:/data/ladybug-extensions:ro \
-  -v "$PWD:/workspace" \
-  -v "$PWD/artifacts/gitnexus:/artifacts" \
-  "$REGISTRY/spt-gitnexus:$TAG"
-```
-
-The wrapper stages these extensions into a writable local cache before running
-GitNexus. The main `make functional-smoke` gate now verifies that GitNexus can
-index a real fixture git repo, load Ladybug extensions offline, emit index
-artifacts, and avoid external extension fetches.
-
-## Rule Defaults
-
-The default data fetch pulls YARA Forge Extended, public Semgrep rules, and CodeQL
-packs for C/C++, Python, and Rust. Override `YARA_RULES_REPO_URL`,
-`YARA_FORGE_RULESET`, `SEMGREP_RULES_REPO_URL`, or `CODEQL_PACKS` to use an
-organization-approved mirror or a narrower language set.
 
 ## Sanitized Bundles
 

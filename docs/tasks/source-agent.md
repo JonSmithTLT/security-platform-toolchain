@@ -1,13 +1,15 @@
 # Ask an agent about a committed source change
 
 Use `search_source` for exact spellings, paths and line citations. It works
-without a graph or model. In the example two files define `meter_report`.
+without a graph or model. For what changes a C field, under which conditions
+and through which calls, the same server has [`trace_source`](source-trace.md).
+In the example two files define `meter_report`.
 The task is to identify the changed call in `src/meter.c` and suggest a
 test that distinguishes the two versions.
 
 ## Start a pinned session
 
-Use Linux, Bash, system Git, CPython 3.11, a trusted standalone checkout
+Use Linux, Bash, system Git, CPython 3.11, a trusted local checkout
 and private scratch space under `/tmp`. Run the server from trusted SPT
 code outside the searched checkout. The operator grants the agent access
 to **all searchable text at one commit**. A path filter narrows a request.
@@ -28,7 +30,8 @@ already has the server. For them, use
 
 ```bash
 set -euo pipefail
-git archive HEAD -- commands/source_mcp.py docs/tasks/source-agent.md |
+git archive HEAD -- commands/source_mcp.py commands/source_c.py commands/source_index.py \
+    commands/source_trace.py docs/tasks/source-agent.md docs/tasks/source-trace.md |
     tar -x -C "$delivery"
 lock=$(python3.11 -B -S - <<'PY'
 from commands.ghidra_reader import profile
@@ -105,8 +108,8 @@ async def inspect(commit, callee):
     server = StdioServerParameters(command=sys.executable, args=args)
     async with stdio_client(server) as (rx, tx), ClientSession(rx, tx) as client:
         await client.initialize()
-        tool, = (await client.list_tools()).tools
-        assert tool.name == "search_source" and tool.annotations.readOnlyHint
+        tool, tracer = (await client.list_tools()).tools
+        assert tool.name == "search_source" and tracer.name == "trace_source" and tool.annotations.readOnlyHint
 
         async def lookup(**request):
             answer = await client.call_tool(tool.name, arguments=request)
@@ -158,10 +161,23 @@ claiming that the test passed.
 
 ## Give the agent these rules
 
-1. Start with `{"query":"meter_report","limit":1}`. Use a single-line,
-   case-sensitive UTF-8 literal up to 256 bytes. Optional `path` selects
+1. Start with `{"query":"meter_report","limit":1}`. Use a single-line
+   UTF-8 literal up to 256 bytes. It is case-sensitive unless
+   `"ignore_case":true`. Optional `path` selects
    an exact file or directory such as `src/meter.c` or `src`. The default
    `limit` is 5 matching lines, with a range of 1–20.
+   - When unsure of a spelling, guess several in one call:
+     `{"query":["rx_drop","rxDrop","drop_count"],"ignore_case":true}`.
+     Each row's `matched` lists the guesses on that line.
+   - `"mode":"regex"` reads each query as a POSIX extended regular
+     expression, for example `{"query":"return [a-z]+_reading\\(x\\);","mode":"regex"}`.
+     `INVALID_PATTERN` means the pattern does not compile.
+     `PATTERN_TOO_COMPLEX` means it needs too much memory, for example
+     large or nested `{m,n}` repeats, or it uses a backreference such as `\1`.
+   - `"word":true` keeps whole words only: `{"query":"meter","word":true}`.
+   - The [reader guide](source-search.md#choose-a-search-mode) gives the
+     dialect. For a plain-language question with no known name, your
+     site's own semantic search tool can suggest names to check here.
 2. Read `structuredContent` directly, or parse the single text block once.
    Check `isError` and `status` before reading `result`. Errors withhold
    records. `empty` is a successful miss. If `coverage.complete` is false,
@@ -174,22 +190,18 @@ claiming that the test passed.
    a time. `SEARCH_BUSY` means the prior scan is still finishing.
 4. Cite repository, commit, path, blob and one-based line for each claim.
    For scope, limits and error recovery see the [reader guide](source-search.md).
-   When callers or test impact matter, check the [optional GitNexus
-   graph](gitnexus-reuse.md) against the same repository, commit, clean
-   worktree and saved generation. Use `context` with `repo`, `name` and
-   `file_path`, check both edge directions and verify the cited lines.
-   For a test plan, check the installed `impact` schema first. If it
-   advertises `includeTests`, set it to `true` and verify that upstream
-   results include a known test. Compare with a literal search of the
-   test directory even when the graph returns no tests. If the index
-   is stale or unavailable, report the literal evidence and the remaining
-   question. Keep suggested tests distinct from tests found and tests run.
+   For a C field, function or condition, use [`trace_source`](source-trace.md)
+   first. It finds uses through pointers and macros that a name search misses.
+   For other languages or test impact, search the names and reopen each
+   cited line. SPT has [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph)
+   for those, so a text match does not prove a call. Search the test directory too.
+   Report the literal evidence and the remaining question. Keep suggested
+   tests distinct from tests found and tests run.
 
 For a repeatable check, give the operator the repository ID, exact commit,
-caller and callee names and paths, and a test path if present. The optional
-[call check](source-calls.md) in the SPT checkout can return static evidence
-and Git citations. Keep the operator's image and generation selections
-outside the agent session.
+caller and callee names and paths, and a test path if present. The operator
+can follow a function with `git log -L` and compare two commits with the
+`diff` command of the [`source-diff`](file-diff.md) file job.
 
 ## Send only the SDK to a component receiver
 

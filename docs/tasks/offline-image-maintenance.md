@@ -53,6 +53,21 @@ A build given this directory with `--build-context site-repos="$HOME/site-repos"
 
 Without `--build-context site-repos`, both recipes use the public mirrors, as before.
 
+The other Rocky 8 recipes take the same `--build-context site-repos` for their dnf steps:
+`images/base/Dockerfile.rocky8` (the base of the Ghidra reader), `images/tools-base/Dockerfile` (the
+[base for tool images](../../images/tools-base/README.md)),
+`images/frontend-node-toolchain/Dockerfile` (the [frontend image](../frontend-node-toolchain.md#updating-the-cache)),
+`images/frontend-browser/Dockerfile.rocky8` (the [browser image](../../images/frontend-browser/README.md)),
+`images/fuzzing/Dockerfile.rocky8` (qa-native) and
+`images/protocol-fuzzing/Dockerfile.rocky8` (qa-protocol). They name the repositories in
+`/opt/spt/rocky8-base-repos.txt`, `tools-base-repos.txt`, `frontend-node-repos.txt`, `frontend-browser-repos.txt`, `qa-native-repos.txt` and `qa-protocol-repos.txt`. They keep
+their pinned public base. The base for tool images still downloads tini and the jsonschema wheels from the internet.
+The browser image downloads its browsers, npm packages and two
+libraries. qa-protocol downloads Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
+
+For the images that Make builds, `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do
+`make frontend-npm-fetch`, `make frontend-node-toolchain` and `make frontend-browser`.
+
 ## Put the Rocky base in the local registry
 
 The recipe starts from a pinned public image, which `ROCKY_IMAGE` replaces. Copy it once, on a connected machine, or
@@ -73,6 +88,19 @@ this shows it again, as `Digest:`:
 docker buildx imagetools inspect registry.example.internal/rockylinux:8.10
 ```
 
+## Get the AFL++ source
+
+The build image and qa-native compile AFL++ from one source archive. On a connected machine, download it into a
+directory of its own, under the name `aflpp.tar.gz`. The commit is in both recipes, and the build checks the SHA-256:
+
+```bash
+mkdir -p "$HOME/aflpp-source"
+commit=$(sed -n 's/^ARG AFLPP_COMMIT=//p' images/fuzzing/Dockerfile.rocky8)
+curl -fL -o "$HOME/aflpp-source/aflpp.tar.gz" "https://github.com/AFLplusplus/AFLplusplus/archive/$commit.tar.gz"
+```
+
+Without `--build-context aflpp-source`, both builds download it from GitHub.
+
 ## Rebuild the build image
 
 From the source snapshot:
@@ -82,6 +110,7 @@ base=registry.example.internal/rockylinux:8.10@sha256:<digest>
 image=registry.example.internal/spt/native-rocky8:$(date -u +%Y%m%d)
 docker pull "$base"
 docker build --no-cache --build-arg ROCKY_IMAGE="$base" --build-context site-repos="$HOME/site-repos" \
+    --build-context aflpp-source="$HOME/aflpp-source" \
     --file images/c-cpp-analysis/Dockerfile.rocky8 --tag "$image" .
 docker push "$image"
 docker image inspect --format '{{index .RepoDigests 0}}' "$image"
@@ -156,13 +185,13 @@ Update your [list of static libraries](package-list.md#keep-a-list-of-the-static
 
 `tools.txt` names each package with its SHA-256, dependencies included. `sha256sum FILE` prints the hash of a wheel:
 write it as `--hash=sha256:<hash>`.
-The wheels must suit CPython 3.11 on Linux x86-64. On a connected machine, pip in the build image fetches the right
+The wheels must suit CPython 3.12 on Linux x86-64. On a connected machine, pip in the build image fetches the right
 ones:
 
 ```bash
 mkdir wheels && cp tools.txt wheels/
 docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD/wheels:$PWD/wheels" -w "$PWD/wheels" "$image" \
-    build -- bash -c 'python3.11 -m venv /tmp/pip && /tmp/pip/bin/pip download --only-binary=:all: \
+    build -- bash -c 'python3.12 -m venv /tmp/pip && /tmp/pip/bin/pip download --only-binary=:all: \
     --require-hashes -r tools.txt -d . && rm tools.txt'
 ```
 
@@ -179,7 +208,8 @@ With `--build-context wheels=wheels`, pip installs only from that directory and 
 
 ## What still needs the internet
 
-Nothing, once the mirror, the registry and a wheel directory hold the inputs. New Rocky fixes reach the image only
+For the build image and a project image, nothing, once the mirror, the registry, the AFL++ archive and a wheel
+directory hold the inputs. New Rocky fixes reach the image only
 through the mirror, and new Python tools only through the wheel directory. The qualification script's
 `--offline-rebuild` check, and the project image check without `--skip-project-image`, fetch their inputs from the
 public repositories and PyPI.
@@ -191,7 +221,8 @@ The [Native qualification workflow](../../.github/workflows/native-qualification
 image's packages, with their module metadata, in a local `file://` repository, and then:
 
 - rebuilds the build image with `--network=none`, from the base under a local name, and requires the same
-  `native-rpms.txt` and the Rocky key, although the repository file says `gpgcheck=0`;
+  `native-rpms.txt` and the Rocky key, although the repository file says `gpgcheck=0`. The AFL++ source comes from a
+  local directory. A small [fuzz build](fuzz-build.md) then compiles in the rebuilt image;
 - builds the example project image on it the same way, with wheels from a local directory;
 - searches every file of every layer, the history and the configuration of both images for a user name, a password
   and a second, unused repository in the site's files, and for a CA file beside them that no repository uses. Only the

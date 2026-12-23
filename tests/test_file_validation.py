@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -78,26 +79,35 @@ def test_smoke_fixtures_stay_in_sync():
     assert set(SMOKE) == set(re.findall(r"^assert_contract (\S+) ", driver, re.MULTILINE))
 
 
-def test_same_files_as_image_and_same_smoke_receipt(tmp_path, installed):
-    root, old, new = tmp_path / "incoming job", tmp_path / "image", tmp_path / "files"
+def evaluate(root, case, job_id):
+    """Produce the smoke fixture with the eval file job, as the functional smoke does."""
+    subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/file_jobs.py", "eval", "--cases", case,
+                    "--artifacts", root], env={**os.environ, "JOB_ID": job_id},
+                   capture_output=True, timeout=20, check=True)
+
+
+def test_same_files_as_worker_and_same_smoke_receipt(tmp_path):
+    root, old, new = tmp_path / "incoming job", tmp_path / "worker.json", tmp_path / "files"
     text = tmp_path / "intel/advisory.md"
     text.parent.mkdir()
     text.write_text("has CWE", encoding="utf-8")
     case = tmp_path / "cases.jsonl"
     write(case, {"name": "advisory mentions CWE", "file": str(text), "contains": "CWE"})
     job_id = "functional-eval-runner"
-    installed("run-eval-runner", root, job_id, EVAL_CASES=str(case))
-    installed("emit-artifact-manifest", root, job_id)
+    evaluate(root, case, job_id)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
-    installed("run-schema-validator", old, job_id + "-validator", cwd=root, VALIDATE_TARGET=".")
+    # The retired image ran this worker with these arguments.
+    subprocess.run([sys.executable, ROOT / "images/schema-validator/schema-validator.py", "--target", ".",
+                    "--schemas-dir", ROOT / "schemas", "--summary-out", old,
+                    "--tool-result-out", tmp_path / "worker-result.json"], cwd=root, timeout=20, check=True)
     summary = validate(".", new, "--smoke", "eval-runner", cwd=root, job_id=job_id + "-validator")
-    assert summary["validations"] == smoke.read(old / SUMMARY)["validations"]
+    assert summary["validations"] == smoke.read(old)["validations"]
     assert summary["skipped"] == ["results/eval-runner/raw/eval-results.json"]
     smoke.check_validation(root, new, job_id + "-validator", "eval-runner")
     assert before == {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     write(case, {"name": "wrong assertion", "file": str(text), "contains": "CWE"})
-    installed("run-eval-runner", root, job_id, EVAL_CASES=str(case))
-    installed("emit-artifact-manifest", root, job_id)
+    shutil.rmtree(root)
+    evaluate(root, case, job_id)
     bad = validate(root, tmp_path / "wrong case", "--smoke", "eval-runner", code=1)
     assert "name" in bad["contract_errors"][0]
 
@@ -202,7 +212,7 @@ def test_expected_failure_is_explicit(tmp_path, installed):
     assert accepted["producer_status"] == "failure" and accepted["receipt_checked"] is False
 
 
-@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "replay-runner", "normalizers", "c-cpp-analysis"])
+@pytest.mark.parametrize("name", ["secrets", "osv-scanner", "normalizers", "c-cpp-analysis"])
 def test_fixture_specific_coverage(tmp_path, installed, name):
     root = tmp_path / "incoming"
     job_id = f"functional-{name}"
@@ -216,13 +226,6 @@ def test_fixture_specific_coverage(tmp_path, installed, name):
         osv_producer(root, 10)
         evidence = root / "results/osv-scanner/raw/osv-scanner.json"
         wrong = {"results": [{"packages": [{"groups": [{"ids": ["OTHER-0001"]}]}]}]}
-    elif name == "replay-runner":
-        producer(root, job_id, name, status="failure", crashes_total=1, crashes_reproduced=1)
-        evidence = root / "results/replay-runner/normalized/replay-result.json"
-        row = dict(input="/crashes/crash-1", input_sha256="example", command="example", timeout=False,
-                   exit_code=134, status="still_repro")
-        write(evidence, dict(schema_version="1.0.0", status="still_repro", results=[row]))
-        wrong = {**smoke.read(evidence), "results": [{**row, "exit_code": 124}]}
     elif name == "normalizers":
         producer(root, job_id, "result-normalizers")
         evidence = root / "results/semgrep/tool-result.json"

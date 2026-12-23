@@ -8,7 +8,7 @@ or statement of coverage follows from the presence or absence of a name.
 
 ## Sender
 
-Use a trusted Linux checkout, CPython 3.11 with SQLite and `packaging`
+Use a trusted Linux checkout, CPython 3.12 with SQLite and `packaging`
 and an existing private working directory. Set `verify_py` to that
 interpreter. For an existing source bundle, set `sources` to its directory
 and `closed_index` to a new, unused output path. The builder replaces
@@ -16,7 +16,7 @@ existing files. Run
 `"$verify_py" -I -B scripts/build-cve-index.py --data-dir "${sources:?}" --out "${closed_index:?}"`.
 The optional legacy
 `make cve-index-smoke` invokes `python3` by name. On Rocky 8, check
-`python3 -V` and put your Python 3.11 environment first on `PATH`
+`python3 -V` and put your Python 3.12 environment first on `PATH`
 before using the Make target. The system Python 3.6 cannot run it.
 
 Pick a **new** directory `snapshot` in an existing parent
@@ -59,6 +59,20 @@ identifier. Never advance a date just because the data was repacked.
 Keep the original index unchanged. Do not remove a journal or WAL to
 make an active database look complete. After a failed attempt verify
 the input and use new output paths.
+
+`prepare` stops with "Close all writers and checkpoint the index" when
+`-wal` or `-shm` files are next to the index. A reader such as
+`make cve-api` can leave them there. Stop every program that uses the
+index. Then let SQLite finish the file and remove them:
+
+```bash
+"${verify_py:?}" -I -c 'import sqlite3, sys
+index = sqlite3.connect(sys.argv[1])
+index.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+index.close()' "${closed_index:?}"
+```
+
+If the files are still there, a program still uses the index.
 
 Review `snapshot.json` (format `spt.candidate-data/1`). It binds
 `index.sqlite` by length, SHA-256 and schema `1.0.0`. Transfer those

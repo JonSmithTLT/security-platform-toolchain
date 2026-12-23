@@ -1,0 +1,282 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/JonSmithTLT/security-platform-toolchain/schemas/ghidra-verbose-manifest.schema.json",
+  "title": "Ghidra verbose export manifest (spt.ghidra-verbose/1-draft)",
+  "description": "manifest.json of a finished verbose export. It is written only when every selected item has a record. #/definitions/checkpoint describes checkpoint.json, which the reader uses to resume. Changes within 1-draft are additive.",
+  "type": "object",
+  "required": [
+    "format", "state", "created", "program", "tools", "options", "identity", "identity_sha256",
+    "fingerprint", "analysis", "kinds", "counts", "timeouts", "errors", "decompile_errors", "parts", "runs",
+    "record_schema"
+  ],
+  "if": {"properties": {"source": {"type": "null"}}},
+  "then": {"properties": {"program": {"properties": {"sha256": {"type": "string"}, "size": {"type": "integer"}}}}},
+  "properties": {
+    "format": {"const": "spt.ghidra-verbose/1-draft"},
+    "state": {"const": "complete"},
+    "created": {"type": "string", "minLength": 1},
+    "program": {
+      "type": "object",
+      "required": ["name", "file_name", "sha256", "size", "format", "language", "compiler", "processor",
+                   "image_base", "function_count", "analysis_timed_out", "tools"],
+      "properties": {
+        "sha256": {
+          "description": "SHA-256 of the binary. Of a server program, what Ghidra noted at its import, or null.",
+          "anyOf": [{"$ref": "#/definitions/sha256"}, {"type": "null"}]
+        },
+        "size": {
+          "description": "Size of the binary. Null for a server program: the server does not hold the binary.",
+          "type": ["integer", "null"], "minimum": 1
+        },
+        "analyzed": {"description": "Ghidra's own mark that the program was analyzed.", "type": "boolean"},
+        "function_count": {"type": "integer", "minimum": 0},
+        "analysis_timed_out": {"type": "boolean"}
+      }
+    },
+    "source": {
+      "description": "The saved revision that was exported from a Ghidra Server, or null for a local binary. Manifests from before this field are of local binaries.",
+      "anyOf": [{"$ref": "#/definitions/source"}, {"type": "null"}]
+    },
+    "tools": {
+      "type": "object",
+      "required": ["reader", "reader_candidate", "build_sha256", "profile_sha256", "ghidra", "java", "python"],
+      "properties": {
+        "reader": {"type": "string"},
+        "reader_candidate": {"type": "string", "minLength": 1},
+        "build_sha256": {"$ref": "#/definitions/sha256"},
+        "profile_sha256": {"anyOf": [{"$ref": "#/definitions/sha256"}, {"type": "null"}]},
+        "ghidra": {"type": "string"},
+        "java": {"type": "string"},
+        "python": {"type": "string"}
+      }
+    },
+    "options": {
+      "type": "object",
+      "required": ["kinds", "function_seconds", "total_seconds", "checkpoint_every", "heartbeat_seconds",
+                   "part_mib", "analysis", "analysis_seconds", "stall_function"],
+      "properties": {
+        "kinds": {"$ref": "#/definitions/kinds"},
+        "function_seconds": {"type": "number", "minimum": 1},
+        "total_seconds": {"type": "integer", "minimum": 60},
+        "checkpoint_every": {"type": "integer", "minimum": 1},
+        "heartbeat_seconds": {"type": "integer", "minimum": 1},
+        "part_mib": {"type": "integer", "minimum": 1},
+        "analysis": {"enum": ["enabled", "disabled", "saved"]},
+        "analysis_seconds": {"type": ["integer", "null"], "minimum": 10},
+        "heap_mb": {"type": ["integer", "null"], "minimum": 512},
+        "stall_function": {"type": ["string", "null"]}
+      }
+    },
+    "identity": {"$ref": "#/definitions/identity"},
+    "identity_sha256": {"$ref": "#/definitions/sha256"},
+    "fingerprint": {"$ref": "#/definitions/sha256"},
+    "analysis": {"$ref": "#/definitions/analysis"},
+    "kinds": {"$ref": "#/definitions/kinds"},
+    "counts": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/definitions/kind"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["total", "complete", "timed_out", "error"],
+        "additionalProperties": {"type": "integer", "minimum": 0}
+      }
+    },
+    "timeouts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "id", "name", "stage"],
+        "properties": {"kind": {"$ref": "#/definitions/kind"}, "id": {"type": "string"},
+                       "name": {"type": "string"}, "stage": {"type": "string"}}
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "id", "name", "stage", "type"],
+        "properties": {"kind": {"$ref": "#/definitions/kind"}, "id": {"type": "string"},
+                       "name": {"type": "string"}, "stage": {"type": "string"}, "type": {"type": "string"}}
+      }
+    },
+    "decompile_errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "error"],
+        "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "error": {"type": ["string", "null"]}}
+      }
+    },
+    "parts": {"type": "array", "items": {"$ref": "#/definitions/part"}},
+    "runs": {"$ref": "#/definitions/runs"},
+    "record_schema": {"const": "schemas/ghidra-verbose-record.schema.json"}
+  },
+  "definitions": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "kind": {"enum": ["data_type", "string", "global", "function"]},
+    "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/kind"}},
+    "count_by_kind": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/definitions/kind"},
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "repository", "program_path", "revision"],
+      "properties": {
+        "server": {"description": "The id from the reader's settings.", "type": "string", "minLength": 1},
+        "repository": {"type": "string", "minLength": 1},
+        "program_path": {"type": "string", "pattern": "^/"},
+        "revision": {"type": "integer", "minimum": 1}
+      }
+    },
+    "identity": {
+      "type": "object",
+      "required": ["format", "program", "kinds", "function_seconds", "analysis", "analysis_seconds", "reader",
+                   "ghidra"],
+      "properties": {
+        "format": {"const": "spt.ghidra-verbose/1-draft"},
+        "program": {
+          "description": "A local binary by its digest and size, or a server program by its source.",
+          "type": "object",
+          "oneOf": [{"required": ["sha256", "size"]}, {"required": ["source"]}],
+          "properties": {"sha256": {"$ref": "#/definitions/sha256"}, "size": {"type": "integer", "minimum": 1},
+                         "source": {"$ref": "#/definitions/source"}}
+        },
+        "kinds": {"$ref": "#/definitions/kinds"},
+        "function_seconds": {"type": "number"},
+        "analysis": {"description": "saved: a server program, exported as it was saved.",
+                     "enum": ["enabled", "disabled", "saved"]},
+        "analysis_seconds": {"type": ["integer", "null"], "minimum": 10},
+        "reader": {
+          "type": "object",
+          "required": ["version", "candidate", "build_sha256"],
+          "properties": {"version": {"type": "string"}, "candidate": {"type": "string", "minLength": 1},
+                         "build_sha256": {"$ref": "#/definitions/sha256"}}
+        },
+        "ghidra": {"type": "string"}
+      }
+    },
+    "part": {
+      "type": "object",
+      "required": ["path", "kind", "records", "bytes", "sha256"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^records/(data_type|string|global|function)-[0-9]{5}\\.jsonl$"},
+        "kind": {"$ref": "#/definitions/kind"},
+        "records": {"type": "integer", "minimum": 0},
+        "bytes": {"type": "integer", "minimum": 0},
+        "sha256": {"$ref": "#/definitions/sha256"}
+      }
+    },
+    "runs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["started", "resumed_from"],
+        "properties": {
+          "started": {"type": "string"},
+          "options": {"type": ["object", "null"]},
+          "analysis": {
+            "description": "Set on the run that imported and analyzed the program; null on runs that read the saved analysis.",
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "required": ["timed_out", "seconds"],
+                "properties": {"timed_out": {"type": "boolean"}, "seconds": {"type": "integer", "minimum": 0}}
+              }
+            ]
+          },
+          "resumed_from": {
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "required": ["kind", "index"],
+                "properties": {
+                  "kind": {"anyOf": [{"$ref": "#/definitions/kind"}, {"type": "null"}]},
+                  "index": {"type": "integer", "minimum": 0}
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "analysis": {
+      "description": "The one import and analysis of this export, or the one copy from the server, saved in project/ until the export is complete.",
+      "type": "object",
+      "required": ["timed_out", "seconds", "finished"],
+      "properties": {
+        "timed_out": {"type": "boolean"},
+        "seconds": {"type": "integer", "minimum": 0},
+        "finished": {"type": "string"}
+      }
+    },
+    "checkpoint": {
+      "description": "State analysis: import and analysis have not finished. State analyzed: the analysis is saved and no item is exported yet. Both have no parts and no fingerprint.",
+      "type": "object",
+      "required": [
+        "format", "export_format", "identity", "identity_sha256", "fingerprint", "kinds", "totals", "done",
+        "next", "parts", "state", "stop_reason", "sequence", "runs", "program", "analysis", "updated"
+      ],
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "analysis"}}},
+          "then": {"properties": {"analysis": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"state": {"enum": ["analysis", "analyzed"]}}},
+          "then": {"properties": {"parts": {"maxItems": 0}, "fingerprint": {"type": "null"},
+                                  "program": {"type": "null"}}},
+          "else": {"properties": {"fingerprint": {"$ref": "#/definitions/sha256"}, "program": {"type": "object"},
+                                  "analysis": {"$ref": "#/definitions/analysis"}}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "analyzed"}}},
+          "then": {"properties": {"analysis": {"$ref": "#/definitions/analysis"}}}
+        }
+      ],
+      "properties": {
+        "format": {"const": "spt.ghidra-verbose-checkpoint/1-draft"},
+        "export_format": {"const": "spt.ghidra-verbose/1-draft"},
+        "identity": {"$ref": "#/definitions/identity"},
+        "identity_sha256": {"$ref": "#/definitions/sha256"},
+        "fingerprint": {"anyOf": [{"$ref": "#/definitions/sha256"}, {"type": "null"}]},
+        "kinds": {"$ref": "#/definitions/kinds"},
+        "totals": {"$ref": "#/definitions/count_by_kind"},
+        "done": {"$ref": "#/definitions/count_by_kind"},
+        "next": {
+          "type": "object",
+          "required": ["kind", "index"],
+          "properties": {
+            "kind": {"anyOf": [{"$ref": "#/definitions/kind"}, {"type": "null"}]},
+            "index": {"type": "integer", "minimum": 0}
+          }
+        },
+        "parts": {"type": "array", "items": {"$ref": "#/definitions/part"}},
+        "state": {"enum": ["analysis", "analyzed", "running", "stopped", "complete"]},
+        "stop_reason": {"enum": [null, "total_limit"]},
+        "sequence": {"type": "integer", "minimum": 1},
+        "runs": {"$ref": "#/definitions/runs"},
+        "analysis": {"anyOf": [{"$ref": "#/definitions/analysis"}, {"type": "null"}]},
+        "program": {
+          "type": ["object", "null"],
+          "required": ["name", "sha256", "format", "language", "compiler", "processor", "image_base",
+                       "function_count", "analysis_timed_out", "tools"],
+          "properties": {
+            "analysis_timed_out": {"type": "boolean"},
+            "tools": {
+              "type": "object",
+              "required": ["ghidra", "java"],
+              "properties": {"ghidra": {"type": "string"}, "java": {"type": "string"}}
+            }
+          }
+        },
+        "updated": {"type": "string"}
+      }
+    }
+  }
+}

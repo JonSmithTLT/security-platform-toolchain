@@ -6,17 +6,17 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base python-wheelhouse-py311 frontend-node-toolchain python-runtime schema-validator result-normalizers c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing crash-triage replay-runner sbom osv-scanner secrets image-scanner re-lightweight yara intel-ingest rag-indexer diff-impact dependency-review ghidra-base ghidra-exporter ghidra-mcp eval-runner gitnexus semgrep codeql corpus-tools symbolic
+TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
+# A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
+SITE_REPOS ?=
+SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
+# The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
+SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
+IMAGES     := base tools-base frontend-node-toolchain search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing scanners
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
-GHIDRA_VERSION ?= 12.0.4
-GHIDRA_DATE    ?= 20260303
-GHIDRA_MCP_REPO ?= https://github.com/bethington/ghidra-mcp.git
-GHIDRA_MCP_REF  ?= v5.5.0
-HONGGFUZZ_REPO ?= https://github.com/google/honggfuzz.git
-HONGGFUZZ_REF  ?= master
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
-INCLUDE_GRYPE_DB ?= 0
+INCLUDE_GRYPE_DB ?= 1
 NVD_INCREMENTAL     ?= 0
 GIT_REVISION ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
@@ -49,7 +49,6 @@ SKIP_FETCH          ?= 0
 SKIP_BUILD          ?= 0
 SKIP_FUNCTIONAL     ?= 0
 SKIP_BUNDLE         ?= 0
-SKIP_HONGGFUZZ      ?= 1
 RESUME_FROM         ?=
 RUN_FUNCTIONAL      ?= 0
 COMPREHENSIVE_RUN_FUNCTIONAL ?= 1
@@ -86,8 +85,7 @@ ALLOW_NATIVE_DELETE ?= 0
 GZIP_CMD               := $(shell command -v pigz 2>/dev/null || echo gzip)
 GZIP_ARGS              ?= -n
 TAR_REPRO_ARGS         ?= --sort=name --mtime=@$(SOURCE_DATE_EPOCH) --owner=0 --group=0 --numeric-owner
-PYTHON_RUNTIME_IMAGE   ?= $(REGISTRY)/spt-python-runtime:$(TAG)
-WHEELHOUSE_IMAGE       ?= $(REGISTRY)/spt-python-wheelhouse-py311:$(TAG)
+WHEEL_ARCHIVE           = $(DATA_BUNDLE_DIR)/spt-python-wheels-py312.tar
 FRONTEND_NODE_IMAGE    ?= $(REGISTRY)/spt-frontend-node-toolchain:$(TAG)
 RESET_NATIVE_WORKTREE ?= 0
 BUILD_JOBS          ?= $(shell nproc 2>/dev/null || echo 4)
@@ -104,7 +102,7 @@ COSIGN_KEY          ?=
 REQUIRE_IMAGE_SIGNATURES ?= 0
 TOOL_CATALOG_OUT ?= artifacts/tool-catalog
 PIPELINE_FILE ?= examples/pipelines/pipeline-smoke.yaml
-PIPELINE_PLAYBOOKS := examples/pipelines/dependency-triage.yaml examples/pipelines/fuzz-crash-replay.yaml examples/pipelines/protocol-fuzzing.yaml examples/pipelines/re-export-rag.yaml examples/pipelines/release-evidence-review.yaml
+PIPELINE_PLAYBOOKS := examples/pipelines/protocol-fuzzing.yaml examples/pipelines/qa-native-rocky8.yaml
 PLATFORM_HANDOFF_DIR ?= artifacts/platform-handoff
 PLATFORM_HANDOFF_TAR ?= $(PLATFORM_HANDOFF_DIR)/spt-platform-handoff-$(TAG).tar
 ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
@@ -112,11 +110,10 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
 .PHONY: all build-all build-report registry-cache-build help \
     doctor native-worktree native-release-smoke \
     lint test test-normalizers test-offline verify-offline \
-	functional-smoke smoke-honggfuzz data-bundle-smoke gitnexus-ladybug-smoke gitnexus-git-smoke offline-egress-audit \
+	functional-smoke data-bundle-smoke offline-egress-audit \
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
-    python-runtime python-runtime-offline python-jobs-offline \
-    python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
-    frontend-npm-fetch frontend-node-toolchain frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
+    python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-archive python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
+    frontend-npm-fetch frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
 	data-fetch data-fetch-quick data-fetch-full data-fetch-grype-db data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
 	cve-index-smoke cve-api \
 	tool-catalog \
@@ -165,11 +162,17 @@ registry-cache-build: ## Build all images with BuildKit registry cache export/im
 base: ## Build spt-base
 	$(DOCKER_BUILD) -t $(REGISTRY)/spt-base:$(TAG) -f images/base/Dockerfile .
 
-schema-validator: python-runtime ## Build spt-schema-validator
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-schema-validator:$(TAG) -f images/schema-validator/Dockerfile .
+tools-base: ## Build spt-tools-base (Rocky Linux 8)
+	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
 
-result-normalizers: python-runtime ## Build spt-result-normalizers
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-result-normalizers:$(TAG) -f images/result-normalizers/Dockerfile .
+search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8)
+	@if [ ! -d "$(SEARCH_WHEELS)" ]; then \
+	    [ "$(origin SEARCH_WHEELS)" = file ] || { echo "There is no folder $(SEARCH_WHEELS)." >&2; exit 1; }; \
+	    mkdir -p "$(dir $(patsubst %/,%,$(dir $(SEARCH_WHEELS))))" \
+	        && python3.12 -I -B scripts/fetch_wheelhouse.py --group core-python "$(patsubst %/,%,$(dir $(SEARCH_WHEELS)))"; \
+	fi
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) --build-context wheels="$(SEARCH_WHEELS)" \
+	    -t $(REGISTRY)/spt-search:$(TAG) -f images/search/Dockerfile .
 
 c-cpp-analysis: base ## Build spt-c-cpp-analysis
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .
@@ -177,81 +180,18 @@ c-cpp-analysis: base ## Build spt-c-cpp-analysis
 coverage-tools: base ## Build spt-coverage-tools
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-coverage-tools:$(TAG) -f images/coverage-tools/Dockerfile .
 
-fuzzing: base ## Build spt-fuzzing (AFL++, libFuzzer, honggfuzz)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg HONGGFUZZ_REPO=$(HONGGFUZZ_REPO) --build-arg HONGGFUZZ_REF=$(HONGGFUZZ_REF) -t $(REGISTRY)/spt-fuzzing:$(TAG) -f images/fuzzing/Dockerfile .
-
 harness-builder: base ## Build spt-harness-builder
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-harness-builder:$(TAG) -f images/harness-builder/Dockerfile .
 
 protocol-fuzzing: base ## Build spt-protocol-fuzzing
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-protocol-fuzzing:$(TAG) -f images/protocol-fuzzing/Dockerfile .
 
-crash-triage: base ## Build spt-crash-triage
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-crash-triage:$(TAG) -f images/crash-triage/Dockerfile .
-
-replay-runner: base ## Build spt-replay-runner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-replay-runner:$(TAG) -f images/replay-runner/Dockerfile .
-
-sbom: base ## Build spt-sbom (Syft CycloneDX)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-sbom:$(TAG) -f images/sbom/Dockerfile .
-
-osv-scanner: base ## Build spt-osv-scanner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-osv-scanner:$(TAG) -f images/osv-scanner/Dockerfile .
-
-secrets: base ## Build spt-secrets (Gitleaks; TruffleHog not qualified)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-secrets:$(TAG) -f images/secrets/Dockerfile .
-
-image-scanner: base ## Build spt-image-scanner (Grype)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-image-scanner:$(TAG) -f images/image-scanner/Dockerfile .
-
-re-lightweight: base ## Build spt-re-lightweight
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-re-lightweight:$(TAG) -f images/re-lightweight/Dockerfile .
-
-yara: base ## Build spt-yara
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-yara:$(TAG) -f images/yara/Dockerfile .
-
-intel-ingest: python-runtime ## Build spt-intel-ingest
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-intel-ingest:$(TAG) -f images/intel-ingest/Dockerfile .
-
-rag-indexer: python-runtime ## Build spt-rag-indexer
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-rag-indexer:$(TAG) -f images/rag-indexer/Dockerfile .
-
-diff-impact: python-runtime ## Build spt-diff-impact
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-diff-impact:$(TAG) -f images/diff-impact/Dockerfile .
-
-dependency-review: base ## Build spt-dependency-review
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-dependency-review:$(TAG) -f images/dependency-review/Dockerfile .
-
-ghidra-base: base ## Build spt-ghidra-base
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GHIDRA_VERSION=$(GHIDRA_VERSION) --build-arg GHIDRA_DATE=$(GHIDRA_DATE) -t $(REGISTRY)/spt-ghidra-base:$(TAG) -f images/ghidra-base/Dockerfile .
-
-ghidra-exporter: ghidra-base ## Build spt-ghidra-exporter
-	$(DOCKER_BUILD) --build-arg GHIDRA_BASE_IMAGE=$(REGISTRY)/spt-ghidra-base:$(TAG) -t $(REGISTRY)/spt-ghidra-exporter:$(TAG) -f images/ghidra-exporter/Dockerfile .
-
-ghidra-mcp: ghidra-base ## Build spt-ghidra-mcp
-	$(DOCKER_BUILD) --build-arg GHIDRA_BASE_IMAGE=$(REGISTRY)/spt-ghidra-base:$(TAG) --build-arg GHIDRA_VERSION=$(GHIDRA_VERSION) --build-arg GHIDRA_MCP_REPO=$(GHIDRA_MCP_REPO) --build-arg GHIDRA_MCP_REF=$(GHIDRA_MCP_REF) -t $(REGISTRY)/spt-ghidra-mcp:$(TAG) -f images/ghidra-mcp/Dockerfile .
-
-eval-runner: python-runtime ## Build spt-eval-runner
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-eval-runner:$(TAG) -f images/eval-runner/Dockerfile .
-
-gitnexus: base ## Build spt-gitnexus (offline LadybugDB patch applied at build time)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-gitnexus:$(TAG) -f images/gitnexus/Dockerfile .
-
-semgrep: base ## Build spt-semgrep
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-semgrep:$(TAG) -f images/semgrep/Dockerfile .
-
-codeql: base ## Build spt-codeql
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-codeql:$(TAG) -f images/codeql/Dockerfile .
-
-corpus-tools: base ## Build spt-corpus-tools
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-corpus-tools:$(TAG) -f images/corpus-tools/Dockerfile .
-
-symbolic: python-runtime ## Build spt-symbolic
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-symbolic:$(TAG) -f images/symbolic/Dockerfile .
+scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .
 
 ## ── Lint ────────────────────────────────────────────────────────────────────
 
-lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck), schemas, and Semgrep rules
+lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck) and schemas
 	@echo "==> Linting Dockerfiles with hadolint"
 	@for img in $(IMAGES); do \
 	    echo "  -> images/$$img/Dockerfile"; \
@@ -262,8 +202,6 @@ lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck), schemas, and S
 	@echo "==> Validating JSON schemas"
 	@find schemas/ -name '*.json' -exec python3 -c \
 	    "import json,sys; json.load(open(sys.argv[1])); print('OK', sys.argv[1])" {} \;
-	@echo "==> Linting Semgrep rules"
-	@semgrep --validate --config rules/semgrep/
 	@echo "Lint passed."
 
 ## ── Test ────────────────────────────────────────────────────────────────────
@@ -304,78 +242,36 @@ offline-egress-audit: ## Audit offline smoke logs for observable outbound networ
 	    --run-functional-smoke \
 	    $(if $(filter 1,$(ALLOW_EGRESS_AUDIT_FINDINGS)),--allow-findings,)
 
-gitnexus-ladybug-smoke: ## Prove offline LadybugDB extension loading under --network none
-	@bash examples/gitnexus-ladybug-smoke/run-gitnexus-ladybug-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
-
-gitnexus-git-smoke: ## Prove real git repo indexing with LadybugDB extensions offline
-	@bash examples/gitnexus-git-smoke/run-gitnexus-git-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
-
-smoke-honggfuzz: ## Run experimental honggfuzz smoke (non-gating)
-	@mkdir -p artifacts/honggfuzz-smoke && chmod 777 artifacts/honggfuzz-smoke
-	@echo "==> Experimental honggfuzz smoke (non-gating)"
-	@docker run --rm --network none \
-	    -e JOB_ID=experimental-honggfuzz \
-	    -e ARTIFACTS_DIR=/artifacts \
-	    -e FUZZ_ENGINE=honggfuzz \
-	    -e FUZZ_TARGET=/bin/true \
-	    -v "$$(pwd)/artifacts/honggfuzz-smoke:/artifacts" \
-	    $(REGISTRY)/spt-fuzzing:$(TAG) || echo "honggfuzz experimental smoke skipped/failed"
-
 data-bundle-smoke: ## Verify data bundle integrity
 	@bash scripts/data-bundle-smoke.sh "$(DATA_DIR)"
 
-## ── Python Wheelhouse (CPython 3.11 / linux_x86_64) ────────────────────────
+## ── Python Wheelhouse (CPython 3.12 / linux_x86_64) ────────────────────────
 
-python-runtime-offline: ## Build only the staged Python parent from verified local inputs
-python-jobs-offline: ## Build the staged parent and six offline jobs under a fresh tag
-python-runtime-offline python-jobs-offline:
-	@"$${VERIFY_PY:-python3.11}" -I -B scripts/build_python_runtime.py \
-	    --engine "$${OFFLINE_ENGINE:-docker}" --profile "$$WHEEL_PROFILE" \
-	    --profile-sha256 "$$WHEEL_PROFILE_SHA256" --tag "$$OFFLINE_TAG" \
-	    --base "$$OFFLINE_BASE" --base-id "$$OFFLINE_BASE_ID" \
-	    --python "$$OFFLINE_PYTHON" --python-id "$$OFFLINE_PYTHON_ID" \
-	    $(if $(filter python-jobs-offline,$@),--with-jobs)
+python-wheel-locks: ## Resolve every CPython 3.12 wheel group for Rocky 8 and write the locks and checksums (requires internet)
+	@python3.12 -I -B scripts/lock_wheels.py --python 3.12
 
-python-runtime: base python-wheelhouse-image ## Build spt-python-runtime
-	$(DOCKER_BUILD) \
-	    --build-arg BASE_IMAGE=$(BASE_IMAGE) \
-	    --build-arg WHEELHOUSE_IMAGE=$(WHEELHOUSE_IMAGE) \
-	    -t $(PYTHON_RUNTIME_IMAGE) \
-	    -f images/python-runtime/Dockerfile .
+python-wheel-locks-check: ## Check offline that the CPython 3.12 wheel inputs, locks and checksums agree
+	@python3.12 -I -B scripts/lock_wheels.py --python 3.12 --check
 
-python-wheelhouse-fetch: ## Compile lock files and download CPython 3.11 wheels (requires internet + Docker)
+python-wheelhouse-fetch: ## Download the CPython 3.12 wheels that the checksum file approves (requires internet)
 	@bash data-bundles/fetch/fetch-python-wheels.sh "$(DATA_DIR)"
 
-python-wheelhouse-image: ## Build the spt-python-wheelhouse-py311 data carrier image
-	@test -d "$(DATA_DIR)/python-wheels/py311" && test -f "$(DATA_DIR)/python-wheels/py311/locks/core-python.lock" || \
-	    { printf '==> Wheelhouse data not found under %s/python-wheels/py311; fetching/restoring it now\n' "$(DATA_DIR)" >&2; \
-	      $(MAKE) python-wheelhouse-fetch DATA_DIR="$(DATA_DIR)"; }
-	@test -f "$(DATA_DIR)/python-wheels/py311/locks/core-python.lock" || \
-	    { printf 'ERROR: wheelhouse locks are missing after fetch: %s/python-wheels/py311/locks/core-python.lock\n' "$(DATA_DIR)" >&2; \
-	      printf 'Run: FORCE_FETCH=1 make python-wheelhouse-fetch DATA_DIR=%s\n' "$(DATA_DIR)" >&2; exit 2; }
-	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \
-	    printf '==> Staging wheelhouse from %s into Docker build context\n' "$(DATA_DIR)"; \
-	    mkdir -p data-bundles/sources/python-wheels; \
-	    rm -rf data-bundles/sources/python-wheels/py311; \
-	    cp -a "$(DATA_DIR)/python-wheels/py311" data-bundles/sources/python-wheels/; \
-	fi
-	$(DOCKER_BUILD) \
-	    -t $(REGISTRY)/spt-python-wheelhouse-py311:$(TAG) \
-	    -f images/python-wheelhouse-py311/Dockerfile .
-
-python-wheelhouse-py311: python-wheelhouse-image ## Alias target for IMAGES/bundle inclusion
+python-wheelhouse-archive: python-wheelhouse-verify ## Pack the approved wheels into one archive for an offline host
+	@mkdir -p "$(DATA_BUNDLE_DIR)"
+	@# A fixed date, so that the hash changes only when a wheel does, not with every commit.
+	@test ! -L "$(DATA_DIR)/python-wheels/py312" || { echo "$(DATA_DIR)/python-wheels/py312 is a link, which would be packed without its wheels. Set DATA_DIR to the real folder." >&2; exit 1; }
+	@tar --sort=name --mtime=@315532800 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --exclude=py312/wheelhouse-manifest.json -cf "$(WHEEL_ARCHIVE).part" -C "$(DATA_DIR)/python-wheels" py312
+	@mv -f "$(WHEEL_ARCHIVE).part" "$(WHEEL_ARCHIVE)"
+	@cd "$(DATA_BUNDLE_DIR)" && sha256sum "$(notdir $(WHEEL_ARCHIVE))" | tee "$(notdir $(WHEEL_ARCHIVE)).sha256"
 
 python-wheelhouse-smoke: ## Offline install and import smoke for all wheel groups
-	@bash examples/python-wheelhouse-smoke/run-python-wheelhouse-smoke.sh "$(REGISTRY)" "$(TAG)"
+	@bash examples/python-wheelhouse-smoke/run-python-wheelhouse-smoke.sh "$(REGISTRY)" "$(TAG)" "$(DATA_DIR)"
 
-python-wheelhouse-verify: ## Verify SHA256SUMS of fetched wheels
-	@docker run --rm --network none \
-	    -v "$(abspath $(DATA_DIR))/python-wheels/py311:/wheels:ro" \
-	    busybox \
-	    sh -c "cd /wheels && sha256sum -c -s SHA256SUMS && echo 'SHA256SUMS OK'"
+python-wheelhouse-verify: ## Compare the fetched wheels with the checksum file of this checkout
+	@bash data-bundles/fetch/fetch-python-wheels.sh --check "$(DATA_DIR)/python-wheels/py312"
 
-python-wheelhouse-plan: ## Show the CPython 3.11 team wheelhouse refresh plan path
-	@printf 'docs/python-311-wheelhouse-refresh.md\n'
+python-wheelhouse-plan: ## Show the path of the Python wheelhouse guide
+	@printf 'docs/python-wheelhouse.md\n'
 
 ## ── Frontend Node Toolchain (Node 22 / npm cache) ───────────────────────────
 
@@ -406,9 +302,14 @@ frontend-node-toolchain: ## Build spt-frontend-node-toolchain carrier/toolchain 
 	    rm -rf data-bundles/sources/frontend-npm/node22; \
 	    cp -a "$(DATA_DIR)/frontend-npm/node22" data-bundles/sources/frontend-npm/; \
 	fi
-	$(FRONTEND_BUILD) \
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
+
+frontend-browser: ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
+	    -t $(REGISTRY)/spt-frontend-browser:$(TAG) \
+	    -f images/frontend-browser/Dockerfile.rocky8 .
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
 	@bash examples/frontend-npm-smoke/run-frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
@@ -541,7 +442,7 @@ pipeline-playbooks-validate: ## Validate curated offline analyst pipeline playbo
 ## ── Release ─────────────────────────────────────────────────────────────────
 
 release-smoke: ## Run full release smoke (build + verify + bundle)
-	@TAG="$(TAG)" REGISTRY="$(REGISTRY)" DATA_DIR="$(DATA_DIR)" BUNDLE_DIR="$(BUNDLE_DIR)" DATA_BUNDLE_DIR="$(DATA_BUNDLE_DIR)" RELEASE_LEDGER="$(RELEASE_LEDGER)" SPLIT_SIZE="$(SPLIT_SIZE)" MIN_FREE_GB="$(MIN_FREE_GB)" ALLOW_SLOW_WORKTREE="$(ALLOW_SLOW_WORKTREE)" BUILD_JOBS="$(BUILD_JOBS)" RESUME_FROM="$(RESUME_FROM)" SKIP_DOCTOR="$(SKIP_DOCTOR)" SKIP_FETCH="$(SKIP_FETCH)" SKIP_BUILD="$(SKIP_BUILD)" SKIP_FUNCTIONAL="$(SKIP_FUNCTIONAL)" SKIP_BUNDLE="$(SKIP_BUNDLE)" SKIP_HONGGFUZZ="$(SKIP_HONGGFUZZ)" bash scripts/release-smoke-build.sh
+	@TAG="$(TAG)" REGISTRY="$(REGISTRY)" DATA_DIR="$(DATA_DIR)" BUNDLE_DIR="$(BUNDLE_DIR)" DATA_BUNDLE_DIR="$(DATA_BUNDLE_DIR)" RELEASE_LEDGER="$(RELEASE_LEDGER)" SPLIT_SIZE="$(SPLIT_SIZE)" MIN_FREE_GB="$(MIN_FREE_GB)" ALLOW_SLOW_WORKTREE="$(ALLOW_SLOW_WORKTREE)" BUILD_JOBS="$(BUILD_JOBS)" RESUME_FROM="$(RESUME_FROM)" SKIP_DOCTOR="$(SKIP_DOCTOR)" SKIP_FETCH="$(SKIP_FETCH)" SKIP_BUILD="$(SKIP_BUILD)" SKIP_FUNCTIONAL="$(SKIP_FUNCTIONAL)" SKIP_BUNDLE="$(SKIP_BUNDLE)" bash scripts/release-smoke-build.sh
 
 release-restore: ## Restore and validate a release bundle
 	@TAG="$(TAG)" REGISTRY="$(REGISTRY)" BUNDLE_DIR="$(BUNDLE_DIR)" DATA_BUNDLE_DIR="$(DATA_BUNDLE_DIR)" RESTORE_DIR="$(RESTORE_DIR)" RESTORED_DATA_DIR="$(RESTORED_DATA_DIR)" SKIP_DOCKER_LOAD="$(SKIP_DOCKER_LOAD)" SKIP_VERIFY_OFFLINE="$(SKIP_VERIFY_OFFLINE)" SKIP_DATA_EXTRACT="$(SKIP_DATA_EXTRACT)" RUN_FUNCTIONAL="$(RUN_FUNCTIONAL)" bash scripts/restore-release-bundle.sh
@@ -568,7 +469,7 @@ release-ledger-summary: ## Print a noninteractive release ledger summary
 	@python3 scripts/release-ledger-tui.py --summary --tag "$(TAG)" --ledger "$(RELEASE_LEDGER)" --bundle-dir "$(BUNDLE_DIR)" --data-bundle-dir "$(DATA_BUNDLE_DIR)"
 
 release-evidence: ## Collect SBOMs, scans, inventories, and manifests for built images
-	@REGISTRY="$(REGISTRY)" TAG="$(TAG)" IMAGES="$(IMAGES)" bash scripts/collect-release-evidence.sh
+	@REGISTRY="$(REGISTRY)" TAG="$(TAG)" IMAGES="$(IMAGES)" DATA_DIR="$(DATA_DIR)" bash scripts/collect-release-evidence.sh
 
 release-provenance: ## Generate SLSA-style provenance predicates for built images
 	@python3 scripts/release-provenance.py \
@@ -681,16 +582,16 @@ pull-bundle: image-list ## Pull images from SOURCE_REGISTRY and save as bundle t
 
 ## ── Data ────────────────────────────────────────────────────────────────────
 
-data-fetch: ## Fetch standard data sources (set INCLUDE_GITHUB_ADVISORY_DB=1 for full advisory data, INCLUDE_GRYPE_DB=1 for the Grype database)
+data-fetch: ## Fetch standard data sources (set INCLUDE_GITHUB_ADVISORY_DB=1 for full advisory data, INCLUDE_GRYPE_DB=0 to skip the Grype database)
 	@INCLUDE_GITHUB_ADVISORY_DB=$(INCLUDE_GITHUB_ADVISORY_DB) INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
 data-fetch-quick: ## Fetch standard data sources, skipping the large GitHub Advisory DB
-	@INCLUDE_GITHUB_ADVISORY_DB=0 NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
+	@INCLUDE_GITHUB_ADVISORY_DB=0 INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
 data-fetch-full: ## Fetch all data sources, including the large GitHub Advisory DB
-	@INCLUDE_GITHUB_ADVISORY_DB=1 NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
+	@INCLUDE_GITHUB_ADVISORY_DB=1 INCLUDE_GRYPE_DB=$(INCLUDE_GRYPE_DB) NVD_INCREMENTAL=$(NVD_INCREMENTAL) bash data-bundles/fetch/fetch-all.sh "$(DATA_DIR)"
 
-data-fetch-grype-db: ## Fetch only the Grype database for the image scanner (about 244 MB, monthly)
+data-fetch-grype-db: ## Fetch only the Grype database for the scanners image (about 244 MB, monthly)
 	@bash data-bundles/fetch/fetch-grype-db.sh "$(DATA_DIR)"
 
 data-bundle: ## Create a data bundle tar from sources

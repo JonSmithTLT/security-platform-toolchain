@@ -15,6 +15,7 @@ on:
       - docs/tasks/frontend-build.md
       - docs/tasks/frontend-components.md
       - examples/frontend-build/**
+      - images/frontend-browser/**
       - images/frontend-node-toolchain/Dockerfile
       - requirements/frontend/**
       - scripts/frontend_component.py
@@ -47,7 +48,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       - name: Pack independent build and browser deliveries
         run: bash .github/ci/qualify-frontend.sh send
       - name: Start a separate receiving daemon

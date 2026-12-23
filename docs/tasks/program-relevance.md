@@ -13,8 +13,8 @@ using `client.profile` and `client.documents_for(api.jobs)`. Use the same
 model profile for this check. Keep the bare `receipt` from `prepare` as
 a private JSON file alongside the approved controls. The
 [operator command](program-job.md) writes that file for you. Use
-[saved-jobs version 4](saved-job-components.md) or the matching source
-transfer. Run in the client directory with its CPython 3.11 environment.
+[saved-jobs version 5](saved-job-components.md) or the matching source
+transfer. Run in the client directory with its CPython 3.12 environment.
 
 Choose real tasks **before** looking at scores. For a known question,
 get the expected function address independently from the saved program
@@ -63,7 +63,7 @@ set -euo pipefail
 umask 077
 report=$(mktemp)
 echo "$report"
-python3.11 -B -E -s -m commands.program_relevance \
+python3.12 -B -E -s -m commands.program_relevance \
   --config "$config" --job "$job" --state "$state" --store "$store" \
   --snapshot "$snapshot" --receipt "$receipt_file" --cases "$cases_file" \
   --limit 5 > "$report"

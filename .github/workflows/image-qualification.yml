@@ -5,68 +5,56 @@ on:
   schedule:
     - cron: '26 3 * * *' # 03:26
   workflow_dispatch:
-    inputs:
-      gitnexus:
-        description: Run the synthetic GitNexus check only if permitted for your use
-        type: boolean
-        default: false
   pull_request:
     paths:
       - .dockerignore
       - .gitattributes
       - .github/ci/qualify-images.sh
-      - .github/ci/qualify-python.sh
       - .github/ci/requirements.txt
       - .github/workflows/image-qualification.yml
       - Makefile
-      - catalog/capabilities/diff-impact.json
-      - catalog/capabilities/index-documents.json
-      - catalog/capabilities/ingest-documents.json
+      - catalog/file-jobs.json
+      - commands/file_jobs/**
       - common/**
       - docker-compose.yml
-      - docs/tasks/diff-impact.md
-      - docs/tasks/index-documents.md
-      - docs/tasks/ingest-documents.md
-      - docs/tasks/offline-document-search.md
-      - docs/tasks/offline-python-runtime.md
+      - docs/tasks/offline-search-image.md
       - docs/tasks/wheel-components.md
-      - examples/diff-impact/**
       - examples/functional-smoke/run-functional-smoke.sh
-      - examples/index-documents/**
-      - examples/ingest-documents/**
       - examples/validate-job-report/**
       - images/base/**
       - images/diff-impact/**
       - images/eval-runner/**
       - images/intel-ingest/**
-      - images/python-runtime/**
-      - images/python-wheelhouse-py311/**
+      - images/search/**
       - images/rag-indexer/**
       - images/result-normalizers/**
       - images/schema-validator/**
-      - requirements/py311-wheels.sha256
-      - requirements/py311/core-python.in
-      - requirements/py311/core-python.lock
-      - requirements/py311/rag-light.lock
-      - requirements/py311/security-research-python.lock
+      - images/tools-base/**
+      - requirements/py312-wheels.sha256
+      - requirements/py312/**
       - schemas/**
-      - scripts/build_python_runtime.py
+      - scripts/build-cve-index.py
+      - scripts/candidate_data.py
       - scripts/check_smoke_job.py
+      - scripts/cve-index-smoke.py
       - scripts/fetch_wheel_inputs.py
-      - scripts/qualify_diff.py
-      - scripts/qualify_python_runtime.py
-      - scripts/qualify_search.py
+      - commands/mcp_http.py
+      - commands/program_search.py
+      - commands/search_*.py
+      - commands/source_*.py
+      - scripts/fetch_wheelhouse.py
+      - scripts/file_jobs.py
+      - scripts/lock_wheels.py
+      - scripts/qualify_file_jobs.py
       - scripts/research_delivery.py
       - scripts/spt
       - scripts/wheel_delivery.py
       - scripts/wheel_profile.py
       - tests/conftest.py
-      - tests/test_build_python_runtime.py
-      - tests/test_diff_impact.py
       - tests/test_fetch_wheel_inputs.py
-      - tests/test_python_runtime.py
-      - tests/test_qualify_python_runtime.py
-      - tests/test_search_outcomes.py
+      - tests/test_fetch_wheelhouse.py
+      - tests/test_search_image.py
+      - tests/test_qualify_file_jobs.py
       - tests/test_wheel_delivery.py
       - tests/test_wheel_profile.py
 
@@ -77,25 +65,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python:
-    name: Offline Python parent and six jobs
-    if: ${{ !inputs.gitnexus }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-      - name: Stage approved wheels, build from local parents and exercise consumers
-        run: bash .github/ci/qualify-python.sh
-
   offline:
-    name: ${{ inputs.gitnexus && 'Offline GitNexus graph reuse' || 'Offline document search and Git comparisons' }}
+    name: Offline parents and file jobs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -106,21 +77,6 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.11'
-      - name: Build, restore and exercise both parent variants
-        if: ${{ !inputs.gitnexus }}
+          python-version: '3.12'
+      - name: Build the images from delivered wheels, restore them and run the file jobs
         run: bash .github/ci/qualify-images.sh
-      - name: Build the graph image and save its archive
-        if: ${{ inputs.gitnexus }}
-        run: bash .github/ci/qualify-graph.sh send
-      - name: Start a separate receiving daemon
-        if: ${{ inputs.gitnexus }}
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
-        with:
-          version: v29.10.2
-          context: spt-graph-receiver
-      - name: Check graph reuse after transfer
-        if: ${{ inputs.gitnexus }}
-        env:
-          DOCKER_CONTEXT: spt-graph-receiver
-        run: bash .github/ci/qualify-graph.sh receive

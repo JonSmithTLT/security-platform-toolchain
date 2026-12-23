@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Disposable Linux x86-64 Docker host. The hosted receiver has an independent daemon.
 set -euo pipefail
+for python in python3.11 python3.12; do
+    command -v "$python" > /dev/null || { echo "Install $python first. The build and the receiver need both." >&2; exit 1; }
+done
 umask 077
 phase=${1:-local}
 case "$phase" in
@@ -44,7 +47,7 @@ launcher_sha=$(jq -er .result.launcher_sha256 packed.json)
 catalog_sha=$(jq -er .result.sha256 packed.json)
 install -m 0600 delivery/spt spt
 printf '%s  spt\n' "$launcher_sha" | sha256sum --check -
-spt=(python3.11 -I "$work/spt")
+spt=(python3.12 -I "$work/spt")
 request=(init "$work/delivery" --root "$work/state" --select ghidra-reader --sha256 "$catalog_sha" --json)
 "${spt[@]}" "${request[@]}" > plan-init.json
 plan=$(jq -er 'select(.result.changes == {"ghidra-reader":[null,3]}) | .result.plan_sha256' plan-init.json)
@@ -53,7 +56,7 @@ mv delivery detached
 "${spt[@]}" status --root "$work/state" --json > selection.json
 jq -es '.[0] == .[1]' installed.json selection.json
 reader_dir=$(jq -er '.result.active["ghidra-reader"].path' selection.json)
-python3.11 -B -E -s "$reader_dir/scripts/reader_component.py" load --engine docker \
+python3.12 -B -E -s "$reader_dir/scripts/reader_component.py" load --engine docker \
     --launcher "$work/spt" --root "$work/state" | tee loaded.json
 jq -es '.[0].result.config_id == .[1].result.config_id
     and .[0].result.build_sha256 == .[1].result.build_sha256
@@ -62,7 +65,7 @@ if [[ $phase == receive ]]; then jq -e .result.loaded loaded.json; fi
 image=$(jq -er .result.image_id loaded.json)
 
 echo "Testing host ownership and reuse across two containers"
-python3.11 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" --engine docker --mode host \
+python3.12 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" --engine docker --mode host \
     --parent "$work" "$image"
 
 runner=(docker run --rm --pull=never --read-only --network=none
@@ -86,11 +89,13 @@ rc=0
 [[ $rc == 1 && ! -e "$work/check/reading" && $(stat -c %a "$work/check/attempt.json") == 600 ]]
 jq -es '. == [{"status":"error","result":null,"error":{"code":"CONFIG_INVALID"}}]' "$work/failure.json"
 jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].result.build_sha256
-    and .[0].publication == "not_attempted" and .[0].events[0].kind == "configuration_invalid"' \
+    and .[0].publication == "not_attempted" and .[0].events[0].kind == "configuration_invalid"
+    and .[0].asked_again == 0 and .[0].cut_lists == 0' \
     "$work/check/attempt.json" "$work/doctor.json"
 
 mkdir "$work/input"
-cc -g -O0 -o "$work/input/temperature" "$reader_dir/temperature.c"
+# The checks of the local project compare addresses with nm, which counts from 0 only in such a program.
+cc -g -O0 -fPIE -pie -o "$work/input/temperature" "$reader_dir/temperature.c"
 mount=(-v "$work/input:/sample:ro,Z")
 
 # The runner's UID may equal the image default. A working runtime under
@@ -117,7 +122,8 @@ JAVA
 probe_sha=$(sha256sum "$work/scripts/BenignProbe.java" | awk '{print $1}')
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/analyze:/artifacts:rw,Z" \
     "$image" analyze /sample/temperature --output /artifacts > "$work/analyze.json"
-jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"' \
+jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"
+    and .result.program.analysis_timed_out == false' \
     "$work/analyze.json"
 for artifact in raw/analyzeHeadless.log normalized/ghidra-export.json reports/ghidra-export-summary.md \
     tool-result.json job-report.json artifact-manifest.json; do
@@ -136,6 +142,271 @@ jq -e --arg sha "$probe_sha" \
     '.status == "ok" and .result.export_mode == "run-script" and .result.post_script == "BenignProbe.java" and .result.script_sha256 == $sha' \
     "$work/scripted.json"
 grep -q 'spt-benign-probe:temperature' "$work/scripted/raw/analyzeHeadless.log"
+sed 's/BenignProbe/Fails/; s/println(.*/throw new IllegalStateException("on purpose");/' \
+    "$work/scripts/BenignProbe.java" > "$work/scripts/Fails.java"
+mkdir -m 700 "$work/fails"
+rc=0
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/fails:/artifacts:rw,Z" "$image" run-script /sample/temperature --output /artifacts \
+    --script-dir /scripts --post-script Fails.java > "$work/fails.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "batch_failed" and (.error.message | contains("script failed"))' "$work/fails.json"
+
+echo "Checking the experimental verbose export, its per-function time limit, and kill and resume"
+mkdir -m 700 "$work/verbose"
+verbose_run=("${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/verbose:/artifacts:rw,Z")
+verbose=("$image" export-verbose /sample/temperature --kinds functions)
+verbose_failed() {
+    cat "$work/$1.json" >&2 || true
+    tail -n 80 "$work/verbose/$2/logs/analyzeHeadless.log" >&2 || true
+    exit 1
+}
+if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/functions > "$work/verbose.json" 2> /dev/null; then
+    verbose_failed verbose functions
+fi
+jq -e '.status == "ok" and .result.state == "complete" and .result.errors == 0
+    and .result.decompile_errors == 0 and .result.counts.function.total > 0
+    and .result.counts.function.complete == .result.counts.function.total' "$work/verbose.json"
+[[ $(stat -c %a "$work/verbose/functions/records") == 700
+    && $(stat -c %a "$work/verbose/functions/records/function-00001.jsonl") == 600
+    && ! -e "$work/verbose/functions/project" ]]
+if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/slow --function-seconds 2 --stall-function main \
+    > "$work/verbose-slow.json" 2> /dev/null; then
+    verbose_failed verbose-slow slow
+fi
+jq -e '.status == "ok" and .result.timeouts == 1 and .result.counts.function.timed_out == 1' \
+    "$work/verbose-slow.json"
+jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
+
+# Stop once during analysis, then kill while main is held after some checkpointed records. The
+# last resume must give the same records as the clean export and must not analyze again.
+verbose_kill() {
+    docker kill "$killed" > /dev/null
+    docker wait "$killed" > /dev/null 2>&1 || true
+}
+verbose_wait() {
+    for _ in $(seq 1 600); do
+        if "$@" > /dev/null 2>&1; then return 0; fi
+        sleep 0.5
+    done
+    echo "Timed out waiting for: $*" >&2
+    verbose_kill || true
+    tail -n 80 "$work/verbose/killed/logs/analyzeHeadless.log" >&2 || true
+    exit 1
+}
+killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed)
+# Ghidra creates the project as it starts and saves the program only after analysis.
+verbose_wait test -f "$work/verbose/killed/project/spt-verbose.gpr"
+docker stop "$killed" > /dev/null
+docker wait "$killed" > /dev/null 2>&1 || true
+jq -e '.phase == "stopped"' "$work/verbose/killed/heartbeat.json"
+jq -e '.state == "analysis" and .parts == [] and .analysis == null' "$work/verbose/killed/checkpoint.json"
+killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed --resume \
+    --checkpoint-every 1 --stall-function main)
+verbose_wait jq -e '.current.name == "main"' "$work/verbose/killed/.progress.json"
+verbose_kill
+jq -e '.state == "running" and .done.function > 0 and .analysis.seconds >= 0
+    and (.parts | length) == 1' "$work/verbose/killed/checkpoint.json"
+test -f "$work/verbose/killed/project/spt-verbose.gpr"
+if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/killed --resume \
+    > "$work/verbose-resumed.json" 2> /dev/null; then
+    verbose_failed verbose-resumed killed
+fi
+jq -e '.status == "ok" and .result.runs == 3 and .result.timeouts == 0' "$work/verbose-resumed.json"
+jq -e '[.runs[].analysis != null] == [false, true, false]' "$work/verbose/killed/manifest.json"
+cmp <(cat "$work"/verbose/functions/records/function-*.jsonl) <(cat "$work"/verbose/killed/records/function-*.jsonl)
+
+echo "Checking the research tools on a local project against nm, objdump and the verbose export"
+mkdir -m 700 "$work/local" "$work/local-out"
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/local:/project:rw,Z" \
+    -v "$work/local-out:/artifacts:rw,Z" "$image" analyze /sample/temperature --output /artifacts \
+    --project-dir /project --project-name sample > "$work/local-made.json"
+jq -e '.status == "ok" and .result.program.analysis_timed_out == false' "$work/local-made.json"
+project_state() (
+    cd "$work/local"
+    find . -printf '%P %y %m %s %T@\n' | LC_ALL=C sort
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+)
+project_state > "$work/local.before"
+nm "$work/input/temperature" > "$work/nm.txt"
+objdump -h "$work/input/temperature" > "$work/sections.txt"
+objdump -d --no-show-raw-insn "$work/input/temperature" > "$work/code.txt"
+# A frame inside fahrenheit, and one in main after its call of fahrenheit, as a crash trace has them.
+inside=$(awk '$3 == "fahrenheit" {print $1}' "$work/nm.txt")
+after=$(awk '/call.*<fahrenheit>/ {getline; sub(":", "", $1); print $1}' "$work/code.txt")
+calls=$(jq -nc --arg inside "$(printf '0x%x' $((16#$inside + 4)))" --arg after "0x$after" '[
+    ["browse", {path: "/"}],
+    ["open_program", {program_path: "/temperature"}],
+    ["program_info", {program_id: "HANDLE", detail: "full"}],
+    ["find_function", {program_ids: ["HANDLE"]}],
+    ["at_address", {frames: [{module: "temperature", offset: $inside}, {module: "temperature", offset: $after}],
+                    modules: [{name: "temperature", program_id: "HANDLE"}]}]]')
+if ! "${runner[@]}" --user "$operator" -v "$work/local:/project:ro,Z" \
+    -v "$reader_dir/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
+    "$image" /run/local_session.py "$calls" > "$work/local-replies.json"; then
+    cat "$work/local-replies.json" >&2 || true
+    exit 1
+fi
+project_state | diff "$work/local.before" -
+python3.12 -I - "$work" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+
+
+def require(condition, label):
+    if not condition:
+        raise SystemExit(f"Local project check failed for {label}")
+
+
+replies = json.loads((work / "local-replies.json").read_bytes())
+failed = [(reply["tool"], reply["error"]) for reply in replies if reply["status"] != "ok"]
+require(not failed, f"status: {failed}")
+replies = {reply["tool"]: reply for reply in replies}
+require([row["path"] for row in replies["browse"]["records"]] == ["/temperature"], "browse")
+source, project = replies["open_program"]["source"], work / "local"
+files = sorted(path for part in ("sample.gpr", "sample.rep/**/*") for path in project.glob(part)
+               if path.is_file() and path != project / "sample.rep/projectState")
+lines = [f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(project)}\n" for path in files]
+require(source == {
+    "project": "sample", "program_path": "/temperature",
+    "project_sha256": hashlib.sha256("".join(lines).encode()).hexdigest(),
+    "binary_sha256": hashlib.sha256((work / "input/temperature").read_bytes()).hexdigest(),
+}, "source")
+require(replies["open_program"]["records"][0]["analyzed"] is True, "analysis")
+info, found, trace = (replies[tool]["records"][0] for tool in ("program_info", "find_function", "at_address"))
+require(all(replies[tool]["source"] == source for tool in ("program_info", "find_function", "at_address")), "sources")
+
+base = int(info["rows"][0]["image_base"], 16)
+loaded = {row["name"]: (int(row["start"], 16) - base, row["size"]) for row in info["rows"][0]["segments"]}
+sections = [line.split() for line in (work / "sections.txt").read_text().splitlines() if line.split()[:1]]
+sections = {row[1]: (int(row[3], 16), int(row[2], 16)) for row in sections if row[0].isdigit()}
+sections = {name: place for name, place in sections.items() if place[0] and place[1]}
+require(".text" in sections.keys() & loaded.keys()
+        and all(loaded[name] == place for name, place in sections.items() if name in loaded), "segments")
+
+symbols = [line.split() for line in (work / "nm.txt").read_text().splitlines()]
+symbols = {row[2]: int(row[0], 16) for row in symbols if len(row) == 3}
+rows = [row for row in found["rows"] if not row.get("is_external") and not row.get("is_thunk")]
+require({"_start", "fahrenheit", "main"} <= {row["name"] for row in rows}, "function names")
+# Ghidra can also find a function that has no symbol.
+require(all(row["id"] == f"function:{base + symbols[row['name']]:08x}" for row in rows if row["name"] in symbols),
+        "function addresses")
+records = [json.loads(line) for part in sorted((work / "verbose/functions/records").glob("function-*.jsonl"))
+           for line in part.read_text().splitlines()]
+# The export also has Ghidra's placeholder for each import. It has no instruction, and find_function does not list it.
+functions = [row for row in records if row["is_external"] or row["instruction_count"]]
+counts = info["rows"][0]
+require((len(records), len(functions)) == (counts["function_count"], counts["listed_function_count"])
+        and "more" not in found and not found["unknown"]
+        and sorted((row["id"], row["name"]) for row in found["rows"])
+        == sorted((row["id"], row["name"]) for row in functions), "function ids")
+
+frames = [(row["name"], row["kind"], int(row["address"], 16) - base) for row in trace["rows"]]
+calls = [line.split(":")[0].strip() for line in (work / "code.txt").read_text().splitlines()
+         if "call" in line and line.endswith("<fahrenheit>")]
+require(frames[0] == ("fahrenheit", "fault", symbols["fahrenheit"] + 4) and frames[1][:2] == ("main", "return")
+        and [f"{int(trace['rows'][1]['call']['address'], 16) - base:x}"] == calls, "trace")
+print(f"Verified {len(functions)} function ids, {len(sections)} sections and two frames of a local project")
+PY
+
+echo "Checking the tools that trace functions, data and fields against the source of a second program"
+mkdir "$work/settings"
+mkdir -m 700 "$work/settings/project" "$work/settings/out"
+cc -g -O0 -fPIE -pie -o "$work/settings/settings" "$reader_dir/settings.c"
+"${runner[@]}" --user "$operator" -v "$work/settings/settings:/sample/settings:ro,Z" \
+    -v "$work/settings/project:/project:rw,Z" -v "$work/settings/out:/artifacts:rw,Z" \
+    "$image" analyze /sample/settings --output /artifacts --project-dir /project \
+    --project-name sample > "$work/settings/made.json"
+jq -e '.status == "ok" and .result.program.analysis_timed_out == false' "$work/settings/made.json"
+nm "$work/settings/settings" > "$work/settings/nm.txt"
+# 61937 is not in the program: the log line has it in the place of the %u.
+calls=$(jq -nc '[
+    ["open_program", {program_path: "/settings"}],
+    ["read_function", {program_id: "HANDLE", functions: ["main"]}],
+    ["calls", {program_id: "HANDLE", function: "report", direction: "callers", max_depth: 1}],
+    ["references", {program_id: "HANDLE", target: "active"}],
+    ["find_string", {program_ids: ["HANDLE"], mode: "line", query: "settings: backup rejected with code 61937"}],
+    ["find_global", {program_ids: ["HANDLE"], type: "settings"}],
+    ["find_field", {program_ids: ["HANDLE"], query: "timeout_ms"}],
+    ["find_type", {program_ids: ["HANDLE"], value: "7421"}],
+    ["find_number", {program_id: "HANDLE", value: "60437"}],
+    ["read_data", {program_id: "HANDLE", target: "settings"}],
+    ["field_accesses", {program_id: "HANDLE", field: "settings.backup.timeout_ms"}]]')
+if ! "${runner[@]}" --user "$operator" -v "$work/settings/project:/project:ro,Z" \
+    -v "$reader_dir/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
+    "$image" /run/local_session.py "$calls" > "$work/settings/replies.json"; then
+    cat "$work/settings/replies.json" >&2 || true
+    exit 1
+fi
+python3.12 -I - "$work/settings" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+replies = json.loads((work / "replies.json").read_bytes())
+failed = [(reply["tool"], reply["error"]) for reply in replies if reply["status"] != "ok"]
+if failed:
+    raise SystemExit(f"Tracing check failed for status: {failed}")
+found = {reply["tool"]: reply["records"][0] for reply in replies}
+symbols = [line.split() for line in (work / "nm.txt").read_text().splitlines()]
+symbols = {row[2]: int(row[0], 16) for row in symbols if len(row) == 3}
+
+
+def rows(tool, *keys):
+    return [tuple(row.get(key) for key in keys) for row in found[tool]["rows"]]
+
+
+def require(tool, seen, wanted):
+    if seen != wanted or "more" in found[tool]:
+        raise SystemExit(f"Tracing check failed for {tool}: {seen} is not {wanted}. {json.dumps(found[tool])}")
+
+
+called = {"raise_backup", "store", "report", "read_backup", "read_primary", "clear_backup"}
+main, = found["read_function"]["rows"]
+require("read_function", {row["name"] for row in main["callees"]}, called)
+require("read_function", {name for name in called if f"{name}(" in main["c"]["text"]}, called)
+require("calls", rows("calls", "caller", "callee", "kind"), [("main", "report", "call")])
+require("references", rows("references", "function", "kind"), [("clear_backup", "read")])
+require("find_string", [(row["text"].strip(), [user["name"] for user in row["users"]])
+                        for row in found["find_string"]["rows"]],
+        [("settings: backup rejected with code %u", ["report"])])
+require("find_global", rows("find_global", "name", "size"), [("settings", 52)])
+(place,), = rows("find_global", "id")
+base = int(place.partition(":")[2], 16) - symbols["settings"]
+require("find_field", [(path, int(address, 16) - base - symbols["settings"], elements)
+                       for path, address, elements in rows("find_field", "path", "address", "elements")],
+        [("settings.primary.timeout_ms", 8, None), ("settings.backup.timeout_ms", 16, None),
+         ("settings.peers[].timeout_ms", 24, 4)])
+require("find_type", [(row["name"], [member["name"] for member in row["members"]])
+                      for row in found["find_type"]["rows"]], [("mode", ["MODE_BUSY"])])
+require("find_number", rows("find_number", "function", "kind", "encoding"), [("main", "immediate", "value")])
+wanted = {"mode": "7421", "primary.port": "8443", "primary.timeout_ms": "1500", "backup.port": "9443",
+          "backup.timeout_ms": "91234"}
+for number in range(4):
+    wanted |= {f"peers[{number}].port": str(1001 + number), f"peers[{number}].timeout_ms": str(11 + number)}
+require("read_data", {path.partition(".")[2]: value.split()[0] for path, value in rows("read_data", "path", "value")},
+        wanted)
+places = {"clear_backup": ("write", "global-alias"), "main": ("addr", "direct"), "raise_backup": ("rmw", "join"),
+          "read_backup": ("read", "direct"), "store": ("write", "join")}
+require("field_accesses", sorted(rows("field_accesses", "function", "function_id", "kind", "method")),
+        [(name, f"function:{base + symbols[name]:08x}", *how) for name, how in sorted(places.items())])
+# The pointer in `active` can change at run time, so this one is not sure.
+require("field_accesses", [name for name, possible in rows("field_accesses", "function", "possible") if possible],
+        ["clear_backup"])
+print(f"Verified {len(replies) - 1} tools against settings.c")
+PY
+
+rc=0
+"${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \
+    -v "$work/local:/project:ro,Z" "$image" mcp --local-project /project \
+    > /dev/null 2> "$work/local-guard.json" < /dev/null || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "SERVER_WRITE_FORBIDDEN"' "$work/local-guard.json"
 
 rc=0
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
@@ -171,7 +442,7 @@ rc=0
 [[ $rc == 1 ]]
 jq -e '.error.code == "LOCAL_ENDPOINT_ONLY"' "$work/bridge-loopback.json"
 
-python3.11 -I - "$work" "$other" <<'PY'
+python3.12 -I - "$work" "$other" <<'PY'
 import hashlib
 import json
 import os

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the secrets image from this tree and check its exit codes offline:
+# Check the scanners image's run-secrets and its exit codes offline:
 # 0 clean, 10 findings, 20 did not scan. Planted secrets are made at run time
 # and must not appear in any output. Run from the repository root as a
 # non-root user on a disposable Linux x86-64 Docker host with Git and jq.
@@ -11,14 +11,10 @@ for command in docker git jq; do
 done
 
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-secrets.XXXXXXXX")
-tag=${work##*/}
-tag=${tag,,}
-base="spt-base:$tag"
-image="spt-secrets:$tag"
+image=${SCANNERS_IMAGE:?Run .github/ci/qualify-scanners.sh, which builds the image and sets this.}
 cleanup() {
     chmod -R u+rwX -- "$work" 2> /dev/null || true
     rm -rf -- "$work"
-    docker image rm "$image" "$base" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
 echo "Work folder: $work"
@@ -41,17 +37,14 @@ fail() {
     exit 1
 }
 
-# ── Build ──────────────────────────────────────────────────────────────────
-# Stage only the files the two Dockerfiles copy, with owner-only modes.
-stage="$work/stage"
-for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
-            schemas/*.schema.json images/base/Dockerfile images/secrets/*; do
-    install -D -m 0600 "$file" "$stage/$file"
-done
-docker build --pull -f "$stage/images/base/Dockerfile" -t "$base" "$stage"
-docker build --build-arg BASE_IMAGE="$base" -f "$stage/images/secrets/Dockerfile" -t "$image" "$stage"
-pin=$(sed -nE 's/^ARG GITLEAKS_VERSION=([0-9.]+)$/\1/p' images/secrets/Dockerfile)
-[[ -n $pin ]] || fail "no GITLEAKS_VERSION in images/secrets/Dockerfile"
+# ── Image ──────────────────────────────────────────────────────────────────
+pin=$(sed -nE 's/^ARG GITLEAKS_VERSION=([0-9.]+)$/\1/p' images/scanners/Dockerfile)
+[[ -n $pin ]] || fail "no GITLEAKS_VERSION in images/scanners/Dockerfile"
+# Gitleaks is the only scanner. TruffleHog was removed: fail if it comes back.
+found=$(docker run --rm --pull=never --network=none --entrypoint /bin/sh "$image" \
+    -c 'command -v gitleaks; command -v trufflehog || echo "no trufflehog"')
+[[ $found == $'/usr/local/bin/gitleaks\nno trufflehog' ]] || fail "unexpected secret scanners in the image: $found"
+echo "PASS image: gitleaks is installed and trufflehog is not"
 
 # ── Fixtures ───────────────────────────────────────────────────────────────
 # The image's git reads these checkouts, so keep the formats it knows even when
@@ -146,7 +139,7 @@ run() {
     [[ $target == - ]] || mount=(-v "$target:/workspace:ro")
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
-        -e JOB_ID="secrets-ci-$name" "${mount[@]}" -v "$out:/artifacts" "$image" \
+        -e JOB_ID="secrets-ci-$name" "${mount[@]}" -v "$out:/artifacts" "$image" run-secrets \
         > "$work/out/$name.console" 2>&1 || rc=$?
     local report="$out/job-report.json"
     if [[ ! -s $report ]]; then
@@ -203,4 +196,4 @@ run partial 20 "$partial" '.gitleaks_state == "error" and .unreadable_paths == 1
     and (.reason | test("could not read 1 files"))'
 run corrupt 20 "$corrupt" '.gitleaks_git_state == "error"
     and (.reason | test("gitleaks git reported an error"))'
-echo "All secrets image checks passed"
+echo "All secrets checks passed"

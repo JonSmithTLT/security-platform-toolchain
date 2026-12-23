@@ -13,19 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 KNOWN_LICENSES = {
     "aflplusplus": "Apache-2.0",
-    "angr": "BSD-2-Clause",
     "boofuzz": "GPL-2.0-or-later",
-    "codeql": "LicenseRef-GitHub-CodeQL",
     "ghidra": "Apache-2.0",
-    "gitnexus": "UNKNOWN",
     "gitleaks": "MIT",
     "grype": "Apache-2.0",
-    "honggfuzz": "Apache-2.0",
     "osv-scanner": "Apache-2.0",
-    "semgrep": "LGPL-2.1-only",
     "syft": "Apache-2.0",
-    "trufflehog": "AGPL-3.0-only",
-    "yara": "BSD-3-Clause",
 }
 
 
@@ -65,7 +58,7 @@ def tool_entries() -> list[dict[str, str]]:
 
 def wheel_entries(data_dir: Path) -> list[dict[str, str]]:
     entries = []
-    req_dir = ROOT / "requirements" / "py311"
+    req_dir = ROOT / "requirements" / "py312"
     if not req_dir.exists():
         return entries
     for req in sorted(req_dir.glob("*.in")):
@@ -79,11 +72,11 @@ def wheel_entries(data_dir: Path) -> list[dict[str, str]]:
             }
         )
 
-    wheels_manifest = data_dir / "python-wheels" / "py311" / "manifest.json"
+    wheels_manifest = data_dir / "python-wheels" / "py312" / "wheelhouse-manifest.json"
     if wheels_manifest.exists():
         entries.append(
             {
-                "name": "python-wheelhouse-py311",
+                "name": "python-wheels-py312",
                 "version": "manifest",
                 "source": wheels_manifest.as_posix(),
                 "spdx_license": "SEE-MANIFEST",

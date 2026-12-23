@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from common.spt_export import MAX_BYTES, MAX_JSON, MAX_RECORDS
 from common.write_export import encode
 
-from . import diagnostics, runtime, snapshot
+from . import diagnostics, rebatch, runtime, snapshot
 from .responses import response
 from .config import ReaderError, require
 
@@ -42,8 +42,11 @@ def track(method):
     journal.note(method)
     try:
         yield
-    except BaseException:
-        journal.event("call_failed", operation=method, duration_ms=int(1000 * (time.monotonic() - started)))
+    except BaseException as exc:
+        # A reply asked again in smaller pieces, or a cut list the reader can
+        # still use, is not a failed call. If the read fails on it, `failed` says so.
+        if not (rebatch.will_split(exc) or rebatch.will_keep(exc)):
+            journal.event("call_failed", operation=method, duration_ms=int(1000 * (time.monotonic() - started)))
         raise
     finally:
         journal.note(None)
@@ -125,8 +128,10 @@ class Journal:
         print(json.dumps(data, separators=(",", ":")), file=sys.stderr, flush=True)
 
     def bind(self, settings):
-        with settings.ca.open("rb") as stream:
-            ca = hashlib.file_digest(stream, "sha256").hexdigest()
+        ca = None
+        if settings.ca:
+            with settings.ca.open("rb") as stream:
+                ca = hashlib.file_digest(stream, "sha256").hexdigest()
         self.endpoint = digest(encode([settings.id, settings.host, settings.port, settings.username, ca]))
 
     def _header(self, start, previous):

@@ -22,7 +22,7 @@ TOOLS = {
                   "page.offset echoes the start. Follow page.next_offset until null.",
                   {"program_id": HANDLE, "offset": COUNT,
                    "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
-    "close_program": ("Release one handle without saving. The other open program remains available.",
+    "close_program": ("Release one handle without saving. The other open programs remain available.",
                       {"program_id": HANDLE}),
 }
 
@@ -32,20 +32,39 @@ DATA_TOOLS = {
                      "Cite source, block and address together. Start at 0 and follow page.next_offset until null.",
                      {"program_id": HANDLE, "offset": COUNT,
                       "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
-    "struct_layout": ("Look up one exact C structure name on this handle. Check the type path and byte "
-                      "offsets. Missing names return empty. Ambiguous names are refused.",
+    "struct_layout": ("Look up one exact C structure or union name on this handle. Check the type path and "
+                      "byte offsets. Missing names return empty. Ambiguous names are refused. The fields are the "
+                      "whole layout only when fields_complete is true. Over 256 fields, an ok reply is one page "
+                      "of field_total: pass page.next_cursor back as cursor until it is null. Members "
+                      "marked view share bytes. Set nested to true to see the member count of nested structures "
+                      "and the call that opens each one. Repeat the call while a member is marked lookup_budget.",
                       {"program_id": HANDLE, "name": {"type": "string", "maxLength": 128,
-                                                        "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])"}}),
+                                                        "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])"},
+                       "cursor": {"type": "string", "pattern": r"^[0-9]{1,10}\.[0-9a-f]{16}(?![\s\S])"},
+                       "nested": {"type": "boolean"}}),
 }
+# These take the place of the server's tools on a local project. It has no repositories and no revisions.
+LOCAL_TOOLS = {
+    "browse": ("List one folder of the project by canonical absolute path, starting at /.", {"path": TEXT}),
+    "open_program": ("Open one program of the project by its path in browse. "
+                     "Use the returned program_id in this session.", {"program_path": TEXT}),
+}
+# Omitting these keeps the original request and reply.
+OPTIONAL = {"cursor", "nested"}
 
 
-def available(with_data=False):
-    return {**TOOLS, **DATA_TOOLS} if with_data else TOOLS
+def available(research=False, local=False):
+    """Return the tools of a reader. The commands for one read or export need only the first six."""
+    if local:
+        tools = available(research)
+        return {name: LOCAL_TOOLS.get(name, tool) for name, tool in tools.items() if name != "repositories"}
+    return {**TOOLS, **DATA_TOOLS} if research else TOOLS
 
 
-def input_schema(tool):
-    fields = deepcopy(available(True)[tool][1])
-    return {"type": "object", "properties": fields, "additionalProperties": False, "required": list(fields)}
+def input_schema(tool, local=False):
+    fields = deepcopy(available(True, local=local)[tool][1])
+    return {"type": "object", "properties": fields, "additionalProperties": False,
+            "required": [key for key in fields if key not in OPTIONAL]}
 
 
 def leaf(name):
@@ -53,8 +72,13 @@ def leaf(name):
             and "/" not in name and "\\" not in name)
 
 
-def validate(tool, arguments):
-    require(tool in available(True) and Draft7Validator(input_schema(tool)).is_valid(arguments), "INVALID_ARGUMENT")
+def file_path(value):
+    return value.startswith("/") and all(leaf(s) for s in value[1:].split("/"))
+
+
+def validate(tool, arguments, local=False):
+    require(tool in available(True, local=local)
+            and Draft7Validator(input_schema(tool, local)).is_valid(arguments), "INVALID_ARGUMENT")
     for key, value in arguments.items():
         if key in ("revision", "limit", "offset"):
             require(type(value) is int, "INVALID_ARGUMENT")
@@ -63,4 +87,4 @@ def validate(tool, arguments):
         elif key in ("path", "program_path"):
             if key == "path" and value == "/":
                 continue
-            require(value.startswith("/") and all(leaf(s) for s in value[1:].split("/")), "INVALID_ARGUMENT")
+            require(file_path(value), "INVALID_ARGUMENT")

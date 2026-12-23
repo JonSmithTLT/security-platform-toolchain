@@ -3,7 +3,7 @@
 Select `report-directory` and use the verified Bash array `jobs` from
 file jobs setup. In a trusted development checkout with the reporting
 environment active, run from the checkout root with
-`jobs=(python3.11 -I -B scripts/file_jobs.py)`. The examples need Bash
+`jobs=(python3.12 -I -B scripts/file_jobs.py)`. The examples need Bash
 and `jq`. Keep the input private, readable and unchanged during validation.
 Use a fresh output directory outside the input. Links and special files
 are rejected.
@@ -88,7 +88,7 @@ cannot establish a pass.
 
 Use `--mode schemas` explicitly for an incomplete directory. This checks
 recognized files without claiming job completion. It accepts no producer
-expectations. Standalone files use the same filename mapping as the image.
+expectations. The file name selects the schema, for one file as for a directory.
 Directory selection includes the top-level report, manifest and
 `platform-handoff-contract.json`, tool results in `results/*/` and supported
 JSON under `results/*/normalized/`. The `skipped` list names other JSON,
@@ -111,7 +111,7 @@ JOB_ID=functional-eval-runner-validator "${jobs[@]}" validate \
 
 `--smoke NAME` sets the functional job ID, tool alias, expected status and
 fixture checks together. Use `validate --help` for supported names.
-Only the `secrets`, `osv-scanner`, `image-scanner` and `replay-runner`
+Only the `secrets`, `osv-scanner` and `image-scanner`
 fixtures expect failure, and each must show the specific expected evidence.
 The `secrets` job report must also show exit code 10, and every value in its
 report must be redacted. The `osv-scanner` job report must also show exit code

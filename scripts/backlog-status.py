@@ -20,7 +20,7 @@ EVIDENCE = {
     "Build timing report": ["scripts/build-with-metrics.sh", "make:build-report"],
     "Backlog/release-state reconciliation": ["scripts/backlog-status.py", "make:backlog-status"],
     "Host path safety guard": ["scripts/doctor.sh:ALLOW_SLOW_WORKTREE"],
-    "Python 3.11 wheelhouse": ["images/python-wheelhouse-py311/Dockerfile", "make:python-wheelhouse-image"],
+    "Python 3.12 package archive": ["requirements/py312-wheels.sha256", "make:python-wheelhouse-archive"],
     "`make help`": ["make:help"],
     "Explicit cleanup targets": ["make:clean-bundles", "make:clean-artifacts", "make:clean-data-sources", "make:clean-all-generated"],
     "Image size tracking": ["make:image-sizes"],
@@ -30,7 +30,7 @@ EVIDENCE = {
     "Data manifest checksum modes": ["scripts/write-data-bundle-manifest.sh:DATA_MANIFEST_CHECKSUM_MODE"],
     "Tool version inventory / drift report": ["scripts/tool-version-inventory.sh", "make:tool-versions-installed", "make:tool-drift-check"],
     "Parallel builds": ["scripts/release-smoke-build.sh:BUILD_JOBS"],
-    "BuildKit cache mounts": ["images/ghidra-mcp/Dockerfile:--mount=type=cache"],
+    "BuildKit cache mounts": ["images/base/Dockerfile:--mount=type=cache"],
     "Data bundle freshness dashboard": ["scripts/data-check-freshness.py", "make:data-check-freshness"],
     "Incremental NVD fetch": ["data-bundles/fetch/fetch-nvd.sh:NVD_INCREMENTAL"],
 }

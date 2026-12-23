@@ -16,7 +16,7 @@ itself cannot establish trust.
 
 ## First visit
 
-Use Linux x86-64, Python 3.11, Bash, GNU coreutils and `jq`. Use your own
+Use Linux x86-64 with glibc 2.28 or newer, Python 3.12, Bash, GNU coreutils and `jq`. Use your own
 account and private local storage. Set `media` to the absolute delivery
 directory and `receipt` to the absolute path of the trusted receipt.
 Keep the printed `tools` path. The menu checks incoming layout and sizes.
@@ -40,14 +40,14 @@ install -m 0600 "${media:?}/spt" "$launcher"
 (cd "$tools" && printf '%s  spt\n' "$launcher_sha" | sha256sum --check -)
 (cd "$media" && printf '%s  catalog.json\n%s  START-HERE.md\n' \
     "$catalog_sha" "$start_sha" | sha256sum --check -)
-spt=(python3.11 -I "$launcher")
+spt=(python3.12 -I "$launcher")
 "${spt[@]}" tasks "$media" --root "$root" --sha256 "$catalog_sha"
 ```
 
 Choose the full set below or shorten `chosen` before previewing. Always
 include `verify`. Use `chosen=(verify source-search)` for Git alone, or
 `chosen=(verify saved-jobs)` for saved evidence with reporting. Setup
-adds `reporting` 1 for `saved-jobs` 4. Include `ghidra-reader` only when
+adds `reporting` 2 for `saved-jobs` 5. Include `ghidra-reader` only when
 you need a new capture. Check `result.payload_bytes` in the receipt
 for space. Reserve extra room for metadata, image storage, environments
 and your data. Preview reads and hashes the selected files.
@@ -98,14 +98,14 @@ verify_sha=$(digest component_sha256.verify)
 script_sha=$(digest verifier_sha256)
 profile_sha=$(digest profile_sha256)
 (cd "$tools" && printf '%s  spt\n' "$launcher_sha" | sha256sum --check -)
-spt=(python3.11 -I "$launcher")
+spt=(python3.12 -I "$launcher")
 "${spt[@]}" tasks --root "$root"
 "${spt[@]}" status --root "$root" --json > "$tools/selection.json"
 checks=$(jq -er --arg sha "$verify_sha" \
     '.result.active.verify | select(.sha256 == $sha) | .path' "$tools/selection.json")
 (cd "$checks" && printf '%s  delivery_verify.py\n' "$script_sha" | sha256sum --check -)
 selection=()
-python3.11 -I "$checks/delivery_verify.py" --root "$root" --launcher "$launcher" \
+python3.12 -I "$checks/delivery_verify.py" --root "$root" --launcher "$launcher" \
     --launcher-sha256 "$launcher_sha" --verify-sha256 "$verify_sha" \
     "${selection[@]}" --json | tee "$tools/verification.json"
 jq -r '.result.active[] | .guide' "$tools/selection.json"
@@ -130,7 +130,7 @@ same `tools` and repeat the return check.
 | Task | First proof and next action |
 |---|---|
 | `source-search` | Use Git in `/usr/bin` or `/bin` and writable `/tmp`. Follow **Start each visit here** and **Check two commits**. Expect two same-name matches, a literal at line 11 in A, its absence in B, and the replacement at line 11 in B. Check both blobs independently. |
-| `reporting` | Use CPython 3.11 with `venv`. Check the profile digest against the separately approved reporting digest. Install the six wheels offline in a fresh environment and try the valid and invalid reports in the reporting guide. |
+| `reporting` | Use CPython 3.12 with `venv`. Check the profile digest against the separately approved reporting digest. Install the six wheels offline in a fresh environment and try the valid and invalid reports in the reporting guide. |
 | `ghidra-reader` | Set `state="$root"`, `engine=podman` or `engine=docker` matching the sender, and use `docs/tasks/reader-component.md` under the active reader path. Follow **Load the active image** explicitly. Check the identity, doctor and mount probe. The local C example requires `cc` and performs import with analysis disabled. The recovery guide, when present, adds a separate checkpoint exercise. |
 | `saved-jobs` | With `venv` and SQLite available, set `device=$(mktemp -d "$HOME/saved.XXXXXXXX")`. Follow **Install and check** with the verified `launcher`, `root` and `profile_sha`. Keep the resulting `client` and `py` paths. An existing approved export with controls can go straight to local import. |
 
@@ -168,7 +168,7 @@ binary. Record uncertain links separately.
 
 ## Sender
 
-Use a reviewed source tree on Linux x86-64 with Python 3.11, glibc
+Use a reviewed source tree on Linux x86-64 with Python 3.12, glibc
 supporting `renameat2` and local storage supporting atomic no-replace
 rename. Keep inputs stable. Use the following original sender procedures
 from the same reviewed launcher revision.
@@ -195,7 +195,7 @@ set -euo pipefail
 umask 077
 (
 set -o noclobber
-python3.11 -I -B scripts/research_delivery.py \
+python3.12 -I -B scripts/research_delivery.py \
     --reader "${reader:?}" --reader-sha256 "${reader_sha:?}" \
     --saved "${saved:?}" --saved-sha256 "${saved_sha:?}" \
     --source "${source:?}" --source-sha256 "${source_sha:?}" \
@@ -235,7 +235,7 @@ mkdir "$transfer/parts"
 cp -- "${output:?}"/{catalog.json,spt,START-HERE.md} "$transfer/"
 cp -R -- "$output"/parts/{verify,reporting,saved-jobs,source-search} "$transfer/parts/"
 catalog_sha=$(jq -er '.result.sha256' "${receipt:?}")
-python3.11 -I scripts/spt tasks "$transfer" --sha256 "$catalog_sha" \
+python3.12 -I scripts/spt tasks "$transfer" --sha256 "$catalog_sha" \
     --root "$transfer.uninstalled" --json | jq -e '
     .result.available | .["ghidra-reader"].issue.code == "MISSING_PART"
     and ([.[] | select(.action == "add")] | length == 4)'
@@ -250,10 +250,12 @@ Keep the starter, launcher and catalog even for a smaller installation.
 
 ## Change one client and recover
 
-A clean install already has client 4. To rehearse an upgrade, use a
-**separate** installation of approved client 3 with byte-identical
-reporting 1. Keep its environment, old settings, consistent backup and
-known citation. Never create an older revision by editing a catalog.
+Use this for a later client that needs the same reporting revision as
+the installed one. A clean install has client 5, the first for reporting
+2. To leave client 4 or earlier, use a new installation as in **Move from
+version 1, 2, 3 or 4** of the saved-jobs guide. Before you change the
+client, keep the environment, settings, a consistent backup and a known
+citation. Never create an older revision by editing a catalog.
 
 Compare the complete reporting material digest from the installed
 `status --json` field `result.active.reporting.sha256` with the trusted
@@ -266,19 +268,19 @@ digests still differ, request matching media. Never edit installed
 files, normalize an accepted payload or relabel a revision to force a match.
 
 On the sender, use **Update just the client** in the saved-jobs guide
-to pack client 4 from the exact same approved sources. Transfer only its
+to pack the new client from the exact same approved sources. Transfer only its
 `catalog.json` and `parts/saved-jobs` as `client/`, plus the approved
 combined catalog as `full-catalog.json` **outside** `client/`. Send
 their independent hashes separately. No image or reporting wheels need
 to cross again. Preserve the old delivery and launcher.
 
 Pause jobs. Set `launcher` to the independently verified research
-launcher supporting `update-checked`. The original client 3 launcher
-may lack it. Set `launcher_sha` to the independent launcher digest
+launcher supporting `update-checked`. Set `launcher_sha` to the independent launcher digest
 and keep the original Python environment in `py`.
 Set `change` to the new transfer directory, `root` to
 the existing installation, `client_sha` to the approved client catalog
-digest and `full_sha` to the combined catalog digest. Save the printed
+digest, `full_sha` to the combined catalog digest and `new` to the
+approved client revision. Save the printed
 visit path.
 
 ```bash
@@ -286,7 +288,7 @@ set -euo pipefail
 umask 077
 visit=$(mktemp -d "$HOME/change.XXXXXXXX")
 echo "$visit"
-spt=(python3.11 -I "${launcher:?}")
+spt=(python3.12 -I "${launcher:?}")
 [[ ${launcher_sha:?} =~ ^[0-9a-f]{64}$ ]]
 printf '%s  %s\n' "$launcher_sha" "$launcher" | sha256sum --check - >/dev/null
 "${spt[@]}" status --root "${root:?}" --json > "$visit/before.json"
@@ -301,15 +303,15 @@ digest against the trusted records. Expect only the client to change.
 After approval, apply and disconnect the media.
 
 ```bash
-plan=$(jq -er --slurpfile old "$visit/before.json" --arg exe "$launcher_sha" '
-    $old[0].result.active.reporting as $dep |
-    .result | select(.changes == {"saved-jobs":[3,4]} and .launcher_sha256 == $exe
-      and .proposed.reporting == $dep and .reused == {"reporting":{"version":1,"sha256":$dep.sha256}})
+plan=$(jq -er --slurpfile old "$visit/before.json" --arg exe "$launcher_sha" --argjson new "${new:?}" '
+    $old[0].result.active as $active | $active.reporting as $dep |
+    .result | select(.changes == {"saved-jobs":[$active["saved-jobs"].version,$new]} and .launcher_sha256 == $exe
+      and .proposed.reporting == $dep and .reused == {"reporting":{"version":$dep.version,"sha256":$dep.sha256}})
     | .plan_sha256' "$visit/preview.json")
 printf '%s  %s\n' "$launcher_sha" "$launcher" | sha256sum --check -
 "${spt[@]}" "${update[@]}" --apply "$plan" | tee "$visit/changed.json"
 "${spt[@]}" status --root "$root" --json > "$visit/after.json"
-client=$(jq -er '.result.active["saved-jobs"] | select(.version == 4) | .path' "$visit/after.json")
+client=$(jq -er --argjson new "$new" '.result.active["saved-jobs"] | select(.version == $new) | .path' "$visit/after.json")
 cd "$client"
 sha256sum --check SHA256SUMS
 ```
@@ -339,7 +341,7 @@ printf '%s  %s\n' "$launcher_sha" "$launcher" | sha256sum --check -
 "${spt[@]}" status --root "$root" --json > "$visit/restored.json"
 client=$(jq -er --slurpfile old "$visit/before.json" '
     select(.result.active == $old[0].result.active) |
-    .result.active["saved-jobs"] | select(.version == 3) | .path' "$visit/restored.json")
+    .result.active["saved-jobs"].path' "$visit/restored.json")
 cd "$client"
 sha256sum --check SHA256SUMS
 ```

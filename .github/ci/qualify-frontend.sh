@@ -5,14 +5,11 @@ umask 077
 work="${RUNNER_TEMP:?}/spt-ui"
 carrier=localhost/spt-frontend-build:1
 browser=localhost/spt-frontend-browser:1
-# Linux amd64 manifest of the Playwright 1.66.1 Noble image (tag v1.66.1-noble, read 2026-12-21).
-# Keep it equal to the playwright version in requirements/frontend/package-lock.json.
-runtime=mcr.microsoft.com/playwright@sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e
 
 pack() {
     local name=$1
     shift
-    python3.11 -B -E -s scripts/frontend_component.py pack "$name" --engine docker --version 1 \
+    python3.12 -B -E -s scripts/frontend_component.py pack "$name" --engine docker --version 1 \
         --delivery "$work/$name" "$@" | tee "$work/$name.json"
     jq -e --arg name "$name" '(.components | keys) == [$name]
         and (.components[$name].files["image.tar"].parts | length > 0)
@@ -25,17 +22,19 @@ if [[ $1 == send ]]; then
     # COPY retains input modes. Exercise owner-only originals.
     stage="$work/stage"
     for file in requirements/frontend/package{,-lock}.json images/frontend-node-toolchain/Dockerfile \
+                images/frontend-browser/{Dockerfile.rocky8,check.cjs} \
                 data-bundles/fetch/fetch-frontend-npm-cache.sh; do
         install -D -m 0600 "$file" "$stage/$file"
     done
     FRONTEND_ENGINE=docker bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
-    docker build --network=none -t "$carrier" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
+    docker build -t "$carrier" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
     for input in "$stage"/requirements/frontend/package{,-lock}.json; do
         [[ $(stat -c %a "$input") == 600 ]]
     done
     pack frontend-build
-    docker pull "$runtime"
-    docker tag "$(docker image inspect --format '{{.Id}}' "$runtime")" "$browser"
+    # The build starts Chromium and Firefox once each. The receiver starts both
+    # again and checks the saved UI with Chromium.
+    docker build -t "$browser" -f "$stage/images/frontend-browser/Dockerfile.rocky8" "$stage"
     pack frontend-browser --build-version 1
     exit 0
 fi
@@ -53,7 +52,7 @@ node_sha=$(jq -er '.result.sha256' "$initial.json")
 browser_sha=$(jq -er '.result.sha256' "$addon.json")
 install -m 0600 "$initial/spt" "$work/spt"
 printf '%s  %s\n' "$launcher" "$work/spt" | sha256sum --check -
-spt=(python3.11 -I "$work/spt")
+spt=(python3.12 -I "$work/spt")
 
 change() {
     local label=$1 changes=$2 plan
@@ -140,13 +139,19 @@ visit=$(sed -n 's/^Visit directory    //p' "$work/browser.log")
 check_loaded frontend-browser "$visit/browser-image.json"
 browser_id=$(jq -er '.result.image_id' "$visit/browser-image.json")
 cp "$visit/verified.json" "$work/verified.json"
+# Start Chromium and Firefox with the runner's ID and a read-only container. The saved build has the Playwright package.
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+    --tmpfs /tmp:rw,nosuid,nodev --shm-size=256m --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$saved/build/proof:/proof:ro" -v "$PWD/images/frontend-browser/check.cjs:/check.cjs:ro" \
+    --workdir /proof --entrypoint node "$browser_id" /check.cjs | tee "$work/browsers.log"
+grep -q '^firefox .* ok$' "$work/browsers.log"
 jq -es '.[0].result.build == .[1].result.build and .[1].result.browser.status == "ok"
     and (.[1].result.browser.views | length == 3)' "$saved/build-only.json" "$work/verified.json"
 
 node_dir=$(jq -er '.result.active["frontend-build"].path' "$work/installed.json")
-load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
+load=(python3.12 -B -E -s "$node_dir/scripts/frontend_component.py" load
       --engine docker --launcher "$work/spt" --root "$state")
-receiver=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine docker --output "$saved/build")
+receiver=(python3.12 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine docker --output "$saved/build")
 change reverted '{"frontend-browser":[1,null]}' rollback
 jq -es '.[0].result.active == .[1].result.active' "$work/installed.json" "$work/reverted.json"
 reject INACTIVE_COMPONENT "${load[@]}" frontend-browser

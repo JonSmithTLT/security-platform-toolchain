@@ -1,6 +1,6 @@
 # examples/docker-compose/docker-compose.yml
 # Standalone docker-compose example: scans a local repository for secrets,
-# then with semgrep, codeql, and sbom, writing all outputs to ./artifacts.
+# then lists its packages with sbom, writing all outputs to ./artifacts.
 #
 # Usage:
 #   export TARGET=/path/to/your/project
@@ -8,7 +8,7 @@
 #   # Exit codes: 0 clean, 10 secrets found, 20 did not scan.
 #   docker-compose -f examples/docker-compose/docker-compose.yml run --rm secrets
 #   echo "secrets exit code: $?"
-#   docker-compose -f examples/docker-compose/docker-compose.yml up --abort-on-container-exit semgrep codeql sbom
+#   docker-compose -f examples/docker-compose/docker-compose.yml up --abort-on-container-exit sbom
 
 version: "3.9"
 
@@ -24,43 +24,18 @@ services:
   # Run it on its own with "run --rm secrets" to read its exit code.
   secrets:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-secrets:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-secrets
     network_mode: none
     user: "${SPT_UID:-1000}:${SPT_GID:-1000}"
     volumes:
       - ${TARGET:-.}:/workspace:ro
       - ./artifacts/secrets:/artifacts
 
-  semgrep:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-semgrep:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local-scan}
-      - ARTIFACTS_DIR=/artifacts
-      - SEMGREP_RULES=/rules
-    volumes:
-      - ${TARGET:-.}:/workspace:ro
-      - ../../rules/semgrep:/rules:ro
-      - ./artifacts:/artifacts
-
-  codeql:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-codeql:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local-scan}
-      - ARTIFACTS_DIR=/artifacts
-      - CODEQL_LANGUAGE=${CODEQL_LANGUAGE:-cpp}
-      - CODEQL_QUERIES=/queries
-    volumes:
-      - ${TARGET:-.}:/workspace:ro
-      - ../../queries/codeql:/queries:ro
-      - ./artifacts:/artifacts
-
   sbom:
     <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-sbom:${TAG:-latest}
+    image: ${REGISTRY:-registry.internal/security-platform}/spt-scanners:${TAG:-latest}
+    command: run-sbom
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - JOB_ID=${JOB_ID:-local-scan}

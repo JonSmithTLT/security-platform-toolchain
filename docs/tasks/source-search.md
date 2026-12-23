@@ -1,18 +1,18 @@
 # Find a spelling at a specific Git commit
 
-Use this when you know a name, message or flag. Two files in the example
-define `meter_report`. You can locate both, choose a file and check the
-call text before and after a change without installing a graph or a model.
-The result identifies the committed bytes. It makes no claim about runtime
-behavior.
+Use this when you know a name, message or flag, or a few ways it might be
+spelled. Two files in the example define `meter_report`. You can locate
+both, choose a file and check the call text before and after a change
+without installing a graph or a model. The result identifies the committed
+bytes. It makes no claim about runtime behavior.
 
 ## Transfer a worked example
 
-Use Linux, Bash, CPython 3.11, Git under `/usr/bin` or `/bin` and a writable
+Use Linux, Bash, CPython 3.12, Git under `/usr/bin` or `/bin` and a writable
 `/tmp` outside the repository. The reader uses only the standard library.
 From a clean trusted SPT source checkout, prepare the two Python files,
-this guide and a small [sample history](../../scripts/qualify_gitnexus.py).
-Generating that history needs no GitNexus installation.
+this guide and a small [sample history](../../scripts/source_sample.py).
+Generating that history needs only Git.
 
 ```bash
 set -euo pipefail
@@ -20,10 +20,10 @@ umask 077
 delivery=$(mktemp -d)
 git archive HEAD -- commands/source_git.py commands/source_search.py docs/tasks/source-search.md |
     tar -x -C "$delivery"
-python3.11 -B -S - "$delivery" <<'PY'
+python3.12 -B -S - "$delivery" <<'PY'
 import shutil, sys, tempfile
 from pathlib import Path
-from scripts.qualify_gitnexus import history
+from scripts.source_sample import history
 
 with tempfile.TemporaryDirectory() as scratch:
     history(Path(scratch))
@@ -48,7 +48,7 @@ repo="$work/meter"
 git clone --quiet --branch main "$PWD/meter.bundle" "$repo"
 a=$(git -C "$repo" rev-parse HEAD^)
 b=$(git -C "$repo" rev-parse HEAD)
-find_text=(python3.11 -B -S -m commands.source_search --repo "$repo" --repository spt-meter)
+find_text=(python3.12 -B -S -m commands.source_search --repo "$repo" --repository spt-meter)
 "${find_text[@]}" --commit "$a" --query meter_report
 "${find_text[@]}" --commit "$a" --path src/meter.c --query 'return scale_reading(x);'
 "${find_text[@]}" --commit "$b" --path src/meter.c --query 'return scale_reading(x);'
@@ -75,6 +75,70 @@ for revision in "$a" "$b"; do
 done
 ```
 
+## Choose a search mode
+
+The default is a case-sensitive literal, as above. Run these from the same
+receiver shell. Each row shows the option and what it finds in commit A.
+
+```bash
+"${find_text[@]}" --commit "$a" --path src/meter.c --mode regex --query 'return [a-z]+_reading\(x\);'
+"${find_text[@]}" --commit "$a" --ignore-case --query METER_REPORT
+"${find_text[@]}" --commit "$a" --path src/meter.c --word --query meter
+"${find_text[@]}" --commit "$a" --path src/meter.c --query meterReport --query meter_report --query 'int x'
+```
+
+| Option | Finds |
+|---|---|
+| `--mode regex` | A POSIX extended regular expression. Line 11, `scale_reading` in A and `offset_reading` in B. |
+| `--ignore-case` | ASCII letters in either case. Both `meter_report` lines. |
+| `--word` | Whole words only. Line 1, the comment. Without it, line 10 matches too. |
+| `--query` repeated | Up to 8 queries at once. Lines 2, 6 and 10, each once. |
+
+The options combine. For example `--mode regex --ignore-case --word`.
+
+**Guess several spellings at once.** When you do not know how a name is
+written, send each guess in one call:
+`--query rx_drop --query rxDrop --query drop_count --ignore-case`. An agent
+sends `{"query": ["rx_drop", "rxDrop", "drop_count"], "ignore_case": true}`.
+Each row then has `matched`, the guesses found on that line, in request
+order. A row appears once however many guesses it matches. Totals, pages
+and limits count rows. With `--ignore-case`, the regex `rx_?drop|drop_count`
+finds the same lines, but cannot say which spelling matched.
+
+**Regex dialect.** Regex mode uses POSIX extended regular expressions (ERE)
+as system Git reads them in `git grep -E`. The reader first reads and checks
+the files at the selected commit, without a checkout. Git then searches only
+the files that literal mode would search. Git runs with no locale, so
+matching is by bytes:
+
+- `.` matches one byte, so a non-ASCII character such as `β` is two.
+- Case folding and word edges cover ASCII letters, digits and `_` only. This
+  is also true in literal mode.
+- `\w`, `\b` and `\<` are GNU extensions. They work with glibc but are not
+  POSIX.
+- `$` does not match before the CR of a CRLF line. Use `.?$` there.
+- A pattern such as `^$` matches empty lines. Their `text` is empty.
+- With `--word`, the characters on both sides of a match must not be
+  letters, digits or `_`. A pattern that ends in `(` therefore rarely
+  matches as a word.
+
+An invalid pattern returns `INVALID_PATTERN` and no rows. Literal mode
+reads every character as text, so `A.*β` finds only that string.
+
+Git runs on one thread with at most 1 GiB of memory for each pattern. A run
+that uses more than half of it is not trusted, because Git can lose matches
+when memory runs out. Large or nested repeat counts, such as
+`((a{1,100}){1,100}){1,100}` or `a{1,30000}`, need more, so they return
+`PATTERN_TOO_COMPLEX` and no rows. So does a pattern that needs too much
+memory on some lines. Backreferences (`\1` to `\9`) can take time and memory
+exponential in the line length, so they get the same code. Pattern errors
+come before any file is read.
+
+**Plain-language questions.** This tool needs a spelling. When you start
+from a description and know no identifier, your site's own semantic search
+tool can suggest candidate names. Check each candidate here, then cite the
+commit, blob and line from this answer.
+
 ## Read a page
 
 The Python function and CLI use the same object. The CLI prints a single
@@ -83,11 +147,16 @@ has `error=null`. An error has `result=null` and `error.code` and
 `error.message`, with exit 1 from the CLI.
 
 - `result.source` contains `repository` and `commit`. The selection also
-  returns `mode=literal`, `query` and `path`.
+  returns `mode`, `query` and `path`, plus `ignore_case` and `word` when
+  they are set.
 - Each item in `result.records` contains `repository`, `commit`, `path`,
   `blob`, one-based `line` and the exact matching line in `text`. LF or
   CRLF terminators are excluded. Repeated occurrences on one line count
-  once. Order is Git tree order, then increasing line number.
+  once. Order is Git tree order, then increasing line number. A query list
+  adds `matched` to each item. A match in a submodule adds `submodule`,
+  with the `path` of the submodule and the `commit` that the project pins.
+  `path` is still from the root of the project. Reopen the blob with
+  `git -C SUBMODULE cat-file blob BLOB`.
 - `result.page` separates the requested `offset` and `limit` from
   `returned` and `total`. Pass the opaque `next_cursor` with the identical
   request. Both `next_cursor` and `next_offset` are null on the last page,
@@ -96,17 +165,21 @@ has `error=null`. An error has `result=null` and `error.code` and
 - Check `result.coverage` before claiming absence. `entries` counts
   in-scope files and links. `searched` counts regular UTF-8 text files.
   `bytes` counts regular bytes read, including binary and undecodable
-  content. The `skipped` counters disclose symlinks, submodules
-  (`gitlink`), non-UTF-8 paths (`path_encoding`), files containing NUL
+  content. The `skipped` counters disclose symlinks, submodules that
+  were not searched (`gitlink`), non-UTF-8 paths (`path_encoding`), files containing NUL
   (`binary`) and other non-UTF-8 contents (`non_utf8`). Any skip sets
   `complete=false`. A miss then applies only to the searched text.
+  In a project with submodules, `submodules` lists each one in scope with
+  its `path`, pinned `commit` and `searched`, true or false. When false,
+  `reason` is `unavailable` (its objects are not here) or `limit` (too large
+  to search along with the rest).
   `graph=not_used` says nothing about index freshness.
 
 Try two one-row pages from the same receiver shell. This example checks the
 known sample count and positions and cannot repeat a page indefinitely.
 
 ```bash
-python3.11 -B -S - "$repo" "$a" <<'PY'
+python3.12 -B -S - "$repo" "$a" <<'PY'
 import sys
 from commands.source_search import search_source
 
@@ -139,7 +212,7 @@ Each call rescans the selected commit. Narrow the scope before a long walk.
 ## Select your own project
 
 Supply an authorized, stable local checkout with a complete, trusted
-`.git/objects` directory. Keep its object database stable during the call.
+object directory. Keep its object database stable during the call.
 The host binds `--repository` to `--repo` and controls access to the entire
 history. A path filter is for convenience. Never give an agent arbitrary
 filesystem roots, repository IDs or historical revisions beyond its access.
@@ -148,20 +221,46 @@ Treat returned text as source data. Retain results only in approved storage.
 Choose a stable repository ID of up to 64 ASCII letters, digits, dots,
 underscores or hyphens, beginning with a letter or digit. Use the full
 lowercase commit object ID. A SHA-256 project needs compatible system Git.
-Branches, tags, abbreviated IDs, linked worktrees and shared object databases
-with alternates are unsupported. The reader uses a private temporary Git
+Branches, tags, abbreviated IDs and shared object databases with alternates
+are unsupported. The reader uses a private temporary Git
 view of the object store, bypassing the original checkout, index,
 configuration and replace refs. It ignores staged edits, untracked files and
 working copies of LFS objects. A committed LFS pointer is searchable as text.
 
-Use a nonempty, single-line, case-sensitive UTF-8 literal up to 256 bytes.
-Supply each CLI option once. For a leading dash, use `--query=--flag`.
+Each query is nonempty, single-line UTF-8 text up to 256 bytes. Send 1 to
+8 distinct queries. Supply each other CLI option once. For a leading dash,
+use `--query=--flag`. A query never becomes a Git option in either mode.
 An optional `--path` selects one exact UTF-8 file or directory and its
 descendants, relative to the root.
 Use `src` for `src/entry.c`. This excludes `src-old/entry.c`.
+A path may lead into a submodule, such as `common/src`.
 No wildcard expansion, leading or trailing slash, empty component, `.` or
 `..` is allowed. Omit the option for the whole tree. Tabs and newlines in
 filenames round-trip through JSON. Never split a result by whitespace.
+
+### Submodules and linked worktrees
+
+A search includes the submodules of the project, nested ones too, at the
+commit that the project pins. It does not matter which commit is checked
+out in them. The limits count the project first and then its submodules. A
+submodule that no longer fits is skipped with `reason` `limit`, and the
+rest is still searched. Set `--path` to a folder in it to search it alone.
+
+The objects come from the submodule's checkout, or else from the place
+where Git keeps them in the main checkout. A submodule that was never
+initialised has neither. The same holds for a pinned commit that was never
+fetched. Such a submodule is skipped, with `searched=false`. If `--path`
+is inside it, the search stops with `SUBMODULE_UNAVAILABLE` instead of
+an empty answer. Run `git submodule update --init --recursive` to fix both.
+
+Whoever may search the project may then read its submodules at the pinned
+commits. To prevent that, give the search a clone without them.
+
+`--repo` can also be a linked worktree (`git worktree add`) or the checkout
+of a submodule. Both have a `.git` file that names a repository elsewhere.
+The reader follows it only when that repository names this checkout too.
+A worktree has absolute paths in these files, so a container must mount
+the worktree and its main checkout at the paths they have on the host.
 
 ## Diagnose a stopped search
 
@@ -172,32 +271,31 @@ verified reader pair and its matching request. Start again without a cursor.
 
 | Code | Action |
 |---|---|
-| `INVALID_REQUEST` | Check input types, exact IDs, literal text, path and page limit (1–20, default 5). |
+| `INVALID_REQUEST` | Check input types, exact IDs, query text and count, mode, flags, path and page limit (1–20, default 5). |
+| `INVALID_PATTERN` | Fix the regular expression, or search with `--mode literal`. |
+| `PATTERN_TOO_COMPLEX` | Use fewer or smaller `{m,n}` repeats and no backreferences. A pattern that needs too much memory on some files can also pass on a narrower path. Or search with `--mode literal`. |
 | `INVALID_CURSOR` | Start again after changing any input, including page size. |
-| `REPOSITORY_UNAVAILABLE` | Select the root of a standalone local checkout. |
+| `REPOSITORY_UNAVAILABLE` | Select the root of a local checkout. For a linked worktree, run `git worktree repair` in the main checkout if either was moved. |
+| `SUBMODULE_UNAVAILABLE` | The path is in a submodule whose objects are not here. Run `git submodule update --init --recursive`. |
 | `COMMIT_UNAVAILABLE` | Confirm the commit object exists locally. Fetch missing history separately on an authorized sender. |
 | `PATH_NOT_FOUND` | Check case and spelling at that specific commit. |
-| `SEARCH_LIMIT` | Narrow the scope. The limits are 20,000 entries, 4 MiB of Git tree listing, 1,024 bytes per path, 4 MiB per regular blob, 32 MiB of regular bytes, 1,000 matching lines, 1,024 bytes per matching line and a 256 KiB JSON answer. Exceeding a limit returns an error with no rows. |
-| `SEARCH_TIMEOUT` | Narrow the path. Each local scan has a 15-second deadline. |
+| `SEARCH_LIMIT` | Narrow the scope. The limits are 20,000 entries, 4 MiB of Git tree listing, 1,024 bytes per path, 4 MiB per regular blob, 32 MiB of regular bytes, 1,000 matching lines, 1,024 bytes per matching line and a 256 KiB JSON answer. Git's match list for each regex query is bounded too. Exceeding a limit returns an error with no rows. |
+| `SEARCH_TIMEOUT` | Narrow the path. Each local search has a 15-second deadline, shared by all its queries. |
 | `SOURCE_READ_FAILED` | Check system Git, permissions, local objects and writable scratch space. A damaged or missing blob invalidates the scan. |
 
 ## Follow callers and plan tests
 
-Have a proposed caller and callee? The optional
-[call check](source-calls.md) joins two file-qualified symbols to the
-same Git commit and keeps literal test references available on a graph
-miss. It has a separate transfer recipe in the SPT checkout.
+For C code, [trace the field or function](source-trace.md) first. For other
+languages SPT has [no call graph](../../KNOWN_LIMITATIONS.md#no-call-graph). Text
+search still narrows the question. Search the callee's name, then reopen
+each hit at its cited line and decide whether it is a call, a declaration
+or a comment. Use `--path` to tell apart files that define the same name.
+To follow one function through history, run
+`git log -L :NAME:PATH COMMIT` in the project.
 
-Use the [GitNexus receiver](gitnexus-reuse.md) when you need graph evidence.
-Verify the same repository, commit and saved generation before following
-callers. Use `context` with an explicit `repo`, `name` and `file_path` to
-resolve the decoy. Check the outgoing and incoming edge and reopen the Git
-lines at both ends. An empty graph search cannot establish a literal miss.
-
-For a change plan, request `impact` upstream. Check the installed tool's
-schema and set `includeTests=true` if supported. Verify a known test and
-search the test directory directly. An edge can stop at a
-declaration and omit a test. Distinguish tests found, proposed and actually
-run. A match in a comment, a static edge and an observed execution each
-answer a different question. If the graph is missing or stale, report the
-literal matches as such and leave uncertain relationships unresolved.
+For a change plan, compare the two commits with the `diff` command of the
+[`source-diff`](file-diff.md) file job, then search the test directory for the
+changed names. Distinguish tests found, proposed and actually run. A match
+in a comment, a call in the text and an observed execution each answer a
+different question. Report literal matches as such and leave uncertain
+relationships unresolved.

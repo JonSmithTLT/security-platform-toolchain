@@ -2,17 +2,19 @@
 
 Use this **opt-in candidate** to verify the selected Ghidra, JDK and
 Python bridge, then import a small local program in a disposable project.
-Existing image names, Make targets, Compose services and bundles stay as
-they are. The commands below use Bash and rootless Podman on Linux x86-64.
+It replaces the retired `ghidra-base`, `ghidra-exporter` and `ghidra-mcp`
+images. The commands below use Bash and rootless Podman on Linux x86-64.
 For a saved server program, complete the local checks first and then
-use the [server and MCP walkthrough](ghidra-server.md). The default MCP
-session offers six tools. Use [`mcp --with-data`](ghidra-data.md) to add
-`defined_data` and `struct_layout` for comparisons across two handles.
+use the [server and MCP walkthrough](ghidra-server.md). An agent uses
+the same server to [research programs](ghidra-research.md) and to
+[compare data](ghidra-data.md) across up to four open programs.
 For an unattended read of a complete listing, use the
 [saved-program export](ghidra-export.md).
 For local binary batch analysis, allowlisted post-scripts, and guardrailed
 local-only `headless`/`bridge` analyst modes (with Ghidra Server writes
 forbidden), see [local Ghidra workflows](ghidra-local.md).
+For an experimental, resumable export of everything about a local
+or saved program, see [verbose export](ghidra-verbose-export.md).
 
 ## Moving from v0.1.2
 
@@ -23,9 +25,9 @@ with the candidate. It does not certify an old transferred archive.
 
 | Previous job | Candidate path | What stays separate |
 |---|---|---|
-| [ghidra-base](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-base/Dockerfile#L12-L31) with the Java 21 runtime | `doctor` checks a full Temurin JDK and Ghidra from one selectable profile. | Keep direct `analyzeHeadless` jobs on their original command. |
-| [ghidra-mcp](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/Makefile#L12-L15) with 12.0.4 and MCP 5.5.0 | The initial profile selects 12.2, Temurin 25.0.5.1+2 and MCP 7.1.0. Use `mcp` for six typed, read-only operations. | Rediscover tools and update clients explicitly. No desktop or writing tools are forwarded. |
-| [ghidra-exporter](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-exporter/Dockerfile#L21-L25) for local batch jobs | `export` captures the listed functions of one saved server program. `describe` reads local import metadata. | Existing local script jobs and formats stay on the original exporter. |
+| [ghidra-base](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-base/Dockerfile#L12-L31) with the Java 21 runtime | `doctor` checks a full Temurin JDK and Ghidra from one selectable profile. | [Run `analyzeHeadless` directly](../../MIGRATING-1.0.md#run-your-own-ghidra-script) for your own scripts. |
+| [ghidra-mcp](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/Makefile#L12-L15) with 12.0.4 and MCP 5.5.0 | The initial profile selects 12.2, Temurin 25.0.5.1+2 and MCP 7.1.0. Use `mcp` for typed, read-only tools. | Rediscover tools and update clients explicitly. No desktop or writing tools are forwarded. |
+| [ghidra-exporter](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-exporter/Dockerfile#L21-L25) for local batch jobs | `export` captures the listed functions of one saved server program. `describe` reads local import metadata. | `analyze` and `run-script` do the [local jobs](ghidra-local.md). |
 
 Two MCP 5.5.0 problems drove the move. In headless mode, its
 `open_program` and `list_project_files` tools needed a desktop, so the
@@ -39,7 +41,7 @@ the [Linux access probe](linux-container-access.md), source files for
 [offline listing search](ghidra-export.md#search-that-exact-listing-offline),
 the operating guides and `SHA256SUMS`. Work in the `delivery` directory.
 Verify the digest of `SHA256SUMS` through a trusted channel before using
-it to check the files. Use Python 3.11 on the receiver to
+it to check the files. Use Python 3.12 on the receiver to
 read the build record. The example needs a C compiler on the
 host. If the sender includes a trusted, precompiled `temperature` file,
 use it in place of the `cc` command.
@@ -48,11 +50,11 @@ use it in place of the `cc` command.
 set -euo pipefail
 sha256sum --check SHA256SUMS
 podman load -i reader.tar
-image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
-expected=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["image_id"])')
+image=$(python3.12 -c 'import json; print(json.load(open("reader.json"))["tag"])')
+expected=$(python3.12 -c 'import json; print(json.load(open("reader.json"))["image_id"])')
 actual=$(podman image inspect --format '{{.Id}}' "$image")
 test "${actual#sha256:}" = "${expected#sha256:}"
-python3.11 scripts/check_runtime_mounts.py --engine podman --mode mapped --parent "$PWD" "$image"
+python3.12 scripts/check_runtime_mounts.py --engine podman --mode mapped --parent "$PWD" "$image"
 local_run=(podman run --rm --pull=never --network=none --read-only
   --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m)
@@ -149,7 +151,7 @@ cp --parents -- "${search_files[@]}" "$work/delivery/search/"
 cp scripts/check_runtime_mounts.py "$work/delivery/scripts/"
 cp docs/tasks/linux-container-access.md "$work/delivery/docs/tasks/"
 cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
-cp docs/tasks/ghidra-{reader,server,local,export}.md "$work/delivery/docs/tasks/"
+cp docs/tasks/ghidra-{reader,server,local,export,verbose-export}.md "$work/delivery/docs/tasks/"
 cp docs/contributing/{ghidra-results,evidence-export}.md "$work/delivery/docs/contributing/"
 cd "$work/delivery"
 image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')

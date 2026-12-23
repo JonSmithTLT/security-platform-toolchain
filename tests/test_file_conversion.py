@@ -1,4 +1,4 @@
-"""Exercise the file delivery against saved synthetic reports and the image contract."""
+"""Exercise the file delivery against saved synthetic reports and the worker it reuses."""
 
 import json
 import os
@@ -95,14 +95,21 @@ def test_batch_converts_golden_reports_and_retains_every_input(tmp_path):
         compare(read(fixture / "expected.json"), read(out / "results" / fixture.name / "tool-result.json"))
 
 
-def test_codeql_key_matches_installed_image_contract(tmp_path, installed):
+def test_codeql_key_matches_the_worker(tmp_path):
     source = tmp_path / "sample/raw/input.json"
     source.parent.mkdir(parents=True)
     source.write_text(SAMPLE, encoding="utf-8")
-    old, new = tmp_path / "image", tmp_path / "files"
+    old, new = tmp_path / "worker", tmp_path / "files"
     per_tool = Path("results/sample/tool-result.json")
-    installed("run-result-normalizers", old, "sample", NORMALIZER_FORMAT="codeql",
-              NORMALIZER_INPUT=str(source), NORMALIZER_OUTPUT=str(old / per_tool))
+    # Call the worker with the arguments the retired image wrapper passed.
+    (old / SUMMARY).parent.mkdir(parents=True)
+    subprocess.run(
+        [sys.executable, "-I", "-B", ROOT / "images/result-normalizers/result-normalizers.py",
+         "--input", source, "--format", "codeql", "--summary-out", old / SUMMARY,
+         "--aggregate-out", old / RESULT / "tool-result.json", "--output", old / per_tool,
+         "--sarif-out", old / SARIF],
+        cwd=tmp_path, check=True, capture_output=True, timeout=20,
+    )
     summary = convert(source, new, "codeql")
     for path in (per_tool, RESULT / "tool-result.json", SARIF):
         assert read(old / path) == read(new / path)
@@ -139,6 +146,66 @@ def test_same_advisory_in_two_manifests_keeps_both_sources(tmp_path):
         assert [f["raw"]["source"] for f in findings] == origins
         assert [f["location"]["file"] for f in findings] == [row["path"] for row in origins]
     assert all(f["raw_source"] == str(source) for f in findings)
+
+
+CRASH = """==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1
+    #0 0x1 in read_msg /src/app/msg.c:%d:3
+    #1 0x2 in load /src/app/msg.c:40
+"""
+OVERFLOW = "/src/app/msg.c:7:2: runtime error: signed integer overflow: 1 + 2147483647 cannot be represented in type 'int'\n"
+
+
+def test_two_logs_of_one_crash_are_one_finding_in_the_batch(tmp_path):
+    batch = tmp_path / "reports"
+    # The line of the bug moved between the two builds. The last log is of another bug.
+    logs = {"first": OVERFLOW + CRASH % 12, "second": CRASH % 14, "third": CRASH.replace("read_msg", "drop") % 20}
+    for name, text in logs.items():
+        path = batch / name / "raw/sanitizer.log"
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+    out = tmp_path / "job"
+    summary = convert(batch, out)
+    assert summary["finding_count"] == 3 and [row["findings"] for row in summary["normalized"]] == [2, 1, 1]
+    findings = read(out / RESULT / "tool-result.json")["findings"]
+    crash = findings[0]
+    first, second = (str(batch / name / "raw/sanitizer.log") for name in ("first", "second"))
+    assert (crash["rule_id"], crash["occurrences"], crash["severity"]) == ("crash-use-after-free", 2, "high")
+    assert (crash["raw_source"], crash["raw_sources"]) == (first, [first, second])
+    assert crash["location"] == {"file": "/src/app/msg.c", "line_start": 12, "col_start": 3}
+    assert len(crash["partial_fingerprints"]["sptCrashKey/v1"]) == 64
+    assert [finding["raw_source"] for finding in findings[1:]] == [first, str(batch / "third/raw/sanitizer.log")]
+    assert findings[1]["rule_id"] == "crash-integer-overflow" and "raw_sources" not in findings[1]
+    assert read(out / SARIF)["runs"][0]["results"][0]["occurrenceCount"] == 2
+    # The worker alone joins them too.
+    batch.rename(tmp_path / "raw")
+    subprocess.run(
+        [sys.executable, "-I", "-B", ROOT / "images/result-normalizers/result-normalizers.py", "--input", tmp_path / "raw",
+         "--summary-out", tmp_path / "summary.json", "--aggregate-out", tmp_path / "aggregate.json"],
+        cwd=tmp_path, check=True, capture_output=True, timeout=20,
+    )
+    assert [finding["occurrences"] for finding in read(tmp_path / "aggregate.json")["findings"]] == [2, 1, 1]
+
+
+def test_a_null_byte_in_the_output_of_the_program_hides_no_report(tmp_path):
+    source = tmp_path / "sanitizer.log"
+    source.write_text("input: \0\n" + CRASH % 12, encoding="utf-8")
+    assert convert(source, tmp_path / "job")["finding_count"] == 1
+
+
+@pytest.mark.parametrize("line, rule, severity", [
+    ("WARNING: ThreadSanitizer: data race (pid=1)", "crash-data-race", "medium"),
+    ("==1==WARNING: MemorySanitizer: use-of-uninitialized-value", "crash-uninitialized", "high"),
+    (OVERFLOW, "crash-integer-overflow", "medium"),
+    ("==1==ERROR: LeakSanitizer: detected memory leaks\n\nDirect leak of 7 byte(s) in 1 object(s) allocated from:\n"
+     "    #0 0x1 in malloc\n    #1 0x2 in keep /src/app/msg.c:3", "crash-memory-leak", None),
+])
+def test_each_kind_of_sanitizer_report_is_a_finding(tmp_path, line, rule, severity):
+    source = tmp_path / "sanitizer.log"
+    source.write_text(f"start\n{line}\nend\n", encoding="utf-8")
+    out = tmp_path / "job"
+    assert convert(source, out)["finding_count"] == 1
+    finding, = read(out / RESULT / "tool-result.json")["findings"]
+    assert finding["rule_id"] == rule and finding["severity"] == (severity or finding["severity"])
 
 
 def test_gitleaks_supports_empty_list_and_lowercase_rule(tmp_path):

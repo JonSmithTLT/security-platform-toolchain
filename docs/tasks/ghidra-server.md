@@ -6,9 +6,13 @@ annotation saved in that program. Use the shell for individual reads or the
 stdio MCP server to keep two programs open while you work.
 Use [export](ghidra-export.md) to capture the complete listing in one
 session with a verified manifest, without a loop of CLI page requests.
+Use the [verbose export](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server)
+for everything about a program, with its decompiled C, callers and types.
+Without a server, an agent can [read a local
+project](ghidra-local.md#read-a-local-project-with-an-agent).
 
 The pilot targets Linux x86-64, Ghidra 12.2 on both sides, a read-only
-username and password, and an explicit trust certificate. It reads
+username and password, and a server certificate that is checked. It reads
 the **current saved revision** of one exact path. If revision 4 has been
 replaced by revision 5, asking for 4 fails. A different product version
 stored under a different folder has its own path and Ghidra revision.
@@ -17,14 +21,16 @@ The reader neither upgrades the project nor starts automatic analysis.
 ## Configure a source
 
 1. Ask the server administrator for the advertised host, base port,
-   trusted PEM certificate or CA, a read-only account and a known saved
+   PEM certificate or CA of the server, a read-only account and a known saved
    annotation to check. Confirm the container can reach the server's
    advertised addresses and required ports. A typical test setup needs
    the base port and the next two. A container's own loopback is local
    to the container.
-2. Create a dedicated directory outside the checkout for three regular
+2. Create a dedicated directory outside the checkout for these regular
    files. Give only the reader's host user access. Put the verified
    certificate in `ca.crt` and the single-line password in `password`.
+   Leave out `ca.crt` only if a public authority issued the server's
+   certificate. See [server certificates](#server-certificates).
    Use a secret manager or editor. Keep the password out of arguments,
    prompts and image layers. A final newline is allowed.
 3. Save the following shape as `server.json`. Replace the example values.
@@ -51,7 +57,7 @@ settings="${READER_SETTINGS:?Set READER_SETTINGS to the absolute configuration d
 [[ "$settings" == /* && -d "$settings" ]] || exit 1
 reader=(podman run --rm --pull=never --read-only
   --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL
-  --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m
+  --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g
   -v "$settings:/run/spt:ro,Z")
 "${reader[@]}" "$image" repositories
 ```
@@ -65,6 +71,34 @@ By default the upstream bridge loads tools lazily and lists only some
 of them at first. So the reader starts it with `--no-lazy` and checks
 that every tool it needs is listed with the expected inputs. A missing
 tool stops the read with `BRIDGE_INCOMPATIBLE`.
+
+## Server certificates
+
+The reader always checks the certificate of the server, and no option
+turns that off. With `ca.crt`, it trusts only what that file holds.
+Without it, it trusts the public authorities that the image and its Java
+trust. Most Ghidra Servers have a certificate of their own or of the
+site, and then the reader stops with `CERTIFICATE_NOT_TRUSTED`.
+
+If nobody can send you the certificate, take it from the server. Its
+second port, the base port plus one, speaks TLS:
+
+```bash
+openssl s_client -connect ghidra.example.invalid:13101 < /dev/null 2> /dev/null \
+  | openssl x509 > ca.crt
+openssl x509 -in ca.crt -noout -subject -enddate -fingerprint -sha256
+```
+
+The certificate must also be for the `host` in `server.json`. If you
+connect with an IP address or another name than the certificate has, the
+reader stops with `CERTIFICATE_NOT_TRUSTED` too. Use the name that
+`openssl x509 -in ca.crt -noout -ext subjectAltName` prints.
+
+Compare the fingerprint with the administrator before you use the file.
+Until then you only know that you talk to the same server each time. A
+server without a configured keystore makes a new certificate when it
+starts, so the file can stop working after a restart. Ask for a fixed
+keystore (`ghidra.keystore` in `server.conf`).
 
 ## Find and check the exact file
 
@@ -103,11 +137,13 @@ a prompt. Only MCP protocol messages go to standard output.
 For a client that takes a command and an argument list, use the engine
 in `${reader[0]}` (`docker` or `podman`) as the command. Expand shell
 variables and pass each argument from `run` through `mcp` individually,
-including the same user mapping and settings mount. This default launch
-exposes six operations through MCP `tools/call`. Each advertises an input
-and output schema.
-Use [`mcp --with-data`](ghidra-data.md) to add two read-only tools for
-saved data definitions and named C structure layouts.
+including the same user mapping and settings mount. Each tool advertises
+its input schema and one short output schema that all replies satisfy. The
+reader checks every reply against a full schema before it sends it.
+
+These six tools open programs and list functions. The server also has
+tools that [find functions](ghidra-research.md), also from a crash trace,
+and that read [saved data and structure layouts](ghidra-data.md).
 
 | Tool | Example arguments | Result and next step |
 |---|---|---|
@@ -118,7 +154,7 @@ saved data definitions and named C structure layouts.
 | `functions` | `{"program_id":"HANDLE","offset":0,"limit":10}` | Substitute the returned handle. Use limits 1–20. Follow `page.next_offset` while holding the source and totals fixed. |
 | `close_program` | `{"program_id":"HANDLE"}` | Discard without saving. A closed handle cannot be reused. |
 
-For a linked pair, open both programs in **one repository** with distinct
+For linked programs, open up to four in **one repository** with distinct
 filenames. Read the first, then the second, then the first again by handle.
 The reader serializes upstream calls and sends a full path every time.
 It never infers which program a caller meant. Upstream `switch_program`
@@ -237,7 +273,10 @@ pages takes roughly quadratic time. Allow for this in deadlines.
 Upstream `get_functions` is a separate detail lookup. Its limit is 20
 addresses. A larger request can return `truncated=true` with both
 `requested` and `count` equal to 20. [SPT checks the original address
-list](../../commands/ghidra_reader/wire.py) and rejects truncated results.
+list](../../commands/ghidra_reader/wire.py) and never uses a truncated
+reply as complete. It [asks again in smaller
+batches](../../commands/ghidra_reader/rebatch.py), down to one address,
+and checks that the pieces add up to the original list.
 MCP tool discovery uses a separate cursor. Never use that cursor to
 page through a program.
 
@@ -246,25 +285,81 @@ page through a program.
 Check the [structured result contract](../contributing/ghidra-results.md)
 before storing anything. One object is available in `structuredContent`
 and as equivalent JSON text. `partial` and `error` set MCP `isError`
-and withhold all rows. CLI reads exit 1 on those results. Invalid CLI
+and withhold all rows. CLI reads exit 1 on those results. A `truncated`
+list keeps its rows without `isError`, and the CLI exits 1 on it too.
+Older readers failed such a list with an error, so a caller that checks
+only `isError` must now also check `status`. Invalid CLI
 syntax is handled by the argument parser. A failed MCP startup returns a
 short diagnostic on stderr and exits before exposing tools.
 
 | Code | Action |
 |---|---|
-| `CONFIG_INVALID` | Check the three filenames, settings keys, file permissions and format. |
+| `CONFIG_INVALID` | Check the filenames, settings keys, file permissions and format. |
 | `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
-| `CONNECTION_FAILED`, `TIMEOUT` | Check network access, trust and account status. The upstream response may not identify the exact cause. |
+| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only. Change it in the Ghidra desktop application, because the reader cannot. |
+| `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
+| `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
+| `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
 | `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
-| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is two programs per reader. |
+| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
-| `UNSUPPORTED_ADDRESS_SPACE`, `INCONSISTENT_RESULT` | The requested listing could not be verified. Preserve the previous complete result. |
-| `UPSTREAM_FAILED`, `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
+| `BUSY` | Only for research tools. Another call was still running after 5 seconds. Nothing was read. Ask again. |
+| `BRIDGE_GAVE_UP` | Only for research tools. The bridge stopped waiting for Ghidra twice, so the session has ended. Restart the client. |
+| `UNSUPPORTED_ADDRESS_SPACE` | The program uses more than one address space, which this reader does not read. The reader closed it without saving. Other handles stay open. |
+| `INCONSISTENT_RESULT` | The requested listing could not be verified. Preserve the previous complete result. Check `error.reason`. |
+| `UPSTREAM_FAILED` | Upstream reported a failure. Discard the read and check `error.reason`. If `error.session` is `open`, the other handles still work. If `/tmp` was full, make room, then close the program and open it again. |
+| `SESSION_FAILED`, `SESSION_ENDED`, `DISCONNECT_FAILED`, `CLOSE_FAILED`, `CANCELLED` | Discard the interrupted read. Check the path and permissions, restart the client, browse and reopen with the same selection. |
 
-After any uncertain upstream state the reader stops accepting new reads.
+Every error returned by a tool call carries `error.session` and, where
+known, a fixed `error.reason`. A CLI error line from a reader that failed
+outside a call, such as `CONFIG_INVALID`, has no session to report.
+See [what an error says](../contributing/ghidra-results.md#what-an-error-says).
+
+| `error.reason` | What it means |
+|---|---|
+| `mcp_tool_error`, `invalid_envelope` | The bridge set the MCP error flag, or sent no valid flag. |
+| `provider_error`, `provider_status` | The reply held an error object or a failure status. A status that says the reply was cut short gives `upstream_truncated` instead. |
+| `provider_timeout` | The reply said the work timed out. The session ends, because the work may still run. |
+| `nested_marker` | One row in the reply was marked as failed or cut short. |
+| `upstream_truncated`, `response_too_large` | Even one row or one address came back cut short or over 8 MiB. The code is `UPSTREAM_FAILED` if upstream said so through its status, else `INCONSISTENT_RESULT`. |
+| `invalid_json`, `invalid_response`, `validation_failed` | The reply was not valid JSON, or failed the reader's checks. |
+| `timeout_exception` | The call timed out. The session ends, because the call may still run upstream. |
+| `connection_reset`, `connection_error`, `io_error`, `unexpected_exception` | The link to the bridge failed. The session ends. |
+
+After any uncertain upstream state the reader stops accepting new reads:
+a timeout, a lost connection, an unknown failure, a reply about another
+program, a recheck that fails, or any error from the upstream step that
+opens the project, opens a program or closes a program, including a
+reply that fails a check. After an error
+in any other answered reply, the reader checks every open program
+against its pinned saved revision. If they all match, the session stays
+open (`error.session` is `open`).
+`repositories` and `browse` cannot page. When upstream cuts their list
+short, they return the rows with status `truncated` and an unknown
+total. Never treat such a list as complete.
+
 A `functions` page covers the address-sorted function listing only. `page.total` can
 differ from `page.function_count`. `page.import_count` is measured
 separately. Comparing counts cannot establish which imports are functions.
 This interface does not describe all globals, structures, call edges,
 overlays, external locations or dynamic binding. No desktop, local copy
 of the original binary, embedding service or database is needed.
+
+### Keep raw backend output for yourself
+
+Java and bridge output can hold paths, names and request details, so the
+reader drops it by default. To keep it while you look into a failure,
+add `--backend-log /artifacts/NAME` to `mcp`, `repositories`, `browse`,
+`read` or `export`, and mount a private directory at `/artifacts`.
+The reader creates a new file with mode 0600 and refuses an existing
+name. Each line starts with `backend-out`, `backend-err` or
+`bridge-err`. The file stops at 8 MiB, and a last line counts the bytes
+it did not keep. If a write fails, for example on a full disk, the
+reader stops writing but goes on reading the output, so the read itself
+is not affected. `export-verbose` has this option too. Its file holds
+Ghidra's output as it is, without those line starts and without a limit.
+Nothing from these files reaches a reply, the progress stream or
+a diagnostic report. Use a new name for each run. The reader does not
+rotate or delete these files: delete each one when you are done, keep
+none longer than your local retention policy allows, and never share
+one unread.

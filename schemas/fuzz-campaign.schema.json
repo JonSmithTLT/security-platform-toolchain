@@ -7,10 +7,55 @@
   "additionalProperties": true,
   "properties": {
     "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "job_id": { "type": "string" },
+    "started_at": { "type": "string", "format": "date-time" },
     "engine": { "type": "string", "enum": ["afl", "libfuzzer", "honggfuzz"] },
     "engine_status": { "type": "string", "enum": ["first-class", "experimental"] },
     "target": { "type": "string", "minLength": 1 },
     "target_sha256": { "type": "string" },
+    "target_build_id": { "type": "string", "description": "The GNU build ID of the target, or empty if it has none." },
+    "target_libraries": { "type": ["object", "null"], "additionalProperties": { "type": "string" }, "description": "The SHA-256 of each shared library that the loader maps when the target starts, by name. Empty for a static target, null if they could not be listed. A library that was not found has an empty hash. One that the target opens with dlopen is not here." },
+    "package": {
+      "type": ["object", "null"],
+      "description": "What the manifest of the target's fuzz package says about the build, with --package.",
+      "required": ["manifest_sha256", "instrumentation", "compilers", "flags", "sanitizers", "afl_commit"],
+      "properties": {
+        "manifest_sha256": { "type": "string", "description": "The SHA-256 of fuzz-package.json. It covers the target and every shared library in the package." },
+        "instrumentation": { "type": "string", "enum": ["afl", "libfuzzer", "none"] },
+        "compilers": { "type": "array", "items": { "type": "string" } },
+        "flags": { "type": "array", "items": { "type": "string" }, "description": "The code generation options of all files in the target together." },
+        "sanitizers": { "type": "array", "items": { "type": "string" } },
+        "afl_commit": { "type": "string" }
+      }
+    },
+    "target_args": { "type": "array", "items": { "type": "string" }, "description": "The arguments of the target from --target-arg." },
+    "from_campaign": {
+      "type": ["object", "null"],
+      "description": "The earlier campaign whose inputs this one started from, with --from-campaign.",
+      "required": ["engine", "target_sha256", "input_count", "used_count", "crash_count", "hang_count", "not_checked_count", "rejected"],
+      "properties": {
+        "engine": { "type": "string" },
+        "target_sha256": { "type": "string" },
+        "last_job_id": { "type": "string" },
+        "input_count": { "type": "integer", "minimum": 0, "description": "Its different inputs." },
+        "used_count": { "type": "integer", "minimum": 0 },
+        "crash_count": { "type": "integer", "minimum": 0, "description": "Inputs that crash this target." },
+        "hang_count": { "type": "integer", "minimum": 0, "description": "Inputs that do not finish in time with this target." },
+        "not_checked_count": { "type": "integer", "minimum": 0, "description": "Inputs left when the check reached the time budget of the campaign or was stopped. They were not used." },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "sha256", "reason"],
+            "properties": {
+              "file": { "type": "string", "description": "Its copy, below results/fuzzing." },
+              "sha256": { "type": "string" },
+              "reason": { "type": "string", "enum": ["crash", "hang"] }
+            }
+          }
+        }
+      }
+    },
     "harness": { "type": "string" },
     "compiler": { "type": "string" },
     "instrumentation": { "type": "string" },
@@ -19,10 +64,32 @@
     "exec_count": { "type": "integer", "minimum": 0 },
     "crash_count": { "type": "integer", "minimum": 0 },
     "hang_count": { "type": "integer", "minimum": 0 },
+    "runtime_error_count": { "type": ["integer", "null"], "minimum": 0, "description": "How many different errors the target reported without stopping the campaign. A repeated report counts once. Null if this is not known: the engine does not keep the output of the target, or its log could not be read." },
+    "runtime_error_count_is_minimum": { "type": "boolean", "description": "True if the search of a very long log stopped early, so there can be more errors." },
+    "runtime_errors": {
+      "type": "array",
+      "description": "The first 50 different ones.",
+      "items": {
+        "type": "object",
+        "required": ["line", "tool", "crash_type", "kind", "crash_key"],
+        "properties": {
+          "line": { "type": "integer", "minimum": 1, "description": "The line of raw/libfuzzer.log. Of a log over 17 MiB, the line of raw/libfuzzer-read.log, which has what was read of it." },
+          "tool": { "type": "string", "minLength": 1 },
+          "crash_type": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "minLength": 1 },
+          "fatal": { "type": "boolean" },
+          "occurrences": { "type": "integer", "minimum": 1, "description": "How often the part of the log that was read reports this error." },
+          "top_frame": { "type": "string" },
+          "source_location": { "type": "string" },
+          "crash_key": { "type": "object", "required": ["version", "value", "basis", "kind"], "description": "The crash key of the error. See crash_key in crash-triage.schema.json." }
+        }
+      }
+    },
+    "limitations": { "type": "array", "items": { "type": "string" }, "description": "What was not read of the engine's log, and what could not be checked about the target." },
     "planned_seconds": { "type": "integer", "minimum": 1, "description": "The time budget the campaign was given." },
     "engine_seconds": { "type": "number", "minimum": 0, "description": "How long the engine itself ran." },
     "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, without a cancellation, a run limit or libFuzzer's stop at its first finding." },
-    "exit_code": { "type": "integer" },
+    "exit_code": { "type": ["integer", "null"], "description": "Null when the engine did not start." },
     "engine_signal": { "type": "string" },
     "corpus_in": { "type": "string" },
     "corpus_out": { "type": "string" },

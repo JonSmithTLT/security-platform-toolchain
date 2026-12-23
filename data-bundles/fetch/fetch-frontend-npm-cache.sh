@@ -54,7 +54,7 @@ for old in "$OUTPUT_ROOT"/frontend-npm/.fetch.????????; do
     [[ -f "$old/.spt-fetch" && -O "$old/.spt-fetch" && ! -L "$old/.spt-fetch" ]] || continue
     [[ -n "$(find "$old/.spt-fetch" -mmin +1440 -print)" ]] || continue
     extra=$(find "$old" -mindepth 1 -maxdepth 1 \
-        ! -name .spt-fetch ! -name inputs ! -name new -print -quit)
+        ! -name .spt-fetch ! -name inputs ! -name new ! -name context -print -quit)
     [[ -z "$extra" ]] || continue
     rm -rf -- "$old" || printf 'WARNING: could not remove abandoned fetch %s\n' "$old" >&2
 done
@@ -81,12 +81,18 @@ userns=()
 if [[ ${engine##*/} == podman || "$( "$engine" version 2>/dev/null || true )" == *"Podman Engine"* ]]; then
     userns+=(--userns=keep-id)
 fi
-image=$(awk '$1 == "FROM" { print $2; exit }' "$ROOT_DIR/images/frontend-node-toolchain/Dockerfile")
-if [[ ! "$image" =~ ^docker\.io/library/node:22-bookworm-slim@sha256:[a-f0-9]{64}$ ]]; then
-    printf 'ERROR: expected a pinned Node 22 base in the frontend Dockerfile\n' >&2
-    exit 2
+# npm runs in the same Node stage that the image is built on. The stage copies no files, so its context is empty.
+mkdir "$stage/context"
+printf '==> Building the Node stage of images/frontend-node-toolchain/Dockerfile\n'
+build_args=()
+if [[ -n "${SITE_REPOS:-}" ]]; then
+    build_args+=(--build-context "site-repos=$SITE_REPOS")
 fi
-
+if ! image=$("$engine" build --quiet --target node "${build_args[@]}" \
+        -f "$ROOT_DIR/images/frontend-node-toolchain/Dockerfile" "$stage/context") || [[ -z "$image" ]]; then
+    printf 'ERROR: could not build the Node stage of the frontend Dockerfile\n' >&2
+    exit 1
+fi
 printf '==> Fetching locked frontend dependencies (%s)\n' "$image"
 printf '==> Frontend npm fetch log: %s\n' "$LOG_FILE"
 

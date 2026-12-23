@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_git, source_mcp, source_search
-from scripts import qualify_gitnexus as sample
+from commands import source_git, source_mcp, source_search, source_trace
+from scripts import source_sample as sample
 
 
 class Registry:
@@ -45,12 +45,13 @@ def call(server, arguments, name="search_source"):
 
 def test_discovery_and_paged_citations(session):
     server, target, second, _ = session
-    tool, = asyncio.run(server.tools())
-    assert tool.name == "search_source"
-    assert tool.annotations.readOnlyHint and not tool.annotations.destructiveHint
-    assert not tool.annotations.openWorldHint
-    for schema in (tool.inputSchema, tool.outputSchema):
-        Draft7Validator.check_schema(schema)
+    tool, trace = asyncio.run(server.tools())
+    assert (tool.name, trace.name) == ("search_source", "trace_source")
+    for listed in (tool, trace):
+        assert listed.annotations.readOnlyHint and not listed.annotations.destructiveHint
+        assert not listed.annotations.openWorldHint
+        for schema in (listed.inputSchema, listed.outputSchema):
+            Draft7Validator.check_schema(schema)
     query = dict(query="meter_report", limit=1)
     assert Draft7Validator(tool.inputSchema).is_valid(query)
     output = Draft7Validator(tool.outputSchema)
@@ -76,15 +77,65 @@ def test_discovery_and_paged_citations(session):
     assert not output.is_valid(first)
 
 
+def test_modes_and_query_lists_through_the_handler(session):
+    server, target, _, _ = session
+    tool, _ = asyncio.run(server.tools())
+    inputs, output = Draft7Validator(tool.inputSchema), Draft7Validator(tool.outputSchema)
+    guesses = ["meter_report", "meterReport", r"scale_[a-z]+\(x\)"]
+    for request in (dict(query=guesses, mode="regex", limit=2), dict(query="METER_REPORT", ignore_case=True),
+                    dict(query="meter", word=True, mode="literal"), dict(query=guesses, mode="regex", word=True)):
+        assert inputs.is_valid(request)
+        reply = call(server, request)
+        output.validate(reply)
+        assert reply == source_search.search_source(target.repo, target.commit, repository=target.repository,
+                                                    **request)
+        assert reply["status"] == "ok"
+    listed = call(server, dict(query=guesses, mode="regex"))["result"]
+    assert [(r["line"], r["matched"]) for r in listed["records"]] == [
+        (2, ["meter_report"]), (10, ["meter_report"]), (11, [r"scale_[a-z]+\(x\)"])]
+    # A pattern can match an empty line. Its empty text is still a valid answer.
+    blank = call(server, dict(query="^$", mode="regex", path="src/meter.c"))
+    output.validate(blank)
+    assert [(r["line"], r["text"]) for r in blank["result"]["records"]] == [(5, ""), (9, "")]
+    bad = call(server, dict(query=["meter_report", "("], mode="regex"))
+    output.validate(bad)
+    assert bad == source_search._error("INVALID_PATTERN")
+
+
+def test_trace_through_the_handler(session):
+    server, target, second, _ = session
+    _, tool = asyncio.run(server.tools())
+    inputs, output = Draft7Validator(tool.inputSchema), Draft7Validator(tool.outputSchema)
+    for request in (dict(function="meter_report@src/meter.c"), dict(at="src/meter.c:11"), dict(name="nothing"),
+                    dict(function="meter_report")):
+        assert inputs.is_valid(request)
+        reply = call(server, request, "trace_source")
+        output.validate(reply)
+        assert reply == source_trace.trace_source(target.repo, target.commit, repository=target.repository, **request)
+    assert reply["status"] == "ambiguous"
+    called, = call(server, dict(function="meter_report@src/meter.c"), "trace_source")["result"]["calls"]
+    assert called["function"] == "scale_reading" and called["line"] == 11
+    for bad in ({}, None, [], dict(name="a", at="b.c:1"), dict(name="a", kinds="none"), dict(name="a", limit=21),
+                dict(name="a", cursor=None), dict(name="a", commit=second), dict(name="a", repo="/tmp"),
+                dict(name="a", compile_commands="/etc/passwd"), dict(at="a.c"), dict(name="a", path="../b")):
+        assert not inputs.is_valid(bad)
+        assert call(server, bad, "trace_source") == source_trace._error("INVALID_REQUEST")
+    assert not output.is_valid(dict(reply, status="error"))
+
+
 def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
     server, target, second, _ = session
     monkeypatch.setattr(source_git, "blobs", lambda *args: pytest.fail("unexpected read"))
-    tool, = asyncio.run(server.tools())
+    monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("unexpected read"))
+    tool, _ = asyncio.run(server.tools())
     inputs = Draft7Validator(tool.inputSchema)
     for overrides in (dict(repo=str(target.repo)), dict(repository="other"), dict(commit=second),
                       dict(offset=1), dict(limit=True), dict(limit=21), dict(query=""),
                       dict(query="a\nb"), dict(path=None), dict(path="src/../src"),
-                      dict(path="/tmp"), dict(path="src/"), dict(cursor=None)):
+                      dict(path="/tmp"), dict(path="src/"), dict(cursor=None),
+                      dict(query=[]), dict(query=["a", "a"]), dict(query=["a", ""]), dict(query=list("abcdefghi")),
+                      dict(query=["a", 1]), dict(mode="glob"), dict(mode=None), dict(word="yes"),
+                      dict(ignore_case=1), dict(ignore_case=None), dict(mode="regex", word=0)):
         args = dict({"query": "meter_report"}, **overrides)
         assert not inputs.is_valid(args)
         assert call(server, args) == source_search._error("INVALID_REQUEST")
@@ -144,3 +195,25 @@ def test_cancelled_call_still_owns_worker_slot(session, monkeypatch):
             release.set()
 
     asyncio.run(exercise())
+
+
+def test_submodule_rows_and_worktrees_fit_the_schema(tmp_path):
+    sample.history(tmp_path)
+    app = tmp_path / "app"
+    app.mkdir()
+    sample.git(app, "init", "-q", "-b", "main")
+    sample.git(app, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(tmp_path / "original"), "lib/meter")
+    sample.git(app, "commit", "-qm", "pin")
+    linked = tmp_path / "linked"
+    sample.git(app, "worktree", "add", "-q", "--detach", str(linked))
+    commit = sample.git(app, "rev-parse", "HEAD")
+    types = SimpleNamespace(Tool=SimpleNamespace, ToolAnnotations=SimpleNamespace,
+                            CallToolResult=SimpleNamespace, TextContent=SimpleNamespace)
+    for root in (app, linked):
+        target = source_mcp.selection(["--repo", str(root), "--repository", "app", "--commit", commit])
+        assert target.repo == root
+        server = Registry()
+        source_mcp.register(server, types, target)
+        reply = call(server, dict(query="meter_report", path="lib/meter/src/meter.c"))
+        row, = reply["result"]["records"]
+        assert row["submodule"]["path"] == "lib/meter" and reply["result"]["coverage"]["submodules"][0]["searched"]

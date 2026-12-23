@@ -2,7 +2,8 @@
 
 from posixpath import basename, dirname, join
 
-from .config import require
+from . import rebatch, wire
+from .config import ReaderError, require
 from .routes import leaf
 
 
@@ -17,20 +18,51 @@ def remote_path(row):
     return "/" + name if path == "//" + name else path
 
 
-async def repositories(client):
-    data = await client.call("server_repositories")
+async def _listing(client, tool, **arguments):
+    """Return a reply and the cut error if upstream marked it as cut short."""
+    try:
+        with rebatch.keeping():
+            return await client.call(tool, **arguments), None
+    except wire.ProtocolError as exc:
+        if not exc.cut:
+            raise
+        return exc.value, exc
+
+
+async def repository_list(client):
+    """Return the sorted names and the cut error, or None when the list is complete."""
+    data, cut = await _listing(client, "server_repositories")
     names = data["repositories"]
     require(type(names) is list and all(leaf(item) for item in names))
-    require(count(data["count"], len(names)) and len(names) == len(set(names)))
-    return sorted(names)
+    # The count of a cut list is not a total.
+    require((cut is not None or count(data["count"], len(names))) and len(names) == len(set(names)))
+    return sorted(names), cut
+
+
+async def repositories(client):
+    names, cut = await repository_list(client)
+    if cut is not None:
+        raise cut
+    return names
+
+
+async def visible(client, repository):
+    names, cut = await repository_list(client)
+    if repository not in names:
+        # A name missing from a cut list may still exist.
+        if cut is not None:
+            raise cut
+        raise ReaderError("REPOSITORY_NOT_FOUND")
 
 
 async def browse(client, repository, path):
-    require(repository in await repositories(client), "REPOSITORY_NOT_FOUND")
-    data = await client.call("server_repository_files", repo=repository, path=path)
+    """Return the sorted rows and the cut error, or None when the folder is complete."""
+    await visible(client, repository)
+    data, cut = await _listing(client, "server_repository_files", repo=repository, path=path)
     require(data["repository"] == repository and data["path"] == path)
     folders, files = data["folders"], data["files"]
-    require(type(folders) is list and type(files) is list and count(data["total_count"], len(folders) + len(files)))
+    require(type(folders) is list and type(files) is list
+            and (cut is not None or count(data["total_count"], len(folders) + len(files))))
     rows = []
     for name in folders:
         require(leaf(name))
@@ -43,7 +75,7 @@ async def browse(client, repository, path):
         require(not program or (type(revision) is int and revision > 0))
         rows.append(dict(name=item["name"], path=full, kind="program" if program else "other", revision=revision))
     require(len({row["name"] for row in rows}) == len(rows))
-    return sorted(rows, key=lambda row: row["name"])
+    return sorted(rows, key=lambda row: row["name"]), cut
 
 
 async def revision(client, repository, path, expected):
@@ -70,6 +102,66 @@ async def confirm(client, program):
     args = program["repository"], program["program_path"], program["revision"]
     await working_copy(client, *args)
     await revision(client, *args)
+
+
+class Server:
+    """Says which program is open: one saved revision in a repository of a Ghidra Server.
+
+    local_project.Project has the same parts for a program of a local project. The session asks this object
+    for everything that differs between the two.
+    """
+
+    local = False
+    # The session closes what it opened on a server.
+    disposable = False
+
+    def __init__(self, name):
+        self.name = name
+        # The open project. It has the name of its repository.
+        self.project = None
+
+    def source(self, program):
+        return {"server": self.name, **{key: program[key] for key in ("repository", "program_path", "revision")}}
+
+    def program(self, selection, count):
+        """Return the record of a program that was just opened, without its handle."""
+        return dict(repository=selection["repository"], program_path=selection["program_path"],
+                    revision=selection["revision"], function_count=count, read_only=True)
+
+    def same_project(self, selection):
+        require(self.project in (None, selection["repository"]), "OTHER_REPOSITORY")
+
+    async def browse(self, client, **folder):
+        return await browse(client, **folder)
+
+    async def find(self, client, selection):
+        await visible(client, selection["repository"])
+        await revision(client, selection["repository"], selection["program_path"], selection["revision"])
+
+    async def open_project(self, client, selection):
+        repository = selection["repository"]
+        project = await client.call("open_project", path=client.project_url(repository))
+        self.project = repository
+        require(project["project"] == project["repository"] == repository and project["shared"] is True,
+                "PROGRAM_MISMATCH")
+
+    async def check(self, client, selection):
+        """Check the file of the project that open_program will open."""
+        await working_copy(client, selection["repository"], selection["program_path"], selection["revision"])
+
+    def accepts(self, path, reply):
+        """Check how upstream opened the program. On a server it has the name of its file, and is read-only."""
+        require(reply["name"] == basename(path), "PROGRAM_MISMATCH")
+        require(reply["read_only"] is True, "UNSAFE_WORKING_COPY")
+
+    async def opened(self, upstream, program, name):
+        """Check what can be wrong with a program that is open now, and read what else its record says."""
+
+    def same_version(self, program, token):
+        require(token.get("file_version", program["revision"]) == program["revision"], "REVISION_MISMATCH")
+
+    async def confirm(self, client, program):
+        await confirm(client, program)
 
 
 async def verify_open(client, programs):

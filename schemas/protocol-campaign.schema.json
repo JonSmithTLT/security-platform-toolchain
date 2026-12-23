@@ -10,14 +10,321 @@
     "protocol": { "type": "string", "minLength": 1 },
     "target_host": { "type": "string", "minLength": 1 },
     "target_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "transport": { "type": "string", "enum": ["tcp", "udp", "tls"], "description": "How the target was reached. Missing in a job from before UDP and TLS: tcp." },
+    "tls_server_name": { "type": "string", "description": "The server name that TLS asked for. Empty when it asked for none." },
     "boofuzz_script": { "type": "string" },
     "boofuzz_version": { "type": "string" },
     "target_startup_command": { "type": "string" },
     "duration_seconds": { "type": "number", "minimum": 0 },
+    "fuzzing_seconds": { "type": "number", "minimum": 0, "description": "How long boofuzz ran cases, without the start of the target and the reports. 0 when the session did not say." },
     "test_case_count": { "type": "integer", "minimum": 0 },
     "failure_count": { "type": "integer", "minimum": 0 },
     "failing_case_ids": { "type": "array", "items": { "type": "string" } },
+    "failing_case_ids_truncated": { "type": "boolean" },
+    "failing_cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "target_end": { "type": "string", "enum": ["silent", "later", "since_check"], "description": "The target container ended, or a state check had a wrong answer (since_check), and this was the last case that it got. The case need not be the cause: see the finding." },
+          "evidence": { "$ref": "#/definitions/Evidence" }
+        }
+      }
+    },
+    "failed_check_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Failed checks over all cases. A case that fails two checks counts twice, so this can be above failure_count."
+    },
+    "finding_count": { "type": "integer", "minimum": 0, "description": "Findings in tool-result.json, those of carried_over included." },
+    "finding_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "At most this many findings of their own in one job, each for one kind of failure in one place (check, message and field)."
+    },
+    "failed_checks_beyond_finding_limit": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Failed checks past finding_limit. When above 0, one extra finding counts them."
+    },
+    "known_failures_dropped": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Failures of a single field that the campaign state left out at its limit of 1000. A resumed job can report such a failure again under several changed fields."
+    },
+    "sarif_file": { "type": "string", "description": "The SARIF 2.1.0 form of the findings, next to this record. The file does not exist when the job ended in an error." },
+    "script_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "case_numbers": {
+      "type": "string",
+      "enum": ["exact", "approximate"],
+      "description": "approximate once boofuzz skipped cases after repeated failures: a case number then need not be boofuzz's own."
+    },
+    "state_upgraded": { "type": "boolean", "description": "The state came from an SPT that kept no traffic records." },
+    "state_lock": {
+      "type": "string",
+      "enum": ["none", "held", "unavailable"],
+      "description": "none: no state directory. unavailable: its file system has no locks, so nothing keeps a second job out."
+    },
+    "carried_over": {
+      "type": "array",
+      "description": "Earlier jobs of the campaign that did not report their failures. This job reports them. Its own counts leave them out.",
+      "items": {
+        "type": "object",
+        "required": ["job_id", "reason", "test_case_count", "failure_count", "finding_count", "torn_bytes", "damaged_records", "tail_uncertain"],
+        "properties": {
+          "job_id": { "type": "string" },
+          "started_at": { "type": "string" },
+          "reason": { "type": "string", "enum": ["killed", "error"] },
+          "test_case_count": { "type": "integer", "minimum": 0 },
+          "failure_count": { "type": "integer", "minimum": 0 },
+          "target_unreachable": { "type": "boolean", "description": "Its target no longer accepted connections when it ended. This is one of its findings." },
+          "finding_count": { "type": "integer", "minimum": 0 },
+          "torn_bytes": { "type": "integer", "minimum": 0, "description": "Bytes of a record that the end of the job cut short." },
+          "damaged_records": { "type": "integer", "minimum": 0 },
+          "tail_uncertain": { "type": "boolean", "description": "The job ended inside a case, so the target may have received more than the records say." },
+          "failing_cases": { "type": "array" }
+        }
+      }
+    },
+    "unreported_dropped": {
+      "type": "object",
+      "description": "Unreported jobs that the state left out at its limit of 50, and their failing cases.",
+      "properties": { "jobs": { "type": "integer", "minimum": 0 }, "failing_cases": { "type": "integer", "minimum": 0 } }
+    },
+    "recording": {
+      "type": "object",
+      "description": "The traffic records: what this job wrote, what the campaign keeps and dropped, and what was copied into this job's artifacts.",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "format": { "type": "integer", "minimum": 1 },
+        "scope": { "type": "string", "description": "session-target: what went through the connection of the session's target. Sockets that a script opens itself are not recorded." },
+        "connection_class": { "type": "string" },
+        "segment": { "type": "integer", "minimum": 0 },
+        "start": {
+          "type": ["object", "null"],
+          "properties": {
+            "state": { "type": "string", "enum": ["clean", "unknown"] },
+            "reason": {
+              "type": "string",
+              "enum": ["started_by_spt", "external_target", "port_already_open", "exited_before_ready", "container_started_by_spt", "container_with_kept_data"],
+              "description": "container_with_kept_data: SPT started a new container, but it has data that outlives it, so the start is not known to be clean."
+            }
+          }
+        },
+        "segments": { "type": "integer", "minimum": 0 },
+        "records": { "type": "integer", "minimum": 0, "description": "Records that this job wrote." },
+        "bytes": { "type": "integer", "minimum": 0, "description": "Bytes that this job wrote." },
+        "records_lost": { "type": "integer", "minimum": 0, "description": "Records of this job that were not written, for want of room or after an error." },
+        "messages_truncated": { "type": "integer", "minimum": 0 },
+        "sends_partial": { "type": "integer", "minimum": 0, "description": "Sends of which the system took only a part. The record holds that part." },
+        "outcomes_unknown": { "type": "integer", "minimum": 0, "description": "Calls whose outcome is not known, such as one that a stop interrupted." },
+        "kept_bytes": { "type": "integer", "minimum": 0 },
+        "limit_bytes": { "type": "integer", "minimum": 0 },
+        "artifact_limit_bytes": { "type": "integer", "minimum": 0 },
+        "segments_dropped": { "type": "integer", "minimum": 0 },
+        "parts_dropped": { "type": "integer", "minimum": 0 },
+        "case_files_dropped": { "type": "integer", "minimum": 0, "description": "Files with copies of failing cases that went after the artifacts of a job had all of them." },
+        "records_dropped": { "type": "integer", "minimum": 0, "description": "Records that the campaign's retention rule dropped, over all its jobs." },
+        "bytes_dropped": { "type": "integer", "minimum": 0 },
+        "stopped": { "type": "string", "enum": ["", "limit", "free_space", "write_failed"], "description": "Why recording ended before the job did." },
+        "record_limit_reached": { "type": "boolean" },
+        "campaign_stopped": { "type": "boolean", "description": "The campaign ended early with it." },
+        "index_file": { "type": "string", "description": "Empty when it could not be written." },
+        "cases_file": { "type": "string", "description": "Empty when no case was copied." },
+        "copy_cut": { "type": "boolean", "description": "Some records were not copied, for the reason in copy_cut_reason. Those that artifact_limit_bytes left out do not count here." },
+        "copy_cut_reason": {
+          "type": "string",
+          "enum": ["", "stopped", "no_space", "copy_failed"],
+          "description": "stopped: the job was being stopped. no_space: the disk of the artifacts is nearly full, and what is left is kept for the reports. copy_failed: another error while copying."
+        },
+        "failing_cases_without_records": { "type": "integer", "minimum": 0 },
+        "sequences_not_copied": { "type": "integer", "minimum": 0, "description": "Failing cases whose artifacts lack a part of what the campaign still has of what led to them. index.json says how far back they go." }
+      }
+    },
+    "planned_seconds": { "type": "integer", "minimum": 1 },
+    "max_cases": { "type": "integer", "minimum": 0 },
+    "index_start": { "type": "integer", "minimum": 1 },
+    "last_case_index": { "type": "integer", "minimum": 0 },
+    "resumed": { "type": "boolean" },
+    "cancelled": { "type": "boolean" },
+    "budget_reached": { "type": "boolean" },
+    "exhausted": { "type": "boolean" },
+    "forced_stop": { "type": "boolean" },
+    "connect_retries": { "type": "integer", "minimum": 0 },
+    "target_unreachable": { "type": "boolean", "description": "The target no longer accepted connections when the job ended. The finding target-unreachable refers to the records of the last case that sent data." },
+    "stop_reason": { "type": "string", "enum": ["completed", "cancelled"] },
+    "error_count": { "type": "integer", "minimum": 0 },
+    "db_file": { "type": "string" },
+    "db_pass_cases": { "type": "integer", "minimum": 0 },
+    "log_truncated": { "type": "boolean" },
+    "heartbeat_error": { "type": "string" },
+    "pcap_status": { "type": "string" },
     "pcap_path": { "type": "string" },
-    "replay_command": { "type": "string" }
+    "replay_command": { "type": "string" },
+    "target_container": { "$ref": "#/definitions/TargetContainer" },
+    "cases_skipped": { "type": "integer", "minimum": 0, "description": "Cases of this job that did not run, because a value in them kept hanging the target. Not in test_case_count." },
+    "state_checks": {
+      "type": "object",
+      "description": "The STATE_CHECKS of the campaign script, for this job. Only when the script has some.",
+      "required": ["active", "messages_untried", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "active": { "type": "boolean", "description": "false: they were not asked, because the target had no container of its own." },
+        "messages_untried": { "type": "integer", "minimum": 0, "description": "Messages of the campaign that were not tried before the first case, for lack of time or because there are more than 300. 100 stands for 100 or more. If one of them changes an answer, a finding of a state check can be wrong." },
+        "checks": {
+          "type": "object",
+          "description": "By the name of the check.",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["asked", "found", "recovered", "starts_differ", "bad_starts", "given_up"],
+            "additionalProperties": false,
+            "properties": {
+              "asked": { "type": "integer", "minimum": 0, "description": "How often it was asked between cases." },
+              "found": { "type": "integer", "minimum": 0, "description": "How often its answer stayed wrong and that counted as damage." },
+              "recovered": { "type": "integer", "minimum": 0, "description": "How often a wrong answer was right when it was asked again." },
+              "starts_differ": { "type": "integer", "minimum": 0, "description": "How often a new target gave another answer than the one before it did when it was new." },
+              "bad_starts": { "type": "integer", "minimum": 0, "description": "How many new targets gave no usable answer to it. It was not asked of them." },
+              "given_up": { "type": "string", "description": "Why it was not asked any more, or empty." }
+            }
+          }
+        }
+      }
+    },
+    "given_up": {
+      "type": "array",
+      "description": "What the campaign goes on without, because it kept hanging the target. The counts are of the whole campaign.",
+      "items": {
+        "type": "object",
+        "required": ["field", "value", "hangs", "cases_skipped", "first_case"],
+        "properties": {
+          "field": { "type": "string" },
+          "value": { "type": ["integer", "null"], "minimum": 0, "description": "Its number, as in the names of cases. null: all values of the field." },
+          "hangs": { "type": "integer", "minimum": 1 },
+          "cases_skipped": { "type": "integer", "minimum": 0 },
+          "first_case": { "type": "integer", "minimum": 0, "description": "The first case that was blamed: where the target got stuck, or the answered case just before it." }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "TargetContainer": {
+      "type": "object",
+      "description": "The target's container, when SPT ran it (qa_protocol_target.py). It has names of options and places, never their values.",
+      "required": ["stop"],
+      "properties": {
+        "stop": { "type": "string", "enum": ["confirmed", "not_confirmed", "not_asked"], "description": "Whether the host command said that the target had stopped, before this report was written." },
+        "error": { "type": "string", "description": "Why the other fields are missing: what the host command said could not be read." },
+        "image": { "type": "string" },
+        "image_id": { "type": "string", "description": "Every start used this image." },
+        "options_sha256": { "type": "string", "description": "Of the options, the command and the environment. A resume needs the same." },
+        "started_with": { "type": "string", "enum": ["docker run", "docker compose"] },
+        "dropped_options": { "type": "array", "items": { "type": "string" }, "description": "Options, or keys of the Compose service, that SPT did not use." },
+        "services_not_started": { "type": "array", "items": { "type": "string" }, "description": "Compose services that the target depends on." },
+        "start_state": { "type": "string", "enum": ["clean", "unknown"], "description": "unknown: the target has data that a reset does not touch, see kept_data." },
+        "kept_data": { "type": "array", "items": { "type": "string" }, "description": "What a target can hand on to the next one: writable bind mounts, named volumes, devices, capabilities and system settings." },
+        "starts": { "type": "integer", "minimum": 0 },
+        "ends": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "How often the target ended by itself, by rule ID." },
+        "resets": {
+          "type": "object",
+          "propertyNames": { "enum": ["first_start", "start_failed", "target_died", "not_answering", "schedule", "replay", "state_changed"] },
+          "additionalProperties": { "type": "integer", "minimum": 1 },
+          "description": "How often the target was replaced, by reason."
+        },
+        "reset_seconds_total": { "type": "number", "minimum": 0, "description": "What the host command needed for all resets. The time until the port answers is not in it." },
+        "reset_seconds_max": { "type": "number", "minimum": 0 },
+        "logs_not_kept": { "type": "integer", "minimum": 0, "description": "Ends past the first 200, whose output was not kept." },
+        "signals_sha256": { "type": "string", "description": "Of what SPT looks for in the target's log and threads. A resume needs the same." },
+        "signals": {
+          "type": "object",
+          "description": "What was read of the target's log and of its thread count.",
+          "properties": {
+            "off": { "type": "array", "items": { "type": "string" } },
+            "file": { "type": "boolean", "description": "Whether SPT also read a log file (--target-log-file)." },
+            "log_lines": { "type": "integer", "minimum": 0, "description": "Lines with a text that SPT looks for, in all starts that have ended." },
+            "lines": {
+              "type": "object",
+              "description": "The same by name and by what became of them. Only counted lines are a finding. Missing after an error.",
+              "additionalProperties": {
+                "type": "object",
+                "propertyNames": { "enum": ["counted", "routine", "before_first_case", "at_end", "after_stop"] },
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "sources": {
+              "type": "object",
+              "propertyNames": { "enum": ["output", "file"] },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "bytes": { "type": "integer", "minimum": 0 },
+                  "starts_read": { "type": "integer", "minimum": 0 },
+                  "starts_unread": { "type": "integer", "minimum": 0 },
+                  "unread": { "type": "string", "description": "Why the first of these starts could not be read." },
+                  "gaps": { "type": "integer", "minimum": 0, "description": "Times when lines can be missing. raw/target/signals.jsonl says when." },
+                  "fast_seconds": { "type": "integer", "minimum": 0, "description": "Seconds with so much output that the engine can have rotated a part away unread." }
+                }
+              }
+            },
+            "threads": {
+              "type": ["object", "null"],
+              "properties": {
+                "starts_read": { "type": "integer", "minimum": 0 },
+                "starts_unread": { "type": "integer", "minimum": 0 },
+                "unread": { "type": "string" },
+                "lowest": { "type": ["integer", "null"], "minimum": 0 },
+                "highest": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        },
+        "core_dumps": {
+          "type": "object",
+          "properties": {
+            "core_pattern": { "type": "string" },
+            "goes_to": { "type": "string", "enum": ["host_program", "container_file", "unknown"], "description": "container_file: a core dump is written inside the container, so a reset deletes it." }
+          }
+        },
+        "engine": {
+          "type": "object",
+          "properties": {
+            "version": { "type": "string" },
+            "kernel": { "type": "string" },
+            "cgroup": { "type": "string" },
+            "untested": { "type": "array", "items": { "type": "string" }, "description": "What SPT was not tested with. Not empty only with --allow-untested-engine." }
+          }
+        },
+        "settings": {
+          "type": "object",
+          "properties": {
+            "reset_seconds": { "type": ["integer", "null"], "minimum": 0, "description": "null: the default, 600 or 20 times what the last replacement took." },
+            "ready_seconds": { "type": "integer", "minimum": 1 },
+            "stop_seconds": { "type": "integer", "minimum": 0 },
+            "silence_seconds": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "Evidence": {
+      "type": "object",
+      "description": "Where the traffic records of a failing case are. It never holds their bytes.",
+      "required": ["segment", "part", "offset", "records", "sequence_from", "sequence", "clean_start", "gaps"],
+      "properties": {
+        "segment": { "type": "integer", "minimum": 1, "description": "One start of the target to the next." },
+        "part": { "type": "integer", "minimum": 1, "description": "The part file that the case starts in, in the state directory." },
+        "offset": { "type": "integer", "minimum": 0, "description": "The byte offset of the case's first record in that part." },
+        "records": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2, "description": "The first and the last record of the case." },
+        "sequence_from": { "type": "integer", "minimum": 1, "description": "The first record that was kept of what led to the case." },
+        "sequence": { "type": "string", "enum": ["complete", "window", "case_only"], "description": "complete: every record since the segment started. window: the records just before the case. case_only: the case alone." },
+        "clean_start": { "type": "string", "enum": ["clean", "unknown"], "description": "clean only when SPT started the target itself, saw it take the port, and knows of no data that it took over." },
+        "gaps": { "type": "integer", "minimum": 0, "description": "Known gaps in the segment's records, such as the time between two jobs." },
+        "file": { "type": "string", "description": "The copy in this job's artifacts, below results/protocol-fuzzing. Empty when there is none." },
+        "file_sha256": { "type": "string" },
+        "file_omitted": { "type": "string", "enum": ["", "artifact_limit", "no_space", "copy_cut", "copy_failed", "missing", "damaged"], "description": "Why there is no copy: the limit of the copies, no space on the disk of the artifacts, the job was being stopped, another error, or the records are gone or damaged." }
+      }
+    }
   }
 }

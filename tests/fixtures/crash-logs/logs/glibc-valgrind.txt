@@ -1,0 +1,160 @@
+>>> need-name
+==97== Memcheck, a memory error detector
+==97== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==97== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==97== Command: /src/bin/names_plain need-name
+==97== 
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+==97== 
+==97== Process terminating with default action of signal 6 (SIGABRT)
+==97==    at 0x59D256F: raise (raise.c:51)
+==97==    by 0x59BCEE4: abort (abort.c:79)
+==97==    by 0x59BCDB8: __assert_fail_base.cold.0 (assert.c:94)
+==97==    by 0x59CAC65: __assert_fail (assert.c:103)
+==97==    by 0x401EAC: need(int) (names.cc:56)
+==97==    by 0x401ED3: need_name() (names.cc:57)
+==97==    by 0x40273A: main (names.cc:97)
+==97== 
+==97== HEAP SUMMARY:
+==97==     in use at exit: 72,704 bytes in 1 blocks
+==97==   total heap usage: 3 allocs, 2 frees, 72,880 bytes allocated
+==97== 
+==97== LEAK SUMMARY:
+==97==    definitely lost: 0 bytes in 0 blocks
+==97==    indirectly lost: 0 bytes in 0 blocks
+==97==      possibly lost: 0 bytes in 0 blocks
+==97==    still reachable: 72,704 bytes in 1 blocks
+==97==         suppressed: 0 bytes in 0 blocks
+==97== Rerun with --leak-check=full to see details of leaked memory
+==97== 
+==97== For lists of detected and suppressed errors, rerun with: -s
+==97== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
+>>> need-size
+==129== Memcheck, a memory error detector
+==129== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==129== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==129== Command: /src/bin/names_plain need-size
+==129== 
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+==129== 
+==129== Process terminating with default action of signal 6 (SIGABRT)
+==129==    at 0x59D256F: raise (raise.c:51)
+==129==    by 0x59BCEE4: abort (abort.c:79)
+==129==    by 0x59BCDB8: __assert_fail_base.cold.0 (assert.c:94)
+==129==    by 0x59CAC65: __assert_fail (assert.c:103)
+==129==    by 0x401EAC: need(int) (names.cc:56)
+==129==    by 0x401EF3: need_size() (names.cc:58)
+==129==    by 0x402741: main (names.cc:98)
+==129== 
+==129== HEAP SUMMARY:
+==129==     in use at exit: 72,704 bytes in 1 blocks
+==129==   total heap usage: 3 allocs, 2 frees, 72,880 bytes allocated
+==129== 
+==129== LEAK SUMMARY:
+==129==    definitely lost: 0 bytes in 0 blocks
+==129==    indirectly lost: 0 bytes in 0 blocks
+==129==      possibly lost: 0 bytes in 0 blocks
+==129==    still reachable: 72,704 bytes in 1 blocks
+==129==         suppressed: 0 bytes in 0 blocks
+==129== Rerun with --leak-check=full to see details of leaked memory
+==129== 
+==129== For lists of detected and suppressed errors, rerun with: -s
+==129== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
+>>> close-in
+==161== Memcheck, a memory error detector
+==161== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==161== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==161== Command: /src/bin/names_plain close-in
+==161== 
+==161== Invalid free() / delete / delete[] / realloc()
+==161==    at 0x4C3C4CB: free (vg_replace_malloc.c:985)
+==161==    by 0x401F9B: release(char*) (names.cc:60)
+==161==    by 0x401FC8: close_in() (names.cc:61)
+==161==    by 0x40278D: main (names.cc:100)
+==161==  Address 0x5d82c80 is 0 bytes inside a block of size 5,000 free'd
+==161==    at 0x4C3C4CB: free (vg_replace_malloc.c:985)
+==161==    by 0x401F9B: release(char*) (names.cc:60)
+==161==    by 0x401FC0: close_in() (names.cc:61)
+==161==    by 0x40278D: main (names.cc:100)
+==161==  Block was alloc'd at
+==161==    at 0x4C39185: malloc (vg_replace_malloc.c:442)
+==161==    by 0x401FB5: close_in() (names.cc:61)
+==161==    by 0x40278D: main (names.cc:100)
+==161== 
+==161== 
+==161== HEAP SUMMARY:
+==161==     in use at exit: 0 bytes in 0 blocks
+==161==   total heap usage: 2 allocs, 3 frees, 77,704 bytes allocated
+==161== 
+==161== All heap blocks were freed -- no leaks are possible
+==161== 
+==161== For lists of detected and suppressed errors, rerun with: -s
+==161== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)
+>>> close-out
+==193== Memcheck, a memory error detector
+==193== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==193== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==193== Command: /src/bin/names_plain close-out
+==193== 
+==193== Invalid free() / delete / delete[] / realloc()
+==193==    at 0x4C3C4CB: free (vg_replace_malloc.c:985)
+==193==    by 0x401F9B: release(char*) (names.cc:60)
+==193==    by 0x401FE8: close_out() (names.cc:62)
+==193==    by 0x402794: main (names.cc:101)
+==193==  Address 0x5d82c80 is 0 bytes inside a block of size 5,000 free'd
+==193==    at 0x4C3C4CB: free (vg_replace_malloc.c:985)
+==193==    by 0x401F9B: release(char*) (names.cc:60)
+==193==    by 0x401FE0: close_out() (names.cc:62)
+==193==    by 0x402794: main (names.cc:101)
+==193==  Block was alloc'd at
+==193==    at 0x4C39185: malloc (vg_replace_malloc.c:442)
+==193==    by 0x401FD5: close_out() (names.cc:62)
+==193==    by 0x402794: main (names.cc:101)
+==193== 
+==193== 
+==193== HEAP SUMMARY:
+==193==     in use at exit: 0 bytes in 0 blocks
+==193==   total heap usage: 2 allocs, 3 frees, 77,704 bytes allocated
+==193== 
+==193== All heap blocks were freed -- no leaks are possible
+==193== 
+==193== For lists of detected and suppressed errors, rerun with: -s
+==193== ERROR SUMMARY: 1 errors from 1 contexts (suppressed: 0 from 0)
+>>> in-thread
+==226== Memcheck, a memory error detector
+==226== Copyright (C) 2002-2022, and GNU GPL'd, by Julian Seward et al.
+==226== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==226== Command: /src/bin/names_plain in-thread
+==226== 
+names_plain: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+==226== 
+==226== Process terminating with default action of signal 6 (SIGABRT)
+==226==    at 0x59D256F: raise (raise.c:51)
+==226==    by 0x59BCEE4: abort (abort.c:79)
+==226==    by 0x59BCDB8: __assert_fail_base.cold.0 (assert.c:94)
+==226==    by 0x59CAC65: __assert_fail (assert.c:103)
+==226==    by 0x401EAC: need(int) (names.cc:56)
+==226==    by 0x401EBF: operator() (names.cc:59)
+==226==    by 0x401EBF: __invoke_impl<void, in_thread()::<lambda()> > (invoke.h:60)
+==226==    by 0x401EBF: __invoke<in_thread()::<lambda()> > (invoke.h:95)
+==226==    by 0x401EBF: _M_invoke<0> (thread:244)
+==226==    by 0x401EBF: operator() (thread:253)
+==226==    by 0x401EBF: std::thread::_State_impl<std::thread::_Invoker<std::tuple<in_thread()::{lambda()#1}> > >::_M_run() (thread:196)
+==226==    by 0x512EB22: ??? (in /usr/lib64/libstdc++.so.6.0.25)
+==226==    by 0x4E541C9: start_thread (pthread_create.c:479)
+==226==    by 0x5A997D2: clone (clone.S:95)
+==226== 
+==226== HEAP SUMMARY:
+==226==     in use at exit: 73,008 bytes in 3 blocks
+==226==   total heap usage: 5 allocs, 2 frees, 73,184 bytes allocated
+==226== 
+==226== LEAK SUMMARY:
+==226==    definitely lost: 0 bytes in 0 blocks
+==226==    indirectly lost: 0 bytes in 0 blocks
+==226==      possibly lost: 288 bytes in 1 blocks
+==226==    still reachable: 72,720 bytes in 2 blocks
+==226==         suppressed: 0 bytes in 0 blocks
+==226== Rerun with --leak-check=full to see details of leaked memory
+==226== 
+==226== For lists of detected and suppressed errors, rerun with: -s
+==226== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)

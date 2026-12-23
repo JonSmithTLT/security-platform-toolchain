@@ -99,8 +99,6 @@ def task_catalog(registry: str, tag: str) -> dict[str, Any]:
         if task["id"] != path.stem or task["runtime"] not in images:
             raise ValueError(f"Check task ID and runtime in {path.name}")
         tasks.append(task)
-    if not tasks:
-        raise ValueError("No explicit task definitions found")
     uncovered = sorted(images.keys() - {task["runtime"] for task in tasks})
     return {
         "schema_version": "1.0.0",
@@ -123,7 +121,8 @@ def main() -> int:
     mcp_examples = load_mcp_examples(ROOT / "examples" / "mcp" / "toolchain.mcp.json")
     tools: list[dict[str, Any]] = []
 
-    for image_dir in sorted(path for path in (ROOT / "images").iterdir() if path.is_dir()):
+    # A folder without a Dockerfile holds only workers that file jobs reuse. It is not an image.
+    for image_dir in sorted(path.parent for path in (ROOT / "images").glob("*/Dockerfile")):
         wrapper = detect_wrapper(image_dir)
         defaults = parse_env_defaults(wrapper) if wrapper else {}
         tools.append(

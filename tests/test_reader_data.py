@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 from copy import deepcopy
 from posixpath import basename
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from jsonschema import Draft7Validator
 from commands.ghidra_reader import responses, routes, service, transport
 from commands.ghidra_reader.config import ReaderError
 from commands.ghidra_reader.session import Reader
+from commands.ghidra_reader.research_routes import Reply
 from test_reader_session import FIRST, SECOND, Station, open_saved, page, rejected, selector
 
 
@@ -25,6 +27,14 @@ class Meter(Station):
         super().__init__()
         self.change = change
         self.lookups = []
+        self.searches = []
+
+    def free(self):
+        return 2 ** 30
+
+    async def read(self, route, /, program):
+        assert route == "get_change_token" and program in self.opened
+        return Reply({"token": "17:a1:3"}, [])
 
     def list_program_items(self, program, kind, offset, limit):
         if kind == "imports":
@@ -44,13 +54,15 @@ class Meter(Station):
             self.change(result)
         return result
 
-    def find_data_types(self, program, pattern, offset, limit):
-        assert program in self.opened and offset == 0 and limit == 100
+    def find_data_types(self, program, pattern, kind, offset, limit):
+        # The top-level lookup searches every kind.
+        assert program in self.opened and kind == "" and limit == 100 and offset % limit == 0
         size = 4 if program == FIRST else 16
         category = "/types/" + basename(program)
         rows = [{"name": "Reading *", "kind": "pointer", "size": 8},
                 {"name": "Reading", "kind": "struct", "size": size,
                  "category": category, "path": category + "/Reading"}]
+        total = None
         if pattern == "Unknown":
             rows = []
         if pattern == "Duplicate":
@@ -59,8 +71,18 @@ class Meter(Station):
         if pattern == "Scalar":
             rows = [dict(name=pattern, kind="int", size=4)]
         if pattern == "Broad":
-            rows = [dict(name="Broad" + str(i)) for i in range(100)]
-        return dict(program=basename(program), data_types=rows, total=101 if pattern == "Broad" else len(rows),
+            # Over the bound: refused from the first page, with no further calls.
+            assert offset == 0
+            rows, total = [dict(name="Broad" + str(i)) for i in range(100)], 10001
+        if pattern == "Paged":
+            # The only exact match is on the third page of a substring search.
+            rows = [dict(name="Paged" + str(i)) for i in range(230)]
+            rows.append(dict(name=pattern, kind="union", size=8, category="/u", path="/u/" + pattern))
+        if total is None:
+            total = len(rows)
+            rows = rows[offset:offset + limit]
+        self.searches.append((pattern, offset))
+        return dict(program=basename(program), data_types=rows, total=total,
                     count=len(rows), offset=offset, limit=limit)
 
     def get_struct_layout(self, program, struct_name):
@@ -75,11 +97,13 @@ class Meter(Station):
         return result
 
 
-def test_only_enable_additional_routes_on_request():
+def test_only_the_mcp_server_can_use_the_additional_routes(monkeypatch):
+    monkeypatch.setattr(transport.research_routes, "ROUTES", {})
     cli = argparse.ArgumentParser()
     service.arguments(cli.add_subparsers(dest="task"))
-    assert not cli.parse_args(["mcp"]).with_data
-    assert cli.parse_args(["mcp", "--with-data"]).with_data
+    for gone in ("--with-data", "--research"):
+        with pytest.raises(SystemExit):
+            cli.parse_args(["mcp", gone])
 
     async def run():
         assert len(routes.TOOLS) == 6
@@ -94,7 +118,7 @@ def test_only_enable_additional_routes_on_request():
         client.list_tools.return_value = SimpleNamespace(tools=tools, nextCursor=None)
         base = transport.Upstream(client, None)
         await base.discover()
-        extra = transport.Upstream(client, None, with_data=True)
+        extra = transport.Upstream(client, None, research=True)
         with pytest.raises(ReaderError, match="BRIDGE_INCOMPATIBLE"):
             await extra.discover()
         tools.extend(SimpleNamespace(name=k, inputSchema={"properties": dict.fromkeys(v)})
@@ -109,9 +133,9 @@ def test_only_enable_additional_routes_on_request():
 def test_handles_keep_layout_and_data_distinct_across_calls_and_close():
     async def run():
         meter = Meter()
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             a, b = await open_saved(reader, FIRST), await open_saved(reader, SECOND)
-            assert len(reader.tools) == 8
+            assert routes.TOOLS.keys() | routes.DATA_TOOLS.keys() < reader.tools.keys()
             for handle, path, size, first in ((a, FIRST, 4, "row"), (b, SECOND, 16, "sum"), (a, FIRST, 4, "row")):
                 info = await reader.dispatch("struct_layout", layout(handle))
                 data = await reader.dispatch("defined_data", page(handle))
@@ -137,16 +161,112 @@ def test_handles_keep_layout_and_data_distinct_across_calls_and_close():
 def test_refuse_ambiguous_or_missing_names_before_requesting_layout():
     async def run():
         meter = Meter()
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             for name, code in (("Duplicate", "AMBIGUOUS_TYPE"), ("Scalar", "UNSUPPORTED_TYPE"),
                                ("Broad", "TYPE_MATCH_LIMIT"), ("a/b", "INVALID_ARGUMENT"),
                                ("Reading\n", "INVALID_ARGUMENT"), (".*", "INVALID_ARGUMENT")):
                 result = await reader.dispatch("struct_layout", layout(handle, name))
                 rejected(result)
-                assert result["error"]["code"] == code
+                # Every refusal says the session goes on, so a caller never reopens for nothing.
+                assert result["error"] == {"code": code, "session": "open"}
             result = await reader.dispatch("struct_layout", layout(handle, "Unknown"))
             assert result["status"] == "empty" and result["source"]["revision"] == 4 and not meter.lookups
+            assert ("Broad", 100) not in meter.searches
+            assert (await reader.dispatch("functions", page(handle)))["status"] == "ok"
+            assert not reader.stopped
+    asyncio.run(run())
+
+
+def test_page_the_type_search_instead_of_refusing_past_100_matches():
+    async def run():
+        meter = Meter()
+        async with Reader(meter, "example", research=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", layout(handle, "Paged"))
+            assert result["status"] == "ok" and result["page"] is None
+            assert [s for s in meter.searches if s[0] == "Paged"] == [("Paged", 0), ("Paged", 100), ("Paged", 200)]
+            # The completed search is kept for this handle.
+            again = await reader.dispatch("struct_layout", layout(handle, "Paged"))
+            assert again == result and len(meter.searches) == 3
+            # Unions are reported, with what the bridge cannot give marked unknown.
+            assert result["records"] == [{
+                "name": "Paged", "size": 8, "alignment": None, "fields": [], "type_path": "/u/Paged",
+                "type_kind": "union", "unknown": [{"fact": "members", "reason": "not_reported_by_bridge"},
+                                                  {"fact": "alignment", "reason": "not_read"}],
+                # The member count is unknown, so the record never claims to be whole.
+                "field_total": None, "fields_complete": False}]
+            assert not meter.lookups and not reader.stopped
+    asyncio.run(run())
+
+
+def test_small_structure_reply_adds_only_the_field_total():
+    async def run():
+        async with Reader(Meter(), "example", research=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", layout(handle))
+        # The bytes as the MCP adapter writes them. Only the last two record keys are new.
+        assert json.dumps(result, allow_nan=False, separators=(",", ":")) == (
+            '{"schema":"spt.tool-result/2","tool":"struct_layout","kind":"structure","status":"ok",'
+            '"source":{"server":"example","repository":"Weather","program_path":"/v2/compass","revision":4},'
+            '"records":[{"name":"Reading","size":4,"alignment":2,"fields":['
+            '{"name":"row","offset":0,"type":"word2","size":2},'
+            '{"name":"column","offset":2,"type":"word2","size":2}],'
+            '"type_path":"/types/compass/Reading","field_total":2,"fields_complete":true}],'
+            '"page":null,"error":null}')
+        # A client holding the earlier record schema rejects the new keys, and accepts the rest.
+        record = result["records"][0]
+        field = {"type": "object", "additionalProperties": False, "required": ["name", "offset", "type", "size"],
+                 "properties": {"name": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
+                                "type": {"type": "string"}, "size": {"type": "integer", "minimum": 1}}}
+        earlier = {"type": "object", "additionalProperties": False,
+                   "required": ["name", "type_path", "size", "alignment", "fields"],
+                   "properties": {"name": {"type": "string"}, "type_path": {"type": "string"},
+                                  "size": {"type": "integer", "minimum": 1},
+                                  "alignment": {"type": "integer", "minimum": 1},
+                                  "fields": {"type": "array", "items": field, "minItems": 1, "maxItems": 256}}}
+        assert not Draft7Validator(earlier).is_valid(record)
+        earlier_keys = {key: value for key, value in record.items() if key not in responses.LAYOUT_KEYS}
+        Draft7Validator(earlier).validate(earlier_keys)
+        assert routes.input_schema("struct_layout")["required"] == ["program_id", "name"]
+    asyncio.run(run())
+
+
+def test_an_empty_structure_is_whole_with_no_fields():
+    async def run():
+        async with Reader(Meter(lambda r: r["fields"].clear()), "example", research=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            return await reader.dispatch("struct_layout", layout(handle))
+    record, = asyncio.run(run())["records"]
+    assert (record["fields"], record["field_total"], record["fields_complete"]) == ([], 0, True)
+
+
+@pytest.mark.parametrize("arguments", [
+    {"cursor": "0.0123456789abcdef0"}, {"cursor": "a.0123456789abcdef"}, {"cursor": 5}, {"nested": 1},
+    {"nested": "true"}, {"depth": 2},
+])
+def test_refuse_malformed_paging_arguments(arguments):
+    async def run():
+        async with Reader(Meter(), "example", research=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", {**layout(handle), **arguments})
+            rejected(result)
+            assert result["error"]["code"] == "INVALID_ARGUMENT" and not reader.stopped
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r["fields"][1].update(offset=1), lambda r: r["fields"][1].update(offset=0),
+    lambda r: r["fields"][1].update(size=0), lambda r: r["fields"][0].pop("name"),
+    lambda r: r["fields"][0].update(name=None), lambda r: r["fields"][0].update(name=""),
+    lambda r: r["fields"].clear(), lambda r: r["fields"][0].update(name="field 1"),
+])
+def test_accept_ordinary_c_shapes_and_keep_the_session(change):
+    async def run():
+        async with Reader(Meter(change), "example", research=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("struct_layout", layout(handle))
+            assert result["status"] == "ok" and not reader.stopped
             assert (await reader.dispatch("functions", page(handle)))["status"] == "ok"
     asyncio.run(run())
 
@@ -158,28 +278,39 @@ def test_refuse_ambiguous_or_missing_names_before_requesting_layout():
     lambda r: r["items"][0].update(size=True), lambda r: r["items"][0].pop("block"),
     lambda r: r["items"][0].update(address="no"), lambda r: r["items"][0].update(label=""),
 ])
-def test_malformed_repeated_or_drifting_page_stops_reader(change):
+def test_malformed_repeated_or_drifting_page_returns_no_rows(change):
     async def run():
-        async with Reader(Meter(change), "example", with_data=True) as reader:
+        meter = Meter(change)
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             first = await reader.dispatch("defined_data", page(handle))
             assert first["status"] == "ok"
             next_page = await reader.dispatch("defined_data", page(handle, 2))
             rejected(next_page)
-            assert reader.stopped
+            # A reply naming another program ends the session. Other bad pages
+            # keep it, because the program still matches its saved revision.
+            ended = next_page["error"]["code"] == "PROGRAM_MISMATCH"
+            assert reader.stopped is ended and next_page["error"]["session"] == ("ended" if ended else "open")
+            if not ended:
+                assert next_page["error"] == {"code": "INCONSISTENT_RESULT", "reason": "validation_failed",
+                                              "session": "open"}
+                meter.change = None
+                retry = await reader.dispatch("defined_data", page(handle, 2))
+                assert retry["status"] == "ok" and retry["page"]["next_offset"] is None
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("change", [
     lambda r: r.update(program="other"), lambda r: r.update(name="Unexpected"), lambda r: r.update(size=8),
-    lambda r: r["fields"][1].update(name="row"), lambda r: r["fields"][1].update(offset=1),
-    lambda r: r["fields"][1].update(offset=3), lambda r: r["fields"][1].update(type=None),
-    lambda r: r["fields"][1].update(size=0), lambda r: r["fields"][0].update(offset=0.0),
-    lambda r: r["fields"][0].update(bits=2),
+    lambda r: r["fields"][1].update(name="row"), lambda r: r["fields"][1].update(offset=3),
+    lambda r: r["fields"][1].update(type=None), lambda r: r["fields"][0].update(offset=0.0),
+    lambda r: r["fields"][0].update(bits=2), lambda r: r["fields"][1].update(size=-1),
+    lambda r: r["fields"].reverse(), lambda r: r["fields"][0].update(name=3),
+    lambda r: r["fields"][0].update(type="a\nb"), lambda r: r.update(fields={}),
 ])
 def test_never_emit_a_misleading_layout(change):
     async def run():
-        async with Reader(Meter(change), "example", with_data=True) as reader:
+        async with Reader(Meter(change), "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             rejected(await reader.dispatch("struct_layout", layout(handle)))
     asyncio.run(run())
@@ -188,7 +319,7 @@ def test_never_emit_a_misleading_layout(change):
 def test_changed_revision_and_bad_page_receipt():
     async def run():
         meter = Meter()
-        async with Reader(meter, "example", with_data=True) as reader:
+        async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("defined_data", page(handle))
             for key, value in (("returned", 1), ("next_offset", 0)):

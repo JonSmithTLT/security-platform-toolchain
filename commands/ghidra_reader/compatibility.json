@@ -1,16 +1,16 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.3.0-dev.1",
-  "previous": "0.2.0-dev.1",
+  "candidate": "0.12.0-dev.1",
+  "previous": "0.11.0-dev.1",
   "change": "minor",
-  "legacy_impact": "additive",
-  "reason": "Operators can opt in to Rocky Linux 8.10 builds, local binary batch analysis/scripts, and guardrailed local-only headless/bridge analyst modes without Ghidra Server writes. Existing callers keep their defaults, results and read-only server contracts.",
+  "legacy_impact": "breaking",
+  "reason": "mcp is now the one research server. It always offers every tool, four open programs and 2048 MB of Java memory, and its options --research and --with-data are gone, so a client that still gives one gets a usage error. It advertises one short output schema for all tools. The result schema stays spt.tool-result/2, and all tools keep their arguments and replies. The other commands do not change.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
     "mcp_server_version": "1.0.0",
-    "tool_result": "spt.tool-result/1",
+    "tool_result": "spt.tool-result/2",
     "default_tools": [
       "repositories",
       "browse",
@@ -27,7 +27,53 @@
     },
     "export": "spt.export/1-draft",
     "producer_version": "1.0.0",
-    "listing": "ghidra.listed-functions.v1"
+    "listing": "ghidra.listed-functions.v1",
+    "errors": {
+      "fields": [
+        "code",
+        "reason",
+        "session"
+      ],
+      "reasons": [
+        "mcp_tool_error",
+        "invalid_envelope",
+        "provider_error",
+        "provider_status",
+        "provider_timeout",
+        "nested_marker",
+        "invalid_json",
+        "invalid_response",
+        "upstream_truncated",
+        "response_too_large",
+        "validation_failed",
+        "timeout_exception",
+        "connection_reset",
+        "connection_error",
+        "io_error",
+        "unexpected_exception"
+      ],
+      "session": [
+        "open",
+        "ended"
+      ]
+    },
+    "truncated_status": [
+      "repositories",
+      "browse"
+    ]
+  },
+  "backend_log": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "--backend-log",
+    "commands": [
+      "mcp",
+      "repositories",
+      "browse",
+      "read",
+      "export"
+    ],
+    "max_bytes": 8388608
   },
   "recovery": {
     "stability": "experimental",
@@ -61,6 +107,29 @@
     ],
     "server_access": false
   },
+  "verbose_export": {
+    "stability": "experimental",
+    "default": false,
+    "command": "export-verbose",
+    "format": "spt.ghidra-verbose/1-draft",
+    "checkpoint": "spt.ghidra-verbose-checkpoint/1-draft",
+    "heartbeat": "spt.ghidra-verbose-heartbeat/1-draft",
+    "record_schema": "schemas/ghidra-verbose-record.schema.json",
+    "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
+    "kinds": [
+      "functions",
+      "data-types",
+      "strings",
+      "globals"
+    ],
+    "server_access": true,
+    "same_build_only": true,
+    "total_seconds": {
+      "min": 60,
+      "default": 172800,
+      "max": 1209600
+    }
+  },
   "local_analyst": {
     "stability": "experimental",
     "default": false,
@@ -70,5 +139,55 @@
     ],
     "server_writes_allowed": false,
     "loopback_only": true
+  },
+  "research_tools": {
+    "stability": "experimental",
+    "default": true,
+    "enable": "mcp",
+    "tools": [
+      "program_info",
+      "find_function",
+      "at_address",
+      "read_function",
+      "calls",
+      "references",
+      "find_string",
+      "find_global",
+      "find_field",
+      "find_type",
+      "find_number",
+      "read_data",
+      "field_accesses"
+    ],
+    "local_project": "--local-project",
+    "open_programs": 4,
+    "heap_mb": {
+      "min": 512,
+      "default": 2048,
+      "max": 32768
+    }
+  },
+  "data_tools": {
+    "stability": "experimental",
+    "default": true,
+    "enable": "mcp",
+    "tools": [
+      "defined_data",
+      "struct_layout"
+    ],
+    "struct_layout": {
+      "max_fields": 256,
+      "continue_with": "next_cursor",
+      "stop_on": null,
+      "record_keys": [
+        "field_total",
+        "fields_complete"
+      ],
+      "optional_arguments": [
+        "cursor",
+        "nested"
+      ],
+      "nested_calls_per_reply": 64
+    }
   }
 }

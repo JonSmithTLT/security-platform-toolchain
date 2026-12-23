@@ -35,6 +35,7 @@ fi
 out=""; prev=""
 for arg in "$@"; do [ "$prev" = --file ] && out=$arg; prev=$arg; done
 [ "$FAKE_REPORT" = none ] || printf '%s' "$FAKE_REPORT" > "$out"
+[ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
 [ -z "${FAKE_STDERR:-}" ] || printf '%s\n' "$FAKE_STDERR" >&2
 exit "${FAKE_RC:-0}"
 """
@@ -65,6 +66,7 @@ def scan(tmp_path, installed):
     (fake / "grype").chmod(0o700)
     target = tmp_path / "target"
     target.mkdir()
+    (target / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
     out = tmp_path / "out"
     calls = tmp_path / "calls.log"
     db = tmp_path / "db"
@@ -356,6 +358,12 @@ def test_grype_problems_are_did_not_scan(scan, env, reason):
     assert not (scan.out / "results/image-scanner/raw/grype.json").exists()
 
 
+@pytest.mark.parametrize("env", [{"FAKE_REPORT": "\n"}, {"FAKE_NULS": "1"}])
+def test_a_damaged_report_is_not_clean_with_rocky_jq(rocky_jq, scan, env):
+    proc, job, _, _ = scan(**env)
+    assert proc.returncode == 20 and "unreadable report" in job["reason"]
+
+
 def test_grype_causes_are_kept_and_the_reason_stays_short(scan):
     causes = "[0003] ERROR failed to catalog: errors occurred attempting to resolve '/nope':\n" \
              "  - snap: not found\n  - directory: no such file or directory\n[0004]  INFO later line"
@@ -410,7 +418,7 @@ def test_job_validation_reads_every_outcome(scan, installed, tmp_path, env, stat
 
 def test_the_image_sets_grypes_limit_to_the_scanner_limit():
     # Grype run directly in the image must accept what run-image-scanner accepts.
-    dockerfile = (ROOT / "images/image-scanner/Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8")
     wrapper = (ROOT / "images/image-scanner/run-image-scanner.sh").read_text(encoding="utf-8")
     days = re.findall(r"\bIMAGE_SCAN_DB_MAX_AGE_DAYS=([0-9]+)\b", dockerfile)
     hours = re.findall(r"\bGRYPE_DB_MAX_ALLOWED_BUILT_AGE=([0-9]+)h\b", dockerfile)
@@ -419,11 +427,15 @@ def test_the_image_sets_grypes_limit_to_the_scanner_limit():
     assert re.search(r'^: "\$\{IMAGE_SCAN_DB_MAX_AGE_DAYS:=' + days[0] + r'\}"$', wrapper, re.M)
 
 
-def test_the_image_installs_both_commands():
-    dockerfile = (ROOT / "images/image-scanner/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
-    for script, command in (("run-image-scanner.sh", "run-image-scanner"), ("import-grype-db.sh", "import-grype-db")):
-        assert re.search(rf"^COPY images/image-scanner/{script} /usr/local/bin/{command}$", dockerfile, re.M)
-        assert re.search(rf"^RUN .*chmod \+x [^\n]*/usr/local/bin/{command}\b", dockerfile, re.M)
+def test_the_image_installs_every_command():
+    dockerfile = (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    usage = (ROOT / "images/scanners/list-scanners.sh").read_text(encoding="utf-8")
+    for folder, command in (("secrets", "run-secrets"), ("osv-scanner", "run-osv-scanner"), ("sbom", "run-sbom"),
+                            ("image-scanner", "run-image-scanner"), ("image-scanner", "import-grype-db"),
+                            ("scanners", "list-scanners")):
+        assert re.search(rf"^COPY images/{folder}/{command}\.sh /usr/local/bin/{command}$", dockerfile, re.M)
+        assert re.search(rf"^RUN .*chmod 0755 [^&]*\b{command}\b", dockerfile, re.M)
+        assert command == "list-scanners" or f"  {command} " in usage
 
 
 def test_grype_updates_name_the_fetcher_schema():
@@ -446,6 +458,30 @@ def test_results_from_an_earlier_run_are_not_reused(scan):
     assert not raw.exists()
     proc, job, _, _ = scan(FAKE_DB_STATUS="none")
     assert proc.returncode == 20 and not (raw.parent / "grype-db-status.json").exists()
+
+
+def test_a_link_to_a_folder_is_scanned(scan, tmp_path):
+    (tmp_path / "current").symlink_to("target")
+    for prefix in ("", "dir:"):
+        assert scan(IMAGE_SCAN_TARGET=f"{prefix}{tmp_path / 'current'}")[0].returncode == 0
+
+
+def test_an_empty_folder_is_not_a_clean_scan(scan, tmp_path):
+    (tmp_path / "empty").mkdir()
+    proc, job, _, calls = scan(IMAGE_SCAN_TARGET=str(tmp_path / "empty"))
+    assert proc.returncode == 20 and "target folder is empty" in job["reason"]
+    assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs paths the test user cannot read")
+@pytest.mark.parametrize("prefix", ["", "dir:"])
+def test_an_unreadable_folder_is_not_a_clean_scan(scan, prefix):
+    private = scan.target / "private"
+    private.mkdir(mode=0)
+    proc, job, _, calls = scan(IMAGE_SCAN_TARGET=f"{prefix}{scan.target}")
+    private.chmod(0o700)
+    assert proc.returncode == 20 and "1 files or folders" in job["reason"] and "not readable" in job["reason"]
+    assert calls == []
 
 
 def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):

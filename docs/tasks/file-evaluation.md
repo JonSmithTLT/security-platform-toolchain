@@ -6,7 +6,7 @@ contains a particular string. No model, service or image is needed.
 
 Use the verified Bash array `jobs` from file jobs setup. In a trusted
 development checkout with the reporting environment active, run from
-the checkout root with `jobs=(python3.11 -I -B scripts/file_jobs.py)`.
+the checkout root with `jobs=(python3.12 -I -B scripts/file_jobs.py)`.
 The examples require Bash and `jq`.
 
 ## Run a passing case
@@ -62,6 +62,6 @@ A missing target yields a failed assertion. A missing, blank or malformed
 case file cannot earn a pass. A nonzero exit with zero verified cases
 means to check the input or worker error first. Inspect
 `job-report.json` and `logs/eval-runner.log` if present. Correct the
-path or case and use a fresh output directory. For an existing image
-workflow keep `run-eval-runner` and continue checking the job status
-and raw results even if that wrapper exits zero.
+path or case and use a fresh output directory. This job replaces the
+retired `run-eval-runner` image, whose wrapper exited zero even when a
+case failed. See `MIGRATING-1.0.md` in the source checkout.

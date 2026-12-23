@@ -27,13 +27,22 @@ verifies the launcher and catalog, installs from parts, sets the media
 aside and checks the loaded image configuration, build fingerprint,
 versions and runtime identity. It tests private mounts under two different
 users and imports a locally compiled example with networking disabled.
+Then a [second script](../.github/ci/qualify-reader-server.sh) starts a
+real Ghidra Server from the same image, with its default options. It
+saves two programs there, reads and exports one as a read-only account,
+stops an export, finishes it with the server down, and checks that the
+server still holds the same bytes.
+The research tools run on a
+[local project](tasks/ghidra-local.md#read-a-local-project-with-an-agent)
+made from that example, and their answers are compared with `nm`,
+`objdump` and the verbose export.
 The job publishes no images or artifacts.
 
-On a disposable Linux x86-64 Docker host with CPython 3.11, pip, jq,
-a C compiler and internet access, run `bash .github/ci/qualify-reader.sh`
+On a disposable Linux x86-64 Docker host with CPython 3.11 and 3.12, pip, jq,
+a C compiler with binutils and internet access, run `bash .github/ci/qualify-reader.sh`
 as a non-root user. This one-daemon variant rechecks the existing image
 and leaves local images on the builder. Use the hosted workflow to prove
-a fresh load. Server compatibility and site-specific UID mappings require
+a fresh load. Compatibility with another server version and site-specific UID mappings require
 [separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
 
 ## Native qualification
@@ -70,55 +79,51 @@ real project. No image is published.
 
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on relevant pull
-requests. Check **Offline document search and Git comparisons** alongside
-the required SPT CI gate. A disposable Docker runner builds the base and
-Python runtime, then the document pair and diff image against each parent
-used by Compose and Make. It saves and reloads the three images on that
-runner, verifies their IDs and exercises [offline document search](tasks/offline-document-search.md)
-with networking disabled. A separate receiving process must find the right
-sentence and version in the saved database, including after a failed retry.
-The [Git check](tasks/diff-impact.md) verifies exact paths between two commits,
-local changes and an inventory. Clean results must have a numeric zero and
-invalid comparisons must fail.
+requests. Check **Offline parents and file jobs** alongside the required
+SPT CI gate. A disposable Docker runner builds the base, the
+[Rocky 8 tools base](../images/tools-base/README.md) and `spt-search`,
+saves and reloads them on that runner and verifies their IDs. It
+then runs the [file jobs](tasks/file-jobs.md) inside `spt-search`,
+with networking disabled and a read-only copy of the job files:
+[conversion](tasks/file-conversion.md), [evaluation](tasks/file-evaluation.md),
+[path comparison](tasks/file-diff.md) between two commits and in a worktree,
+[document export, index and query](tasks/file-documents.md),
+[report checks](tasks/file-validation.md) on a valid and an invalid report,
+[name lookup](tasks/file-candidates.md) and [file inventory](tasks/file-inventory.md).
+Each has a passing case and a case that must fail. The image's own report
+and manifest commands are checked the same way. The report
+command of both base images must also refuse an invalid report.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
-CPython 3.11, Git, pip and internet access for the build. The script stages just
-the core wheel lock, leaves local build images and prints the temporary
-directory containing reports. It publishes nothing. This covers the two
-parent choices and a same-engine round trip. Qualify the actual transfer
-and receiving user separately.
+CPython 3.12, Git, pip and internet access for the build. The script
+downloads only the approved core wheels, sends them through `spt init` as to an
+offline host, and builds `spt-search` from them without a network. A changed wheel
+must stop that build. The script leaves local build images and
+prints the temporary directory containing reports. It publishes nothing. This covers the
+parents and a same-engine round trip. Qualify the actual transfer and
+receiving user separately.
 
-Also check **Offline Python parent and six jobs** on applicable pull requests.
-The [staged build](../.github/ci/qualify-python.sh) prepares both inputs
-on a connected host, exercises a wheel transfer through `spt init`, rejects
-an incorrect image ID, then uses local images and disables networking for
-build steps and job containers. Verification reads the full image IDs from
-the immediate build receipt and checks real results and invalid cases.
-The workflow keeps the existing carrier comparison. The new job covers
-the core profile. The optional research and RAG libraries need separate
-[offline installation checks](tasks/wheel-components.md). The symbolic
-image remains unqualified. The GitNexus-only dispatch skips this job.
+## Scanners qualification
 
-Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
-x86-64 Docker host as a non-root user with the default BuildKit builder,
-Buildx, Bash, Make, Git, jq, CPython 3.11, venv, pip and sender internet
-access. It leaves local images and a private temporary evidence directory.
-For an actual disconnected builder, transfer the two input images and
-follow the [offline procedure](tasks/offline-python-runtime.md).
-
-## Secrets qualification
-
-The [secrets workflow](../.github/workflows/secrets-qualification.yml) runs on
+The [scanners workflow](../.github/workflows/scanners-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on pull requests that
-change the [secrets image](../images/secrets/README.md), the base image, the
-shared scripts or the schemas. Check **Secrets image build and offline scans**
-alongside the required SPT CI gate.
+change the [scanners image](../images/scanners/README.md), its
+[base](../images/tools-base/README.md), a scanner's folder, the shared scripts
+or the schemas. Check **Scanners image build and offline scans** alongside the
+required SPT CI gate.
 
-The [script](../.github/ci/qualify-secrets.sh) builds the base and secrets
-images from the pull request's files. It then runs the image without network
-access, as the runner's user, with a read-only container and target, and
-checks the exit code and `job-report.json` of each case:
+The [script](../.github/ci/qualify-scanners.sh) builds the Rocky 8 base and the
+scanners image once from the pull request's files. The image without a command
+must scan nothing and exit 20. Then one script for each command runs it without
+network access, as the runner's user, with a read-only container and target. It
+checks the exit code, `job-report.json` and the results of each case. A change
+that lets a command report success without scanning fails this check. It takes a
+few minutes and publishes nothing. When a case fails, the script prints the end
+of that case's console and log.
+
+**Secrets**, from [`qualify-secrets.sh`](../.github/ci/qualify-secrets.sh).
+Gitleaks must be the only secret scanner in the image:
 
 - a clean git checkout gives 0, and both the folder and the history were read;
 - a token in an untracked file and a private key that is only in the history
@@ -128,13 +133,66 @@ checks the exit code and `job-report.json` of each case:
   an empty file, a folder with one unreadable file, and a checkout with a
   missing object each give 20 and a reason.
 
-So a change that lets the image report success without scanning fails this
-check. It takes a few minutes and publishes nothing. When a case fails, the
-script prints the end of that case's console, log and raw report.
+**OSV Scanner**, from [`qualify-osv-scanner.sh`](../.github/ci/qualify-osv-scanner.sh).
+The script makes a small data set with one made-up PyPI advisory for `requests`
+before 2.32.0, in the layout that the data bundle fetcher writes, with its
+`metadata.json`. No case may look up a host name:
 
-To repeat, run `bash .github/ci/qualify-secrets.sh` from the repository root
-as a non-root user on a disposable Linux x86-64 Docker host with Git, jq and
-internet access for the build. It removes its images and files when it ends.
+- `requests==2.32.4` gives 0;
+- `requests==2.31.0` gives 10 with one high finding, with the data in the
+  fetcher's layout and in OSV Scanner's own layout;
+- an npm lockfile that the data does not cover, a folder with only a
+  `conanfile.txt`, no data mounted, an empty data folder, and nothing mounted
+  at `/workspace` each give 20 and a reason, and no tool result.
+
+**Package lists**, from [`qualify-sbom.sh`](../.github/ci/qualify-sbom.sh):
+
+- a `requirements.txt` with `requests==2.31.0` gives 0, and the CycloneDX list
+  and the table both name that version;
+- an empty folder, and an image name, which cannot be read offline, each give 20
+  and a reason. A failed run leaves no list.
+
+**Image scanner**, from [`qualify-image-scanner.sh`](../.github/ci/qualify-image-scanner.sh).
+It first fetches the current Grype database and imports it with
+`import-grype-db`, as a site does each month:
+
+- a folder with no package lists gives 0;
+- a `requirements.txt` with `requests==2.31.0` gives 10, and `requests` is in
+  the matches with a fix. The database changes every day, so the check counts
+  at least one match, not an exact number;
+- the same target with `IMAGE_SCAN_DB_WARN_DAYS=0` still gives 10, with
+  `grype_db_freshness` set to `warn` and a `warning` in the job report;
+- a target that does not exist, `IMAGE_SCAN_DB_MAX_AGE_DAYS=0`, a limit that
+  is not a number, and a database folder with no database each give 20 and a
+  reason. Grype does not run for the last three.
+
+The clean and findings cases also check `grype_db_built`,
+`grype_db_freshness`, `grype_db_schema`, `grype_db_archive_sha256`,
+`finding_count`, `fixable_count` and `results.fixable` in the job report. The
+cases that do not scan check the reason, and that the database fields are
+absent when no database was read.
+
+To repeat, run `bash .github/ci/qualify-scanners.sh` from the repository root
+as a non-root user on a disposable Linux x86-64 Docker host with Git, curl,
+Python 3, jq and about 10 GB free. The build and the Grype database need
+internet access. It removes its images and files when it ends.
+
+## MCP server qualification
+
+The [MCP server workflow](../.github/workflows/mcp-server-qualification.yml)
+runs on manual dispatch, [nightly](#nightly-qualification) and on pull
+requests that change the [always-running servers](tasks/mcp-servers.md).
+Check **Always-running MCP servers** alongside the required SPT CI gate.
+It builds the [search image](../images/search/README.md), runs the setup, and searches from six clients at once.
+Then it kills the server process, freezes it, and restarts Docker. After
+each one a client that stayed open must get the right answer again, and
+nothing but Docker may start the server.
+
+To repeat, build with `make search`, then run
+`python scripts/qualify_mcp_servers.py --image IMAGE` from the
+[CI environment](#reproduce-locally) as a user who may use Docker. Add
+`--restart-docker "sudo systemctl restart docker"` only on a disposable
+host, because it stops every container there.
 
 ## Frontend qualification
 
@@ -162,7 +220,7 @@ Check the actual application and target user separately.
 
 ## Nightly qualification
 
-The seven qualification workflows also run every night on `main`. This catches
+The eight qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -172,14 +230,14 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Native qualification](../.github/workflows/native-qualification.yml) | 02:17 |
 | [QA qualification](../.github/workflows/qa-qualification.yml) | 02:31 |
 | [Chain qualification](../.github/workflows/chain-qualification.yml) | 02:44 |
-| [Secrets qualification](../.github/workflows/secrets-qualification.yml) | 02:58 |
+| [Scanners qualification](../.github/workflows/scanners-qualification.yml) | 02:58 |
 | [Reader qualification](../.github/workflows/reader-qualification.yml) | 03:12 |
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
+| [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
-The nightly image run covers **Offline Python parent and six jobs** and
-**Offline document search and Git comparisons**. The GitNexus check stays
-manual. A failed QA or chain run keeps its evidence as on pull requests.
+The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence
+as on pull requests.
 
 GitHub limits scheduled runs:
 
@@ -219,11 +277,11 @@ python3 scripts/check_agent_text.py
 python3 scripts/check_agent_text.py --commits origin/main..HEAD
 ```
 
-For the contract checks use Linux, CPython 3.11 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository. Use pip 23.0.1 or newer in it. With glibc 2.34 or newer, pip 22.3.1 picks a `cryptography` wheel whose hash is not pinned and stops.
+For the contract checks use Linux, CPython 3.12 with venv support, Bash, jq, GNU Make, cmp and flock. The [smoke job regressions](../examples/functional-smoke/README.md) run the shipped reporting commands with temporary files. The frontend cache fixtures use stand-ins for Docker and Podman and never fetch packages or build images. Put the disposable environment outside the repository. Use pip 23.0.1 or newer in it. With glibc 2.34 or newer, pip 22.3.1 picks a `cryptography` wheel whose hash is not pinned and stops.
 
 ```bash
 venv=$(mktemp -d)
-python3.11 -m venv "$venv"
+python3.12 -m venv "$venv"
 "$venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
 "$venv/bin/python" -m pip check
 tests=(.github/ci/test_contracts.py)
@@ -236,11 +294,11 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 ## Maintaining the checks
 
 - [Evidence export tests](../tests/test_evidence_export.py) cover the [draft snapshot contract](contributing/evidence-export.md). Recompute the inventory when testing a semantic error so a stale checksum cannot mask it.
-- [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
+- [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions, a sample definition and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
 - The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
-- Review [Ghidra version inputs](contributing/version-inputs.md) together. The static check compares the reviewed version record with the Make, Compose and Dockerfile defaults, including the archive URL template and Java major.
-- The [Python runtime contract](../tests/test_python_runtime.py) checks the declared interpreter images, wheelhouse inputs, download ABI, architecture and manifest for CPython 3.11 on Linux x86_64. It reads the current Dockerfile, Makefile and script syntax without running them. Keep these declarations and the check together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
+- The [search image tests](../tests/test_search_image.py) run the wheel check of its recipe against changed, missing and extra files. The [wheel tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip, Python and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
+- The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.

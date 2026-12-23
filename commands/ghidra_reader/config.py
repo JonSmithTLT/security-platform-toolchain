@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import os
 import re
 import stat
 from dataclasses import dataclass, field
@@ -26,7 +27,34 @@ class Settings:
     port: int
     username: str = field(repr=False)
     password: str = field(repr=False)
-    ca: Path = field(repr=False)
+    # None: the certificate of the server must come from an authority that the image already trusts.
+    ca: Path | None = field(repr=False)
+
+    def java(self):
+        """Return the Java options of every launch that logs in.
+
+        A Ghidra Server that was not started with -u, which is its default, never asks for a user name.
+        The client then logs in with the name of its operating system user, so Java gets the account's.
+        """
+        return [f"-Duser.name={self.username}", *self.trust()]
+
+    def trust(self):
+        """Return the Java option that names the only certificates to trust, if the settings have any."""
+        return [f"-Dghidra.cacerts={self.ca}"] if self.ca else []
+
+    def backend(self, home):
+        """Return the extra environment and the Java options with which the backend reaches this server."""
+        shared = home / "projects"
+        shared.mkdir()
+        return dict(GHIDRA_SERVER_HOST=self.host, GHIDRA_SERVER_PORT=str(self.port), GHIDRA_SERVER_USER=self.username,
+                    GHIDRA_SERVER_PASSWORD=self.password, GHIDRA_MCP_SHARED_PROJECT_DIR=str(shared)), \
+            self.java()
+
+    async def start(self, upstream):
+        await upstream.connect()
+
+    async def stop(self, upstream):
+        await upstream.disconnect()
 
 
 def _text(path):
@@ -57,7 +85,10 @@ def load(directory=Path("/run/spt")):
         password = _text(directory / "password").removesuffix("\n")
         require(password and password.isprintable(), "CONFIG_INVALID")
         ca = directory / "ca.crt"
-        require(stat.S_ISREG(ca.lstat().st_mode) and ca.stat().st_size, "CONFIG_INVALID")
+        if not os.path.lexists(ca):
+            ca = None
+        else:
+            require(stat.S_ISREG(ca.lstat().st_mode) and ca.stat().st_size, "CONFIG_INVALID")
         return Settings(**data, password=password, ca=ca)
     except (OSError, ValueError, TypeError, RecursionError):
         raise ReaderError("CONFIG_INVALID") from None

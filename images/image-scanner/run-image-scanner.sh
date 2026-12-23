@@ -96,6 +96,24 @@ log_info "Running Grype"
 log_info "  Target : ${IMAGE_SCAN_TARGET}"
 log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_FOR_APP_UPDATE=${GRYPE_CHECK_FOR_APP_UPDATE}"
 
+# A folder that is empty, or that this user cannot read in full, would look like a
+# clean result: Grype only warns about it.
+FOLDER="${IMAGE_SCAN_TARGET#dir:}"
+if [[ -d "${FOLDER}" ]]; then
+    # find does not follow a link given as its start, and reads a name like -x as an option.
+    FOLDER=$(realpath -- "${FOLDER}")
+    if [[ ! -r "${FOLDER}" || ! -x "${FOLDER}" ]]; then
+        not_scanned "target folder is not readable: ${FOLDER} (run with --user as its owner)"
+    elif [[ -z "$(find "${FOLDER}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+        not_scanned "target folder is empty: ${FOLDER} (is anything mounted there?)"
+    fi
+    UNREADABLE=$({ find "${FOLDER}" \( -type d \( ! -readable -o ! -executable \) -o -type f ! -readable \) \
+        -printf . 2> /dev/null || true; } | wc -c)
+    if (( UNREADABLE > 0 )); then
+        not_scanned "${UNREADABLE} files or folders in ${FOLDER} are not readable (run with --user as their owner)"
+    fi
+fi
+
 # ── The database: identity and age ──────────────────────────────────────────
 # Grype prints the status, with the build date, even when it rejects the
 # database. Turn its own age check off here, so that SPT's limits decide.
@@ -209,7 +227,8 @@ if (( GRYPE_RC != 0 && GRYPE_RC != GRYPE_ABOVE_THRESHOLD )); then
     REASON="grype failed with exit code ${GRYPE_RC}"
 elif [[ ! -s "${RAW_OUT}" ]]; then
     REASON="grype wrote no report"
-elif ! FINDING_COUNT=$(jq -e 'if (.matches | type) == "array" then .matches | length else error("no matches list") end' \
+# jq 1.6 ignores NUL bytes at the end of a report.
+elif [[ "$(tr -dc '\0' < "${RAW_OUT}" | wc -c)" -ne 0 ]] || ! FINDING_COUNT=$(jq -e 'if (.matches | type) == "array" then .matches | length else error("no matches list") end' \
         "${RAW_OUT}" 2>/dev/null) || [[ ! "${FINDING_COUNT}" =~ ^[0-9]+$ ]]; then
     FINDING_COUNT=""
     REASON="grype wrote an unreadable report"

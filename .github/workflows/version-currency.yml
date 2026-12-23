@@ -1,0 +1,75 @@
+name: Version currency
+
+on:
+  # Weekly on the default branch, on Monday. Times are UTC.
+  schedule:
+    - cron: '23 5 * * 1' # 05:23
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: version-currency
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Check pins and holds
+    runs-on: ubuntu-24.04
+    # About 15 upstream requests, each with a 20-second limit.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      findings: ${{ steps.check.outputs.findings }}
+      report: ${{ steps.check.outputs.report }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tracked pins with upstream
+        id: check
+        env:
+          # Read-only token, used only for the GitHub releases API to avoid its anonymous rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -I -B scripts/version_currency.py
+          --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT"
+
+  issue:
+    name: Update the tracking issue
+    needs: report
+    # Only the scheduled run on the default branch writes to the issue.
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write # Open, update or close the one tracking issue.
+    steps:
+      - name: Open, update or close the one tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FINDINGS: ${{ needs.report.outputs.findings }}
+          REPORT: ${{ needs.report.outputs.report }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title='Version currency report'
+          [[ $FINDINGS =~ ^[0-9]+$ ]] || { echo 'The report job gave no result.' >&2; exit 1; }
+          body="$RUNNER_TEMP/version-currency.md"
+          printf '%s\n\n_Updated by [this run](%s)._\n' "$REPORT" "$RUN_URL" > "$body"
+          # Only an open issue with this exact title, opened by this workflow's token, is reused.
+          number=$(gh issue list --state open --limit 20 \
+            --search 'in:title "Version currency report" author:app/github-actions' \
+            --json number,title --jq '[.[] | select(.title == "Version currency report")][0].number // empty')
+          if (( FINDINGS > 0 )); then
+            if [[ -n $number ]]; then
+              gh issue edit "$number" --body-file "$body"
+            else
+              gh issue create --title "$title" --body-file "$body"
+            fi
+          elif [[ -n $number ]]; then
+            gh issue edit "$number" --body-file "$body"
+            gh issue close "$number" --comment 'Every tracked pin is current or held, and no hold is past its review date.'
+          fi
