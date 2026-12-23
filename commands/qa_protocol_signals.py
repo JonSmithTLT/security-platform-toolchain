@@ -63,6 +63,8 @@ FILE_SECONDS, FILE_SHARE, FILE_LIMIT, CHECK_BYTES = 2.0, 50, 60.0, 64
 # A file does not say when a line was written, only between which two reads. So a start begins with quick ones: a line
 # from before the first case is told from the others then.
 FIRST_SECONDS, FIRST_FILE_SECONDS, FIRST_SHARE = 20.0, 0.5, 2
+# How Docker says that the file is not there. Many programs make it with their first line.
+NO_FILE = ("Could not find the file", "No such container:path")
 SAMPLE_SECONDS, MAX_MINIMA = 0.5, 360
 STAMP = re.compile(rb"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\.[0-9]{9}Z) ")
 
@@ -464,6 +466,8 @@ class Signals:
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 if not read:
                     source["unread"] = qa_protocol_findings.plain_text(str(exc), 300)
+                    if any(text in str(exc) for text in NO_FILE):
+                        self._file_at = at  # its first line comes later
             source["bytes"] = max(source["bytes"], self._offset)
             took = time.monotonic() - began
             wait = (max(FIRST_FILE_SECONDS, FIRST_SHARE * took) if began - first < FIRST_SECONDS
