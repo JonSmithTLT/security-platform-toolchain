@@ -709,8 +709,7 @@ class Replay:
         self._jumps = []
         if self._memory is not None:
             self._memory.new_target(number)
-            self._memory.fresh(self._stopping)
-            self._memory.ready()
+            self._memory.ready(self._stopping)
         began, clock = time.time(), time.monotonic()
         try:
             traffic(_ended)

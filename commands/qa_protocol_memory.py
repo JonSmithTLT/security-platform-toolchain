@@ -241,6 +241,7 @@ class Watch:
         self.limit, self._window = limit_mb << 10, window
         self._place = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
         self._start = self._number = 0
+        self._waits = True
         self._seen: collections.deque[Reading] = collections.deque()
         # Of the last cases: when each was sent, when it had its last answer, and (index, name).
         self._cases: collections.deque[list[Any]] = collections.deque(maxlen=MAX_CASES)
@@ -250,9 +251,12 @@ class Watch:
         self._seen.clear()
         self._cases.clear()
 
-    def ready(self) -> None:
-        """What the target took until now was its start."""
+    def ready(self, stop: Callable[[], bool] = lambda: False) -> None:
+        """What the target took until now was its start. Waits for the first reading: a jump before it would not be seen."""
         self._seen.clear()
+        if self._waits and not self.known():
+            self.fresh(stop)
+            self._waits = self.known()  # else it cannot be read, and the next target does not have to wait for that
         last = self._newest()
         if last is not None:
             self._number = last.number

@@ -922,8 +922,8 @@ class TargetWatch:
 
     def _memory_ready(self) -> None:
         """What the target took until now was not the work of a case."""
-        if self.memory is not None:
-            self.memory.ready()
+        if self.memory is not None and not self._ended:
+            self.memory.ready(self._stopping)
 
     def _watch_memory(self, last: bool = False) -> None:
         """Did the target's memory jump while the last cases ran? last: there is no time for a new target."""

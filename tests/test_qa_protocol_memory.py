@@ -275,6 +275,23 @@ def test_slow_growth_over_many_cases_is_none(meter, seen):
     assert meter.used > 1500 * MIB
 
 
+def test_the_first_case_waits_for_the_first_reading_but_not_for_ever(meter, seen, monkeypatch):
+    tick = meter.tick
+    meter.restart()
+    seen.new_target(2)
+    seen.ready()
+    assert seen.known()
+    case(seen, meter, 1, lambda: meter.brief(3000))
+    assert seen.look().cases == ((1, "m1"),)
+    meter.silent, waited = True, []
+    monkeypatch.setattr(qpm.time, "sleep", lambda seconds: (waited.append(seconds), tick(seconds)))
+    for start in (3, 4):
+        meter.restart()
+        seen.new_target(start)
+        seen.ready()
+        assert 0 < sum(waited) <= qpm.FRESH_SECONDS + 0.01  # only for the first of the two
+
+
 def test_the_same_request_with_each_case_does_not_add_up(meter, seen):
     for number in range(1, 100):
         case(seen, meter, number, lambda: meter.brief(900))
