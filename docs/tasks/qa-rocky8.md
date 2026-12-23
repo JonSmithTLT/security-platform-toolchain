@@ -301,7 +301,7 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
   | Finding | It came back when |
   |---|---|
   | `target-died-…`, `target-exited` | after it got the case, the target ended by itself in the same way, at the latest `--settle-seconds` after the last message or when SPT stopped it |
-  | `target-not-answering` | the target no longer answers a message that a target of the campaign had answered |
+  | `target-not-answering` | the target no longer answers a message that a target of the campaign had answered. It is asked several times over a few seconds. A slow target that is still busy with the messages before can look the same |
   | `target-unreachable` | the target ended, or takes no more connections |
   | `target-log-…` | the target's log had a line of the same name after the first message. Give the same `--target-log-…` and `--target-signal-off` options as in the campaign |
   | a check of the script, or one of boofuzz's own | the case was sent to its end and had the same answers, byte for byte on each connection. How an answer is cut into pieces does not matter. The check itself does not run again. An answer with a time or a random value is `changed` even when the check would fail again. `raw/answers.jsonl` has both answers. `answers: not_compared` in an attempt means that the case did not get that far |

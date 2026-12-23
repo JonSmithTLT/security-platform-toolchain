@@ -197,8 +197,6 @@ def serve(conn):
                     time.sleep(3600)
                 if line.startswith(b"MUTE") or os.environ.get("MODE") == "mute":
                     continue
-                if os.environ.get("MODE") == "lazy":
-                    time.sleep(1.2)
                 if line.startswith(b"LOCK"):
                     say("srv: pthread_mutex_lock: Resource deadlock avoided")
                 if line.startswith(b"NOISE"):
@@ -211,6 +209,8 @@ def serve(conn):
                     say("log was rotated")
                 if line.startswith(b"WORKER") and WORKERS:
                     os.kill(WORKERS.pop(), signal.SIGSEGV)
+            if os.environ.get("MODE") == "lazy":
+                time.sleep(1.2)
             conn.sendall(b"OK\\r\\n")
 
 
