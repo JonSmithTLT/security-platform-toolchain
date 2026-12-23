@@ -136,7 +136,6 @@ Expected result:
 - OSV offline DBs are present.
 - GitHub Advisory Database is present only when
   `INCLUDE_GITHUB_ADVISORY_DB=1` or `make data-fetch-full` is used.
-- YARA, Semgrep, and CodeQL data are present.
 
 ## 3. Build And Validate Images
 

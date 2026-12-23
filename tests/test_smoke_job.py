@@ -247,17 +247,6 @@ def test_expected_failures_need_their_own_evidence(tmp_path):
     assert smoke.expected_exit_code("image-scanner") == 10 and "image-scanner" in smoke.EXPECTED_FAILURES
 
 
-def test_yara_needs_a_match_from_each_rule_file(tmp_path):
-    result = tmp_path / "results/yara/tool-result.json"
-    result.parent.mkdir(parents=True)
-    findings = [{"rule_id": "DemoSecretString"}, {"rule_id": "DemoPrivateKey"}]
-    result.write_text(json.dumps({"findings": findings}), encoding="utf-8")
-    smoke.check_fixture("yara", tmp_path, {"finding_count": 2})
-    result.write_text(json.dumps({"findings": findings[:1]}), encoding="utf-8")
-    with pytest.raises(ValueError, match="one of the rule files"):
-        smoke.check_fixture("yara", tmp_path, {"finding_count": 1})
-
-
 def test_normalizer_preserves_original_results(tmp_path):
     producer = tmp_path / "semgrep"
     shutil.copytree(ROOT / "examples/normalizer-fixtures/semgrep", producer)
@@ -287,7 +276,7 @@ def test_driver_checks_every_finalized_job_and_propagates_command_failures():
     # Cleanup has a separate best-effort ownership repair. Producer commands must stop on error.
     commands = script.replace("\\\n", " ").splitlines()
     assert not any("||" in line for line in commands if line.startswith("docker run "))
-    assert 'file_job normalizers convert --input "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json"' in script
+    assert 'file_job normalizers convert --input "${ROOT_DIR}/examples/normalizer-fixtures/semgrep/raw/semgrep.json"' in script
     # The default checker runs the validate file job in the Python runtime image.
     assert re.search(r'scripts/check_smoke_job\.py" "\$\{name\}" "\$\{dir\}" \\\n.*"\$\(image python-runtime\)"', script)
     # The fixtures hold findings, so each scanner must give the findings code 10.

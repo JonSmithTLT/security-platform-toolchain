@@ -102,7 +102,7 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Data bundle signing** — GPG or sigstore over the bundle manifest
 - [x] **Compact release summary generator** — inputs: manifests, checksums, smoke logs; output: markdown release evidence block
 - [x] **`--cache-from` registry cache** — push built images with `--cache-to type=registry` after release so subsequent builds only rebuild changed layers; mainly useful for CI/CD or multi-machine builds; local BuildKit cache handles the single-machine case already; requires verifying registry supports OCI cache manifests
-- [x] **Trivy image evaluation** — deferred for now; current release evidence already covers SBOM, image vulnerability scanning, secrets, Semgrep rules, and container structure checks. Add Trivy later only with a concrete IaC/misconfiguration lane and offline DB/cache plan.
+- [x] **Trivy image evaluation** — deferred for now; current release evidence already covers SBOM, image vulnerability scanning, secrets, and container structure checks. Add Trivy later only with a concrete IaC/misconfiguration lane and offline DB/cache plan.
 
 ### Tier 4 — Future, after platform stabilizes
 
@@ -158,7 +158,7 @@ there is a concrete workflow that needs them.
   - Exclude or redact advisory PoC text, exploit commands, webshell snippets, and other AV/DLP-sensitive content.
   - Preserve reduced metadata useful for indexing and triage.
 - Split data bundle variants.
-  - Core: OSV, NVD, CISA KEV, CWE, CAPEC, ATT&CK, EPSS, YARA, Semgrep, CodeQL packs.
+  - Core: OSV, NVD, CISA KEV, CWE, CAPEC, ATT&CK, EPSS.
   - Full: core plus GitHub Advisory DB and vendor advisories.
   - Sanitized: core plus redacted advisory/intel datasets.
 - Record source versions and commits more completely.
@@ -250,7 +250,7 @@ there is a concrete workflow that needs them.
 - **Trivy** — evaluated for v0.1.2 Tier 3 and deferred. Add later only if IaC/container misconfiguration coverage becomes a real lane and the offline Trivy DB/cache/update pattern is specified.
 - **Nuclei** — web/API vulnerability scanner; offline template bundle follows existing fetch pattern. Useful for API and web app security research workflows.
 - **Container structure test** (Google) — owned by Tier 2 Platform Self-Security; listed here only as a candidate implementation.
-- **Bandit** — Python-specific security linting; may be redundant given semgrep coverage but worth evaluating.
+- **Bandit** — Python-specific security linting; worth evaluating, because no image scans Python source.
 
 ## Python Wheelhouse
 

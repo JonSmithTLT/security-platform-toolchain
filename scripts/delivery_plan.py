@@ -13,8 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAKE_IMAGES = tuple("""
     base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime
     c-cpp-analysis coverage-tools harness-builder protocol-fuzzing
-    sbom osv-scanner secrets image-scanner yara
-    semgrep codeql symbolic
+    sbom osv-scanner secrets image-scanner
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 BROWSER = "images/frontend-browser/Dockerfile.rocky8"
