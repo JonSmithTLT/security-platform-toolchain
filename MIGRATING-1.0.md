@@ -559,7 +559,7 @@ Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 7 and
-the `report-directory` file job is revision 6.
+the `report-directory` file job is revision 7.
 
 ## Python 3.12
 
