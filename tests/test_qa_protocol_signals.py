@@ -361,6 +361,20 @@ def test_a_file_that_never_comes_is_named_and_is_no_error(docker, log_file):
     assert "Could not find the file" in found["sources"]["file"]["unread"] and found["counts"] == {}
 
 
+def test_the_first_line_of_a_file_comes_after_the_last_look_that_found_no_file(docker, log_file, monkeypatch):
+    monkeypatch.setattr(qps, "FIRST_FILE_SECONDS", 0.05)
+    log_file.before_start()
+    log_file.started()
+    until(lambda: "Could not find" in log_file.sources["file"]["unread"])
+    log_file.look()
+    before = qps.now()
+    log_file.look()
+    log_file.put(b"fatal one\n")
+    log_file.finish()
+    (found,) = log_file.facts(docker.home / "marked.txt")["marks"]
+    assert before <= found["since"] <= found["at"]
+
+
 def test_a_directory_is_not_a_log(docker):
     docker("""
 with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
