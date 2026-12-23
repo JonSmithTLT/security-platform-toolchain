@@ -22,16 +22,27 @@ log_info "Running YARA"
 log_info "  Rules  : ${YARA_RULES}"
 log_info "  Target : ${YARA_TARGET}"
 
-if [[ ! -d "${YARA_RULES}" ]] || ! find "${YARA_RULES}" \( -name '*.yar' -o -name '*.yara' \) -type f | grep -q .; then
+# yara takes rule files, not a folder. Give each file its own namespace, so that
+# two files can use the same rule name.
+RULES=()
+if [[ -d "${YARA_RULES}" ]]; then
+    while IFS= read -r -d '' file; do
+        RULES+=("r${#RULES[@]}:${file}")
+    done < <(find "${YARA_RULES}" \( -name '*.yar' -o -name '*.yara' \) -type f -print0 | sort -z)
+fi
+
+if (( ${#RULES[@]} == 0 )); then
     log_warn "No YARA rules found; writing empty result"
     : > "${RAW_OUT}"
 else
-    yara -r "${YARA_RULES}" "${YARA_TARGET}" \
-        2>&1 | tee "${RAW_OUT}" | tee "${ARTIFACTS_DIR}/logs/yara.log" \
+    log_info "  Rule files: ${#RULES[@]}"
+    # Only matches are findings. Warnings and errors go to the log.
+    yara -r "${RULES[@]}" "${YARA_TARGET}" 2> "${ARTIFACTS_DIR}/logs/yara.log" | tee "${RAW_OUT}" \
         || { STATUS=failure; log_warn "yara exited non-zero"; }
+    cat "${ARTIFACTS_DIR}/logs/yara.log" >&2
 fi
 
-FINDING_COUNT=$(grep -cve '^[[:space:]]*$' "${RAW_OUT}" 2>/dev/null || echo 0)
+FINDING_COUNT=$(grep -cve '^[[:space:]]*$' "${RAW_OUT}" || true)
 
 jq -Rn --arg tool yara --arg target "${YARA_TARGET}" '
   [inputs | select(length > 0)] as $lines |

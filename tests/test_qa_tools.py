@@ -1023,8 +1023,10 @@ def test_heartbeat_failure_does_not_abort_the_campaign(tmp_path):
         time.sleep(1.2)
         elsewhere = tmp_path / "elsewhere.jsonl"
         elsewhere.write_text("", encoding="utf-8")
-        hb.unlink()
-        hb.symlink_to(elsewhere)
+        # One step: the writer creates a missing heartbeat file again.
+        link = hb.with_name("link")
+        link.symlink_to(elsewhere)
+        link.replace(hb)
 
     threading.Thread(target=_swap_for_symlink, daemon=True).start()
     camp, status = _fuzz_libfuzzer(tmp_path, "h1", target, heartbeat_file=hb, heartbeat_interval=0.5)
