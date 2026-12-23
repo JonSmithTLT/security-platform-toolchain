@@ -672,6 +672,8 @@ def checked_signals(value: Any) -> dict[str, Any]:
                 isinstance(threads, dict) and isinstance(threads.get("unread"), str) and _is_count(threads.get("every"), 1)
                 and isinstance(threads.get("low"), list) and all(_is_count(item) for item in threads["low"])))):
         raise ValueError("the signals of a target are malformed")
+    if value.get("ready_at"):
+        seconds_of(value["ready_at"])
     seen: dict[str, int] = {}
     for mark in marks:
         if not (isinstance(mark, dict) and mark.get("name") in counts and mark.get("source") in ("output", "file")
@@ -768,6 +770,8 @@ class SignalReport:
         start = item["start"]
         times, end = self._times.get(start, {"cases": [], "answer": None}), self._ends.get(start, {})
         began = times["cases"][0][0] if times["cases"] else float("inf")
+        # The last read of the log file before the first case. Without it, a line of the read around that case is not counted.
+        ready = min(began, seconds_of(item["ready_at"])) if item.get("ready_at") else began
         stopped = seconds_of(end["stop_at"]) if end.get("stop_at") else float("inf")
         closing = float("inf")
         if end.get("why") == "not_answering" and times["answer"] is not None:
@@ -778,20 +782,20 @@ class SignalReport:
         for mark in item["marks"]:
             by_name.setdefault(mark["name"], []).append(mark)
         for name, marks in by_name.items():
-            reasons = []
-            for mark in marks:
+            reasons: list[str] = []
+            more, middle = item["counts"][name] - len(marks), len(marks) // 2
+            for number, mark in enumerate(marks):
                 since, at = seconds_of(mark["since"]), seconds_of(mark["at"])
                 # A line of a file was written at some time between these two. Where that leaves open whether a case ran, it
                 # is not counted.
-                reasons.append("before_first_case" if since < began else "at_end" if at >= closing else
+                reasons.append("before_first_case" if at < began or since < ready else "at_end" if at >= closing else
                                "after_stop" if at >= stopped else "counted")
+                if more and number == middle:
+                    # Too many to keep. They came between the first and the last ones, so between the two in the middle.
+                    before = marks[middle - 1]
+                    self._put(name, reasons[-1] if reasons[-2:-1] == reasons[-1:] else "counted", {**before, "line": 0}, start,
+                              seconds_of(before["since"]), at, more)
                 self._put(name, reasons[-1], mark, start, since, at, 1)
-            more = item["counts"][name] - len(marks)
-            if more:  # Too many to keep. They came between the first and the last ones, so between the two in the middle.
-                one, two = marks[len(marks) // 2 - 1], marks[len(marks) // 2]
-                same = reasons[len(marks) // 2 - 1] == reasons[len(marks) // 2]
-                self._put(name, reasons[len(marks) // 2] if same else "counted", {**one, "line": 0}, start,
-                          seconds_of(one["since"]), seconds_of(two["at"]), more)
         for name, count in item["counts"].items():
             if name not in by_name:
                 self._add(name, "counted", count)

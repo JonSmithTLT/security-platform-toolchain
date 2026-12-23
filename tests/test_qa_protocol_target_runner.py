@@ -398,6 +398,28 @@ def test_the_log_and_the_threads_of_each_start_are_read_to_their_end(bench):
     assert bench.left() == []
 
 
+def test_the_log_file_is_read_when_the_target_is_ready_and_just_before_each_stop(bench, monkeypatch):
+    monkeypatch.setattr(qpt.qa_protocol_signals, "FIRST_FILE_SECONDS", 3600)
+    bench.save(output="fatal\n")
+    made, real = [], qpt.qa_protocol_signals.Signals
+    monkeypatch.setattr(qpt.qa_protocol_signals, "Signals", lambda *args: made.append(args) or real(*args))
+    play = '''
+ask("reset", "first_start")
+assert ask("look", "first_start")["state"] == "running"
+ask("reset")
+ask("stop", "session_ended")
+report()
+'''
+    assert bench.run(play, "--target-log-file", "/log", "--target-signal-off", "threads") == 0, (bench.home / "play.log").read_text()
+    first, second = (args[1] for args in made)
+    calls = [call[0] for call in bench.calls() if call[0] in ("cp", "start", "kill", "stop") and call[-1] != "-" or call[0] == "cp"]
+    calls = calls[calls.index("cp"):]
+    # Before the start, when ready, before the reset's kill, and the rest. Then the same without a look for "ready".
+    assert calls == ["cp", "start", "cp", "cp", "kill", "cp", "cp", "start", "cp", "stop", "cp"], calls
+    assert first != second and made[0][3] == qpt.qa_protocol_signals.WORD_BYTES > made[1][3]
+    assert bench.report()["signals"]["file"] is True
+
+
 def test_a_target_with_nothing_to_tell_gets_no_line(bench):
     assert bench.run(GO_ON) == 0 and not (bench.out / "target/signals.jsonl").exists()
     # The stand-in has no process whose threads could be counted. That is said, and it is no error.
@@ -788,14 +810,18 @@ os.kill(os.getpid(), 9)
     assert json.loads((tmp_path / "hb").read_text().splitlines()[-1])["error_code"] == "FUZZER_DIED" and bench.left() == []
 
 
-def test_the_heartbeat_does_not_go_through_a_symlink_in_the_jobs_directory(bench, tmp_path):
+@pytest.mark.parametrize("place", ["job", "state"])
+def test_the_heartbeat_does_not_go_through_a_symlink_that_the_fuzzer_can_make(bench, tmp_path, place):
     (tmp_path / "users").mkdir()
+    (tmp_path / "state/logs").mkdir(parents=True)
     play = f'''
+import shutil
 ask("reset", "first_start")
-(OUT / "logs").symlink_to({str(tmp_path / "users")!r})
+shutil.rmtree({str(tmp_path / place / "logs")!r}, ignore_errors=True)
+Path({str(tmp_path / place / "logs")!r}).symlink_to({str(tmp_path / "users")!r})
 os.kill(os.getpid(), 9)
 '''
-    assert bench.run(play, "--heartbeat-file", str(bench.out / "logs/hb")) == 1
+    assert bench.run(play, "--state-dir", str(tmp_path / "state"), "--heartbeat-file", str(tmp_path / place / "logs/hb")) == 1
     assert list((tmp_path / "users").iterdir()) == [] and bench.report()["error_code"] == "FUZZER_DIED"
 
 

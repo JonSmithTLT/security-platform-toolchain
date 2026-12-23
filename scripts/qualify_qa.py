@@ -2022,7 +2022,7 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
         "lock": jobs.start("protocol-target-lock", jobs.campaign("lock", [["PING", "LOCK", "PING"]])),
         "assert": jobs.start("protocol-target-assert", jobs.campaign("assert", [["PING", "NOISE", "ASSERT", "PING"]])),
         # The file is read every few seconds: the first line has to be read before the file is rotated.
-        "file": jobs.start("protocol-target-file", jobs.campaign("file", [["PING"] * 6 + ["LOCK"] + ["PING"] * 40 + ["ROTATE", "LOCK", "PING"]], pause=0.5),
+        "file": jobs.start("protocol-target-file", jobs.campaign("file", [["PING", "LOCK"] + ["PING"] * 40 + ["ROTATE", "LOCK", "PING"]], pause=0.5),
                            "--target-log-file", "/tmp/srv.log", line=jobs.line("-e", "MODE=file")),
     }
     for name, started in signals.items():
@@ -2038,7 +2038,7 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
                     and facts["sources"]["output"]["bytes"] > 10_000_000 and target["starts"] == 2, f"assert: {finding}, {facts}")
         else:
             count = 1 if name == "lock" else 2
-            require((finding["rule_id"], finding["attribution"]["basis"]) == ("target-log-lock-error", "by_time") and first <= (2 if name == "lock" else 7) <= last
+            require((finding["rule_id"], finding["attribution"]["basis"]) == ("target-log-lock-error", "by_time") and first <= 2 <= last
                     and line == "srv: pthread_mutex_lock: Resource deadlock avoided" and facts["lines"] == {"lock-error": {"counted": count}}
                     and report["campaign"]["failure_count"] == 0 and target["starts"] == 1, f"{name}: {finding}, {facts}")
         require(all(source["unread"] == "" and source["gaps"] == (kind == "file") for kind, source in facts["sources"].items())

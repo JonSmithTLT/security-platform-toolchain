@@ -27,6 +27,7 @@ import qa_protocol  # noqa: E402
 import qa_protocol_findings as qpf  # noqa: E402
 import qa_protocol_handshake as handshake  # noqa: E402
 import qa_protocol_record as qpr  # noqa: E402
+import qa_protocol_target as qpt  # noqa: E402
 import qa_protocol_watch as qpw  # noqa: E402
 import qa_tools  # noqa: E402
 from test_qa_protocol_record import CLEAN, Job, failing, frames, parts, records, saved  # noqa: E402
@@ -743,7 +744,7 @@ class Host:
         self.lock = handshake.take_lock(self.runner / handshake.LOCK_NAME)
         self.port, self.ends = port, list(ends)
         # How the target ends when SPT stops it: None is a normal end.
-        self.last_end, self.answers, self.asked = None, True, []
+        self.last_end, self.answers, self.asked, self.looks = None, True, [], []
         self.container = {
             "image": "app:1", "image_id": "sha256:" + "1" * 64, "options_sha256": "2" * 64, "start_state": "clean", "kept_data": [],
             "starts": 0, "ends": {}, "signals_sha256": "3" * 64, "signals": {"off": [], "log_lines": 0, "sources": {}, "threads": None},
@@ -766,6 +767,10 @@ class Host:
             time.sleep(0.005)
 
     def _answer(self, request):
+        if request["want"] == "look":
+            self.looks.append(request["why"])
+            self.put(answered=request["n"])
+            return
         self.asked.append(request["why"])
         if self.listener is not None:
             self.listener.close()
@@ -820,6 +825,34 @@ def test_a_start_says_when_the_port_answered_and_which_start_it_was(host):
     assert client.start("target_died", one.port)["reason"] == "container_with_kept_data"
     assert client.stop() == {"start": 2, "exit_code": 143, "oom": False, "by_itself": False}
     assert one.asked == ["first_start", "target_died", "session_ended"] and client.summary()["stop"] == "confirmed"
+
+
+def test_a_log_file_is_read_once_the_target_is_ready(host):
+    one = host(ends=[None, 1, None])
+    client = qpw.TargetClient(one.dir)
+    client.start("first_start", one.port, tries=1)
+    assert one.looks == []
+    one.container["signals"]["file"] = True
+    client.start("target_died", one.port)
+    assert one.asked == ["first_start", "target_died", "start_failed"] and one.looks == ["target_died"]
+
+
+def test_the_fuzzer_waits_longer_than_the_host_command_reads():
+    signals = qpt.qa_protocol_signals
+    reads = signals.LOOK_SECONDS + signals.END_SECONDS
+    assert qpw.STOP_MARGIN_SECONDS >= reads + 10 and qpt.CANCEL_MARGIN_SECONDS >= qpw.STOP_MARGIN_SECONDS + 10
+
+
+def test_the_time_of_a_case_is_from_before_its_send(tmp_path):
+    job = Watched(tmp_path, "a")
+
+    def slow(data):
+        Clock.now += 3
+        return len(data)
+
+    job.wire.accepts = slow
+    job.fuzz()
+    assert job.client.times == [("case", 1, 1, 3.0)]
 
 
 def test_a_target_that_does_not_start_is_tried_once_at_first_and_three_times_later(host):
@@ -1105,6 +1138,17 @@ def test_a_word_that_a_campaign_logs_often_is_routine_over_two_jobs(tmp_path, mo
         result = json.loads((tmp_path / f"art-{number}/results/protocol-fuzzing/tool-result.json").read_bytes())
         assert rc == 0 and [f["rule_id"] for f in result["findings"] if "carried_from" not in f] == rules, job["message"]
     assert json.loads((tmp_path / "state/protocol-state.json").read_bytes())["log_words"] == {"word-fatal": 4}
+
+
+def test_a_text_before_an_end_that_no_finding_tells_of_is_one_of_its_own(tmp_path, monkeypatch, fake_child, host):
+    one = host()
+    fake_child.behavior = "clean"
+    _signals(one, "assertion-failed", at=115)
+    end = {"event": "end", "start": 1, "why": "target_died", "by_itself": True, "ended_at": "1970-01-01T00:02:00Z", "stop_at": "", "start_state": "clean"}
+    (one.runner / handshake.STARTS_NAME).write_text(json.dumps(end) + "\n", encoding="utf-8")
+    rc, _job_report, _camp, _beats = _job(tmp_path, monkeypatch, one)
+    result = json.loads((tmp_path / "art-0/results/protocol-fuzzing/tool-result.json").read_bytes())
+    assert rc == 0 and [finding["rule_id"] for finding in result["findings"]] == ["target-log-assertion-failed"]
 
 
 @pytest.mark.parametrize("name", [handshake.SIGNALS_NAME, handshake.STARTS_NAME])

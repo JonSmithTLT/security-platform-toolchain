@@ -151,6 +151,7 @@ class _Lines:
     def __init__(self, plan: Plan, source: str, stamped: bool, mark: Callable[[str, str, str, str, bytes, bytes], None]) -> None:
         self._plan, self._source, self._stamped, self._mark = plan, source, stamped, mark
         self._open, self._before = b"", b""
+        self._open_since = self._open_at = ""
         self.last, self.last_line = "", b""
 
     def feed(self, data: bytes, since: str = "", at: str = "", skip_to: str = "") -> None:
@@ -160,17 +161,19 @@ class _Lines:
         """
         whole, newline, rest = data.rpartition(b"\n")
         if not newline:
-            self._keep_open(data)
+            self._keep_open(data, since, at)
             return
         block = self._open + whole
         self._open = b""
-        self._keep_open(rest)
+        self._keep_open(rest, since, at)
         if self._stamped or self._plan.can_match(block):
             self._take(block.split(b"\n"), since, at, skip_to)
         else:
             self._before = block[-BEFORE_BYTES:]
 
-    def _keep_open(self, data: bytes) -> None:
+    def _keep_open(self, data: bytes, since: str, at: str) -> None:
+        if data:
+            self._open_since, self._open_at = since, at
         # What is past the limit is not searched.
         self._open += data[:max(0, OPEN_LINE_BYTES - len(self._open))]
 
@@ -201,11 +204,11 @@ class _Lines:
                 self._mark(self._source, name, since, at, self._before[-BEFORE_BYTES:], text[:LINE_BYTES])
             self._before = (self._before + b"\n" + line)[-BEFORE_BYTES - LINE_BYTES:]
 
-    def end(self, since: str = "", at: str = "", skip_to: str = "") -> None:
+    def end(self, skip_to: str = "") -> None:
         """The source has ended: a last line without its newline counts too."""
         if self._open:
             last, self._open = self._open, b""
-            self._take([last], since, at, skip_to)
+            self._take([last], self._open_since, self._open_at, skip_to)
 
 
 def thread_file(pid: int, proc: Path = Path("/proc"), cgroups: Path = Path("/sys/fs/cgroup")) -> Path:
@@ -289,6 +292,9 @@ class Signals:
         # wake: read the log file now. looked: that was done.
         self._wake, self._looked = threading.Event(), threading.Event()
         self._threads: list[threading.Thread] = []
+        self._file_thread: threading.Thread | None = None
+        # The last read of the file before the first case. What came later can be the work of a case.
+        self._ready_at = ""
         self._first: dict[str, list[dict[str, Any]]] = {}
         self._last: dict[str, collections.deque[dict[str, Any]]] = {}
         self.counts: dict[str, int] = {}
@@ -315,12 +321,12 @@ class Signals:
             self._go(self._follow)
             if self.plan.log_file is not None:
                 self.sources["file"] = {**_source(), "unread": "it was not read yet"}
-                self._go(self._watch_file)
+                self._file_thread = self._go(self._watch_file)
         if self.plan.threads:
             self.threads_unread = "the target ended first"
             self._go(self._sample)
 
-    def _go(self, work: Callable[[], None]) -> None:
+    def _go(self, work: Callable[[], None]) -> threading.Thread:
         def run() -> None:
             try:
                 work()
@@ -336,13 +342,28 @@ class Signals:
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
         self._threads.append(thread)
+        return thread
 
-    def look(self) -> None:
-        """Read the log file now, before SPT stops the target: what comes later is said to come after the stop."""
-        if "file" in self.sources and not self._over.is_set():
-            self._looked.clear()
-            self._wake.set()
-            self._looked.wait(LOOK_SECONDS)
+    def look(self) -> bool:
+        """Read the log file now, before SPT stops the target: what comes later is said to come after the stop.
+
+        Returns whether that was done in time.
+        """
+        if self._file_thread is None or self._over.is_set():
+            return False
+        self._looked.clear()
+        self._wake.set()
+        deadline = time.monotonic() + LOOK_SECONDS
+        while self._file_thread.is_alive() and time.monotonic() < deadline:
+            if self._looked.wait(0.1):
+                return True
+        return False
+
+    def ready(self) -> None:
+        """The target is ready and has got no case yet: read the log file, so that what it said until now is known."""
+        before = self._file_at
+        if self.look() and self._file_at != before:  # else it could not be read
+            self._ready_at = self._file_at
 
     def finish(self) -> None:
         """The container has ended and is not yet removed: read what is left."""
@@ -395,7 +416,7 @@ class Signals:
                     kept.clear()
             self.kept_bytes = len(kept)
             return {
-                "counts": dict(self.counts), "marks": marks, "sources": json.loads(json.dumps(self.sources)),
+                "counts": dict(self.counts), "marks": marks, "ready_at": self._ready_at, "sources": json.loads(json.dumps(self.sources)),
                 "threads": {"unread": self.threads_unread, "every": self.minima.every, "low": list(self.minima.low), "high": self.minima.high}
                 if self.plan.threads else None}
 
@@ -457,11 +478,11 @@ class Signals:
             over = self._over.is_set()
             began, at = time.monotonic(), now()
             try:
-                if not self._read_file(lines, at):
+                if not self._read_file(lines):
                     source["gaps"].append([self._file_at, at])
                     del source["gaps"][:-100]
-                    lines.end(self._file_at, at)  # what was open belongs to the old file
-                    self._read_file(lines, at)
+                    lines.end()  # what was open belongs to the old file
+                    self._read_file(lines)
                 source["unread"], read, self._file_at = "", True, at
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 if not read:
@@ -476,10 +497,10 @@ class Signals:
                 self._looked.set()
             if over:
                 break
-        lines.end(self._file_at, self._file_at)
+        lines.end()
         source["busy"] = False
 
-    def _read_file(self, lines: _Lines | None, at: str = "") -> bool:
+    def _read_file(self, lines: _Lines | None) -> bool:
         """Hand on what is new in the file. False when it is not the file of the last read, or was cut: then read it anew."""
         check_from, seen, tail = self._offset - len(self._tail), 0, b""
         for chunk in _TarBytes(self._container, self.plan.log_file or "").read():
@@ -495,7 +516,7 @@ class Signals:
                 self._offset += len(chunk)
                 self._tail = tail = (self._tail + chunk)[-CHECK_BYTES:]
                 if lines is not None:
-                    lines.feed(chunk, self._file_at, at)
+                    lines.feed(chunk, self._file_at, now())
         if seen < self._offset or tail != self._tail and self._offset:
             self._offset, self._tail = 0, b""
             return False
