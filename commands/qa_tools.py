@@ -886,9 +886,10 @@ def _check_seed(command: list[str], work_dir: Path, env: dict[str, str], seconds
             start_new_session=True,
         )
         try:
-            code = _wait_for_end(proc, seconds)
+            code = proc.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
-            return "hang"
+            # No wait for the dump: its signal is not needed, and a stopped job must end soon.
+            return "crash" if _dumps_core(proc.pid) else "hang"
         finally:
             # End what the target started too, or it would run on beside the campaign.
             try:
