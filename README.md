@@ -78,10 +78,11 @@ security-platform-toolchain/
 │   ├── harness-builder/        # generate/build/smoke harnesses
 │   ├── fuzzing/                # recipe of the Rocky Linux 8 qa-native image
 │   ├── protocol-fuzzing/       # boofuzz protocol/session fuzzing
-│   ├── sbom/                   # Syft (CycloneDX / SPDX)
-│   ├── osv-scanner/            # OSV dependency scanning
-│   ├── secrets/                # Gitleaks secret scanning
-│   ├── image-scanner/          # Grype image/filesystem scanning
+│   ├── scanners/               # one image with the four checks below
+│   ├── sbom/                   # run-sbom: Syft (CycloneDX / SPDX)
+│   ├── osv-scanner/            # run-osv-scanner: OSV dependency scanning
+│   ├── secrets/                # run-secrets: Gitleaks secret scanning
+│   ├── image-scanner/          # run-image-scanner: Grype image/filesystem scanning
 │   ├── yara/                   # YARA scanning
 │   ├── intel-ingest/           # worker for the export file job (image retired)
 │   ├── rag-indexer/            # workers for the index and query file jobs (image retired)
@@ -437,7 +438,7 @@ they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
 1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `protocol-fuzzing`
-2. `sbom`, `osv-scanner`, `secrets`, `image-scanner`
+2. `scanners`
 3. `yara`
 4. `codeql`, `symbolic`
 

@@ -1,0 +1,112 @@
+"""Run the sbom wrapper with a stand-in Syft."""
+
+import json
+import os
+import shutil
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux" or not shutil.which("jq"), reason="runs the wrapper with Linux bash and jq")
+
+# syft TARGET --output FORMAT=FILE
+FAKE_SYFT = r"""#!/bin/sh
+echo "fake syft: $*"
+[ -z "${FAKE_STOP:-}" ] || kill -TERM "$PPID"
+[ "$FAKE_LIST" = none ] || printf '%s' "$FAKE_LIST" > "${3#*=}"
+exit "${FAKE_RC:-0}"
+"""
+LIST = json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "zlib"}, {"name": "xz"}]})
+
+
+@pytest.fixture
+def sbom(tmp_path, installed):
+    fake = tmp_path / "fake-bin"
+    fake.mkdir()
+    (fake / "syft").write_text(FAKE_SYFT, encoding="utf-8")
+    (fake / "syft").chmod(0o755)
+    out = tmp_path / "out"
+
+    def run(**settings):
+        path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), os.environ["PATH"]))
+        target = tmp_path / "target"
+        target.mkdir(exist_ok=True)
+        (target / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
+        proc = installed("run-sbom", out, "sbom-test", check=False,
+                         **{"PATH": path, "TARGET_REPO": str(target), "FAKE_LIST": LIST, **settings})
+        read = [json.loads((out / name).read_text(encoding="utf-8"))
+                for name in ("job-report.json", "results/sbom/tool-result.json")]
+        return proc, *read
+
+    run.out = out
+    return run
+
+
+def test_a_written_list_is_counted_and_copied(sbom):
+    proc, job, result = sbom()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (job["tool"], job["status"], job["exit_code"], job["component_count"]) == ("sbom", "success", 0, 2)
+    assert "reason" not in job and result["target"].endswith("/target") and result["findings"] == []
+    for name in ("sbom/sbom.cyclonedx.json", "results/sbom/raw/sbom.cyclonedx.json"):
+        assert (sbom.out / name).read_text(encoding="utf-8") == LIST
+
+
+def test_other_formats_have_no_count(sbom):
+    proc, job, _ = sbom(SBOM_FORMAT="syft-table", FAKE_LIST="NAME VERSION TYPE")
+    assert proc.returncode == 0 and job["status"] == "success" and "component_count" not in job
+    assert (sbom.out / "sbom/sbom.syft-table").is_file()
+
+
+@pytest.mark.parametrize("settings, reason", [
+    ({"FAKE_RC": "1"}, "syft failed with exit code 1"),
+    ({"FAKE_LIST": "none"}, "syft wrote no list"),
+    ({"FAKE_LIST": ""}, "syft wrote no list"),
+    ({"FAKE_LIST": "not json"}, "unreadable list"),
+    ({"FAKE_LIST": " \n"}, "unreadable list"),
+])
+def test_a_missing_list_is_an_error(sbom, settings, reason):
+    # An earlier list in the same folder must not stand in for this one.
+    assert sbom()[0].returncode == 0
+    assert sbom(SBOM_FORMAT="spdx-json")[0].returncode == 0
+    assert [path.name for path in sbom.out.glob("sbom/*")] == ["sbom.spdx.json"]
+    proc, job, result = sbom(**settings)
+    assert proc.returncode == 20
+    assert job["status"] == "error" and job["exit_code"] == 20 and reason in job["reason"]
+    assert result["status"] == "error" and result["reason"] == job["reason"]
+    assert "component_count" not in job
+    assert not list(sbom.out.glob("sbom/*")) and not list(sbom.out.glob("results/sbom/raw/*"))
+
+
+def test_a_link_to_a_folder_is_read(sbom, tmp_path):
+    (tmp_path / "current").symlink_to("target")
+    for prefix in ("", "dir:"):
+        assert sbom(TARGET_REPO=f"{prefix}{tmp_path / 'current'}")[0].returncode == 0
+
+
+def test_a_stopped_run_is_an_error(sbom):
+    proc, job, _ = sbom(FAKE_STOP="1")
+    assert proc.returncode == 20 and "stopped unexpectedly" in job["reason"]
+    assert not list(sbom.out.glob("sbom/*"))
+
+
+def test_an_empty_folder_is_an_error(sbom, tmp_path):
+    (tmp_path / "empty").mkdir()
+    proc, job, _ = sbom(TARGET_REPO=str(tmp_path / "empty"))
+    assert proc.returncode == 20 and "target folder is empty" in job["reason"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs paths the test user cannot read")
+@pytest.mark.parametrize("kind", ["file", "folder", "target"])
+def test_an_unreadable_path_is_an_error(sbom, tmp_path, kind):
+    target = tmp_path / "private"
+    (target / "sub").mkdir(parents=True)
+    (target / "sub/package.json").write_text("{}", encoding="utf-8")
+    path = {"file": target / "sub/package.json", "folder": target / "sub", "target": target}[kind]
+    path.chmod(0)
+    try:
+        proc, job, _ = sbom(TARGET_REPO=f"dir:{target}")
+    finally:
+        path.chmod(0o700)
+    assert proc.returncode == 20 and "not readable" in job["reason"]
+    assert not list(sbom.out.glob("sbom/*"))

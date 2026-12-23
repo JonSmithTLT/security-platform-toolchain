@@ -570,6 +570,12 @@ class Runner:
         signals, self.signals = self.signals, None
         if signals is None:
             return
+        try:
+            self._read_signals(signals, start, why)
+        finally:
+            signals.close()  # the engine can fail before their end was read
+
+    def _read_signals(self, signals: qa_protocol_signals.Signals, start: int, why: str) -> None:
         if self._look()["Running"]:
             # Its removal is a SIGKILL anyway. Now the stream of its output ends by itself, with the last line in it.
             if not self.stop_at:
@@ -611,6 +617,13 @@ class Runner:
             if request["want"] == "look":
                 if self.signals is not None:
                     self.signals.ready()
+                self.put(answered=request["n"])
+                return
+            if request["want"] == "check":
+                # On a busy host, docker wait can end long after the target did.
+                found = self._look() if self.state["state"] == "running" else {"Running": True}
+                if not found["Running"]:
+                    self._ended(found, True)
                 self.put(answered=request["n"])
                 return
             self.end_target(request["why"])
@@ -726,6 +739,8 @@ class Runner:
         """Remove the containers, write the report if the fuzzer did not, and print last. Returns the exit code of the job."""
         unseen = "target" in self.ids  # the fuzzer has not seen how this target ends
         code, how, left = self._remove_all() if self.facts else (1, "", [])  # without facts no container was made
+        if self.signals is not None:  # the target could not be ended
+            self.signals.close()
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
         if error is None and not reported:
             if self.killed:
