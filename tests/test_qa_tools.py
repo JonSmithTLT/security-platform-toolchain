@@ -1883,8 +1883,15 @@ def test_the_seed_check_keeps_the_binary_it_built(tmp_path, monkeypatch, stopped
 
 
 @pytest.mark.parametrize("script", [True, False])
-@pytest.mark.parametrize("name, argument", [("target", "it's"), ("t$(touch x)", "-v")])
-def test_minimise_refuses_shell_characters_only_for_a_script(tmp_path, monkeypatch, script, name, argument):
+@pytest.mark.parametrize("name, argument, temporary, special", [
+    ("target", "it's", "tmp", True), ("t$(touch x)", "-v", "tmp", True), ("target", "-v", "my tmp", True),
+    ("jos\u00e9~1", "a b", "tmp", False),
+])
+def test_minimise_refuses_shell_characters_only_for_a_script(
+    tmp_path, monkeypatch, script, name, argument, temporary, special
+):
+    (tmp_path / temporary).mkdir()
+    monkeypatch.setattr(qa_tools.tempfile, "tempdir", str(tmp_path / temporary))
     target = tmp_path / name
     _exe(target, "#!/bin/bash\nexit 0\n")
     source = tmp_path / "corpus"
@@ -1900,10 +1907,9 @@ def test_minimise_refuses_shell_characters_only_for_a_script(tmp_path, monkeypat
         qa_tools.manage_fixtures("minimise", [source], tmp_path / "kept", target_path=target, target_args=[argument],
                                  raw_dir=raw, normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep",
                                  log_stream=log_stream)
-    assert (caught.value.code == "BAD_ARGS") == script
+    assert caught.value.code == ("BAD_ARGS" if script and special else "EMPTY_OUTPUT")
     if not script:  # echo stands in for the C program and prints what it was given
         assert f"{target} {argument} @@" in (raw / "afl-cmin.log").read_text(encoding="utf-8")
-        assert caught.value.code == "EMPTY_OUTPUT"
 
 
 def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monkeypatch):
