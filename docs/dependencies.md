@@ -14,7 +14,7 @@ Check the files changed by a PR before deciding which verification applies.
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | Python wheels in `requirements/py311/` | 5 | Three groups for the [wheel components](tasks/wheel-components.md) and the [offline parent](tasks/offline-python-runtime.md). Check both. |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
-| Dockerfiles in `images/base`, `images/python-runtime` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
+| Dockerfiles in `images/base`, `images/tools-base`, `images/python-runtime` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
 
 The npm and both Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
 to routine version updates. Security updates remain eligible immediately.
@@ -30,7 +30,7 @@ The npm limit of 5 leaves room for one open PR per group.
 
 Dependabot ignores three platform moves. Each needs its own planned change:
 
-- Rocky Linux 9 or later for the Rocky 8 images in `images/base`.
+- Rocky Linux 9 or later for the Rocky 8 images in `images/base` and `images/tools-base`.
 - Odd Node majors, such as 25, for the Node base. They never become LTS.
 - Python 3.13 or later for the Python runtime image. Its wheels are for 3.12.
 

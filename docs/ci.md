@@ -75,8 +75,9 @@ real project. No image is published.
 The [image workflow](../.github/workflows/image-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on relevant pull
 requests. Check **Offline parents and file jobs** alongside the required
-SPT CI gate. A disposable Docker runner builds the base and Python runtime
-parents, saves and reloads both on that runner and verifies their IDs. It
+SPT CI gate. A disposable Docker runner builds the base, the
+[Rocky 8 tools base](../images/tools-base/README.md) and the Python runtime,
+saves and reloads them on that runner and verifies their IDs. It
 then runs the [file jobs](tasks/file-jobs.md) inside the Python runtime,
 with networking disabled and a read-only copy of the job files:
 [conversion](tasks/file-conversion.md), [evaluation](tasks/file-evaluation.md),
@@ -85,14 +86,14 @@ with networking disabled and a read-only copy of the job files:
 [report checks](tasks/file-validation.md) on a valid and an invalid report,
 [name lookup](tasks/file-candidates.md) and [file inventory](tasks/file-inventory.md).
 Each has a passing case and a case that must fail. The image's own report
-and manifest commands are checked the same way. The base image's report
-command must also refuse an invalid report.
+and manifest commands are checked the same way. The report
+command of both base images must also refuse an invalid report.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
 CPython 3.12, Git, pip and internet access for the build. The script
 downloads only the approved core wheels, leaves local build images and
-prints the temporary directory containing reports. It publishes nothing. This covers both
+prints the temporary directory containing reports. It publishes nothing. This covers the
 parents and a same-engine round trip. Qualify the actual transfer and
 receiving user separately.
 

@@ -588,6 +588,7 @@ UPGRADED_RECIPES = {
     "images/base/Dockerfile.rocky8": ("", "rocky8-base"),
     "images/fuzzing/Dockerfile.rocky8": ("--enablerepo=powertools", "qa-native"),
     "images/protocol-fuzzing/Dockerfile.rocky8": ("", "qa-protocol"),
+    "images/tools-base/Dockerfile": ("", "tools-base"),
 }
 
 

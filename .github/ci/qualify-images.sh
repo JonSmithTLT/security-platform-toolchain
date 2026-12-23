@@ -6,6 +6,7 @@ work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-check.XXXXXXXX")
 echo "Qualification files: $work"
 tag=${work##*/}
 base="spt-base:$tag"
+tools="spt-tools-base:$tag"
 wheel="spt-wheel:$tag"
 runtime="spt-runtime:$tag"
 
@@ -21,38 +22,53 @@ python3.12 -I -B scripts/fetch_wheelhouse.py --group core-python \
 # scripts and schemas even when the builder used owner-only input files.
 parent_context="$work/base"
 for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
-            schemas/*.schema.json images/base/Dockerfile; do
+            schemas/*.schema.json images/base/Dockerfile images/tools-base/{Dockerfile,requirements.txt}; do
     install -D -m 0600 "$file" "$parent_context/$file"
 done
 docker build --pull -f "$parent_context/images/base/Dockerfile" -t "$base" "$parent_context"
 # The report writer must refuse an invalid report. Without jsonschema it only warns.
-docker run --rm --pull=never --network=none -e ARTIFACTS_DIR=/tmp/check "$base" /bin/bash -ec '
-    test "$(id -u)" -ne 0
-    test -r /usr/local/lib/spt/logging.sh
-    for path in /usr/local/bin/{entrypoint.sh,emit-job-report,emit-artifact-manifest,spt-stub-tool}; do
-        test -r "$path" && test -x "$path" || exit 1
-    done
-    for path in /usr/local/share/spt/schemas/*.schema.json; do test -r "$path"; done
-    emit-job-report --tool sample --job-id base
-    rm /tmp/check/job-report.json
-    if emit-job-report --tool sample --job-id base --extra status=finished; then exit 1; fi
-    test ! -e /tmp/check/job-report.json
+check_base() {
+    docker run --rm --pull=never --network=none -e ARTIFACTS_DIR=/tmp/check "$1" /bin/bash -ec '
+        test "$(id -u)" -ne 0
+        test -r /usr/local/lib/spt/logging.sh
+        for path in /usr/local/bin/{entrypoint.sh,emit-job-report,emit-artifact-manifest,spt-stub-tool}; do
+            test -r "$path" && test -x "$path" || exit 1
+        done
+        for path in /usr/local/share/spt/schemas/*.schema.json; do test -r "$path"; done
+        emit-job-report --tool sample --job-id base
+        rm /tmp/check/job-report.json
+        if emit-job-report --tool sample --job-id base --extra status=finished; then exit 1; fi
+        test ! -e /tmp/check/job-report.json
+    '
+}
+check_base "$base"
+docker build --pull -f "$parent_context/images/tools-base/Dockerfile" -t "$tools" "$parent_context"
+check_base "$tools"
+# The tools base is Rocky Linux 8 with its own Python 3.12, and the commands that the tool wrappers call.
+docker run --rm --pull=never --network=none "$tools" /bin/bash -ec '
+    test "$(id -u):$(id -g)" = 1001:1001
+    . /etc/os-release
+    test "$ID:${VERSION_ID%%.*}" = rocky:8
+    test "$(readlink -f "$(command -v python3)")" = /usr/bin/python3.12
+    python3.12 -I -m pip --version
+    for name in curl find git jq mountpoint sha256sum tar tini; do command -v "$name"; done
+    for list in rpms repos; do test -s "/opt/spt/tools-base-$list.txt"; done
 '
 [[ $(stat -c %a "$parent_context/common/entrypoint.sh") == 600 ]]
 docker build --network=none -f "$PWD/images/python-wheelhouse-py312/Dockerfile" -t "$wheel" "$stage"
 docker build --network=none --build-arg BASE_IMAGE="$base" --build-arg WHEELHOUSE_IMAGE="$wheel" \
     -f images/python-runtime/Dockerfile -t "$runtime" .
 
-# Reload both parents from an archive, then use python-runtime as the file jobs' host, with
+# Reload the parents from an archive, then use python-runtime as the file jobs' host, with
 # no source checkout mounted. validate must accept a valid report and reject an invalid one.
-images=("$base" "$runtime")
+images=("$base" "$tools" "$runtime")
 expected=$(docker image inspect --format '{{.Id}}' "${images[@]}")
 docker image save --output "$work/images.tar" "${images[@]}"
 docker image rm --no-prune "${images[@]}"
 docker image load --input "$work/images.tar"
 restored=$(docker image inspect --format '{{.Id}}' "${images[@]}")
 [[ $restored == "$expected" ]]
-echo "Restored base and python-runtime $restored"
+echo "Restored base, tools-base and python-runtime $restored"
 rm -- "$work/images.tar"
 docker run --rm --pull=never --network=none "$runtime" /bin/bash -ec '
     test "$(id -u)" -ne 0
