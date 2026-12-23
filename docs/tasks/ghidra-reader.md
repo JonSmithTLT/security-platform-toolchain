@@ -154,7 +154,7 @@ cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
 cp docs/tasks/ghidra-{reader,server,local,export,verbose-export}.md "$work/delivery/docs/tasks/"
 cp docs/contributing/{ghidra-results,evidence-export}.md "$work/delivery/docs/contributing/"
 cd "$work/delivery"
-image=$(python3.12 -c 'import json; print(json.load(open("reader.json"))["tag"])')
+image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
 podman save --format oci-archive -o reader.tar "$image"
 sha256sum reader.tar reader.json temperature.c scripts/check_runtime_mounts.py \
   docs/tasks/*.md docs/contributing/*.md "${search_files[@]/#/search/}" > SHA256SUMS

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Disposable Linux x86-64 Docker host. The hosted receiver has an independent daemon.
 set -euo pipefail
+for python in python3.11 python3.12; do
+    command -v "$python" > /dev/null || { echo "Install $python first. The build and the receiver need both." >&2; exit 1; }
+done
 umask 077
 phase=${1:-local}
 case "$phase" in
