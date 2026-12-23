@@ -4,6 +4,7 @@ import argparse
 import copy
 import json
 import os
+import queue as queues
 import re
 import subprocess
 import sys
@@ -26,6 +27,8 @@ STUCK_SECONDS = 4 * source_git.SECONDS
 TRACE_WAIT = 25
 # A single step of reading a large project can take a minute. After this the process that reads it is stopped.
 TRACE_SECONDS = 600
+# Far more than any real question. A longer one could fill the pipe to that process.
+MAX_QUESTION = 32_000
 MAX_FOLDERS = 1_000
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 COMMIT = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
@@ -194,7 +197,8 @@ class Tracer:
     def __init__(self, root):
         self._command = [sys.executable, "-E", "-s", "-B", "-m", "commands.source_http", "--root", str(root), "--trace"]
         self._changed = threading.Condition()
-        self._child = self._asked = self._reply = None
+        self._child = self._reply = None
+        self._asked = False
         self._since = 0
 
     def _start(self):
@@ -203,9 +207,14 @@ class Tracer:
 
     def _read(self, child):
         for line in child.stdout:
+            try:
+                reply = json.loads(line)
+            except ValueError:   # The process ended in the middle of an answer.
+                child.kill()
+                break
             with self._changed:
                 if child is self._child:
-                    self._reply = json.loads(line)
+                    self._reply = reply
                     self._changed.notify_all()
         child.wait()
         with self._changed:
@@ -215,7 +224,8 @@ class Tracer:
 
     def close(self):
         with self._changed:
-            child, self._child, self._asked, self._reply = self._child, None, None, None
+            child, self._child, self._asked, self._reply = self._child, None, False, None
+            self._changed.notify_all()
         if child is not None:
             child.kill()
 
@@ -226,42 +236,51 @@ class Tracer:
         if self._reply is None and self._child is not None:
             return None
         # No answer and no process: it ran out of memory, or somebody stopped it.
-        reply, self._reply, self._asked = self._reply or _error("TRACE_LIMIT", source_trace), None, None
+        reply, self._reply, self._asked = self._reply or _error("TRACE_LIMIT", source_trace), None, False
         return reply
 
     def __call__(self, arguments):
         """Ask one question. The queue sends one at a time."""
         end = time.monotonic() + TRACE_WAIT
-        asked = json.dumps(arguments, sort_keys=True)
+        question = json.dumps(arguments).encode() + b"\n"
+        if len(question) > MAX_QUESTION:
+            return _error("INVALID_REQUEST", source_trace)
         with self._changed:
-            if self._asked is not None:
-                # An earlier question took longer than its caller waited.
-                same = self._asked == asked
-                reply = self._wait(end)
-                if reply is not None and same:
-                    return reply
-                if reply is None:
+            if self._asked:
+                # An earlier question took longer than its caller waited. Its answer can be about a commit that is not
+                # checked out any more, so ask again. The project is in memory now.
+                if self._wait(end) is None:
                     if time.monotonic() - self._since < TRACE_SECONDS:
                         return _error("TRACE_NOT_READY", source_trace)
                     self._child.kill()
-                    self._child, self._asked = None, None
+                    self._child, self._asked = None, False
                     return _error("TRACE_LIMIT", source_trace)
-            if self._child is None:
-                self._start()
-            self._asked, self._since = asked, time.monotonic()
-            try:
-                self._child.stdin.write(asked.encode() + b"\n")
-                self._child.stdin.flush()
-            except OSError:
-                self._child = None
+            for _ in range(2):
+                if self._child is None:
+                    self._start()
+                try:
+                    self._child.stdin.write(question)
+                    self._child.stdin.flush()
+                    break
+                except OSError:   # It ended since the last question.
+                    self._child = None
+            self._asked, self._since = True, time.monotonic()
             return self._wait(end) or _error("TRACE_NOT_READY", source_trace)
 
 
 def answer_traces(root):
     """Be the process of a Tracer: one question per line in, one answer per line out, until the server ends."""
-    for line in sys.stdin.buffer:
+    questions = queues.SimpleQueue()
+
+    def read():
+        for line in sys.stdin.buffer:
+            questions.put(line)
+        os._exit(0)   # Also in the middle of a long trace.
+
+    threading.Thread(target=read, daemon=True).start()
+    while True:
         try:
-            reply = search(root, json.loads(line), source_mcp.TRACE)
+            reply = search(root, json.loads(questions.get()), source_mcp.TRACE)
         except Exception as exc:
             print(f"A trace failed: {type(exc).__name__}", file=sys.stderr, flush=True)
             reply = _error("SOURCE_READ_FAILED", source_trace)

@@ -300,8 +300,39 @@ def test_a_trace_runs_in_its_own_process_that_can_end(tracer):
     assert tracer(dict(TRACE, function="none"))["status"] and tracer._child is child
     child.kill()
     child.wait()
-    reply = [tracer(TRACE), tracer(TRACE)][-1]
-    assert reply["status"] == "ok" and tracer._child is not child
+    assert tracer(TRACE)["status"] == "ok" and tracer._child is not child
+    assert tracer(dict(TRACE, function="x" * 200_000))["error"]["code"] == "INVALID_REQUEST"
+    child = tracer._child
+    child.stdin.close()
+    assert child.wait(5) == 0   # As when the server is gone.
+
+
+def test_an_answer_that_is_cut_off_does_not_block_the_next_trace(tracer, monkeypatch):
+    whole = tracer._command
+    tracer._command = ["/bin/sh", "-c", "read line; printf '{\"status\": \"ok'"]
+    assert tracer(TRACE)["error"]["code"] == "TRACE_LIMIT"
+    tracer._command = whole
+    assert tracer(TRACE)["status"] == "ok"
+
+
+def test_a_late_answer_is_never_about_an_older_commit(projects, tmp_path, monkeypatch):
+    root, (first, second) = projects
+    shutil.copytree(root / "meter", tmp_path / "meter")
+    sample.git(tmp_path / "meter", "checkout", "-q", first)
+    tracer = source_http.Tracer(tmp_path)
+    try:
+        assert tracer(TRACE)["status"] == "ok"
+        os.kill(tracer._child.pid, signal.SIGSTOP)
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.2)
+        assert tracer(TRACE)["error"]["code"] == "TRACE_NOT_READY"
+        os.kill(tracer._child.pid, signal.SIGCONT)
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+        with tracer._changed:
+            assert tracer._changed.wait_for(lambda: tracer._reply, 20)
+        sample.git(tmp_path / "meter", "checkout", "-q", second)
+        assert tracer(TRACE)["result"]["source"]["commit"] == second
+    finally:
+        tracer.close()
 
 
 def test_a_trace_that_takes_long_goes_on_and_the_next_call_gets_it(tracer, monkeypatch):
