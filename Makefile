@@ -34,8 +34,10 @@ OCI_LABEL_ARGS = \
 COMMA := ,
 REGISTRY_CACHE ?= 0
 REGISTRY_CACHE_REF_PREFIX ?= $(REGISTRY)/spt-build-cache
+# 1: run every step again, so that an image gets the packages of today.
+NO_CACHE ?= 0
 DOCKER_CACHE_ARGS = $(if $(filter 1,$(REGISTRY_CACHE)),--cache-from type=registry$(COMMA)ref=$(REGISTRY_CACHE_REF_PREFIX)-$@:$(TAG) --cache-to type=registry$(COMMA)ref=$(REGISTRY_CACHE_REF_PREFIX)-$@:$(TAG)$(COMMA)mode=max,)
-DOCKER_BUILD = $(if $(filter 1,$(REGISTRY_CACHE)),docker buildx build --load $(OCI_LABEL_ARGS) $(DOCKER_CACHE_ARGS),docker build $(OCI_LABEL_ARGS))
+DOCKER_BUILD = $(if $(filter 1,$(REGISTRY_CACHE)),docker buildx build --load $(OCI_LABEL_ARGS) $(DOCKER_CACHE_ARGS),docker build $(OCI_LABEL_ARGS))$(if $(filter 1,$(NO_CACHE)), --no-cache)
 
 ## ── Bundle paths ────────────────────────────────────────────────────────────
 BUNDLE_DIR          ?= offline-bundles/out

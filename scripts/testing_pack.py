@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,26 +140,34 @@ def fetch_aflpp(folder):
 
 
 def build_images(version, work, aflpp):
-    """Build every image under the pack's own version, so that an old local image cannot get in."""
+    """Build every image under the pack's own version, so that an old local image cannot get in.
+
+    Without the build cache, because a cached step has the packages of the day it first ran.
+    """
+    base = argument(IMAGES["native-rocky8"][0], "ROCKY_IMAGE")
+    run("docker", "pull", "--quiet", base)
+    # One run of make, so that the images on tools-base share one build of it.
+    targets = [how.removeprefix("make ") for how, _ in IMAGES.values() if how.startswith("make ")]
+    say(f"Building {', '.join(targets)}")
+    run("make", "--no-print-directory", *targets, f"REGISTRY={REGISTRY}", f"TAG={version}", "NO_CACHE=1")
     for name, (how, _) in IMAGES.items():
+        if how.startswith("make "):
+            continue
         say(f"Building {name}")
         if how == "base":
-            base = argument(IMAGES["native-rocky8"][0], "ROCKY_IMAGE")
-            run("docker", "pull", "--quiet", base)
             run("docker", "tag", base, tag(name, version))
         elif how == "reader":
-            base, assets = f"localhost/spt-base-rocky8:{version}", work / "reader-assets"
-            run("docker", "build", "-f", "images/base/Dockerfile.rocky8", "-t", base, ".")
+            reader_base, assets = f"localhost/spt-base-rocky8:{version}", work / "reader-assets"
+            run("docker", "build", "--no-cache", "-f", "images/base/Dockerfile.rocky8", "-t", reader_base, ".")
             # The reader's wheels are for Python 3.11, and pip picks them with the Python that runs it.
             run("python3.11", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
             built = output("python3.11", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",
-                           "--base-image", base, assets)
+                           "--base-image", reader_base, assets)
             run("docker", "tag", json.loads(built)["tag"], tag(name, version))
             shutil.rmtree(assets)
-        elif how.startswith("make "):
-            run("make", "--no-print-directory", how.removeprefix("make "), f"REGISTRY={REGISTRY}", f"TAG={version}")
         else:
-            run("docker", "build", "--build-context", f"aflpp-source={aflpp}", "-f", how, "-t", tag(name, version), ".")
+            run("docker", "build", "--no-cache", "--build-context", f"aflpp-source={aflpp}", "-f", how,
+                "-t", tag(name, version), ".")
 
 
 def save(stream_command, target, split):
@@ -228,12 +237,11 @@ def rebuild_inputs(version, folder, work, aflpp, extra):
 def tools(version, folder, work):
     """The whole repository with its history, and the file jobs with their installer and receipt."""
     folder.mkdir()
-    branch = "refs/heads/spt-testing-pack"
-    run("git", "update-ref", branch, "HEAD")
-    try:
-        run("git", "bundle", "create", "--quiet", folder / "spt.bundle", branch)
-    finally:
-        run("git", "update-ref", "-d", branch)
+    # A bundle names a branch. Make it in a copy, because this checkout can have a branch of that name.
+    copy, branch = work / "repository.git", "refs/heads/spt-testing-pack"
+    run("git", "clone", "--quiet", "--bare", "--shared", ROOT, copy)
+    run("git", "-C", copy, "update-ref", "--no-deref", branch, output("git", "rev-parse", "HEAD"))
+    run("git", "-C", copy, "bundle", "create", "--quiet", folder / "spt.bundle", branch)
     wheels, profile = work / "wheels", work / "reporting"
     wheels.mkdir()
     shutil.copytree(ROOT / "data-bundles/sources/python-wheels/search/core-python", wheels / "core-python")
@@ -255,12 +263,25 @@ def tools(version, folder, work):
     shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
 
 
+def check_osv(folder):
+    """The fetch script only warns about a download that failed."""
+    lists = [folder / name for name in ("ecosystems.selected.txt", "ecosystems.txt") if (folder / name).is_file()]
+    if not lists:
+        raise Problem(f"{folder} has no list of ecosystems. Fetch it again.")
+    names = [name for name in lists[0].read_text(encoding="utf-8").splitlines() if name]
+    missing = [name for name in names if not zipfile.is_zipfile(folder / "osv-scanner" / name / "all.zip")]
+    if missing or not names:
+        raise Problem(f"{folder} has no data for: {', '.join(missing) or 'any ecosystem'}. Fetch it again.")
+
+
 def data_part(pack, work, source, names, split):
     folder = work / "vulnerability-data"
     folder.mkdir()
     for name in names:
         if not (source / name).is_dir():
             raise Problem(f"There is no {source / name}. Fetch it first, or leave {name} out of --data.")
+        if name == "osv":
+            check_osv(source / name)
         shutil.copytree(source / name, folder / name)
     save_folder(folder, pack / f"{DATA}.tar.gz", split)
     listed = "".join(f"{digest(path)}  {path.relative_to(folder)}\n" for path in sorted(folder.rglob("*")) if path.is_file())

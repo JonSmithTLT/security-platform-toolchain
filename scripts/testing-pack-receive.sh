@@ -45,8 +45,10 @@ check() {
     while read -r sum file; do
         [[ $sum =~ ^[0-9a-f]{64}$ && $file != /* && $file != *..* ]] || fail "SHA256SUMS has a line that is not valid."
         archive=${file%%.tar.gz*}
+        # The list of the files in this archive stays behind with it.
+        [[ $file != needs-approval/FILES.sha256 ]] || archive=needs-approval/vulnerability-data
         if [[ ! -f $pack/$file ]]; then
-            if [[ $file == *.tar.gz* ]]; then
+            if [[ $archive != "$file" ]]; then
                 missing[$archive]+=" $file"
             else
                 echo "MISSING  $file"
@@ -54,7 +56,8 @@ check() {
             fi
         elif [[ $(sha256sum < "$pack/$file") == "$sum  -" ]]; then
             echo "ok       $file"
-            here[$archive]=1
+            # That list can also be here alone, to ask for the approval.
+            if [[ $file == *.tar.gz* ]]; then here[$archive]=1; fi
         else
             echo "DAMAGED  $file"
             problems=1

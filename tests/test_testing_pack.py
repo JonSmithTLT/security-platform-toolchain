@@ -1,7 +1,9 @@
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,7 @@ def pack(tmp_path):
         (source / "file").write_bytes(content)
         target = testing_pack.DATA if name == "vulnerability-data" else f"other/{name}"
         testing_pack.save_folder(source, folder / f"{target}.tar.gz", 2000)
+    (folder / "needs-approval/FILES.sha256").write_text("list\n")
     testing_pack.checksums(folder)
     return folder
 
@@ -51,6 +54,8 @@ def test_an_intact_pack_passes_and_unpacks_to_the_same_bytes(pack, tmp_path):
 
 def test_an_archive_can_stay_behind(pack, tmp_path):
     (pack / f"{testing_pack.DATA}.tar.gz").unlink()
+    assert receive(pack, "check").returncode == 0
+    shutil.rmtree(pack / "needs-approval")
     checked = receive(pack, "check")
     assert checked.returncode == 0 and f"not here {testing_pack.DATA}" in checked.stdout
     unpacked = receive(pack, "unpack", tmp_path / "new")
@@ -78,6 +83,17 @@ def test_checksums_cannot_name_files_outside_the_pack(pack):
 def test_a_failed_command_leaves_no_archive_that_looks_whole(tmp_path):
     with pytest.raises(testing_pack.Problem):
         testing_pack.save(["false"], tmp_path / "images/one.tar.gz", 1000)
+
+
+def test_an_osv_folder_with_a_failed_download_is_refused(tmp_path):
+    (tmp_path / "ecosystems.selected.txt").write_text("PyPI\nRocky Linux\n")
+    for name in ("PyPI", "Rocky Linux"):
+        with pytest.raises(testing_pack.Problem, match=name):
+            testing_pack.check_osv(tmp_path)
+        (tmp_path / "osv-scanner" / name).mkdir(parents=True)
+        with zipfile.ZipFile(tmp_path / "osv-scanner" / name / "all.zip", "w") as archive:
+            archive.writestr("one.json", "{}")
+    testing_pack.check_osv(tmp_path)
 
 
 @pytest.mark.parametrize("text, value", [("5", 5), ("650M", 650 << 20), ("2G", 2 << 30)])
