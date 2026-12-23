@@ -476,15 +476,16 @@ def check_make_project(runner):
                                        "-e", f"CC={compiler}"], "build", "--", "bash", "-c",
                                 "rm -r obj compile_commands.json; mkdir obj; record-compile-commands sh -e run.sh")
         require_success(done, "the plain build at another path")
-        moved = {}
-        for job, code in (("analyze-source", 1), ("collect-coverage", 0)):
+        for job, reason in (("analyze-source", "names no file in /workspace"),
+                            ("collect-coverage", "3 sources were not found")):
             results = runner.project(f"plain-{name}-moved-{job}", DEVELOPER)
             done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
                                            "-v", f"{results}:/artifacts:Z", "-e", f"JOB_ID=moved-{job}"], job)
-            require(done.returncode == code, f"{job} of a moved project exited {done.returncode}: {done.stderr}")
-            moved[job] = json.loads(done.stdout.splitlines()[-1])
-        require("names no file in /workspace" in moved["analyze-source"]["message"], "wrong refusal of other paths")
-        require(moved["collect-coverage"]["coverage"] == coverage, "a moved project has other coverage")
+            report = json.loads(done.stdout.splitlines()[-1])
+            if job == "collect-coverage" and name == "gcc8":  # GCC 8.5 does not record where it ran.
+                require(done.returncode == 0 and report["coverage"] == coverage, "a moved project has other coverage")
+            else:
+                require(done.returncode == 1 and reason in report["message"], f"{job} accepted other paths: {report}")
         require((coverage["files"], coverage["lines_missed"], coverage["sources_not_found"]) == (3, 1, 0),
                 f"wrong coverage of the plain build: {coverage}")
 

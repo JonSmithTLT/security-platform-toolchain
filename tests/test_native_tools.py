@@ -58,22 +58,14 @@ def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
     def find(*compiled):
         records = [(root / gcda, directory and str(directory), name, {last: 1})
                    for directory, name, gcda, last in compiled]
-        old = native_tools._find_old_root(records, root)
-        found = [native_tools._find_covered_source(name, directory, gcda, root, old, max(lines))
+        found = [native_tools._find_covered_source(name, directory, gcda, root, max(lines))
                  for gcda, directory, name, lines in records]
         return [path and str(path.relative_to(root)) for path in found]
 
     # GCC 16 names the folder.
     assert find((root / "lib", "c.c", "obj/c.gcda", 1), (root / "lib", "gone.c", "obj/g.gcda", 1)) == ["lib/c.c", None]
-    # The project was built elsewhere, also in a folder that exists here.
-    (tmp_path / "old").mkdir()
-    for old in ("/old/project", str(tmp_path / "old"), "/old/lib"):
-        assert find((old, "c.c", "obj/c.gcda", 9), (f"{old}/lib", "c.c", "obj/l.gcda", 5),
-                    (f"{old}/tests", "c.c", "obj/t.gcda", 5), (f"{old}/src", "gone.c", "obj/g.gcda", 1)
-                    ) == ["c.c", "lib/c.c", "tests/c.c", None]
-    # Either the project or its folder was called lib.
-    assert find(("/old/lib", "c.c", "obj/c.gcda", 1)) == [None]
-    assert find(("/old/lib", "c.c", "obj/c.gcda", 9)) == ["c.c"]
+    # A project that moved, and a part of it that was built at the path of the whole.
+    assert find(("/elsewhere", "c.c", "lib/c.gcda", 1), (root, "c.c", "lib/c.gcda", 10)) == [None, None]
     # GCC 8, or -ffile-prefix-map: a separate object folder, a recursive make, and a build folder with ../ paths.
     for directory in (None, "."):
         assert find((directory, "src/c.c", "obj/c.gcda", 1), (directory, "c.c", "lib/c.gcda", 1),
@@ -104,6 +96,10 @@ def test_only_a_compile_database_of_this_project_is_used(tmp_path):
     # clang-tidy also reads these.
     assert find("\ufeff" + rows(tmp_path, "a.c")) == (".", "present")
     assert find(rows(tmp_path, "a.c")[:-1] + ",]") == (".", "present")
+    # Any other damage counts only when there is no better file.
+    assert find("<<<<<<< HEAD") == ("out", "present")
+    (tmp_path / "out/compile_commands.json").unlink()
+    assert find("<<<<<<< HEAD") == (".", "present")
 
 
 def test_a_compile_database_that_clang_tidy_cannot_read_fails(tmp_path, monkeypatch):
@@ -148,7 +144,7 @@ def test_a_folder_that_cannot_be_read_is_never_left_out_unseen(tmp_path, monkeyp
         summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
         assert summary["folders_not_read"] == 1 and f"cannot read {tmp_path / 'locked'}" in log.getvalue()
         absolute = str(tmp_path / "locked/a.h")
-        assert native_tools._find_covered_source(absolute, None, tmp_path / "a.gcda", tmp_path, None, 1) is None
+        assert native_tools._find_covered_source(absolute, None, tmp_path / "a.gcda", tmp_path, 1) is None
     finally:
         (tmp_path / "locked").chmod(0o700)
 
@@ -197,7 +193,7 @@ def test_collect_gcov_coverage_missing_gcda_errors(tmp_path):
 def test_collect_gcov_coverage_aggregates_and_writes_reports(tmp_path, monkeypatch):
     source_root = tmp_path / "src"
     source_root.mkdir()
-    (source_root / "sum.c").write_text("int sum(int a,int b){return a+b;}\n", encoding="utf-8")
+    (source_root / "sum.c").write_text("int sum(int a, int b) {\n    return a + b;\n}\n", encoding="utf-8")
     build_root = source_root / "build"
     build_root.mkdir()
     (build_root / "sum.gcda").write_bytes(GCC8_GCDA)

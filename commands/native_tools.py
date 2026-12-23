@@ -215,27 +215,31 @@ def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> tu
         candidates = [compile_db_dir / "compile_commands.json"]
     else:
         candidates = [source_root / "compile_commands.json", *sorted(source_root.rglob("compile_commands.json"))]
-    state = "missing"
+    state, unclear = "missing", None
     for path in candidates:
         if path.is_file() and not path.is_symlink():
             entries = _read_compile_commands(path)
             if entries is None:
-                if state != "other_paths":
-                    return path.parent, "present"
+                unclear = unclear or path.parent
             elif any(_is_below(source_root, path.parent, entry) for entry in entries):
                 return path.parent, "present"
             elif state != "other_paths":
                 state = "other_paths" if entries else "empty"
+    if unclear and state != "other_paths":
+        return unclear, "present"
     return None, state
 
 
 def _read_compile_commands(path: Path) -> list[dict] | None:
     """Read a compile database. None means that only clang-tidy can judge it: it accepts more than JSON."""
+    text = path.read_text(encoding="utf-8-sig", errors="surrogateescape")
     try:
-        text = path.read_text(encoding="utf-8-sig", errors="surrogateescape")
         entries = json.loads(text) if text.strip() else []
     except ValueError:
-        return None
+        try:  # A comma after the last entry is common in a file that a script joined.
+            entries = json.loads(re.sub(r",(\s*[\]}])", r"\1", text))
+        except ValueError:
+            return None
     if not isinstance(entries, list) or not all(isinstance(entry, dict) and isinstance(entry.get("file"), str)
                                                 for entry in entries):
         return None
@@ -435,39 +439,15 @@ def _may_have_line(path: Path, number: int) -> bool:
         return True
 
 
-def _find_old_root(records: list[tuple[Path, str | None, str, dict[int, int]]], root: Path) -> Path | None:
-    """Return the folder that was the project's root when it was compiled, or None when that is unclear.
-
-    Only GCC 9 and later record where they ran. The answer is the one folder that explains the most sources.
-    """
-    compiled = {(directory, name, max(lines)) for _, directory, name, lines in records
-                if directory and os.path.isabs(directory) and not os.path.isabs(name)}
-    if any(Path(directory).is_relative_to(root) and os.path.isfile(os.path.join(directory, name))
-           for directory, name, _ in compiled):
-        return root
-    explained: dict[Path, int] = {}
-    for directory, name, last_line in compiled:
-        for old in (Path(directory), *Path(directory).parents):
-            path = root / Path(directory).relative_to(old) / name
-            if os.path.isfile(path) and _may_have_line(path, last_line):
-                explained[old] = explained.get(old, 0) + 1
-    best = [old for old, count in explained.items() if count == max(explained.values())]
-    return best[0] if len(best) == 1 else None
-
-
-def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Path, old_root: Path | None,
-                         last_line: int) -> Path | None:
+def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Path, last_line: int) -> Path | None:
     """Find a source as the compiler named it. root is the resolved source root."""
+    # A file with too few lines is another one. Do not guess where a project was before it moved: a source
+    # that is not found shows in the report, and counts beside the wrong source do not.
     # os.path.isfile also says no for a path that this user may not read, such as one in /root.
-    if os.path.isabs(name):
-        return Path(name).resolve() if os.path.isfile(name) else None
-    if directory and os.path.isabs(directory):
-        if old_root is None or not Path(directory).is_relative_to(old_root):
-            return None
-        path = root / Path(directory).relative_to(old_root) / name
-        return path.resolve() if os.path.isfile(path) else None
+    if os.path.isabs(name) or directory and os.path.isabs(directory):
+        path = Path(directory or "/", name)
+        return path.resolve() if os.path.isfile(path) and _may_have_line(path, last_line) else None
     # GCC 8 does not record where it ran. Make usually runs it in the object's folder or in one above it.
-    # A file with too few lines is another one.
     for folder in gcda.resolve().parents:
         if not folder.is_relative_to(root):
             break
@@ -655,9 +635,8 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
     if failed_count > 0:
         raise CoverageMissingError(f"gcov failed for {failed_count} of {len(gcda_files)} .gcda files")
 
-    old_root = _find_old_root(records, resolved_root)
     for gcda, directory, name, line_map in records:
-        found = _find_covered_source(name, directory, gcda, resolved_root, old_root, max(line_map))
+        found = _find_covered_source(name, directory, gcda, resolved_root, max(line_map))
         if found is not None and not found.is_relative_to(resolved_root):
             continue
         rel_path = "" if found is None else found.relative_to(resolved_root).as_posix()

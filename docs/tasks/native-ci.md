@@ -356,16 +356,14 @@ They replace the retired Ubuntu images `c-cpp-analysis`, `coverage-tools` and
   Earlier images ran GCC 8.5's `gcov` on them, which only warned and could
   return incomplete data.
 - A source named by a relative path, as most Makefiles do, is looked up in the
-  folder where the compiler ran. If the project is now mounted at another
-  path, the job works out its old root from all sources together, and counts
-  none of them if two folders fit equally well. GCC 8.5 does not record that folder. Then the `.gcda` file's
-  folder is tried first and then each one above it. If two of
+  folder where the compiler ran. GCC 8.5 does not record that folder. Then the
+  `.gcda` file's folder is tried first and then each one above it. If two of
   them hold a file of that name, the nearest that is long enough counts.
-- Sources that are gone or were built at another path are left out. The report
-  counts them in `sources_not_found`, and `coverage.json` names them. It counts
-  folders without read permission in `folders_not_read`, and the log names them. For
-  `collect-coverage`, build with the project at `/workspace` or with relative
-  paths.
+- Sources that are not where the compiler found them are left out. The report
+  counts them in `sources_not_found`, and `coverage.json` names them. So for
+  `collect-coverage`, build with the project at `/workspace`, as a whole. It
+  counts folders without read permission in `folders_not_read`, and the log
+  names them.
 - With a toolset compiler, `--with-analysis` makes clang-tidy read that
   toolset's C++ headers. GCC 8.5 builds and `analyze-source` keep Clang's
   configured default, the GCC 15 headers.
