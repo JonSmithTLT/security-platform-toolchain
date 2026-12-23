@@ -132,8 +132,8 @@
           "properties": {
             "basis": {
               "type": "string",
-              "enum": ["in_flight", "silent", "later"],
-              "description": "in_flight: exactly one case was unanswered: it is the cause, or an earlier case is. silent: several were, and the first of them or the one before it is the likely cause. later: the traffic does not show the cause, so any case since the start can be it."
+              "enum": ["in_flight", "silent", "later", "by_time"],
+              "description": "by_time: the target lived; the cases are those that ran when its log line was written, or all of the start. in_flight: exactly one case was unanswered: it is the cause, or an earlier case is. silent: several were, and the first of them or the one before it is the likely cause. later: the traffic does not show the cause, so any case since the start can be it."
             },
             "first_case": { "type": "integer", "minimum": 0, "description": "The first case that can be the cause." },
             "last_case": { "type": "integer", "minimum": 0, "description": "The last case that the target got." },
@@ -142,6 +142,50 @@
             "answered": { "type": "boolean", "description": "The target had answered at least once since it started." },
             "exit_code": { "type": ["integer", "null"], "minimum": 0, "description": "null when the target still ran but no longer answered." },
             "start": { "type": "integer", "minimum": 1, "description": "Which start of the container it was. raw/target/ has what is known of it." }
+          }
+        },
+        "target_log": {
+          "type": "object",
+          "description": "Where a line of the target's log is that is a finding (rule target-log-NAME). Never its text.",
+          "required": ["name", "count", "file", "line"],
+          "properties": {
+            "name": { "type": "string" },
+            "count": { "type": "integer", "minimum": 1 },
+            "file": { "type": "string", "description": "Below results/protocol-fuzzing. Empty when the text was not kept." },
+            "line": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "target_log_at_end": {
+          "type": "array",
+          "description": "What the target's log said just before the target ended or stopped answering.",
+          "items": {
+            "type": "object",
+            "required": ["name", "count", "file", "line"],
+            "properties": {
+              "name": { "type": "string" },
+              "count": { "type": "integer", "minimum": 1 },
+              "file": { "type": "string" },
+              "line": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "target_threads": {
+          "type": "object",
+          "description": "Threads and processes of the target, as the lowest count of each interval. steady: before the change. lowest: the lowest count after it. at: seconds after the start.",
+          "required": ["steady", "lowest", "at"],
+          "properties": {
+            "steady": { "type": "integer", "minimum": 0 },
+            "lowest": { "type": "integer", "minimum": 0 },
+            "at": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "target_threads_at_end": {
+          "type": "object",
+          "description": "The same for a target that no longer answered: the highest and the last of these lowest counts.",
+          "required": ["steady", "last"],
+          "properties": {
+            "steady": { "type": "integer", "minimum": 0 },
+            "last": { "type": "integer", "minimum": 0 }
           }
         },
         "carried_from": {

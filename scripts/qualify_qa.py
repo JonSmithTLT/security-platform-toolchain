@@ -167,6 +167,15 @@ import threading
 import time
 
 LOCK = threading.Lock()
+WORKERS = []
+
+
+def say(text):
+    if os.environ.get("MODE") == "file":
+        with open("/tmp/srv.log", "a") as file:
+            file.write(text + "\\n")
+    else:
+        print(text, flush=True)
 
 
 def serve(conn):
@@ -183,6 +192,18 @@ def serve(conn):
                     time.sleep(3600)
                 if line.startswith(b"MUTE"):
                     continue
+                if line.startswith(b"LOCK"):
+                    say("srv: pthread_mutex_lock: Resource deadlock avoided")
+                if line.startswith(b"NOISE"):
+                    print(("x" * 99 + "\\n") * 100000, flush=True)
+                if line.startswith(b"ASSERT"):
+                    say("srv: serve: Assertion `length < 99' failed.")
+                    os.abort()
+                if line.startswith(b"ROTATE"):
+                    os.rename("/tmp/srv.log", "/tmp/srv.log.1")
+                    say("log was rotated")
+                if line.startswith(b"WORKER") and WORKERS:
+                    os.kill(WORKERS.pop(), signal.SIGSEGV)
             conn.sendall(b"OK\\r\\n")
 
 
@@ -192,6 +213,12 @@ def main():
         sys.exit("bad configuration")
     if mode == "slow":
         time.sleep(3)
+    if mode == "worker":
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # a worker that is gone leaves no zombie
+        worker = os.fork()
+        if not worker:
+            signal.pause()
+        WORKERS.append(worker)
     signal.signal(signal.SIGTERM, signal.SIG_IGN if mode == "deaf" else lambda *_: os.abort() if mode == "clumsy" else os._exit(0))
     if os.path.isdir("/data"):
         with open("/data/starts", "a") as file:
@@ -226,7 +253,9 @@ def _protocol_findings(out: Path, record: dict) -> list[dict]:
             f"for {len(findings)} findings")
     # No finding limit is reached here, so the occurrences account for every failed check. The findings of an
     # earlier job that was killed are listed too, but they are not in this job's counts.
-    counted = sum(f["occurrences"] for f in findings if f["rule_id"] != "target-unreachable" and "carried_from" not in f)
+    # A sign of damage in a target that lives failed no check.
+    counted = sum(f["occurrences"] for f in findings if f["rule_id"] != "target-unreachable" and "carried_from" not in f
+                  and not f["rule_id"].startswith(("target-log-", "target-threads-")))
     require(counted == record["failed_check_count"] >= record["failure_count"],
             f"{out.name}: findings count {counted} failed checks, the record {record['failed_check_count']}")
     sarif = json.loads((base / "normalized" / record["sarif_file"]).read_bytes())
@@ -1947,6 +1976,10 @@ def qualify_protocol_target(image: str, work: Path, out_root: Path, summary: dic
 
 
 def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> None:
+    # For step 35, which takes longest: a target whose worker process dies after more than a minute.
+    worker = jobs.start("protocol-target-worker", jobs.campaign("worker", [["PING"] * 150 + ["WORKER"] + ["PING"] * 150], pause=0.5),
+                        "--timeout", "240", line=jobs.line("-e", "MODE=worker"))
+
     # 32. The target crashes 30 times. The campaign goes on each time, and the records have the cause. With docker run,
     # then with Compose, whose service also has a named volume and is never started on its own.
     crash = jobs.campaign("crash", [["PING", "ABORT", "PONG"]] * 30)
@@ -2024,6 +2057,34 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
     report, target, _ = ended["proc"]
     require(report["error_code"] == "TARGET_REFUSED" and "/host" in report["message"] and target["starts"] == 0, f"/proc: {report['message']}")
 
+    # Damage that the target survives, and an assertion that ends it after 10 MB of output, are read from its log.
+    signals = {
+        "lock": jobs.start("protocol-target-lock", jobs.campaign("lock", [["PING", "LOCK", "PING"]])),
+        "assert": jobs.start("protocol-target-assert", jobs.campaign("assert", [["PING", "NOISE", "ASSERT", "PING"]])),
+        # The file is read every few seconds: the first line has to be read before the file is rotated.
+        "file": jobs.start("protocol-target-file", jobs.campaign("file", [["PING", "LOCK"] + ["PING"] * 40 + ["ROTATE", "LOCK", "PING"]], pause=0.5),
+                           "--target-log-file", "/tmp/srv.log", line=jobs.line("-e", "MODE=file")),
+    }
+    for name, started in signals.items():
+        report, target, findings = jobs.end(started)
+        facts, (finding,) = target["signals"], findings
+        found = finding if name != "assert" else {**finding, "target_log": finding["target_log_at_end"][0]}
+        marked = (started[1] / "results/protocol-fuzzing" / found["target_log"]["file"]).read_text(encoding="utf-8").splitlines()
+        line = marked[found["target_log"]["line"] - 1]
+        first, last = finding["attribution"]["first_case"], finding["attribution"]["last_case"]
+        if name == "assert":
+            require((finding["rule_id"], finding["attribution"]["basis"], first) == ("target-died-sigabrt", "in_flight", 3)
+                    and line == "srv: serve: Assertion `length < 99' failed." and facts["lines"] == {"assertion-failed": {"at_end": 1}}
+                    and facts["sources"]["output"]["bytes"] > 10_000_000 and target["starts"] == 2, f"assert: {finding}, {facts}")
+        else:
+            count = 1 if name == "lock" else 2
+            require((finding["rule_id"], finding["attribution"]["basis"]) == ("target-log-lock-error", "by_time") and first <= 2 <= last
+                    and line == "srv: pthread_mutex_lock: Resource deadlock avoided" and facts["lines"] == {"lock-error": {"counted": count}}
+                    and report["campaign"]["failure_count"] == 0 and target["starts"] == 1, f"{name}: {finding}, {facts}")
+        require(all(source["unread"] == "" and source["gaps"] == (kind == "file") for kind, source in facts["sources"].items())
+                and set(facts["sources"]) == ({"output", "file"} if name == "file" else {"output"})
+                and facts["threads"]["unread"] == "" and facts["threads"]["highest"] >= 2, f"{name}: {facts}")
+
     # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at
     # once. It reports what the first had found, lets the second's fuzzer write its report, and removes what the second
     # left, but nothing of the live one, and not a copy that a person made of the second's target.
@@ -2068,7 +2129,13 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
     report, target, findings = jobs.end(live)
     require(report["campaign"]["cancelled"] and target["starts"] == 1 and target["ends"] == {} and findings == [], f"live job: {target}")
 
-    # 35. The options that SPT knows are Docker's. A name that only this Docker has is refused, so it is only listed.
+    # 35. The target went on without its worker, and only the number of its processes says so.
+    report, target, findings = jobs.end(worker)
+    require([finding["rule_id"] for finding in findings] == ["target-threads-gone"] and report["campaign"]["failure_count"] == 0
+            and findings[0]["target_threads"]["steady"] == findings[0]["target_threads"]["lowest"] + 1 and target["starts"] == 1,
+            f"worker: {findings}, {target}")
+
+    # 36. The options that SPT knows are Docker's. A name that only this Docker has is refused, so it is only listed.
     sys.path.insert(0, str(ROOT / "commands"))
     import qa_protocol_target_line as target_line  # noqa: PLC0415
 

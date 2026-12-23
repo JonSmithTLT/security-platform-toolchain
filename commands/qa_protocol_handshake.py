@@ -6,8 +6,11 @@
         target.json           what the target does now (read_state)
         starts.jsonl          one line for each start and each end of the target
         log-000003.txt        the end of the output of start 3
+        signals.jsonl         one line for each start that has marked lines, gaps or enough thread samples
+        log-000003-marked.txt the marked lines of start 3
       fuzzer/                 only the fuzzer writes here
         request.json          its newest request (read_request)
+        case-times.txt        about once a second, which case runs (qa_protocol_findings.case_times)
 
 A target starts only when the fuzzer asks for it, so no target gets traffic that the fuzzer cannot place. Each request
 has a higher number than the one before, and target.json names the last one that is answered. JSON files are written
@@ -26,13 +29,16 @@ import qa_tools
 from qa_protocol_record import open_regular
 
 # Raise it with every change that the other side must know of: both sides must come from the same SPT.
-VERSION = 1
+VERSION = 2
 RUNNER_DIR, FUZZER_DIR = "runner", "fuzzer"
 LOCK_NAME, STATE_NAME, STARTS_NAME, REQUEST_NAME = "lock", "target.json", "starts.jsonl", "request.json"
+SIGNALS_NAME, TIMES_NAME = "signals.jsonl", "case-times.txt"
 MAX_REQUEST_BYTES = 4096
+MAX_LINES_BYTES = 1 << 30
 MAX_STATE_BYTES = 1 << 20
 
-WANTS = ("reset", "stop")
+# look: read the log file of the target now, which is ready and gets its first case next.
+WANTS = ("reset", "stop", "look")
 WHY = ("first_start", "start_failed", "target_died", "not_answering", "schedule", "session_ended")
 # failed: the host command can start no more targets, and error says why.
 STATES = ("waiting", "running", "exited", "stopped", "failed")
@@ -42,6 +48,26 @@ START_STATES = ("clean", "unknown")
 
 def log_name(start: int) -> str:
     return f"log-{start:06d}.txt"
+
+
+def read_text(path: Path) -> str:
+    """A file of lines that the other side wrote, empty when it does not exist."""
+    try:
+        with os.fdopen(open_regular(path), "rb") as handle:
+            data = handle.read(MAX_LINES_BYTES + 1)
+    except FileNotFoundError:
+        return ""
+    if len(data) > MAX_LINES_BYTES:
+        raise ValueError(f"{path.name} is longer than {MAX_LINES_BYTES} bytes")
+    return data.decode("utf-8")
+
+
+def read_lines(path: Path) -> list[dict[str, Any]]:
+    """The JSON objects of a file with one on each line. A last line that a kill cut short is left out."""
+    found = [json.loads(line) for line in read_text(path).split("\n")[:-1]]
+    if not all(isinstance(item, dict) for item in found):
+        raise ValueError(f"{path.name} is malformed")
+    return found
 
 
 def _load(path: Path, limit: int) -> dict[str, Any]:
@@ -93,7 +119,8 @@ def read_state(path: Path) -> dict[str, Any]:
             and (end is None or (isinstance(end, dict) and _count(end.get("start"), 1) and _count(end.get("exit_code"))
                                  and all(isinstance(end.get(name), bool) for name in ("oom", "by_itself"))))
             and isinstance(settings, dict) and container.get("start_state") in START_STATES
-            and all(isinstance(container.get(name), str) for name in ("image_id", "options_sha256"))
+            and all(isinstance(container.get(name), str) for name in ("image_id", "options_sha256", "signals_sha256"))
+            and isinstance(container.get("signals"), dict) and _count(container["signals"].get("log_lines"))
             and (settings.get("reset_seconds", "") is None or _count(settings["reset_seconds"]))
             and _count(settings.get("ready_seconds"), 1)
             and all(_count(settings.get(name)) for name in ("stop_seconds", "silence_seconds"))):

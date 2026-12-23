@@ -1559,7 +1559,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             }
             if container is not None:
                 facts = container.state()["container"]
-                identity.update(target_image=facts["image_id"], target_options=facts["options_sha256"])
+                identity.update(target_image=facts["image_id"], target_options=facts["options_sha256"],
+                                target_signals=facts["signals_sha256"])
             state = qa_protocol_record.CampaignState(
                 state_dir=args.state_dir.resolve() if args.state_dir is not None else None, work_dir=boofuzz_out,
                 artifact_dir=raw_dir / qa_protocol_record.SEGMENTS_NAME, recording=args.record == "on",
@@ -1788,9 +1789,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             target_unreachable = counts["target_lost"] is not None
             known_failures, newly_dropped = qa_protocol_findings.merged_known_keys(known_failures, failure_groups)
             known_dropped = state.doc["known_failures_dropped"] + newly_dropped
+            signals = container.read_signals(state.doc.get("log_words", {}), last_case_index) if container is not None else None
+            signal_findings = signals.findings(args.protocol) if signals is not None else []
             # Saved before the reports are written: a job that is killed there has not reported its failures.
             state.ended(
-                stop_reason, counts, run_count=state.doc["run_count"] + 1, last_job_id=args.job_id,
+                stop_reason, counts, **({"log_words": signals.words} if signals is not None else {}),
+                run_count=state.doc["run_count"] + 1, last_job_id=args.job_id,
                 # A later --resume of an exhausted campaign ends at once, as completed.
                 exhausted=exhausted,
                 # A later job counts its cases with several changed fields under these.
@@ -1806,6 +1810,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 *_campaign_findings(counts, args.protocol, f"{args.host}:{port}"),
                 *qa_protocol_findings.carried_findings(state.carried, args.protocol),
             ]
+            if signals is not None:
+                signal_findings = [*signals.explain_ends(args.protocol, findings), *signal_findings]
+            findings += signal_findings
             tool_result.update(summary=writer["summarize"](findings), findings=findings)
             recording = _recording_record(state, recorded, copied)
             carried_over = _carried_over(state.carried)

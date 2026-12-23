@@ -192,6 +192,50 @@
         "reset_seconds_total": { "type": "number", "minimum": 0, "description": "What the host command needed for all resets. The time until the port answers is not in it." },
         "reset_seconds_max": { "type": "number", "minimum": 0 },
         "logs_not_kept": { "type": "integer", "minimum": 0, "description": "Ends past the first 200, whose output was not kept." },
+        "signals_sha256": { "type": "string", "description": "Of what SPT looks for in the target's log and threads. A resume needs the same." },
+        "signals": {
+          "type": "object",
+          "description": "What was read of the target's log and of its thread count.",
+          "properties": {
+            "off": { "type": "array", "items": { "type": "string" } },
+            "file": { "type": "boolean", "description": "Whether SPT also read a log file (--target-log-file)." },
+            "log_lines": { "type": "integer", "minimum": 0, "description": "Lines with a text that SPT looks for, in all starts that have ended." },
+            "lines": {
+              "type": "object",
+              "description": "The same by name and by what became of them. Only counted lines are a finding. Missing after an error.",
+              "additionalProperties": {
+                "type": "object",
+                "propertyNames": { "enum": ["counted", "routine", "before_first_case", "at_end", "after_stop"] },
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "sources": {
+              "type": "object",
+              "propertyNames": { "enum": ["output", "file"] },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "bytes": { "type": "integer", "minimum": 0 },
+                  "starts_read": { "type": "integer", "minimum": 0 },
+                  "starts_unread": { "type": "integer", "minimum": 0 },
+                  "unread": { "type": "string", "description": "Why the first of these starts could not be read." },
+                  "gaps": { "type": "integer", "minimum": 0, "description": "Times when lines can be missing. raw/target/signals.jsonl says when." },
+                  "fast_seconds": { "type": "integer", "minimum": 0, "description": "Seconds with so much output that the engine can have rotated a part away unread." }
+                }
+              }
+            },
+            "threads": {
+              "type": ["object", "null"],
+              "properties": {
+                "starts_read": { "type": "integer", "minimum": 0 },
+                "starts_unread": { "type": "integer", "minimum": 0 },
+                "unread": { "type": "string" },
+                "lowest": { "type": ["integer", "null"], "minimum": 0 },
+                "highest": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        },
         "core_dumps": {
           "type": "object",
           "properties": {
