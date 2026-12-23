@@ -1,7 +1,7 @@
 """Stdlib-only QA helpers for Rocky Linux 8 native fuzzing, triage, replay, and fixtures.
 
-Consolidates legacy IDs 25 (fuzzing), 27 (crash-triage), 28 (replay-runner), and
-29 (corpus-tools) into reusable Python 3.11 stdlib routines with strict symlink,
+Covers the work of images 25 (fuzzing) and the retired 27 (crash-triage), 28 (replay-runner) and
+29 (corpus-tools) with reusable Python 3.11 stdlib routines with strict symlink,
 path, environment, timeout, and output-size guardrails.
 """
 

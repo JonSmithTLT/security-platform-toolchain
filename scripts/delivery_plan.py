@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MAKE_IMAGES = tuple("""
     base python-wheelhouse-py312 frontend-node-toolchain python-runtime
     c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing
-    crash-triage replay-runner sbom osv-scanner secrets image-scanner yara
-    ghidra-base ghidra-exporter ghidra-mcp semgrep codeql corpus-tools symbolic
+    sbom osv-scanner secrets image-scanner yara
+    ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
 ALTERNATES = (
