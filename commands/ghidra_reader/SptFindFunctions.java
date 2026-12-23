@@ -100,7 +100,14 @@ public class SptFindFunctions extends GhidraScript {
     /** Whether a function starts here: nothing runs or jumps into it, and something has its address. */
     boolean starts(Address address) {
         Instruction instruction = currentProgram.getListing().getInstructionAt(address);
-        if (instruction == null || instruction.getFallFrom() != null) {
+        if (instruction == null) {
+            return false;
+        }
+        Address before = instruction.getFallFrom();
+        // After a call that does not return, only the filling runs into the next function.
+        boolean filled = before != null
+                && currentProgram.getListing().getInstructionAt(before).getMnemonicString().startsWith("NOP");
+        if (before != null && !filled) {
             return false;
         }
         MemoryBlock own = currentProgram.getMemory().getBlock(address);
@@ -137,6 +144,6 @@ public class SptFindFunctions extends GhidraScript {
                     || block.isWrite();
         }
         // The table lists such a part too, but nothing else has its address.
-        return listed ? !jumped || named : !whole && used && !jumped && !chosen;
+        return listed ? !jumped || named : !whole && used && !filled && !jumped && !chosen;
     }
 }

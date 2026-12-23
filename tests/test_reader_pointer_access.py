@@ -151,6 +151,15 @@ def test_a_value_through_three_calls_is_certain():
     assert (row["offset"], row["possible"], row["others"]) == (8, False, False)
 
 
+def test_unions_in_unions_without_a_field_take_no_time():
+    records = {"/u0": (8, [{"name": None, "offset": 0, "size": 8, "type": {"path": "/int"}}])}
+    for depth in range(1, 45):
+        records[f"/u{depth}"] = 8, [{"name": name, "offset": 0, "size": 8, "type": {"path": f"/u{depth - 1}"}}
+                                    for name in "ab"]
+    types = pointer_access._Types(records)
+    assert not list(types.members("/u44", 0, 8)) and types.looked <= pointer_access.MAX_LOOKED + 45
+
+
 def test_types_that_no_compiler_makes_are_left_out():
     def struct(inner, count=""):
         return 8, [{"name": "x", "offset": 0, "size": 8, "type": {"path": inner + count}}]
@@ -231,6 +240,8 @@ def test_a_copy_over_many_elements_gets_a_few_rows_and_one_for_the_rest(traps):
              ("queue->head->value", "read", False)}),
     ("in_first", {("arrays->names[4]", "read", True), ("arrays->before[*]", "read", True)}),
     ("in_second", {("arrays->before[3]", "read", True), ("arrays->list[*]", "read", True)}),
+    ("far_before", {("arrays->before[1]", "read", True), ("arrays->list[*]", "read", True)}),
+    ("in_table", {("tables->used", "read", True), ("tables->cells[*]", "read", True)}),
     ("third_item", {("items[2].count", "read", True)}),
     ("set_either", {("either->count", "write", True)}),
 ])
@@ -246,12 +257,15 @@ def test_a_global_that_a_pointer_can_have_is_only_possible():
     assert row["possible"] and row["others"]
 
 
-@pytest.mark.parametrize("name,size", [("traps.jsonl", 8), ("traps-32.jsonl", 4)])
-def test_a_place_before_the_pointer_has_a_negative_offset(name, size):
+@pytest.mark.parametrize("name,size,more", [
+    ("traps.jsonl", 8, set()),
+    # Without types nothing says that this one means the first member.
+    ("traps-32.jsonl", 4, {(-8, "read", (4,), False)})])
+def test_a_place_before_the_pointer_has_a_negative_offset(name, size, more):
     rows = join(load(name), pointer_size=size)
     before = {(row["offset"], row["access_kind"], tuple(row["steps"]), row["possible"]) for row in rows
               if row["offset"] < 0 and not row["others"]}
-    assert before == {(-4, "write", (), False), (-4, "read", (8,), False)}
+    assert before == {(-4, "write", (), False), (-4, "read", (8,), False)} | more
     assert all(abs(row["offset"]) < 1 << 21 for row in rows)
 
 

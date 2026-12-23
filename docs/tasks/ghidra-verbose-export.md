@@ -163,6 +163,9 @@ or with one that leaves most functions out, it also takes code whose address
 is in an instruction or in writable data. A function that only a read-only
 table has is then still missing.
 
+Code that Ghidra took for a part of another function stays there. That can
+happen after a call that does not return, and it can be `main`.
+
 If the search fails, `derived_errors` in the manifest has `found_by_reader`.
 With `--no-analysis` nothing is added. A saved program of a Ghidra Server
 gets them too, but only in the export: the server is only read.
@@ -317,7 +320,7 @@ jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and
 - Code that takes the struct for an array, as in `((int *)device)[i]`, or
   that clears it in a loop, has a `possible` row for each field that it can
   reach. `note` says so.
-- For `list[i - 1]` the compiler counts from the member before the list.
+- For `list[i - 1]`, up to `list[i - 8]`, the compiler counts from the member before the list.
   Then that member and the list both have a `possible` row.
 - An offset after the end of a struct is named as a later element, such as
   `items[2].count`, and is `possible`.

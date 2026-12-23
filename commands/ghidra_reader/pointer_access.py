@@ -21,6 +21,10 @@ MAX_DEPTH = 4
 MAX_TARGETS = 64
 # A pointer that goes through memory byte by byte from more offsets than this can be anywhere in it.
 MAX_PLACES = 4
+# How far before a list an index can start, in elements, as in list[i - 3].
+MAX_BEFORE = 8
+# The most members that are looked at for one use.
+MAX_LOOKED = 20_000
 # The most levels of structs in structs.
 MAX_NESTING = 50
 # More bytes than any program has.
@@ -34,7 +38,7 @@ _LOOP = "A loop starts here. It can go on to every field after this one."
 _INDEX = "An index counts from here. It can choose every field after this one."
 _BEFORE = "An index counts from here. It can mean this field, or the array after it."
 _LATER = "This is after the end of the struct. It can be a later element, or other data."
-_ARRAY = re.compile(r"^(.*?)((?:\[\d{1,15}\])+)$")
+_ARRAY = re.compile(r"^(.*?)((?:\[\d{1,15}\]){1,8})$")
 
 
 @dataclass(frozen=True, order=True)
@@ -95,11 +99,13 @@ class _Behind:
             if memory.get("open_result"):
                 self.others.add(("result", entry))
         used_by: dict[tuple, set] = defaultdict(set)
+        self._settled = False
         self._follow(edges, used_by, range(len(edges)))
         # A value that nothing was found for is something else. Say so only now, when all have been looked at.
         empty = [node for node in used_by if not self.values.get(node) and node not in self.others]
         self.others.update(empty)
-        self._follow(edges, used_by, sorted({index for node in empty for index in used_by[node]}))
+        self._settled = True
+        self._follow(edges, used_by, range(len(edges)))
 
     def _follow(self, edges: list, used_by: dict, first) -> None:
         """Bring the values along the edges until nothing changes."""
@@ -215,7 +221,7 @@ class _Behind:
                 result.others = True
             else:
                 result.values.add(_Value(struct, 0))
-        if not addresses and not inner.values or addresses and others or inner.values and inner.others:
+        if self._settled and not addresses and not inner.values or addresses and others or inner.values and inner.others:
             result.others = True
         return result
 
@@ -235,6 +241,8 @@ class _Types:
             for kind in ready:
                 self.records[kind] = waiting.pop(kind)
         self._overlaps: dict[str, set[int]] = {}
+        # How many members were looked at for one use. Unions in unions could otherwise take forever.
+        self.looked = 0
 
     def known(self, kind: str) -> bool:
         return kind in self.records
@@ -288,7 +296,10 @@ class _Types:
         Code that takes the struct for an array of numbers can use every member from here on.
         """
         size, members = self.records.get(kind, (0, []))
-        if not steps or not 0 <= offset < size or size in steps:
+        # An index over these structs themselves only chooses which one.
+        steps, base = tuple(step for step in steps if step != size), offset - offset % size if size in steps else 0
+        offset -= base
+        if not steps or not 0 <= offset < size:
             return None
         begin, inner = 0, kind
         while inner is not None:
@@ -307,9 +318,9 @@ class _Types:
                 if set(sizes) & set(steps):
                     return None
                 if any(not step % sizes[-1] for step in steps):
-                    return offset, begin + length
+                    return base + offset, base + begin + length
                 break
-        return offset, size
+        return base + offset, base + size
 
     def after(self, kind: str | None, offset: int, steps: tuple) -> int | None:
         """Return the first place in an array that starts after the offset, if an index can mean that array.
@@ -317,9 +328,11 @@ class _Types:
         For list[i - 1] the sum starts before the list, in the member before it.
         """
         size = self.records.get(kind, (0, []))[0]
-        if not size or size in steps:
+        if not size:
             return None
-        for step in sorted(steps):
+        base = offset - offset % size if size in steps else 0
+        offset -= base
+        for step, turn in sorted((turn * step, step) for step in steps if step != size for turn in range(1, MAX_BEFORE + 1)):
             place, begin, inner = offset + step, 0, kind
             while inner is not None and place >= 0:
                 member = next((one for one in self.records.get(inner, (0, []))[1]
@@ -331,8 +344,8 @@ class _Types:
                 if array:
                     for count in map(int, re.findall(r"\d+", array[2])):
                         length //= max(1, count)
-                        if length == step and begin > offset:
-                            return place
+                        if length == turn and begin > offset:
+                            return base + place
                     inner, begin = array[1], begin + (place - begin) // max(1, length) * max(1, length)
         return None
 
@@ -364,6 +377,9 @@ class _Types:
             start, last = member["offset"], member["offset"] + member["size"]
             if not member["name"] or last <= begin or start >= end:
                 continue
+            self.looked += 1
+            if self.looked > MAX_LOOKED:
+                return
             first, stop = max(begin, start), min(end, last)
             shared = index in self._shared(kind)
             if member.get("bitfield"):
@@ -446,19 +462,22 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
         for value in sorted(result.values):
             pointer, struct, text, _ = ways.get(value.struct) or ways.setdefault(
                 value.struct, _way(join, types, value.struct))
+            types.looked = 0
             # Only the start of an address counts, not how far it is used.
             far, steps, about = 1 if kind == "addr" else width, value.steps, note
             span = types.reach(struct, value.offset, steps) if kind != "addr" else None
             if span and item.get("loop"):
                 far, steps, about = min(types.records[struct][0] - value.offset, far_at_most or MAX_WIDTH), (), _LOOP
             elif span:
-                far, steps, about = span[1] - value.offset, (), _INDEX
+                far, about = span[1] - value.offset, _INDEX
+                steps = value.steps if types.records[struct][0] in value.steps else ()
             # A loop starts at a known element.
             known = item.get("exact") or item.get("loop") and len(value.steps) < 2
             beside = types.after(struct, value.offset, value.steps) if value.steps and not known else None
             if beside is not None:
                 about, fields = _BEFORE, [
-                    *types.members(struct, value.offset, 1 if kind == "addr" else width),
+                    *islice(types.members(struct, value.offset, 1 if kind == "addr" else width, value.steps if
+                                          types.records[struct][0] in value.steps else ()), MAX_FIELDS),
                     *islice(types.members(struct, beside, 1 if kind == "addr" else width, value.steps), MAX_FIELDS)]
             else:
                 fields = list(islice(types.members(struct, value.offset, far, steps), MAX_FIELDS + 1))
