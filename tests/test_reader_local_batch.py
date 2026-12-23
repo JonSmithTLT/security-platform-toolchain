@@ -71,7 +71,7 @@ def fake_headless(tmp_path, monkeypatch):
         for entry in script_path.iterdir():
             if entry.is_file():
                 state.staged_scripts[entry.name] = entry.read_bytes()
-        report = Path(command[command.index("-postScript") + 2])
+        report = Path(command[command.index(batch.SCRIPT.name) + 1])
         if state.record is not None:
             report.write_bytes(state.record)
         return state.child
@@ -92,6 +92,8 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     command, _ = fake_headless.calls[0]
     assert "-noanalysis" not in command
     assert "-deleteProject" in command
+    scripts = [command[index + 1] for index, word in enumerate(command) if word == "-postScript"]
+    assert scripts == ["SptFindFunctions.java", batch.SCRIPT.name]
     assert command[command.index("-analysisTimeoutPerFile") + 1] == "300"
     assert command[command.index("-max-cpu") + 1] == "2"
 

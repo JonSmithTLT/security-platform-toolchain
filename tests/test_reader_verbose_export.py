@@ -32,6 +32,7 @@ FUNCTION = {
     "address": "00401000", "entry": "00401000", "qualified_name": "main", "namespace": "Global",
     "is_external": False, "is_thunk": False, "is_inline": False, "no_return": False, "has_varargs": False,
     "custom_storage": False, "signature": "int main(void)", "signature_source": "IMPORTED",
+    "cyclomatic_complexity": 1,
     "calling_convention": "__stdcall", "return_type": {"name": "int", "path": "/int", "size": 4},
     "body": [{"start": "00401000", "end": "00401018"}], "body_size": 25,
     "parameters": [{"ordinal": 0, "name": "argc", "type": {"name": "int", "path": "/int", "size": 4},
@@ -54,6 +55,9 @@ FUNCTION = {
     "constants": [{"hex": "0x14", "signed": 20, "count": 1}],
     "callers": [{"call_site": "00400478", "function": "00400450", "name": "_start"}],
     "decompiled": {"c": "int main(void)\n{\n  return 0;\n}\n", "signature": "int main(void);", "error": None},
+    "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
+        {"instruction": "00401010", "base": {"kind": "global"}, "offset": 0x404000, "width": 4, "kind": "read",
+         "steps": [], "anchor": 0x404000, "loop": False, "certain": True, "others": False}]},
 }
 DATA_TYPE = {
     "format": ve.FORMAT, "kind": "data_type", "id": "data_type:/demo/point", "name": "point", "status": "complete",
@@ -71,8 +75,30 @@ STRING = {
 }
 
 
+GLOBAL = {
+    **STRING, "address": "00404000", "label": "counter", "length": 4, "value": "7h",
+    "data_type": {"name": "int", "path": "/int", "size": 4}, "references": [], "namespace": "Global",
+    "length_from": "data", "inside": None, "typed": True, "leaf_count": 1, "chunk_ids": ["global_fields:00404000+0-4"],
+    "block": {"name": ".data", "initialized": True, "write": True, "execute": False}, "fields_left_out": None,
+    "structs": [], "long_arrays": [], "bytes_sha256": "a" * 64,
+}
+GLOBAL_FIELDS = {
+    "format": ve.FORMAT, "status": "complete", "global": "global:00404000", "address": "00404000",
+    "range": {"start": 0, "end": 4}, "typed": True, "references": [],
+    "rows": [{"key": "00404000+0x0/4", "offset": 0, "length": 4, "bit_offset": None, "bit_size": None,
+              "views": [{"path": "", "type": "/int", "type_class": "s32", "value": 7}]}],
+}
+
+
+MEMORY = {
+    "format": ve.FORMAT, "status": "complete", "address": "00404000", "block": ".data", "length": 4,
+    "bytes_hex": "07000000",
+}
+
+
 def record(kind, index):
-    template = {"function": FUNCTION, "data_type": DATA_TYPE, "string": STRING, "global": STRING}[kind]
+    template = {"function": FUNCTION, "data_type": DATA_TYPE, "string": STRING, "global": GLOBAL, "memory": MEMORY,
+                "global_fields": GLOBAL_FIELDS}[kind]
     item = copy.deepcopy(template)
     item["kind"] = kind
     item["id"] = f"{kind}:{index:08x}"
@@ -113,6 +139,7 @@ class FakeScript:
         self.undecompiled = set()
         self.crash_after = None
         self.torn = False
+        self.finder_ends = True
         self.stop_at = None
         self.fingerprint_salt = ""
         self.analysis_crash = False
@@ -255,6 +282,8 @@ class FakeScript:
                     since = 0
             checkpoint(kinds[k + 1] if k + 1 < len(kinds) else None, 0, "running")
         checkpoint(None, 0, "complete")
+        if self.finder_ends and ve.local_batch.FIND_SCRIPT.name in command:
+            Path(command[command.index(ve.local_batch.FIND_SCRIPT.name) + 1]).write_text("2\n")
         status.write_text("complete\n")
 
 
@@ -279,7 +308,7 @@ def env(tmp_path, monkeypatch):
     for var in ("GHIDRA_SERVER_HOST", "SPT_GHIDRA_CONFIG", "SPT_GHIDRA_SERVER_CONFIG"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(runtime, "build_id", lambda: BUILD)
-    script = FakeScript({"data_type": 3, "string": 4, "function": 7, "global": 2})
+    script = FakeScript({"memory": 2, "data_type": 3, "string": 4, "function": 7, "global": 2, "global_fields": 2})
     commands, environments = [], []
 
     def popen(command, **options):
@@ -332,7 +361,8 @@ def snapshot(root):
 
 
 def test_kinds_filter_keeps_a_fixed_order():
-    assert ve.parse_kinds("all") == ("data_type", "string", "global", "function")
+    assert ve.parse_kinds("all") == ("memory", "data_type", "string", "global", "global_fields", "function")
+    assert ve.parse_kinds("globals") == ("global", "global_fields")
     assert ve.parse_kinds("functions") == ("function",)
     assert ve.parse_kinds("functions,strings") == ve.parse_kinds("strings, functions") == ("string", "function")
     for bad in ("", "functions,", "structs", "all,functions"):
@@ -409,7 +439,9 @@ def test_uninterrupted_export_writes_a_valid_manifest(env):
     assert analysis[1] == export[1] == str(root / "project") and "-import" in analysis
     assert export[export.index("-process") + 1] == "sample"
     for command in env.commands:
-        assert command[command.index("-postScript") + 1] == "SptVerboseExport.java"
+        scripts = [command[index + 1] for index, word in enumerate(command) if word == "-postScript"]
+        # The second launch first adds the functions that Ghidra left out.
+        assert scripts == ["SptFindFunctions.java"] * ("-process" in command) + ["SptVerboseExport.java"]
     assert not (root / "project").exists()
     heartbeat = beat(root)
     assert heartbeat["format"] == ve.HEARTBEAT_FORMAT and heartbeat["phase"] == "finished"
@@ -439,9 +471,9 @@ def test_kill_and_resume_gives_the_same_records(env, crash_after, torn):
 
 
 def test_resume_truncates_records_written_after_the_checkpoint(env):
-    # Data types 3, strings 4 and globals 2 come first. The kill lands on the fourth function,
+    # Memory 2, data types 3, strings 4, globals 2 and their fields 2 come first. The kill lands on the fourth function,
     # two records after the last checkpoint, and leaves half a record behind.
-    env.script.crash_after, env.script.torn = 13, True
+    env.script.crash_after, env.script.torn = 17, True
     with pytest.raises(ve.ExportError):
         ve.run(args(env))
     root = env.tmp / "export"
@@ -545,7 +577,7 @@ def test_a_crash_during_analysis_leaves_a_resumable_export(env):
     root = env.tmp / "early"
     checkpoint = ve.load_checkpoint(root)
     assert checkpoint["state"] == "analysis" and checkpoint["parts"] == [] and checkpoint["identity"] == expected_identity()
-    assert checkpoint["next"] == {"kind": "data_type", "index": 0} and beat(root)["phase"] == "failed"
+    assert checkpoint["next"] == {"kind": "memory", "index": 0} and beat(root)["phase"] == "failed"
     with pytest.raises(ve.ExportError) as exc:
         ve.run(args(env, name="early"))
     assert exc.value.code == "TARGET_EXISTS"
@@ -554,7 +586,7 @@ def test_a_crash_during_analysis_leaves_a_resumable_export(env):
     manifest, joined = records(root)
     assert joined == records(env.tmp / "reference")[1]
     assert [run["analysis"] is None for run in manifest["runs"]] == [True, False]
-    assert manifest["runs"][1]["resumed_from"] == {"kind": "data_type", "index": 0}
+    assert manifest["runs"][1]["resumed_from"] == {"kind": "memory", "index": 0}
 
 
 @pytest.mark.parametrize("step", [0, 1])
@@ -695,7 +727,6 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     env.script.crash_after = 16
     with pytest.raises(ve.ExportError):
         ve.run(args(env))
-    monkeypatch.setattr(ve, "CHECK_BEAT_RECORDS", 1)
     beats = []
     real = ve.finalize
     monkeypatch.setattr(ve, "finalize", lambda *a, **k: real(*a, **{**k, "beat_seconds": 0}))
@@ -708,10 +739,11 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     monkeypatch.setattr(ve, "heartbeat", record_beat)
     ve.run(args(env, resume=True))
     checking = [progress for phase, progress in beats if phase == "checking"]
-    # One beat as checking starts, one per record here, and one at the end.
+    # One beat as checking starts, one per record here, and more while the uses of the globals are joined.
     assert checking[0] == {"checked": 0, "records": None}
-    assert [p["checked"] for p in checking[1:]] == list(range(1, 17)) + [16]
-    assert all(p["records"] == 16 for p in checking[1:]) and beats[-1][0] == "finished"
+    assert [p["checked"] for p in checking[1:21]] == list(range(1, 21))
+    assert len(checking) > 21 and {p["checked"] for p in checking[21:]} == {20}
+    assert all(p["records"] == 20 for p in checking[1:]) and beats[-1][0] == "finished"
 
 
 PASSWORD = "not a real password"
@@ -757,7 +789,8 @@ def test_program_search_indexes_what_a_saved_program_export_writes(server):
     assert reply["program"] == "weather-lab/Weather" + SELECTION["path"] and reply["state"] == "updated"
     (program,) = search_index.programs(index)
     assert program["revision"] == 4 and program["records"] == {
-        kind: count["total"] for kind, count in records(folder)[0]["counts"].items()}
+        kind: count["total"] for kind, count in records(folder)[0]["counts"].items() if kind in search_index.KINDS}
+    assert set(program["missing"]["not_indexed"]) == set(records(folder)[0]["kinds"]) - set(search_index.KINDS)
     with pytest.raises(search_index.Problem, match="EXPORT_OLDER"):
         search_index.add(index, server.tmp / "r3")
 
@@ -925,9 +958,59 @@ def test_records_may_gain_fields_but_not_lose_required_ones():
     assert not validator().is_valid({**failed, "format": "spt.ghidra-verbose/2-draft"})
 
 
+def test_the_uses_of_the_globals_are_written_beside_the_records(env):
+    result = ve.execute(args(env))
+    manifest, _ = records(env.tmp / "export")
+    [listed, behind] = manifest["derived"]
+    assert behind["path"] == "derived/pointer_access-00001.jsonl" and behind["records"] == 0
+    data = (env.tmp / "export" / listed["path"]).read_bytes()
+    assert listed["sha256"] == hashlib.sha256(data).hexdigest() and listed["bytes"] == len(data)
+    rows = [json.loads(line) for line in data.splitlines()]
+    assert len(rows) == listed["records"] == env.script.items["function"]
+    assert {(row["address"], row["path"], row["access_kind"], row["method"]) for row in rows} == {
+        ("00404000", "", "read", "direct")}
+    assert manifest["derived_errors"] == [] and result["derived_errors"] == 0
+
+
+def test_no_uses_without_functions_or_globals(env):
+    ve.execute(args(env, kinds="functions"))
+    manifest, _ = records(env.tmp / "export")
+    assert manifest["derived"] == [] and not (env.tmp / "export" / "derived").exists()
+
+
+def test_the_export_is_complete_when_the_uses_cannot_be_joined(env, monkeypatch):
+    def fail(_self, _tick):
+        raise KeyError("base")
+
+    monkeypatch.setattr(ve.global_access.Join, "rows", fail)
+    result = ve.execute(args(env))
+    manifest, _ = records(env.tmp / "export")
+    assert result["state"] == "complete" and result["derived_errors"] == 2
+    # The second file follows from the first.
+    assert manifest["derived"] == [] and manifest["derived_errors"] == [
+        {"kind": "global_access", "type": "KeyError"}, {"kind": "pointer_access", "type": "ValueError"}]
+
+
+def test_a_failed_search_for_functions_is_told(env):
+    env.script.finder_ends = False
+    result = ve.execute(args(env))
+    manifest, _ = records(env.tmp / "export")
+    assert result["derived_errors"] == 1
+    assert manifest["derived_errors"] == [{"kind": "found_by_reader", "type": "ScriptFailed"}]
+
+
+def test_no_search_for_functions_without_analysis(env):
+    env.script.finder_ends = False
+    ve.execute(args(env, no_analysis=True))
+    assert records(env.tmp / "export")[0]["derived_errors"] == []
+
+
 def test_packaging_and_compatibility_declaration():
     for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/SptServerCopy.java",
-                 "commands/ghidra_reader/verbose_export.py",
+                 "commands/ghidra_reader/SptFindFunctions.java", "commands/ghidra_reader/pointer_access.py",
+                 "schemas/ghidra-pointer-access.schema.json",
+                 "commands/ghidra_reader/verbose_export.py", "commands/ghidra_reader/global_access.py",
+                 "schemas/ghidra-global-access.schema.json",
                  "schemas/ghidra-verbose-record.schema.json", "schemas/ghidra-verbose-manifest.schema.json"):
         assert name in build.SOURCES
     declared = json.loads(Path(cli.__file__).with_name("compatibility.json").read_bytes())["verbose_export"]
@@ -936,7 +1019,7 @@ def test_packaging_and_compatibility_declaration():
         "format": ve.FORMAT, "checkpoint": ve.CHECKPOINT_FORMAT, "heartbeat": ve.HEARTBEAT_FORMAT,
         "record_schema": "schemas/ghidra-verbose-record.schema.json",
         "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
-        "kinds": ["functions", "data-types", "strings", "globals"],
+        "kinds": ["functions", "data-types", "strings", "globals", "memory"],
         "server_access": True, "same_build_only": True,
         "total_seconds": {"min": 60, "default": ve.DEFAULT_TOTAL_SECONDS, "max": ve.MAX_TOTAL_SECONDS},
     }
