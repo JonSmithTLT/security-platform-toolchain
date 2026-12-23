@@ -638,6 +638,37 @@ def test_a_close_after_the_same_answer_is_seen(world, rule, seconds):
     assert said["verdict"] == "changed" and "of the messages were sent" in said["reason"]
 
 
+@pytest.mark.parametrize("rule", ["target-died-sigabrt", "boofuzz-no-reply"])
+@pytest.mark.parametrize("same", [19, 20, 26])
+def test_a_close_after_many_same_answers_is_seen(world, rule, same):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [*[(b"P\n", b"OK\r\n")] * same, (b"LAST\n", b"OK\r\n"), (b"BAD\n", b"")])
+    world.job.findings.clear()
+    world.job.finding(rule, 2)
+
+    def _closes(server, line):
+        if line == "LAST":
+            server.conns[-1].sendall(b"OK\r\n")
+            time.sleep(0.005)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+        return b"" if line in ("LAST", "BAD") else None
+    (said,) = world.replay(_closes, attempts=1)
+    assert said["verdict"] == "changed" and "of the messages were sent" in said["reason"]
+
+
+@pytest.mark.parametrize("pace", ["fast", "recorded"])
+def test_messages_sent_without_a_read_between_them_stay_together(world, pace):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [(b"A\n", None), (b"B\n", None)])
+    came = [0.0]
+
+    def _needs_both_at_once(server, line):  # they can come as one piece
+        before, came[0] = came[0], time.monotonic()
+        if "B" in line and ("A" in line or came[0] - before < 0.03):
+            server.die()
+        return None if line == "PING" else b""
+    (said,) = world.replay(_needs_both_at_once, attempts=2, pace=pace)
+    assert said["verdict"] == "reproduced"
+
+
 def test_a_crash_without_the_lost_case_is_no_reproduction(world):
     _on_one_connection(world.job, [(b"NONCE\n", b"OK\r\n")], [(b"ABORT\n", b"")])
 
