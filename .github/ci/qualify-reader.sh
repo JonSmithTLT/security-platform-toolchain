@@ -44,7 +44,7 @@ launcher_sha=$(jq -er .result.launcher_sha256 packed.json)
 catalog_sha=$(jq -er .result.sha256 packed.json)
 install -m 0600 delivery/spt spt
 printf '%s  spt\n' "$launcher_sha" | sha256sum --check -
-spt=(python3.11 -I "$work/spt")
+spt=(python3.12 -I "$work/spt")
 request=(init "$work/delivery" --root "$work/state" --select ghidra-reader --sha256 "$catalog_sha" --json)
 "${spt[@]}" "${request[@]}" > plan-init.json
 plan=$(jq -er 'select(.result.changes == {"ghidra-reader":[null,3]}) | .result.plan_sha256' plan-init.json)
@@ -53,7 +53,7 @@ mv delivery detached
 "${spt[@]}" status --root "$work/state" --json > selection.json
 jq -es '.[0] == .[1]' installed.json selection.json
 reader_dir=$(jq -er '.result.active["ghidra-reader"].path' selection.json)
-python3.11 -B -E -s "$reader_dir/scripts/reader_component.py" load --engine docker \
+python3.12 -B -E -s "$reader_dir/scripts/reader_component.py" load --engine docker \
     --launcher "$work/spt" --root "$work/state" | tee loaded.json
 jq -es '.[0].result.config_id == .[1].result.config_id
     and .[0].result.build_sha256 == .[1].result.build_sha256
@@ -62,7 +62,7 @@ if [[ $phase == receive ]]; then jq -e .result.loaded loaded.json; fi
 image=$(jq -er .result.image_id loaded.json)
 
 echo "Testing host ownership and reuse across two containers"
-python3.11 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" --engine docker --mode host \
+python3.12 -B -E -s "$reader_dir/scripts/check_runtime_mounts.py" --engine docker --mode host \
     --parent "$work" "$image"
 
 runner=(docker run --rm --pull=never --read-only --network=none
@@ -236,7 +236,7 @@ if ! "${runner[@]}" --user "$operator" -v "$work/local:/project:ro,Z" \
     exit 1
 fi
 project_state | diff "$work/local.before" -
-python3.11 -I - "$work" <<'PY'
+python3.12 -I - "$work" <<'PY'
 import hashlib
 import json
 import sys
@@ -342,7 +342,7 @@ rc=0
 [[ $rc == 1 ]]
 jq -e '.error.code == "LOCAL_ENDPOINT_ONLY"' "$work/bridge-loopback.json"
 
-python3.11 -I - "$work" "$other" <<'PY'
+python3.12 -I - "$work" "$other" <<'PY'
 import hashlib
 import json
 import os

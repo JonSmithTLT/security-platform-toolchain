@@ -41,7 +41,7 @@ the [Linux access probe](linux-container-access.md), source files for
 [offline listing search](ghidra-export.md#search-that-exact-listing-offline),
 the operating guides and `SHA256SUMS`. Work in the `delivery` directory.
 Verify the digest of `SHA256SUMS` through a trusted channel before using
-it to check the files. Use Python 3.11 on the receiver to
+it to check the files. Use Python 3.12 on the receiver to
 read the build record. The example needs a C compiler on the
 host. If the sender includes a trusted, precompiled `temperature` file,
 use it in place of the `cc` command.
@@ -50,11 +50,11 @@ use it in place of the `cc` command.
 set -euo pipefail
 sha256sum --check SHA256SUMS
 podman load -i reader.tar
-image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
-expected=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["image_id"])')
+image=$(python3.12 -c 'import json; print(json.load(open("reader.json"))["tag"])')
+expected=$(python3.12 -c 'import json; print(json.load(open("reader.json"))["image_id"])')
 actual=$(podman image inspect --format '{{.Id}}' "$image")
 test "${actual#sha256:}" = "${expected#sha256:}"
-python3.11 scripts/check_runtime_mounts.py --engine podman --mode mapped --parent "$PWD" "$image"
+python3.12 scripts/check_runtime_mounts.py --engine podman --mode mapped --parent "$PWD" "$image"
 local_run=(podman run --rm --pull=never --network=none --read-only
   --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m)
@@ -154,7 +154,7 @@ cp examples/ghidra-reader/temperature.c "$work/reader.json" "$work/delivery/"
 cp docs/tasks/ghidra-{reader,server,local,export,verbose-export}.md "$work/delivery/docs/tasks/"
 cp docs/contributing/{ghidra-results,evidence-export}.md "$work/delivery/docs/contributing/"
 cd "$work/delivery"
-image=$(python3.11 -c 'import json; print(json.load(open("reader.json"))["tag"])')
+image=$(python3.12 -c 'import json; print(json.load(open("reader.json"))["tag"])')
 podman save --format oci-archive -o reader.tar "$image"
 sha256sum reader.tar reader.json temperature.c scripts/check_runtime_mounts.py \
   docs/tasks/*.md docs/contributing/*.md "${search_files[@]/#/search/}" > SHA256SUMS

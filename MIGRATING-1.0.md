@@ -272,8 +272,10 @@ the `report-directory` file job is revision 4.
 **Later rows go here.** Add a row, or a section, when another
 part of `main` moves to Python 3.12, and not before.
 
-The guides of the Ghidra reader, the frontend images and the native images
-still use `python3.11` on the host.
+Two things still need CPython 3.11: building the Ghidra reader from source,
+and the separate MCP SDK environment of the
+[source search server](docs/tasks/source-component.md). The host checks of the
+native images still call `python3.11`.
 
 ### Wheelhouse and `python-runtime`
 
@@ -327,7 +329,8 @@ scripts that run inside one of these images:
 ### Delivered components and file jobs
 
 v0.1.2 had no components. For them, "Before" is an earlier build from
-`main`. The Ghidra reader and the frontend images did not change.
+`main`. The Ghidra reader and frontend images are the same as before. Only
+the host commands in their guides changed, to `python3.12`.
 
 | Subject | Before | 1.0 |
 |---|---|---|

@@ -15,7 +15,7 @@ folder holds both shared commands. Open `$node_dir/docs/tasks/frontend-component
 for working links to the helper and the build walkthrough. The Docker
 qualification link at the end points to the full source checkout.
 
-Use Linux x86-64, Bash, Python 3.11, jq and either Docker or rootless Podman
+Use Linux x86-64, Bash, Python 3.12, jq and either Docker or rootless Podman
 as an ordinary user. Use the same engine on both ends. Work on a private
 local filesystem with executable mounts. Use trusted images and unused
 tags. Review redistribution terms before sending anything.
@@ -55,7 +55,7 @@ done
 FRONTEND_ENGINE="$engine" bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
 "$engine" build --network=none -f "$stage/images/frontend-node-toolchain/Dockerfile" \
     -t localhost/spt-frontend-build:1 "$stage"
-pack=(python3.11 -B -E -s scripts/frontend_component.py pack)
+pack=(python3.12 -B -E -s scripts/frontend_component.py pack)
 "${pack[@]}" frontend-build --engine "$engine" --version 1 \
     --delivery "$out/node" | tee "$out/node.json"
 ```
@@ -143,15 +143,15 @@ read -rp 'Trusted build catalog SHA-256 > ' node_sha
 [[ $launcher_sha =~ ^[0-9a-f]{64}$ && $node_sha =~ ^[0-9a-f]{64}$ ]]
 install -m 0600 "$node_media/spt" "$run/spt"
 (cd "$run" && printf '%s  spt\n' "$launcher_sha" | sha256sum --check -)
-spt=(python3.11 -I "$run/spt")
+spt=(python3.12 -I "$run/spt")
 "${spt[@]}" init "$node_media" --sha256 "$node_sha" --root "$state" --select frontend-build
 "${spt[@]}" status --root "$state" --json > "$run/initial.json"
 node_dir=$(jq -er '.result.active["frontend-build"].path' "$run/initial.json")
-load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
+load=(python3.12 -B -E -s "$node_dir/scripts/frontend_component.py" load
       --engine "$engine" --launcher "$run/spt" --root "$state")
 "${load[@]}" frontend-build | tee "$run/node-image.json"
 node_id=$(jq -er '.result.image_id' "$run/node-image.json")
-check=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine"
+check=(python3.12 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine"
        --output "$run/build")
 "${check[@]}" "$node_id" | tee "$run/build-only.json"
 jq -e '.status == "ok" and .result.build.tests == 2 and .result.browser.status == "unavailable"' \

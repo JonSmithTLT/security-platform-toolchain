@@ -19,7 +19,6 @@ itself cannot establish trust.
 Use Linux x86-64 with glibc 2.28 or newer, Python 3.12, Bash, GNU coreutils and `jq`. Use your own
 account and private local storage. Set `media` to the absolute delivery
 directory and `receipt` to the absolute path of the trusted receipt.
-If you select the Ghidra reader, its own guides also call `python3.11`.
 Keep the printed `tools` path. The menu checks incoming layout and sizes.
 It does not load images, install wheels or run a job.
 

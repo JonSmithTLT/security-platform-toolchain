@@ -9,14 +9,14 @@ filesystem**, including any filesystem used for persistent state.
 ## Compare the image default with a mapped launch
 
 Use a trusted local image with `/bin/sh`, `id` and `cat`. The host needs
-Python 3.11 and a local Docker or Podman engine. Use the [probe](../../scripts/check_runtime_mounts.py)
+Python 3.12 and a local Docker or Podman engine. Use the [probe](../../scripts/check_runtime_mounts.py)
 from the source tree or the transferred reader delivery. Set `image` to
 the verified tag. Set `SPT_WORK_DIR` to an existing writable directory
 on the receiving filesystem. Select one engine.
 
 ```bash
 work="${SPT_WORK_DIR:?Set SPT_WORK_DIR to a directory on the receiving filesystem}"
-probe=(python3.11 scripts/check_runtime_mounts.py --parent "$work")
+probe=(python3.12 scripts/check_runtime_mounts.py --parent "$work")
 
 # Rootless Podman with a reader that uses 1001:1001
 "${probe[@]}" --engine podman --mode image "$image" || echo "Check the image default"
