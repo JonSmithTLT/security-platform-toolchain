@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from commands.ghidra_reader import research_data, research_fields, research_routes
+from commands.ghidra_reader import research_data, research_fields, research_read, research_routes
 from commands.ghidra_reader.wire import ProtocolError
 from test_reader_research import refused
 from test_reader_research_data import Typed, gaps, pair, session
@@ -646,7 +646,15 @@ def test_two_structs_with_one_name_are_said_to_be_two(monkeypatch):
 
 # Questions about very large items
 
+def short_span(monkeypatch):
+    """Search less of one item than the real limit of 1 MiB, which would take hundreds of megabytes of made replies."""
+    assert research_read.SPAN == research_fields.SPAN == 1 << 20
+    for module in (research_read, research_fields):
+        monkeypatch.setattr(module, "SPAN", 1 << 15)
+
+
 def test_a_very_large_global_is_read_in_part(monkeypatch):
+    short_span(monkeypatch)
     size, last = 1 << 30, (1 << 30) - 16
     app = types(pair([("g_big", size, "big")], pointers=[(0x2000, 0x5000 + last, "READ"), (0x2100, 0x5010, "READ")]),
                 big=(size, [(0, last, f"char[{last}]", "bytes"), (last, 4, "int", "last")]))
@@ -657,7 +665,7 @@ def test_a_very_large_global_is_read_in_part(monkeypatch):
     async def work(go, lab):
         whole = await go("references", target="g_big")
         assert seen(whole, "function") == {("other",)} and ("references", "match_limit") in gaps(whole)
-        assert whole["searched"][0]["length"] == 1 << 20
+        assert whole["searched"][0]["length"] == 1 << 15
         field = await go("field_accesses", field="g_big.last")
         assert seen(field, "function", "method") == {("touch", "direct")} and ("references", "match_limit") in gaps(field)
     session(monkeypatch, work, app=app)
@@ -950,15 +958,16 @@ def test_the_marks_of_an_access_to_one_field(monkeypatch):
 
 
 def test_an_address_deep_in_a_large_item_is_searched(monkeypatch):
-    size, deep, edge = 1 << 22, 0x5000 + (1 << 21), 0x5000 + (1 << 20)
+    short_span(monkeypatch)
+    size, deep, edge = 1 << 17, 0x5000 + (1 << 16), 0x5000 + (1 << 15)
     app = pair([("g_big", size, f"char[{size}]")], pointers=[(0x2000, deep, "READ"), (0x2008, edge + 20, "READ")])
     app.segments[1] = block(".data", 0x5000, size)
 
     async def work(go, lab):
         record = await go("references", target=f"0x{deep:x}")
-        assert seen(record, "from", "offset") == {("00002000", 1 << 21)}
+        assert seen(record, "from", "offset") == {("00002000", 1 << 16)}
         assert ("references", "match_limit") in gaps(record)
-        assert seen(await go("references", target=f"0x{edge - 10:x}"), "from", "offset") == {("00002008", (1 << 20) + 20)}
+        assert seen(await go("references", target=f"0x{edge - 10:x}"), "from", "offset") == {("00002008", (1 << 15) + 20)}
     session(monkeypatch, work, app=app)
 
 
