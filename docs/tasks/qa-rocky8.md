@@ -143,7 +143,7 @@ A campaign script defines `define_campaign(session, ctx)`. In it, the script add
 
 ### Findings and SARIF
 
-A failed check becomes a finding in `tool-result.json` and a result in `normalized/protocol-fuzzing.sarif` (SARIF 2.1.0). Each finding is a lead, not a confirmed bug: one check failed in one or more test cases, and nothing was replayed. So its `severity` is `high` and its `confidence` is `low`. The job still exits 0. `protocol-summary.md` lists the first 20 findings.
+A failed check becomes a finding in `tool-result.json` and a result in `normalized/protocol-fuzzing.sarif` (SARIF 2.1.0). Each finding is a lead, not a confirmed bug: one check failed in one or more test cases, and nothing was replayed (see **Replaying findings**). So its `severity` is `high` and its `confidence` is `low`. The job still exits 0. `protocol-summary.md` lists the first 20 findings.
 
 - **One finding for each kind of failure in one place.** Repeats are counted, not listed again. The key is the check that failed, the message path (such as `set->get`) and the changed field (such as `get.String6`). A finding holds:
   - `occurrences`, the number of cases that failed this check here;
@@ -281,6 +281,35 @@ With Compose, only the last part changes: `-- docker compose -f compose.yaml up 
   - *What happens then.* Cases with such a value do not run, over all jobs of the campaign. They keep their numbers, and count in the window of `--max-cases`. A job whose cases are all skipped is a success with 0 cases. `given_up` in the campaign record lists each value with its hangs, the cases skipped in the whole campaign and the first blamed case. `cases_skipped` is the number for the job, also in the heartbeat. The finding `target-not-answering` names the values.
   - *What can go wrong.* When a server answers a message and hangs then, the value after it can be given up too. The value just before a run of bad ones can go as well, because it looks the same. When many values of a field are bad, the field can be given up with its good values, also those that never ran. In simulations with 100 values this never happened with 10 random bad ones, and in 4 of 40 runs with 20. It is likely when every fifth value or more is bad, and with 256 values it also happened with every eleventh. `given_up` says so. A long run of bad values costs time instead, up to two hangs for each value: 60 in a row caused 45 hangs. `--target-signal-off hang-skip` runs all values, and a later job of the campaign may change this. It does not run cases that an earlier job skipped. A server whose reader still closes connections while its worker hangs gives no sign, so there each hang still costs the silence time.
 - **Not covered.** A crash of a child process that the main process survives is seen only by a line of the log or by a lower thread count (see **Signals of a target that lives**). A child that is replaced at once and not logged leaves no trace. A target that hangs on its very first case has never answered, so SPT does not see the hang.
+
+### Replaying findings
+
+`qa_protocol_target.py replay` takes the findings of a finished job and tries to bring each one back. Every attempt gets a new target. SPT sends the recorded bytes again and compares what the target does with what the finding says.
+
+```bash
+JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
+  --from-job /srv/jobs/app-0007 --from-state-dir /srv/campaigns/app \
+  --fuzzer-image spt/qa-protocol:1.2 --artifacts-dir /srv/jobs/app-0008 \
+  -- docker run -d --name app -p 9000:9000 -v /srv/app/conf:/etc/app:ro example/app:1.4 --listen 0.0.0.0:9000
+```
+
+- **What is sent.** First the failing case alone, once. If that brings the failure back, the other attempts use the case alone too, and `needs` is `case`. If not, each attempt sends all that the target had got since its start, and then the case (`needs: sequence`). The bytes come from the traffic records, not from the campaign script, so the script is not needed.
+- **Verdicts.** `reproduced`: in each attempt. `flaky`: in some. `changed`: it did not come back, but something else happened, such as another signal. `not_reproduced`: nothing of this. `not_replayable` and `not_run` give the `reason`. **`not_reproduced` is no proof that a bug is gone:** it can need another timing, or data that the records do not have.
+- **What counts as the same failure.**
+
+  | Finding | It came back when |
+  |---|---|
+  | `target-died-…`, `target-exited` | the target ended by itself in the same way, at the latest `--settle-seconds` after the last message or when SPT stopped it |
+  | `target-not-answering` | the target no longer answers a message that a target of the campaign had answered |
+  | `target-unreachable` | the target ended, or takes no more connections |
+  | `target-log-…` | the target's log had a line of the same name after the first message. Give the same `--target-log-…` and `--target-signal-off` options as in the campaign |
+  | a check of the script, or one of boofuzz's own | the case had the same answers, byte for byte. The check itself does not run again. An answer with a time or a random value is `changed` even when the check would fail again. `raw/answers.jsonl` has both answers |
+
+  `target-threads-…` findings are `not_replayable`, because they need minutes of traffic.
+- **Options.** `--finding ID` (an ID or a fingerprint, can be given more than once; default: all), `--attempts` (3), `--settle-seconds` (5), `--timeout` (600), and `--pace recorded` to keep the pauses of the campaign, for a failure that depends on time. `--from-state-dir` is for a campaign with `--state-dir`: its jobs copy only the records that led to failed checks, and the others are only there. The port comes from the job. The options for the target and the line after `--` are those of `run`.
+- **Did a fix work?** Give the line of the fixed target. `same_image` and `same_options` in the result say whether the target is the one of the campaign. They do not look into mounted files.
+- **Results.** `normalized/protocol-replay.json` has the verdict on each finding and its attempts. `tool-result.json` and the SARIF file have only the findings that came back, with the same fingerprints. The job exits 0 whatever the verdicts are. `raw/target/` has the target's output for each attempt.
+- **Limits.** A target that gives out session numbers, nonces or sequence numbers can refuse recorded bytes. SPT does not adapt them. The sequence is sent as a whole and is not made shorter. Only campaigns with a target in its own container can be replayed this way.
 
 ### Guardrails and capture
 

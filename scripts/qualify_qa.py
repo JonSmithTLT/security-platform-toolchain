@@ -168,6 +168,7 @@ import time
 
 LOCK = threading.Lock()
 WORKERS = []
+ARMED = []
 
 
 def say(text):
@@ -182,7 +183,11 @@ def serve(conn):
     with conn:
         while line := conn.recv(4096):
             with LOCK:
-                if line.startswith(b"ABORT"):
+                if line.startswith(b"ABORT") and os.environ.get("MODE") != "fixed":
+                    os.abort()
+                if line.startswith(b"ARM"):
+                    ARMED.append(1)
+                if line.startswith(b"FIRE") and ARMED and os.environ.get("MODE") != "fixed":
                     os.abort()
                 if line.startswith(b"EXIT"):
                     os._exit(0)
@@ -1892,11 +1897,18 @@ def define_campaign(session, ctx):
         return f"{name}.py"
 
     def start(self, name: str, campaign: str, *options: str, line: list[str] | None = None) -> tuple[subprocess.Popen, Path]:
+        return self._start(name, ["run", "--workspace", str(self.ws), "--campaign", campaign, "--port", "9000", "--max-cases", "0",
+                                  "--timeout", "60", *options], line)
+
+    def replay(self, name: str, source: tuple[subprocess.Popen, Path], *options: str, line: list[str] | None = None) -> tuple[subprocess.Popen, Path]:
+        """Replay the findings of a job that has ended."""
+        return self._start(name, ["replay", "--from-job", str(source[1]), "--settle-seconds", "2", *options], line)
+
+    def _start(self, name: str, command: list[str], line: list[str] | None) -> tuple[subprocess.Popen, Path]:
         print(f"Checking {name}", flush=True)
         out, job_id = self.out_root / name, f"qa-{name}-{uuid.uuid4().hex[:10]}"  # the host command makes the directory
         self.ids.append(job_id)
-        words = [sys.executable, str(ROOT / "commands/qa_protocol_target.py"), "run", "--fuzzer-image", self.image, "--artifacts-dir", str(out),
-                 "--workspace", str(self.ws), "--campaign", campaign, "--port", "9000", "--max-cases", "0", "--timeout", "60", *options,
+        words = [sys.executable, str(ROOT / "commands/qa_protocol_target.py"), *command, "--fuzzer-image", self.image, "--artifacts-dir", str(out),
                  "--", *(line or self.line())]
         proc = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.ws,
                                 env={**os.environ, "JOB_ID": job_id})
@@ -2060,6 +2072,8 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
     # Damage that the target survives, and an assertion that ends it after 10 MB of output, are read from its log.
     signals = {
         "lock": jobs.start("protocol-target-lock", jobs.campaign("lock", [["PING", "LOCK", "PING"]])),
+        # Replayed below: a message that crashes the target alone, and one that needs an earlier message.
+        "again": jobs.start("protocol-target-again", jobs.campaign("again", [["PING", "ABORT", "PING"], ["ARM", "PING", "FIRE", "PING"]])),
         "assert": jobs.start("protocol-target-assert", jobs.campaign("assert", [["PING", "NOISE", "ASSERT", "PING"]])),
         # The file is read every few seconds: the first line has to be read before the file is rotated.
         "file": jobs.start("protocol-target-file", jobs.campaign("file", [["PING", "LOCK"] + ["PING"] * 40 + ["ROTATE", "LOCK", "PING"]], pause=0.5),
@@ -2080,6 +2094,7 @@ def define_campaign(session, ctx):
     session.connect(s_get("cmd"))
 """, encoding="utf-8")
     verbs = jobs.start("protocol-target-verbs", "verbs.py", "--target-silence-seconds", "3")
+    again = signals.pop("again")
     for name, started in signals.items():
         report, target, findings = jobs.end(started)
         facts, (finding,) = target["signals"], findings
@@ -2107,6 +2122,25 @@ def define_campaign(session, ctx):
             and (given["field"], given["hangs"]) == ("cmd.verb", 2) and 0 < given["cases_skipped"] == campaign["cases_skipped"] < 40
             and campaign["test_case_count"] + campaign["cases_skipped"] == campaign["last_case_index"]
             and "SPT gave up value" in finding["message"], f"verbs: {campaign['given_up']}, {findings}, {target}")
+
+    # Replays, each attempt against a target of its own. The last two targets have no such bugs any more.
+    require(len(jobs.end(again)[2]) == 2, "again: not two findings")
+    replays = {
+        "again": (jobs.replay("protocol-target-replay-again", again), [("target-died-sigabrt", "reproduced", "case", 3), ("target-died-sigabrt", "reproduced", "sequence", 3)]),
+        "late": (jobs.replay("protocol-target-replay-late", running["ends"], line=jobs.line("--ulimit", "core=1")),
+                 [("target-died-sigabrt", "reproduced", "case", 3), ("target-exited", "reproduced", "case", 3)]),
+        "lock": (jobs.replay("protocol-target-replay-lock", signals["lock"]), [("target-log-lock-error", "reproduced", "case", 3)]),
+        "hang": (jobs.replay("protocol-target-replay-hang", running["hang"], "--attempts", "1"), [("target-not-answering", "reproduced", "case", 1)]),
+        "fixed": (jobs.replay("protocol-target-replay-fixed", again, line=jobs.line("-e", "MODE=fixed")),
+                  [("target-died-sigabrt", "not_reproduced", "", 0)] * 2),
+    }
+    for name, (started, expected) in replays.items():
+        report, target, findings = jobs.end(started)
+        result = json.loads((started[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())
+        verdicts = [(item["rule_id"], item["verdict"], item["needs"], item["reproduced"]) for item in result["results"]]
+        require(verdicts == expected and target["starts"] == result["attempt_count"] and target["stop"] == "confirmed"
+                and result["same_image"] and result["same_options"] == (name != "fixed")
+                and len(findings) == sum(item[1] == "reproduced" for item in expected), f"replay {name}: {result}, {target}")
 
     # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at
     # once. It reports what the first had found, lets the second's fuzzer write its report, and removes what the second
