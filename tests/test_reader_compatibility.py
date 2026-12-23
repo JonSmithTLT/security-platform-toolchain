@@ -112,7 +112,7 @@ def test_research_declaration_matches_the_registry_and_its_code_ships():
                     "tools": list(research.TOOLS), "local_project": "--local-project",
                     "open_programs": 4,
                     "heap_mb": {"min": 512, "default": service.RESEARCH_HEAP_MB, "max": 32768}}
-    assert {f"commands/ghidra_reader/{name}.py" for name in ("research", "research_find", "research_routes",
+    assert {f"commands/ghidra_reader/{name}.py" for name in ("research", "research_data", "research_fields", "research_find", "research_read", "research_routes",
                                                        "local_project")} <= set(build.SOURCES)
 
 

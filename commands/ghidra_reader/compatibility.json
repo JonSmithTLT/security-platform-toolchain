@@ -147,7 +147,17 @@
     "tools": [
       "program_info",
       "find_function",
-      "at_address"
+      "at_address",
+      "read_function",
+      "calls",
+      "references",
+      "find_string",
+      "find_global",
+      "find_field",
+      "find_type",
+      "find_number",
+      "read_data",
+      "field_accesses"
     ],
     "local_project": "--local-project",
     "open_programs": 4,

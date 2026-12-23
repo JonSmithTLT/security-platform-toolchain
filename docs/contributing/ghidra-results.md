@@ -54,8 +54,8 @@ program together with that server ID and repository. A folder name like
 | `programs` | `program` | Same fields for each open program |
 | `functions` | `function` | Flat hexadecimal address, name, two boolean flags, nullable signature and nullable plate comment |
 | `close_program` | `closed_program` | Closed session handle |
-| `defined_data` (opt-in) | `defined_data` | Block, hexadecimal address, label, type and size in bytes |
-| `struct_layout` (opt-in) | `structure` | Name, type path, size, alignment, fields with names, byte offsets, sizes and types, the whole layout's field count (`field_total`) and whether this row holds every field (`fields_complete`). Shared bytes, unnamed members, unions and nested members are marked as the [data guide](../tasks/ghidra-data.md#struct_layout) describes. |
+| `defined_data` | `defined_data` | Block, hexadecimal address, label, type and size in bytes |
+| `struct_layout` | `structure` | Name, type path, size, alignment, fields with names, byte offsets, sizes and types, the whole layout's field count (`field_total`) and whether this row holds every field (`fields_complete`). Shared bytes, unnamed members, unions and nested members are marked as the [data guide](../tasks/ghidra-data.md#struct_layout) describes. |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
 the exact keys and types per operation. Reader candidate `0.5.0-dev.1`
@@ -257,9 +257,12 @@ its replies by the name in the program.
 ## The research record
 
 The [research tools](../tasks/ghidra-research.md) share one record.
-`struct_layout` and `defined_data` keep their own. The [tools
-module](../../commands/ghidra_reader/research_find.py) has only what each
-tool does. They share the [record, its schemas and the
+`struct_layout` and `defined_data` keep their own. The tools
+[find functions](../../commands/ghidra_reader/research_find.py), [read
+and follow code](../../commands/ghidra_reader/research_read.py), [find
+data](../../commands/ghidra_reader/research_data.py) and [follow
+fields](../../commands/ghidra_reader/research_fields.py) in one module
+each. They share the [record, its schemas and the
 limits](../../commands/ghidra_reader/research.py) and the
 [decoders](../../commands/ghidra_reader/research_routes.py) for the
 upstream reads.

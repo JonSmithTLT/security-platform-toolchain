@@ -682,6 +682,8 @@ See [structured results](docs/contributing/ghidra-results.md).
 | Java memory of `mcp` | `0.12.0-dev.1` | 768 MB | 2048 MB. Set it with `--heap-mb` |
 | Suggested `/tmp` size | `0.12.0-dev.1` | 768 MB | 1 GB |
 | `program_info`, `find_function`, `at_address` | `0.9.0-dev.1` | Not available | Experimental. They [find functions](docs/tasks/ghidra-research.md#find-functions) by name or from a crash trace |
+| `read_function`, `calls`, `references`, `find_string` | `0.12.0-dev.1` | Not available | Experimental. They [read and follow code](docs/tasks/ghidra-research.md#read-and-follow-code) |
+| `find_global`, `find_field`, `find_type`, `find_number`, `read_data`, `field_accesses` | `0.12.0-dev.1` | Not available | Experimental. They [find data and follow a field of a global](docs/tasks/ghidra-globals.md) |
 | Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
 
 **Later rows go here.** Add a row when a reader change on `main` changes

@@ -7,6 +7,30 @@ command, or read [a local project](ghidra-local.md#read-a-local-project-with-an-
 without a server. The research tools are experimental: their arguments and
 replies can still change.
 
+## Which tool answers what
+
+| Question | Tool |
+|---|---|
+| Which function is this? Where did it crash? | [`find_function`, `at_address`](#find-functions) |
+| What does it do? | [`read_function`](#read_function) |
+| Who calls it, and how does the program get there? | [`calls`](#calls) |
+| Which code printed this log line? | [`find_string`](#find_string) |
+| Who uses this global, table or address? | [`references`](#references) |
+| Who reads or writes this field of a global structure? | [`field_accesses`](ghidra-globals.md#who-uses-a-field-field_accesses) |
+| What is in this global or table? Which globals are there? | [`read_data`, `find_global`, `find_field`](ghidra-globals.md) |
+| What does this number mean, and where is it used? | [`find_type`, `find_number`](ghidra-globals.md#types-and-numbers) |
+
+**When a question needs every function at once**, such as a count or a rule
+of your own, use the [full export](ghidra-verbose-export.md) and search its
+files. The tools answer one question at a time.
+
+**The first call can need a second one.** In a large program Ghidra needs
+more than the 20 seconds of one call to list all strings or data.
+`unknown` then has `time_budget`, and `more.next` goes on. Later calls use
+what was read. In a test with 53,507 functions the first `find_function`
+and `read_function` took about 21 seconds, and `find_global` needed
+several calls.
+
 ## What the server needs
 
 - **Four programs can be open.** Their file names must differ, because
@@ -28,8 +52,8 @@ replies can still change.
   program. If it moved, or if the program has unsaved changes, the session
   ends with `UNSAFE_WORKING_COPY`.
 
-The tools that list saved data and show the layout of a structure are in
-[compare data](ghidra-data.md).
+`defined_data` and `struct_layout` [compare data](ghidra-data.md) in two
+programs.
 
 ## Find functions
 
@@ -212,3 +236,91 @@ other frames stay:
 **The open program must be the file that crashed.** Another build has
 other addresses, and the answer can then be wrong without a word. Compare
 the build ID or the checksum.
+
+## Read and follow code
+
+A function is an `id`, an address such as `0x401000` or an exact name. An
+address inside a function means that function. If a name fits several,
+nothing is read and `candidates` lists them. Ask again with an `id`.
+
+| You want to | Tool | Smallest arguments |
+|---|---|---|
+| Read up to eight functions | `read_function` | `{"program_id":"HANDLE","functions":["vault_put"]}` |
+| Walk from a function to its callers or callees | `calls` | `{"program_id":"HANDLE","function":"vault_put","direction":"callers"}` |
+| See what uses a global, a table, a string or a function | `references` | `{"program_id":"HANDLE","target":"scenarios"}` |
+| Find the code behind a message | `find_string` | `{"program_ids":["HANDLE"],"query":"record rejected"}` |
+
+### read_function
+
+You get the C, the callers and the callees. `sections` picks other parts:
+`disassembly`, `comments` and `variables`.
+
+- **For a long function give `match`.** You get only the lines with that
+  text and `context` lines around them. `c_matches` counts them.
+- **`around` gives the instructions at one address**, for example at a
+  crash.
+- **C is Ghidra's reconstruction.** Names such as `uVar1` are made up, and
+  a wrong type changes a line. Check a surprising line in the disassembly.
+- `full` adds `body_sha256`, the hash of the code. Two builds with the
+  same hash have the same bytes there.
+
+### calls
+
+One row is one caller and one callee. `depth` counts from your function.
+Without `max_depth`, `callers` goes 5 steps and `callees` 1 step.
+
+```json
+{"program": "relayd", "depth": 2, "kind": "call", "caller": "ingest_one", "caller_id": "function:00401760",
+ "callee": "frame_decode", "callee_id": "function:00101290", "callee_program": "libframe.so", "via": "import",
+ "sites": ["00401789"]}
+```
+
+The walk goes through linker stubs and into the other open programs, so
+open the libraries too. **To see how one function reaches another, give
+`reach`.** Only the ways to that function stay.
+
+| `kind` | Meaning |
+|---|---|
+| `call`, `tail_call` | A direct call. A tail call is a jump to the function |
+| `split_part` | The compiler moved a part of the function, and this is the jump to it |
+| `address_taken` | A table or code holds the address, so the function can be called through a pointer. `block` or `caller` says where |
+| `indirect` | The target is chosen at run time. If there is a `callee`, it is one of the possible ones |
+
+**A walk up ends where a function is called only through a pointer.**
+`unknown` then has `indirect_target`. If a table holds the function, ask
+`references` who uses the table, and go on from there. A walk down from
+`main` with `reach` is often shorter. One call follows at most 200
+functions.
+
+### references
+
+It covers the whole data item, so a question about a table also finds code
+that uses its third entry. `offset` says where in the item. With `length`
+you choose the bytes yourself. `kind` is `read`, `write`, `rmw` for both,
+`address` if code or data only holds the address, `call` or `jump`.
+
+**Code that reaches the item through a pointer is not listed.** For a field
+of a structure use
+[`field_accesses`](ghidra-globals.md#who-uses-a-field-field_accesses),
+which follows pointers.
+
+### find_string
+
+`mode` is `contains` (the default), `exact` or `line`. Upper and lower case
+count, unless you set `ignore_case`.
+
+**With `line` you give the whole line of a log**, with its numbers and
+names. You get the format string behind it:
+
+```json
+{"program": "relayd", "id": "string:004032d0", "text": "relayd: record rejected (code %d): %s", "user_total": 1,
+ "users": [{"id": "function:004016d0", "name": "report_reject"}]}
+```
+
+If no format fits, you get strings that share a long word with the line,
+and the row has `method` `words`. Those are only hints.
+
+`users` are the functions that use the string. `data_references` are
+places in data, such as a table of messages. Ask `references` about such a
+place. A string inside a structure is not in Ghidra's list. The tool then
+searches the bytes, and the row has `method` `raw_bytes`.

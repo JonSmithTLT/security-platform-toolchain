@@ -1,0 +1,158 @@
+# Find data and follow a field of a global
+
+These tools find globals, structure fields, types and numbers in a saved
+program, read saved values, and show which function reads or writes one
+field. They belong to the [research tools](ghidra-research.md), which
+explain `answer`, `unknown` and `more`. Open the program first with
+`open_program`.
+
+| You want to | Tool | Smallest arguments |
+|---|---|---|
+| See the largest globals and tables, or find one by name or type | `find_global` | `{"program_ids":["HANDLE"]}` |
+| Know which globals have a field, and its whole path | `find_field` | `{"program_ids":["HANDLE"],"query":"timeout_ms"}` |
+| Know who reads and writes that field | `field_accesses` | `{"program_id":"HANDLE","field":"settings.backup.timeout_ms"}` |
+| Read the saved value of a global, a field or a table | `read_data` | `{"program_id":"HANDLE","target":"settings.backup"}` |
+| Name the enum member behind a number, or look up a type | `find_type` | `{"program_ids":["HANDLE"],"value":"7421"}` |
+| Find where the code or the data has a number | `find_number` | `{"program_id":"HANDLE","value":"-5"}` |
+
+**Fields need types.** Without debug data, or types that somebody applied
+in Ghidra, there are no field names. `field_accesses` and `read_data` then
+take an address.
+
+## Try them on the sample
+
+[`settings.c`](../../examples/ghidra-reader/settings.c) has one global
+structure and five ways to reach one of its fields. CI compiles it, asks
+these tools about it and compares each answer with the source. Compile it
+with `cc -g`, [import it](ghidra-local.md#read-a-local-project-with-an-agent)
+and ask the questions of the table above.
+
+## Who uses a field: field_accesses
+
+First ask `find_field` for the path. A name such as `timeout_ms` can be in
+several places, and each one is another field:
+
+```json
+{"program": "settings", "path": "settings.backup.timeout_ms", "offset": 16, "size": 4, "type": "uint32_t",
+ "struct": "endpoint", "struct_offset": 4, "address": "00104030"}
+```
+
+Then ask who uses it. For the sample the answer has five rows, in short:
+
+| `function` | `kind` | `method` | In the source |
+|---|---|---|---|
+| `read_backup` | `read` | `direct` | `settings.backup.timeout_ms` |
+| `raise_backup` | `rmw` | `type` | `all->backup.timeout_ms += 5`, with a parameter of the type |
+| `clear_backup` | `write` | `global-alias` | `active->backup.timeout_ms = 0`, with a pointer in another global |
+| `store` | `write` | `join` | `*place = value`. Its caller passed the address |
+| `main` | `addr` | `direct` | `store(&settings.backup.timeout_ms, ...)`, with `passed_to` |
+
+`kind` says what the function does with the field:
+
+- `read`, `write`, and `rmw` for both.
+- `addr`: it passes the address to a function. `passed_to` names it.
+- `escape`: it saves or returns the address. What happens later is not
+  followed.
+
+`method` says how the tool knows that it is this field. Besides those in
+the table there is `alias`: a pointer that is saved in a field.
+
+**A row with `possible` needs a look at the code.** The pointer has the
+right type, but it can also point to another place. `could_be` lists the
+places of that type in the globals, and `could_be_total` counts them. The
+structure can also be on the heap or the stack. A copy of the whole
+structure around the field is `possible` too, and `path` then names that
+structure.
+
+Other marks:
+
+- **`wide`**: the instruction covers more bytes than the field, for example
+  a copy of 16 bytes at once.
+- **`shares_bytes`**: the field is a bit field. The instruction works on
+  the whole byte, so it can be about its neighbour.
+- **`held_in`** in `searched` lists globals whose saved value is the
+  address of the field.
+
+For a table give an element, as `settings.peers[2].port`, or all of them,
+as `settings.peers[].port`. A type works in place of a global:
+`endpoint.port`. For a field without a type give its address, and `length`
+if it does not have 4 bytes.
+
+To turn the question around, give `function` in place of `field`. You get
+every field that this function touches. If the tool does not know which
+global a pointer points to, the path starts with the type.
+
+**The list is not a proof that nobody else uses the field.** Each answer
+says so with `pointer_accesses_not_complete`. These accesses are missing:
+
+- through a pointer that Ghidra gives no type, or that is computed;
+- in a function that the compiler put into its caller. The access is then
+  in the row of the caller;
+- the initial value in the file. Use `read_data` for it;
+- in another program that gets the address.
+
+`base_type_unclear` counts the accesses of one function through pointers
+without a structure type. If it is large, give the parameters their types
+in Ghidra, save and open the new revision. The tool reads x86-64 programs
+only, and at most 400 functions for one question.
+
+## Find globals and fields
+
+**`find_global`** sorts by size, the largest first, because large tables and
+configuration are often what you look for. `query` is a part of the name.
+`type` is the exact type, also of the elements of an array. `typed` is
+`false` if Ghidra only knows that the bytes are used. The list has data
+that Ghidra defined, and `unknown` reminds you that an address that nobody
+defined is not in it.
+
+**`find_field`** first looks for the exact name or the end of a path. Only
+if there is none, it looks for a part of the name, and the row has
+`method` `contains`. `elements` is the number of array elements that the
+path stands for. `struct_offset` counts from the start of `struct`, and
+`offset` from the start of the global. A field of a type that no global
+has gets a path that starts with the type.
+
+What Ghidra's bridge does not report:
+
+- **Members of a union.** `unknown` then has `union_members`. Read the C of
+  a function that uses it.
+- **The target of a typedef.** The tool takes a structure of the same size
+  and nearly the same name, such as `_config_t` for `config_t`. Otherwise
+  `unknown` has `target_not_reported`.
+- **The place of a bit field.** The tool computes it for fields that
+  follow each other. An unnamed gap between two bit fields makes it wrong.
+
+## Read saved values: read_data
+
+The target is a path from `find_field`, such as `settings.peers[3]`, an id
+or an address. You get one row for each value:
+
+```json
+{"program": "settings", "path": "settings.mode", "offset": 0, "type": "mode", "value": "7421 (MODE_BUSY)"}
+```
+
+A pointer has `to`, with the function, the global or the text that it
+points to. So a table of commands shows names and handlers together. With
+`length` you get raw bytes from an address.
+
+**These are the values in the file, not those at run time.** For data
+without a saved value, such as `.bss`, `unknown` has `uninitialized`. One
+question reads at most 5,000 values. Ask for a part of a larger table.
+
+## Types and numbers
+
+**`find_type`** finds a type or an enum member by name. The case does not
+matter. With `value` it lists the enum members that have this value. Two
+enums can have the same number, so that alone is only a candidate. With
+`query` and `value` together it names the value in that enum, also as a
+combination of flags.
+
+**`find_number`** finds a number in instructions and in saved data. It also
+tries the negated number and the number in network byte order. `encoding`
+says which one matched. `kind` is `immediate` for a constant,
+`displacement` for an offset from a pointer, `address` or `data`.
+
+- **Give `function` for a small number.** `0` or `8` is everywhere.
+- **Saved values of 2 bytes need `"scope":"data"`.** Values of 1 byte are
+  not searched. `unknown` says both.
+- A number that the compiler computes in steps is not found.

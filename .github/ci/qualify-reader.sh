@@ -313,6 +313,91 @@ require(frames[0] == ("fahrenheit", "fault", symbols["fahrenheit"] + 4) and fram
 print(f"Verified {len(functions)} function ids, {len(sections)} sections and two frames of a local project")
 PY
 
+echo "Checking the tools that trace functions, data and fields against the source of a second program"
+mkdir "$work/settings"
+mkdir -m 700 "$work/settings/project" "$work/settings/out"
+cc -g -O0 -fPIE -pie -o "$work/settings/settings" "$reader_dir/settings.c"
+"${runner[@]}" --user "$operator" -v "$work/settings/settings:/sample/settings:ro,Z" \
+    -v "$work/settings/project:/project:rw,Z" -v "$work/settings/out:/artifacts:rw,Z" \
+    "$image" analyze /sample/settings --output /artifacts --project-dir /project \
+    --project-name sample > "$work/settings/made.json"
+jq -e '.status == "ok" and .result.program.analysis_timed_out == false' "$work/settings/made.json"
+nm "$work/settings/settings" > "$work/settings/nm.txt"
+# 61937 is not in the program: the log line has it in the place of the %u.
+calls=$(jq -nc '[
+    ["open_program", {program_path: "/settings"}],
+    ["read_function", {program_id: "HANDLE", functions: ["main"]}],
+    ["calls", {program_id: "HANDLE", function: "report", direction: "callers", max_depth: 1}],
+    ["references", {program_id: "HANDLE", target: "active"}],
+    ["find_string", {program_ids: ["HANDLE"], mode: "line", query: "settings: backup rejected with code 61937"}],
+    ["find_global", {program_ids: ["HANDLE"], type: "settings"}],
+    ["find_field", {program_ids: ["HANDLE"], query: "timeout_ms"}],
+    ["find_type", {program_ids: ["HANDLE"], value: "7421"}],
+    ["find_number", {program_id: "HANDLE", value: "60437"}],
+    ["read_data", {program_id: "HANDLE", target: "settings"}],
+    ["field_accesses", {program_id: "HANDLE", field: "settings.backup.timeout_ms"}]]')
+if ! "${runner[@]}" --user "$operator" -v "$work/settings/project:/project:ro,Z" \
+    -v "$reader_dir/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
+    "$image" /run/local_session.py "$calls" > "$work/settings/replies.json"; then
+    cat "$work/settings/replies.json" >&2 || true
+    exit 1
+fi
+python3.12 -I - "$work/settings" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+replies = json.loads((work / "replies.json").read_bytes())
+failed = [(reply["tool"], reply["error"]) for reply in replies if reply["status"] != "ok"]
+if failed:
+    raise SystemExit(f"Tracing check failed for status: {failed}")
+found = {reply["tool"]: reply["records"][0] for reply in replies}
+symbols = [line.split() for line in (work / "nm.txt").read_text().splitlines()]
+symbols = {row[2]: int(row[0], 16) for row in symbols if len(row) == 3}
+
+
+def rows(tool, *keys):
+    return [tuple(row.get(key) for key in keys) for row in found[tool]["rows"]]
+
+
+def require(tool, seen, wanted):
+    if seen != wanted or "more" in found[tool]:
+        raise SystemExit(f"Tracing check failed for {tool}: {seen} is not {wanted}. {json.dumps(found[tool])}")
+
+
+called = {"raise_backup", "store", "report", "read_backup", "read_primary", "clear_backup"}
+main, = found["read_function"]["rows"]
+require("read_function", {row["name"] for row in main["callees"]}, called)
+require("read_function", {name for name in called if f"{name}(" in main["c"]["text"]}, called)
+require("calls", rows("calls", "caller", "callee", "kind"), [("main", "report", "call")])
+require("references", rows("references", "function", "kind"), [("clear_backup", "read")])
+require("find_string", [(row["text"].strip(), [user["name"] for user in row["users"]])
+                        for row in found["find_string"]["rows"]],
+        [("settings: backup rejected with code %u", ["report"])])
+require("find_global", rows("find_global", "name", "size"), [("settings", 52)])
+(place,), = rows("find_global", "id")
+base = int(place.partition(":")[2], 16) - symbols["settings"]
+require("find_field", [(path, int(address, 16) - base - symbols["settings"], elements)
+                       for path, address, elements in rows("find_field", "path", "address", "elements")],
+        [("settings.primary.timeout_ms", 8, None), ("settings.backup.timeout_ms", 16, None),
+         ("settings.peers[].timeout_ms", 24, 4)])
+require("find_type", [(row["name"], [member["name"] for member in row["members"]])
+                      for row in found["find_type"]["rows"]], [("mode", ["MODE_BUSY"])])
+require("find_number", rows("find_number", "function", "kind", "encoding"), [("main", "immediate", "value")])
+wanted = {"mode": "7421", "primary.port": "8443", "primary.timeout_ms": "1500", "backup.port": "9443",
+          "backup.timeout_ms": "91234"}
+for number in range(4):
+    wanted |= {f"peers[{number}].port": str(1001 + number), f"peers[{number}].timeout_ms": str(11 + number)}
+require("read_data", {path.partition(".")[2]: value.split()[0] for path, value in rows("read_data", "path", "value")},
+        wanted)
+places = {"clear_backup": ("write", "global-alias"), "main": ("addr", "direct"), "raise_backup": ("rmw", "type"),
+          "read_backup": ("read", "direct"), "store": ("write", "join")}
+require("field_accesses", sorted(rows("field_accesses", "function", "function_id", "kind", "method")),
+        [(name, f"function:{base + symbols[name]:08x}", *how) for name, how in sorted(places.items())])
+print(f"Verified {len(replies) - 1} tools against settings.c")
+PY
+
 rc=0
 "${runner[@]}" --user "$operator" -e GHIDRA_SERVER_HOST=shared.invalid \
     -v "$work/local:/project:ro,Z" "$image" mcp --local-project /project \

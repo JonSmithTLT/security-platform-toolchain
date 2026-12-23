@@ -283,11 +283,15 @@ class Functions:
 
     def __init__(self, rows, blocks):
         self.rows, self.dropped = [], []
+        # The placeholder of each import, by address. Code that calls an import refers to it.
+        self.placeholders = {}
         for row in rows:
             space = row.get("address_space")
             if space == EXTERNAL or space is None and _within(row, blocks.placeholder):
                 # A tool that leaves these names out says so in `searched`.
                 self.dropped.append(row["name"])
+                if space is None:
+                    self.placeholders[int(row["address"], 16)] = row["name"]
             else:
                 self.rows.append(row)
         # By address in the default space, and by name. A name from an earlier answer is escaped.
