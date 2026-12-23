@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -1928,3 +1930,38 @@ def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monk
                            "--workspace", str(tmp_path), "--artifacts-dir", str(out)]) == 1
     report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
     assert report["error_code"] == "EMPTY_CORPUS" and "findings could not be written" in report["message"]
+
+
+def test_a_crash_that_is_writing_its_core_dump_is_no_timeout(tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    _exe(target, "#!/bin/bash\nsleep 1.5\nkill -SEGV $$\n")
+    run = {"cwd": tmp_path, "env": qa_tools.clean_env(tmp_path), "stdout_path": tmp_path / "out"}
+    assert qa_tools.run_bounded([str(target)], timeout=1, **run) == (124, True, "")
+    # Linux marks a crashed process so while a program of the host reads its core dump.
+    monkeypatch.setattr(qa_tools, "_dumps_core", lambda _pid: True)
+    assert qa_tools.run_bounded([str(target)], timeout=1, **run) == (-signal.SIGSEGV, False, "SIGSEGV")
+    assert qa_tools._check_seed([str(target)], tmp_path, run["env"], 1, "afl") == "crash"
+    monkeypatch.setattr(qa_tools, "CORE_DUMP_SECONDS", 0.1)
+    assert qa_tools.run_bounded([str(target)], timeout=1, **run) == (124, True, "")
+
+
+@pytest.mark.parametrize("hard, expected", [(resource.RLIM_INFINITY, "1 1"), (0, "0 0")])
+def test_the_command_turns_core_dumps_off_for_its_target(tmp_path, hard, expected):
+    # Core dumps that go to a program are off with a limit of 1 only, not with 0.
+    if hard and resource.getrlimit(resource.RLIMIT_CORE)[1] != hard:
+        pytest.skip("the hard core limit is lowered here")
+    target = tmp_path / "target"
+    _exe(target, '#!/usr/bin/env python3\nimport os, resource\n'
+                 'print(*resource.getrlimit(resource.RLIMIT_CORE), os.environ["ASAN_OPTIONS"])\n')
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "cases/a").write_bytes(b"one")
+    (tmp_path / "out").mkdir()
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "commands/qa_native.py"), "replay", "--target", "target", "--cases", "cases",
+         "--workspace", str(tmp_path), "--artifacts-dir", str(tmp_path / "out")],
+        env={**os.environ, "JOB_ID": "limit"}, capture_output=True, text=True, timeout=60, check=False,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, hard)),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    printed = (tmp_path / "out/results/replay-runner/raw/case-0001.stdout.log").read_text(encoding="utf-8")
+    assert printed.startswith(expected + " ") and "disable_coredump=0" in printed
