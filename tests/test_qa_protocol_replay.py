@@ -485,14 +485,18 @@ def test_a_message_that_could_not_be_sent_is_no_negative(world):
 
 
 def _on_one_connection(job, *cases):
-    """Each case is a list of (message, answer), and has a part file of its own."""
+    """Each case is a list of (message, answer), and has a part file of its own. An answer of None was not waited for, and
+    a number was a connection that the target had closed after so many seconds."""
     job.conn = 1
     for case, messages in enumerate(cases, 1):
         begin = job.seq + 1
         data = job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=1) if case == 1 else b""
         for message, answer in messages:
             data += job.frame(qpr.SEND, message, case=case, transferred=len(message), requested=len(message))
-            data += job.frame(qpr.RECV, answer, case=case, transferred=len(answer), requested=100, elapsed_us=50_000)
+            if answer is not None:
+                closed = isinstance(answer, float)
+                data += job.frame(qpr.RECV, b"" if closed else answer, case=case, transferred=0 if closed else len(answer), requested=100,
+                                  elapsed_us=int(answer * 1e6) if closed else 60_000)
         job.ranges[case] = [begin, job.seq]
         job.add(data, begin, case, case)
     return job.finding("target-died-sigabrt", len(cases))
@@ -522,6 +526,65 @@ def test_the_first_message_after_a_close_did_not_arrive(world, reply):
         return b""
     (said,) = world.replay(_refuse, attempts=1)
     assert said["verdict"] == "changed" and "before 1 of the messages were sent" in said["reason"]
+
+
+@pytest.mark.parametrize("first, reply", [(None, [b"NO\r\n"]), (b"OK\r\n", [b"NOPE", b" bye\r\n"])])
+def test_a_close_behind_unread_bytes_is_seen(world, first, reply):
+    _on_one_connection(world.job, [(b"NONCE\n", first)], [(b"WAIT\n", b"")], [(b"ABORT\n", b"")])
+
+    def _refuse(server, line):
+        if line.startswith("NONCE"):  # the next message can come with it
+            for piece in reply:
+                server.conns[-1].sendall(piece)
+                time.sleep(0.02)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+        return b""
+    (said,) = world.replay(_refuse, attempts=1)
+    assert said["verdict"] == "changed" and said["attempts"][-1]["messages_not_sent"]
+
+
+@pytest.mark.parametrize("closed_after", [0.0003, 0.15, None])
+def test_a_connection_that_was_closed_in_the_campaign_too_is_the_same(world, closed_after):
+    job, error = world.job, closed_after is None  # then only the next answer showed it
+    _on_one_connection(job, [(b"PING\n", b"OK\r\n")], [(b"BAD\n", closed_after), (b"MORE\n", None)])
+    begin = job.seq + 1
+    data = b""
+    if error:
+        data += job.frame(qpr.IO_ERROR, b'{"operation":"recv","type":"ConnectionResetError"}', case=2)
+    job.conn = 2
+    data += job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=3) + job.frame(qpr.SEND, b"FIRE\n", case=3, transferred=5, requested=5)
+    job.ranges[3] = [begin + error, job.seq]
+    job.findings.clear()
+    job.add(data, begin, 2 if error else 3, 3).finding("target-died-sigabrt", 3)
+
+    def _fixed(server, line):
+        if line == "BAD":
+            time.sleep(closed_after or 0)
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            return b""
+        return None
+    (said,) = world.replay(_fixed, attempts=1)
+    assert (said["verdict"], said["reason"]) == ("not_reproduced", "")
+
+
+def test_other_answers_do_not_slow_a_long_case(world):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [(b"P\n", b"OK 1\r\n")] * 300)
+    began = time.monotonic()
+    world.replay(lambda server, line: b"OK 2\r\n" if line == "P" else None, attempts=1)
+    assert time.monotonic() - began < 8  # at 50 ms for each message it would be more than 30
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_control_that_failed_after_more_time_is_none_for_a_quicker_hang(world, quick, order):
+    world.job.part((b"PING\n", b"OK\r\n"), *[(b"P\n", b"OK\r\n")] * 20, (b"HANG\n", None), (b"HANG\n", None))
+    world.job.finding(qpf.NOT_ANSWERING_RULE, 23, basis="silent").finding(qpf.NOT_ANSWERING_RULE, 22, basis="silent")
+    world.job.findings = world.job.findings[::order]
+
+    def _mute(server, line):
+        time.sleep(0.01)
+        return b""
+    said = world.replay(_mute, attempts=1)
+    assert [item["verdict"] for item in said] == ["not_replayable"] * 2
 
 
 def test_records_that_vanish_during_the_last_attempt_leave_no_negative(world):

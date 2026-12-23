@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import signal
 import socket
 import threading
@@ -45,6 +46,11 @@ KNOWN_GOOD_BYTES = 1 << 20
 MAX_NESTING = 20
 # How long a server that took a message in another way than in the campaign may take to close the connection after it.
 CLOSE_AFTER_SECONDS = 0.05
+# How often an attempt waits for that. A protocol whose answers always differ would else be slow.
+CLOSE_WAITS = 20
+# The records do not tell an empty answer after a timeout from a closed connection. When the target closes it now, it was
+# closed then too if that answer took no longer than this, or than twice the time that the close takes now.
+CLOSED_THEN_SECONDS = 0.05
 # How many targets without traffic are tried when the log of one could not be read.
 UNREAD_CONTROLS = 3
 # How much longer than the attempts a target without traffic is watched.
@@ -317,18 +323,17 @@ class Link:
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
         self.due = self.got = 0  # bytes that the campaign had by now, and bytes that came
-        self.strayed = False  # an answer was another one than in the campaign
+        self.strayed = False  # the last answer was another one than in the campaign
+        self.closed_then = False  # the target had closed it here in the campaign too
+        self.unsent = 0
         self.compared: tuple[Side, Side] | None = None
 
-    def closed_by_peer(self, of_case: bool) -> bool:
-        """Whether the target has closed it. The first message after that can still be sent, but nobody gets it."""
-        self.sock.settimeout(CLOSE_AFTER_SECONDS if of_case and self.strayed else 0)
-        try:
-            return not self.sock.recv(1, socket.MSG_PEEK)
-        except (BlockingIOError, TimeoutError):
-            return False
-        except OSError:
-            return True
+    def closed_by_peer(self, seconds: float) -> bool:
+        """Whether the target has closed it, also behind bytes that nobody read. The first message after that can still be
+        sent, but nobody gets it."""
+        events = select.poll()
+        events.register(self.sock, select.POLLRDHUP)
+        return bool(events.poll(seconds * 1000))
 
 
 class Player:
@@ -337,7 +342,7 @@ class Player:
     def __init__(self, port: int, ended: Callable[[], bool], stopping: Callable[[], bool], *, recorded_pace: bool = False) -> None:
         self._port, self._ended, self._stopping, self._paced = port, ended, stopping, recorded_pace
         self._links: dict[int, Link] = {}
-        self.sent = self.unsent = self.cause_sent = self.answers = 0
+        self.sent = self.unsent = self.cause_sent = self.answers = self._waits = 0
         self.unreachable = self.finished = False
         # Of each connection in the compared range: what the campaign had and what the replay has.
         self.sides: list[tuple[Side, Side]] = []
@@ -411,23 +416,29 @@ class Player:
             link.due = link.got  # an answer that was longer or shorter before the case is not counted here
             self.sides.append(link.compared)
         sides = link.compared if of_case else None
+        if failed:  # the messages just before it did not arrive in the campaign either
+            self.unsent, link.unsent, link.closed_then = self.unsent - link.unsent, 0, True
         if failed and sides is not None:
             sides[0].errors.append(operation)
         if frame.kind == record.RECV or operation == "recv":
             self._receive(link, frame, failed, sides)
             return True
         body = frame.body().partition(b"\n")[2] if failed else frame.body()
-        closed = not failed and link.closed_by_peer(of_case)
+        wait = of_case and link.strayed and self._waits < CLOSE_WAITS
+        self._waits += wait
+        link.strayed = False
+        lost = not link.closed_then and link.closed_by_peer(CLOSE_AFTER_SECONDS if wait else 0)
         try:
             link.sock.settimeout(CONNECT_SECONDS)
             link.sock.sendall(body)
             self.sent += 1
-            self.unsent += closed
             self.cause_sent += can_be_cause
         except OSError:
-            self.unsent += not failed  # it did not work in the campaign either
+            lost = not link.closed_then
             if sides is not None:
                 sides[1].errors.append("send")
+        self.unsent += lost
+        link.unsent += lost
         return True
 
     def _receive(self, link: Link, frame: record.Frame, failed: bool, sides: tuple[Side, Side] | None) -> None:
@@ -439,7 +450,8 @@ class Player:
         if link.got >= link.due and frame.transferred:
             return  # it came with an earlier part
         limit = max(ANSWER_SECONDS, SLOWER * took) if expected or failed else took + SILENCE_MARGIN_SECONDS
-        deadline, came = time.monotonic() + limit, b""
+        began, came = time.monotonic(), b""
+        deadline = began + limit
         link.strayed = True  # until it came
         while not self._stopping():
             left = min(deadline - time.monotonic(), 0.2)
@@ -455,6 +467,8 @@ class Player:
                     sides[1].errors.append("recv")
                 return
             if not chunk:
+                link.closed_then = link.closed_then or (not failed and not frame.transferred and took <= max(
+                    CLOSED_THEN_SECONDS, 2 * (time.monotonic() - began)))
                 return
             link.got += len(chunk)
             came = (came + chunk)[:frame.transferred + 1]
@@ -720,7 +734,7 @@ class Replay:
             while True:
                 if not all(answered for seconds, answered in seen if seconds <= need):  # after more time it can have failed later
                     return "a new target does not answer a message that the one of the campaign answered, so its silence says nothing"
-                if sum(seconds >= need for seconds, _ in seen) >= wanted:
+                if sum(answered and seconds >= need for seconds, answered in seen) >= wanted:
                     return ""
                 answered = self._new_target_answers(plan.known_good, need)
                 if answered is None:
@@ -732,10 +746,10 @@ class Replay:
                     return "a target that gets no traffic does the same, so the recorded messages are not the cause"
             enough = [idle for seconds, idle, _ in self._idle if seconds >= need]
             unread = [idle["target_log_unread"] for idle in enough if idle["target_log_unread"]] if plan.rule.startswith(findings_of.LOG_RULE) else []
-            if len(unread) >= UNREAD_CONTROLS:
-                return f"the log of a target that gets no traffic could not be read in full, so there is nothing to compare with: {unread[-1]}"
             if len(enough) - len(unread) >= wanted:
                 return ""
+            if len(unread) >= UNREAD_CONTROLS:
+                return f"the log of a target that gets no traffic could not be read in full, so there is nothing to compare with: {unread[-1]}"
             self.controls += 1
             idle = self._with_target(lambda ended: self._settle(ended, need + CONTROL_MARGIN_SECONDS))
             if idle is None:
