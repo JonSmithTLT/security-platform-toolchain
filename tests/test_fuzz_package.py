@@ -318,7 +318,12 @@ def test_a_resume_notices_a_changed_library_that_the_program_opens_later(build, 
     assert (code, report["error_code"]) == (1, "RESUME_MISMATCH") and "plugin.so changed" in report["message"]
 
 
-def test_triage_notices_that_only_a_library_differs_from_the_campaign(packed, build, tmp_path, monkeypatch):
+def test_triage_notices_that_only_a_library_differs_from_the_campaign(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    # Named like a part of glibc, and still a file of the package.
+    gcc(build, "-shared", "-fPIC", "mark.c", "-o", "libnss_own.so.2")
+    packed = repack(build, tmp_path / "with-nss", build / "libnss_own.so.2")
+    monkeypatch.delenv("LD_LIBRARY_PATH")
     libraries = {"libc.so.6": "of another image", **qa_tools.package_libraries(packed / "lib")}
     campaign = tmp_path / "campaign"
     campaign.mkdir()

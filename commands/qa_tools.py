@@ -2082,10 +2082,10 @@ def _campaign_of(
 
         before = campaign.get("target_libraries")
         if isinstance(before, dict):
-            # glibc comes from the image, not from the package.
+            # glibc comes from the image, unless --library put a file with such a name into the package.
+            packed = package_libraries(library_dir)
             changes = _library_changes(
-                {name: sha for name, sha in before.items() if not fuzz_package.is_glibc(name)},
-                package_libraries(library_dir),
+                {name: sha for name, sha in before.items() if name in packed or not fuzz_package.is_glibc(name)}, packed
             )
             if changes:
                 target_match = "mismatch"
