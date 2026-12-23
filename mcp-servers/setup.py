@@ -134,9 +134,12 @@ def ours(entry):
 def claude(home, urls):
     """Register the servers for this user. The token stays in its file, which Claude Code reads when it connects."""
     program = shutil.which("claude")
-    if not program:
-        return False
     entries = claude_entries()
+    if not program:
+        if any(ours(entries.get(name)) for name in urls):
+            raise Failure("the claude command is not on your PATH, so the entry from an earlier setup was not updated. "
+                          "Run this again from a shell that finds claude.")
+        return False
     for name, url in urls.items():
         old = entries.get(name)
         if name in entries and not ours(old):
@@ -148,7 +151,10 @@ def claude(home, urls):
         if old == config:
             continue
         if old:
-            subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True)
+            done = subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True, text=True)
+            if done.returncode:
+                raise Failure(f"its entry for {name} could not be replaced and is still the old one: "
+                              f"{done.stderr.strip() or done.stdout.strip()}")
         problem = None
         for attempt in (config, plain) if config != plain else (plain,):
             done = subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(attempt)],
@@ -165,8 +171,12 @@ def claude(home, urls):
 
 def codex_text(text, name, url, header):
     """Return Codex's settings with one server added or updated, and every other line as it was."""
-    values = {"url": json.dumps(url), "http_headers": f"{{ Authorization = {json.dumps(header)} }}"}
     before = tomllib.loads(text)
+    old = before.get("mcp_servers", {}).get(name, {"tool_timeout_sec": TIMEOUT})
+    # Keep a header that you added.
+    headers = old.get("http_headers", {}) | {"Authorization": header}
+    values = {"url": json.dumps(url), "http_headers": "{ " + ", ".join(
+        f"{json.dumps(key)} = {json.dumps(value)}" for key, value in headers.items()) + " }"}
     table = re.search(rf"^\[mcp_servers\.{re.escape(name)}\]\n{re.escape(MARK)}\n(?:(?!\[).*\n?)*", text, re.MULTILINE)
     if table:
         body = table[0]
@@ -183,10 +193,9 @@ def codex_text(text, name, url, header):
     # Read the result as Codex will. Only this server may differ, and only in the values above.
     after = tomllib.loads(text)
     entry = after["mcp_servers"][name]
-    wanted = dict(url=url, http_headers={"Authorization": header})
+    wanted = dict(url=url, http_headers=headers)
     if entry | wanted != entry:
         raise ValueError("The entry was not updated.")
-    old = before.get("mcp_servers", {}).get(name, {"tool_timeout_sec": TIMEOUT})
     if after != before | {"mcp_servers": before.get("mcp_servers", {}) | {name: old | wanted}}:
         raise ValueError("Other settings would change.")
     return text
@@ -198,14 +207,14 @@ def codex(home, urls):
     if not folder.is_dir() and not shutil.which("codex"):
         return False
     path = folder / "config.toml"
-    original = text = path.read_text(encoding="utf-8") if path.exists() else ""
     header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
     try:
+        original = text = path.read_text(encoding="utf-8") if path.exists() else ""
         for name, url in urls.items():
             text = codex_text(text, name, url, header)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
-        raise Failure(f"{path} was not changed, because this script cannot add {name} to it safely ({exc}). Add it "
-                      f"yourself: url {url} and the header in {home / 'headers.json'}.") from None
+        raise Failure(f"{path} was not changed, because this script cannot add {", ".join(urls)} to it safely ({exc}). Add it "
+                      f"yourself: url {", ".join(urls.values())} and the header in {home / 'headers.json'}.") from None
     if text != original:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Follow a link, so that a config file kept elsewhere is updated and not replaced.
@@ -245,7 +254,7 @@ def main(argv=None):
     for title, register in (("Claude Code", claude), ("Codex", codex)):
         try:
             print(f"{title}: " + ("set up. Start a new session to use the servers." if register(home, urls)
-                                 else "not found on this machine, so not set up."))
+                                 else "its command was not found, so not set up."))
         except (Failure, OSError) as exc:
             failed = True
             print(f"{title}: NOT set up: {exc}", file=sys.stderr)

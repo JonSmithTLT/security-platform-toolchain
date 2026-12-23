@@ -181,6 +181,7 @@ def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, 
     path = tmp_path / "config.toml"
     setup.codex(home, URLS)
     # Codex itself adds tables like these right after the entry.
+    path.write_text(path.read_text().replace("{ ", '{ "X-Team" = "a", '))
     added = ('# mine\nenabled = false\n\n[mcp_servers.spt-source.tools.search_source]\napproval_mode = "approve"\n'
              '\n[projects."/code/app"]\ntrust_level = "trusted"\n')
     path.write_text(path.read_text().replace("= 120", "= 300") + added)
@@ -190,7 +191,7 @@ def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, 
     setup.codex(home, {"spt-source": "http://127.0.0.1:9/mcp"})
     after = tomllib.loads(path.read_text())
     entry = after["mcp_servers"]["spt-source"]
-    assert entry["http_headers"]["Authorization"] == f"Bearer {(home / 'token').read_text().strip()}"
+    assert entry["http_headers"] == {"X-Team": "a", "Authorization": f"Bearer {(home / 'token').read_text().strip()}"}
     assert entry["url"] == "http://127.0.0.1:9/mcp" and entry["tool_timeout_sec"] == 300 and entry["enabled"] is False
     assert entry["tools"] == {"search_source": {"approval_mode": "approve"}}
     assert path.read_text().endswith(added) and "projects" in after
@@ -216,6 +217,27 @@ def test_codex_settings_that_cannot_be_extended_safely_are_not_touched(home, tmp
     with pytest.raises(setup.Failure, match="was not changed"):
         setup.codex(home, URLS)
     assert path.read_text() == text
+
+
+def test_codex_settings_in_another_encoding_are_refused(home, tmp_path, monkeypatch):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_bytes(b"# caf\xe9\n")
+    with pytest.raises(setup.Failure, match="was not changed"):
+        setup.codex(home, URLS)
+
+
+@pytest.mark.parametrize("program", [None, "claude"])
+def test_an_old_claude_entry_that_stays_is_said(home, tmp_path, monkeypatch, program):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(setup.shutil, "which", lambda name: program)
+    assert program or setup.claude(home, URLS) is False
+    entry = {"type": "http", "url": "http://127.0.0.1:1/mcp", "headersHelper": setup.helper(home)}
+    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"spt-source": entry}}))
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 1, "", "no"))
+    with pytest.raises(setup.Failure, match="still the old one: no" if program else "PATH"):
+        setup.claude(home, URLS)
 
 
 def test_a_linked_codex_config_stays_a_link(home, tmp_path, monkeypatch):
