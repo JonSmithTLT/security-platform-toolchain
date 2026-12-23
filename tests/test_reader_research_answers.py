@@ -181,6 +181,51 @@ def test_the_memory_behind_a_pointer_without_a_type_is_asked_for_by_its_offset(m
     session(monkeypatch, work, app=app)
 
 
+def test_memory_that_a_function_fills_before_it_saves_the_pointer_is_the_same_memory(monkeypatch):
+    app = pair([("g_state", 8, "undefined8")], pointers=[(0x2004, 0x5000, "WRITE")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name in ((0x2000, "touch"), (0x2100, "other"), (0x2200, "make")):
+        about(app, start, name, f"undefined {name}(void)")
+    # other(p): p->0x8 = 7
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:7:4", start=0x2100)
+
+    async def work(go, lab):
+        # p = make(); p->0x18 = 7; other(p + 0x10); g_state = p. Other memory from make() does not count.
+        body(app, "00002000 reg:0:8 = CALL ram:2200:8", "00002001 reg:18:8 = CALL ram:2200:8",
+             "00002002 uniq:200:8 = INT_ADD reg:0:8 const:18:8", "00002002 STORE const:1:8 uniq:200:8 const:7:4",
+             "00002003 uniq:300:8 = INT_ADD reg:18:8 const:18:8", "00002003 STORE const:1:8 uniq:300:8 const:7:4",
+             "00002004 ram:5000:8 = COPY reg:0:8",
+             "00002005 uniq:400:8 = INT_ADD reg:0:8 const:10:8", "00002005 CALL ram:2100:8 uniq:400:8")
+        record = await go("field_accesses", field="g_state->0x18", length=4)
+        assert {(row["function"], row["kind"], tuple(row["sites"]), row.get("possible")) for row in record["rows"]} == {
+            ("touch", "write", ("00002002",), None), ("other", "write", ("00002100",), None)}
+
+    session(monkeypatch, work, app=app)
+
+
+def test_a_struct_in_a_frame_is_the_memory_behind_the_pointer_to_it(monkeypatch):
+    app = pair([("g_state", 8, "undefined8")], pointers=[(0x2004, 0x5000, "WRITE")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name in ((0x2000, "touch"), (0x2100, "other")):
+        about(app, start, name, f"undefined {name}(void)")
+    # struct s; s.0x18 = 7; other(&s.0x10); g_state = &s. The struct starts at -0x80 in the frame.
+    body(app, "00002002 uniq:200:8 = INT_ADD reg:20:8 const:ffffffffffffff98:8",
+         "00002002 STORE const:1:8 uniq:200:8 const:7:4",
+         "00002004 uniq:300:8 = INT_ADD reg:20:8 const:ffffffffffffff80:8", "00002004 ram:5000:8 = COPY uniq:300:8",
+         "00002005 uniq:400:8 = INT_ADD reg:20:8 const:ffffffffffffff90:8", "00002005 CALL ram:2100:8 uniq:400:8",
+         # Another variable, before the struct.
+         "00002006 uniq:500:8 = INT_ADD reg:20:8 const:ffffffffffffff70:8", "00002006 CALL ram:2100:8 uniq:500:8")
+    # other(p): p->0x8 = 7
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:7:4", start=0x2100)
+
+    async def work(go, lab):
+        # Nothing says where the struct ends, so another variable could be there.
+        record = await go("field_accesses", field="g_state->0x18", length=4)
+        assert seen(record, "function", "kind", "possible") == {("touch", "write", True), ("other", "write", True)}
+        assert (await go("field_accesses", field="g_state->0x8"))["rows"] == []
+    session(monkeypatch, work, app=app)
+
+
 def test_all_of_the_raw_bytes_that_were_asked_for_are_shown(monkeypatch):
     app = pair([("g_node", 16, "node")], memory={0x5000: bytes(range(200))})
 

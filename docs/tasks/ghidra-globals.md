@@ -139,6 +139,9 @@ behind it have a path such as `g_state->0x18`.
 
 - `possible` means that the pointer or the offset is not certain on every
   way through the function.
+- Memory that a function fills before it saves the pointer counts too, and
+  so does a struct in its own frame, such as the settings in `main`. The
+  end of such a struct is not known, so those rows are `possible`.
 - Loops over memory and library functions such as `memset` can start
   before the field and reach it. They are not rows. `unknown` counts them,
   with `not_read`.

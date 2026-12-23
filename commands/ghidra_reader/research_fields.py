@@ -525,11 +525,14 @@ async def _register_of(call, handle, callee, argument):
 def _way(base, given):
     """Return the saved pointers that lead to a base, as places: in the program, then in each struct. Or None.
 
-    `given` has the way and the offset that a caller passed, by the number of the register. The result also says how
+    `given` has the way and the offset that a caller passed, by the number of the register, and those of the other
+    bases that this function saves in a pointer. The result also says how
     far the base is behind the last pointer, if an index was added, and if it is certain.
     """
     if base[0] == "register":
         return given.get(base[1])
+    if base in given:
+        return given[base]
     if base[0] != "loaded" or type(base[1]) is not tuple or base[1][1] is None:
         return None
     inner, offset = base[1]
@@ -537,6 +540,28 @@ def _way(base, given):
         return (offset,), 0, False, True
     way = _way(inner, given)
     return way and not way[2] and ((*way[0], way[1] + offset), 0, False, way[3]) or None
+
+
+def _saved(code, given, way):
+    """Return what this function saves in one of the pointers of a way: new memory, or a struct in its own frame.
+
+    The function can fill that memory before it saves the pointer, or give it to a helper. It is then the same memory.
+    """
+    owned, stored = {}, {}
+    for one in code.addresses:
+        if one.use == "stored" and one.offset is not None and not one.varying and one.base[0] in ("stack", "result"):
+            stored.setdefault(one.site, []).append(one)
+    for one in code.accesses:
+        if one.kind != "write" or one.width != 8 or one.varying or one.offset is None or one.site not in stored:
+            continue
+        place = ((), 0, False, True) if one.base == ("global",) else _way(one.base, given)
+        if place and not place[2] and (full := (*place[0], place[1] + one.offset)) == way[:len(full)]:
+            for value in stored[one.site]:
+                # Nothing says how large a struct in the frame is.
+                certain = (one.certain and value.certain and place[3] and value.base != ("stack",)
+                           and len(stored[one.site]) == 1)
+                owned.setdefault(value.base, (full, -value.offset, False, certain))
+    return owned
 
 
 async def _behind_rows(call, handle, way, offset, size, text, rows):
@@ -559,12 +584,16 @@ async def _behind_rows(call, handle, way, offset, size, text, rows):
                 break
             continue
         given = dict(passed)
+        # In a function that got an address, only what comes from that address counts.
+        given.update({} if passed else _saved(code, given, way))
         method = "join" if passed else "global-alias"
         for one in code.accesses:
             place = one.offset is not None and _way(one.base, given)
             if not place or place[0] != way or passed and one.base[0] != "register" and not _from_register(one.base):
                 continue
             at, varying = place[1] + one.offset, one.varying or place[2]
+            if at < 0 and one.base == ("stack",):
+                continue        # Another variable of the function.
             if varying and at <= offset - one.width:
                 before += 1
             elif at < offset + size and offset < at + one.width:
@@ -577,11 +606,14 @@ async def _behind_rows(call, handle, way, offset, size, text, rows):
                     one.base):
                 continue
             at, varying, callee = place[1] + one.offset, one.varying or place[2], functions.entries.get(one.callee)
+            if at < 0 and one.base == ("stack",):
+                continue
             kind = _handed(one, callee)
             if place[0] == way and at < offset and kind in ("read", "write"):
                 before += 1
             elif place[0] == way and at == offset and (offset or kind in ("read", "write")):
-                rows.add(entry, text, method, one.base, one.site, kind, **({} if one.certain and place[3] and not varying else {"possible": True}),
+                rows.add(entry, text, method, one.base, one.site, kind,
+                         **({} if one.certain and place[3] and not varying else {"possible": True}),
                          **({"passed_to": callee["name"] if callee else "(indirect)"} if one.use == "passed" else {}))
             if one.use != "passed" or callee is None or callee["is_thunk"] or place[0] == way and at > offset:
                 continue

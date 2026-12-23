@@ -335,3 +335,22 @@ place. A string inside a structure is not in Ghidra's list. The tool also
 searches the bytes for it, and the row has `method` `raw_bytes`. That
 needs at least 6 characters and does not work with `ignore_case` or
 `line`. `unknown` has `raw_bytes` if it was not done.
+
+## Questions about every function
+
+These tools look for one thing at a time. A question about the whole
+program, such as a ranking, needs all functions at once. Make a
+[full export](ghidra-verbose-export.md) and search its JSON. From the
+export's folder:
+
+```bash
+# The five most complex functions
+jq -r '[.cyclomatic_complexity // 0, .entry, .name] | @tsv' records/function-*.jsonl | sort -rn | head -5
+# Functions that call themselves
+jq -r 'select(.entry as $e | any(.callees[]?; .target == $e)) | "\(.entry) \(.name)"' records/function-*.jsonl
+# Every call of one function, with the caller
+jq -r '. as $f | .callees[]? | select(.name == "memcpy") | "\(.call_site) \($f.name)"' records/function-*.jsonl
+# Every write of 4 bytes at offset 4 of a parameter or of new memory, whatever its type
+jq -r '. as $f | .memory.accesses[]? | select(.kind == "write" and (.base.kind | IN("parameter", "result"))
+  and .steps == [] and .offset == 4 and .width == 4) | "\(.instruction) \($f.name)"' records/function-*.jsonl
+```

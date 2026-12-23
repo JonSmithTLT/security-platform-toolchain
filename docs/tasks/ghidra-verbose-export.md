@@ -136,6 +136,10 @@ lists every field. A complete function record has:
   strings, other data references and scalar constants with counts
 - `cyclomatic_complexity`: edges - basic blocks + exits + 1, over the
   jumps inside the function. A call that does not return is an exit too
+- `stack_frame`: Ghidra's record of the variables in the frame. It is not
+  the stack that the function uses, and can be far too small: a function
+  with `SUB RSP,0x2b8` can have a `frame_size` of 8. For the real use, look
+  at the `PUSH` and `SUB RSP` instructions in `disassembly`.
 - `memory`: each read and write through a global or a pointer, and each
   address that the function passes, stores or returns
 
