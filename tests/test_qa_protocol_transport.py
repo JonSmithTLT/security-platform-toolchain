@@ -235,18 +235,6 @@ def test_no_case_is_spent_on_a_udp_target_that_is_not_there(udp):
     conn.close()
 
 
-def test_a_reused_connection_to_a_udp_target_that_is_gone_ends_the_session(udp):
-    conn = connected(UDP, port_of(udp))
-    udp.close()
-    for _ in range(qpx.MAX_REFUSALS):
-        with pytest.raises(Reset):
-            conn.send(b"A")
-            conn.recv(10)
-    with pytest.raises(Failed):
-        conn.send(b"A")
-    conn.close()
-
-
 def test_the_question_whether_a_udp_target_is_back_is_no_part_of_a_case(udp, monkeypatch):
     monkeypatch.setattr(qpx, "is_this_host", lambda _host: False)
     monkeypatch.setattr(qpx, "REMOTE_REFUSAL_SECONDS", 0.05)
@@ -277,6 +265,18 @@ def test_a_udp_target_that_ends_in_the_last_case_is_gone(udp):
     udp.recv(10)
     udp.close()
     assert conn.recv(10) == b"" and conn.gone() and not conn.refused
+    conn.close()
+
+
+def test_a_udp_target_that_ctrl_c_can_have_ended_did_not_end_of_a_case(udp):
+    conn = connected(UDP, port_of(udp))
+    conn.send(b"A")
+    udp.recv(10)
+    udp.close()
+    assert qa_protocol._target_gone(conn, None, 60) and qa_protocol._target_gone(conn, 59.7, 60)
+    assert not qa_protocol._target_gone(conn, 20.0, 60) and not qa_protocol._target_gone("boofuzz's own", None, 60)
+    conn.refused = True
+    assert qa_protocol._target_gone(conn, 20.0, 60)
     conn.close()
 
 

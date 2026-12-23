@@ -81,6 +81,8 @@ SESSION_STOP_GRACE_SECONDS = 10.0
 # It stays below the 5-second grace qa_tools.run_managed gives a cancelled child.
 STOP_FORCE_SECONDS = 3.0
 PROGRESS_INTERVAL_SECONDS = 1.0
+# A stop this close to the end of the time budget is that of the budget: the session starts a little after it.
+BUDGET_END_SECONDS = 2.0
 # boofuzz's own words, logged as info, each time it cannot connect to the target and retries.
 DEFAULT_CONN_RETRY_TEXT = "Cannot connect to target; retrying."
 # boofuzz logs this error when a KeyboardInterrupt (a forced stop) ends its main loop.
@@ -790,6 +792,17 @@ def _load_campaign(path: Path) -> Any:
     return module
 
 
+def _target_gone(connection: Any, stopped_after: float | None, budget: float) -> bool:
+    """Whether a UDP target ended, for the end of a session: no later connection tells whether the last case did it.
+
+    stopped_after: when the session was told to stop. Before its budget was used up that was a person, whose Ctrl-C can have
+    ended the target too. Then only a refused message counts.
+    """
+    if not isinstance(connection, qa_protocol_transport.UDPConnection):
+        return False
+    return connection.refused if stopped_after is not None and stopped_after < budget - BUDGET_END_SECONDS else connection.gone()
+
+
 def _request_session_stop(session: Any, index_start: int) -> None:
     """Make boofuzz stop after the case in flight (boofuzz 0.4.2 has no stop control of its own).
 
@@ -911,6 +924,7 @@ def run_session_child(args: argparse.Namespace) -> int:
         "log_truncated": False,
     }
     stop = {"requested": False, "forced": False}
+    began, stopped_after = time.monotonic(), None  # type: float, float | None
     lost = {"connection": False}
     holder: dict[str, Any] = {}
     store: qa_protocol_record.CampaignStore | None = None
@@ -930,10 +944,11 @@ def run_session_child(args: argparse.Namespace) -> int:
         raise KeyboardInterrupt
 
     def _on_stop(_signum: int, _frame: Any) -> None:
+        nonlocal stopped_after
         if stop["requested"]:
             _force_stop()  # a second signal: stop now
             return  # only when a failure is being counted: the retry is already set
-        stop["requested"] = True
+        stop["requested"], stopped_after = True, time.monotonic() - began
         if "session" in holder:
             _request_session_stop(holder["session"], index_start)
         signal.signal(signal.SIGALRM, _force_stop)
@@ -1111,9 +1126,9 @@ def run_session_child(args: argparse.Namespace) -> int:
             tracker.end_case()
         if summary["status"] == "ok" and stop["requested"] and tracker is not None and tracker.watch is not None:
             tracker.watch.finish(True)
-        # Of a UDP target no later connection tells whether the last case ended it. A watch knows more.
+        # A watch knows more.
         if tracker is not None and (tracker.target_unreachable or lost["connection"]
-                                    or (tracker.watch is None and getattr(connection, "gone", bool)())):
+                                    or (tracker.watch is None and _target_gone(connection, stopped_after, args.timeout))):
             tracker.lose_target()
         if store is not None:
             store.finish()
@@ -1731,7 +1746,6 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         stdout=target_fh,
                         stderr=subprocess.STDOUT,
                         env=target_env,
-                        start_new_session=True,  # else Ctrl-C ends it before the session, which then finds it gone
                     )
                 problem = _wait_for_port(args.host, port, 10.0, transport)
                 if problem:
@@ -2107,11 +2121,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     pcap_proc.kill()
                     pcap_proc.wait(timeout=3)
             if target_proc is not None and target_proc.poll() is None:
-                os.killpg(target_proc.pid, signal.SIGTERM)
+                target_proc.terminate()
                 try:
                     target_proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    os.killpg(target_proc.pid, signal.SIGKILL)
+                    target_proc.kill()
                     target_proc.wait(timeout=3)
         if container is not None:
             if not container.stopped and container.asked:

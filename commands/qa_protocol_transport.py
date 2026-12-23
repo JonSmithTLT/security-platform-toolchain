@@ -42,8 +42,6 @@ HANDSHAKE_TIMES, KNOWN_HANDSHAKE_SECONDS, QUICK_TRIES = 3, 2.0, 3
 REFUSAL_SECONDS = 0.05
 # The same for another host.
 REMOTE_REFUSAL_SECONDS = 0.5
-# After so many refused datagrams on one socket the target is given up.
-MAX_REFUSALS = 10
 # What waits for less time than this can still be on its way: a target that crashes at once can read it unseen.
 UNREAD_SECONDS = 0.01
 # How long the target may take to read a case before the next one is sent. Else a target that is slower than the campaign
@@ -412,10 +410,8 @@ class UDPConnection(_Connection):
         # The last datagram that is known of did not reach a socket of the target.
         self.refused = False
         # Only a datagram can tell whether the target takes any: before the first case, and after a refusal.
-        self._ask = True
+        self._ask, self._asked = True, False
         self._own_port = 0
-        # How many datagrams in a row were refused on this socket.
-        self._refusals = 0
 
     def _open_here(self, peer: int = 0) -> bool:
         return is_this_host(self.host) and udp_unread(self.port, host=self.host, peer=peer) is not None
@@ -431,6 +427,9 @@ class UDPConnection(_Connection):
         if self._ask:
             # No socket is seen, or it refuses although one is. So ask with an empty datagram whether it still refuses, from a
             # socket of its own: the case must not get the answer.
+            if not self._connected and not self._asked:
+                self._asked = True
+                print("--- no UDP socket of the target is seen here: asking with an empty datagram whether it is refused ---", flush=True)
             try:
                 with self._transport.connect(self.host, self.port, REMOTE_REFUSAL_SECONDS, may_be_elsewhere=True) as sock:
                     sock.send(b"")
@@ -441,18 +440,13 @@ class UDPConnection(_Connection):
                 raise self._not_open(exc) from exc
         self._connect(self._send_timeout, may_be_elsewhere=not self._local)
         self._own_port = self._sock.getsockname()[1]
-        self.refused, self._ask, self._refusals = False, False, 0
+        self.refused = self._ask = False
 
     def _refused(self) -> None:
         self.refused = True
-        self._refusals += 1
         self._ask = not self._local or self._open_here()
 
     def send(self, data: bytes) -> int:
-        if self._refusals >= MAX_REFUSALS:
-            # The script reuses the connection, so no open() finds out that the target is gone. This ends the session.
-            raise self._lost(ConnectionRefusedError(errno.ECONNREFUSED, "the datagrams are refused"),
-                             self._errors.BoofuzzTargetConnectionFailedError)
         self.refused = False
         try:
             self._sock.settimeout(self._send_timeout)
@@ -471,14 +465,12 @@ class UDPConnection(_Connection):
             raise self._lost(ConnectionRefusedError(errno.ECONNREFUSED, "the datagram was refused"))
         try:
             self._sock.settimeout(self._recv_timeout)
-            answer = self._sock.recv(max(max_bytes, RECV_BYTES))
+            return self._sock.recv(max(max_bytes, RECV_BYTES))
         except TimeoutError:
-            answer = b""
+            return b""
         except OSError as exc:
             self._refused()
             raise self._lost(exc) from exc
-        self._refusals = 0
-        return answer
 
 
 class TLSConnection(_Connection):

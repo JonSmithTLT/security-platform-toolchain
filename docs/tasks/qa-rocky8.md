@@ -150,7 +150,9 @@ A campaign script defines `define_campaign(session, ctx)`. In it, the script add
   - A UDP server that goes on reading while the thread that does the work hangs. It looks healthy, unless the script has a state check (see **State checks**) or its log or its thread count shows it (see **Signals of a target that lives**).
   - A UDP server that ties its socket to its first client. Its port then looks closed to everybody else.
   - UDP over IPv6.
-  - A UDP target on another host (`--allow-non-loopback`) or behind a forwarded port: SPT cannot see whether it reads. It notices the end only when that host refuses a datagram, so the last case named can be one too late. Before the first case and after a refusal, SPT asks with an empty datagram whether the target is there, and sends no case until it no longer refuses. That datagram is not in the traffic records. SPT also asks this way when a datagram is refused although a socket is open here, for example one that takes only IPv6.
+  - A UDP target without a target container that ends while the script reuses its connection (`reuse_target_connection`). The rest of the cases go nowhere, and only the end of the job says that the target is unreachable.
+  - The last case before you stop a job yourself. SPT then reports a UDP target as gone only when it refused a message, because Ctrl-C can have ended it too.
+  - A UDP target on another host (`--allow-non-loopback`) or behind a forwarded port: SPT cannot see whether it reads. It notices the end only when that host refuses a datagram, so the last case named can be one too late. Before the first case and after a refusal, SPT asks with an empty datagram whether the target is there, and sends no case until it no longer refuses. That datagram is not in the traffic records; the job's log names the first one. SPT also asks this way when a datagram is refused although a socket is open here, for example one that takes only IPv6.
   - A second datagram in answer to the same message is only received when the script asks for it with another `target.recv(...)`.
 
 ### Counts, logs and database size
