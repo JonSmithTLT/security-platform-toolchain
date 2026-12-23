@@ -39,6 +39,11 @@ write-capable session.
 
 ## Batch analysis (`analyze`)
 
+After its analysis, `analyze` and `run-script` add the [functions that Ghidra
+leaves out](ghidra-verbose-export.md#functions-that-ghidra-leaves-out) of a program
+without symbols, such as `main`. They have the tag `found-by-reader`, and a
+project that you keep has them too. `--no-analysis` adds none.
+
 ```bash
 podman run --rm --pull=never --network=none --read-only \
   --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \

@@ -21,6 +21,8 @@ from . import batch, local_mcp, profile, runtime
 
 
 PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# Makes functions of code that Ghidra leaves outside every function, such as main() of a stripped program.
+FIND_SCRIPT = Path(__file__).with_name("SptFindFunctions.java")
 SCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:java|py)$")
 SCHEMAS_DIR = profile.ROOT / "schemas"
 EMIT_JOB_REPORT = profile.ROOT / "common/emit-job-report.py"
@@ -98,7 +100,7 @@ def _read_and_hash_script(script_dir: Path, post_script: str) -> tuple[bytes, st
         raise batch.BatchError("script directory path must not contain path separator")
     if not SCRIPT_NAME_RE.fullmatch(post_script) or post_script in (".", ".."):
         raise batch.BatchError("post-script must be a leaf .java or .py filename")
-    if post_script == batch.SCRIPT.name:
+    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name):
         raise batch.BatchError("post-script name conflicts with internal metadata script")
     candidate = root / post_script
     try:
@@ -370,7 +372,8 @@ def _run_headless(
         scripts_dir.mkdir()
         if os.pathsep in str(scripts_dir):
             raise batch.BatchError("scratch directory path must not contain path separator")
-        (scripts_dir / batch.SCRIPT.name).write_bytes(batch.SCRIPT.read_bytes())
+        for script in (batch.SCRIPT, FIND_SCRIPT):
+            (scripts_dir / script.name).write_bytes(script.read_bytes())
         if is_run_script and script_bytes is not None and post_script is not None:
             staged_script = scripts_dir / post_script
             staged_script.write_bytes(script_bytes)
@@ -401,6 +404,7 @@ def _run_headless(
         command.extend([
             "-scriptPath",
             str(scripts_dir),
+            *([] if no_analysis else ["-postScript", FIND_SCRIPT.name]),
             "-postScript",
             batch.SCRIPT.name,
             str(report_file),
