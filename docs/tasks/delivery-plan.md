@@ -67,8 +67,8 @@ rollback. Never use a preview as an installation catalog.
   the reader follow the [isolated build procedure](ghidra-reader.md).
 * `comparison` lists the 21 literal Make names and their direct Make
   prerequisites. It also lists the alternate recipes for Rocky Native, the
-  reader and the [staged Python parent](offline-python-runtime.md), plus
-  the external browser pinned in frontend qualification.
+  reader, the [staged Python parent](offline-python-runtime.md) and the
+  [browser image](../../images/frontend-browser/README.md).
   These have separate identities from the standard Make images.
   Building an image can need intermediate targets. Those targets do
   not become separate receiver selections.
@@ -97,7 +97,7 @@ Read `error.code` and `error.message`.
 | `USAGE`, `SELECTION`, `UNSUPPORTED` | Check `--help`, choose a supported task and only set a reader revision with the reader. |
 | `VERSION`, `DEPENDENCY` | Check revision bounds and bring the exact approved dependency set. |
 | `MISSING_INPUT`, `READ_ERROR` | Restore the indicated source file or check read access and UTF-8 encoding. |
-| `INVENTORY_DRIFT` | Review the literal Make declaration and targets, recipes, browser pin or release evidence tools before updating the comparison. |
+| `INVENTORY_DRIFT` | Review the literal Make declaration and targets, recipes, browser build or release evidence tools before updating the comparison. |
 
 For tooling, `scripts.delivery_plan.pilot_ids()` gives the complete role
 order. `pilot_versions()` accepts `verify_version` and `reader_version`

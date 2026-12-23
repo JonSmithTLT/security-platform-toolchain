@@ -2,8 +2,7 @@
 
 Rocky Linux 8.10 base for the tool images. It has the same commands, shared
 files, user and entrypoint as [`base`](../base/README.md), which is Ubuntu.
-Images move to it one at a time by using it as their `BASE_IMAGE`: so far
-`secrets`, `osv-scanner` and `image-scanner`.
+Images move to it one at a time by using it as their `BASE_IMAGE`.
 
 ## Contents
 
