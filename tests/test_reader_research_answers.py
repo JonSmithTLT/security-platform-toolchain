@@ -630,6 +630,7 @@ def test_a_saved_number_in_network_order(monkeypatch):
     ("EAX, 0xffffffb3", -77, "value"), ("AX, -0x4d", -77, "value"), ("AX, -0x4d", 77, "negated"), ("AX, -0x4d", 0xFFB3, "value"),
     ("EAX, 0xb3", -77, None), ("EAX, -0x4d", 0xB3, None), ("RAX, qword ptr [RBP + -0x1]", 0xFFFFFFFF, None),
     ("AX, 0x5000", 80, "swapped_16"), ("AL, 0xb3", 77, "negated"), ("AX, -0x44ff", 443, "swapped_16"),
+    ("EAX, -0x44ff", 443, None), ("RAX, qword ptr [RBP + -0x44ff]", 443, None), ("EAX, -0x44ff0000", 443, "swapped_32"),
     ("dword ptr [RBP + -0x50], 0x50", 80, "value")])
 def test_the_form_of_a_number_in_an_instruction(operands, number, use):
     found = research_data._uses(operands.lower(), number)
@@ -673,10 +674,13 @@ def test_a_text_that_ghidra_lists_only_in_part_is_found(monkeypatch, listed):
     session(monkeypatch, work, app=app)
 
 
-def test_the_end_of_a_longer_text_is_said(monkeypatch):
+@pytest.mark.parametrize("longer, listed", [
+    ("cannot open file", True), ("error:\nopen file", True), ("error:\nopen file", False), ("\topen file", True),
+    ("größe öopen file", True), ("größe öopen file", False)])
+def test_the_end_of_a_longer_text_is_said(monkeypatch, longer, listed):
     app = texts()
-    app.strings = [{"address": "00006000", "value": "cannot open file", "encoding": "ascii"}]
-    app.memory[0x6000] = b"cannot open file\0"
+    app.strings = [{"address": "00006000", "value": longer if listed else longer[:3], "encoding": "ascii"}]
+    app.memory[0x6000] = longer.encode() + b"\0"
 
     async def work(go, lab):
         result = await go.reader.dispatch("find_string", {"program_ids": [go.first], "query": "open file", "mode": "exact"})
@@ -754,14 +758,15 @@ def test_the_marks_of_an_access_to_one_field(monkeypatch):
 
 
 def test_an_address_deep_in_a_large_item_is_searched(monkeypatch):
-    size, deep = 1 << 22, 0x5000 + (1 << 21)
-    app = pair([("g_big", size, f"char[{size}]")], pointers=[(0x2000, deep, "READ")])
+    size, deep, edge = 1 << 22, 0x5000 + (1 << 21), 0x5000 + (1 << 20)
+    app = pair([("g_big", size, f"char[{size}]")], pointers=[(0x2000, deep, "READ"), (0x2008, edge + 20, "READ")])
     app.segments[1] = block(".data", 0x5000, size)
 
     async def work(go, lab):
         record = await go("references", target=f"0x{deep:x}")
         assert seen(record, "from", "offset") == {("00002000", 1 << 21)}
         assert ("references", "match_limit") in gaps(record)
+        assert seen(await go("references", target=f"0x{edge - 10:x}"), "from", "offset") == {("00002008", (1 << 20) + 20)}
     session(monkeypatch, work, app=app)
 
 
@@ -810,3 +815,4 @@ def test_a_path_that_starts_with_the_type_of_a_global(monkeypatch):
     async def work(go, lab):
         assert seen(await go("find_field", query="hub.right.count"), "path", "method") == {("hub.right.count", None)}
     session(monkeypatch, work, app=pair([("main_state", 32, "hub")]))
+    session(monkeypatch, work, app=pair([("g_hub", 32, "hub"), ("main_state", 32, "hub")]))

@@ -727,7 +727,7 @@ async def _references(call, *, program_id, target, length=None, detail="standard
             if item is not None:
                 # Code mostly refers to the start of a table and not to one slot, so take the whole item.
                 asked_for, start, length = start, _entry(item), min(item["size"], SPAN)
-                if asked_for >= start + SPAN:
+                if asked_for + MAX_ADDRESSES // 2 > start + SPAN:
                     # What is around the address itself is not left out.
                     first = max(start + SPAN, asked_for - MAX_ADDRESSES // 2)
                     near = range(first, min(first + MAX_ADDRESSES, start + item["size"]))
@@ -843,6 +843,11 @@ def _subject(query):
     return {"subject": query[:80]} if query[:80].strip() else {}
 
 
+def _longer(call, label, count):
+    return call.miss("longer_strings", "not_searched", program=label,
+                     subject=f"{count} places where a longer text ends with this one, use contains")
+
+
 async def _find_string(call, *, program_ids, query, mode="contains", ignore_case=False, detail="standard", cursor=None):
     fold = str.casefold if ignore_case else str
     rows, searched, places = [], [], {}
@@ -865,12 +870,19 @@ async def _find_string(call, *, program_ids, query, mode="contains", ignore_case
                 call.miss("raw_bytes", "not_searched", program=label, **_subject(query))
             # Ghidra can list only a part of a text, so a match is only known already if its string was found too.
             # A byte that it could not read is one mark, which takes three bytes in UTF-8.
-            listed = sorted((_entry(item), _entry(item) + len(item["value"].replace("\ufffd", "?").encode()))
-                            for item in found if "address_space" not in item) if raw else []
+            known, listed, ends = {id(item) for item in found}, [], 0
+            if raw:
+                listed = sorted((_entry(item), _entry(item) + len(item["value"].replace("\ufffd", "?").encode()),
+                                 id(item) in known) for item in strings if "address_space" not in item)
             for item in raw or ():
                 at = bisect_right(listed, (_entry(item), 1 << 64)) - 1
-                if at < 0 or listed[at][1] <= _entry(item):
+                inside = at >= 0 and _entry(item) < listed[at][1]
+                if inside and mode == "exact" and _entry(item) > listed[at][0]:
+                    ends += 1
+                elif not inside or not listed[at][2]:
                     found.append({**item, "value": query, "encoding": "ascii", "raw": True})
+            if ends:
+                _longer(call, label, ends)
         about.update(matches=len(found), **_left_out({"weaker_matches": weaker}))
         for item in found:
             if "address_space" in item:
@@ -938,7 +950,7 @@ async def _raw(call, handle, query, whole):
         if whole:
             begins = []
             for item in found[:RAW]:
-                # A printable byte before it means that this is only the end of a string.
+                # Text before it means that this is only the end of a string. A letter outside ASCII ends like this.
                 place = f"0x{max(0, _entry(item) - 1):x}"
                 known = len(call.unknown)
                 before = await _new(call, handle, "read_memory", "raw_bytes", place, address=place, length=1)
@@ -946,13 +958,13 @@ async def _raw(call, handle, query, whole):
                     return None
                 # At the start of a block there is nothing before it.
                 del call.unknown[known:]
-                if not before.value or not 32 <= before.value[0] < 127:
+                if not before.value or not (32 <= before.value[0] < 127 or 0x80 <= before.value[0] < 0xC0
+                                            or before.value[0] in b"\t\r\n"):
                     begins.append(item)
             if len(found) > RAW:
                 gaps.append(call.miss("raw_bytes", "match_limit", program=await call.program(handle), **_subject(query)))
             if ends := min(len(found), RAW) - len(begins):
-                gaps.append(call.miss("longer_strings", "not_searched", program=await call.program(handle),
-                                      subject=f"{ends} places where a longer text ends with this one, use contains"))
+                gaps.append(_longer(call, await call.program(handle), ends))
             found = begins
         kept[data] = found, gaps
     found, gaps = kept[data]

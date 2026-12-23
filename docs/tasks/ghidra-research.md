@@ -309,8 +309,9 @@ of a structure use
 [`field_accesses`](ghidra-globals.md#who-uses-a-field-field_accesses),
 which follows pointers.
 
-Of an item larger than 1 MiB only the first 1 MiB is searched, and the
-8,000 bytes around the address that you gave. `unknown` then has
+Of an item larger than 1 MiB only the first 1 MiB is searched. If the
+address that you gave lies after that, the 8,000 bytes around it are
+searched too. `unknown` then has
 `match_limit` with the address where the first part ends. Go on from there
 with that address and `length`.
 

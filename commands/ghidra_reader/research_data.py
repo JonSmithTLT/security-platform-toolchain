@@ -441,18 +441,17 @@ async def _fields_like(call, handle, wanted):
                            if len(field.levels) == 1 or "." in wanted]
     paths = [(re.sub(r"\[\]", "", one.field.path).casefold(), one) for one in everything]
     found, method = [one for path, one in paths if path == wanted or path.endswith("." + wanted)], None
+    first, _, rest = wanted.partition(".")
+    if rest and not found:
+        # A path can also start with a type that a global has.
+        for name in sorted(one for one in held if one.casefold() == first):
+            found += [Found(field._replace(path=f"{name}.{field.path}"), None, None)
+                      for field in await _flat(call, handle, name) or ()
+                      if re.sub(r"\[\]", "", field.path).casefold() == rest]
     if not found:
         found = [one for path, one in paths if wanted.rpartition(".")[2] in path.rpartition(".")[2]
                  and wanted.rpartition(".")[0] in path]
         method = "contains"
-        first, _, rest = wanted.partition(".")
-        if rest and not found:
-            # A path can also start with a type that a global has.
-            for name in sorted(one for one in held if one.casefold() == first):
-                found += [Found(field._replace(path=f"{name}.{field.path}"), None, None)
-                          for field in await _flat(call, handle, name) or ()
-                          if re.sub(r"\[\]", "", field.path).casefold() == rest]
-            method = None if found else method
     if unclear := call.cache(handle).get("unclear"):
         name, place = min(unclear.items())
         call.miss("typedef", "target_not_reported", program=label,
@@ -640,7 +639,9 @@ def _uses(operands, number):
             found.append((use, "negated"))
         else:
             found += [(use, f"swapped_{bits}") for bits in (16, 32)
-                      if (swapped := _swapped(number, bits)) is not None and shown in (swapped, swapped - (1 << bits))]
+                      if (swapped := _swapped(number, bits)) is not None and (
+                          shown == swapped or shown == swapped - (1 << bits) and use == "immediate" and swapped >> bits - 1
+                          and (width == bits or width > bits == 32))]
     return min(found, key=lambda one: (_ENCODINGS.index(one[1]), _HOW.index(one[0])), default=None)
 
 
