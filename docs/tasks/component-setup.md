@@ -4,6 +4,8 @@ Start with a verified **spt.components/1** delivery and an ordinary user on
 Linux x86-64 with Python 3.12. You can add another component later without
 retransferring the first. No checkout, package index, daemon or administrator
 access is needed for setup. Individual tasks can have their own prerequisites.
+If you select only the Ghidra reader or the frontend, Python 3.11 also works:
+write `python3.11` in the commands, as their guides do.
 
 The launcher verifies and installs **files**. It never executes a payload,
 extracts a tar, loads an image, restarts a service or edits a client

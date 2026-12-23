@@ -52,6 +52,15 @@ def test_wheels_that_run_here_and_deliveries_without_wheels_install(tmp_path):
     assert invoke("status", "--root", tmp_path / "root")["active"] == active
 
 
+def test_wheels_for_two_pythons_install_on_either(tmp_path):
+    both = [*compiled(HERE), *compiled(OTHER)[:1]]
+    media = delivery(tmp_path, "media", {"both": entry(), "mixed": entry()}, {
+        "both": both, "mixed": [*both, f"cffi-1.0-{OTHER}-{OTHER}-manylinux_2_28_x86_64.whl"]})
+    assert apply(select("init", tmp_path / "root", media, "both"))["active"].keys() == {"both"}
+    # Every package needs a wheel that fits, not only one of them.
+    invoke(*select("update", tmp_path / "root", media, "mixed"), error="PYTHON")
+
+
 def test_an_installation_for_another_python_can_still_be_read_changed_and_rolled_back(tmp_path):
     media = delivery(tmp_path, "first", {"reporting": entry()}, {"reporting": compiled(OTHER)})
     # Make the installation as that Python would have made it.

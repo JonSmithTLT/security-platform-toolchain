@@ -27,8 +27,10 @@ SHA = re.compile(r"[0-9a-f]{64}")
 BAD = "Invalid component metadata. Request a corrected delivery."
 START = """# Welcome to SPT
 
-Use Bash on Linux x86-64 with Python 3.12 as your ordinary user. Start in
-the received folder. Obtain the SHA-256 values for `spt` and `catalog.json`
+Use Bash on Linux x86-64 with Python 3.12 as your ordinary user. If you
+select only the Ghidra reader or the frontend, Python 3.11 also works: write
+`python3.11` in the commands below, as their guides do. Start in the
+received folder. Obtain the SHA-256 values for `spt` and `catalog.json`
 over an independent trusted channel. Verify both before running any code.
 Keep the launcher in a separate private directory for later visits.
 
@@ -56,7 +58,7 @@ Save the printed launcher path. On a later visit restore `launcher` to that
 absolute path. Run `python3.12 -I "$launcher" tasks` to check the installed
 files and find each guide. Follow the guide to try a real task. Setup never
 loads images or starts services. Keep results and settings outside the root.
-For an already selected frontend use `python3.12 -I "$launcher" tasks
+For an already selected frontend use `python3.11 -I "$launcher" tasks
 --guide frontend` to build or check the saved sites without transfer media.
 
 For the next delivery, open its directory and get the new trusted catalog
@@ -75,7 +77,7 @@ choose changes for review. To review undoing the last file selection, run
 FRONTEND_GUIDE = r"""# Use the selected frontend
 
 Keep the same verified launcher, installation root and local engine store.
-Use Bash, jq and Python 3.12 as your ordinary user. Keep the selection
+Use Bash, jq and Python 3.11 as your ordinary user. Keep the selection
 stable during a check. These instructions run no commands by themselves.
 
 ## Start each visit here
@@ -92,11 +94,11 @@ read -rp 'Existing installation root > ' root
 read -rp 'Engine (docker or podman) > ' engine
 visit=$(mktemp -d "$HOME/spt-ui.XXXXXXXX")
 echo "Visit directory    $visit"
-python3.12 -I "$launcher" status --root "$root" --json > "$visit/selection.json"
+python3.11 -I "$launcher" status --root "$root" --json > "$visit/selection.json"
 node_dir=$(jq -er '.result.active["frontend-build"].path' "$visit/selection.json")
-load=(python3.12 -B -E -s "$node_dir/scripts/frontend_component.py" load
+load=(python3.11 -B -E -s "$node_dir/scripts/frontend_component.py" load
       --engine "$engine" --launcher "$launcher" --root "$root")
-check=(python3.12 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine")
+check=(python3.11 -B -E -s "$node_dir/scripts/qualify_frontend.py" --engine "$engine")
 ```
 
 ## Build the example once
@@ -415,14 +417,20 @@ def resolve(active, entries, selection):
 
 
 def check_python(requested):
-    """Refuse compiled wheels for another CPython while nothing is written yet. Their environment could not work."""
+    """Refuse a package that has compiled wheels only for another CPython, before anything is written."""
     here = f"cp{sys.version_info[0]}{sys.version_info[1]}"
     for name, c in sorted(requested.items()):
+        packages = {}
         for path in sorted(c["files"]):
-            built = re.search(r"-(cp3([0-9]+))-\1-[^/]+\.whl$", path)
-            if built and built[1] != here:
-                raise Problem("PYTHON", f"{name} needs CPython 3.{built[2]}. This is {platform.python_version()}. "
-                              f"Run spt with python3.{built[2]}. Nothing changed.")
+            if path.endswith(".whl"):
+                built = re.search(r"-(cp3[0-9]+)-\1-[^/]+$", path)
+                packages.setdefault(path.rpartition("/")[2].partition("-")[0], set()).add(built and built[1])
+        for tags in packages.values():
+            # None is a wheel that is not tied to one CPython version.
+            if not tags & {here, None}:
+                needed = "3." + max(tags, key=lambda tag: int(tag[3:]))[3:]
+                raise Problem("PYTHON", f"{name} needs CPython {needed}. This is {platform.python_version()}. "
+                              f"Run spt with python{needed}. Nothing changed.")
 
 
 def location(root, name, c):

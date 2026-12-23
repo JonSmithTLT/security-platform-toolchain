@@ -217,15 +217,11 @@ and the results of each job.
 The file jobs run inside the parent itself, from a read-only copy of
 their files in the checkout. See [file jobs](file-jobs.md).
 
-The other Make consumer, `symbolic`, installs more OS and Python packages
-on a connected builder. It stays on its existing route. Its availability
-after a new build remains unqualified. A separate compatibility check
-requires a child built from this same staged parent with both receipts.
-For that child only, replace `--defer-symbolic` with `--symbolic ID`
-using its full local ID without the `sha256:` prefix. This checks imports
-and the missing-input diagnostic only. The original parent has no receipts.
-The check refuses the image from `make symbolic`, because that image does not
-come from this staged parent.
+No child of this parent can run the `symbolic` job yet. Its recipe installs
+packages with `apt-get`, and this parent has `dnf`. `make symbolic` still
+builds on the connected `python-runtime` image, which this check refuses
+because it has no receipts. Always give `--defer-symbolic`. The `--symbolic`
+option stays for a later recipe.
 
 ## Recovery and extraction
 
