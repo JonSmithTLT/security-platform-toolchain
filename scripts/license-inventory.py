@@ -13,16 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 KNOWN_LICENSES = {
     "aflplusplus": "Apache-2.0",
-    "angr": "BSD-2-Clause",
     "boofuzz": "GPL-2.0-or-later",
-    "codeql": "LicenseRef-GitHub-CodeQL",
     "ghidra": "Apache-2.0",
     "gitleaks": "MIT",
     "grype": "Apache-2.0",
     "osv-scanner": "Apache-2.0",
-    "semgrep": "LGPL-2.1-only",
     "syft": "Apache-2.0",
-    "yara": "BSD-3-Clause",
 }
 
 

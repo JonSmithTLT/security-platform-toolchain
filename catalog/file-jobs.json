@@ -95,7 +95,7 @@
       ]
     },
     "report-directory": {
-      "version": 7,
+      "version": 8,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
         "job-output": 3
@@ -119,6 +119,7 @@
         "schemas/pipeline.schema.json",
         "schemas/platform-handoff-bundle.schema.json",
         "schemas/protocol-campaign.schema.json",
+        "schemas/protocol-replay.schema.json",
         "schemas/replay-result.schema.json",
         "schemas/spt-export.schema.json",
         "schemas/vulnerability-enrichments.schema.json"

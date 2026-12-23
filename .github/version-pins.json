@@ -3,15 +3,21 @@
   "pins": [
     {
       "name": "grype",
-      "file": "images/image-scanner/Dockerfile",
+      "file": "images/scanners/Dockerfile",
       "pattern": "^ARG GRYPE_VERSION=(\\S+)$",
       "source": {"type": "github", "repo": "anchore/grype"}
     },
     {
       "name": "osv-scanner",
-      "file": "images/osv-scanner/Dockerfile",
+      "file": "images/scanners/Dockerfile",
       "pattern": "^ARG OSV_SCANNER_VERSION=(\\S+)$",
       "source": {"type": "github", "repo": "google/osv-scanner"}
+    },
+    {
+      "name": "syft",
+      "file": "images/scanners/Dockerfile",
+      "pattern": "^ARG SYFT_VERSION=(\\S+)$",
+      "source": {"type": "github", "repo": "anchore/syft"}
     },
     {
       "name": "gitleaks (CI)",

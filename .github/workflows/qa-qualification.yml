@@ -15,6 +15,7 @@ on:
       - commands/qa_protocol_findings.py
       - commands/qa_protocol_handshake.py
       - commands/qa_protocol_hangs.py
+      - commands/qa_protocol_replay.py
       - commands/qa_protocol_record.py
       - commands/qa_protocol_signals.py
       - commands/qa_protocol_target.py

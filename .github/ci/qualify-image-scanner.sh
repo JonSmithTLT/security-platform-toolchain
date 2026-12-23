@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build the image-scanner image from this tree and check its exit codes offline:
-# 0 clean, 10 findings, 20 did not scan. The build bakes the current Grype
-# database, so it needs internet access. The runs do not. Run from the
-# repository root as a non-root user on a disposable Linux x86-64 Docker host
-# with jq.
+# Check the scanners image's run-image-scanner and its exit codes offline:
+# 0 clean, 10 findings, 20 did not scan. It first fetches the current Grype
+# database, as a site does each month, which needs internet access. The runs do
+# not. Run from the repository root as a non-root user on a disposable Linux
+# x86-64 Docker host with curl, python3 and jq, and about 5 GB free.
 set -euo pipefail
 umask 077
 (( EUID != 0 )) || { echo 'Run as a non-root user, as the image is run in practice.' >&2; exit 2; }
@@ -12,13 +12,9 @@ for command in docker jq; do
 done
 
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-image-scanner.XXXXXXXX")
-tag=${work##*/}
-tag=${tag,,}
-base="spt-tools-base:$tag"
-image="spt-image-scanner:$tag"
+image=${SCANNERS_IMAGE:?Run .github/ci/qualify-scanners.sh, which builds the image and sets this.}
 cleanup() {
     rm -rf -- "$work"
-    docker image rm "$image" "$base" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
 echo "Work folder: $work"
@@ -40,23 +36,23 @@ fail() {
     exit 1
 }
 
-# ── Build ──────────────────────────────────────────────────────────────────
-# Stage only the files the two Dockerfiles copy. The image's user must be able
-# to read the scripts, which keep the mode they have here.
-stage="$work/stage"
-for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py,spt-stub-tool.sh} \
-            schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} images/image-scanner/*; do
-    install -D -m 0644 "$file" "$stage/$file"
-done
-docker build --pull -f "$stage/images/tools-base/Dockerfile" -t "$base" "$stage"
-docker build --build-arg BASE_IMAGE="$base" -f "$stage/images/image-scanner/Dockerfile" -t "$image" "$stage"
-rm -rf -- "$stage"
-pin=$(sed -nE 's/^ARG GRYPE_VERSION=([0-9.]+)$/\1/p' images/image-scanner/Dockerfile)
-[[ -n $pin ]] || fail "no GRYPE_VERSION in images/image-scanner/Dockerfile"
+# ── Image ──────────────────────────────────────────────────────────────────
+pin=$(sed -nE 's/^ARG GRYPE_VERSION=([0-9.]+)$/\1/p' images/scanners/Dockerfile)
+[[ -n $pin ]] || fail "no GRYPE_VERSION in images/scanners/Dockerfile"
 version=$(docker run --rm --pull=never --network=none --entrypoint grype "$image" version) \
     || fail "grype version does not run in the image"
 grep -qxE "Version:[[:space:]]+$pin" <<< "$version" || fail "the image's Grype is not $pin: $version"
-echo "PASS build: Grype $pin with a baked database"
+echo "PASS image: Grype $pin"
+
+# ── Database ───────────────────────────────────────────────────────────────
+bash data-bundles/fetch/fetch-grype-db.sh "$work/sources"
+db="$work/db"
+mkdir "$db"
+docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp \
+    --cap-drop=ALL --security-opt=no-new-privileges \
+    -v "$work/sources/grype-db:/in:ro" -v "$db:/grype-db" "$image" import-grype-db /in \
+    || fail "import-grype-db failed"
+echo "PASS database: fetched and imported"
 
 # ── Fixtures ───────────────────────────────────────────────────────────────
 # A folder with no package records, and one with a pinned Python package that
@@ -81,7 +77,7 @@ run() {
     done
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
-        -e JOB_ID="image-scanner-ci-$name" "${env[@]}" -v "$target:/workspace:ro" -v "$out:/artifacts" "$image" \
+        -e JOB_ID="image-scanner-ci-$name" "${env[@]}" -v "$target:/workspace:ro" -v "$db:/grype-db:ro" -v "$out:/artifacts" "$image" run-image-scanner \
         > "$work/out/$name.console" 2>&1 || rc=$?
     local report="$out/job-report.json"
     if [[ ! -s $report ]]; then
@@ -116,7 +112,7 @@ run() {
         ' "$report")"
 }
 
-# The baked database: its build date, a fresh result, its schema and the archive checksum.
+# The imported database: its build date, a fresh result, its schema and the archive checksum.
 database='(.grype_db_built | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T")) and .grype_db_freshness == "ok"
     and .grype_db_age_days <= 35 and (.grype_db_schema | test("^v?[0-9]+\\."))
     and (.grype_db_archive_sha256 | test("^[0-9a-f]{64}$"))
@@ -136,7 +132,7 @@ jq -e 'any(.matches[]; .artifact.name == "requests" and .artifact.version == "2.
     || fail "findings: the raw report has no fixable match for requests 2.31.0"
 echo "PASS findings: requests 2.31.0 is in the matches, with a fix"
 
-# A zero warning limit makes the baked database old enough to warn, but it still scans.
+# A zero warning limit makes the database old enough to warn, but it still scans.
 run warn 10 "$findings" '.grype_db_freshness == "warn" and (.warning | test("more than 0 days ago"))
     and .finding_count >= 1 and .results.database.warn_after_days == 0' \
     IMAGE_SCAN_DB_WARN_DAYS=0

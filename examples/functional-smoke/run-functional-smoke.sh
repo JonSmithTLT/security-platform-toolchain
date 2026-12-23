@@ -121,16 +121,7 @@ covered:
   coverage-tools
   harness-builder
   protocol-fuzzing
-  sbom
-  secrets
-  osv-scanner
-  image-scanner
-  yara
-  semgrep
-  symbolic
-
-not-covered-in-functional-smoke:
-  codeql
+  scanners (run-sbom, run-secrets, run-osv-scanner, run-image-scanner)
 
 covered-by-file-jobs-in-python-runtime:
   normalizers (convert)
@@ -143,12 +134,19 @@ covered-by-file-jobs-in-python-runtime:
   schema-validator (validate, for every job above)
 
 notes:
-  codeql is intentionally heavier than the default functional smoke.
   osv-scanner runs against a one-record fixture database, not the full OSV data.
 TXT
 }
 
-trap repair_artifact_ownership EXIT
+[[ -f "${DATA_DIR}/grype-db/grype-db-manifest.json" ]] \
+    || fail "no Grype database in ${DATA_DIR}/grype-db: run make data-fetch-grype-db DATA_DIR=${DATA_DIR} on a connected machine"
+
+GRYPE_DB=""
+cleanup() {
+    [[ -z "${GRYPE_DB}" ]] || rm -rf -- "${GRYPE_DB}"
+    repair_artifact_ownership
+}
+trap cleanup EXIT
 repair_artifact_ownership
 rm -rf "${OUT_DIR}"
 mkdir -p "${FIXTURE_DIR}"
@@ -188,26 +186,6 @@ AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
 MIIEpAIBAAKCAQEAtestonlytestonlytestonlytestonlytestonlytestonly
 -----END RSA PRIVATE KEY-----
 TXT
-
-mkdir -p "${OUT_DIR}/rules"
-cat > "${OUT_DIR}/rules/demo.yar" <<'YARA'
-rule DemoSecretString {
-    strings:
-        $s = "AKIAIOSFODNN7EXAMPLE"
-    condition:
-        $s
-}
-YARA
-# A second file, in a subfolder: the scan must use every rule file.
-mkdir -p "${OUT_DIR}/rules/more"
-cat > "${OUT_DIR}/rules/more/key.yara" <<'YARA'
-rule DemoPrivateKey {
-    strings:
-        $s = "BEGIN RSA PRIVATE KEY"
-    condition:
-        $s
-}
-YARA
 
 mkdir -p "${OUT_DIR}/intel"
 cat > "${OUT_DIR}/intel/advisory.md" <<'MD'
@@ -257,40 +235,26 @@ conn.commit()
 conn.close()
 PY
 
-log "Semgrep detects fixture findings"
-mkdir -p "${OUT_DIR}/semgrep"
-docker run --rm --network none \
-    -e JOB_ID=functional-semgrep \
-    -e ARTIFACTS_DIR=/artifacts \
-    -v "${FIXTURE_DIR}:/workspace:ro" \
-    -v "${ROOT_DIR}/rules/semgrep:/rules:ro" \
-    -v "${OUT_DIR}/semgrep:/artifacts" \
-    "$(image semgrep)"
-finalize_artifacts semgrep "${OUT_DIR}/semgrep"
-assert_contract semgrep "${OUT_DIR}/semgrep"
-assert_file "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json"
-assert_json_number_gt "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json" "len(data.get('results', []))" 0
-
-log "The convert file job converts Semgrep JSON"
-file_job normalizers convert --input "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json"
+log "The convert file job converts a saved Semgrep report"
+file_job normalizers convert --input "${ROOT_DIR}/examples/normalizer-fixtures/semgrep/raw/semgrep.json"
 assert_contract normalizers "${OUT_DIR}/normalizers"
 assert_file "${OUT_DIR}/normalizers/results/semgrep/tool-result.json"
 assert_json_number_gt "${OUT_DIR}/normalizers/results/semgrep/tool-result.json" "len(data.get('findings', []))" 0
 
-log "SBOM image generates a CycloneDX SBOM"
+log "run-sbom generates a CycloneDX SBOM"
 mkdir -p "${OUT_DIR}/sbom"
 docker run --rm --network none \
     -e JOB_ID=functional-sbom \
     -e ARTIFACTS_DIR=/artifacts \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/sbom:/artifacts" \
-    "$(image sbom)"
+    "$(image scanners)" run-sbom
 finalize_artifacts sbom "${OUT_DIR}/sbom"
 assert_contract sbom "${OUT_DIR}/sbom"
 assert_file "${OUT_DIR}/sbom/sbom/sbom.cyclonedx.json"
 assert_json_number_gt "${OUT_DIR}/sbom/sbom/sbom.cyclonedx.json" "len(data.get('components', []))" 0
 
-log "Secrets image executes Gitleaks offline"
+log "run-secrets executes Gitleaks offline"
 mkdir -p "${OUT_DIR}/secrets"
 # The planted sample must give the findings code: 0 is clean, 20 did not scan.
 set +e
@@ -300,11 +264,11 @@ docker run --rm --network none \
     -e SECRETS_TOOLS=gitleaks \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/secrets:/artifacts" \
-    "$(image secrets)"
+    "$(image scanners)" run-secrets
 secrets_status=$?
 set -e
 if [[ "${secrets_status}" != 10 ]]; then
-    fail "secrets image exited ${secrets_status}; expected 10 for the planted sample"
+    fail "run-secrets exited ${secrets_status}; expected 10 for the planted sample"
 fi
 finalize_artifacts secrets "${OUT_DIR}/secrets"
 assert_contract secrets "${OUT_DIR}/secrets"
@@ -335,11 +299,11 @@ docker run --rm --network none \
     -v "${OSV_FIXTURE}/workspace:/workspace:ro" \
     -v "${OSV_FIXTURE}/db:/osv-db:ro" \
     -v "${OUT_DIR}/osv-scanner:/artifacts" \
-    "$(image osv-scanner)"
+    "$(image scanners)" run-osv-scanner
 osv_status=$?
 set -e
 if [[ "${osv_status}" != 10 ]]; then
-    fail "osv-scanner image exited ${osv_status}; expected 10 for the fixture database"
+    fail "run-osv-scanner exited ${osv_status}; expected 10 for the fixture database"
 fi
 # GODEBUG makes Go print every host lookup. An offline scan makes none.
 if grep -q "hostLookupOrder" "${OUT_DIR}/osv-scanner/logs/osv-scanner.log"; then
@@ -348,11 +312,19 @@ fi
 finalize_artifacts osv-scanner "${OUT_DIR}/osv-scanner"
 assert_contract osv-scanner "${OUT_DIR}/osv-scanner"
 
-log "Image scanner executes Grype offline"
+log "Image scanner imports the Grype database and scans offline"
+# The database is in a temporary folder, not in the evidence: it takes about 4.3 GB.
 mkdir -p "${OUT_DIR}/image-scanner"
+GRYPE_DB="$(mktemp -d)"
+docker run --rm --network none --user "${HOST_UID}:${HOST_GID}" \
+    -v "${DATA_DIR}/grype-db:/in:ro" \
+    -v "${GRYPE_DB}:/grype-db" \
+    "$(image scanners)" import-grype-db /in
+# Grype makes the database private to the user that imports it. The scan runs as spt.
+chmod -R a+rX "${GRYPE_DB}"
 # The fixture's requirements.txt pins requests 2.31.0, which has known
 # advisories, so it must give the findings code 10. 0 is a clean scan. 20 means
-# Grype did not scan, for example because the baked database is more than 90
+# Grype did not scan, for example because the database is more than 90
 # days old; the job report gives the reason. After 35 days it still scans and
 # the job report has a warning.
 set +e
@@ -362,9 +334,10 @@ docker run --rm --network none \
     -e IMAGE_SCAN_TARGET=/workspace \
     -e GRYPE_DB_AUTO_UPDATE=false \
     -e GRYPE_CHECK_FOR_APP_UPDATE=false \
+    -v "${GRYPE_DB}:/grype-db:ro" \
     -v "${FIXTURE_DIR}:/workspace:ro" \
     -v "${OUT_DIR}/image-scanner:/artifacts" \
-    "$(image image-scanner)"
+    "$(image scanners)" run-image-scanner
 scanner_status=$?
 set -e
 if [[ "${scanner_status}" != 10 ]]; then
@@ -453,20 +426,6 @@ finalize_artifacts coverage-tools "${OUT_DIR}/coverage-tools"
 assert_contract coverage-tools "${OUT_DIR}/coverage-tools"
 assert_file "${OUT_DIR}/coverage-tools/results/coverage-tools/tool-result.json"
 
-log "YARA scans fixture files"
-mkdir -p "${OUT_DIR}/yara"
-docker run --rm --network none \
-    -e JOB_ID=functional-yara \
-    -e ARTIFACTS_DIR=/artifacts \
-    -v "${FIXTURE_DIR}:/workspace:ro" \
-    -v "${OUT_DIR}/rules:/rules:ro" \
-    -v "${OUT_DIR}/yara:/artifacts" \
-    "$(image yara)"
-finalize_artifacts yara "${OUT_DIR}/yara"
-assert_contract yara "${OUT_DIR}/yara"
-assert_file "${OUT_DIR}/yara/results/yara/tool-result.json"
-assert_json_number_gt "${OUT_DIR}/yara/results/yara/tool-result.json" "len(data.get('findings', []))" 0
-
 # python-runtime has no file or strings command, so this leaves out --inspect.
 log "The inventory file job lists the fixture files"
 file_job re-lightweight inventory --input "${FIXTURE_DIR}"
@@ -508,20 +467,5 @@ log "The eval file job checks file content"
 file_job eval-runner eval --cases "${OUT_DIR}/eval/cases.jsonl"
 assert_contract eval-runner "${OUT_DIR}/eval-runner"
 assert_file "${OUT_DIR}/eval-runner/results/eval-runner/raw/eval-results.json"
-
-log "Symbolic image runs angr against a tiny binary"
-mkdir -p "${OUT_DIR}/symbolic"
-docker run --rm --network none \
-    -e JOB_ID=functional-symbolic \
-    -e ARTIFACTS_DIR=/artifacts \
-    -v "${FIXTURE_DIR}:/src:ro" \
-    -v "${OUT_DIR}/symbolic:/artifacts" \
-    "$(image symbolic)" \
-    bash -lc "gcc -g -O0 -o /tmp/symbolic-target /src/vuln.c && TARGET_BINARY=/tmp/symbolic-target SYMBOLIC_TIMEOUT=20 ARTIFACTS_DIR=/artifacts run-symbolic"
-finalize_artifacts symbolic "${OUT_DIR}/symbolic"
-assert_contract symbolic "${OUT_DIR}/symbolic"
-assert_file "${OUT_DIR}/symbolic/results/symbolic/raw/angr-results.json"
-assert_json_number_gt "${OUT_DIR}/symbolic/results/symbolic/raw/angr-results.json" "data.get('states_active', 0) + data.get('states_deadended', 0) + data.get('states_errored', 0) + data.get('states_unconstrained', 0)" 0
-assert_file "${OUT_DIR}/symbolic/results/symbolic/normalized/symbolic-summary.json"
 
 log "Functional smoke test passed"

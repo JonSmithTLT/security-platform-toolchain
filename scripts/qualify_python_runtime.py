@@ -56,16 +56,13 @@ def run(argv, code=0):
     return proc
 
 
-def check_runtime(engine, image, digest, symbolic=False):
+def check_runtime(engine, image, digest):
     raw = (ROOT / LOCK).read_bytes().replace(b"\r\n", b"\n")
     pins = dict(line.split("==") for line in raw.decode().splitlines() if line and not line.lstrip().startswith("#"))
     aliases = {"pyyaml": "yaml", "python-dotenv": "dotenv", "python-dateutil": "dateutil"}
     direct = (ROOT / LOCK).with_suffix(".in").read_text(encoding="utf-8").splitlines()
     names = [line.split("==")[0] for line in direct if line and not line.startswith("#")]
     modules = [aliases.get(name, name.replace("-", "_")) for name in names]
-    if symbolic:
-        pins["angr"] = "9.2.127"
-        modules.append("angr")
     proc = run([*command(engine), image, "python3", "-I", "-B", "-c", PROBE, json.dumps([list(pins), modules])])
     data = json.loads(proc.stdout)
     expect(data, uid=1001, gid=1001, implementation="cpython", imports=modules, fts5=["quiet ferry"])
@@ -80,11 +77,11 @@ def check_runtime(engine, image, digest, symbolic=False):
 
 
 def qualify(args, images, output, summary):
-    # Preserve partial evidence and the failed stage if a downstream image fails.
+    # Preserve partial evidence and the failed stage if a check fails.
     checks = summary["checks"]
     for name, ref in images.items():
         summary["stage"] = "profile/" + name
-        checks[summary["stage"]] = check_runtime(args.engine, ref, args.profile_sha256, name == "symbolic")
+        checks[summary["stage"]] = check_runtime(args.engine, ref, args.profile_sha256)
 
     # Run the file jobs inside the parent itself, without mixing their stdout with JSON.
     summary["stage"] = "file-jobs"
@@ -93,12 +90,6 @@ def qualify(args, images, output, summary):
                     images[PARENT]], stdin=subprocess.DEVNULL, stdout=sys.stderr,
                    check=True, timeout=1200)
     checks["file-jobs"] = "passed"
-
-    if args.symbolic:
-        summary["stage"] = "symbolic-missing-input"
-        proc = run([*command(args.engine), "-e", "TARGET_BINARY=", args.symbolic], code=1)
-        require(b"TARGET_BINARY must be set" in proc.stderr, "expected the missing input diagnostic")
-        summary["symbolic"] = "imports-and-missing-input-only"
 
 
 def from_receipt(path, expected):
@@ -120,17 +111,12 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True, help="new directory for qualification evidence")
     parser.add_argument("--profile-sha256", required=True, help="approved runtime wheel-profile.json digest")
     parser.add_argument("--build-receipt", type=Path, required=True, help="trusted local python-runtime-offline JSON")
-    extra = parser.add_mutually_exclusive_group(required=True)
-    extra.add_argument("--symbolic", metavar="REF", help="test imports and missing-input handling only")
-    extra.add_argument("--defer-symbolic", action="store_true", help="record an unqualified legacy hold")
     args = parser.parse_args(argv)
 
     if not hasattr(os, "getuid") or os.getuid() == 0:
         parser.error("use a non-root Linux receiving user")
     if not re.fullmatch("[a-f0-9]{64}", args.profile_sha256):
         parser.error("expected a lowercase SHA-256 digest")
-    if args.symbolic is not None and not re.fullmatch(r"[0-9a-f]{64}", args.symbolic):
-        parser.error("use a full local symbolic image ID without the sha256 prefix")
     output = args.output.resolve()
     if args.output.is_symlink() or ":" in str(output):
         parser.error("choose a new output path without a colon")
@@ -140,11 +126,9 @@ def main(argv=None):
         parser.error(str(exc))
 
     summary = {"engine": args.engine, "stage": "build-receipt", "profile_sha256": args.profile_sha256,
-               "symbolic": "legacy-hold" if args.defer_symbolic else "untested", "checks": {}}
+               "checks": {}}
     try:
         images = from_receipt(args.build_receipt, args.profile_sha256)
-        if args.symbolic:
-            images["symbolic"] = args.symbolic
         summary["images"] = images
         qualify(args, images, output, summary)
         summary.update(status="ok", stage="complete")

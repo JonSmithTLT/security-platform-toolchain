@@ -29,7 +29,8 @@ STOP_MARGIN_SECONDS = 30
 LATER_START_TRIES = 3
 # A new target that ends before it got a case, this often in a row, is a target that does not start.
 IDLE_ENDS = 3
-# How long the first target must live after its port answered: a server that an empty connection kills ends here.
+# How long the first target, and each one of a replay, must live after its port answered: a server that an empty connection
+# kills ends here.
 SETTLE_SECONDS = 0.5
 # How long after the listener is gone, and after a refused connect, the engine may take to say that the target ended.
 END_AFTER_LISTENER_SECONDS = 5.0
@@ -125,14 +126,14 @@ class TargetClient:
 
         None when cancelled. QAToolError when no try gives a target that accepts connections.
         """
-        problem = ""
+        problem, self.stopped = "", ""  # a stop that was confirmed was that of an earlier target
         for attempt in range(tries):
             state = self._ask("reset", why if attempt == 0 else "start_failed", RESET_LIMIT_SECONDS, cancelled)
             if state is None:
                 return None
             if attempt == 0:
                 self.previous = state["end"]
-            problem = self._wait_for_port(state, port, SETTLE_SECONDS if why == "first_start" else 0, cancelled)
+            problem = self._wait_for_port(state, port, SETTLE_SECONDS if why in ("first_start", "replay") else 0, cancelled)
             if not problem:
                 container = state["container"]
                 if container["signals"].get("file") and self._ask("look", why, RESET_LIMIT_SECONDS, cancelled) is None:
@@ -150,6 +151,10 @@ class TargetClient:
         raise qa_tools.QAToolError(
             "TARGET_START_FAILED", f"The target container did not start{f' in {tries} tries' if tries > 1 else ''}: {problem}. "
             "See raw/target/ for its output" + (f". It keeps data that a reset does not touch: {', '.join(map(str, kept))}" if kept else ""))
+
+    def check_end(self, cancelled: Callable[[], bool]) -> None:
+        """Have the host command ask the engine whether the target still runs. The next state says it."""
+        self._ask("check", "not_answering", RESET_LIMIT_SECONDS, cancelled)
 
     def _wait_for_port(self, state: dict[str, Any], port: int, settle: float, cancelled: Callable[[], bool]) -> str:
         """Empty once this start of the target accepts connections, else why it does not."""
@@ -404,7 +409,7 @@ class TargetWatch:
                     if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
                         self._hangs_in_row = 0
                     if self.hangs is None or self._late > self._hangs_in_row % LATER_STEPS:
-                        self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+                        self._count_silence()
                         self._hangs_in_row, self._answered_since = self._hangs_in_row + 1, 0
             # Before a target is replaced: it is not worth a new one.
             if self.hangs is not None and self.hangs.skips(
@@ -465,7 +470,7 @@ class TargetWatch:
                 now = time.monotonic()
                 self._no_connect_since = self._no_connect_since or now
                 if now - self._no_connect_since >= NO_CONNECT_SECONDS:
-                    self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+                    self._count_silence()
             if not self._ended:
                 restart(target)  # which only pauses, as without a target container
             elif connecting and not stopping:
@@ -487,6 +492,15 @@ class TargetWatch:
             if time.monotonic() >= deadline:
                 return
             time.sleep(POLL_SECONDS)
+
+    def _count_silence(self) -> None:
+        """Count a target that no longer answers. One that has ended is silent too, and the engine can say so late."""
+        try:
+            self._client.check_end(self._stopping)
+            self._count_exit(0.0)
+        finally:
+            if not self._ended:  # also when the engine cannot say it, which ends the campaign
+                self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
 
     def seen(self) -> dict[str, Any]:
         """The cases that the target of now got."""

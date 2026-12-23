@@ -45,7 +45,7 @@
         "anchore/grype"
       ],
       "prBodyNotes": [
-        "Update `GRYPE_SHA256` in `images/image-scanner/Dockerfile` from the release's checksums file. The image build fails until it matches.",
+        "Update `GRYPE_SHA256` in `images/scanners/Dockerfile` from the release's checksums file. The image build fails until it matches.",
         "Check `Supported DB Schema` in `grype version` for the new release. If it changed, update `SCHEMA_MAJOR` in `data-bundles/fetch/fetch-grype-db.sh`, or the monthly fetch keeps getting databases this Grype cannot import."
       ]
     },
@@ -54,22 +54,19 @@
         "google/osv-scanner"
       ],
       "prBodyNotes": [
-        "Update `OSV_SCANNER_SHA256` in `images/osv-scanner/Dockerfile` from the release's `osv-scanner_SHA256SUMS` file. The image build fails until it matches. Check that the offline database layout and exit codes in `images/osv-scanner/README.md` still hold."
+        "Update `OSV_SCANNER_SHA256` in `images/scanners/Dockerfile` from the release's `osv-scanner_SHA256SUMS` file. The image build fails until it matches. Check that the offline database layout and exit codes in `images/osv-scanner/README.md` still hold."
+      ]
+    },
+    {
+      "matchDepNames": [
+        "anchore/syft"
+      ],
+      "prBodyNotes": [
+        "Update `SYFT_SHA256` in `images/scanners/Dockerfile` from the release's checksums file. The image build fails until it matches."
       ]
     }
   ],
   "customManagers": [
-    {
-      "customType": "regex",
-      "fileMatch": [
-        "^images/.+/Dockerfile$"
-      ],
-      "matchStrings": [
-        "ARG CODEQL_VERSION=(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "github/codeql-action",
-      "datasourceTemplate": "github-releases"
-    },
     {
       "customType": "regex",
       "fileMatch": [
