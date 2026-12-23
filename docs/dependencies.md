@@ -12,9 +12,9 @@ Check the files changed by a PR before deciding which verification applies.
 | Frontend npm lock in `requirements/frontend/` | 5 | Check the resolved versions, peer requirements and the offline build. |
 | Node base in `images/frontend-node-toolchain/` | 1 | Verify the multi-platform digest, refetch the cache and rebuild with the same base. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
-| Python wheels in `requirements/py311/` | 5 | Check the [consumer target and offline wheelhouse](python-311-wheelhouse-refresh.md). |
+| Python wheels in `requirements/py311/` | 5 | Three groups for the [wheel components](tasks/wheel-components.md) and the [offline parent](tasks/offline-python-runtime.md). Check both. |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
-| Dockerfiles in `images/base`, `images/python-runtime` and `images/python-wheelhouse-py311` | 5 each | Check consumers of the changed base and build them on Linux. |
+| Dockerfiles in `images/base`, `images/python-runtime` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
 
 The npm and both Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
 to routine version updates. Security updates remain eligible immediately.
@@ -32,7 +32,7 @@ Dependabot ignores three platform moves. Each needs its own planned change:
 
 - Rocky Linux 9 or later for the Rocky 8 images in `images/base`.
 - Odd Node majors, such as 25, for the Node base. They never become LTS.
-- Python 3.13 or later for the Python runtime image. The next move is to 3.12.
+- Python 3.13 or later for the Python runtime image. Its wheels are for 3.12.
 
 GitHub handles [security update PRs](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#open-pull-requests-limit)
 separately from the routine limits. Review indirect packages as well as
@@ -89,10 +89,12 @@ CPython on Rocky Linux 8 (glibc 2.28, x86-64). It writes one lock per group and
 the ledger `requirements/py3XX-wheels.sha256`, which names one exact wheel and its
 SHA-256 for every pin. It installs nothing and accepts wheels only, so no package code runs.
 
-Both `make` targets below use `requirements/py312` only. No image or component uses
-those locks yet. The locks in `requirements/py311` come from an older script, and
-the images and components still use them. The new script needs `--python`. Do not
-give it `3.11`: `--check` would always fail there, and a run would replace those locks.
+Both `make` targets below use `requirements/py312` only. The
+[wheelhouse](python-wheelhouse.md) and the `python-runtime` image use those locks.
+The wheel components and the offline parent still use three groups in
+`requirements/py311`. Those locks come from an older script. The new script needs
+`--python`. Do not give it `3.11`: `--check` would always fail there, and a run
+would replace those locks.
 
 In a `.in` file, write one package name per line, with version limits if you need them.
 The script refuses options, URLs, paths and `@` references, because they could change

@@ -2,10 +2,10 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
-replaced by file jobs, GitNexus's removal with no replacement, and the
-Ghidra reader's changed results. A file job is a command that runs on
-ordinary files with CPython 3.11 and the reporting wheels. It needs no
-container.
+replaced by file jobs, GitNexus's removal with no replacement, Python 3.12
+in the wheelhouse and `python-runtime` images, and the Ghidra reader's
+changed results. A file job is a command that runs on ordinary files with
+CPython 3.11 and the reporting wheels. It needs no container.
 
 The guide grows as more changes land on `main`.
 
@@ -266,6 +266,32 @@ and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 4 and
 the `report-directory` file job is revision 3.
+
+## Python 3.12
+
+| Subject | v0.1.2 | 1.0 |
+|---|---|---|
+| Wheelhouse image | `spt-python-wheelhouse-py311`, CPython 3.11 wheels under `/wheelhouse/py311` | `spt-python-wheelhouse-py312`, CPython 3.12 wheels under `/wheelhouse/py312`. Wheels tagged `cp311-cp311` do not install on 3.12, and wheels tagged `cp312` do not install on 3.11 |
+| `python-runtime` image | CPython 3.11 | CPython 3.12 |
+| `orjson` in the wheelhouse | In `api-future-fastapi`. Later builds from `main` also had it in `large-artifact-compression` and `security-parsers` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
+
+**Later rows go here.** Add a row when another part of `main` moves to
+Python 3.12, and not before.
+
+- **Change the names in your scripts.** The Make target is
+  `python-wheelhouse-py312`. The locks in the image are under
+  `/requirements/py312`.
+- **Delete the old wheels.** Nothing reads `python-wheels/py311` in your
+  data folder any more, but a new data bundle would still include it.
+- **Check glibc on the target.** The wheels need glibc 2.28 or newer, such
+  as Rocky Linux 8. The v0.1.2 wheels needed 2.17.
+- **Build your own images again** if they start from `python-runtime` or
+  `symbolic`. Python 3.12 has no `distutils` module, and `python-runtime`
+  no longer has `setuptools` or `wheel`.
+
+The file jobs, the wheel components and the
+[offline Python parent](docs/tasks/offline-python-runtime.md) still use
+CPython 3.11.
 
 ## Ghidra reader results
 

@@ -18,7 +18,7 @@ REQUIRED_LABELS = [
     "org.security-platform-toolchain.schema-version",
 ]
 
-ROOT_ALLOWED = {"spt-python-wheelhouse-py311"}
+ROOT_ALLOWED = {"spt-python-wheelhouse-py312"}
 
 
 def inspect_image(image_ref: str) -> dict | None:
@@ -55,7 +55,7 @@ def check_image(image_name: str, image_ref: str) -> dict:
         failures.append("image runs as root or does not declare a non-root user")
 
     env = config.get("Env") or []
-    if image_name != "spt-python-wheelhouse-py311" and not any(item.startswith("ARTIFACTS_DIR=") for item in env):
+    if image_name != "spt-python-wheelhouse-py312" and not any(item.startswith("ARTIFACTS_DIR=") for item in env):
         warnings.append("ARTIFACTS_DIR is not declared in image env")
 
     return {

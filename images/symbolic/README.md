@@ -1,6 +1,6 @@
 # symbolic
 
-Symbolic execution using **angr** on the CPython 3.11 runtime baseline.
+Symbolic execution using **angr** on the CPython 3.12 runtime baseline.
 `KLEE` remains a wrapper mode, but the image does not install KLEE by default.
 
 ## Environment Variables

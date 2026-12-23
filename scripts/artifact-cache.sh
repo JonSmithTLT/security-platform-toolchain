@@ -42,7 +42,7 @@ spt_cache_restore() {
     mkdir -p "${out_dir}"
     # Copy everything except cache internals
     rsync -a --exclude='.spt-*' "${entry}/" "${out_dir}/" 2>/dev/null \
-        || { find "${entry}" -mindepth 1 ! -name '.spt-*' -exec cp -a {} "${out_dir}/" \; ; }
+        || { find "${entry}" -mindepth 1 -maxdepth 1 ! -name '.spt-*' -exec cp -a {} "${out_dir}/" \; ; }
     return 0
 }
 

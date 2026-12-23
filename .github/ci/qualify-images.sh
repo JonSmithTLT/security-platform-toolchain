@@ -9,15 +9,13 @@ base="spt-base:$tag"
 wheel="spt-wheel:$tag"
 runtime="spt-runtime:$tag"
 
-# Download just the pinned core inputs. Keep this context separate from
-# the user's data-bundles and do not update the distribution wheelhouse.
+# Download just the approved core wheels, with the same script as the full
+# wheelhouse. Keep this context separate from the user's data-bundles.
 stage="$work/stage"
-wheels="$stage/data-bundles/sources/python-wheels/py311"
-mkdir -p "$wheels/core-python" "$wheels/locks" "$stage/requirements/py311"
-cp requirements/py311/core-python.lock "$wheels/locks/"
-cp requirements/py311/core-python.lock "$stage/requirements/py311/"
-python3.11 -m pip download --disable-pip-version-check --only-binary=:all: --no-deps \
-    -r requirements/py311/core-python.lock --dest "$wheels/core-python"
+mkdir -p "$stage/data-bundles/sources/python-wheels" "$stage/requirements/py312"
+cp requirements/py312/core-python.lock "$stage/requirements/py312/"
+python3.12 -I -B scripts/fetch_wheelhouse.py --group core-python \
+    "$stage/data-bundles/sources/python-wheels/py312"
 
 # COPY retains host modes. Prove the non-root runtime can read the shared
 # scripts and schemas even when the builder used owner-only input files.
@@ -41,7 +39,7 @@ docker run --rm --pull=never --network=none -e ARTIFACTS_DIR=/tmp/check "$base" 
     test ! -e /tmp/check/job-report.json
 '
 [[ $(stat -c %a "$parent_context/common/entrypoint.sh") == 600 ]]
-docker build --network=none -f "$PWD/images/python-wheelhouse-py311/Dockerfile" -t "$wheel" "$stage"
+docker build --network=none -f "$PWD/images/python-wheelhouse-py312/Dockerfile" -t "$wheel" "$stage"
 docker build --network=none --build-arg BASE_IMAGE="$base" --build-arg WHEELHOUSE_IMAGE="$wheel" \
     -f images/python-runtime/Dockerfile -t "$runtime" .
 
@@ -58,7 +56,7 @@ echo "Restored base and python-runtime $restored"
 rm -- "$work/images.tar"
 docker run --rm --pull=never --network=none "$runtime" /bin/bash -ec '
     test "$(id -u)" -ne 0
-    python3 -I -c "import sys, jsonschema, sqlite3; assert sys.version_info[:2] == (3, 11)"
+    python3 -I -c "import sys, jsonschema, sqlite3; assert sys.version_info[:2] == (3, 12)"
     test -x /usr/bin/git
 '
-python3.11 scripts/qualify_file_jobs.py --engine docker --output "$work/file-jobs" "$runtime"
+python3.12 scripts/qualify_file_jobs.py --engine docker --output "$work/file-jobs" "$runtime"
