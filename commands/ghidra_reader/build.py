@@ -23,6 +23,7 @@ SOURCES = (
     "commands/ghidra_reader/batch.py",
     "commands/ghidra_reader/local_batch.py",
     "commands/ghidra_reader/local_mcp.py",
+    "commands/ghidra_reader/local_project.py",
     "commands/ghidra_reader/SptDescribe.java",
     "commands/ghidra_reader/SptVerboseExport.java",
     "commands/ghidra_reader/verbose_export.py",

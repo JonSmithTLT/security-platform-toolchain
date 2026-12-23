@@ -192,6 +192,68 @@ status, `INCONSISTENT_RESULT` for the other marks and for a reply that
 is too large. A mark inside a row is a `nested_marker` and is not asked
 again.
 
+## The source of a local project
+
+`mcp --research --local-project DIR` [reads a project on
+disk](../tasks/ghidra-local.md#read-a-local-project-with-an-agent). Its
+results have the same shape, but another `source`:
+
+| Key | Meaning |
+|---|---|
+| `project` | The name of the project |
+| `program_path` | The path of the program in it |
+| `project_sha256` | The hash of the saved files, taken while the reader copied them |
+| `binary_sha256` | The hash of the file that was imported, as Ghidra stored it, or `null` |
+
+There is no `server`, no `repository` and no `revision`, and no key takes
+their place under the same name. So a local answer about a program never
+passes the strict schema of a server answer. An answer about no program,
+such as an error or an empty list, looks the same in both modes. The short
+schema that `tools/list` shows for a research tool is the same too. The
+records that name a program differ in the same way as `source`.
+`open_program` and `programs` also have `analyzed`, and no `read_only`,
+because Ghidra opens its copy for writing. A row of `browse` has only
+`name`, `path` and `kind`, and its answer does not name the project.
+Everything else is the same in both modes.
+
+**One object holds the difference.** The session asks it how a program is
+found, identified and checked. For a server that is
+[`saved.Server`](../../commands/ghidra_reader/saved.py), and for a project on
+disk [`local_project.Project`](../../commands/ghidra_reader/local_project.py):
+
+| On a server | On a local project | What it proves |
+|---|---|---|
+| The settings name one server, and the sign-in must reach it | No server setting may exist, and upstream must report no connection and no credentials | Which place is read |
+| The repository is visible | The folder holds one project, with no lock and no server in its properties, and upstream opens only the copy | Which project is read, and that nobody else has it open |
+| The server has the asked revision of the program | The hash of all files, taken from the same bytes that were copied | Which saved state is read |
+| The file is versioned, not checked out and at that revision | The file is a program that is reached without a link, and the program files of the copy are as they were when Ghidra opened the project | That the path means one program of this project, as it was saved |
+| Upstream opened the program under the name of its file | The same, but the session goes on with `PROGRAM_RENAMED` | That replies name this program |
+| Upstream opened the program read-only | Nothing is asked: the copy is thrown away | That the original cannot change |
+| After each read, the file and the revision on the server are the same | After each read, the file has the same version and checkout state as after it was opened, and the program files of the copy are the same | That upstream saved nothing over a program |
+| The version in the change token is the revision | The version in the change token, if there is one, is that of the file | That the open program is that file |
+| The change token did not move, and there are no unsaved changes | The same. If there are some right after the open, the session goes on with `PROGRAM_NEEDS_UPGRADE` | That nothing changed in memory |
+
+Upstream says `shared: false` also for a project that belongs to a server,
+and Ghidra connects to that server while it opens the project. So the reader
+looks at the files itself, before Ghidra does. The copy also gets fixed
+properties and no `projectState`, because a saved window can connect too.
+
+**The program files** are all files in the folders of `NAME.rep`. The reader
+compares their size, their times and their inode. It leaves out what Ghidra
+writes for itself: the folder `user`, its index of the files, and the `.ps`
+files that come and go while a program is open. The version alone is not
+enough, because upstream lists a file that is checked out with the same
+version after a save.
+
+Upstream saves a flag into a program that was never analyzed, when it opens
+it for the first time. So the reader remembers the state of a file after it
+is open, not before. Only the open of such a program may change a file.
+
+Ghidra converts a program of an older version in memory when it opens it.
+Then the program is not what was saved, so the reader closes it. It also
+closes a program whose file was renamed, because upstream names a program in
+its replies by the name in the program.
+
 ## The research record
 
 `mcp --research` offers `struct_layout`, which keeps its own record and
@@ -212,7 +274,7 @@ one record:
 | `query` | The arguments of the call |
 | `basis` | `live`: read from the open program in this session |
 | `answer` | `found`; `none`, when nothing matched and nothing was skipped; or `unknown`, when nothing matched but something was skipped |
-| `programs` | The open programs this answer is about, with handle, server, repository, path and revision |
+| `programs` | The open programs this answer is about, with handle and the keys of `source`: server, repository, path and revision, or those of a [local project](#the-source-of-a-local-project) |
 | `rows` | What was found. Each row names its `program` from that table. So does every other key that ends in `program` |
 | `searched` | For each program, what the call covered |
 | `unknown` | What the call could not learn. Each item has a `fact` and one fixed `reason`. Where it applies, it has a `program`, an `address` such as `0x400d60`, and a `subject`: the name or pattern it is about |
@@ -397,7 +459,8 @@ The [decoder cases](../../tests/test_ghidra_wire.py),
 [error cases](../../tests/test_reader_errors.py),
 [research decoder cases](../../tests/test_reader_research_routes.py),
 [research record cases](../../tests/test_reader_research.py),
-[research limit cases](../../tests/test_reader_research_limits.py) and
+[research limit cases](../../tests/test_reader_research_limits.py),
+[local project cases](../../tests/test_reader_local_project.py) and
 [cases of the tools that find functions](../../tests/test_reader_research_find.py)
 run offline. The last ones use replies and export ids that were recorded
 from two fixtures of this repository.
