@@ -664,24 +664,27 @@ def test_state_checks_go_on_when_a_busy_udp_target_reads_again(checked):
     assert checked.job.client.asked == ["state_changed"]
 
 
-def test_a_start_waits_longer_for_a_handshake_that_did_not_come_to_its_end(tcp, server_context, monkeypatch):
-    monkeypatch.setattr(qpx, "HANDSHAKE_SECONDS", 0.2)
-
+def test_a_slow_handshake_works_wherever_one_is_made(tcp, server_context):
     def _slow():
-        while True:
-            try:
-                conn = tcp.accept()[0]
-                time.sleep(0.6)
+        for _ in range(3):
+            conn = tcp.accept()[0]
+            time.sleep(2.3)
+            with contextlib.suppress(OSError):
                 server_context.wrap_socket(conn, server_side=True).close()
-            except TimeoutError:
-                return
-            except OSError:
-                pass  # the client gave up
-    server = in_thread(_slow)
-    tcp.settimeout(1)
-    assert qa_protocol._wait_for_port("127.0.0.1", port_of(tcp), 8, TLS) == ""
+    server, port = in_thread(_slow), port_of(tcp)
+    assert qa_protocol._wait_for_port("127.0.0.1", port, 5, TLS) == ""
+    conn = connected(TLS, port)
+    conn.close()
+    asked = []
+    conn._connect = asked.append
+    conn.open()
+    conn._slowest = 0.1
+    conn.open()
+    assert asked == [5.0, 2.0]  # a hang is noticed sooner when handshakes are known to be fast
+    player = qprp.Player(port, lambda: False, lambda: False, transport=TLS)
+    assert player._open(1)  # of a check of SPT the records do not say how long it took
+    player.close()
     server.join(3)
-    assert TLS.longer(25, TimeoutError()) == qpx.MAX_HANDSHAKE_SECONDS and UDP.longer(0.25, TimeoutError()) == 0.25
 
 
 @pytest.mark.parametrize("transport, host", [(UDP, "::1"), (UDP, "no.such.name.invalid"), (TLS, "::1")])

@@ -144,14 +144,12 @@ def _wait_for_port(host: str, port: int, timeout: float = 10.0, transport: Trans
     """Empty once the target can be reached, else why it cannot."""
     deadline = time.monotonic() + timeout
     problem: OSError | None = None
-    patience = 0.25
-    while (left := deadline - time.monotonic()) > 0:
+    while time.monotonic() < deadline:
         try:
-            transport.check(host, port, min(patience, max(0.25, left)))
+            transport.check(host, port, 0.25)
             return ""
         except OSError as exc:
             problem = exc
-            patience = transport.longer(patience, exc)
             time.sleep(0.1)
     return transport.problem(problem, port) or "nothing answered there"
 

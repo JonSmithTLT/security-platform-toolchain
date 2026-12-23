@@ -467,7 +467,8 @@ class Player:
     def _open(self, conn: int, took: float = 0.0) -> bool:
         """took: the seconds that the campaign needed for it."""
         try:
-            self._links[conn] = Link(self._transport.connect(watch.HOST, self._port, max(CONNECT_SECONDS, SLOWER * took)))
+            self._links[conn] = Link(self._transport.connect(watch.HOST, self._port,
+                                                            self._transport.patience(max(CONNECT_SECONDS, SLOWER * took))))
         except OSError:
             deadline = time.monotonic() + END_AFTER_REFUSAL_SECONDS
             while not self._ended() and time.monotonic() < deadline:

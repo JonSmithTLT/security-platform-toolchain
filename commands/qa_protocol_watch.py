@@ -162,7 +162,7 @@ class TargetClient:
         """Empty once this start of the target can be reached, else why it cannot."""
         what = f"{'UDP ' if self.transport.name == 'udp' else ''}port {port}"
         start, limit = state["start"], state["container"]["settings"]["ready_seconds"]
-        deadline, answered, patience = time.monotonic() + limit, 0.0, 0.25
+        deadline, answered = time.monotonic() + limit, 0.0
         while not cancelled():
             now, state = time.monotonic(), self.state()
             if state["start"] != start or state["state"] != "running":
@@ -176,11 +176,10 @@ class TargetClient:
                 return ""
             if not answered:
                 try:
-                    self.transport.check(HOST, port, min(patience, max(0.25, deadline - now)))
+                    self.transport.check(HOST, port, 0.25)
                     answered = time.monotonic()
                     continue
                 except OSError as exc:
-                    patience = self.transport.longer(patience, exc)
                     if now >= deadline:
                         hint = self.transport.problem(exc, port)
                         return (f"it runs, but {what} {'was not open' if self.transport.name == 'udp' else 'did not answer'} within {limit} s "

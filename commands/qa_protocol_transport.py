@@ -30,10 +30,12 @@ PROC_NET = Path("/proc/net")
 # The most that fits into one datagram over IPv4.
 MAX_DATAGRAM = 65507
 RECV_BYTES = 65536
-# A handshake gets at least this long. A server that hangs takes the connection and then says nothing.
-HANDSHAKE_SECONDS = 2.0
-# When it did not, the next try takes twice as long, up to this. A stop of the job waits for it.
-MAX_HANDSHAKE_SECONDS = 30.0
+# A handshake gets at least this long, wherever one is made: a target that gets ready must also be reached by its cases, the
+# state checks and a replay. A server that hangs takes the connection and then says nothing, and a stop of the job waits for it.
+HANDSHAKE_SECONDS = 5.0
+# Once a campaign knows how long they take, the next one of a case gets so many times the longest, and at least so many seconds.
+# So a target that hangs is noticed sooner, and by enough connections to tell which case did it.
+HANDSHAKE_TIMES, KNOWN_HANDSHAKE_SECONDS = 3, 2.0
 # After a datagram to a port that was closed just then: how long the kernel may take to say that it was refused.
 REFUSAL_SECONDS = 0.05
 # The same for another host.
@@ -164,12 +166,6 @@ class Transport(NamedTuple):
     def patience(self, seconds: float) -> float:
         """How long to wait for a connection where this long is enough for an answer. A handshake can take longer."""
         return max(seconds, HANDSHAKE_SECONDS) if self.name == "tls" else seconds
-
-    def longer(self, seconds: float, exc: OSError) -> float:
-        """How long the next try may take when one of this length failed. A slow handshake must get to its end once."""
-        if self.name == "tls" and isinstance(exc, TimeoutError):
-            return min(2 * self.patience(seconds), MAX_HANDSHAKE_SECONDS)
-        return seconds
 
     def probes(self, at: str) -> list[dict[str, str]]:
         """What the target saw of a check that went well, for the traffic records. UDP sends nothing."""
@@ -428,8 +424,15 @@ class UDPConnection(_Connection):
 
 
 class TLSConnection(_Connection):
+    # The seconds of the slowest handshake until now.
+    _slowest = 0.0
+
     def open(self) -> None:
-        self._connect(self._transport.patience(self._recv_timeout))
+        patience, began = self._transport.patience(0), time.monotonic()
+        if self._connected:
+            patience = min(patience, max(KNOWN_HANDSHAKE_SECONDS, HANDSHAKE_TIMES * self._slowest))
+        self._connect(max(patience, self._recv_timeout))
+        self._slowest = max(self._slowest, time.monotonic() - began)
 
     def send(self, data: bytes) -> int:
         """All or an error: how much of a message that was cut off had left is not known."""
