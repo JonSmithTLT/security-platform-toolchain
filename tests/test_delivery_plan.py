@@ -42,17 +42,16 @@ def test_pilot_contract_and_existing_sender_examples():
 def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     plan = delivery.plan(["saved-jobs", "source-search"])
     old = plan["comparison"]
-    assert len(old["make_images"]) == len(set(old["make_images"])) == 8
+    assert len(old["make_images"]) == len(set(old["make_images"])) == 6
     assert set(old["make_images"]) == {p.parent.name for p in ROOT.glob("images/*/Dockerfile")}
     assert old["make_prerequisites"]["scanners"] == ["tools-base"]
-    assert old["make_prerequisites"]["python-runtime"] == ["tools-base", "python-wheelhouse-image"]
+    assert old["make_prerequisites"]["search"] == ["tools-base"]
     assert old["alternate_recipes"] == ["images/base/Dockerfile.rocky8",
                                         "images/c-cpp-analysis/Dockerfile.rocky8",
                                         "images/frontend-browser/Dockerfile.rocky8",
                                         "images/fuzzing/Dockerfile.rocky8",
                                         "images/ghidra-mcp/Dockerfile.reader",
-                                        "images/protocol-fuzzing/Dockerfile.rocky8",
-                                        "images/python-runtime/Dockerfile.offline"]
+                                        "images/protocol-fuzzing/Dockerfile.rocky8"]
     assert set(old["release_evidence_tools"]) == {"scanners"}
     assert "make verify-offline" in old["existing_checks"]
     assert plan["sender"]["image_recipes"] == plan["recipient"]["images"] == []
@@ -140,7 +139,7 @@ def test_cli_is_offline_read_only_and_deterministic(tree):
     human = cli(tree, *args)
     assert human.returncode == 0 and not human.stderr
     assert "preview only" in human.stdout
-    assert "Selected image roles: 0 | Make inventory: 8" in human.stdout
+    assert "Selected image roles: 0 | Make inventory: 6" in human.stdout
     assert "Combined media still carries all five components" in human.stdout
     assert "Requires reporting 2" in human.stdout
     assert snapshot() == before
@@ -163,8 +162,8 @@ def test_cli_does_not_fall_back_to_another_selection(args, code):
 
 
 @pytest.mark.parametrize(("path", "old", "new"), [
-    ("Makefile", "base python-wheelhouse-py312", "other python-wheelhouse-py312"),
-    ("Makefile", "base python-wheelhouse-py312", "python-wheelhouse-py312 base"),
+    ("Makefile", "base tools-base", "other tools-base"),
+    ("Makefile", "base tools-base", "tools-base base"),
     ("Makefile", "IMAGES     :=", "IMAGES += foo\nIMAGES     :="),
     ("Makefile", "scanners: tools-base", "scanners: $(PARENT)"),
     ("Makefile", "scanners: tools-base", "scanners: base\nscanners: tools-base"),

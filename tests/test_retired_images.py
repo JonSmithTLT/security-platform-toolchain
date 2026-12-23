@@ -12,7 +12,7 @@ from test_trace_bench import repository_files
 ROOT = Path(__file__).resolve().parents[1]
 RETIRED = ("c-cpp-analysis", "codeql", "corpus-tools", "coverage-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "fuzzing",
            "ghidra-base", "ghidra-exporter", "ghidra-mcp", "gitnexus", "harness-builder", "intel-ingest",
-           "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator",
+           "python-runtime", "python-wheelhouse-py312", "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator",
            "semgrep", "symbolic", "yara")
 NAME = rf"(?:{'|'.join(RETIRED)})(?![\w-])"
 USES = re.compile("|".join((
@@ -21,7 +21,7 @@ USES = re.compile("|".join((
     r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|(?:build|generate|package|smoke|validate)-harness|"
     r"symbolize-stack|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
     rf"images/{NAME}/(?:Dockerfile(?!\.(?:reader|rocky8))|run-)",                # recipe or launcher
-    r"images/(?:codeql|corpus-tools|coverage-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner|semgrep|symbolic|yara)(?![\w-])",  # these folders are gone
+    r"images/(?:codeql|python-runtime|corpus-tools|coverage-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner|semgrep|symbolic|yara)(?![\w-])",  # these folders are gone
     rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
     rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
     rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
@@ -81,7 +81,7 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
 
 
 @pytest.mark.parametrize("path,text", [
-    ("Makefile", "IMAGES := base \\\n\tpython-runtime \\\n\tschema-validator \\\n\tsbom\n"),
+    ("Makefile", "IMAGES := base \\\n\ttools-base \\\n\tschema-validator \\\n\tsbom\n"),
     ("Makefile", "re-lightweight: base ## Build it\n"),
     ("docker-compose.yml", "services:\n  dependency-review:\n    image: x\n"),
     ("README.md", "WORKSPACE=. docker-compose run --rm dependency-review\n"),
@@ -109,7 +109,7 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("README.md", "docker run --rm registry.internal/spt-fuzzing:latest\n"),
     ("Makefile", "IMAGES := base fuzzing protocol-fuzzing\n"),
     ("Makefile", "IMAGES := base image-scanner yara\n"),
-    ("Makefile", "symbolic: python-runtime ## Build it\n"),
+    ("Makefile", "symbolic: tools-base ## Build it\n"),
     ("README.md", "docker run --rm registry.internal/spt-semgrep:latest\n"),
     ("ci.yml", "- images/codeql/**\n"),
     ("Makefile", "ghidra-mcp: base ## Build it\n"),

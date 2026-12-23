@@ -20,18 +20,18 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
     # A 0.x preview candidate takes a minor step, also for a breaking change.
-    assert expected["previous"] == "0.10.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.11.0-dev.1"
+    assert expected["previous"] == "0.11.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.12.0-dev.1"
     assert expected["backend_log"] == {
         "stability": "experimental", "default": False, "enable": "--backend-log",
         "commands": ["mcp", "repositories", "browse", "read", "export"],
         "max_bytes": transport.PrivateLog.MAX_BYTES,
     }
-    assert expected["legacy_impact"] == "additive"
+    assert expected["legacy_impact"] == "breaking"
     # The reason must say what a caller can meet that it did not meet before.
     assert all(text in expected["reason"] for text in (
-        "export-verbose", "--repository", "experimental", "ca.crt is optional", "not started with -u",
-        "LOGIN_REFUSED", "CERTIFICATE_NOT_TRUSTED", "SERVER_NOT_FOUND", "stays spt.tool-result/2",
+        "always offers every tool", "--research and --with-data are gone", "one short output schema",
+        "stays spt.tool-result/2",
         "all tools keep their arguments and replies"))
     assert expected["contracts"]["tool_result"] == "spt.tool-result/2"
     assert expected["platform"] == "linux/amd64"
@@ -91,7 +91,7 @@ def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
 
 def test_data_tools_declaration_matches_the_routes():
     info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["data_tools"]
-    assert info["default"] is False and info["enable"] == "mcp --with-data"
+    assert info["default"] is True and info["enable"] == "mcp"
     assert info["tools"] == list(routes.DATA_TOOLS)
     layout = info["struct_layout"]
     assert layout["max_fields"] == responses.FIELD_PAGE == 256
@@ -108,11 +108,11 @@ def test_data_tools_declaration_matches_the_routes():
 
 def test_research_declaration_matches_the_registry_and_its_code_ships():
     info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["research_tools"]
-    assert info == {"stability": "experimental", "default": False, "enable": "mcp --research",
-                    "tools": ["struct_layout", *research.TOOLS], "local_project": "--local-project",
+    assert info == {"stability": "experimental", "default": True, "enable": "mcp",
+                    "tools": list(research.TOOLS), "local_project": "--local-project",
                     "open_programs": 4,
                     "heap_mb": {"min": 512, "default": service.RESEARCH_HEAP_MB, "max": 32768}}
-    assert {f"commands/ghidra_reader/{name}.py" for name in ("research", "research_find", "research_routes",
+    assert {f"commands/ghidra_reader/{name}.py" for name in ("research", "research_data", "research_fields", "research_find", "research_read", "research_routes",
                                                        "local_project")} <= set(build.SOURCES)
 
 

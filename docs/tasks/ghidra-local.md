@@ -115,11 +115,9 @@ podman run --rm -i --pull=never --network=container:spt-headless \
 
 ## Read a local project with an agent
 
-`mcp --research --local-project DIR` lets an agent read programs from a
-Ghidra project on your disk. It needs no Ghidra Server. It is
-experimental, like the whole [research
-mode](ghidra-server.md#research-mode), and gives the same tools:
-`struct_layout`, `program_info`, `find_function` and `at_address`.
+`mcp --local-project DIR` lets an agent read programs from a
+Ghidra project on your disk. It needs no Ghidra Server and gives
+the same [research tools](ghidra-research.md).
 
 **Your project is only read.** The reader copies it into its own folder in
 `/tmp`, opens the copy, and deletes the copy at the end. Nothing is saved.
@@ -165,7 +163,7 @@ podman run --rm -i --pull=never --network=none --read-only \
   --userns=keep-id:uid=1001,gid=1001 --cap-drop=ALL \
   --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
   -v "$PWD/project:/project:ro,Z" \
-  "$image" mcp --research --local-project /project
+  "$image" mcp --local-project /project
 ```
 
 **Give `/tmp` twice the size of the project, plus 1 GB.** `du -sh project`
@@ -246,7 +244,6 @@ The reader prints one line with a code on stderr, and exits with 1.
 
 | Code | What to do |
 |---|---|
-| `INVALID_ARGUMENT` | Add `--research`. |
 | `PROJECT_NOT_FOUND` | Mount the folder that holds `NAME.gpr` and `NAME.rep`, with one project in it. |
 | `PROJECT_OPEN` | Close the project in Ghidra. After a crash of Ghidra the lock files can stay. When you are sure that no Ghidra has the project open, delete `NAME.lock` and `NAME.lock~`. |
 | `PROJECT_ON_SERVER` | The project belongs to a Ghidra Server, and Ghidra would connect to it. [Read it from the server](ghidra-server.md). Or export the program in Ghidra as a `.gzf` file, and import that into a new non-shared project. |

@@ -17,7 +17,7 @@ from mcp.client.stdio import stdio_client
 
 READER = StdioServerParameters(
     command=sys.executable, env=dict(os.environ),
-    args=["-m", "commands.ghidra_reader", "mcp", "--research", "--local-project", "/project"])
+    args=["-m", "commands.ghidra_reader", "mcp", "--local-project", "/project"])
 
 
 async def ask(calls):

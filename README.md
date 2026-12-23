@@ -28,7 +28,7 @@ bundle loader.
 | A previous installation | [Run `spt tasks` without the transfer drive](docs/tasks/receiver-tasks.md#come-back-without-the-transfer-drive) | Verify installed files and find the next check. [Compare a new delivery](docs/tasks/receiver-tasks.md#compare-a-later-delivery) to see missing parts and reusable prerequisites before updating. |
 | A `make bundle` archive | [Load and verify the bundle](#load-and-verify-an-offline-bundle) | Check image startup. With matching source and staged data, run the [functional checks](#run-functional-smoke-tests). |
 | A [build image](docs/tasks/native-ci.md), loaded or saved as `native.tar` | [List its packages](docs/tasks/package-list.md) and keep a list of the static libraries you link | [Check it for fixes offline](docs/tasks/vulnerability-check.md) every month, with the Grype database carried as a separate file. [Rebuild it from a local mirror](docs/tasks/offline-image-maintenance.md). |
-| A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify the parent and the file jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
+| A Python build or library pack | [Build the search image offline](docs/tasks/offline-search-image.md) or [install one environment](docs/tasks/wheel-components.md) | Run the file jobs in the image, or identify known text or rank and tokenize passages. Add only the next domain you need. |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
 | A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
 | A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [give agents an always-running search server](docs/tasks/mcp-servers.md), or [one pinned session](docs/tasks/source-agent.md) | For C code, [trace a field or function](docs/tasks/source-trace.md) to its uses, conditions and callers, without a build. For other languages and for impact, SPT has [no call graph](KNOWN_LIMITATIONS.md#no-call-graph): search names with `search_source`, follow a function with `git log -L`, and compare two commits with the `diff` command of the [`source-diff`](docs/tasks/file-diff.md) file job. Keep the Git citations. |
@@ -442,8 +442,8 @@ File jobs replace the retired `result-normalizers`, `intel-ingest`,
 For Ghidra work, follow the
 [headless reader build and transfer guide](docs/tasks/ghidra-reader.md).
 Then [browse and read a saved server program](docs/tasks/ghidra-server.md)
-from the command line or through six default read-only MCP tools.
-Launch `mcp --with-data` for two additional [saved data and structure
+from the command line, or let an agent [research it](docs/tasks/ghidra-research.md)
+through read-only MCP tools, with [saved data and structure
 lookups](docs/tasks/ghidra-data.md).
 For an unattended import, [export and verify a complete function listing](docs/tasks/ghidra-export.md).
 The candidate is opt-in and leaves the standard bundle unchanged.

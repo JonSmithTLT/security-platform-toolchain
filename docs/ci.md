@@ -81,9 +81,9 @@ The [image workflow](../.github/workflows/image-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on relevant pull
 requests. Check **Offline parents and file jobs** alongside the required
 SPT CI gate. A disposable Docker runner builds the base, the
-[Rocky 8 tools base](../images/tools-base/README.md) and the Python runtime,
+[Rocky 8 tools base](../images/tools-base/README.md) and `spt-search`,
 saves and reloads them on that runner and verifies their IDs. It
-then runs the [file jobs](tasks/file-jobs.md) inside the Python runtime,
+then runs the [file jobs](tasks/file-jobs.md) inside `spt-search`,
 with networking disabled and a read-only copy of the job files:
 [conversion](tasks/file-conversion.md), [evaluation](tasks/file-evaluation.md),
 [path comparison](tasks/file-diff.md) between two commits and in a worktree,
@@ -97,27 +97,12 @@ command of both base images must also refuse an invalid report.
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
 CPython 3.12, Git, pip and internet access for the build. The script
-downloads only the approved core wheels, leaves local build images and
+downloads only the approved core wheels, sends them through `spt init` as to an
+offline host, and builds `spt-search` from them without a network. A changed wheel
+must stop that build. The script leaves local build images and
 prints the temporary directory containing reports. It publishes nothing. This covers the
 parents and a same-engine round trip. Qualify the actual transfer and
 receiving user separately.
-
-Also check **Offline Python parent and file jobs** on applicable pull requests.
-The [staged build](../.github/ci/qualify-python.sh) prepares the wheels and the
-[Rocky 8 tools base](../images/tools-base/README.md) on a connected host, exercises a wheel transfer through `spt init`, rejects
-an incorrect image ID, then uses local images and disables networking for
-build steps and job containers. Verification reads the full image IDs from
-the immediate build receipt and checks real results and invalid cases.
-The workflow keeps the existing carrier comparison. The new job covers
-the core profile. The optional research and RAG libraries need separate
-[offline installation checks](tasks/wheel-components.md).
-
-Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
-x86-64 Docker host as a non-root user with the default BuildKit builder,
-Buildx, Bash, Make, Git, jq, CPython 3.12, venv, pip and sender internet
-access. It leaves local images and a private temporary evidence directory.
-For an actual disconnected builder, transfer the input image and
-follow the [offline procedure](tasks/offline-python-runtime.md).
 
 ## Scanners qualification
 
@@ -251,8 +236,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
-The nightly image run covers **Offline Python parent and file jobs** and
-**Offline parents and file jobs**. A failed QA or chain run keeps its evidence
+The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence
 as on pull requests.
 
 GitHub limits scheduled runs:
@@ -312,7 +296,7 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 - [Evidence export tests](../tests/test_evidence_export.py) cover the [draft snapshot contract](contributing/evidence-export.md). Recompute the inventory when testing a semantic error so a stale checksum cannot mask it.
 - [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions, a sample definition and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
 - The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
-- The [Python runtime contract](../tests/test_python_runtime.py) checks that the wheelhouse, the connected runtime and the offline parent are for CPython 3.12. It reads the current Dockerfile, Makefile and script syntax without running them. The [wheelhouse tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
+- The [search image tests](../tests/test_search_image.py) run the wheel check of its recipe against changed, missing and extra files. The [wheel tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip, Python and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).

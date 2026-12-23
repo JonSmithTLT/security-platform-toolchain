@@ -122,14 +122,14 @@ in place of that guide's Podman example.
 ```bash
 settings="${READER_SETTINGS:?Set READER_SETTINGS to the private settings directory}"
 [[ $settings == /* && -d $settings ]]
-reader=("${base_run[@]}" --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m
+reader=("${base_run[@]}" --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g
   -v "$settings:/run/spt:ro,Z")
 "${reader[@]}" "$image" repositories
 cd "$reader_dir"
 ```
 
-The experimental [research mode](ghidra-server.md#research-mode) needs a
-larger `/tmp` and more memory.
+An agent that [researches large programs](ghidra-research.md#what-the-server-needs)
+needs more memory.
 
 Continue with [browse and read](ghidra-server.md#find-and-check-the-exact-file).
 Verify one known annotation at its exact saved revision. From the same

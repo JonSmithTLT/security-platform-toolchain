@@ -73,7 +73,7 @@ finalize_artifacts() {
         chmod -R a+rX /artifacts
 }
 
-# Run a file job from this checkout inside the Python runtime image, as the host user.
+# Run a file job from this checkout inside the search image, as the host user.
 # The job writes its own report and manifest. Let later containers read them.
 file_job() {
     local name="$1"
@@ -82,7 +82,7 @@ file_job() {
         -e JOB_ID="functional-${name}" \
         -v "${ROOT_DIR}:${ROOT_DIR}:ro" \
         -v "${OUT_DIR}:${OUT_DIR}" \
-        "$(image python-runtime)" \
+        "$(image search)" \
         python3 -I -B "${ROOT_DIR}/scripts/file_jobs.py" "$@" --artifacts "${OUT_DIR}/${name}"
     chmod -R a+rwX "${OUT_DIR}/${name}"
 }
@@ -106,7 +106,7 @@ assert_contract() {
             --artifacts "${OUT_DIR}/validation/${name}"
     else
         python3 "${ROOT_DIR}/scripts/check_smoke_job.py" "${name}" "${dir}" \
-            "${OUT_DIR}/validation/${name}" "$(image python-runtime)"
+            "${OUT_DIR}/validation/${name}" "$(image search)"
     fi
 }
 
@@ -115,12 +115,11 @@ write_coverage_inventory() {
     cat > "${OUT_DIR}/functional-smoke-coverage.txt" <<'TXT'
 covered:
   base
-  python-wheelhouse-py312
-  python-runtime
+  search
   protocol-fuzzing
   scanners (run-sbom, run-secrets, run-osv-scanner, run-image-scanner)
 
-covered-by-file-jobs-in-python-runtime:
+covered-by-file-jobs-in-search:
   normalizers (convert)
   intel-ingest (export)
   rag-indexer (index)
@@ -197,15 +196,10 @@ cat > "${OUT_DIR}/eval/cases.jsonl" <<JSONL
 {"name":"advisory mentions CWE","file":"${OUT_DIR}/intel/advisory.md","contains":"CWE-78"}
 JSONL
 
-log "Python runtime imports core offline utilities"
+log "Search image imports core offline utilities"
 docker run --rm --network none \
-    "$(image python-runtime)" \
-    python3 -c "import click, jsonschema, requests, rich, typer, yaml; print('python-runtime imports OK')"
-
-log "Python wheelhouse carrier exposes py312 locks and wheels"
-docker run --rm --network none \
-    "$(image python-wheelhouse-py312)" \
-    sh -c 'test -f /requirements/py312/core-python.lock && test -d /wheelhouse/py312/core-python && find /wheelhouse/py312/core-python -name "*.whl" | grep -q .'
+    "$(image search)" \
+    python3 -c "import click, jsonschema, requests, rich, typer, yaml; print('search imports OK')"
 
 mkdir -p "${OUT_DIR}/dependency-db"
 python3 - "${ROOT_DIR}/scripts/build-cve-index.py" "${OUT_DIR}/dependency-db/spt-cve-index.sqlite" <<'PY'
@@ -370,7 +364,7 @@ assert_contract protocol-fuzzing "${OUT_DIR}/protocol-fuzzing"
 assert_file "${OUT_DIR}/protocol-fuzzing/results/protocol-fuzzing/normalized/protocol-campaign.json"
 assert_json_number_gt "${OUT_DIR}/protocol-fuzzing/results/protocol-fuzzing/normalized/protocol-campaign.json" "data.get('failure_count', 0)" 0
 
-# python-runtime has no file or strings command, so this leaves out --inspect.
+# The search image has no file or strings command, so this leaves out --inspect.
 log "The inventory file job lists the fixture files"
 file_job re-lightweight inventory --input "${FIXTURE_DIR}"
 assert_contract re-lightweight "${OUT_DIR}/re-lightweight"
@@ -397,7 +391,7 @@ snapshot="${OUT_DIR}/dependency-db/snapshot"
 docker run --rm --network none --user "${HOST_UID}:${HOST_GID}" \
     -v "${ROOT_DIR}:${ROOT_DIR}:ro" \
     -v "${OUT_DIR}:${OUT_DIR}" \
-    "$(image python-runtime)" \
+    "$(image search)" \
     python3 -I -B "${ROOT_DIR}/scripts/candidate_data.py" prepare \
     --index "${OUT_DIR}/dependency-db/spt-cve-index.sqlite" --as-of "$(date -u +%F)" \
     --source functional-smoke --output "${snapshot}"

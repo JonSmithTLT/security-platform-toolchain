@@ -5,9 +5,9 @@ Python bridge, then import a small local program in a disposable project.
 It replaces the retired `ghidra-base`, `ghidra-exporter` and `ghidra-mcp`
 images. The commands below use Bash and rootless Podman on Linux x86-64.
 For a saved server program, complete the local checks first and then
-use the [server and MCP walkthrough](ghidra-server.md). The default MCP
-session offers six tools. Use [`mcp --with-data`](ghidra-data.md) to add
-`defined_data` and `struct_layout` for comparisons across two handles.
+use the [server and MCP walkthrough](ghidra-server.md). An agent uses
+the same server to [research programs](ghidra-research.md) and to
+[compare data](ghidra-data.md) across up to four open programs.
 For an unattended read of a complete listing, use the
 [saved-program export](ghidra-export.md).
 For local binary batch analysis, allowlisted post-scripts, and guardrailed
@@ -26,7 +26,7 @@ with the candidate. It does not certify an old transferred archive.
 | Previous job | Candidate path | What stays separate |
 |---|---|---|
 | [ghidra-base](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-base/Dockerfile#L12-L31) with the Java 21 runtime | `doctor` checks a full Temurin JDK and Ghidra from one selectable profile. | [Run `analyzeHeadless` directly](../../MIGRATING-1.0.md#run-your-own-ghidra-script) for your own scripts. |
-| [ghidra-mcp](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/Makefile#L12-L15) with 12.0.4 and MCP 5.5.0 | The initial profile selects 12.2, Temurin 25.0.5.1+2 and MCP 7.1.0. Use `mcp` for six typed, read-only operations. | Rediscover tools and update clients explicitly. No desktop or writing tools are forwarded. |
+| [ghidra-mcp](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/Makefile#L12-L15) with 12.0.4 and MCP 5.5.0 | The initial profile selects 12.2, Temurin 25.0.5.1+2 and MCP 7.1.0. Use `mcp` for typed, read-only tools. | Rediscover tools and update clients explicitly. No desktop or writing tools are forwarded. |
 | [ghidra-exporter](https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-exporter/Dockerfile#L21-L25) for local batch jobs | `export` captures the listed functions of one saved server program. `describe` reads local import metadata. | `analyze` and `run-script` do the [local jobs](ghidra-local.md). |
 
 Two MCP 5.5.0 problems drove the move. In headless mode, its
