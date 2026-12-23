@@ -382,9 +382,14 @@ class Player:
                     return
             if not self._step(frame, frame.seq >= first, frame.seq >= cause):
                 return
-        late = sum(link.doubt and link.closed_by_peer(0) for link in self._links.values())
-        self.unsent, self.unsent_of_case = self.unsent + late, self.unsent_of_case + late
+        for link in self._links.values():
+            self._look_again(link)
         self.finished = True
+
+    def _look_again(self, link: Link) -> None:
+        """Count the last message of the case after all, when the close came after it and there was no wait for one."""
+        if link.doubt and link.closed_by_peer(0):
+            self.unsent, self.unsent_of_case, link.doubt = self.unsent + 1, self.unsent_of_case + 1, False
 
     def _open(self, conn: int) -> bool:
         try:
@@ -408,6 +413,7 @@ class Player:
                 return False
         link = self._links[frame.conn]
         if frame.kind == record.CLOSE:
+            self._look_again(link)
             self._links.pop(frame.conn).sock.close()
             return True
         failed = frame.kind == record.IO_ERROR
@@ -425,20 +431,20 @@ class Player:
         body = frame.body().partition(b"\n")[2] if failed else frame.body()
         wait = of_case and link.strayed and self._waits < CLOSE_WAITS
         self._waits += wait
+        self._look_again(link)
         lost = link.closed_by_peer(CLOSE_AFTER_SECONDS if wait else 0)
-        link.doubt, link.strayed = of_case and link.strayed and not wait and not lost, False
+        link.doubt, link.strayed = not lost and (link.doubt or (of_case and link.strayed and not wait)), False
         try:
             link.sock.settimeout(CONNECT_SECONDS)
             link.sock.sendall(body)
             self.sent += 1
-            self.cause_sent += can_be_cause
+            self.cause_sent += can_be_cause and not lost
         except OSError:
             lost = True
             if sides is not None:
                 sides[1].errors.append("send")
-        if not failed:  # else it did not work in the campaign either
-            self.unsent += lost
-            self.unsent_of_case += lost and of_case
+        self.unsent += lost
+        self.unsent_of_case += lost and of_case and not failed  # else it did not work in the campaign either
         return True
 
     def _receive(self, link: Link, frame: record.Frame, failed: bool, sides: tuple[Side, Side] | None) -> None:
@@ -687,7 +693,7 @@ class Replay:
         wrong = wrong or (player.unsent_of_case > 0 and (scope == "sequence" or not plan.more))
         if plan.is_check:
             # A check of the script cannot run without its session. The same answers would fail it again.
-            good = player.compared() == "same"
+            good = player.compared() == "same" and not player.unsent_of_case
             wrong = wrong or player.compared() == "different"
         elif not player.cause_sent:
             good = False  # whatever happened, its messages did not do it

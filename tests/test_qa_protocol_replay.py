@@ -578,8 +578,22 @@ def test_a_case_that_did_not_arrive_is_never_a_silent_negative(world, last):
     assert said["verdict"] == "changed" and "before 2 of the messages were sent" in said["reason"]
 
 
-def test_a_close_is_seen_also_after_all_waits(world):
-    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [*[(b"P\n", b"OK 1\r\n")] * 25, (b"LAST\n", b"OK 1\r\n"), (b"ABORT\n", b"")])
+def _add_to_case(job, data):
+    """More records for the last case."""
+    case = max(job.ranges)
+    job.add(data, job.ranges[case][1] + 1, case, case)
+    job.ranges[case][1] = job.seq
+    job.findings[-1]["evidence"]["records"] = job.ranges[case]
+
+
+@pytest.mark.parametrize("more", ["", "close", "message"])
+def test_a_close_is_seen_also_after_all_waits(world, more):
+    job = world.job
+    _on_one_connection(job, [(b"PING\n", b"OK\r\n")], [*[(b"P\n", b"OK 1\r\n")] * 25, (b"LAST\n", b"OK 1\r\n"), (b"ABORT\n", None if more == "message" else b"")])
+    if more == "close":
+        _add_to_case(job, job.frame(qpr.CLOSE, b"{}", case=2))
+    if more == "message":
+        _add_to_case(job, job.frame(qpr.SEND, b"MORE\n", case=2, transferred=5, requested=5) + job.frame(qpr.RECV, b"", case=2, requested=100, elapsed_us=60_000))
 
     def _refuse(server, line):
         if line == "LAST":
@@ -589,7 +603,49 @@ def test_a_close_is_seen_also_after_all_waits(world):
             return b""
         return b"OK 2\r\n" if line == "P" else None
     (said,) = world.replay(_refuse, attempts=1)
+    assert said["verdict"] == "changed" and "of the messages were sent" in said["reason"] and said["attempts"][-1]["messages_not_sent"]
+
+
+def test_a_check_whose_case_did_not_arrive_is_no_reproduction(world):
+    _on_one_connection(world.job, [(b"PING\n", b"OK\r\n")], [(b"LOGIN\n", b"OK\r\n")], [(b"QUERY\n", b"")])
+    world.job.findings.clear()
+    world.job.finding("boofuzz-no-reply", 3)
+
+    def _refuse(server, line):
+        if line == "LOGIN":
+            server.conns[-1].sendall(b"NO\r\n")
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            return b""
+        return None
+    (said,) = world.replay(_refuse, attempts=1)
     assert said["verdict"] == "changed" and "before 1 of the messages were sent" in said["reason"]
+
+
+def test_a_crash_without_the_lost_case_is_no_reproduction(world):
+    _on_one_connection(world.job, [(b"NONCE\n", b"OK\r\n")], [(b"ABORT\n", b"")])
+
+    def _dies_later(server, line):
+        if line == "NONCE":
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            threading.Timer(0.2, server.die).start()
+        return b""
+    (said,) = world.replay(_dies_later, attempts=1, settle_seconds=0.5)
+    assert said["verdict"] == "changed" and said["attempts"][-1]["ended"] == "target-died-sigabrt"
+
+
+def test_a_send_that_failed_in_the_campaign_too_is_said(world):
+    job = world.job
+    _on_one_connection(job, [(b"PING\n", b"OK\r\n")], [(b"HEAD\n", b"OK\r\n")])
+    _add_to_case(job, job.frame(qpr.IO_ERROR, b'{"operation":"send","error":"BrokenPipeError","errno":32}\nABORT\n', case=2, requested=6))
+
+    def _refuse(server, line):
+        if line == "HEAD":
+            server.conns[-1].sendall(b"NO\r\n")
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            return b""
+        return None
+    (said,) = world.replay(_refuse, attempts=1)
+    assert said["verdict"] == "not_reproduced" and "before 1 of the messages were sent" in said["reason"]
 
 
 def test_other_answers_do_not_slow_a_long_case(world):
