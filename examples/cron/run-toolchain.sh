@@ -73,7 +73,7 @@ _run spt-codeql \
     || true
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: sbom"
-COMMAND=run-sbom _run spt-scanners -e SBOM_FORMAT=cyclonedx-json || true
+COMMAND=run-sbom _run spt-scanners --user "$(id -u):$(id -g)" -e SBOM_FORMAT=cyclonedx-json || true
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: c-cpp-analysis"
 _run spt-c-cpp-analysis || true

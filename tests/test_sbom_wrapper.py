@@ -13,6 +13,7 @@ pytestmark = pytest.mark.skipif(
 # syft TARGET --output FORMAT=FILE
 FAKE_SYFT = r"""#!/bin/sh
 echo "fake syft: $*"
+[ -z "${FAKE_STOP:-}" ] || kill -TERM "$PPID"
 [ "$FAKE_LIST" = none ] || printf '%s' "$FAKE_LIST" > "${3#*=}"
 exit "${FAKE_RC:-0}"
 """
@@ -75,6 +76,18 @@ def test_a_missing_list_is_an_error(sbom, settings, reason):
     assert result["status"] == "error" and result["reason"] == job["reason"]
     assert "component_count" not in job
     assert not list(sbom.out.glob("sbom/*")) and not list(sbom.out.glob("results/sbom/raw/*"))
+
+
+def test_a_link_to_a_folder_is_read(sbom, tmp_path):
+    (tmp_path / "current").symlink_to("target")
+    for prefix in ("", "dir:"):
+        assert sbom(TARGET_REPO=f"{prefix}{tmp_path / 'current'}")[0].returncode == 0
+
+
+def test_a_stopped_run_is_an_error(sbom):
+    proc, job, _ = sbom(FAKE_STOP="1")
+    assert proc.returncode == 20 and "stopped unexpectedly" in job["reason"]
+    assert not list(sbom.out.glob("sbom/*"))
 
 
 def test_an_empty_folder_is_an_error(sbom, tmp_path):

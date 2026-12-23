@@ -100,6 +100,8 @@ log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_F
 # clean result: Grype only warns about it.
 FOLDER="${IMAGE_SCAN_TARGET#dir:}"
 if [[ -d "${FOLDER}" ]]; then
+    # find does not follow a link given as its start, and reads a name like -x as an option.
+    FOLDER=$(realpath -- "${FOLDER}")
     if [[ ! -r "${FOLDER}" || ! -x "${FOLDER}" ]]; then
         not_scanned "target folder is not readable: ${FOLDER} (run with --user as its owner)"
     elif [[ -z "$(find "${FOLDER}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then

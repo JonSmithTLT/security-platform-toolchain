@@ -460,6 +460,12 @@ def test_results_from_an_earlier_run_are_not_reused(scan):
     assert proc.returncode == 20 and not (raw.parent / "grype-db-status.json").exists()
 
 
+def test_a_link_to_a_folder_is_scanned(scan, tmp_path):
+    (tmp_path / "current").symlink_to("target")
+    for prefix in ("", "dir:"):
+        assert scan(IMAGE_SCAN_TARGET=f"{prefix}{tmp_path / 'current'}")[0].returncode == 0
+
+
 def test_an_empty_folder_is_not_a_clean_scan(scan, tmp_path):
     (tmp_path / "empty").mkdir()
     proc, job, _, calls = scan(IMAGE_SCAN_TARGET=str(tmp_path / "empty"))

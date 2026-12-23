@@ -64,6 +64,7 @@ on_exit() {
     exit "${rc}"
 }
 trap on_exit EXIT
+trap 'exit 143' HUP INT TERM
 
 mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs"
 # Never leave a list from an earlier run in place, in any format.
@@ -78,6 +79,8 @@ log_info "  Output : ${SBOM_FILE}"
 # complete list: Syft only warns about it.
 FOLDER="${TARGET_REPO#dir:}"
 if [[ -d "${FOLDER}" ]]; then
+    # find does not follow a link given as its start, and reads a name like -x as an option.
+    FOLDER=$(realpath -- "${FOLDER}")
     if [[ ! -r "${FOLDER}" || ! -x "${FOLDER}" ]]; then
         not_scanned "target folder is not readable: ${FOLDER} (run with --user as its owner)"
     elif [[ -z "$(find "${FOLDER}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
