@@ -423,6 +423,22 @@ report()
     assert bench.report()["signals"]["file"] is True
 
 
+def test_the_log_file_is_read_when_the_target_after_a_hang_is_ready(bench, monkeypatch):
+    monkeypatch.setattr(qpt.qa_protocol_signals, "FIRST_FILE_SECONDS", 3600)
+    play = '''
+ask("reset", "first_start")
+client.check_end(lambda: False)
+ask("reset", "not_answering")
+ask("look", "not_answering")
+ask("stop", "session_ended")
+report()
+'''
+    assert bench.run(play, "--target-log-file", "/log", "--target-signal-off", "threads") == 0, (bench.home / "play.log").read_text()
+    calls = [call[0] for call in bench.calls() if call[0] in ("cp", "start", "kill", "stop") and call[-1] != "-" or call[0] == "cp"]
+    # The question whether the first still runs does not read its file.
+    assert calls[calls.index("cp"):] == ["cp", "start", "cp", "kill", "cp", "cp", "start", "cp", "cp", "stop", "cp"], calls
+
+
 def test_a_target_with_nothing_to_tell_gets_no_line(bench):
     assert bench.run(GO_ON) == 0 and not (bench.out / "target/signals.jsonl").exists()
     # The stand-in has no process whose threads could be counted. That is said, and it is no error.
@@ -512,15 +528,15 @@ def test_an_end_that_the_engine_tells_late_is_known_before_a_silence_is_a_hang(b
     bench.save(wait_lag=2)
     play = '''
 ask("reset", "first_start")
-client.look_again(lambda: False)
+client.check_end(lambda: False)
 assert client.state()["state"] == "running"
 die(134)
 time.sleep(0.2)
 assert client.state()["state"] == "running"
-client.look_again(lambda: False)
+client.check_end(lambda: False)
 end = client.state()["end"]
 assert client.state()["state"] == "exited" and (end["start"], end["exit_code"], end["by_itself"]) == (1, 134, True), end
-client.look_again(lambda: False)
+client.check_end(lambda: False)
 ask("reset", "target_died")
 ask("stop", "session_ended")
 report()
