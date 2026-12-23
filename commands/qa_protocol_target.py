@@ -701,7 +701,8 @@ class Runner:
             message += (f". Times that the target container ended by itself: {deaths}. No finding is reported here"
                         + ("; a job with --resume reports what this one found" if self.args.state_dir is not None else ""))
         beats = self.beats
-        if beats is not None and any(path.is_symlink() for path in beats.parents if path.is_relative_to(self.artifacts)):
+        shared = (self.artifacts, *([self.args.state_dir] if self.args.state_dir is not None else []))  # the fuzzer can write there
+        if beats is not None and any(path.is_symlink() for path in beats.parents if any(map(path.is_relative_to, shared))):
             beats = None  # as below: the link can lead anywhere. The file itself is checked where it is opened.
         qa_tools.HeartbeatWriter(beats, {
             "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
