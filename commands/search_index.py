@@ -251,11 +251,13 @@ def read_manifest(folder):
         require((revision is None or type(revision) is int and 0 <= revision < 1 << 53)
                 and type(manifest["created"]) is str, "EXPORT_INVALID")
         for part in manifest["parts"]:
-            require(re.fullmatch(r"records/(data_type|string|global|function)-[0-9]{5}\.jsonl", part["path"])
+            require(re.fullmatch(r"(records|derived)/[a-z_]+-[0-9]{5}\.jsonl", part["path"])
                     and type(part["bytes"]) is int and type(part["records"]) is int and type(part["sha256"]) is str,
                     "EXPORT_INVALID")
+        # A later export can have kinds that this index does not know. The others are of use without them.
+        manifest["parts"] = [part for part in manifest["parts"] if part["path"].startswith(tuple(f"records/{kind}-" for kind in KINDS))]
         counts = {kind: {key: int(manifest["counts"][kind][key]) for key in ("total", "timed_out", "error")}
-                  for kind in manifest["kinds"]}
+                  for kind in manifest["kinds"] if kind in KINDS}
         require(all(0 <= number < 1 << 53 for count in counts.values() for number in count.values()), "EXPORT_INVALID")
         details = {
             "program": name, "revision": revision, "source": source, "file": program["file_name"],
@@ -265,6 +267,7 @@ def read_manifest(folder):
             "records": {kind: count["total"] for kind, count in counts.items()},
             "missing": {
                 "kinds": [kind for kind in KINDS if kind not in counts],
+                "not_indexed": [kind for kind in manifest["kinds"] if kind not in KINDS],
                 "timed_out": sum(count["timed_out"] for count in counts.values()),
                 "failed": sum(count["error"] for count in counts.values()),
                 "not_decompiled": len(manifest["decompile_errors"]),

@@ -447,6 +447,20 @@ def test_a_manifest_that_makes_no_sense_is_named(tmp_path, change):
         search_jobs.submit(index, root, "odd")
 
 
+def test_kinds_of_a_later_export_are_left_out_and_named(tmp_path):
+    path = export(tmp_path / "later") / "manifest.json"
+    data = json.loads(path.read_text())
+    data["kinds"].append("memory")
+    data["counts"]["memory"] = {"total": 7}
+    for name in ("records/memory-00001.jsonl", "derived/global_access-00001.jsonl"):
+        data["parts"].append({"path": name, "kind": "memory", "bytes": 1, "records": 7, "sha256": "0"})
+    path.write_text(json.dumps(data))
+    index = tmp_path / "index.sqlite"
+    assert search_index.add(index, tmp_path / "later")["added"] == len(STATION)
+    (details,) = search_index.programs(index)
+    assert details["missing"]["not_indexed"] == ["memory"] and "memory" not in details["records"]
+
+
 def test_half_a_character_in_a_manifest_is_written_as_an_escape(tmp_path):
     path = export(tmp_path / "odd") / "manifest.json"
     data = json.loads(path.read_text())
