@@ -71,7 +71,7 @@ services:
       context: .
       dockerfile: images/osv-scanner/Dockerfile
       args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
+        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
 
   image-scanner:
     <<: *common
@@ -80,7 +80,7 @@ services:
       context: .
       dockerfile: images/image-scanner/Dockerfile
       args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
+        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
 
   yara:
     <<: *common
@@ -173,7 +173,7 @@ services:
       context: .
       dockerfile: images/secrets/Dockerfile
       args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
+        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-tools-base:${TAG:-latest}
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - JOB_ID=${JOB_ID:-local}

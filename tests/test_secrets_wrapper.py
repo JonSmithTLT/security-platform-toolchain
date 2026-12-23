@@ -26,6 +26,7 @@ for arg in "$@"; do [ "$prev" = --report-path ] && out=$arg; prev=$arg; done
 report=$FAKE_REPORT
 if [ "$1" = git ] && [ -n "${FAKE_REPORT_GIT:-}" ]; then report=$FAKE_REPORT_GIT; fi
 [ "$report" = none ] || printf '%s' "$report" > "$out"
+[ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
 [ -z "${FAKE_STDERR:-}" ] || echo "$FAKE_STDERR" >&2
 bytes=${FAKE_BYTES:-100}
 if [ "$1" = git ] && [ -n "${FAKE_BYTES_GIT:-}" ]; then bytes=$FAKE_BYTES_GIT; fi
@@ -64,6 +65,12 @@ def scan(tmp_path, installed):
 
     run.target, run.out = target, out
     return run
+
+
+@pytest.mark.parametrize("env", [{"FAKE_REPORT": "\n"}, {"FAKE_NULS": "1"}])
+def test_a_damaged_report_is_not_clean_with_rocky_jq(rocky_jq, scan, env):
+    proc, job, _ = scan(**env)
+    assert proc.returncode == 20 and "unreadable report" in job["reason"]
 
 
 def test_clean_folder_scan_uses_the_pinned_options(scan):
