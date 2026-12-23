@@ -654,6 +654,30 @@ def test_other_rocky8_recipes_upgrade_from_the_site_repositories_when_given(tmp_
         assert chosen.returncode == 0 and f"--setopt=reposdir={given}\n" in chosen.stdout, (name, chosen.stderr)
 
 
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("ls") is None, reason="needs bash and ls")
+def test_symbolic_installs_from_the_site_repositories_when_given(tmp_path):
+    recipe = (SCHEMAS.parent / "images/symbolic/Dockerfile").read_text(encoding="utf-8")
+    assert "\nFROM scratch AS site-repos\n" in recipe
+    run, = [run for run in _runs(recipe) if "dnf " in run]
+    assert run.startswith("--mount=type=bind,from=site-repos,target=/run/site-repos \\\n")
+    assert SITE_OPTIONS in run and 'dnf -y "$@" --setopt=install_weak_deps=False install' in run
+    script = _choice(run)
+    assert _run_choice(script, "/run/site-repos", tmp_path / "missing").returncode != 0
+    assert _run_choice(script, "/run/site-repos", tmp_path).stdout == "\n"
+    (tmp_path / "site.repo").write_text("[site]\n")
+    assert f"--setopt=reposdir={tmp_path}\n" in _run_choice(script, "/run/site-repos", tmp_path).stdout
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+@pytest.mark.parametrize("target, count", [("tools-base", 1), ("symbolic", 2)])
+def test_make_passes_the_site_repositories_to_every_rocky_build(target, count):
+    def plan(*args):
+        return subprocess.run(["make", "-n", target, *args], cwd=SCHEMAS.parent, capture_output=True, text=True,
+                              check=True).stdout
+    assert "site-repos=" not in plan()
+    assert plan("SITE_REPOS=/srv/site repos").count('--build-context site-repos="/srv/site repos"') == count
+
+
 def test_native_qualification_rebuilds_offline_and_keeps_the_public_update_check():
     workflow = (SCHEMAS.parent / ".github/workflows/native-qualification.yml").read_text(encoding="utf-8")
     assert "python scripts/qualify_native_build.py --engine docker --offline-rebuild" in workflow

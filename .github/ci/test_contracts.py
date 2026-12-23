@@ -168,5 +168,5 @@ def test_dependabot_ignores_only_the_planned_platform_moves():
             "library/node": ["~> 23.0", "~> 25.0", "~> 27.0", "~> 29.0"]},
         ("docker", "/images/base"): {"library/rockylinux": [">= 9"]},
         ("docker", "/images/tools-base"): {"library/rockylinux": [">= 9"]},
-        ("docker", "/images/python-runtime"): {"python": [">= 3.13"]},
+        ("docker", "/images/python-wheelhouse-py312"): {"python": [">= 3.13"]},
     }
