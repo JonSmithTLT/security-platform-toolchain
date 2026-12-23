@@ -13,7 +13,7 @@ Check the files changed by a PR before deciding which verification applies.
 | Node base in `images/frontend-node-toolchain/` | 1 | Verify the multi-platform digest, refetch the cache and rebuild with the same base. |
 | CI wheels in `.github/ci/` | 1 | Keep pins and hashes together. Run the [contract checks](ci.md#reproduce-locally) in a fresh environment. |
 | GitHub Actions | 5 | Verify the release and retain full commit pins. |
-| Dockerfiles in `images/base`, `images/tools-base`, `images/python-runtime` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
+| Dockerfiles in `images/base`, `images/tools-base` and `images/python-wheelhouse-py312` | 5 each | Check consumers of the changed base and build them on Linux. |
 
 The npm and CI Python schedules apply a [seven-day cooldown](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown)
 to routine version updates. Security updates remain eligible immediately.
