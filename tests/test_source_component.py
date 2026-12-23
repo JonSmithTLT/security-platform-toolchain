@@ -16,7 +16,7 @@ from test_component_setup import ROOT, digest, entry, invoke, package, select
 
 GUIDE = "docs/tasks/source-component.md"
 ID = "source-search"
-VERSION = 6
+VERSION = 7
 
 
 def blocks(path):
@@ -54,7 +54,7 @@ def receiver(tmp_path):
     assert set(specs) == {ID} and specs[ID]["requires"] == {}
     assert set(specs[ID]["files"]) == {
         "LICENSE", GUIDE, "meter.bundle", "commands/source_git.py", "commands/source_search.py",
-        "commands/source_mcp.py"}
+        "commands/source_mcp.py", "commands/source_c.py", "commands/source_index.py", "commands/source_trace.py"}
     return home, launcher, home / "active files", [media, "--sha256", result["sha256"]]
 
 

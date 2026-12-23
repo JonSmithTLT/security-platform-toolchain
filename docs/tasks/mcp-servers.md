@@ -10,6 +10,9 @@ crash and after a reboot. Agents need no access to Docker.
 | `spt-ghidra` | `http://127.0.0.1:8802/mcp` | [Research saved programs](ghidra-research.md) on your Ghidra Server. Only if you [add it](#add-your-ghidra-server) |
 | `spt-search` | `http://127.0.0.1:8803/mcp` | [Search every program that you exported from Ghidra](program-search.md), with revision and address |
 
+To [trace a C field or function](source-trace.md), use
+[one pinned session](source-agent.md). This server does not have that tool yet.
+
 ## Set it up
 
 You need Linux x86-64, Docker 25 or later with Compose, Python 3.12, and access
