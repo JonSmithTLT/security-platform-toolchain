@@ -392,6 +392,21 @@ def test_common_calls_and_numbers_do_not_make_strangers_related(world):
         assert [row["certainty"] for row in links] == ["possible"], name
 
 
+def test_a_library_call_that_the_repository_also_defines_is_no_proof(world):
+    commit(world.projects / "utility", {"main.c": "void free(void *x)\n{\n}\nvoid cleanup(void)\n{\n  free(x);\n}\nint show(void)\n{\n}\n"
+                                               "int parse(void)\n{\n}\nint one(void)\n{\n}\nint two(void)\n{\n}\n"})
+    call = {"call_site": "00101004", "is_external": True, "is_thunk": False, "target": "00109000", "name": "free"}
+    rows = [function("cleanup", "00102000", callees=[call]), *(function(name, f"{0x103000 + 64 * at:08x}") for at, name in enumerate(
+        ("show", "parse", "one", "two")))]
+    imports = [function(f"import_{at}", f"{0x108000 + 64 * at:08x}", is_external=at % 2 == 0, is_thunk=at % 2 == 1) for at in range(60)]
+    export(world.exports / "tool", rows + imports, name="tool", sha="8" * 64)
+    export(world.exports / "other", rows + [function(f"weather_{at}", f"{0x108000 + 64 * at:08x}") for at in range(60)], name="other", sha="7" * 64)
+    world.look()
+    for name, certainty in (("tool", "likely"), ("other", "possible")):
+        links = [row for row in world.open("cleanup", collection=name)["links"] if row["kind"] == "source_function"]
+        assert [row["certainty"] for row in links] == [certainty], name
+
+
 def test_only_the_type_that_fits_better_is_sure(world):
     commit(world.projects / "meter", {"src/other.h": "typedef struct {\n    int calibrationOffset;\n    int more;\n} Station;\n"})
     world.look()

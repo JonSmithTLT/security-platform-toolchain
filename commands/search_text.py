@@ -25,7 +25,9 @@ NAMES = {"makefile": "code", "gnumakefile": "code", "dockerfile": "code", "cmake
          "changelog": "document", "changes": "document", "news": "document", "install": "document", "todo": "document",
          "hacking": "document", "contributing": "document"}
 # What a new declaration can begin with.
-BEGINNING = {"static", "inline", "extern", "void", "int", "char", "unsigned", "signed", "long", "short", "float", "double", "struct", "union", "enum"}
+BEGINNING = {"static", "inline", "extern", "void", "int", "char", "unsigned", "signed", "long", "short", "float", "double", "struct", "union",
+             "enum", "const", "volatile", "bool", "_Bool", "size_t", "ssize_t", "register"}
+ATTRIBUTES = {"__attribute__", "__attribute", "__declspec", "alignas", "_Alignas"}
 PIECE = 60
 SECTION = 120
 MAX_STRINGS = 2_000
@@ -219,10 +221,10 @@ def _tag(words):
         if word in ("(", "["):
             # Only an attribute has these before the body. Else it is a function or a variable of this type.
             before = words[at - 1]
-            attribute = before in ("__declspec", "alignas", "_Alignas") or before.startswith("__") or before.isupper() and _name(before)
-            if word == "(" and not attribute or word == "[" and words[at + 1:at + 2] != ["["]:
+            macro = names == [before] and (before.startswith("__") or before.isupper())
+            if word == "(" and not macro and before not in ATTRIBUTES or word == "[" and words[at + 1:at + 2] != ["["]:
                 return None
-            if word == "(":
+            if word == "(" and names[-1:] == [before]:
                 names.pop()
             depth = 0
             while at < len(words):
@@ -230,6 +232,8 @@ def _tag(words):
                 if not depth:
                     break
                 at += 1
+            if macro and not (at + 1 < len(words) and _name(words[at + 1])):
+                return None
         elif word in ("*", "&", "=", ")", ","):
             return None
         elif _name(word) and word not in ("class", "struct", "final"):
@@ -273,12 +277,19 @@ def _definitions(plain, branches=()):
     def outside():
         return not blocks or blocks[-1] is None
 
+    def another(at):
+        """Whether a function begins in the first column of a line right after this place."""
+        header = re.compile(r"[^\S\n]*\n\s*^(?=[A-Za-z_])([^{};]{1,2000})\{", re.M).match(plain, at)
+        words = WORD.findall(header[1]) if header else []
+        return bool(words[1:]) and words[0] not in KEYWORDS and words[1] != "(" and "=" not in words and _function_name(words) is not None
+
     outer = 0
     for match in re.finditer(r"[{};]", plain):
         at, sign = match.start(), match[0]
         if sign == "}" and plain[at - 1:at] in ("\n", "") and not outside() and isinstance(blocks[outer], tuple) and (
-                bisect.bisect_left(branches, at) > bisect.bisect_left(branches, blocks[outer][0])):
-            # #if and #else can each open a block that only one of them closes. This brace ends the definition.
+                bisect.bisect_left(branches, at) > bisect.bisect_left(branches, blocks[outer][0]) or another(at + 1)):
+            # #if and #else can each open a block that only one of them closes, and a macro can close one unseen.
+            # This brace ends the definition.
             del blocks[outer + 1:]
         if sign == "{" and not outside():
             blocks.append(True)
@@ -290,7 +301,7 @@ def _definitions(plain, branches=()):
                 begin, words = old[0], WORD.findall(plain, old[0], min(at, old[0] + MAX_HEADER))[:-1]
                 del found[old[1]:]
             old = None
-            if words[:1] == ["namespace"] or words[:2] == ["inline", "namespace"] or words == ["extern"]:
+            if "namespace" in words and "(" not in words[:words.index("namespace")] or words == ["extern"]:
                 blocks.append(None)
                 outer, start = len(blocks), at + 1
             else:
@@ -533,7 +544,11 @@ def _headings(lines, suffix):
             elif fence is None and (match := re.match(r" {0,3}(#{1,6})\s+\S", line)):
                 found[number] = len(match[1])
         if suffix == ".adoc":
-            if re.fullmatch(r"(?:-{4,}|\.{4,}|={4,}|`{3,})\s*", line):
+            above = lines[number - 2].rstrip() if number > 1 else ""
+            if (fence is None and re.fullmatch(r"(?:={3,}|-{3,}|~{3,})\s*", line) and re.match(r"[^\s.\[|=-]", above)
+                    and abs(len(line.rstrip()) - len(above)) < 3 and (number < 3 or not lines[number - 3].strip())):
+                found[number - 1] = "=-~".index(line[0]) + 1
+            elif re.fullmatch(r"(?:-{4,}|\.{4,}|={4,}|`{3,})\s*", line):
                 fence = None if fence == line.strip() else fence or line.strip()
             elif fence is None and (match := re.match(r"(={1,6})\s+\S", line)):
                 found[number] = len(match[1])

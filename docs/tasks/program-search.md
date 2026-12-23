@@ -101,11 +101,12 @@ They do not prove that a program was built from the commit in the index. If
 the two differ in age, names still match while lines and strings can differ.
 
 How well this works, measured on Redis (450,000 lines) without debug symbols:
-its program has 1,350 functions without a name. 274 of them got a likely source,
-and 262 of those were right. Another 245 have the right function among up to
+its program has 1,350 functions without a name. 275 of them got a likely source,
+and 263 of those were right. Another 249 have the right function among up to
 three possible ones. The other functions in that program kept their names, which
 helps. In a program without any names only functions with unusual strings or
-numbers get a likely source, about one in twelve on Redis, and about 95 in 100 of those are right.
+numbers get a likely source, about one in eleven on Redis, and 90 of 93 in a
+sample were right.
 A wrong one is often a function that the compiler built into this one, or one next to it.
 
 ## Use it from a dashboard

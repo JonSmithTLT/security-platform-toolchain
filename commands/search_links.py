@@ -174,8 +174,10 @@ class Links:
     def _share(self, program, repository):
         """How many of the named functions of a program the repository defines, from 0 to 1."""
         if (program, repository) not in self._shares:
-            names = [plain(name) for name, in self._db.execute(
-                "SELECT name FROM record WHERE program = ? AND kind = 'function' ORDER BY digest LIMIT 400", (program,)) if named(name)]
+            rows = self._db.execute("SELECT id, name FROM record WHERE program = ? AND kind = 'function' ORDER BY digest LIMIT 400", (program,)).fetchall()
+            # What it takes from a library says nothing about where it comes from.
+            names = [plain(name) for number, name in rows if named(name) and not any(
+                self.record(number)[2].get(kind) for kind in ("is_external", "is_thunk"))]
             hits = sum(bool(self._by_name(name, ("source_function",), repository)) for name in names)
             self._shares[program, repository] = hits / len(names) if len(names) >= 5 else None
         return self._shares[program, repository]
@@ -191,8 +193,11 @@ class Links:
         strings, calls, numbers = (self._common(one, other, role) for role in ("string", "call", "number"))
         if strings:
             reasons.append(f"{len(strings)} string{'s' * (len(strings) > 1)} in common, such as {json.dumps(strings[0][:80], ensure_ascii=False)}")
-        # Every program calls printf. Only calls to what the repository defines itself say something.
-        calls = [name for name in calls if self._by_name(name, ("source_function", "source_macro"), repository)]
+        # Every program calls printf. Only calls to what both define themselves say something.
+        record = self.record(one)[2]
+        library = {plain(call["name"]) for call in (*record.get("imported_calls", ()), *(
+            call for call in record["callees"] if call.get("is_external") or call.get("is_thunk")))} if record["status"] == "complete" else ()
+        calls = [name for name in calls if name not in library and self._by_name(name, ("source_function", "source_macro"), repository)]
         if calls:
             reasons.append(f"{len(calls)} call{'s' * (len(calls) > 1)} in common: {', '.join(calls[:4])}")
         if numbers:
@@ -223,7 +228,7 @@ class Links:
                         reasons = [*reasons, "both have strings, but none in common"]
                     if twins > 1 and score < 3:
                         certainty = "possible"
-                    if score < 2 and (share := self._share(program, repository)) is not None and share < 0.1:
+                    if not self._common(number, other, "string") and (share := self._share(program, repository)) is not None and share < 0.1:
                         certainty, reasons = "possible", [*reasons, f"{where} defines only {share:.0%} of the named functions of this program"]
                     if record.get("is_external"):
                         certainty, reasons = "possible", [*reasons, "the program takes it from a library"]

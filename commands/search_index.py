@@ -69,7 +69,9 @@ MESSAGES = {
     "FIELD_UNKNOWN": "This record has no such field. fields and omitted name the ones it has.",
     "SEARCH_TIMEOUT": "The search took too long. Name a collection, a kind or a field, or use rarer words.",
     "INDEX_UNAVAILABLE": "The index is missing or cannot be read.",
-    "INDEX_UPGRADING": "The index is being brought up to date for this version of the server. Try again in a few minutes.",
+    "INDEX_UPGRADING": "The index is being brought up to date for this version of the server. Try again in a few minutes. If it says so for more than ten "
+                       "minutes, the update failed: see the log of spt-search, or delete the index, and it is built again. Without the "
+                       "server, any import brings the index up to date.",
     "INDEX_BUSY": "Another import is writing to the index. Try again when it has finished.",
     "EXPORT_INCOMPLETE": "The export is not finished, or not copied in full.",
     "EXPORT_UNREADABLE": "The server may not read this export. Check the owner and the permissions of its files.",

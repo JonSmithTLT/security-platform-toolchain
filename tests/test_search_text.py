@@ -99,6 +99,8 @@ def test_documents_are_cut_at_their_headings():
         ("document", "Title", 1, 4), ("document", "Title > Part", 6, 8), ("document", "Title > Next", 10, 12)]
     assert shown(cut("= Top\n\n----\nint a;\n----\n\n== Part\ntext\n", "a.adoc")) == [
         ("document", "Top", 1, 5), ("document", "Top > Part", 7, 8)]
+    assert shown(cut("git-add(1)\n==========\n\nNAME\n----\ntext\n\n[source,c]\n----\n= no\n----\n", "a.adoc")) == [
+        ("document", "git-add(1)", 1, 2), ("document", "git-add(1) > NAME", 4, 11)]
     page = ("<html><head><title>T</title><style>x{}</style></head><body>\n<h1>Read\nvalues</h1>\n<p>Use <code>read_value</code> &amp; wait.</p>\n"
             "<script>no()</script><h2>Limits</h2>\n<ul><li>one</li><li>two</li></ul></body></html>")
     records = cut(page, "a.html")
@@ -152,6 +154,10 @@ def test_several_things_on_one_line_each_have_their_part():
     ("Foo::Foo(int a) : x(a), y(1) {\n}\n", "source_function", "Foo"), ("enum { RED, BLUE };\n", "source_type", "RED"),
     ("struct foo;\nint only(void);\nextern int there;\n", None, None),
     ("struct ALIGNED(8) foo {\n int a;\n};\n", "source_type", "foo"), ("struct __aligned(8) foo {\n int a;\n};\n", "source_type", "foo"),
+    ("struct foo __attribute__((packed)) {\n int a;\n};\n", "source_type", "foo"),
+    ("static inline struct fd __to_fd(unsigned long v)\n{\n return (struct fd){v};\n}\n", "source_function", "__to_fd"),
+    ("struct point ADD(struct point a)\n{\n}\n", "source_function", "ADD"),
+    ("module_init(x)\nconst char *name_of(int x)\n{\n}\n", "source_function", "name_of"),
     ("module_init(foo)\nstatic int bar(void)\n{\n}\n", "source_function", "bar"), ("void operator delete(void *p) {\n}\n", "source_function", "operator delete"),
     ("int f(void)\n{\nfor_each(x)\n{\ng();\n}\nh();\n}\n", "source_function", "f"),
     ("static struct row rows[] = {\n{\n1, \"a\"\n},\n{\n2, \"b\"\n}\n};\n", "source_variable", "rows"),
@@ -168,3 +174,10 @@ def test_odd_headings_and_numbers_are_no_problem():
     text = "<p>one</p>\n\n\n<p>two\nthree</p>\n"
     record, = cut(text, "a.html")
     assert dict(zip(record["text_lines"], record["text"])) == {1: "one", 4: "two", 5: "three"}
+
+
+def test_an_open_block_does_not_swallow_what_follows():
+    lost = "int a(void)\n{\nEACH_BEGIN(x)\n {\n  EACH_END\n}\n\nstatic int b(void)\n{\n}\n"
+    assert [row[1] for row in shown(cut(lost, "a.c"))] == ["a", "b"]
+    inside = "BEGIN_NAMESPACE\n\nnamespace Foo {\n\nint a(int x)\n{\n}\n\nint b(int x)\n{\n}\n\n} // namespace Foo\n"
+    assert [row[1] for row in shown(cut(inside, "a.cpp"))][:2] == ["a", "b"]
