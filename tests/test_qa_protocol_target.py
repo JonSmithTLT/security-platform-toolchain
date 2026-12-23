@@ -1269,4 +1269,4 @@ def test_without_a_target_container_nothing_is_added(tmp_path, monkeypatch, fake
 def test_the_image_holds_the_fuzzers_side_and_not_the_host_command():
     recipe = (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
     copied = {word.removeprefix("commands/") for line in recipe.splitlines() if line.startswith("COPY ") for word in line.split()[1:-1]}
-    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_replay.py", "qa_protocol_state.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]
+    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_memory.py", "qa_protocol_replay.py", "qa_protocol_state.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]

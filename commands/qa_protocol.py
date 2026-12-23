@@ -37,6 +37,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_hangs  # noqa: E402
+import qa_protocol_memory  # noqa: E402
 from qa_protocol_handshake import HANG_SKIP  # noqa: E402
 import qa_protocol_record  # noqa: E402
 import qa_protocol_replay  # noqa: E402
@@ -664,7 +665,7 @@ class _CaseTracker:
                 self.failing_ids.append(case["id"])
                 self.failing_cases.append(case)
             self.groups.add(text, None, end["last_case"], end["last_name"], evidence, end)
-            if not end["rule_id"].startswith(qa_protocol_findings.STATE_RULES):  # that target still runs
+            if not end["rule_id"].startswith(qa_protocol_findings.LIVE_RULES):  # that target still runs
                 self.ended_start = end["start"]
         finally:
             self.counting = False
@@ -1085,6 +1086,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                     raise CampaignError(exc.code, str(exc)) from exc
             if not stop["requested"]:
                 if tracker.watch is not None:
+                    tracker.watch.normal = lambda: _normal_messages(session, boofuzz)
                     try:
                         tracker.watch.begin(_normal_messages(session, boofuzz), qa_protocol_state.NORMAL_SHARE * args.timeout)
                     except qa_tools.QAToolError as exc:
@@ -1159,6 +1161,8 @@ def run_session_child(args: argparse.Namespace) -> int:
                 if tracker.watch.checks is not None:
                     summary["state_checks"] = {"active": True, "messages_untried": tracker.watch.checks.messages_untried,
                                                "checks": tracker.watch.checks.facts}
+                if tracker.watch.judge.facts["limit_mb"]:
+                    summary["target_memory"] = tracker.watch.judge.facts
                 if tracker.watch.hangs is not None:
                     summary["hangs"] = tracker.watch.hangs.export()
             tracker.write_progress(force=True)
@@ -1922,6 +1926,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 hangs = qa_protocol_hangs.checked(summary_data.get("hangs") or state.doc.get("hangs") or {"values": [], "fields": []})
                 cases_skipped = int(summary_data.get("cases_skipped", 0))
                 state_checks = qa_protocol_state.checked_facts(summary_data.get("state_checks"))
+                target_memory = qa_protocol_memory.checked_facts(summary_data.get("target_memory"))
             except (TypeError, ValueError) as exc:
                 raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
             # With hang-skip off, the job left no value out. The state keeps them for a later job.
@@ -2037,6 +2042,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 **({"target_container": container.summary(), "cases_skipped": cases_skipped, "given_up": given_up}
                    if container is not None else {}),
                 **({"state_checks": state_checks} if state_checks is not None else {}),
+                **({"target_memory": target_memory} if target_memory is not None else {}),
             }
             qa_tools.write_json(normalized_dir / "protocol-campaign.json", campaign_record)
             summary_md = "\n".join(
@@ -2064,7 +2070,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     *([f"- Target container: {container.sentence()}",
                        f"- Cases skipped, because a value in them kept hanging the target: {cases_skipped}"]
                       if container is not None else []),
-                    *(f"- {note[0].upper()}{note[1:]}" for note in qa_protocol_state.notes(state_checks)),
+                    *(f"- {note[0].upper()}{note[1:]}" for note in qa_protocol_state.notes(state_checks) + qa_protocol_memory.notes(target_memory)),
                     f"- Pcap status: {pcap_status}",
                     f"- Duration: {duration}s of {args.timeout}s",
                     *_findings_markdown(findings),
@@ -2087,7 +2093,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 notes.append("target unreachable at the end: it stopped accepting connections")
             if container is not None:
                 notes.append(f"target container: {container.sentence()}")
-            notes += qa_protocol_state.notes(state_checks)
+            notes += qa_protocol_state.notes(state_checks) + qa_protocol_memory.notes(target_memory)
             if recording["stopped"]:
                 why = "the limit is reached" if recording["stopped"] == "limit" else "the disk is nearly full"
                 notes.append(f"no room for more traffic records ({why}): "
