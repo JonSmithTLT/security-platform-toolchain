@@ -541,6 +541,66 @@ def test_one_trap_behind_a_pointer(tmp_path, name, text, expected):
     assert [seen(site)[:2] for site in answer["sites"]] == expected
 
 
+PACKET = CONN + """struct pkt { int len; unsigned char data[64]; void *load; };
+#define PUT32(p, v) (*(unsigned *)(p) = (v))
+unsigned char raw[64];
+void *cur;
+"""         # the next line is 10
+
+
+@pytest.mark.parametrize("name,text,expected", [
+    # A buffer that is used as a struct.
+    ("struct st.drop", "void f(void) { char b[9]; struct st *h = (struct st *)b; h->drop = 1; }\n", [("10", "write")]),
+    ("struct st.drop", "void f(void) { static char b[9]; ((struct st *)&b[4])->drop = 1; }\n", [("10", "write")]),
+    ("struct st.drop", "void g(char *b) { struct st *h = (void *)b; h->drop = 1; }\nvoid f(void) { char b[9]; g(b + 4); }\n",
+     [("10", "write")]),
+    # A pointer to the first part of an object that is used as the whole.
+    ("gd.cnt", "struct der { struct st b; int cnt; } gd;\nvoid f(struct st *b) { ((struct der *)b)->cnt++; }\n"
+               "void g(void) { f(&gd.b); }\n", [("11", "++")]),
+    ("gd.cnt", "struct der { int cnt; struct st b; } gd;\nvoid g(void) { f(&gd.b); }\nvoid f(struct st *p) {\n"
+               " ((struct der *)((char *)p - offsetof(struct der, b)))->cnt++;\n}\n", [("13?", "++")]),
+    # Bytes that are written through a cast.
+    ("struct pkt.data", "void f(struct pkt *p, int i) {\n ((unsigned *)p->data)[i] = 1;\n *(unsigned *)p->data = 1;\n"
+                        " PUT32(p->data + 4, 1);\n ((struct st *)p->data)->drop = 1;\n ((struct lib *)p->data)->q = 1;\n}\n",
+     [("11", "write"), ("12", "write"), ("13", "write"), ("14", "write"), ("15?", "write")]),
+    ("raw", "void f(void) {\n ((unsigned *)raw)[2] = 1;\n PUT32(raw, 1);\n}\n", [("11", "write"), ("12", "write")]),
+    ("struct pkt.len", "void f(struct pkt *p, char *s) {\n *(int *)p = 1;\n memcpy((char *)p + 4, s, 4);\n}\n",
+     [("11", "write"), ("12", "overwrite")]),
+    # An empty stand-in for a function that other builds have.
+    ("struct st.drop", "#if OFF\n#define report(v)\n#else\nvoid report(int v);\n#endif\n"
+                       "void f(struct st *p) { report(p->drop++); }\n", [("15", "++")]),
+    ("struct st.drop", "#if OFF\n#define wait_on(p, t)\n#define W(p)\n#else\nint wait_on(int *p, int t);\n"
+                       "#define W(p) wait_on(p, 0)\n#endif\nvoid f(struct st *p) { W(&p->drop); }\n", [("17", "escape")]),
+    # A whole object of its own, although a global of the type exists.
+    ("struct st.drop", "struct st gs;\nvoid f(void) { struct st h; memset(&h, 0, sizeof h); }\n", [("11", "clear")]),
+    ("struct st.drop", "void f(void) { struct st h = { 1 }; }\n", [("10", "write")]),
+])
+def test_one_trap_with_casts(tmp_path, name, text, expected):
+    answer = result(project(tmp_path / "app", {"a.c": START + PACKET + text}), name=name)
+    assert [seen(site)[:2] for site in answer["sites"]] == expected
+
+
+def test_a_pointer_under_a_cast_is_read(tmp_path):
+    where = project(tmp_path / "app", {"a.c": START + PACKET + (
+        "void f(struct pkt *p) {\n ((struct st *)p->load)->drop = 1;\n *(int *)p->load = 1;\n ((char *)p->load)[0] = 1;\n"
+        " *(int *)cur = 1;\n}\n")})
+    assert places(result(where, name="struct pkt.load", kinds="reads")) == ["a.c:11", "a.c:12", "a.c:13"]
+    assert places(result(where, name="cur", kinds="reads")) == ["a.c:14"]
+
+
+def test_a_table_of_a_type_is_a_first_value(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "struct cmd { char *n; int ar; };\nstruct cmd cmds[] = {\n { \"a\", 1 } };\n"})
+    answer = trace(where, name="struct cmd.ar")
+    assert answer["status"] == "empty" and answer["result"]["initializers"] == ["a.c:2"]
+
+
+def test_a_macro_that_is_read_in_two_ways_gives_one_site(tmp_path):
+    where = project(tmp_path / "app", {"a.c": (
+        "struct s { int n; };\n#ifdef PTR\n#define REF(p) (*(p))\n#else\n#define REF(p) (p)[0]\n#endif\n"
+        "void f(struct s *p) { REF(p).n = 1; }\n")})
+    assert result(where, name="struct s.n")["counts"] == {"changes": 1, "reads": 0, "not_sure": 0}
+
+
 def test_a_name_that_two_types_share_is_ambiguous(tmp_path):
     where = project(tmp_path / "app", {
         "srv.c": "struct opt { int port, n; } opt;\nstruct ctx { int n, a; };\n"
@@ -634,7 +694,13 @@ def test_many_objects_of_one_type_stay_cheap(tmp_path):
     ("g.x", {"a.c": "void f(struct s *p) { lib_fill(p); }\n"}),
     ("n", {"a.c": "", "b.C": "extern int n;\nvoid f() { n++; }\n"}),
     ("n", {"a.c": "", "b.c": "extern int n; void f(void) { n++; }".encode("utf-16")}),
-], ids=["table", "lost", "deep", "unreadable", "branches", "grammar", "assembler", "asm", "iovec", "library", "c++", "utf-16"])
+    ("struct s.x", {"a.c": "#define MAX(a, b) ((a) > (b) ? (a) : (b))\nvoid f(lib_t *q, int i) { q->x = MAX(i, 1); }\n"}),
+    ("struct s.x", {"a.c": "#define SET(o, f, v) (o)->f = v\nvoid f(lib_t *q) { SET(q, x, 1); }\n"}),
+    ("struct s.x", {"a.c": 'struct { char *n; int at; } opts[] = { { "x", offsetof(struct s, x) } };\n'}),
+    ("struct s.x", {"a.c": "void f(void *k, struct s *p) { FreeRTOS_recv(k, p, sizeof *p, 0); }\n"}),
+    ("struct s.x", {"a.c": "void f(void *q) { lib(((struct s *)q)); }\n", "b.c": "void f(struct s *p) { p->#x = 1; }\n"}),
+], ids=["table", "lost", "deep", "unreadable", "branches", "grammar", "assembler", "asm", "iovec", "library", "c++", "utf-16",
+        "macro", "made-up", "offset", "freertos", "damaged"])
 def test_a_use_that_was_not_followed_is_never_empty(tmp_path, name, files):
     answer = trace(project(tmp_path / "app", {**files, "a.c": START + files["a.c"]}), name=name)
     assert answer["status"] in ("ok", "unknown") and answer["result"]["gaps"], answer
@@ -644,6 +710,16 @@ def test_a_use_of_a_function_that_was_not_followed_is_a_gap(tmp_path):
     where = project(tmp_path / "app", {"a.c": "int n;\nvoid f(int a) { n++; }\nvoid reg(void *);\nvoid m(void) { reg(f); }\n"})
     answer = result(where, function="f")
     assert answer["gaps"][0]["at"] == ["a.c:4"] and answer["paths"][0]["complete"] is False
+
+
+def test_a_table_that_a_library_gets_can_be_called_from_there(tmp_path):
+    text = ("struct ops { void (*x)(int); };\nvoid a(int v) {}\nstruct ops o = { a };\nvoid run(void) { o.x(1); }\n"
+            "void m(void) { lib_register(&o); }\n")
+    for name, given in (("one", text), ("two", text.replace("lib_register(&o)", "run()"))):
+        answer = result(project(tmp_path / name, {"a.c": given}), function="a")
+        assert [caller["function"] for caller in answer["callers"]] == ["run"]
+        assert answer["paths"][0]["complete"] is (name == "two")
+        assert [at for gap in answer["gaps"] for at in gap["at"]] == (["a.c:5"] if name == "one" else [])
 
 
 def test_every_change_of_a_local_variable_is_listed(tmp_path):

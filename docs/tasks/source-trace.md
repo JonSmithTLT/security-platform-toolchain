@@ -75,7 +75,7 @@ function: a library that got its address, assembler, C++, or a lookup by name.
 | `status` | Meaning |
 |---|---|
 | `ok` | At least one use, or the function or line that you asked for. |
-| `empty` | The field is there, everything was read, and no use of this kind was found. |
+| `empty` | The field is there, everything was read, and no use of this kind was found. First values are only under `initializers`. |
 | `unknown` | Nothing was found, but `gaps` or `note` says what could hide a use. |
 | `ambiguous` | Pick one of the `candidates` and ask again. |
 | `error` | No answer. `error.message` says what to do. |
@@ -87,6 +87,7 @@ another use, with the lines or files:
 - Lines that store the address of the field, for example in a table.
 - Lines that give a pointer to the field, or to its structure, to code outside
   the project.
+- Lines that take its `offsetof`, for example in a table of options.
 - C++, assembler, grammar and template files that mention the field.
 - Submodules that are not there, or a `path` that leaves out other directories.
 - Files with more `#if` combinations than were read.
@@ -131,3 +132,5 @@ could not be used, `coverage.build_problem` says why.
   with `sure: false`, or a line under `gaps`.
 - Code that walks past the end of one field into the next one, such as a
   `memcpy` to `&s.a` that is longer than `a`, counts as a use of `a` only.
+- What a macro leaves out is not listed. If a hook is empty everywhere in the
+  project, `HOOK(p->n++)` changes nothing in the code that was read.

@@ -111,6 +111,10 @@ class Macro:
         self.name, self.params, self.variadic, self.body = name, params, variadic, body
         self.path, self.line, self.when = path, line, when
 
+    def drops(self):
+        """Whether this macro leaves out something that it gets."""
+        return bool(self.params) and not set(self.params) <= {token[0] for token in self.body}
+
     def shape(self):
         return self.params is None, len(self.params or ()), self.variadic, tuple(token[0] for token in self.body)
 
@@ -311,6 +315,7 @@ class Source:
         self.includes = []      # (name, quoted, line, #if condition)
         self.typedefs = set()
         self.defined = set()    # names that look like function definitions
+        self.declared = set()   # and those that look like prototypes
         self.meter = Meter(len(text))
         self.read_in = set()    # files read in place
         self.copied = 0         # tokens that macros added so far
@@ -491,6 +496,10 @@ class Source:
             for index, token in enumerate(tokens):
                 if token[0] == "(" and index > 1 and defines(tokens, index - 1, ends[index]):
                     self.defined.add(tokens[index - 1][0])
+                elif (token[0] == "(" and index > 1 and ends[index] < len(tokens) and tokens[ends[index]][0] in (";", "__attribute__")
+                      and WORD.match(tokens[index - 1][0]) and tokens[index - 2][0] not in STATEMENTS
+                      and (tokens[index - 2][0] == "*" or WORD.match(tokens[index - 2][0]))):
+                    self.declared.add(tokens[index - 1][0])
                 if token[0] != "typedef":
                     continue
                 depth, last = 0, None
@@ -903,6 +912,7 @@ class Facts:
         self.stuck = set()
         self.inlined = set()
         self.replaced = set()
+        self.offsets = {}       # (type, steps, line) of each offsetof
         self.missed_branches = 0
         self.dead = set()       # #if conditions that nothing can turn on
         self.over = False       # reading stopped early, because it took too much work
@@ -1623,12 +1633,13 @@ class Parser:
             elif name and full[1][:1] != ("()",) and "extern" not in flags:
                 index = len(self.function.variables)
                 at = self.t[mark][1]
+                own = next((token for token in self.t[mark:self.i] if token[0] == name), self.t[mark])
                 self.function.variables.append((name, full, None, at))
                 self.scopes[-1][name] = index
                 if self.take("="):
                     start = self.i
                     value = self.initializer()
-                    found.append(("set", index, value, self.text(start, self.i), at))
+                    found.append(("set", index, value, self.text(start, self.i), at, own))
             elif name:
                 self.scopes[-1][name] = None    # this names the global or function, whatever is outside
             if not self.take(","):
@@ -1828,6 +1839,9 @@ class Parser:
                 self.skip_group() if self.word() in CLOSE else self.advance()
             steps = tuple((".", word) for word in re.findall(r"[A-Za-z_]\w*", self.text(first, self.i)))
             self.need(")")
+            before = self.t[start - 2][0] if start > 1 else ""
+            if before != "-" and self.word() not in ("==", "!=", "<", ">", "<=", ">=", "%"):
+                self.facts.offsets[type_, steps, self.t[start][1]] = None
             return ("offsetof", type_, steps)
         except Unread:
             self.i = start
@@ -1952,7 +1966,10 @@ class Walker:
                 return True
             return False
         if kind == "set":
-            _, index, value, text, line = node
+            _, index, value, text, line, token = node
+            type_ = self.f.variables[index][1]
+            if value[0] == "list" or "*" not in type_[1] and type_[0][0] in ("struct", "name"):
+                self.access("write", (("local", index), ()), token, value=text)     # all of an object at once
             self.visit(value)
             self.assigned(index, value, text, line)
             if value[0] == "list":
@@ -2270,12 +2287,25 @@ class Walker:
                 inner = inner[2]
             elif inner[0] == "cast":
                 inner = inner[2]
+                if inner[0] in ("member", "index") or inner[0] == "unary" and inner[1] == "*":
+                    self.access("load", self.chain(inner), self.token(inner))
+                elif inner[0] == "name" and inner[2] is None and inner[1] == chain_root(chain):
+                    self.access("load", (("global", inner[1]), ()), inner[3])
+                    return
             elif inner[0] == "name":
                 if inner is not node and inner[2] is None:
                     if inner[1] != chain_root(chain):
                         self.access("read", (("global", inner[1]), ()), inner[3])
                     elif chain[1] and chain[1][0][0] in ("->", "*", "[]"):
                         self.access("load", (("global", inner[1]), ()), inner[3])
+                return
+            elif inner[0] == "binary" and inner[1] in "+-":
+                # Arithmetic on a pointer that is used here, so the address of an array goes nowhere else.
+                for part in inner[2:4]:
+                    if part[0] in ("name", "member", "index"):
+                        self.place(part, "base")
+                    else:
+                        self.visit(part)
                 return
             else:
                 self.visit(inner)
@@ -2431,18 +2461,23 @@ class Walker:
 
     def token(self, node):
         """The token that stands for this use: its last member, or its name."""
+        return self._token(node) or self.p.t[max(0, min(self.p.i, self.p.n) - 1)]
+
+    def _token(self, node):
         kind = node[0]
-        if kind == "member":
+        if kind in ("member", "call", "assign"):
             return node[4]
         if kind == "index":
-            return self.token(node[1]) or node[4]
+            return self._token(node[1]) or node[4]
         if kind == "name":
             return node[3]
         if kind in ("cast", "unary", "step"):
-            return self.token(node[2]) or (node[3] if kind != "cast" else None)
-        if kind == "call":
-            return node[4]
-        return self.p.t[max(0, min(self.p.i, self.p.n) - 1)]
+            return self._token(node[2]) or (node[3] if kind != "cast" else None)
+        if kind in ("binary", "cond"):
+            return self._token(node[2]) or self._token(node[3])
+        if kind == "comma":
+            return self._token(node[2]) or self._token(node[1])
+        return None
 
     def chain(self, node):
         kind = node[0]
@@ -2630,6 +2665,7 @@ def read(source, lookup, resolve, typedefs, built=None):
         if fresh is not None and not variant:
             # Read again where a macro now means something else, even with no #if on the spot.
             fresh += [(place, place) for place, found in expander.used.items() if not found <= used.get(place, set())]
+            fresh += [(place, place) for place in used if place not in expander.used]
         for place, found in expander.used.items():
             used.setdefault(place, set()).update(found)
         part.unexpanded, part.stuck = expander.unexpanded, expander.stuck
@@ -2686,7 +2722,7 @@ def merge(facts, parts):
         for line, why in part.unread:
             unread[line, why] = unread.get((line, why), 0) + 1
         facts.lost += part.lost
-        for name in ("named", "used", "stuck", "inlined", "replaced"):
+        for name in ("named", "used", "stuck", "inlined", "replaced", "offsets"):
             getattr(facts, name).update(getattr(part, name))
         unexpanded.update(dict.fromkeys(part.unexpanded))
     # A piece that one set of branches could not read may be fine in another.

@@ -304,10 +304,19 @@ class Names:
                     full = f"{path}.{field}" if field else path
                     found += [known for known in self.paths.get(bare(full), ()) if known.replace("[*]", "") ==
                               full.replace("[*]", "")]
-                    if not field and self.index.below(path):
-                        found.append(path)
+                    if full not in found and (self.index.below(path) if not field else path != tag and self._above(full)):
+                        found.append(full)
+                if field and (self._above(f"{tag}.{field}") or not found):
+                    found.append(f"{tag}.{field}")
             found = found or [f"{tag}.{field}" if field else tag]
         return list(dict.fromkeys(found))
+
+    def _above(self, path):
+        """Whether code uses an object around this field as a whole."""
+        while path := path.rpartition(".")[0]:
+            if path in self.index.rows or path + "[*]" in self.index.rows:
+                return True
+        return False
 
     def _has(self, struct, field):
         for name in field.split("."):
@@ -521,6 +530,10 @@ class Answer:
             # The first value of the object itself.
             head = self.index.globals.get(self.index._head(found[0])[0].replace("[*]", ""))
             first += head.given if head else ()
+        elif typed:
+            for path in found:
+                item = self.index.globals.get(self.index._head(path)[0].replace("[*]", ""))
+                first += item.given if item else ()
         cut(out, "initializers", (place(*at) for at in dict.fromkeys(first)))
         chosen = [group for group in rows if kinds == "all" or self.changing(group[0]) is (kinds == "changes")]
         out["gaps"] = self.gaps(found if chosen else [*found, *self.inside(found)])
@@ -537,6 +550,12 @@ class Answer:
         if taken:
             gap = {"why": "its address is taken here, and a use through that pointer may not have been followed"}
             cut(gap, "at", taken)
+            out["gaps"].append(gap)
+        offsets = {place(*at): None for path in found for name in [path, *(name for name, _ in self.index.aliases(path))]
+                   for at in self.index.offsets.get(name.replace("[*]", ""), ())}
+        if offsets:
+            gap = {"why": "its offset is taken here, and a use through that number is not followed"}
+            cut(gap, "at", offsets)
             out["gaps"].append(gap)
         given = {place(row.path, row.line): None for path in found for row in self.given(path)}
         if given:
@@ -596,6 +615,7 @@ class Answer:
             if not rows[0].sure and rows[0].typed in types and rows[0].kind != "other":
                 # Which object it is does not matter for a question about the type.
                 groups[mark] = [row.certain() for row in rows]
+        groups = self.once(groups)
         for rows in groups.values():
             row = rows[0]
             counts["changes" if self.changing(row) else "reads"] += 1
@@ -604,6 +624,25 @@ class Answer:
         order = sorted(groups.values(), key=lambda rows: (doubtful(rows[0]), rows[0].path, rows[0].line,
                                                           rows[0].access.offset))
         return order, {key: counts[key] for key in ("changes", "reads", "not_sure")}
+
+    @staticmethod
+    def once(groups):
+        """Join uses that differ only in how two readings of a macro spell them, or in two names of one argument."""
+        kept, known = {}, {}
+        for mark, rows in groups.items():
+            row = rows[0]
+            path, offset, kind, _, *rest = mark
+            for other in known.setdefault((path, offset, kind, *rest), []):
+                first = kept[other][0]
+                if first.function is not row.function or row.access.callee:
+                    kept[other] += [one for one in rows if one.field not in {two.field for two in kept[other]}]
+                    if first.sure < row.sure:
+                        kept[other].sort(key=lambda one: not one.sure)
+                    break
+            else:
+                known[path, offset, kind, *rest].append(mark)
+                kept[mark] = rows
+        return kept
 
     def near(self, path):
         """The uses of one field path, of what is inside it or shares its memory, and of the objects around it."""
