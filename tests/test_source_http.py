@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -199,9 +200,7 @@ def test_schemas_describe_any_repository_and_commit():
 def test_every_wait_and_search_fits_in_the_time_a_client_allows():
     longest = max(source_http.LIST_SECONDS, source_http.HEAD_SECONDS + source_http.source_git.SECONDS)
     assert source_http.WAIT + longest < 60 and source_http.STUCK_SECONDS > 2 * longest
-    # A first trace reads files from Git and then parses for a while. setup.py gives Codex more than its default.
-    trace = source_http.HEAD_SECONDS + source_http.source_git.SECONDS + source_http.source_trace.SECONDS
-    assert source_http.WAIT + trace < 120 and source_http.STUCK_SECONDS > trace + 10
+    assert source_http.WAIT + source_http.TRACE_WAIT < 60 and source_http.STUCK_SECONDS > source_http.TRACE_WAIT + 10
     assert source_http.MESSAGES.keys() - {"SEARCH_BUSY"} <= source_search.MESSAGES.keys()
 
 
@@ -285,21 +284,70 @@ def test_several_clients_over_http(projects, tmp_path):
     assert errors == ""
 
 
-def test_a_long_trace_does_not_hold_up_searches(projects, monkeypatch):
+TRACE = {"repository": "meter", "function": "meter_report@src/meter.c"}
+
+
+@pytest.fixture
+def tracer(projects):
+    tracer = source_http.Tracer(projects[0])
+    yield tracer
+    tracer.close()
+
+
+def test_a_trace_runs_in_its_own_process_that_can_end(tracer):
+    assert tracer(TRACE)["status"] == "ok"
+    child = tracer._child
+    assert tracer(dict(TRACE, function="none"))["status"] and tracer._child is child
+    child.kill()
+    child.wait()
+    reply = [tracer(TRACE), tracer(TRACE)][-1]
+    assert reply["status"] == "ok" and tracer._child is not child
+
+
+def test_a_trace_that_takes_long_goes_on_and_the_next_call_gets_it(tracer, monkeypatch):
+    assert tracer(TRACE)["status"] == "ok"
+    child = tracer._child
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.3)
+    os.kill(child.pid, signal.SIGSTOP)
+    reply = tracer(TRACE)
+    Draft7Validator(source_http.source_mcp.TRACE_OUTPUT).validate(reply)
+    assert reply["error"]["code"] == "TRACE_NOT_READY"
+    assert tracer(dict(TRACE, repository="other"))["error"]["code"] == "TRACE_NOT_READY"
+    os.kill(child.pid, signal.SIGCONT)
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+    assert tracer(TRACE)["status"] == "ok" and tracer._child is child
+    # One that never ends is stopped, and the next one works again.
+    os.kill(child.pid, signal.SIGSTOP)
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 0.3)
+    monkeypatch.setattr(source_http, "TRACE_SECONDS", 0.1)
+    assert tracer(TRACE)["error"]["code"] == "TRACE_NOT_READY"
+    assert tracer(TRACE)["error"]["code"] == "TRACE_LIMIT"
+    monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+    assert tracer(TRACE)["status"] == "ok" and child.wait(5) == -signal.SIGKILL
+
+
+def test_a_slow_start_of_a_trace_says_to_ask_again(projects, monkeypatch):
+    def slow(checkout):
+        raise source_http.source_git.SourceError("SEARCH_TIMEOUT")
+
+    monkeypatch.setattr(source_http, "head", slow)
+    reply = source_http.search(projects[0], TRACE, "trace_source")
+    Draft7Validator(source_http.source_mcp.TRACE_OUTPUT).validate(reply)
+    assert reply["error"]["code"] == "TRACE_NOT_READY"
+
+
+def test_a_long_trace_does_not_hold_up_searches(projects):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         pytest.importorskip("mcp")
     from mcp import types
 
     release = threading.Event()
-    real = source_http.search
 
-    def slow(root, arguments, tool="search_source"):
-        if tool == "trace_source":
-            release.wait(20)
-        return real(root, arguments, tool)
+    def slow(arguments):
+        release.wait(20)
+        return source_http.search(projects[0], arguments, "trace_source")
 
-    monkeypatch.setattr(source_http, "search", slow)
-    server = source_http.build(projects[0], source_http.mcp_http.Queue(1, 5, 60), source_http.mcp_http.Queue(1, 5, 60))
+    server = source_http.build(projects[0], source_http.mcp_http.Queue(1, 5, 60), source_http.mcp_http.Queue(1, 5, 60), slow)
 
     def call(name, **arguments):
         request = types.CallToolRequest(method="tools/call", params=types.CallToolRequestParams(
