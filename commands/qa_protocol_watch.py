@@ -394,8 +394,10 @@ class TargetWatch:
             self._silent_cases += 1
             if self.checks is not None:
                 self.checks.sent(case)
+            port = self._client_port()
+            qa_protocol_state.OWN_PORTS.discard(port)  # the kernel gives a port again
             if self.hangs is not None and len(self._silent) < MAX_SILENT_PORTS:
-                self._silent.append((*case, self._client_port()))
+                self._silent.append((*case, port))
         self._idle_ends = 0
         self._first, self._last = self._first or case, case
         now = time.monotonic()
@@ -608,9 +610,9 @@ class TargetWatch:
     def _blame(self) -> None:
         """Find the case where the target got stuck, and count it against the values that this case changed."""
         assert self.hangs is not None
-        cases = [(index, port) for index, _, port in self._silent]
-        own = set(qa_protocol_state.OWN_PORTS) - {port for _, port in cases}  # the kernel can give a port again
-        stuck = qa_protocol_hangs.stuck_case(cases, [port for port in qa_protocol_hangs.open_connections(self._port, PROC_NET) if port not in own])
+        still_open = qa_protocol_hangs.open_connections(self._port, PROC_NET)
+        of_cases = [port for port in still_open if port not in qa_protocol_state.OWN_PORTS]
+        stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent], of_cases, len(still_open) - len(of_cases))
         if stuck is not None:
             name = next(name for index, name, _ in self._silent if index == stuck)
             before = None
@@ -628,6 +630,7 @@ class TargetWatch:
         self._count_previous()
         self._adopt(why, start, time.monotonic() - began)
         if self.checks is not None:
+            qa_protocol_state.OWN_PORTS.clear()
             self.checks.fresh()
             self._asking = time.monotonic() - self._last_byte
             if self.checks.active():
@@ -707,6 +710,7 @@ class TargetWatch:
             if start is not None:
                 born = time.monotonic()
                 self._count_previous()
+                qa_protocol_state.OWN_PORTS.clear()
                 checks.fresh(tape)
                 for name, (said, got) in wrong.items():
                     results[name] = checks.untouched(name, said, got, age, self._stopping, tape)

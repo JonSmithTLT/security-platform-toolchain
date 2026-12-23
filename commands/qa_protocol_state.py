@@ -16,7 +16,6 @@ import os
 import re
 import socket
 import time
-from collections import deque
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -54,8 +53,8 @@ NORMAL_SHARE, NORMAL_SECONDS = 0.2, 60.0
 MAX_NORMAL, MAX_UNTRIED = 300, 100
 MAX_ANSWER_SECONDS = 30.0
 
-# The client's ports of the last connections of SPT's own. One that a hung target left open is no sign of a stuck case.
-OWN_PORTS: deque[int] = deque(maxlen=4096)
+# The client's ports of SPT's own connections to the target of now. One that is left open is no case.
+OWN_PORTS: set[int] = set()
 
 SAME, CHANGED, NO_ANSWER, NOT_REACHED = "same", "changed", "no_answer", "not_reached"
 
@@ -197,7 +196,7 @@ class _Line:
             if store is not None:
                 store.open_failed(exc, (time.monotonic_ns() - began) // 1000)
             raise
-        OWN_PORTS.append(self._sock.getsockname()[1])
+        OWN_PORTS.add(self._sock.getsockname()[1])
         if store is not None:
             self._conn = store.opened("TCPSocketConnection", False, (time.monotonic_ns() - began) // 1000)
 
