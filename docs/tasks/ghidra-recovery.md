@@ -20,9 +20,18 @@ resume from.
 2. Read the installed `commands/ghidra_reader/compatibility.json`.
    Candidate `0.1.0-dev.1` added recovery. Candidate `0.2.0-dev.1` added
    an optional private diagnostic report. Candidate `0.3.0-dev.1` added
-   local batch and analyst modes, and `0.4.0-dev.1` adds the experimental
-   [verbose export](ghidra-verbose-export.md). Each MINOR change preserves
-   ordinary exports, progress, receipts and MCP results. Earlier
+   local batch and analyst modes, and `0.4.0-dev.1` added the experimental
+   [verbose export](ghidra-verbose-export.md). Each of these MINOR changes
+   preserves ordinary exports, progress, receipts and MCP results.
+   Candidate `0.5.0-dev.1` adds a fixed reason and a session marker to
+   errors, an optional private backend log, and `asked_again` and
+   `cut_lists` counts in the diagnostic report. It steps MCP results to
+   `spt.tool-result/2`, a breaking change for MCP callers; see the
+   [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results).
+   Candidate `0.6.0-dev.1` pages and widens `struct_layout`, and adds two
+   required keys to its records. That breaks a strict validator of the
+   earlier record; the same guide lists it.
+   Exports and progress events keep their shape. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions
    and export producer versions. Require an approved image and its exact
@@ -91,7 +100,7 @@ result. An engine failure or hard kill can leave it empty.
 | `verified`, `total` | Verified function count and opening count when known. The reader requests 20 at a time and validates every count, address and continuation. An empty listing gets one check. A short final page is valid. |
 | `checkpoint`, `resume_sha256` | A complete page is durable and its digest covers the earlier pages. Retain that receipt independently. Even `verified == total` still requires successful close, disconnect, publication and verification. |
 | `checking_boundary` | Re-reading the last accepted page from the server. Earlier pages stay provisional until this check passes. |
-| `slow_call`, `call_failed` | Fixed operation name and duration. A successful call taking at least five seconds gets a slow event. |
+| `slow_call`, `call_failed` | Fixed operation name and duration. A successful call taking at least five seconds gets a slow event. A reply that the reader asks again in smaller pieces, or a cut repository list that it can still use, gets no `call_failed`. |
 | `failed`, `interrupted` | Check the exit code and stdout error. Never use a diagnostic event as approval to resume. |
 
 ## Diagnose one attempt
@@ -141,7 +150,14 @@ failures which can change `terminal_code` (public error, `unknown`
 for an unrecognized code, `null` on success). `omitted` counts
 discarded events. Event `verified` is the count at observation. The
 top-level count can advance during shutdown. `publication` is
-`not_attempted`, `unconfirmed` or `confirmed`.
+`not_attempted`, `unconfirmed` or `confirmed`. `asked_again` counts
+replies that upstream cut short, or that were over 8 MiB, which the
+reader then asked again in smaller pieces. `cut_lists` counts
+repository or folder lists that upstream cut short. Neither is an event
+by itself, so a handled cut never pushes out the real cause. A cut list
+becomes an event only if the read fails on it, for example when the
+selected repository is not in the part that came back. A report from an
+older reader has neither count.
 
 Each event has a sequence, phase, layer and kind. Tool calls have an
 attempt-local `call_id`, fixed `operation` name and, for paged calls,
@@ -159,12 +175,13 @@ The report excludes raw traffic and error text.
 | Observation | Next safe check |
 |---|---|
 | `mcp_tool_error` | The MCP error flag was set. Check tool availability, bridge version and service health. |
-| `provider_error`, `provider_status`, `provider_timeout` | The response signaled an error, a failure status or a timeout status. Correlate authorized provider records by time. A marker alone cannot establish which timer fired. |
+| `provider_error`, `provider_status`, `provider_timeout` | The response signaled an error, a failure status or a timeout status. Correlate authorized provider records by time. A marker alone cannot establish which timer fired. A status saying the reply was cut short is also `provider_status` here, while the tool result gives reason `upstream_truncated`. |
 | `connection_reset`, `connection_error`, `connection_failed` | Check connectivity and reconcile remote session state before a new read. |
 | `timeout_exception`, `timeout_unknown` | The timer origin is unknown. Check the observed layer and tool if present. |
 | `readiness_timeout`, `discovery_timeout`, `reader_call_timeout`, `capture_timeout` | Check `timeout_ms` against the reader's backend startup, tool discovery, individual call or whole-session deadline respectively. |
 | `cancelled`, `worker_exit` | Check operator signals, container exit and resources. Wait for the previous session to stop. |
 | `nested_marker`, `invalid_envelope`, `invalid_json`, `invalid_response`, `validation_failed` | A nested marker only identifies a rejected inner object. Verify bridge compatibility, page counts and ordering. Withhold the result. |
+| `upstream_truncated`, `response_too_large` | Even one row or one address came back cut short or over 8 MiB, so the reader could not ask for less, or a cut repository list did not hold the selected repository. A reply that it asked again in smaller pieces is counted in `asked_again`, and a cut list it could use in `cut_lists`. Neither is an event. |
 | `program_mismatch`, `revision_mismatch`, `unsafe_working_copy` | Verify the saved identity and working copy. Use a new capture if inputs changed. |
 | `repository_not_found` | List repositories using the same account. Check the exact name and access before choosing a saved program. |
 | `unsupported_address_space` | Stop the export. Check whether the program uses multiple address spaces. This reader requires a single address space. |

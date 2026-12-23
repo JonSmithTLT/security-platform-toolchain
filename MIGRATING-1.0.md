@@ -2,9 +2,10 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, five images
-replaced by file jobs, and GitNexus's removal with no replacement. A file
-job is a command that runs on ordinary files with CPython 3.11 and the
-reporting wheels. It needs no container.
+replaced by file jobs, GitNexus's removal with no replacement, and the
+Ghidra reader's changed results. A file job is a command that runs on
+ordinary files with CPython 3.11 and the reporting wheels. It needs no
+container.
 
 The guide grows as more changes land on `main`.
 
@@ -169,3 +170,45 @@ and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 4 and
 the `report-directory` file job is revision 2.
+
+## Ghidra reader results
+
+v0.1.2 had no Ghidra reader. This section is for callers of the reader
+preview builds from `main`. Candidate `0.5.0-dev.1` steps the MCP result
+schema from `spt.tool-result/1` to `spt.tool-result/2`. Candidate
+`0.6.0-dev.1` changes `struct_layout`, which only `mcp --with-data`
+offers, and keeps `/2`. Both can break a caller of an earlier candidate.
+See [structured results](docs/contributing/ghidra-results.md).
+
+| Change | From candidate | Earlier candidates | Now |
+|---|---|---|---|
+| `schema` value | `0.5.0-dev.1` | `spt.tool-result/1` | `spt.tool-result/2` |
+| `error` keys | `0.5.0-dev.1` | `code` only | `code`, `session` (`open` or `ended`) and, on some errors, `reason`, a fixed sub-code |
+| Session after an error | `0.5.0-dev.1` | Most errors ended it | Some errors keep it, for example an answered upstream error on a read route or a program with more than one address space |
+| `repositories` or `browse` list cut short upstream | `0.5.0-dev.1` | An error | Status `truncated` with MCP `isError` false, the rows that came back and page `{"returned": N, "total": null, "truncated_by": "upstream"}` |
+| `defined_data` past 4,096 blocks | `0.5.0-dev.1` | `DATA_BLOCK_LIMIT` | Pages through every block. `DATA_BLOCK_LIMIT` is no longer returned |
+| Local `analyze` | `0.5.0-dev.1` | No timeout field | `analysis_timed_out` |
+| `struct_layout` record keys | `0.6.0-dev.1` | No field count | Every record has `field_total` and `fields_complete`. Both are required |
+| `struct_layout` over 256 fields | `0.6.0-dev.1` | Refused with `UNSUPPORTED_LAYOUT` | Status `ok` with one page of fields. `page.next_cursor` continues it |
+
+**Later rows go here.** Add a row when a reader change on `main` changes
+these results.
+
+What a caller must do:
+
+- **Accept `/2`.** A caller that only accepts `spt.tool-result/1` stops
+  working.
+- **Check `status`, not only `isError`.** A `truncated` list is not
+  complete. Never treat it as complete.
+- **Read `session`.** Reopen programs only when it is `ended`.
+- **Take `outputSchema` from `tools/list` in every session.** A kept copy
+  of an older schema rejects the new keys and status. That includes
+  every `struct_layout` record.
+- **Check `fields_complete` on `struct_layout`.** On a large structure,
+  an `ok` reply holds one page of fields. To read it all, follow
+  `page.next_cursor` until it is null. See
+  [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
+
+To roll back, go back to an earlier reader delivery. Candidate
+`0.5.0-dev.1` returns `/2` without the `struct_layout` changes. Earlier
+ones return `/1`.
