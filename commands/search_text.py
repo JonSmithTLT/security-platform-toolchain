@@ -28,6 +28,7 @@ NAMES = {"makefile": "code", "gnumakefile": "code", "dockerfile": "code", "cmake
 BEGINNING = {"static", "inline", "extern", "void", "int", "char", "unsigned", "signed", "long", "short", "float", "double", "struct", "union",
              "enum", "const", "volatile", "bool", "_Bool", "size_t", "ssize_t", "register"}
 ATTRIBUTES = {"__attribute__", "__attribute", "__declspec", "alignas", "_Alignas"}
+PACKING = re.compile(r"_*(?:packed|aligned)(?:_\w*)?", re.I)
 PIECE = 60
 SECTION = 120
 MAX_STRINGS = 2_000
@@ -42,8 +43,8 @@ KEYWORDS = set("if for while switch return sizeof do else case goto break contin
                "__attribute__ __declspec __asm__ asm __asm _Pragma _Generic and or not".split())
 TYPES = set("void char short int long float double signed unsigned bool _Bool auto const volatile static inline extern".split())
 # Comments and literals. A comment without an end reaches to the end of the file.
-TOKEN = re.compile(r'''//(?:[^\\\n]|\\\n|\\.)*|/\*.*?(?:\*/|\Z)|(?:\b(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.{0,20000}?\)\1")'''
-                   r'''|(?:\b(?:u8|[uUL]))?"(?:\\.|\\\n|[^"\\\n])*"|(?<![0-9a-fA-F])'(?:\\.|[^'\\\n])*\'''', re.DOTALL)
+TOKEN = re.compile(r'''//(?:[^\\\n]|\\.)*|/\*.*?(?:\*/|\Z)|(?:\b(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.{0,20000}?\)\1")'''
+                   r'''|(?:\b(?:u8|[uUL]))?"(?:\\.|[^"\\\n])*"|(?<![0-9a-fA-F])'(?:\\.|[^'\\\n])*\'''', re.DOTALL)
 DIRECTIVE = re.compile(r"^[ \t]*#(?:[^\\\n]|\\\n|\\.)*", re.MULTILINE)
 DEFINE = re.compile(r"[ \t]*#[ \t]*define[ \t]+(\w+)")
 NUMBER = re.compile(r"(?<![\w.])(0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})[uUlL]{0,3}(?![\w.])")
@@ -199,7 +200,7 @@ def _function_name(words):
             depth -= 1
             after = words[at + 1:at + 4]
             if len(after) == 3 and after[0] in ("const", "volatile") and (
-                    not _name(after[1]) or after[1].isupper() or after[1] in ("override", "final", "requires") or after[2] == "("):
+                    not _name(after[1]) or after[1].isupper() or after[1] in ("override", "final", "requires", "noexcept") or after[2] == "("):
                 # A method that is const, with more about it behind that.
                 continue
             if depth == 0 and names and after and after[0] in BEGINNING and "(" in words[at + 1:]:
@@ -248,6 +249,23 @@ def _tag(words):
         at += 1
     plain = [name for name in names if not name.isupper()] or names
     return words[key], plain[-1] if plain else None
+
+
+def _without_attributes(words):
+    """What stands between the body of a type and its semicolon, without __attribute__((packed)), ALIGNED(8) or __packed."""
+    kept, at = [], 0
+    while at < len(words):
+        word, call = words[at], words[at + 1:at + 2] == ["("]
+        if call and (word in ATTRIBUTES or word.startswith("__") or word.isupper() and _name(word)):
+            depth, at = 1, at + 2
+            while at < len(words) and depth:
+                depth += (words[at] == "(") - (words[at] == ")")
+                at += 1
+            continue
+        if not PACKING.fullmatch(word):
+            kept.append(word)
+        at += 1
+    return kept
 
 
 def _declared(words):
@@ -309,7 +327,7 @@ def _definitions(plain, branches=()):
                 del found[old[1]:]
             old = None
             if words == ["extern"] or "namespace" in words and "=" not in words and all(
-                    word == "inline" or word.isupper() and _name(word) for word in words[:words.index("namespace")]):
+                    word in ("inline", "export", "extern") or word.isupper() and _name(word) for word in words[:words.index("namespace")]):
                 blocks.append(None)
                 outer, start = len(blocks), at + 1
             else:
@@ -327,7 +345,9 @@ def _definitions(plain, branches=()):
                 end = plain.find(";", at, at + MAX_HEADER)
                 end = at if end < 0 else end
                 after = WORD.findall(plain, at + 1, end)
-                name = tag[1] or _declared(["struct", *after]) or (after[0] if len(after) == 1 and _name(after[0]) else None)
+                after = _without_attributes(after)
+                name = tag[1] if tag[1] and not ("typedef" in words and PACKING.fullmatch(tag[1])) else None
+                name = name or _declared(["struct", *after]) or (after[0] if len(after) == 1 and _name(after[0]) else None)
                 name = name or next(iter(_members(plain, begin, end)), None)
                 if name:
                     found.append(("source_type", name, begin, end, f"{tag[0]} {name}"))
