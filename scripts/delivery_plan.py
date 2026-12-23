@@ -17,15 +17,16 @@ MAKE_IMAGES = tuple("""
     semgrep codeql symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
+BROWSER = "images/frontend-browser/Dockerfile.rocky8"
 ALTERNATES = (
     "images/base/Dockerfile.rocky8",
     "images/c-cpp-analysis/Dockerfile.rocky8",
+    BROWSER,
     "images/fuzzing/Dockerfile.rocky8",
     READER,
     "images/protocol-fuzzing/Dockerfile.rocky8",
     "images/python-runtime/Dockerfile.offline",
 )
-BROWSER = "mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645"
 EVIDENCE = ("sbom", "image-scanner", "secrets", "osv-scanner")
 DUTIES = (".github/workflows/ci.yml", "make test", "make verify-offline")
 
@@ -125,14 +126,14 @@ def comparison(root):
     if expected != actual:
         raise PlanError("INVENTORY_DRIFT", "Review unlisted recipes under images/*/Dockerfile*.")
     browser = check_input(root, ".github/ci/qualify-frontend.sh").read_text(encoding="utf-8")
-    if re.findall(r"^runtime=(.*)$", browser, re.M) != [BROWSER]:
-        raise PlanError("INVENTORY_DRIFT", "Review the browser runtime in .github/ci/qualify-frontend.sh.")
+    if re.findall(r'^    docker build -t "\$browser" -f "\$stage/(.*?)"', browser, re.M) != [BROWSER]:
+        raise PlanError("INVENTORY_DRIFT", "Review the browser build in .github/ci/qualify-frontend.sh.")
     evidence = check_input(root, "scripts/collect-release-evidence.sh").read_text(encoding="utf-8")
     if set(re.findall(r"/spt-([a-z0-9-]+):\$\{TAG\}", evidence)) != set(EVIDENCE):
         raise PlanError("INVENTORY_DRIFT", "Review sender tools in scripts/collect-release-evidence.sh.")
     return {
         "make_images": match[1].split(), "alternate_recipes": list(ALTERNATES),
-        "external_browser": BROWSER, "make_prerequisites": prerequisites,
+        "make_prerequisites": prerequisites,
         "release_evidence_tools": list(EVIDENCE), "existing_checks": list(DUTIES),
     }
 
@@ -202,7 +203,6 @@ def describe(result):
     print("Existing release evidence tools:", ", ".join(old["release_evidence_tools"]))
     print("Keep existing checks:", ", ".join(old["existing_checks"]))
     print("Alternate recipes:", ", ".join(old["alternate_recipes"]))
-    print("External browser outside this plan:", old["external_browser"])
 
 
 class Parser(argparse.ArgumentParser):

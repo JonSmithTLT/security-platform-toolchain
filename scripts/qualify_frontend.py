@@ -92,7 +92,7 @@ def run(engine, image, stamp, mounts, cwd, script):
 
 def build(engine, image, output):
     dockerfile = (ROOT / "images/frontend-node-toolchain/Dockerfile").read_text()
-    base, = re.findall(r"^FROM (docker\.io/library/node:22-bookworm-slim@sha256:[0-9a-f]{64})$", dockerfile, re.M)
+    base, = re.findall(r"^FROM (docker\.io/library/rockylinux:8\.10@sha256:[0-9a-f]{64}) AS node$", dockerfile, re.M)
     sources = {file: SOURCE / file for file in FILES} | {file: PACKAGE / file for file in DEPS}
     inputs = {name: sha(path) for name, path in sources.items()}
     stamp = digest(inputs)[:12]

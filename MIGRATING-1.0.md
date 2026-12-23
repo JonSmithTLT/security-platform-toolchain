@@ -4,10 +4,10 @@ This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, four images replaced by `qa-native`, three Ghidra
 images replaced by `ghidra-reader`, GitNexus's
-removal with no replacement, scanner images on Rocky Linux 8, Python 3.12 in
-the images, wheels and file jobs, and the Ghidra reader's changed results. A
-file job is a command that runs on ordinary files with CPython 3.12 and the
-reporting wheels. It needs no container.
+removal with no replacement, scanner and frontend images on Rocky Linux 8,
+Python 3.12 in the images, wheels and file jobs, and the Ghidra reader's
+changed results. A file job is a command that runs on ordinary files with
+CPython 3.12 and the reporting wheels. It needs no container.
 
 The guide grows as more changes land on `main`.
 
@@ -94,7 +94,7 @@ job has ExifTool or `xxd` now. For the module, use `python-magic` in the
 other tools of that image, install the Rocky 8 packages `file` and
 `binutils`, which has `strings`, `readelf`, `objdump` and `nm`.
 
-## Rocky Linux 8 scanner images
+## Rocky Linux 8 scanner and frontend images
 
 `secrets`, `osv-scanner` and `image-scanner` run on Rocky Linux 8.10. In
 v0.1.2 they ran on Ubuntu 24.04. The commands, settings, mounts, user
@@ -110,6 +110,22 @@ if you build on these images or start other programs in them:
 
 Their parent is `spt-tools-base`, not `spt-base`. If you pass `BASE_IMAGE`
 to `make`, pass `TOOLS_BASE_IMAGE` for these three.
+
+`frontend-node-toolchain` also runs on Rocky Linux 8.10. In v0.1.2 it ran on
+Debian. It has Node 22 and npm from Rocky's packages. If you build on it or
+start other programs in it:
+
+- Install packages with `dnf`, not `apt-get`.
+- Corepack and Yarn are not installed, because Rocky does not package them.
+  `pnpm` stays in the npm cache.
+- There is no `node` user. Pass a numeric `--user`, as the examples do.
+- There is no entrypoint, so write `node script.js`, not `script.js`.
+- glibc is 2.28. A prebuilt native npm module that needs a newer one does
+  not load.
+
+The optional browser image for the saved UI is now built from
+`images/frontend-browser` on Rocky Linux 8.10. It replaces Microsoft's
+Ubuntu Playwright image. It has Chromium and Firefox, and no WebKit.
 
 ## Retired images and their file jobs
 

@@ -113,7 +113,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
     python-runtime python-runtime-offline \
     python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
-    frontend-npm-fetch frontend-node-toolchain frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
+    frontend-npm-fetch frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify frontend-stack-plan \
 	data-fetch data-fetch-quick data-fetch-full data-fetch-grype-db data-bundle data-bundle-sanitized data-bundle-sign data-bundle-verify-signature data-delta-bundle data-verify data-check-freshness data-bundle-cache-store data-bundle-cache-restore data-bundle-cache-info \
 	cve-index-smoke cve-api \
 	tool-catalog \
@@ -337,9 +337,14 @@ frontend-node-toolchain: ## Build spt-frontend-node-toolchain carrier/toolchain 
 	    rm -rf data-bundles/sources/frontend-npm/node22; \
 	    cp -a "$(DATA_DIR)/frontend-npm/node22" data-bundles/sources/frontend-npm/; \
 	fi
-	$(FRONTEND_BUILD) \
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
+
+frontend-browser: ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
+	    -t $(REGISTRY)/spt-frontend-browser:$(TAG) \
+	    -f images/frontend-browser/Dockerfile.rocky8 .
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
 	@bash examples/frontend-npm-smoke/run-frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"

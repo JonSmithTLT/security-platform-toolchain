@@ -77,11 +77,20 @@ distribution.
   `location.file` is the absolute path in the scanner's container, and it has
   no `severity_known`. Use the image's file if you need those.
 
+## Browser Image
+
+- Playwright does not support Rocky Linux 8. The [browser image](images/frontend-browser/README.md)
+  runs its Ubuntu builds of Chromium and Firefox. A later Playwright version
+  can need a newer glibc, and then the image build stops.
+- There is no WebKit, so nothing checks Safari's engine.
+
 ## Rocky 8 Build Images
 
 - The Rocky 8 recipes (`images/base`, `images/c-cpp-analysis`, `images/fuzzing`
   and `images/protocol-fuzzing`, file `Dockerfile.rocky8`), the
-  [base for tool images](images/tools-base/README.md) and the
+  [base for tool images](images/tools-base/README.md), the
+  [frontend image](images/frontend-node-toolchain/README.md), the
+  [browser image](images/frontend-browser/README.md) and the
   [project image template](examples/native-project-image/Dockerfile) need
   BuildKit (Docker 23 or later) or `podman build`. The legacy builder
   (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines, which take the

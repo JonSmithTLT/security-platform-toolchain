@@ -48,11 +48,11 @@ def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     assert old["make_prerequisites"]["python-runtime"] == ["tools-base", "python-wheelhouse-image"]
     assert old["alternate_recipes"] == ["images/base/Dockerfile.rocky8",
                                         "images/c-cpp-analysis/Dockerfile.rocky8",
+                                        "images/frontend-browser/Dockerfile.rocky8",
                                         "images/fuzzing/Dockerfile.rocky8",
                                         "images/ghidra-mcp/Dockerfile.reader",
                                         "images/protocol-fuzzing/Dockerfile.rocky8",
                                         "images/python-runtime/Dockerfile.offline"]
-    assert re.fullmatch(r"mcr\.microsoft\.com/playwright@sha256:[a-f0-9]{64}", old["external_browser"])
     assert set(old["release_evidence_tools"]) == {"sbom", "image-scanner", "secrets", "osv-scanner"}
     assert "make verify-offline" in old["existing_checks"]
     assert plan["sender"]["image_recipes"] == plan["recipient"]["images"] == []
@@ -168,7 +168,7 @@ def test_cli_does_not_fall_back_to_another_selection(args, code):
     ("Makefile", "IMAGES     :=", "IMAGES += foo\nIMAGES     :="),
     ("Makefile", "symbolic: python-runtime", "symbolic: $(PARENT)"),
     ("Makefile", "symbolic: python-runtime", "symbolic: base\nsymbolic: python-runtime"),
-    (".github/ci/qualify-frontend.sh", "playwright@sha256:", "playwright:"),
+    (".github/ci/qualify-frontend.sh", "images/frontend-browser/", "images/other/"),
     ("scripts/collect-release-evidence.sh", "/spt-sbom:", "/spt-other:"),
 ])
 def test_drift_requires_review(tree, path, old, new):

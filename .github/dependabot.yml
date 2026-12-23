@@ -74,14 +74,29 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: docker
+    directory: /images/frontend-browser
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    # Rocky Linux 8 only, as for /images/base.
+    ignore:
+      - dependency-name: library/rockylinux
+        versions: [">= 9"]
+    commit-message:
+      prefix: deps
+    labels:
+      - dependencies
+      - release-review-required
+
+  - package-ecosystem: docker
     directory: /images/frontend-node-toolchain
     schedule:
       interval: weekly
     open-pull-requests-limit: 1
-    # Odd Node majors never become LTS. Docker ranges use Bundler syntax: "~> 25.0" is any 25.x.
+    # Rocky Linux 8 only, as for /images/base.
     ignore:
-      - dependency-name: library/node
-        versions: ["~> 23.0", "~> 25.0", "~> 27.0", "~> 29.0"]
+      - dependency-name: library/rockylinux
+        versions: [">= 9"]
     commit-message:
       prefix: deps
     labels:

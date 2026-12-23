@@ -13,7 +13,13 @@ on:
       - commands/qa_native.py
       - commands/qa_protocol.py
       - commands/qa_protocol_findings.py
+      - commands/qa_protocol_handshake.py
+      - commands/qa_protocol_hangs.py
       - commands/qa_protocol_record.py
+      - commands/qa_protocol_signals.py
+      - commands/qa_protocol_target.py
+      - commands/qa_protocol_target_line.py
+      - commands/qa_protocol_watch.py
       - commands/qa_tools.py
       - common/emit-artifact-manifest.py
       - docs/tasks/qa-rocky8.md

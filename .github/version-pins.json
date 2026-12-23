@@ -90,13 +90,6 @@
       "source": {"type": "npm", "package": "playwright"}
     },
     {
-      "name": "Playwright (browser image)",
-      "file": ".github/ci/qualify-frontend.sh",
-      "pattern": "Playwright ([0-9.]+) Noble image\\.\\nruntime=mcr\\.microsoft\\.com/playwright@sha256:[0-9a-f]{64}$",
-      "source": {"type": "npm", "package": "playwright"},
-      "note": "read from the comment above the image digest; update both together"
-    },
-    {
       "name": "TypeScript (frontend npm lock)",
       "file": "requirements/frontend/package-lock.json",
       "pattern": "\"node_modules/typescript\": \\{\\s*\"version\": \"([^\"]+)\"",
@@ -113,7 +106,13 @@
     {
       "name": "Node (frontend toolchain)",
       "file": "images/frontend-node-toolchain/Dockerfile",
-      "pattern": "node:([0-9]+)-bookworm-slim@",
+      "pattern": "module enable nodejs:([0-9]+) ",
+      "source": {"type": "node-lts"}
+    },
+    {
+      "name": "Node (browser image)",
+      "file": "images/frontend-browser/Dockerfile.rocky8",
+      "pattern": "module enable nodejs:([0-9]+) ",
       "source": {"type": "node-lts"}
     }
   ]
