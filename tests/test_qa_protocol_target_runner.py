@@ -189,6 +189,7 @@ elif args[0] == "wait":
         if broken.exists():
             sys.exit(1)
         time.sleep(0.01)
+    time.sleep(plan.get("wait_lag", 0))
 elif args[0] == "logs" and "-f" in args:
     # A line is [time, text]; without a time it is written at once. The stream ends with the container.
     since = args[args.index("--since") + 1] if "--since" in args else ""
@@ -505,6 +506,27 @@ def test_the_end_of_a_target_during_its_stop(bench):
 def test_a_child_that_ran_out_of_memory_is_not_the_end_of_the_target(bench, exit_code, ends):
     bench.save(stop_exit=exit_code, child_oom=True)  # the engine's mark stays for the life of the container
     assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 0 and bench.report()["ends"] == ends
+
+
+def test_an_end_that_the_engine_tells_late_is_known_before_a_silence_is_a_hang(bench):
+    bench.save(wait_lag=2)
+    play = '''
+ask("reset", "first_start")
+client.look_again(lambda: False)
+assert client.state()["state"] == "running"
+die(134)
+time.sleep(0.2)
+assert client.state()["state"] == "running"
+client.look_again(lambda: False)
+end = client.state()["end"]
+assert client.state()["state"] == "exited" and (end["start"], end["exit_code"], end["by_itself"]) == (1, 134, True), end
+client.look_again(lambda: False)
+ask("reset", "target_died")
+ask("stop", "session_ended")
+report()
+'''
+    assert bench.run(play) == 0, (bench.home / "play.log").read_text()
+    assert bench.report()["ends"] == {"target-died-sigabrt": 1} and [end["by_itself"] for end in bench.events() if end["event"] == "end"] == [True, False]
 
 
 def test_the_output_of_a_target_that_hung_is_kept(bench):

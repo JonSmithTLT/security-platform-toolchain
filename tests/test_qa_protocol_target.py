@@ -315,6 +315,11 @@ class Client:
         self.start_seconds = 0.0
         self.wire = None
         self.times, self.off = [], []
+        # An end that the host command learns of only when it asks the engine.
+        self.unnoticed = None
+
+    def look_again(self, cancelled):
+        self.exit = self.exit or self.unnoticed
 
     def note_time(self, kind, start, index, ago=0.0):
         self.times.append((kind, start, index, ago))
@@ -554,6 +559,21 @@ def test_a_target_that_refuses_connections_for_long_is_replaced(tmp_path):
     assert 10 <= Clock.now - before < 13 and job.ends() == [("later", 1, 1, 1)]
     assert job.client.asked == ["not_answering"] and job.segments() == ["not_answering", None]
     assert job.end()[0]["failure_groups"]["groups"][0]["rule_id"] == qpf.NOT_ANSWERING_RULE
+
+
+@pytest.mark.parametrize("refuses", [True, False])
+def test_a_silent_target_that_had_ended_is_counted_as_an_end(tmp_path, monkeypatch, refuses):
+    monkeypatch.setattr(qpw, "listens", lambda port: True)
+    job = Watched(tmp_path, "a", Client(silence_seconds=30), resume=False)
+    job.fuzz()
+    job.client.unnoticed = {"start": 1, "exit_code": 134, "oom": False, "by_itself": True}
+    if refuses:
+        job.wire.error = ConnectionRefusedError(errno.ECONNREFUSED, "refused")
+    else:
+        _silence(job, 12, 40)
+    job.fuzz()
+    assert job.client.asked == ["target_died"]
+    assert job.end()[0]["failure_groups"]["groups"][0]["rule_id"] == "target-died-sigabrt"
 
 
 def _silence(job, cases, seconds):
