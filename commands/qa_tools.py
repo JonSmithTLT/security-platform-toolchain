@@ -1211,6 +1211,14 @@ def run_fuzz_native(
             **extra,
         )
 
+    # How the target was built: what its package says, or what this image's compiler does.
+    build_facts = {
+        "package": package,
+        "compiler": "; ".join(package["compilers"]) if package is not None else spec.compiler,
+        "instrumentation": package["instrumentation"] if package is not None else spec.instrumentation,
+        "sanitizers": package["sanitizers"] if package is not None else list(spec.sanitizers),
+    }
+
     def state_record(stop_label: str, run_count: int, total_execs: int) -> dict[str, Any]:
         return {
             "schema_version": SCHEMA_VERSION,
@@ -1357,8 +1365,7 @@ def run_fuzz_native(
                     "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
                     "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
                     "replay_commands": [], "exit_code": None, "engine_signal": "",
-                    "compiler": spec.compiler, "instrumentation": spec.instrumentation,
-                    "sanitizers": list(spec.sanitizers), "default_seed_used": default_seed_used,
+                    **build_facts, "default_seed_used": default_seed_used,
                     "seed_count_in": seed_count + earlier["used_count"], "seed_count_out": 0,
                     "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
                     "corpus_out": seeds_ev.as_posix(),
@@ -1771,10 +1778,7 @@ def run_fuzz_native(
         "target_args": list(target_args),
         "from_campaign": earlier,
         "built_target": built_target.as_posix() if built_target is not None else None,
-        "package": package,
-        "compiler": "; ".join(package["compilers"]) if package is not None else spec.compiler,
-        "instrumentation": package["instrumentation"] if package is not None else spec.instrumentation,
-        "sanitizers": package["sanitizers"] if package is not None else list(spec.sanitizers),
+        **build_facts,
         "duration_seconds": duration,
         "exec_count": exec_count,
         "crash_count": crash_count,
