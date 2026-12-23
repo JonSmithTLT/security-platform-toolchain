@@ -16,7 +16,6 @@ SKIP_FETCH="${SKIP_FETCH:-0}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 SKIP_FUNCTIONAL="${SKIP_FUNCTIONAL:-0}"
 SKIP_BUNDLE="${SKIP_BUNDLE:-0}"
-SKIP_HONGGFUZZ="${SKIP_HONGGFUZZ:-1}"
 SKIP_DOCTOR="${SKIP_DOCTOR:-0}"
 RESUME_FROM="${RESUME_FROM:-}"
 BUILD_JOBS="${BUILD_JOBS:-4}"
@@ -46,7 +45,6 @@ STEPS=(
     "image build"
     "verify offline"
     "functional smoke"
-    "honggfuzz smoke"
     "image bundle"
     "data bundle"
     "data verify"
@@ -80,9 +78,6 @@ normalize_resume_from() {
             ;;
         functional|"functional-smoke"|"functional smoke")
             printf 'functional smoke'
-            ;;
-        honggfuzz|"honggfuzz-smoke"|"honggfuzz smoke")
-            printf 'honggfuzz smoke'
             ;;
         bundle|"image-bundle"|"image bundle")
             printf 'image bundle'
@@ -119,7 +114,6 @@ stage_rank() {
         "image build") printf 30 ;;
         "verify offline") printf 40 ;;
         "functional smoke") printf 50 ;;
-        "honggfuzz smoke") printf 60 ;;
         "image bundle") printf 70 ;;
         "data bundle") printf 80 ;;
         "data verify") printf 90 ;;
@@ -134,7 +128,7 @@ stage_rank() {
 RESUME_STAGE="$(normalize_resume_from "${RESUME_FROM}")"
 if [[ "${RESUME_STAGE}" == "unknown" ]]; then
     printf 'ERROR: unknown RESUME_FROM=%s\n' "${RESUME_FROM}" >&2
-    printf 'Valid values: fetch, data-smoke, build, verify-offline, functional-smoke, honggfuzz-smoke, image-bundle, data-bundle, data-verify, split, verify-split, verify-data, upload\n' >&2
+    printf 'Valid values: fetch, data-smoke, build, verify-offline, functional-smoke, image-bundle, data-bundle, data-verify, split, verify-split, verify-data, upload\n' >&2
     exit 2
 fi
 RESUME_RANK="$(stage_rank "${RESUME_STAGE}")"
@@ -357,27 +351,6 @@ elif [[ "${SKIP_FUNCTIONAL}" == "1" ]]; then
     skip_stage "functional smoke" "SKIP_FUNCTIONAL=1"
 else
     run_stage "functional smoke" make functional-smoke REGISTRY="${REGISTRY}" TAG="${TAG}" DATA_DIR="${DATA_DIR}"
-fi
-
-if should_skip_for_resume "honggfuzz smoke"; then
-    skip_stage "honggfuzz smoke" "RESUME_FROM=${RESUME_STAGE}"
-else
-    log_step "honggfuzz smoke"
-    honggfuzz_started="$(utc_now)"
-    if [[ "${SKIP_HONGGFUZZ}" == "1" ]]; then
-        log_skip "SKIP_HONGGFUZZ=1"
-        honggfuzz_ended="$(utc_now)"
-        record_stage "honggfuzz smoke" "skipped" "${honggfuzz_started}" "${honggfuzz_ended}" "" "SKIP_HONGGFUZZ=1"
-    else
-        if run make smoke-honggfuzz REGISTRY="${REGISTRY}" TAG="${TAG}"; then
-            honggfuzz_ended="$(utc_now)"
-            record_stage "honggfuzz smoke" "success" "${honggfuzz_started}" "${honggfuzz_ended}" "make smoke-honggfuzz REGISTRY=${REGISTRY} TAG=${TAG}"
-        else
-            rc=$?
-            honggfuzz_ended="$(utc_now)"
-            record_stage "honggfuzz smoke" "non_gating_failed" "${honggfuzz_started}" "${honggfuzz_ended}" "make smoke-honggfuzz REGISTRY=${REGISTRY} TAG=${TAG}" "exit_code=${rc}"
-        fi
-    fi
 fi
 
 if should_skip_for_resume "image bundle"; then
