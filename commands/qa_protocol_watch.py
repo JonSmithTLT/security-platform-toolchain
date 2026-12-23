@@ -39,6 +39,9 @@ END_AFTER_REFUSAL_SECONDS = 1.0
 LISTENER_GONE_SECONDS, LISTENER_GONE_BUDGET = 0.02, 2.0
 NO_CONNECT_SECONDS = 10.0
 SILENT_CASES = 10
+# Hangs that follow each other closely are noticed 0, 1, 2, ... cases later than the first, and then from 0 again. Else bad
+# values that are as far apart as a silence is long would meet each new target first, like in a field with only bad ones.
+LATER_STEPS = 6
 DEFAULT_RESET_SECONDS = 600
 RESET_PER_START_SECOND = 20
 POLL_SECONDS = 0.01
@@ -311,6 +314,7 @@ class TargetWatch:
         doc = store.doc.get("hangs") if store is not None else None
         self.hangs = None if handshake.HANG_SKIP in state["container"]["signals"].get("off", []) else qa_protocol_hangs.HangRule(doc)
         self.cases_skipped = 0
+        self._hangs_in_row = self._answered_since = 0
         self._new_target(state["start"], state["container"]["start_state"], 0.0)
 
     def _new_target(self, start: int, clean: str, seconds: float) -> None:
@@ -327,7 +331,7 @@ class TargetWatch:
         self._last: tuple[int, str] | None = None
         self._unanswered: tuple[tuple[int, str], tuple[int, str]] | None = None
         self._cases = 0
-        self._silent_cases = 0
+        self._silent_cases = self._late = 0
         self._no_connect_since = 0.0
         self._next_time = 0.0
         self._gone_budget = LISTENER_GONE_BUDGET
@@ -377,8 +381,10 @@ class TargetWatch:
                 self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
             self.hangs.answered(qa_protocol_findings.changed_values(case[1]))
             self._answered_case = case
+            self._answered_since += 1
         self._silent.clear()
         self._answers = self._answered_ever = True
+        self._late = 0
         self._unanswered = None
         self._silent_cases, self._last_byte = 0, time.monotonic()
 
@@ -394,7 +400,12 @@ class TargetWatch:
                 silence = self._settings["silence_seconds"]
                 if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
                         and now - self._last_byte >= silence):
-                    self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+                    self._late += 1
+                    if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
+                        self._hangs_in_row = 0
+                    if self.hangs is None or self._late > self._hangs_in_row % LATER_STEPS:
+                        self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+                        self._hangs_in_row, self._answered_since = self._hangs_in_row + 1, 0
             # Before a target is replaced: it is not worth a new one.
             if self.hangs is not None and self.hangs.skips(
                     [(name, mutation.index) for name, mutation in getattr(args[0] if args else None, "mutations", {}).items()]):

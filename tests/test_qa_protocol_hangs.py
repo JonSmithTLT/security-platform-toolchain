@@ -122,6 +122,13 @@ def test_values_that_are_neighbours_or_a_silence_apart_take_no_good_ones_with_th
     assert [values for values in good if values not in job.ran and values != {INNER: values.get(INNER)}] == []
 
 
+@pytest.mark.parametrize("apart", [8, 10, 15, 16, 20])
+def test_bad_values_at_equal_distances_do_not_look_like_a_field_with_only_bad_ones(tmp_path, monkeypatch, apart):
+    bad = range(4, 257, apart)
+    job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if values.get(INNER) in bad else ""), monkeypatch, inner=256).go()
+    assert (INNER, None) not in job.given
+
+
 @pytest.mark.parametrize("size", [12, 60, 120])
 def test_two_fields_that_hang_the_target_only_together_cost_no_more_with_more_values(tmp_path, monkeypatch, size):
     job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if len(values) == 2 else ""), monkeypatch, outer=size, inner=size).go()

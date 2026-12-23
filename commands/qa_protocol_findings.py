@@ -795,7 +795,7 @@ class SignalReport:
                 # A line of a file was written at some time between these two. Where that leaves open whether a case ran, it
                 # is not counted.
                 reasons.append("before_first_case" if at < began or since < ready else "at_end" if at >= closing else
-                               "after_stop" if at >= stopped else "counted")
+                               "after_stop" if at > stopped else "counted")
                 if more and number == middle:
                     # Too many to keep. They came between the first and the last ones, so between the two in the middle.
                     before = marks[middle - 1]
