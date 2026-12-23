@@ -40,7 +40,9 @@ not indexed until it is complete.
 The server looks every 15 seconds. After a new commit or an edited document it
 reads only the files that changed. A repository or document that you delete
 leaves the index too. PDF and Word files are not read, and `collection_status`
-counts what it leaves out. No build or header is needed to read C.
+counts what it leaves out. A file that takes longer than 20 seconds to read, or
+that has more than 20,000 parts, is left out and named there. No build or header is
+needed to read C.
 
 ## What agents see
 
@@ -87,7 +89,7 @@ Every link has `because`, which gives the reasons, and one of three levels in `c
 
 | Level | Meaning |
 |---|---|
-| `strong` | Two independent things agree, such as the name and a string. Or a text of at least 8 characters is the same, and nothing else there has it. |
+| `strong` | Two independent things agree, such as the name and a string. Or a text of at least 8 characters is the same, and nothing else there has it. Or a document names it and is in the same repository. |
 | `likely` | One thing says so, and nothing else fits as well. |
 | `possible` | Something else fits as well, or something speaks against it. Check it before you use it. |
 
@@ -99,8 +101,8 @@ They do not prove that a program was built from the commit in the index. If
 the two differ in age, names still match while lines and strings can differ.
 
 How well this works, measured on Redis (450,000 lines) without debug symbols:
-its program has 1,350 functions without a name. 272 of them got a likely source,
-and 260 of those were right. Another 248 have the right function among up to
+its program has 1,350 functions without a name. 274 of them got a likely source,
+and 262 of those were right. Another 245 have the right function among up to
 three possible ones. The other functions in that program kept their names, which
 helps. In a program without any names only functions with unusual strings or
 numbers get a likely source, about one in twelve on Redis, and 79 of 82 were right.
@@ -184,4 +186,7 @@ docker compose exec search python3 -m commands.program_search \
   files and 512 MiB of text.
 - To search old commits, or with a regular expression, use
   [source search](mcp-servers.md).
+- A string or a name that more than 30 records share gives no link.
+- Links take at most 4 seconds of a search. After that `links_incomplete` is true, and
+  the evidence of a hit still has its links.
 - A document that uses an ordinary word such as `save` as a name gives only a possible link.

@@ -390,7 +390,7 @@ class Links:
             reasons.append(f"{alike} records there have this name")
         elif self._programs[place][1] == "repository" and not near and self._by_name(name, ("source_function", "source_type", "source_macro", "source_variable"), place):
             return "possible", [*reasons, f"{self._programs[place][0]} has its own {name}"]
-        return ("possible" if alike > 3 else "strong" if near and alike == 1 else "likely"), reasons
+        return ("possible" if alike > 1 else "strong" if near else "likely"), reasons
 
     def _documents_of(self, number):
         program, _, record = self.record(number)

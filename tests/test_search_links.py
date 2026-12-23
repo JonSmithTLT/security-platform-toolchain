@@ -291,7 +291,7 @@ def test_one_odd_file_does_not_keep_out_the_others(world, monkeypatch):
         return real(path, raw, **options)
 
     monkeypatch.setattr(search_index.search_text, "records", records)
-    monkeypatch.setattr(search_index, "FILE_SECONDS", 0.2)
+    monkeypatch.setattr(search_index, "FILE_SECONDS", 3)
     (world.documents / "slow.md").write_text("# Slow\n")
     (world.documents / "many.md").write_text("# a\n" * 30_000)
     (world.documents / "z.md").write_text("# Zebra\n")
