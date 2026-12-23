@@ -18,6 +18,7 @@ from posixpath import basename
 from typing import NamedTuple
 
 from .config import require
+from .definitions import _failed
 from .research_routes import ROUTES, Reply, about, missing, whole
 from .responses import _CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _SOURCE, _TEXT, _object, _optional, _Validator
 
@@ -43,6 +44,8 @@ REFUSALS = frozenset({"CURSOR_STALE", "NAME_MISMATCH"})
 # The reasons for work that a later call can still do.
 LATER = frozenset({"time_budget", "lookup_budget", "bridge_gave_up", "backend_busy"})
 clock = time.monotonic
+# How many programs one session can have open.
+PROGRAMS = 4
 # The most that the rows of one page take as JSON. One row can be larger.
 PAGE_BYTES = 24 * 1024
 # After the bridge gave up on a route, the route rests until this long after that call started.
@@ -77,7 +80,7 @@ class Tool(NamedTuple):
     run: object
 
 
-# Later changes add the tools.
+# The session adds the tools of research_find.
 TOOLS = {}
 
 
@@ -99,10 +102,11 @@ def validate(name, arguments):
 def output_schema():
     """Return the one small schema advertised for every research tool. Each strict reply satisfies it.
 
-    A client gets a copy with every tool, so it holds only what a reader needs first.
+    A client gets a copy with every tool, so it holds only what a reader needs first. strict_schema() also
+    says which keys are always there.
     """
-    record = {"type": "object", "required": list(_KEYS), "properties": {"answer": _ANSWER}}
-    return deepcopy({"type": "object", "required": list(_TOP), "properties": {
+    record = {"type": "object", "properties": {"answer": _ANSWER}}
+    return deepcopy({"type": "object", "required": ["status", "records"], "properties": {
         "schema": {"const": "spt.tool-result/2"}, "status": {"enum": ["ok", "error"]},
         "records": {"type": "array", "items": record}}})
 
@@ -259,15 +263,18 @@ class Blocks:
             return row["address_space"] not in self.dropped
         return _within(row, self.ranges)
 
+    def loaded_at(self, address):
+        """Return how many loaded blocks have this address. More than one means that its space is not sure."""
+        return sum(start <= address <= end for start, end in self.ranges)
+
     def default_space(self, row):
         """True if the address of a data_items row surely lies in the default space.
 
         Upstream gives such a row its block, but drops the address space. A block that is not loaded can have
         its own space, and so can one of two loaded blocks that share an address.
         """
-        address = int(row["address"], 16)
         return (self.holds(row) and not _within(row, self.dropped_named.get(row["block"], ()))
-                and sum(start <= address <= end for start, end in self.ranges) == 1)
+                and self.loaded_at(int(row["address"], 16)) == 1)
 
 
 class Functions:
@@ -315,6 +322,8 @@ class Past:
 
 # An id or an address, and without a prefix perhaps a name such as add or dead.
 _PLACE = re.compile(r"(function:|0x)?([0-9a-f]{1,16})", re.IGNORECASE)
+# The id of an import. Its code is in another library.
+_IMPORT_ID = re.compile(r"function:EXTERNAL:[0-9a-f]{1,16}", re.IGNORECASE)
 # The ids of other kinds. string::append is a name.
 _OTHER_ID = re.compile(r"(global|string):[0-9a-f]{1,16}|data_type:/.*", re.IGNORECASE | re.DOTALL)
 
@@ -335,6 +344,8 @@ class Call:
         self.paging = paging
         self.touched = {}
         self.unknown = []
+        # The programs that attempt() gave up in this call.
+        self.failed = set()
 
     async def program(self, handle):
         """Return the label of one open program. The record then lists that program."""
@@ -344,6 +355,29 @@ class Call:
             await self.unmoved(program)
             self.touched[handle] = program
         return basename(program["program_path"])
+
+    async def attempt(self, handle, work, *arguments):
+        """Return what `await work(self, handle, *arguments)` gives for one of several programs, or None.
+
+        If a reply about this program cannot be used, `unknown` says so and the other programs still count.
+        This call then attempts nothing more in it, and the session checks every open program afterwards.
+        An error that leaves the session in doubt, such as a timeout, still ends the whole call.
+        """
+        label = await self.program(handle)
+        if handle in self.failed:
+            return None
+        try:
+            return await work(self, handle, *arguments)
+        except Exception as exc:
+            if not _failed(exc):
+                raise
+            # A list that is not whole can hold the reply that failed. all_rows() keeps it under a tuple.
+            kept = self.cache(handle)
+            for key in [key for key in kept if type(key) is tuple]:
+                del kept[key]
+            self.failed.add(handle)
+            self.miss("program", "upstream_error", program=label)
+            return None
 
     def cache(self, handle):
         """Return the dict in which the tools keep facts about one open program until it is closed.
@@ -497,7 +531,11 @@ class Call:
         Only the reader's own list is searched. Never send the text upstream, where add is also an address.
         """
         require(not _OTHER_ID.fullmatch(text), "INVALID_ARGUMENT")
-        label, functions = await self.program(handle), await self.functions(handle)
+        label = await self.program(handle)
+        if _IMPORT_ID.fullmatch(text):
+            self.miss("function", "external_library", subject=text, program=label)
+            return None, []
+        functions = await self.functions(handle)
         if functions is None:
             return None, []
         match = _PLACE.fullmatch(text)

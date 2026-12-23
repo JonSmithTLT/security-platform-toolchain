@@ -7,6 +7,7 @@ from posixpath import basename
 
 from . import definitions, diagnostics, rebatch, routes, saved, wire
 from . import research as research_tools
+from . import research_find
 from .config import ReaderError, require
 from .responses import response
 
@@ -19,6 +20,7 @@ _SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM
 _ITEM = {"INCONSISTENT_RESULT", "UNSUPPORTED_ADDRESS_SPACE", *research_tools.REFUSALS}
 # How long a research call waits for the call before it. A default tool waits as long as it takes.
 LOCK_SECONDS = 5
+research_tools.TOOLS.update(research_find.TOOLS)
 
 
 def _classify(exc):
@@ -163,7 +165,7 @@ class Reader:
         require(self.project in (None, repository), "OTHER_REPOSITORY")
         require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
                     for p in self.opened.values()), "DUPLICATE_NAME")
-        require(len(self.opened) < (4 if self.research else 2), "PROGRAM_LIMIT")
+        require(len(self.opened) < (research_tools.PROGRAMS if self.research else 2), "PROGRAM_LIMIT")
         await saved.visible(self.client, repository)
         await saved.revision(self.client, repository, path, revision)
         if self.project is None:
@@ -302,7 +304,9 @@ class Reader:
         return research_tools.response(tool, call, arguments, **found)
 
     async def _settled(self, call):
-        for program in call.touched.values():
+        # An answer can hide an error in one program's replies. As after any such error, every open program
+        # must then still match its saved revision.
+        for program in list((self.opened if call.failed else call.touched).values()):
             await self._confirm(program)
         await saved.verify_open(self.client, self.opened.values())
 

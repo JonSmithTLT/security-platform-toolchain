@@ -1,11 +1,11 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.8.0-dev.1",
-  "previous": "0.7.0-dev.1",
+  "candidate": "0.9.0-dev.1",
+  "previous": "0.8.0-dev.1",
   "change": "minor",
   "legacy_impact": "additive",
-  "reason": "Extends the option mcp --research, which stays off by default and experimental. With it the session also offers struct_layout with the same schema and replies as --with-data, allows four open programs, and starts Java with 2048 MB. It has no research tools of its own yet. The new option mcp --heap-mb sets the Java memory. The result schema stays spt.tool-result/2. Without these options, all tools keep their arguments and replies, and the limits stay as they were.",
+  "reason": "Adds the first three research tools to the option mcp --research, which stays off by default and experimental: program_info, find_function and at_address. struct_layout and the limits of that mode stay as they were. The result schema stays spt.tool-result/2. Without the option, all tools keep their arguments and replies.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
@@ -145,7 +145,10 @@
     "default": false,
     "enable": "mcp --research",
     "tools": [
-      "struct_layout"
+      "struct_layout",
+      "program_info",
+      "find_function",
+      "at_address"
     ],
     "open_programs": 4,
     "heap_mb": {
