@@ -2,8 +2,8 @@
 
 Use [wheel_profile.py](../../scripts/wheel_profile.py) to copy a selected set
 of already acquired wheels for an offline install. Each run makes one
-independent folder. The existing [carrier and Make commands](../../images/python-wheelhouse-py311/README.md)
-continue to deliver the full catalog.
+independent folder. The full [wheelhouse](../../images/python-wheelhouse-py312/README.md)
+holds CPython 3.12 wheels. They do not fit these profiles.
 
 | Profile | Source group | Example task and other inputs |
 |---|---|---|
@@ -49,14 +49,13 @@ verify_py="$bootstrap/env/bin/python"
 
 ## Assemble
 
-Set `PY311_ROOT` to the local `python-wheels/py311` directory with the
-[fetcher's layout](../../data-bundles/fetch/fetch-python-wheels.sh), or to
+Set `PY311_ROOT` to a folder that
+[fetch_wheel_inputs.py](../../scripts/fetch_wheel_inputs.py) made, or to
 a separate folder with just the selected group. For example, the reporting
 wheels go directly under `$PY311_ROOT/core-python/`. You may supply the whole
 pinned core group or just the six wheels for attrs, jsonschema,
 jsonschema-specifications, referencing, rpds-py and typing-extensions.
-Other groups are ignored. Avoid running the fetcher as a preparation step
-on a reviewed checkout because it regenerates locks.
+Other groups are ignored.
 
 Set `APPROVED_SUMS` to an independently approved copy of `SHA256SUMS`.
 Each line contains a lowercase SHA-256, two spaces and `group/filename.whl`.

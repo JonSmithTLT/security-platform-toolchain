@@ -63,7 +63,7 @@ def tool_entries() -> list[dict[str, str]]:
 
 def wheel_entries(data_dir: Path) -> list[dict[str, str]]:
     entries = []
-    req_dir = ROOT / "requirements" / "py311"
+    req_dir = ROOT / "requirements" / "py312"
     if not req_dir.exists():
         return entries
     for req in sorted(req_dir.glob("*.in")):
@@ -77,11 +77,11 @@ def wheel_entries(data_dir: Path) -> list[dict[str, str]]:
             }
         )
 
-    wheels_manifest = data_dir / "python-wheels" / "py311" / "manifest.json"
+    wheels_manifest = data_dir / "python-wheels" / "py312" / "wheelhouse-manifest.json"
     if wheels_manifest.exists():
         entries.append(
             {
-                "name": "python-wheelhouse-py311",
+                "name": "python-wheelhouse-py312",
                 "version": "manifest",
                 "source": wheels_manifest.as_posix(),
                 "spdx_license": "SEE-MANIFEST",
