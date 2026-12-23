@@ -810,9 +810,13 @@ os.kill(os.getpid(), 9)
     assert json.loads((tmp_path / "hb").read_text().splitlines()[-1])["error_code"] == "FUZZER_DIED" and bench.left() == []
 
 
-@pytest.mark.parametrize("place", ["job", "state"])
-def test_the_heartbeat_does_not_go_through_a_symlink_that_the_fuzzer_can_make(bench, tmp_path, place):
+@pytest.mark.parametrize("place", ["job", "state", "relative", "linked"])
+def test_the_heartbeat_does_not_go_through_a_symlink_that_the_fuzzer_can_make(bench, tmp_path, monkeypatch, place):
     (tmp_path / "users").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    way = {"relative": Path(), "linked": tmp_path / "link"}.get(place, tmp_path)
+    place = "job" if place == "job" else "state"
     (tmp_path / "state/logs").mkdir(parents=True)
     play = f'''
 import shutil
@@ -821,7 +825,7 @@ shutil.rmtree({str(tmp_path / place / "logs")!r}, ignore_errors=True)
 Path({str(tmp_path / place / "logs")!r}).symlink_to({str(tmp_path / "users")!r})
 os.kill(os.getpid(), 9)
 '''
-    assert bench.run(play, "--state-dir", str(tmp_path / "state"), "--heartbeat-file", str(tmp_path / place / "logs/hb")) == 1
+    assert bench.run(play, "--state-dir", str(way / "state"), "--heartbeat-file", str(way / place / "logs/hb")) == 1
     assert list((tmp_path / "users").iterdir()) == [] and bench.report()["error_code"] == "FUZZER_DIED"
 
 

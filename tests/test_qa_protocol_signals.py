@@ -380,6 +380,20 @@ def test_a_last_line_without_a_newline_has_the_time_when_it_was_read(docker, log
     assert found["since"] <= found["at"] <= before_stop
 
 
+def test_a_line_that_ends_with_the_next_one_keeps_its_time(docker, log_file, monkeypatch):
+    monkeypatch.setattr(qps, "FIRST_FILE_SECONDS", 3600)
+    log_file.before_start()
+    log_file.started()
+    log_file.put(b"\nfatal at the start")
+    log_file.ready()
+    log_file.put(b"\nfatal at the start\nfatal by a case")
+    log_file.look()
+    log_file.finish()
+    found = log_file.facts(docker.home / "marked.txt")
+    one, two = found["marks"]
+    assert one["since"] < found["ready_at"] == two["since"]
+
+
 def test_a_slow_look_does_not_hide_a_stop(docker, log_file, monkeypatch):
     monkeypatch.setattr(qps, "FIRST_FILE_SECONDS", 3600)
     monkeypatch.setattr(qps, "LOOK_SECONDS", 0.05)
@@ -618,6 +632,12 @@ def test_with_a_read_just_before_the_first_case_its_lines_are_found():
     report, _none = judged([signals_of(mark("assertion-failed", 10.6, 9.8, source="file"), ready=9.8)], times((10, 10, 1)), {1: ended(second=10.4)})
     end = an_end_finding()
     assert report.explain_ends("kv", [end]) == [] and [item["name"] for item in end["target_log_at_end"]] == ["assertion-failed"]
+
+
+def test_a_line_that_was_read_in_the_millisecond_of_the_stop_came_before_it():
+    report, _found = judged([signals_of(mark("lock-error", 60, 58, source="file"), mark("lock-error", 60.01, 60, source="file"))],
+                            ends={1: ended("session_ended", 63, by_itself=False, stop=60)})
+    assert report.lines == {"lock-error": {"counted": 1, "after_stop": 1}}
 
 
 def test_the_first_of_the_lines_too_many_to_keep_comes_before_the_last_kept_ones():

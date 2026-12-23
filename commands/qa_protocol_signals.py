@@ -164,10 +164,11 @@ class _Lines:
             self._keep_open(data, since, at)
             return
         block = self._open + whole
+        began = (self._open_since, self._open_at) if self._open else (since, at)
         self._open = b""
         self._keep_open(rest, since, at)
         if self._stamped or self._plan.can_match(block):
-            self._take(block.split(b"\n"), since, at, skip_to)
+            self._take(block.split(b"\n"), since, at, skip_to, began)
         else:
             self._before = block[-BEFORE_BYTES:]
 
@@ -177,7 +178,8 @@ class _Lines:
         # What is past the limit is not searched.
         self._open += data[:max(0, OPEN_LINE_BYTES - len(self._open))]
 
-    def _take(self, lines: list[bytes], since: str, at: str, skip_to: str) -> None:
+    def _take(self, lines: list[bytes], since: str, at: str, skip_to: str, began: tuple[str, str] | None = None) -> None:
+        """began: the times of the first line, when an earlier read had its begin. Some programs write the newline first."""
         if self._stamped:
             # The last time in the block, and lines only one by one when one of them can count.
             for line in reversed(lines):
@@ -189,8 +191,10 @@ class _Lines:
             if not self._plan.can_match(b"\n".join(lines)):
                 self._before = b"\n".join(lines[-20:])[-BEFORE_BYTES:]
                 return
-        for line in lines:
+        later = (since, at)
+        for number, line in enumerate(lines):
             text = line
+            since, at = began if began is not None and not number else later
             if self._stamped:
                 stamp = STAMP.match(line)
                 if stamp is None:
@@ -473,8 +477,10 @@ class Signals:
         source["busy"] = True
         lines, wait, read, first = _Lines(self.plan, "file", False, self._mark), FIRST_FILE_SECONDS, False, time.monotonic()
         while True:
-            asked = self._wake.wait(wait)
-            self._wake.clear()
+            self._wake.wait(wait)
+            asked = self._wake.is_set()
+            if asked:
+                self._wake.clear()
             over = self._over.is_set()
             began, at = time.monotonic(), now()
             try:
