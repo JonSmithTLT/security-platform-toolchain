@@ -16,7 +16,7 @@ DESCRIPTION = (
     "A query list tries several spellings at once; matched names the hits per row. "
     "Disambiguate names by path. For more rows, repeat the same arguments with "
     "page.next_cursor until null. Stop on error or repeated pages. Cite commit, path, blob "
-    "and line. Matches alone cannot establish calls, runtime behavior or test coverage."
+    "and line, and submodule when a row has it. Matches alone cannot establish calls, runtime behavior or test coverage."
 )
 BUSY = {"code": "SEARCH_BUSY", "message": "Finish the current search before sending another."}
 NULL = {"type": "null"}
@@ -54,9 +54,14 @@ def output_schema(repository, commit):
         entries=entry, searched=entry, bytes=_count(source_git.MAX_BYTES),
         skipped=_object(symlink=entry, gitlink=entry, path_encoding=entry, binary=entry, non_utf8=entry),
         graph={"const": "not_used"}, complete={"type": "boolean"})
+    # Only a project with submodules adds these. The commit is the one that the project pins.
+    pinned = {"type": "string", "pattern": r"^[0-9a-f]{%d}(?![\s\S])" % len(commit)}
+    coverage["properties"]["submodules"] = {
+        "type": "array", "minItems": 1, "items": _object(path=PATH, commit=pinned, searched={"type": "boolean"})}
     record = _object(**source, path=PATH, line=_count(source_git.MAX_BLOB, 1),
                      blob={"type": "string", "pattern": r"^[0-9a-f]{%d}(?![\s\S])" % len(commit)},
                      text={"type": "string", "maxLength": source_search.MAX_LINE})
+    record["properties"]["submodule"] = _object(path=PATH, commit=pinned)
     # Only a query list adds `matched`, and only a set flag is echoed. Both stay optional.
     record["properties"]["matched"] = {"type": "array", "items": {"type": "string"}, "minItems": 1}
     maximum = source_search.MAX_MATCHES
@@ -90,7 +95,7 @@ def selection(argv):
     args = parser.parse_args(argv)
     # Reuse the reader's exact ID rules without starting a scan of the whole tree.
     source_search._request(args.repo, args.repository, args.commit, ".", None, 1)
-    args.repo = source_git._object_store(args.repo).parent.parent
+    args.repo = source_git.open_store(args.repo).root
     return args
 
 

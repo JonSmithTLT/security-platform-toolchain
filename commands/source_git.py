@@ -10,7 +10,9 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
+from itertools import groupby
 from pathlib import Path
+from typing import NamedTuple
 
 
 MAX_ENTRIES = 20_000
@@ -18,6 +20,8 @@ MAX_TREE = 4 * 1024 * 1024
 MAX_BLOB = 4 * 1024 * 1024
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PATH = 1024
+# Longest path that a .git file or a file beside it can hold.
+MAX_LINK = 8 * 1024
 SECONDS = 15
 # Heap and private writable memory for one regex run of Git. Pack and index
 # files are mapped read-only, so they do not count, whatever the repository size.
@@ -146,30 +150,134 @@ def _regex(directory, env, args, maximum, deadline):
     return status, data
 
 
-def _object_store(repo):
+class Store(NamedTuple):
+    """Where the objects of one repository are. `root` is None when only its Git directory is used."""
+    root: Path | None
+    git: Path
+    objects: Path
+
+
+class Source(NamedTuple):
+    """One commit to search. `path` is where its tree sits in the selected tree, empty for that tree itself."""
+    store: Store
+    commit: str
+    path: str
+
+
+def _line(path):
+    """Read one path that Git keeps in a small file."""
+    with path.open("rb") as stream:
+        data = stream.read(MAX_LINK + 1)
+    check(len(data) <= MAX_LINK, "REPOSITORY_UNAVAILABLE")
+    return os.fsdecode(data.rstrip(b"\r\n"))
+
+
+def _config(directory, args, deadline):
+    """Return the NUL-separated values that `git config` finds, without includes. Nothing found gives none."""
+    env = dict(PATH=os.defpath, HOME=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_DIR=os.devnull)
+    status, data, _ = _run(directory, env, ["config", "--no-includes", "-z", *args], MAX_BLOB, deadline)
+    return data.getvalue().split(b"\0")[:-1] if status == 0 else []
+
+
+def _git_directory(root, deadline):
+    """Find the Git directory of a checkout, which can be the folder .git or the place that a .git file names.
+
+    A .git file could name any repository on this machine. So follow one only if
+    that repository names this checkout too, as Git records it for a linked
+    worktree and for a submodule.
+    """
+    link = root / ".git"
+    check(not link.is_symlink(), "REPOSITORY_UNAVAILABLE")
+    if link.is_dir():
+        return link
+    label, _, place = _line(link).partition(": ")
+    check(label == "gitdir" and place, "REPOSITORY_UNAVAILABLE")
+    place = (root / place).resolve(strict=True)
+    if (place / "commondir").exists():
+        shared = (place / _line(place / "commondir")).resolve(strict=True)
+        check(place.parent == shared / "worktrees"
+              and (place / _line(place / "gitdir")).resolve(strict=True) == link, "REPOSITORY_UNAVAILABLE")
+        return shared
+    for name in ("config.worktree", "config"):
+        if (place / name).is_file():
+            for value in _config(place, ["--file", name, "--get", "core.worktree"], deadline):
+                check((place / os.fsdecode(value)).resolve(strict=True) == root, "REPOSITORY_UNAVAILABLE")
+                return place
+    raise SourceError("REPOSITORY_UNAVAILABLE")
+
+
+def _store(root, git):
+    """Accept only a Git directory that holds its own objects. Never borrow those of another repository."""
+    objects = git / "objects"
+    check(objects.is_dir() and objects.resolve(strict=True) == objects
+          and not (objects / "info").is_symlink()
+          and not os.path.lexists(objects / "info" / "alternates"), "REPOSITORY_UNAVAILABLE")
+    return Store(root, git, objects)
+
+
+def open_store(repo, deadline=None):
+    """Check the root of a local checkout and return where its objects are."""
+    if isinstance(repo, Store):
+        return repo
+    deadline = time.monotonic() + SECONDS if deadline is None else deadline
     try:
         root = Path(repo).resolve(strict=True)
-        objects = root / ".git" / "objects"
-        # A self-contained checkout is required. Never resolve a linked worktree
-        # or borrow objects from another repository on the receiver.
-        check(not Path("/tmp").resolve().is_relative_to(root)
-              and objects.is_dir() and objects.resolve(strict=True) == objects
-              and not (objects / "info").is_symlink()
-              and not os.path.lexists(objects / "info" / "alternates"), "REPOSITORY_UNAVAILABLE")
-        return objects
+        check(not Path("/tmp").resolve().is_relative_to(root), "REPOSITORY_UNAVAILABLE")
+        return _store(root, _git_directory(root, deadline))
     except (OSError, RuntimeError, ValueError) as exc:
+        if isinstance(exc, SourceError):
+            raise
         raise SourceError("REPOSITORY_UNAVAILABLE") from exc
 
 
-def _manifest(listing, scope, coverage):
+def _submodule_stores(source, path, deadline):
+    """Yield the places that can hold the objects of the submodule at `path`: its checkout, then the Git directory
+    that Git keeps for it in the repository around it. A new linked worktree has only the second."""
+    store = source.store
+    if store.root is not None:
+        try:
+            root = store.root / path
+            # Never leave the selected checkout through a link.
+            if root.resolve(strict=True) == root:
+                yield open_store(root, deadline)
+        except (OSError, RuntimeError, ValueError) as exc:
+            if str(exc) == "SEARCH_TIMEOUT":
+                raise
+    with _view(store, source.commit, deadline) as (directory, env):
+        status, data, _ = _run(directory, env, [
+            "config", "--no-includes", "-z", f"--blob={source.commit}:.gitmodules",
+            "--get-regexp", r"^submodule\..*\.path$"], MAX_BLOB, deadline)
+    for item in data.getvalue().split(b"\0")[:-1] if status == 0 else []:
+        key, _, value = item.partition(b"\n")
+        name = os.fsdecode(key[len(b"submodule."):-len(b".path")])
+        if value != path.encode() or any(part in ("", ".", "..") for part in name.split("/")):
+            continue
+        try:
+            git = store.git / "modules" / name
+            if git.resolve(strict=True) == git:
+                yield _store(None, git)
+        except (OSError, RuntimeError, ValueError):
+            continue
+
+
+def _follow(source, path, commit, deadline):
+    """Return the submodule at `path` at the commit that the tree pins, or None if its objects are not here."""
+    for store in _submodule_stores(source, path, deadline):
+        inner = Source(store, commit, f"{source.path}/{path}" if source.path else path)
+        try:
+            with _view(store, commit, deadline):
+                return inner
+        except SourceError as exc:
+            if str(exc) != "COMMIT_UNAVAILABLE":
+                raise
+    return None
+
+
+def _entries(listing, scope):
     """Parse only NUL-terminated names. No escaping or pathspec interpretation."""
-    files = []
-    skipped = coverage["skipped"]
     entries = listing.split(b"\0")
     check(entries.pop() == b"")
-    check(len(entries) <= MAX_ENTRIES, "SEARCH_LIMIT")
-    check(entries or scope is None, "PATH_NOT_FOUND")
-    coverage["entries"] = len(entries)
     previous = b""
     for entry in entries:
         header, raw = entry.split(b"\t", 1)
@@ -177,11 +285,66 @@ def _manifest(listing, scope, coverage):
         check(raw > previous and all(p not in (b"", b".", b"..") for p in raw.split(b"/")))
         check(scope is None or raw == scope or raw.startswith(scope + b"/"))
         previous = raw
+        yield mode, kind, oid, size, raw
+
+
+def _link_above(source, scope, deadline):
+    """Return (path, commit) of the submodule that holds `scope`, or None."""
+    parts = scope.split(b"/")
+    parents = [b"/".join(parts[:end]) for end in range(1, len(parts))]
+    if not parents:
+        return None
+    with _view(source.store, source.commit, deadline) as (directory, env):
+        listing = _git(directory, env, ["ls-tree", "-z", "--full-tree", source.commit, "--", *parents],
+                       MAX_TREE, deadline).getvalue()
+    for entry in listing.split(b"\0")[:-1]:
+        header, raw = entry.split(b"\t", 1)
+        mode, _, oid = header.split()
+        if mode == b"160000" and raw in parents:
+            return raw, oid
+    return None
+
+
+def _manifest(source, scope, coverage, deadline):
+    """List the regular files of one commit and of its submodules as (source, path, blob ID, size)."""
+    with _view(source.store, source.commit, deadline) as (directory, env):
+        args = ["ls-tree", "-r", "-l", "-z", "--full-tree", source.commit, "--", *[scope] * (scope is not None)]
+        listing = _git(directory, env, args, MAX_TREE, deadline).getvalue()
+    files = []
+    skipped = coverage["skipped"]
+
+    def follow(raw, oid, inside):
+        """Add the files of a submodule. Without its objects, count it as skipped, or stop if it was asked for."""
+        try:
+            path, commit = raw.decode("utf-8"), oid.decode("ascii")
+        except UnicodeDecodeError:
+            path = None
+        inner = _follow(source, path, commit, deadline) if path is not None else None
+        check(inner is not None or scope is None or not (scope + b"/").startswith(raw + b"/"), "SUBMODULE_UNAVAILABLE")
+        if path is not None:
+            where = f"{source.path}/{path}" if source.path else path
+            check(len(where.encode()) <= MAX_PATH, "SEARCH_LIMIT")
+            coverage.setdefault("submodules", []).append(dict(path=where, commit=commit, searched=inner is not None))
+        if inner is None:
+            skipped["gitlink"] += 1
+            coverage["entries"] += 1
+        else:
+            files.extend(_manifest(inner, inside, coverage, deadline))
+
+    if not listing and scope is not None:
+        link = _link_above(source, scope, deadline)
+        check(link is not None, "PATH_NOT_FOUND")
+        follow(*link, scope[len(link[0]) + 1:])
+        return files
+    check(listing.count(b"\0") + coverage["entries"] <= MAX_ENTRIES, "SEARCH_LIMIT")
+    for mode, kind, oid, size, raw in _entries(listing, scope):
+        if mode == b"160000":
+            follow(raw, oid, None)
+            continue
+        coverage["entries"] += 1
+        check(coverage["entries"] <= MAX_ENTRIES, "SEARCH_LIMIT")
         if mode == b"120000":
             skipped["symlink"] += 1
-            continue
-        if mode == b"160000":
-            skipped["gitlink"] += 1
             continue
         check(mode in (b"100644", b"100755") and kind == b"blob" and size.isdigit())
         try:
@@ -189,10 +352,11 @@ def _manifest(listing, scope, coverage):
         except UnicodeDecodeError:
             skipped["path_encoding"] += 1
             continue
+        path = f"{source.path}/{path}" if source.path else path
         count = int(size)
         coverage["bytes"] += count
-        check(len(raw) <= MAX_PATH and count <= MAX_BLOB and coverage["bytes"] <= MAX_BYTES, "SEARCH_LIMIT")
-        files.append((path, oid, count))
+        check(len(path.encode()) <= MAX_PATH and count <= MAX_BLOB and coverage["bytes"] <= MAX_BYTES, "SEARCH_LIMIT")
+        files.append((source, path, oid, count))
     return files
 
 
@@ -201,7 +365,7 @@ def _batch(directory, env, files, deadline):
     # contains only object IDs, lives in private scratch and is never a result.
     with tempfile.TemporaryFile(dir=directory) as requests:
         maximum = 0
-        for _, oid, size in files:
+        for _, _, oid, size in files:
             requests.write(oid + b"\n")
             maximum += size + 128
         requests.seek(0)
@@ -211,7 +375,7 @@ def _batch(directory, env, files, deadline):
 @contextmanager
 def _view(repo, commit, deadline):
     """Give a private Git directory and environment for one verified commit."""
-    objects = _object_store(repo)
+    objects = open_store(repo, deadline).objects
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="spt-source-") as scratch:
         # Use only the trusted local object store. This empty Git view has no
         # remote, replace refs, checkout, index, user hooks or repository config.
@@ -291,25 +455,26 @@ def grep(repo, commit, blobs, patterns, deadline, *, maximum, ignore_case=False,
 
 
 def blobs(repo, commit, path, coverage, deadline):
-    """Yield verified UTF-8 Git paths, blob IDs and raw contents in Git tree order."""
-    with _view(repo, commit, deadline) as (directory, env):
-        algorithm = "sha1" if len(commit) == 40 else "sha256"
-        args = ["ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--"]
-        if path is not None:
-            args.append(path)
-        tree = _git(directory, env, args, MAX_TREE, deadline)
-        files = _manifest(tree.getvalue(), path, coverage)
-        if not files:
-            return
-        stream = _batch(directory, env, files, deadline)
-        for name, oid, size in files:
-            remaining(deadline)
-            text_size = str(size).encode("ascii")
-            check(stream.readline(128) == oid + b" blob " + text_size + b"\n")
-            raw = stream.read(size)
-            check(len(raw) == size and stream.read(1) == b"\n")
-            digest = hashlib.new(algorithm, b"blob " + text_size + b"\0", usedforsecurity=False)
-            digest.update(raw)
-            check(digest.hexdigest().encode("ascii") == oid)
-            yield name, oid.decode("ascii"), raw
-        check(stream.read(1) == b"")
+    """Yield each source, verified UTF-8 path, blob ID and raw content in Git tree order.
+
+    The files of a submodule come at the place of its link in the tree.
+    """
+    source = Source(open_store(repo, deadline), commit, "")
+    listed = _manifest(source, path, coverage, deadline)
+    # One batch reads neighbours of one repository, after every tree and size limit has passed.
+    for source, group in groupby(listed, key=lambda item: item[0]):
+        files = list(group)
+        algorithm = "sha1" if len(source.commit) == 40 else "sha256"
+        with _view(source.store, source.commit, deadline) as (directory, env):
+            stream = _batch(directory, env, files, deadline)
+            for _, name, oid, size in files:
+                remaining(deadline)
+                text_size = str(size).encode("ascii")
+                check(stream.readline(128) == oid + b" blob " + text_size + b"\n")
+                raw = stream.read(size)
+                check(len(raw) == size and stream.read(1) == b"\n")
+                digest = hashlib.new(algorithm, b"blob " + text_size + b"\0", usedforsecurity=False)
+                digest.update(raw)
+                check(digest.hexdigest().encode("ascii") == oid)
+                yield source, name, oid.decode("ascii"), raw
+            check(stream.read(1) == b"")
