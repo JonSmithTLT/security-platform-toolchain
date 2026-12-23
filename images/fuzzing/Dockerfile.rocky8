@@ -12,7 +12,7 @@ FROM scratch AS site-repos
 # Application files, with modes normalized once (minimal Rocky 8.10 omits findutils).
 FROM docker.io/library/rockylinux:8.10@sha256:d4eb7e54a7d6ca9b6409975c94fea6f03b351f9da7806808601f548b2a881d5b AS app
 COPY common/emit-artifact-manifest.py /opt/spt/common/
-COPY commands/qa_native.py commands/qa_tools.py /opt/spt/commands/
+COPY commands/crash_report.py commands/qa_native.py commands/qa_tools.py /opt/spt/commands/
 COPY examples/qa/native/ /opt/spt/examples/qa/native/
 RUN /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*") if not p.is_symlink()]'
 

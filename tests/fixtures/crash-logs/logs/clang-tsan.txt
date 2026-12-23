@@ -1,0 +1,108 @@
+>>> race-fast-slow
+==================
+WARNING: ThreadSanitizer: data race (pid=729)
+  Write of size 4 at 0x000001899830 by thread T2:
+    #0 add_slow() /src/app/bugs.cc:89:61 (clang_tsan+0x4baed3) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 slow(void*) /src/app/bugs.cc:92:25 (clang_tsan+0x4baf61) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Previous write of size 4 at 0x000001899830 by thread T1:
+    #0 add_fast() /src/app/bugs.cc:88:60 (clang_tsan+0x4bae93) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 fast(void*) /src/app/bugs.cc:91:25 (clang_tsan+0x4baf41) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Location is global 'counter' of size 4 at 0x000001899830 (clang_tsan+0x1899830)
+
+  Thread T2 (tid=732, running) created by main thread at:
+    #0 pthread_create <null> (clang_tsan+0x434e0a) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:97:3 (clang_tsan+0x4bafec) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:147:26 (clang_tsan+0x4bbb97) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Thread T1 (tid=731, finished) created by main thread at:
+    #0 pthread_create <null> (clang_tsan+0x434e0a) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:96:3 (clang_tsan+0x4bafcd) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:147:26 (clang_tsan+0x4bbb97) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+SUMMARY: ThreadSanitizer: data race /src/app/bugs.cc:89:61 in add_slow()
+>>> race-slow-fast
+==================
+WARNING: ThreadSanitizer: data race (pid=748)
+  Write of size 4 at 0x000001899830 by thread T2:
+    #0 add_fast() /src/app/bugs.cc:88:60 (clang_tsan+0x4bae93) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 fast(void*) /src/app/bugs.cc:91:25 (clang_tsan+0x4baf41) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Previous write of size 4 at 0x000001899830 by thread T1:
+    #0 add_slow() /src/app/bugs.cc:89:61 (clang_tsan+0x4baed3) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 slow(void*) /src/app/bugs.cc:92:25 (clang_tsan+0x4baf61) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Location is global 'counter' of size 4 at 0x000001899830 (clang_tsan+0x1899830)
+
+  Thread T2 (tid=751, running) created by main thread at:
+    #0 pthread_create <null> (clang_tsan+0x434e0a) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:97:3 (clang_tsan+0x4bafec) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:148:26 (clang_tsan+0x4bbbd5) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Thread T1 (tid=750, finished) created by main thread at:
+    #0 pthread_create <null> (clang_tsan+0x434e0a) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:96:3 (clang_tsan+0x4bafcd) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:148:26 (clang_tsan+0x4bbbd5) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+SUMMARY: ThreadSanitizer: data race /src/app/bugs.cc:88:60 in add_fast()
+>>> race-other
+==================
+WARNING: ThreadSanitizer: data race (pid=767)
+  Write of size 4 at 0x000001899834 by thread T2:
+    #0 add_other() /src/app/bugs.cc:90:67 (clang_tsan+0x4baf13) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 other(void*) /src/app/bugs.cc:93:26 (clang_tsan+0x4baf81) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Previous write of size 4 at 0x000001899834 by thread T1:
+    #0 add_other() /src/app/bugs.cc:90:67 (clang_tsan+0x4baf13) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 other(void*) /src/app/bugs.cc:93:26 (clang_tsan+0x4baf81) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Location is global 'other_counter' of size 4 at 0x000001899834 (clang_tsan+0x1899834)
+
+  Thread T2 (tid=770, running) created by main thread at:
+    #0 pthread_create <null> (clang_tsan+0x434e0a) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:97:3 (clang_tsan+0x4bafec) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:149:22 (clang_tsan+0x4bbc13) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+  Thread T1 (tid=769, finished) created by main thread at:
+    #0 pthread_create <null> (clang_tsan+0x434e0a) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:96:3 (clang_tsan+0x4bafcd) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:149:22 (clang_tsan+0x4bbc13) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+SUMMARY: ThreadSanitizer: data race /src/app/bugs.cc:90:67 in add_other()
+>>> lock-order
+==================
+WARNING: ThreadSanitizer: lock-order-inversion (potential deadlock) (pid=784)
+  Cycle in lock order graph: M0 (0x000001899838) => M1 (0x000001899860) => M0
+
+  Mutex M1 acquired here while holding mutex M0 in main thread:
+    #0 pthread_mutex_lock <null> (clang_tsan+0x436aa7) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 lock_left_right() /src/app/bugs.cc:102:56 (clang_tsan+0x4bb060) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:150:22 (clang_tsan+0x4bbc47) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+    Hint: use TSAN_OPTIONS=second_deadlock_stack=1 to get more informative warning message
+
+  Mutex M0 acquired here while holding mutex M1 in main thread:
+    #0 pthread_mutex_lock <null> (clang_tsan+0x436aa7) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 lock_right_left() /src/app/bugs.cc:103:57 (clang_tsan+0x4bb0a0) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:150:41 (clang_tsan+0x4bbc4c) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+SUMMARY: ThreadSanitizer: lock-order-inversion (potential deadlock) (/src/bin/clang_tsan+0x436aa7) (BuildId: d29c20307803ea112091095f55172bed3406cd95) in pthread_mutex_lock
+>>> lock-order-turned
+==================
+WARNING: ThreadSanitizer: lock-order-inversion (potential deadlock) (pid=798)
+  Cycle in lock order graph: M0 (0x000001899860) => M1 (0x000001899838) => M0
+
+  Mutex M1 acquired here while holding mutex M0 in main thread:
+    #0 pthread_mutex_lock <null> (clang_tsan+0x436aa7) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 lock_right_left() /src/app/bugs.cc:103:57 (clang_tsan+0x4bb0a0) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:151:29 (clang_tsan+0x4bbc80) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+    Hint: use TSAN_OPTIONS=second_deadlock_stack=1 to get more informative warning message
+
+  Mutex M0 acquired here while holding mutex M1 in main thread:
+    #0 pthread_mutex_lock <null> (clang_tsan+0x436aa7) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #1 lock_left_right() /src/app/bugs.cc:102:56 (clang_tsan+0x4bb060) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+    #2 main /src/app/bugs.cc:151:48 (clang_tsan+0x4bbc85) (BuildId: d29c20307803ea112091095f55172bed3406cd95)
+
+SUMMARY: ThreadSanitizer: lock-order-inversion (potential deadlock) (/src/bin/clang_tsan+0x436aa7) (BuildId: d29c20307803ea112091095f55172bed3406cd95) in pthread_mutex_lock

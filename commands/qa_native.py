@@ -72,6 +72,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     triage.add_argument("--log", type=Path, required=True, help="Saved sanitizer or Valgrind crash log")
     triage.add_argument("--binary", type=Path, default=None, help="Optional binary for reproduction check")
     triage.add_argument("--input", dest="crash_input", type=Path, default=None, help="Optional input for reproduction")
+    triage.add_argument(
+        "--campaign", type=Path, default=None, help="Output directory of the fuzz job that found --input, to name it"
+    )
     triage.add_argument("--repro-timeout", type=int, default=15)
     triage.add_argument("--require-repro", action="store_true", help="Fail unless reproduction succeeds")
     triage.add_argument("--no-gdb", action="store_true", help="Do not run a reproduced crash again under gdb")
@@ -256,6 +259,8 @@ def _run_job(args: argparse.Namespace) -> int:
                         log_in,
                         binary_path=binary,
                         crash_input_path=crash_in,
+                        campaign_dir=_resolve_input_path(args.campaign, workspace),
+                        job_id=args.job_id,
                         repro_timeout=args.repro_timeout,
                         require_repro=args.require_repro,
                         gdb_backtrace=not args.no_gdb,

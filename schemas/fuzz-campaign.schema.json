@@ -7,10 +7,13 @@
   "additionalProperties": true,
   "properties": {
     "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "job_id": { "type": "string" },
+    "started_at": { "type": "string", "format": "date-time" },
     "engine": { "type": "string", "enum": ["afl", "libfuzzer", "honggfuzz"] },
     "engine_status": { "type": "string", "enum": ["first-class", "experimental"] },
     "target": { "type": "string", "minLength": 1 },
     "target_sha256": { "type": "string" },
+    "target_build_id": { "type": "string", "description": "The GNU build ID of the target, or empty if it has none." },
     "harness": { "type": "string" },
     "compiler": { "type": "string" },
     "instrumentation": { "type": "string" },

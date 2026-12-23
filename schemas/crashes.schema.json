@@ -19,6 +19,7 @@
           "sha256": { "type": "string", "minLength": 1 },
           "engine": { "type": "string" },
           "kind": { "type": "string", "enum": ["crash", "hang", "failure", "unknown"] },
+          "file_time": { "type": "string", "format": "date-time", "description": "When the engine wrote the crash file. Not when the bug was found first." },
           "replay_command": { "type": "string" }
         }
       }

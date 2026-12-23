@@ -1,0 +1,76 @@
+>>> need-name
+names_gcc: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==240==ERROR: AddressSanitizer: ABRT on unknown address 0x03e8000000f0 (pc 0x7634d8a4756f bp 0x7634d8baa358 sp 0x7ffcdb5d1f40 T0)
+    #0 0x7634d8a4756e in __GI_raise ../sysdeps/unix/sysv/linux/internal-signals.h:84
+    #1 0x7634d8a31ee4 in __GI_abort abort.c:79
+    #2 0x7634d8a31db8 in __assert_fail_base.cold.0 (/lib64/libc.so.6+0x21db8)
+    #3 0x7634d8a3fc65 in __assert_fail (/lib64/libc.so.6+0x2fc65)
+    #4 0x4050b2 in need(int) /src/app/names.cc:56
+    #5 0x4050d6 in need_name() /src/app/names.cc:57
+    #6 0x40723d in main /src/app/names.cc:97
+    #7 0x7634d8a335c4 in __libc_start_main (/lib64/libc.so.6+0x235c4)
+    #8 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT ../sysdeps/unix/sysv/linux/internal-signals.h:84 in __GI_raise
+>>> need-size
+names_gcc: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==253==ERROR: AddressSanitizer: ABRT on unknown address 0x03e8000000fd (pc 0x7c699296756f bp 0x7c6992aca358 sp 0x7ffeaae5b2a0 T0)
+    #0 0x7c699296756e in __GI_raise ../sysdeps/unix/sysv/linux/internal-signals.h:84
+    #1 0x7c6992951ee4 in __GI_abort abort.c:79
+    #2 0x7c6992951db8 in __assert_fail_base.cold.0 (/lib64/libc.so.6+0x21db8)
+    #3 0x7c699295fc65 in __assert_fail (/lib64/libc.so.6+0x2fc65)
+    #4 0x4050b2 in need(int) /src/app/names.cc:56
+    #5 0x4050f3 in need_size() /src/app/names.cc:58
+    #6 0x407244 in main /src/app/names.cc:98
+    #7 0x7c69929535c4 in __libc_start_main (/lib64/libc.so.6+0x235c4)
+    #8 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT ../sysdeps/unix/sysv/linux/internal-signals.h:84 in __GI_raise
+>>> in-thread
+names_gcc: names.cc:56: void need(int): Assertion `ok && "need"' failed.
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==267==ERROR: AddressSanitizer: ABRT on unknown address 0x03e80000010b (pc 0x741ae5b2f56f bp 0x741ae5c92358 sp 0x741ae7bc1b70 T1)
+    #0 0x741ae5b2f56e in __GI_raise ../sysdeps/unix/sysv/linux/internal-signals.h:84
+    #1 0x741ae5b19ee4 in __GI_abort abort.c:79
+    #2 0x741ae5b19db8 in __assert_fail_base.cold.0 (/lib64/libc.so.6+0x21db8)
+    #3 0x741ae5b27c65 in __assert_fail (/lib64/libc.so.6+0x2fc65)
+    #4 0x4050b2 in need(int) /src/app/names.cc:56
+    #5 0x4050c5 in operator() /src/app/names.cc:59
+    #6 0x4050c5 in __invoke_impl<void, in_thread()::<lambda()> > /usr/include/c++/8/bits/invoke.h:60
+    #7 0x4050c5 in __invoke<in_thread()::<lambda()> > /usr/include/c++/8/bits/invoke.h:95
+    #8 0x4050c5 in _M_invoke<0> /usr/include/c++/8/thread:244
+    #9 0x4050c5 in operator() /usr/include/c++/8/thread:253
+    #10 0x4050c5 in _M_run /usr/include/c++/8/thread:196
+    #11 0x741ae652ab22  (/lib64/libstdc++.so.6+0xc2b22)
+    #12 0x741ae68051c9 in start_thread pthread_create.c:479
+    #13 0x741ae5bf67d2 in __GI___clone (/lib64/libc.so.6+0xfe7d2)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT ../sysdeps/unix/sysv/linux/internal-signals.h:84 in __GI_raise
+>>> sort-keys
+=================================================================
+==281==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000402160 bp 0x7ffd92f76e40 sp 0x7ffd92f76e30
+READ of size 4 at 0x602000000018 thread T0
+    #0 0x40215f in by_key(void const*, void const*) /src/app/names.cc:54
+    #1 0x78e7c62792b0 in msort_with_tmp.part.1 (/lib64/libc.so.6+0x3b2b0)
+    #2 0x78e7c62790a0 in msort_with_tmp.part.1 (/lib64/libc.so.6+0x3b0a0)
+    #3 0x78e7c62794bb in __GI___qsort_r qsort.c:202
+    #4 0x404fd8 in sort_keys() /src/app/names.cc:55
+    #5 0x4071f2 in main /src/app/names.cc:96
+    #6 0x78e7c62615c4 in __libc_start_main (/lib64/libc.so.6+0x235c4)
+    #7 0x401c8d in _start (/src/bin/names_gcc+0x401c8d)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x78e7c72549a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x402132 in by_key(void const*, void const*) /src/app/names.cc:54
+    #2 0x78e7c62792b0 in msort_with_tmp.part.1 (/lib64/libc.so.6+0x3b2b0)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/names.cc:54 in by_key(void const*, void const*)

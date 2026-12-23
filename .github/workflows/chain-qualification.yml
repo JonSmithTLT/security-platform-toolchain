@@ -11,6 +11,7 @@ on:
       - .github/ci/requirements.txt
       - .dockerignore
       - catalog/file-jobs.json
+      - commands/crash_report.py
       - commands/file_jobs/**
       - commands/native_ci.py
       - commands/native_tools.py

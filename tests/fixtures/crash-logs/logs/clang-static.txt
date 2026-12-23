@@ -1,0 +1,88 @@
+>>> load-noexcept
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  load
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==611==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000263 (pc 0x76f45db1b52f bp 0x76f45de9e7c0 sp 0x7ffcecc16a70 T0)
+    #0 0x76f45db1b52f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x76f45daeee64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004009cf in __gnu_cxx::__verbose_terminate_handler() (.cold) vterminate.o
+    #3 0x0000004ed44b in __cxxabiv1::__terminate(void (*)()) (/src/bin/clang_static+0x4ed44b) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #4 0x000000400959 in std::terminate() (/src/bin/clang_static+0x400959) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #5 0x0000004ebdbd in __clang_call_terminate (/src/bin/clang_static+0x4ebdbd) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #6 0x0000004eab9f in load_noexcept() /src/app/bugs.cc:69:36
+    #7 0x0000004eba05 in main /src/app/bugs.cc:140:25
+    #8 0x76f45db077e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #9 0x000000401d5d in _start (/src/bin/clang_static+0x401d5d) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+
+>>> save-noexcept
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  save
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==624==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000270 (pc 0x7aadb39ec52f bp 0x7aadb3d6f7c0 sp 0x7ffd30fd9e90 T0)
+    #0 0x7aadb39ec52f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x7aadb39bfe64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004009cf in __gnu_cxx::__verbose_terminate_handler() (.cold) vterminate.o
+    #3 0x0000004ed44b in __cxxabiv1::__terminate(void (*)()) (/src/bin/clang_static+0x4ed44b) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #4 0x000000400959 in std::terminate() (/src/bin/clang_static+0x400959) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #5 0x0000004ebdbd in __clang_call_terminate (/src/bin/clang_static+0x4ebdbd) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #6 0x0000004eabbf in save_noexcept() /src/app/bugs.cc:70:36
+    #7 0x0000004eba0f in main /src/app/bugs.cc:141:25
+    #8 0x7aadb39d87e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #9 0x000000401d5d in _start (/src/bin/clang_static+0x401d5d) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+
+>>> fail-load
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  load
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==637==ERROR: AddressSanitizer: ABRT on unknown address 0x03e80000027d (pc 0x7351a645652f bp 0x7351a67d97c0 sp 0x7ffca778af60 T0)
+    #0 0x7351a645652f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x7351a6429e64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004009cf in __gnu_cxx::__verbose_terminate_handler() (.cold) vterminate.o
+    #3 0x0000004ed44b in __cxxabiv1::__terminate(void (*)()) (/src/bin/clang_static+0x4ed44b) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #4 0x000000400959 in std::terminate() (/src/bin/clang_static+0x400959) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #5 0x0000004ed5e6 in __cxa_throw (/src/bin/clang_static+0x4ed5e6) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #6 0x0000004eab17 in fail_load() /src/app/bugs.cc:67:23
+    #7 0x0000004eb9f1 in main /src/app/bugs.cc:137:21
+    #8 0x7351a64427e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #9 0x000000401d5d in _start (/src/bin/clang_static+0x401d5d) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+
+>>> fail-save
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  save
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==650==ERROR: AddressSanitizer: ABRT on unknown address 0x03e80000028a (pc 0x7f34a27ea52f bp 0x7f34a2b6d7c0 sp 0x7ffe018dd5a0 T0)
+    #0 0x7f34a27ea52f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x7f34a27bde64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004009cf in __gnu_cxx::__verbose_terminate_handler() (.cold) vterminate.o
+    #3 0x0000004ed44b in __cxxabiv1::__terminate(void (*)()) (/src/bin/clang_static+0x4ed44b) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #4 0x000000400959 in std::terminate() (/src/bin/clang_static+0x400959) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #5 0x0000004ed5e6 in __cxa_throw (/src/bin/clang_static+0x4ed5e6) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #6 0x0000004eab67 in fail_save() /src/app/bugs.cc:68:23
+    #7 0x0000004eb9fb in main /src/app/bugs.cc:138:21
+    #8 0x7f34a27d67e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #9 0x000000401d5d in _start (/src/bin/clang_static+0x401d5d) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+
+>>> bad-index
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  vector::_M_range_check: __n (which is 5) >= this->size() (which is 2)
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==663==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000297 (pc 0x72fa3e0bf52f bp 0x72fa3e4427c0 sp 0x7ffeac9d1100 T0)
+    #0 0x72fa3e0bf52f in raise (/lib64/libc.so.6+0x4e52f) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #1 0x72fa3e092e64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #2 0x0000004009cf in __gnu_cxx::__verbose_terminate_handler() (.cold) vterminate.o
+    #3 0x0000004ed44b in __cxxabiv1::__terminate(void (*)()) (/src/bin/clang_static+0x4ed44b) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #4 0x000000400959 in std::terminate() (/src/bin/clang_static+0x400959) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #5 0x0000004ed5e6 in __cxa_throw (/src/bin/clang_static+0x4ed5e6) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #6 0x0000004011a3 in std::__throw_out_of_range_fmt(char const*, ...) (/src/bin/clang_static+0x4011a3) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+    #7 0x0000004eac85 in std::vector<int, std::allocator<int>>::_M_range_check(unsigned long) const /opt/rh/gcc-toolset-15/root//usr/lib/gcc/x86_64-redhat-linux/15/../../../../include/c++/15/bits/stl_vector.h:1293:4
+    #8 0x0000004eac85 in std::vector<int, std::allocator<int>>::at(unsigned long) /opt/rh/gcc-toolset-15/root//usr/lib/gcc/x86_64-redhat-linux/15/../../../../include/c++/15/bits/stl_vector.h:1315:2
+    #9 0x0000004eac85 in bad_index() /src/app/bugs.cc:71:55
+    #10 0x0000004eb714 in main /src/app/bugs.cc:139:21
+    #11 0x72fa3e0ab7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #12 0x000000401d5d in _start (/src/bin/clang_static+0x401d5d) (BuildId: e41637889acaa549b6c9d4cf4fae5b96fcdf411b)
+

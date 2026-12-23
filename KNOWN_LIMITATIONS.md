@@ -124,6 +124,13 @@ distribution.
 - The bundle is not intended to contain live malware samples, real credentials,
   proprietary target data, or private incident data.
 
+## Crash keys
+
+- A crash key is a hint, never proof. One bug can get two keys, and two bugs
+  can get one. The known cases are listed in
+  [Compare two crashes](docs/tasks/crash-key.md#known-misses).
+- `file_jobs.py convert` and the replay job do not use crash keys.
+
 ## CI Scope
 
 - The current strongest validation is local Docker smoke testing.

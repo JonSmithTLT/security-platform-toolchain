@@ -1,0 +1,282 @@
+>>> total
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 485329306
+INFO: Loaded 1 modules   (8 inline 8-bit counters): 8 [0x597f30, 0x597f38), 
+INFO: Loaded 1 PC tables (8 PCs): 8 [0x5684b0,0x568530), 
+/src/bin/total_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/total
+total.c:6:56: runtime error: signed integer overflow: 2 + 2147483647 cannot be represented in type 'int'
+    #0 0x0000005204b2 in total /src/app/total.c:6:56
+    #1 0x000000520531 in LLVMFuzzerTestOneInput /src/app/total.c:8:35
+    #2 0x00000041ea25 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/total_fuzz+0x41ea25) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #3 0x00000040659f in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/total_fuzz+0x40659f) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #4 0x00000040cc57 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/total_fuzz+0x40cc57) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #5 0x0000004380a2 in main (/src/bin/total_fuzz+0x4380a2) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #6 0x7d3ac86167e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #7 0x000000400d2d in _start (/src/bin/total_fuzz+0x400d2d) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior total.c:6:56 
+==1243== ERROR: libFuzzer: deadly signal
+    #0 0x0000004e8a11 in __sanitizer_print_stack_trace (/src/bin/total_fuzz+0x4e8a11) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #1 0x000000437502 in fuzzer::PrintStackTrace() (/src/bin/total_fuzz+0x437502) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #2 0x00000041d3a3 in fuzzer::Fuzzer::CrashCallback() (/src/bin/total_fuzz+0x41d3a3) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #3 0x7d3ac9582d1f  (/lib64/libpthread.so.0+0x12d1f) (BuildId: 513a782a4b36636c4defcbd60eb6f75d2352c1e2)
+    #4 0x7d3ac862a52e in raise (/lib64/libc.so.6+0x4e52e) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #5 0x7d3ac85fde64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #6 0x00000050510b in __sanitizer::Abort() (/src/bin/total_fuzz+0x50510b) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #7 0x00000050301d in __sanitizer::Die() (/src/bin/total_fuzz+0x50301d) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #8 0x00000051c256 in __ubsan_handle_add_overflow_abort (/src/bin/total_fuzz+0x51c256) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #9 0x0000005204b2 in total /src/app/total.c:6:56
+    #10 0x000000520531 in LLVMFuzzerTestOneInput /src/app/total.c:8:35
+    #11 0x00000041ea25 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/total_fuzz+0x41ea25) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #12 0x00000040659f in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/total_fuzz+0x40659f) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #13 0x00000040cc57 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/total_fuzz+0x40cc57) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #14 0x0000004380a2 in main (/src/bin/total_fuzz+0x4380a2) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+    #15 0x7d3ac86167e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #16 0x000000400d2d in _start (/src/bin/total_fuzz+0x400d2d) (BuildId: a483a40eb50828893abdd94b5ff7b79fc621a6dd)
+
+NOTE: libFuzzer has rudimentary signal handlers.
+      Combine libFuzzer with AddressSanitizer or similar for better crash reports.
+SUMMARY: libFuzzer: deadly signal
+>>> HOF
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 4170088656
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+/src/bin/planted_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/HOF
+=================================================================
+==1347==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x7adc151e0058 at pc 0x000000520ff2 bp 0x7fff63eae9f0 sp 0x7fff63eae9e8
+READ of size 1 at 0x7adc151e0058 thread T0
+    #0 0x000000520ff1 in spt_heap_overflow /src/app/./campaign_bugs.h:48:16
+    #1 0x0000005205be in spt_campaign_one_input /src/app/./campaign_bugs.h:113:18
+    #2 0x0000005205be in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #3 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #4 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x7ebc15f347e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #8 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+0x7adc151e0058 is located 0 bytes after 8-byte region [0x7adc151e0050,0x7adc151e0058)
+allocated by thread T0 here:
+    #0 0x0000004dd344 in malloc (/src/bin/planted_fuzz+0x4dd344) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #1 0x000000520ee2 in spt_heap_overflow /src/app/./campaign_bugs.h:42:25
+    #2 0x0000005205be in spt_campaign_one_input /src/app/./campaign_bugs.h:113:18
+    #3 0x0000005205be in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #4 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #8 0x7ebc15f347e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/./campaign_bugs.h:48:16 in spt_heap_overflow
+>>> UAF
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 973068205
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+/src/bin/planted_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/UAF
+=================================================================
+==1372==ERROR: AddressSanitizer: heap-use-after-free on address 0x72c88dbe0050 at pc 0x0000005210b6 bp 0x7ffeecb7d670 sp 0x7ffeecb7d668
+READ of size 1 at 0x72c88dbe0050 thread T0
+    #0 0x0000005210b5 in spt_use_after_free /src/app/./campaign_bugs.h:60:16
+    #1 0x0000005206a3 in spt_campaign_one_input /src/app/./campaign_bugs.h:117:18
+    #2 0x0000005206a3 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #3 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #4 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x76a88e8987e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #8 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+0x72c88dbe0050 is located 0 bytes inside of 16-byte region [0x72c88dbe0050,0x72c88dbe0060)
+freed by thread T0 here:
+    #0 0x0000004dd0a6 in free (/src/bin/planted_fuzz+0x4dd0a6) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #1 0x00000052104c in spt_use_after_free /src/app/./campaign_bugs.h:58:5
+    #2 0x0000005206a3 in spt_campaign_one_input /src/app/./campaign_bugs.h:117:18
+    #3 0x0000005206a3 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #4 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #8 0x76a88e8987e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+
+previously allocated by thread T0 here:
+    #0 0x0000004dd344 in malloc (/src/bin/planted_fuzz+0x4dd344) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #1 0x00000052102a in spt_use_after_free /src/app/./campaign_bugs.h:53:25
+    #2 0x0000005206a3 in spt_campaign_one_input /src/app/./campaign_bugs.h:117:18
+    #3 0x0000005206a3 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #4 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #8 0x76a88e8987e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+
+SUMMARY: AddressSanitizer: heap-use-after-free /src/app/./campaign_bugs.h:60:16 in spt_use_after_free
+>>> SBO
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 1872564500
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+/src/bin/planted_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/SBO
+campaign_bugs.h:67:16: runtime error: index 8 out of bounds for type 'char[8]'
+    #0 0x000000521245 in spt_stack_overflow /src/app/./campaign_bugs.h:67:16
+    #1 0x000000520788 in spt_campaign_one_input /src/app/./campaign_bugs.h:121:18
+    #2 0x000000520788 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #3 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #4 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x7268fe2907e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #8 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior campaign_bugs.h:67:16 
+=================================================================
+==1394==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x6e68fc0f0028 at pc 0x00000052127c bp 0x7ffdfe7252f0 sp 0x7ffdfe7252e8
+READ of size 1 at 0x6e68fc0f0028 thread T0
+    #0 0x00000052127b in spt_stack_overflow /src/app/./campaign_bugs.h:67:16
+    #1 0x000000520788 in spt_campaign_one_input /src/app/./campaign_bugs.h:121:18
+    #2 0x000000520788 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #3 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #4 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x7268fe2907e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #8 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+Address 0x6e68fc0f0028 is located in stack of thread T0 at offset 40 in frame
+    #0 0x0000005210d7 in spt_stack_overflow /src/app/./campaign_bugs.h:63
+
+  This frame has 1 object(s):
+    [32, 40) 'arr' (line 64) <== Memory access at offset 40 overflows this variable
+HINT: this may be a false positive if your program uses some custom stack unwind mechanism, swapcontext or vfork
+      (longjmp and C++ exceptions *are* supported)
+SUMMARY: AddressSanitizer: stack-buffer-overflow /src/app/./campaign_bugs.h:67:16 in spt_stack_overflow
+>>> DFR
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 2913200635
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+/src/bin/planted_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/DFR
+=================================================================
+==1416==ERROR: AddressSanitizer: attempting double-free on 0x6d1f60de0050 in thread T0:
+    #0 0x0000004dd0a6 in free (/src/bin/planted_fuzz+0x4dd0a6) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #1 0x0000005212cd in spt_double_free /src/app/./campaign_bugs.h:77:5
+    #2 0x00000052086d in spt_campaign_one_input /src/app/./campaign_bugs.h:125:18
+    #3 0x00000052086d in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #4 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #8 0x70ff61a257e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #9 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+0x6d1f60de0050 is located 0 bytes inside of 16-byte region [0x6d1f60de0050,0x6d1f60de0060)
+freed by thread T0 here:
+    #0 0x0000004dd0a6 in free (/src/bin/planted_fuzz+0x4dd0a6) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #1 0x0000005212c0 in spt_double_free /src/app/./campaign_bugs.h:75:5
+    #2 0x00000052086d in spt_campaign_one_input /src/app/./campaign_bugs.h:125:18
+    #3 0x00000052086d in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #4 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #8 0x70ff61a257e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+
+previously allocated by thread T0 here:
+    #0 0x0000004dd344 in malloc (/src/bin/planted_fuzz+0x4dd344) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #1 0x0000005212aa in spt_double_free /src/app/./campaign_bugs.h:71:25
+    #2 0x00000052086d in spt_campaign_one_input /src/app/./campaign_bugs.h:125:18
+    #3 0x00000052086d in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #4 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #8 0x70ff61a257e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+
+SUMMARY: AddressSanitizer: double-free (/src/bin/planted_fuzz+0x4dd0a6) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c) in free
+>>> NUL
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3899173854
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+/src/bin/planted_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/NUL
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1438==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x00000052131d bp 0x7ffde8d96570 sp 0x7ffde8d96540 T0)
+==1438==The signal is caused by a WRITE memory access.
+==1438==Hint: address points to the zero page.
+    #0 0x00000052131d in spt_null_write /src/app/./campaign_bugs.h:83:10
+    #1 0x000000520952 in spt_campaign_one_input /src/app/./campaign_bugs.h:129:18
+    #2 0x000000520952 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #3 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #4 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x79489b4977e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #8 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+>>> DIV
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 1063847355
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+/src/bin/planted_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/DIV
+campaign_bugs.h:88:20: runtime error: division by zero
+    #0 0x0000005213b0 in spt_divide_by_zero /src/app/./campaign_bugs.h:88:20
+    #1 0x000000520a37 in spt_campaign_one_input /src/app/./campaign_bugs.h:133:18
+    #2 0x000000520a37 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #3 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #4 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x7868ea5f77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #8 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior campaign_bugs.h:88:20 
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==1460==ERROR: AddressSanitizer: FPE on unknown address 0x000000521385 (pc 0x000000521385 bp 0x7ffd8e6d2d10 sp 0x7ffd8e6d2d00 T0)
+    #0 0x000000521385 in spt_divide_by_zero /src/app/./campaign_bugs.h:88:20
+    #1 0x000000520a37 in spt_campaign_one_input /src/app/./campaign_bugs.h:133:18
+    #2 0x000000520a37 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #3 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #4 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #5 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #6 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #7 0x7868ea5f77e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #8 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+>>> ABR
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 2013185392
+INFO: Loaded 1 modules   (80 inline 8-bit counters): 80 [0x599068, 0x5990b8), 
+INFO: Loaded 1 PC tables (80 PCs): 80 [0x569528,0x569a28), 
+/src/bin/planted_fuzz: Running 1 inputs 1 time(s) each.
+Running: /src/in/ABR
+==1482== ERROR: libFuzzer: deadly signal
+    #0 0x0000004e8a31 in __sanitizer_print_stack_trace (/src/bin/planted_fuzz+0x4e8a31) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #1 0x000000437522 in fuzzer::PrintStackTrace() (/src/bin/planted_fuzz+0x437522) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #2 0x00000041d3c3 in fuzzer::Fuzzer::CrashCallback() (/src/bin/planted_fuzz+0x41d3c3) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #3 0x79accd554d1f  (/lib64/libpthread.so.0+0x12d1f) (BuildId: 513a782a4b36636c4defcbd60eb6f75d2352c1e2)
+    #4 0x79accc5fc52e in raise (/lib64/libc.so.6+0x4e52e) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #5 0x79accc5cfe64 in abort (/lib64/libc.so.6+0x21e64) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #6 0x000000400c37 in spt_abort /src/app/./campaign_bugs.h:92:5
+    #7 0x000000520ea6 in spt_campaign_one_input /src/app/./campaign_bugs.h:137:18
+    #8 0x000000520ea6 in LLVMFuzzerTestOneInput /src/app/campaign_libfuzzer.c:5:5
+    #9 0x00000041ea45 in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) (/src/bin/planted_fuzz+0x41ea45) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #10 0x0000004065bf in fuzzer::RunOneTest(fuzzer::Fuzzer*, char const*, unsigned long) (/src/bin/planted_fuzz+0x4065bf) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #11 0x00000040cc77 in fuzzer::FuzzerDriver(int*, char***, int (*)(unsigned char const*, unsigned long)) (/src/bin/planted_fuzz+0x40cc77) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #12 0x0000004380c2 in main (/src/bin/planted_fuzz+0x4380c2) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+    #13 0x79accc5e87e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #14 0x000000400d4d in _start (/src/bin/planted_fuzz+0x400d4d) (BuildId: 06ab6612bc6a60ad1e6dc134a96d06f0ccd89c7c)
+
+NOTE: libFuzzer has rudimentary signal handlers.
+      Combine libFuzzer with AddressSanitizer or similar for better crash reports.
+SUMMARY: libFuzzer: deadly signal
