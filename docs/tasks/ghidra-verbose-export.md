@@ -338,6 +338,7 @@ memory are the same. These uses have no row, or one without a name:
 
 - a local struct that is used by its variables in a program without types,
   where nothing says how far it goes. Uses through its address have a row
+- a local struct in a program for 32-bit PowerPC with 64-bit registers
 - through a pointer that the code rounds down to more than 16 bytes
 - more than three pointers away from the first one
 

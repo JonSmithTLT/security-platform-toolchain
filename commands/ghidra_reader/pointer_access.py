@@ -58,6 +58,8 @@ class _Value:
     struct: _Struct
     offset: int
     steps: tuple = ()
+    # True if this is only known because a function saves the pointer. Nothing says that it always does.
+    saved: bool = False
 
 
 @dataclass
@@ -90,14 +92,16 @@ class _Behind:
         # How far a function moves a parameter for its own next call.
         self._moves: dict[tuple, set] = defaultdict(set)
         # What a function saves in a pointer: the places where it saves each parameter, new memory or local struct.
-        self._saved: dict[tuple, list] = defaultdict(list)
-        self._saving: set[tuple] = set()
+        self._saved: dict[str, dict] = defaultdict(lambda: defaultdict(list))
+        # What was found for a function, with the values that this needed, and the function that is looked at now.
+        self._kept: dict[str, tuple] = {}
+        self._busy, self._named = None, {}
         edges = []
         for entry, function in join.functions.items():
             memory = function["memory"] or {}
             for item in memory.get("addresses", ()):
                 if item["use"] == "stored" and not item["steps"] and not item["base"].get("next"):
-                    self._saved[entry, _own(item["base"])].extend((place, item["offset"]) for place in item["to"])
+                    self._saved[entry][_own(item["base"])].extend((place, item["offset"]) for place in item["to"])
             for item in memory.get("addresses", ()):
                 if item["use"] == "returned":
                     edges.append((entry, item, ("result", entry)))
@@ -140,7 +144,7 @@ class _Behind:
             if found.others or item["others"]:
                 self.others.add(node)
             if len(self.values[node]) > MAX_TARGETS:
-                self.values[node] = set(sorted(self.values[node])[:MAX_TARGETS])
+                self.values[node] = set(sorted(self.values[node], key=lambda one: (one.saved, one))[:MAX_TARGETS])
                 self.others.add(node)
                 self._full.add(node)
             if (self.values[node], node in self.others) != before:
@@ -173,14 +177,12 @@ class _Behind:
                 self._read.add(node)
                 found = _Found(self.values.get(node, set()), node in self.others or kind == "parameter"
                                and ("function", entry) in self.flow.open)
-            own = self._where_saved(entry, _own(base))
-            # Nothing here says that the function always saves the pointer, or that it did so before.
-            found = _Found(found.values | own, found.others or bool(own - found.values))
+            found = _Found(found.values | self._where_saved(entry, _own(base)), found.others)
         elif kind == "loaded" and "from" in base:
             found = self._loaded(entry, base["from"])
         else:
             return _Found(others=True)
-        return _Found({_Value(value.struct, value.offset + at["offset"], tuple(sorted({*value.steps, *at["steps"]})))
+        return _Found({_Value(value.struct, value.offset + at["offset"], tuple(sorted({*value.steps, *at["steps"]})), value.saved)
                        for value in found.values}, found.others)
 
     def _where_saved(self, entry: str, own: tuple | None) -> set:
@@ -188,15 +190,39 @@ class _Behind:
 
         So a function that fills new memory and saves its address in a global has uses of what that global points to.
         """
-        key = entry, own
-        if own is None or key not in self._saved or key in self._saving:
+        if own is None or own not in self._saved.get(entry, ()):
             return set()
-        self._saving.add(key)
-        found = set()
-        for place, offset in self._saved[key]:
-            found |= {replace(value, offset=-offset) for value in self._loaded(entry, place).values}
-        self._saving.discard(key)
-        # New memory that goes into a list or a hash table is saved in many places. The nearest ones name it.
+        if entry == self._busy:
+            return self._named.get(own, set())
+        read, found = self._kept.get(entry, (None, None))
+        if read is None or any(self.values.get(node) != values or (node in self.others) != others
+                               for node, values, others in read):
+            before, self._read, self._busy, self._named = self._read, set(), entry, {}
+            # Each turn can name the memory that the next one needs, as in first->next = second.
+            for _ in range(MAX_DEPTH):
+                more = {}
+                for value, places in self._saved[entry].items():
+                    if value not in self._named:
+                        self.tick()
+                        near = self._near(entry, places)
+                        more.update({value: near} if near else {})
+                if not more:
+                    break
+                self._named.update(more)
+            found = self._named
+            read = [(node, self.values.get(node), node in self.others) for node in self._read]
+            self._read, self._busy, self._named = before, None, {}
+            self._kept[entry] = read, found
+        self._read.update(node for node, _, _ in read)
+        return found.get(own, set())
+
+    def _near(self, entry: str, places: list) -> set:
+        """Return what the pointers at these places point to, or the start of it if they get a later address.
+
+        New memory that goes into a list or a hash table is saved in many places. The nearest ones name it.
+        """
+        found = {replace(value, offset=-offset, saved=True) for place, offset in places
+                 for value in self._loaded(entry, place).values}
         near = min((len(value.struct.way) for value in found), default=0)
         return set(sorted(value for value in found if len(value.struct.way) == near)[:MAX_SAVED])
 
@@ -210,7 +236,7 @@ class _Behind:
             value, first = waiting.pop()
             for place, by in base["next"]["links"]:
                 struct = self._inside(replace(value, offset=value.offset + place), first)
-                after = struct and _Value(struct, by)
+                after = struct and _Value(struct, by, saved=value.saved)
                 if after is None:
                     found.others = True
                 elif by != value.offset and after not in found.values:
@@ -219,7 +245,8 @@ class _Behind:
                     waiting.append((after, first))
         found.others |= bool(waiting)
         return _Found({_Value(value.struct, value.offset + at["offset"] - start,
-                              tuple(sorted({*value.steps, *at["steps"]}))) for value in found.values}, found.others)
+                              tuple(sorted({*value.steps, *at["steps"]})), value.saved)
+                       for value in found.values}, found.others)
 
     @staticmethod
     def _inside(value: _Value, first: int | None = None) -> _Struct | None:
@@ -257,7 +284,7 @@ class _Behind:
             if struct is None:
                 result.others = True
             else:
-                result.values.add(_Value(struct, 0))
+                result.values.add(_Value(struct, 0, saved=value.saved))
         if self._settled and not addresses and not inner.values or addresses and others or inner.values and inner.others:
             result.others = True
         return result
@@ -501,6 +528,7 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
             at = item["offset"] - item["base"]["type_offset"]
             inner = types.member(used, at, tuple(item["steps"]))
             inner = inner and inner[0]
+        sure = sum(not value.saved for value in result.values)
         for value in sorted(result.values):
             pointer, struct, text, _ = ways.get(value.struct) or ways.setdefault(
                 value.struct, _way(join, types, value.struct))
@@ -561,7 +589,7 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
                 others = result.others or item["others"]
                 row["width"] = max(row["width"], long)
                 row["others"] &= others
-                row["possible"] &= others or shared or about in (_LOOP, _INDEX, _BEFORE) or len(result.values) > 1 or not item["certain"]
+                row["possible"] &= others or shared or about in (_LOOP, _INDEX, _BEFORE) or sure > 1 or value.saved or not item["certain"]
                 if item["instruction"] not in row["instructions"]:
                     row["instructions"].append(item["instruction"])
 

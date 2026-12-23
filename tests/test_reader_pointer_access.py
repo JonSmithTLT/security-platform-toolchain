@@ -324,3 +324,30 @@ def test_memory_saved_in_itself_ends():
     own["to"].append({"kind": "result", "function": own["base"]["function"], "call": own["base"]["call"], "offset": 0,
                       "steps": [], "anchor": 0, "loop": False})
     assert uses(join(records), "push") >= {("state->entries->value", "write", True)}
+
+
+def test_memory_linked_in_many_ways_is_named_in_a_moment():
+    # Fourteen new structs, each with a pointer to all others, and one of them in the global.
+    records = load("saved.jsonl")
+    push = next(item for item in records if item["name"] == "push")
+    [own] = [item for item in push["memory"]["addresses"] if item["use"] == "stored" and item["base"]["kind"] == "result"]
+    near = {"steps": [], "loop": False}
+    bases = [{**own["base"], "call": f"{number:08x}"} for number in range(14)]
+    push["memory"]["addresses"] = [
+        {**own, "base": bases[0]},
+        *({**own, "base": base, "to": [{**other, **near, "offset": 8 * index, "anchor": 8 * index}
+                                       for other in bases if other != base]} for index, base in enumerate(bases))]
+    start = time.monotonic()
+    assert join(records)
+    assert time.monotonic() - start < 10
+
+
+def test_saving_a_known_pointer_again_leaves_its_rows_certain():
+    records = load("saved.jsonl")
+    push = next(item for item in records if item["name"] == "push")
+    # state->entries = fresh becomes made->... = state->entries: the value has a name already.
+    before = uses(join(records), "push")
+    [read] = [item for item in push["memory"]["accesses"] if item["kind"] == "read" and item["base"]["kind"] == "loaded"]
+    [own] = [item for item in push["memory"]["addresses"] if item["use"] == "stored" and item["base"]["kind"] == "result"]
+    push["memory"]["addresses"].append({**own, "base": read["base"], "offset": 0})
+    assert {row for row in before if not row[2]} <= uses(join(records), "push")

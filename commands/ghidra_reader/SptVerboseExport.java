@@ -1828,15 +1828,15 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         String key() {
-            String what = of instanceof Place ? ((Place) of).key()
-                    : of instanceof Object[] ? Arrays.toString((Object[]) of) : String.valueOf(of);
-            return base + "\t" + what + "\t" + offset + "\t"
-                    + steps + (next.isEmpty() ? "" : "\t" + next + nextAt);
+            return key(true);
         }
 
-        /** The place without the call that returned it: two calls of one function return the same kind of thing. */
-        String meaning() {
-            return base.equals("result") ? key().replace(String.valueOf(((Object[]) of)[1]), "") : key();
+        /** The same with or without the call that returned it. Two calls of one function return the same kind of thing. */
+        String key(boolean calls) {
+            String what = of instanceof Place ? ((Place) of).key(calls)
+                    : base.equals("result") && !calls ? String.valueOf(((Object[]) of)[0]) : of instanceof Object[] ? Arrays.toString((Object[]) of) : String.valueOf(of);
+            return base + "\t" + what + "\t" + offset + "\t"
+                    + steps + (next.isEmpty() ? "" : "\t" + next + nextAt);
         }
 
         /** Add the offset, and what an index does to it, to a record. */
@@ -1963,33 +1963,67 @@ public class SptVerboseExport extends HeadlessScript {
             Iterator<ghidra.program.model.pcode.HighSymbol> symbols = high.getLocalSymbolMap().getSymbols();
             while (symbols.hasNext()) {
                 ghidra.program.model.pcode.HighSymbol symbol = symbols.next();
-                DataType t = symbol.getDataType();
-                if (!symbol.getStorage().isStackStorage() || !(t instanceof Composite || t instanceof Array)
-                        && !(t instanceof TypeDef && ((TypeDef) t).getBaseDataType() instanceof Composite)) {
+                DataType t = plain(symbol.getDataType());
+                // Ghidra guesses the type of a single value. Only one that the program or a person gave says how long it is.
+                if (!symbol.getStorage().isStackStorage()
+                        || !(t instanceof Composite || t instanceof Array) && !symbol.isTypeLocked()) {
                     continue;
                 }
                 long start = symbol.getStorage().getStackOffset();
                 for (long at : structs.subMap(start, start + Math.max(1, t.getLength())).keySet()) {
-                    structs.put(at, start + t.getLength());
+                    structs.put(at, start + end(t, at - start));
                 }
             }
             for (Map.Entry<Map<String, Object>, Place> one : framed) {
-                Map<String, Object> row = one.getKey();
                 Place p = one.getValue();
-                Map.Entry<Long, Long> struct = structs.floorEntry(p.offset);
-                boolean direct = row.remove("direct") != null;
-                if (struct == null || p.offset >= struct.getValue() || direct && struct.getValue() == Long.MAX_VALUE) {
-                    // Another variable, or perhaps another one: without a type nothing says where the struct ends.
-                    continue;
+                boolean direct = one.getKey().remove("direct") != null;
+                // One struct can be in another one whose address is saved too. Each use then counts for both.
+                int near = 0;
+                for (Map.Entry<Long, Long> struct : structs.headMap(p.offset, true).descendingMap().entrySet()) {
+                    boolean open = struct.getValue() == Long.MAX_VALUE;
+                    if (++near > 8) {
+                        break;
+                    }
+                    if (p.offset >= struct.getValue() || direct && open) {
+                        // Another variable, or perhaps another one: without a type nothing says where the struct ends.
+                        continue;
+                    }
+                    long from = struct.getKey();
+                    Map<String, Object> row = new TreeMap<>(one.getKey());
+                    row.put("base", Map.of("kind", "stack", "start", from));
+                    row.put("offset", p.offset - from);
+                    row.put("anchor", (p.steps.isEmpty() ? p.offset : p.anchor) - from);
+                    String key = from + "\t" + row.get("instruction") + "\t" + p.key() + "\t" + row.get("width")
+                            + row.get("kind") + row.get("use") + row.get("argument") + row.get("to");
+                    (row.containsKey("use") ? addresses : accesses).putIfAbsent(key, row);
+                    if (open || "stored".equals(row.get("use"))) {
+                        // Where the address is saved says what this struct is, and not the one around it.
+                        break;
+                    }
                 }
-                long from = struct.getKey();
-                row.put("base", Map.of("kind", "stack", "start", from));
-                row.put("offset", p.offset - from);
-                row.put("anchor", (p.steps.isEmpty() ? p.offset : p.anchor) - from);
-                String key = row.get("instruction") + "\t" + p.key() + "\t" + row.get("width") + row.get("kind")
-                        + row.get("use") + row.get("argument") + row.get("to");
-                (row.containsKey("use") ? addresses : accesses).putIfAbsent(key, row);
             }
+        }
+
+        DataType plain(DataType t) {
+            return t instanceof TypeDef ? ((TypeDef) t).getBaseDataType() : t;
+        }
+
+        /** Return where the struct or the array ends that starts at this offset in a type, or that has it as an element. */
+        long end(DataType t, long at) {
+            long start = 0;
+            while (at > start) {
+                if (t instanceof Array) {
+                    return start + t.getLength();
+                }
+                DataTypeComponent part = t instanceof Structure
+                        ? ((Structure) t).getComponentContaining((int) (at - start)) : null;
+                if (part == null) {
+                    break;
+                }
+                start += part.getOffset();
+                t = plain(part.getDataType());
+            }
+            return start + Math.max(1, t.getLength());
         }
 
         /** A read or write of a local variable by its name. */
@@ -2029,6 +2063,9 @@ public class SptVerboseExport extends HeadlessScript {
                     continue;
                 }
                 if (joins) {
+                    if (out != null && out.getAddress().isStackAddress() && !in.getAddress().equals(out.getAddress())) {
+                        local(in.getDef() == null ? op : in.getDef(), out, "write");
+                    }
                     if (global(out) && !(global(in) && in.getAddress().equals(out.getAddress()))) {
                         // The value of the global from here on: this is where the decompiler put the write.
                         write(in.getDef() == null ? op : in.getDef(), out, in);
@@ -2116,7 +2153,7 @@ public class SptVerboseExport extends HeadlessScript {
         /** True if all of these places are the same thing. */
         boolean single(List<Place> places) {
             for (Place p : places) {
-                if (!p.meaning().equals(places.get(0).meaning())) {
+                if (!p.key(false).equals(places.get(0).key(false))) {
                     return false;
                 }
             }
@@ -2864,6 +2901,12 @@ public class SptVerboseExport extends HeadlessScript {
                 }
             }
             open.remove(v);
+            if (places.size() > PLACES) {
+                // More calls of one function than this are one place.
+                Set<String> kinds = new HashSet<>();
+                places = new ArrayList<>(places);
+                places.removeIf(one -> !kinds.add(one.key(false)));
+            }
             if (places.size() > PLACES) {
                 cut = true;
                 places = root("unknown", null, v);
