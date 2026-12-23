@@ -94,6 +94,7 @@ def test_findings_exit_10_and_keep_the_redacted_report(scan):
     ({"FAKE_RC": "2", "FAKE_REPORT": HIT}, "failed with exit code 2"),
     ({"FAKE_REPORT": "none"}, "wrote no report"),
     ({"FAKE_REPORT": "{}"}, "unreadable report"),
+    ({"FAKE_REPORT": "\n"}, "unreadable report"),
     ({"FAKE_RC": "42"}, "disagrees"),
     ({"FAKE_REPORT": HIT}, "disagrees"),
     ({"FAKE_STDERR": "9:05PM ERR [git] fatal: broken"}, "reported an error"),

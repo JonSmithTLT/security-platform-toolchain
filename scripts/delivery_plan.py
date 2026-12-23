@@ -112,7 +112,7 @@ def comparison(root):
         if name not in MAKE_IMAGES:
             continue
         deps = line.partition("#")[0].split()
-        if name in prerequisites or set(deps) - {"base", "ghidra-base", "python-runtime", "python-wheelhouse-image"}:
+        if name in prerequisites or set(deps) - {"base", "tools-base", "ghidra-base", "python-runtime", "python-wheelhouse-image"}:
             raise PlanError("INVENTORY_DRIFT", f"Review the single literal {name} rule in Makefile.")
         prerequisites[name] = deps
     if set(prerequisites) != set(MAKE_IMAGES):

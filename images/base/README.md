@@ -1,6 +1,7 @@
 # base
 
-Common base layer for all security-platform-toolchain images.
+Common base layer for the images that still run on Ubuntu. Images on Rocky
+Linux 8 use [`tools-base`](../tools-base/README.md).
 
 ## Contents
 

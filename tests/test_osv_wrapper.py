@@ -228,6 +228,7 @@ NPM_MISSING = ("could not load db for npm ecosystem: unable to fetch OSV databas
      "reported an error: Error running python/requirements extractor"),
     ({"FAKE_REPORT": "none"}, "wrote no report"),
     ({"FAKE_REPORT": "{}"}, "unreadable report"),
+    ({"FAKE_REPORT": "\n"}, "unreadable report"),
     ({"FAKE_REPORT": "not json"}, "unreadable report"),
     ({"FAKE_RC": "1"}, "disagrees"),
     ({"FAKE_REPORT": VULN}, "disagrees"),
