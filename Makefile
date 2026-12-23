@@ -12,7 +12,7 @@ SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
 # The core-python wheels for the search image. "make search" fetches them when this folder does not exist.
 SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search/core-python
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing scanners yara semgrep codeql symbolic
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search c-cpp-analysis coverage-tools harness-builder protocol-fuzzing scanners
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
@@ -191,21 +191,9 @@ protocol-fuzzing: base ## Build spt-protocol-fuzzing
 scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .
 
-yara: base ## Build spt-yara
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-yara:$(TAG) -f images/yara/Dockerfile .
-
-semgrep: base ## Build spt-semgrep
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-semgrep:$(TAG) -f images/semgrep/Dockerfile .
-
-codeql: base ## Build spt-codeql
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-codeql:$(TAG) -f images/codeql/Dockerfile .
-
-symbolic: python-runtime ## Build spt-symbolic
-	$(DOCKER_BUILD) $(SITE_REPOS_ARG) --build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE) -t $(REGISTRY)/spt-symbolic:$(TAG) -f images/symbolic/Dockerfile .
-
 ## ── Lint ────────────────────────────────────────────────────────────────────
 
-lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck), schemas, and Semgrep rules
+lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck) and schemas
 	@echo "==> Linting Dockerfiles with hadolint"
 	@for img in $(IMAGES); do \
 	    echo "  -> images/$$img/Dockerfile"; \
@@ -216,8 +204,6 @@ lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck), schemas, and S
 	@echo "==> Validating JSON schemas"
 	@find schemas/ -name '*.json' -exec python3 -c \
 	    "import json,sys; json.load(open(sys.argv[1])); print('OK', sys.argv[1])" {} \;
-	@echo "==> Linting Semgrep rules"
-	@semgrep --validate --config rules/semgrep/
 	@echo "Lint passed."
 
 ## ── Test ────────────────────────────────────────────────────────────────────

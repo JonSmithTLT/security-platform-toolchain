@@ -17,7 +17,6 @@ TAG="${TAG:-latest}"
 TARGET_REPO="${TARGET_REPO:-/opt/repos/my-project}"
 ARTIFACTS_BASE="${ARTIFACTS_BASE:-/var/spt/artifacts}"
 JOB_ID="${JOB_ID:-cron-$(date +%Y%m%dT%H%M%S)}"
-CODEQL_LANGUAGE="${CODEQL_LANGUAGE:-cpp}"
 LOG_LEVEL="${LOG_LEVEL:-info}"
 
 # ── Derived paths ─────────────────────────────────────────────────────────
@@ -58,19 +57,6 @@ case "${secrets_status}" in
     *)  echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Secrets: did not scan (exit ${secrets_status})." \
             "See ${ARTIFACTS}/secrets/logs/secrets.log" ;;
 esac
-
-echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: semgrep"
-_run spt-semgrep \
-    -v "$(pwd)/rules/semgrep:/rules:ro" \
-    -e SEMGREP_RULES=/rules \
-    || true
-
-echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: codeql"
-_run spt-codeql \
-    -v "$(pwd)/queries/codeql:/queries:ro" \
-    -e CODEQL_LANGUAGE="${CODEQL_LANGUAGE}" \
-    -e CODEQL_QUERIES=/queries \
-    || true
 
 echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] Stage: sbom"
 # Its own folder, as for the secrets: it runs as you, and the stages around it as uid 1001.

@@ -97,7 +97,7 @@ def build(args, completed):
                "--build-arg", "BASE_IMAGE=" + args.base,
                "-t", tag, "-f", str(RECIPE), str(stage / PARENT), build=True)
         completed[PARENT] = {"tag": tag, "id": identity(args.engine, tag)}
-    return {"profile_sha256": args.profile_sha256, "images": completed, "deferred": ["symbolic"]}
+    return {"profile_sha256": args.profile_sha256, "images": completed}
 
 
 class Parser(spt.Parser):

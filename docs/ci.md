@@ -105,8 +105,7 @@ build steps and job containers. Verification reads the full image IDs from
 the immediate build receipt and checks real results and invalid cases.
 The workflow keeps the existing carrier comparison. The new job covers
 the core profile. The optional research and RAG libraries need separate
-[offline installation checks](tasks/wheel-components.md). The symbolic
-image remains unqualified.
+[offline installation checks](tasks/wheel-components.md).
 
 Run `bash .github/ci/qualify-python.sh` on a disposable Ubuntu Linux
 x86-64 Docker host as a non-root user with the default BuildKit builder,

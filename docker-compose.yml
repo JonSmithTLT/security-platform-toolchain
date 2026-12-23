@@ -2,8 +2,8 @@
 # Runs every tool image with a shared workspace volume.
 # Override REGISTRY, TAG, WORKSPACE, and TARGET_REPO at runtime.
 #
-#   docker-compose run --rm semgrep
-#   WORKSPACE=/path/to/repo docker-compose run --rm codeql
+#   docker-compose run --rm sbom
+#   WORKSPACE=/path/to/repo docker-compose run --rm c-cpp-analysis
 
 version: "3.9"
 
@@ -81,15 +81,6 @@ services:
       # chmod -R a+rX on it once. See docs/tasks/vulnerability-check.md.
       - ${GRYPE_DB_DIR:-./artifacts/grype-db}:/grype-db:ro
 
-  yara:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-yara:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/yara/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
   harness-builder:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-harness-builder:${TAG:-latest}
@@ -107,44 +98,6 @@ services:
       dockerfile: images/protocol-fuzzing/Dockerfile
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-
-  semgrep:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-semgrep:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/semgrep/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - SEMGREP_RULES=/rules
-      - TARGET_REPO=/workspace
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - ./rules/semgrep:/rules:ro
-      - artifacts:/artifacts
-
-  codeql:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-codeql:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/codeql/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - CODEQL_LANGUAGE=${CODEQL_LANGUAGE:-cpp}
-      - TARGET_REPO=/workspace
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - ./queries/codeql:/queries:ro
-      - artifacts:/artifacts
 
   sbom:
     <<: *common
@@ -176,25 +129,6 @@ services:
       - JOB_ID=${JOB_ID:-local}
       - ARTIFACTS_DIR=/artifacts
       - TARGET_REPO=/workspace
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - artifacts:/artifacts
-
-  symbolic:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-symbolic:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/symbolic/Dockerfile
-      args:
-        # Build this one first with: make python-runtime
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-python-runtime:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - SYMBOLIC_ENGINE=${SYMBOLIC_ENGINE:-angr}
-      - TARGET_BINARY=${TARGET_BINARY:-}
     volumes:
       - ${WORKSPACE:-.}:/workspace:ro
       - artifacts:/artifacts

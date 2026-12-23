@@ -67,7 +67,6 @@ def test_build_only_local_inputs_under_a_new_tag(monkeypatch, options, tool):
     result = builder.build(options, {})
     assert built == ["localhost/spt-python-runtime:local-preview"]
     assert list(result["images"]) == ["python-runtime"]
-    assert result["deferred"] == ["symbolic"]
     assert result["profile_sha256"] == options.profile_sha256
 
 

@@ -65,8 +65,7 @@ their pinned public base. The base for tool images still downloads tini and the 
 The browser image downloads its browsers, npm packages and two
 libraries. qa-protocol downloads Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
 
-`images/symbolic/Dockerfile` takes it too, but it writes no list and installs angr from PyPI. For the images that Make
-builds, `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do `make symbolic`,
+For the images that Make builds, `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do
 `make frontend-npm-fetch`, `make frontend-node-toolchain` and `make frontend-browser`.
 
 ## Put the Rocky base in the local registry
