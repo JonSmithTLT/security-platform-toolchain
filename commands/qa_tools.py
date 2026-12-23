@@ -1310,11 +1310,13 @@ def run_fuzz_native(
                 findings.extend(_rejected_seed_findings(earlier))
             if cancel_event is not None and cancel_event.is_set():
                 # Nothing is in the state directory yet, so the same command can start again.
+                emit_hb("cancelled", time.monotonic() - started)
                 raise QAToolError("CANCELLED", "The job was stopped while it checked the inputs of the earlier campaign")
             seed_count += earlier["used_count"]
             started_from = {key: earlier[key] for key in ("engine", "target_sha256", "last_job_id")}
             if seed_count == 0:
                 if not allow_default_seed:
+                    emit_hb("error", time.monotonic() - started)
                     raise QAToolError(
                         "EMPTY_CORPUS",
                         f"No input of the earlier campaign can be a seed: of {earlier['input_count']}, "
@@ -2700,9 +2702,9 @@ def manage_fixtures(
             raise QAToolError("TARGET_MISSING", "--target is required for minimise mode")
         if not os.access(target_path, os.X_OK):
             raise QAToolError("TARGET_NOT_EXECUTABLE", f"Minimise target is not executable: {target_path}")
-        if any("'" in arg for arg in target_args):
-            # afl-cmin puts each argument between single quotes in a shell command and does not escape it.
-            raise QAToolError("BAD_ARGS", "A --target-arg for minimise cannot hold a single quote")
+        if any("'" in part for part in (str(target_path), *target_args)):
+            # afl-cmin puts each part of the command between single quotes for a shell and does not escape it.
+            raise QAToolError("BAD_ARGS", "--target and --target-arg for minimise cannot hold a single quote")
         afl_cmin = shutil.which("afl-cmin")
         if not afl_cmin:
             raise QAToolError("AFL_CMIN_MISSING", "afl-cmin not found on PATH")

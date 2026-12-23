@@ -785,3 +785,16 @@ def test_a_large_submodule_does_not_stop_a_search_of_the_project(project):
         assert reply["result"]["coverage"]["submodules"] == [
             dict(path="lib/common", commit=sample.git(common, "rev-parse", "HEAD"), searched=False, reason="limit")]
         assert rows(lookup(app, commit, query="needle", path="lib/common/src", mode=mode)) == ALL[1:2]
+
+
+def test_skipped_submodules_never_take_the_count_over_its_limit(project, monkeypatch):
+    app, pins = project
+    sample.git(app, *allow("submodule", "add", "-q", str(app.parent / "base"), "zzz"))
+    sample.git(app, "commit", "-qm", "one more")
+    commit = sample.git(app, "rev-parse", "HEAD")
+    for limit in range(1, 12):
+        monkeypatch.setattr(source_git, "MAX_ENTRIES", limit)
+        reply = lookup(app, commit, query="needle")
+        if reply["error"] is None:
+            assert reply["result"]["coverage"]["entries"] <= limit
+    assert reply["result"]["coverage"]["complete"]
