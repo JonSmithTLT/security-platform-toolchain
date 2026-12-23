@@ -16,7 +16,8 @@ pytestmark = pytest.mark.skipif(
 # Like yara 4.5: the arguments are [namespace:]file ... target. It refuses a folder as a rule
 # file, and the same rule name twice in one namespace. It reads only a file's rule names.
 FAKE_YARA = r"""#!/bin/bash
-[ "$1" = -r ] && shift
+[ "$1 $2" = "-N -r" ] || exit 2
+shift 2
 target=${!#}
 seen=" "
 while [ $# -gt 1 ]; do
@@ -90,12 +91,10 @@ def test_a_file_that_yara_cannot_open_fails_the_job(scan):
 
 
 @pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="root can read every folder")
-@pytest.mark.parametrize("name,mode", [("rules", 0), ("target", 0), ("target", 0o444), ("linked", 0)])
+@pytest.mark.parametrize("name,mode", [("rules", 0), ("target", 0), ("target", 0o444)])
 def test_a_folder_that_cannot_be_read_fails_the_job(scan, tmp_path, name, mode):
     closed = tmp_path / name / "closed"
-    closed.mkdir(parents=True)
-    if name == "linked":
-        (tmp_path / "target/link").symlink_to(tmp_path / name)
+    closed.mkdir()
     closed.chmod(mode)
     try:
         report, log = scan(a_yar="rule Match {}\n")
@@ -121,6 +120,8 @@ def test_the_rules_path_can_be_a_link_or_one_file(scan, tmp_path, source):
         assert report["status"] == "success" and report["finding_count"] == 1
 
 
-def test_a_missing_rules_folder_fails(scan, tmp_path):
-    report, _ = scan({"YARA_RULES": str(tmp_path / "absent")})
+@pytest.mark.parametrize("name", ["absent", "dangling"])
+def test_a_missing_rules_folder_fails(scan, tmp_path, name):
+    (tmp_path / "dangling").symlink_to(tmp_path / "absent")
+    report, _ = scan({"YARA_RULES": str(tmp_path / name)})
     assert report["status"] == "failure" and report["finding_count"] == 0

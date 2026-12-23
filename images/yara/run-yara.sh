@@ -35,6 +35,7 @@ log_info "  Target : ${YARA_TARGET}"
 RULES=()
 RULE_LIST="$(mktemp)"
 trap 'rm -f "${RULE_LIST}"' EXIT
+[[ -e "${YARA_RULES}" ]] || incomplete "${YARA_RULES} does not exist"
 names=(\( -name '*.yar' -o -name '*.yara' \))
 [[ ! -f "${YARA_RULES}" ]] || names=()
 # -H: YARA_RULES itself can be a link.
@@ -50,18 +51,17 @@ if (( ${#RULES[@]} == 0 )); then
 else
     log_info "  Rule files: ${#RULES[@]}"
     # Only matches are findings. Warnings and errors go to the log.
-    yara -r "${RULES[@]}" "${YARA_TARGET}" 2>> "${LOG_FILE}" | tee "${RAW_OUT}" \
+    # -N: do not follow links. Without it, yara follows some links and skips others.
+    yara -N -r "${RULES[@]}" "${YARA_TARGET}" 2>> "${LOG_FILE}" | tee "${RAW_OUT}" \
         || incomplete "yara exited non-zero"
     # yara exits 0 when it cannot open a file, and says nothing about a folder it cannot open.
-    if grep -q '^error scanning ' "${LOG_FILE}"; then
-        incomplete "yara could not scan every file"
+    find -H "${YARA_TARGET}" -type d \( ! -readable -o ! -executable \) -printf 'cannot read folder %p\n' \
+        >> "${LOG_FILE}" 2>&1 || true
+    if grep -q -e '^error scanning ' -e '^cannot read folder ' -e '^find: ' "${LOG_FILE}"; then
+        incomplete "Could not scan all of ${YARA_TARGET}"
     fi
-    # yara follows links, so look behind them too. find also fails on a link loop, which yara handles.
-    closed="$(find -L "${YARA_TARGET}" -type d \( ! -readable -o ! -executable \) -printf 'cannot read folder %p\n' 2> /dev/null || true)"
-    if [[ -n "${closed}" ]]; then
-        printf '%s\n' "${closed}" >> "${LOG_FILE}"
-        incomplete "Could not read all of ${YARA_TARGET}"
-    fi
+    LINKS="$(find -H "${YARA_TARGET}" -type l -printf . 2> /dev/null | wc -c || true)"
+    (( LINKS == 0 )) || log_warn "Did not follow ${LINKS} symbolic links in ${YARA_TARGET}"
 fi
 cat "${LOG_FILE}" >&2
 

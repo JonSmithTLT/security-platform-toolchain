@@ -12,5 +12,7 @@ each match is reported twice.
 
 The job reports `failure` if a rule file does not compile, or if the scan cannot
 read all the rules or all of the target. It keeps the matches that it found.
+The scan does not follow symbolic links in the target, so it misses content that
+is only behind a link. The console log gives the number of links.
 A folder without rule files gives an empty result and `success`. Warnings and
 errors go to `logs/yara.log`, not to the findings.
