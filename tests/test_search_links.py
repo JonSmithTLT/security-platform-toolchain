@@ -407,6 +407,17 @@ def test_a_library_call_that_the_repository_also_defines_is_no_proof(world):
         assert [row["certainty"] for row in links] == [certainty], name
 
 
+def test_calls_and_numbers_of_its_own_outweigh_a_large_program(world):
+    commit(world.projects / "small", {"main.c": "int one(void)\n{\n  return 1;\n}\nint two(void)\n{\n  return 2;\n}\n"
+                                                "int crunch(void)\n{\n  one();\n  two();\n}\n"})
+    # A call can go through a thunk to a function of the same program.
+    calls = [{"call_site": "00101004", "is_external": False, "is_thunk": True, "target": "00109000", "name": name} for name in ("one", "two")]
+    export(world.exports / "large", [function("crunch", "00102000", callees=calls), *(
+        function(f"weather_{at}", f"{0x108000 + 64 * at:08x}") for at in range(60))], name="large", sha="6" * 64)
+    world.look()
+    assert [row["certainty"] for row in world.open("crunch", collection="large")["links"] if row["kind"] == "source_function"] == ["strong"]
+
+
 def test_only_the_type_that_fits_better_is_sure(world):
     commit(world.projects / "meter", {"src/other.h": "typedef struct {\n    int calibrationOffset;\n    int more;\n} Station;\n"})
     world.look()

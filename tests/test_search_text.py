@@ -101,6 +101,10 @@ def test_documents_are_cut_at_their_headings():
         ("document", "Top", 1, 5), ("document", "Top > Part", 7, 8)]
     assert shown(cut("git-add(1)\n==========\n\nNAME\n----\ntext\n\n[source,c]\n----\n= no\n----\n", "a.adoc")) == [
         ("document", "git-add(1)", 1, 2), ("document", "git-add(1) > NAME", 4, 11)]
+    anchored = "[[OPTIONS]]\nOPTIONS\n-------\ntext\n\nFILES\n-----\ntext\n"
+    assert [row[1] for row in shown(cut(anchored, "a.adoc"))][-2:] == ["OPTIONS", "FILES"]
+    marked = "== A\n\nRun:\n----\nmake\n----\n\n== B\nz\n\n== C\nq\n"
+    assert [row[1] for row in shown(cut(marked, "a.adoc"))] == ["A", "B", "C"]
     page = ("<html><head><title>T</title><style>x{}</style></head><body>\n<h1>Read\nvalues</h1>\n<p>Use <code>read_value</code> &amp; wait.</p>\n"
             "<script>no()</script><h2>Limits</h2>\n<ul><li>one</li><li>two</li></ul></body></html>")
     records = cut(page, "a.html")
@@ -154,6 +158,12 @@ def test_several_things_on_one_line_each_have_their_part():
     ("Foo::Foo(int a) : x(a), y(1) {\n}\n", "source_function", "Foo"), ("enum { RED, BLUE };\n", "source_type", "RED"),
     ("struct foo;\nint only(void);\nextern int there;\n", None, None),
     ("struct ALIGNED(8) foo {\n int a;\n};\n", "source_type", "foo"), ("struct __aligned(8) foo {\n int a;\n};\n", "source_type", "foo"),
+    ("typedef struct __attribute__((packed)) {\n int a;\n} hdr_t;\n", "source_type", "hdr_t"),
+    ("typedef struct ALIGNED(8) {\n int a;\n} u_t;\n", "source_type", "u_t"),
+    ("struct foo __aligned(8) {\n int a;\n};\n", "source_type", "foo"),
+    ("struct namespace {\n int a;\n};\n", "source_type", "namespace"),
+    ("int Foo::Bar(int x) const ABSL_LOCKS_EXCLUDED(mu_)\n{\n}\n", "source_function", "Bar"),
+    ("int Foo::size() const requires(sizeof(T) > 1)\n{\n}\n", "source_function", "size"),
     ("struct foo __attribute__((packed)) {\n int a;\n};\n", "source_type", "foo"),
     ("static inline struct fd __to_fd(unsigned long v)\n{\n return (struct fd){v};\n}\n", "source_function", "__to_fd"),
     ("struct point ADD(struct point a)\n{\n}\n", "source_function", "ADD"),

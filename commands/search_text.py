@@ -197,7 +197,12 @@ def _function_name(words):
             depth += 1
         elif word == ")":
             depth -= 1
-            if depth == 0 and names and words[at + 1:at + 2] and words[at + 1] in BEGINNING and "(" in words[at + 1:]:
+            after = words[at + 1:at + 4]
+            if len(after) == 3 and after[0] in ("const", "volatile") and (
+                    not _name(after[1]) or after[1].isupper() or after[1] in ("override", "final", "requires") or after[2] == "("):
+                # A method that is const, with more about it behind that.
+                continue
+            if depth == 0 and names and after and after[0] in BEGINNING and "(" in words[at + 1:]:
                 # A macro call without a semicolon stood before the function: module_init(x) static int f(void)
                 spare, names = names, []
     names = names or spare
@@ -221,7 +226,9 @@ def _tag(words):
         if word in ("(", "["):
             # Only an attribute has these before the body. Else it is a function or a variable of this type.
             before = words[at - 1]
-            macro = names == [before] and (before.startswith("__") or before.isupper())
+            macro = word == "(" and names[-1:] == [before] and before not in ATTRIBUTES and (before.startswith("__") or before.isupper())
+            # A function has no number for a parameter, and no typedef in front.
+            sure = "typedef" in words[:key] or words[at + 1:at + 2] and words[at + 1][0].isdigit() and words[at + 2:at + 3] == [")"]
             if word == "(" and not macro and before not in ATTRIBUTES or word == "[" and words[at + 1:at + 2] != ["["]:
                 return None
             if word == "(" and names[-1:] == [before]:
@@ -232,7 +239,7 @@ def _tag(words):
                 if not depth:
                     break
                 at += 1
-            if macro and not (at + 1 < len(words) and _name(words[at + 1])):
+            if macro and not sure and not (not names and at + 1 < len(words) and _name(words[at + 1])):
                 return None
         elif word in ("*", "&", "=", ")", ","):
             return None
@@ -301,7 +308,8 @@ def _definitions(plain, branches=()):
                 begin, words = old[0], WORD.findall(plain, old[0], min(at, old[0] + MAX_HEADER))[:-1]
                 del found[old[1]:]
             old = None
-            if "namespace" in words and "(" not in words[:words.index("namespace")] or words == ["extern"]:
+            if words == ["extern"] or "namespace" in words and "=" not in words and all(
+                    word == "inline" or word.isupper() and _name(word) for word in words[:words.index("namespace")]):
                 blocks.append(None)
                 outer, start = len(blocks), at + 1
             else:
@@ -535,7 +543,7 @@ def _document(text, suffix):
 
 def _headings(lines, suffix):
     """The level of each line that is a heading, by line number."""
-    found, fence, styles = {}, None, []
+    found, fence, styles, marked = {}, None, [], False
     for number, line in enumerate(lines, 1):
         if suffix in (".md", ".markdown", ""):
             mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
@@ -546,12 +554,15 @@ def _headings(lines, suffix):
         if suffix == ".adoc":
             above = lines[number - 2].rstrip() if number > 1 else ""
             if (fence is None and re.fullmatch(r"(?:={3,}|-{3,}|~{3,})\s*", line) and re.match(r"[^\s.\[|=-]", above)
-                    and abs(len(line.rstrip()) - len(above)) < 3 and (number < 3 or not lines[number - 3].strip())):
+                    and abs(len(line.rstrip()) - len(above)) < 2 and not marked
+                    and (number < 3 or re.match(r"\s*$|\[.*\]\s*$|//", lines[number - 3]))):
                 found[number - 1] = "=-~".index(line[0]) + 1
             elif re.fullmatch(r"(?:-{4,}|\.{4,}|={4,}|`{3,})\s*", line):
                 fence = None if fence == line.strip() else fence or line.strip()
             elif fence is None and (match := re.match(r"(={1,6})\s+\S", line)):
                 found[number] = len(match[1])
+                # A document that marks its headings like this does not underline others.
+                marked = marked or len(match[1]) > 1
         if suffix in (".txt", ".adoc") or number < 2 or fence is not None:
             continue
         above = lines[number - 2]

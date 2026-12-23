@@ -196,7 +196,7 @@ class Links:
         # Every program calls printf. Only calls to what both define themselves say something.
         record = self.record(one)[2]
         library = {plain(call["name"]) for call in (*record.get("imported_calls", ()), *(
-            call for call in record["callees"] if call.get("is_external") or call.get("is_thunk")))} if record["status"] == "complete" else ()
+            call for call in record["callees"] if call.get("is_external")))} if record["status"] == "complete" else ()
         calls = [name for name in calls if name not in library and self._by_name(name, ("source_function", "source_macro"), repository)]
         if calls:
             reasons.append(f"{len(calls)} call{'s' * (len(calls) > 1)} in common: {', '.join(calls[:4])}")
@@ -228,7 +228,7 @@ class Links:
                         reasons = [*reasons, "both have strings, but none in common"]
                     if twins > 1 and score < 3:
                         certainty = "possible"
-                    if not self._common(number, other, "string") and (share := self._share(program, repository)) is not None and share < 0.1:
+                    if score < 3 and (share := self._share(program, repository)) is not None and share < 0.1:
                         certainty, reasons = "possible", [*reasons, f"{where} defines only {share:.0%} of the named functions of this program"]
                     if record.get("is_external"):
                         certainty, reasons = "possible", [*reasons, "the program takes it from a library"]
