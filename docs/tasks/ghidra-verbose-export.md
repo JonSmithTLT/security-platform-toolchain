@@ -1,7 +1,8 @@
-# Export everything about a local program (experimental)
+# Export everything about a program (experimental)
 
 `export-verbose` writes one JSON Lines record per function, data type,
-string and global of a local binary. Each function record holds what
+string and global of a program. The program is a local binary, or one
+saved on a Ghidra Server. Each function record holds what
 Ghidra knows about it: decompiled C, disassembly, callers, callees,
 strings, constants, types and comments. Use it to keep a full copy of
 a program's analysis that other tools can read later without Ghidra.
@@ -9,11 +10,11 @@ a program's analysis that other tools can read later without Ghidra.
 This is an **experimental, opt-in** command of the Ghidra reader image.
 Its format is `spt.ghidra-verbose/1-draft`. It is separate from the
 saved-program listing export, which keeps `spt.export/1-draft`, its
-limits and its verifier unchanged. The command reads local files only.
-Like `analyze`, it refuses to start when Ghidra Server settings are set,
-and it never connects to a server.
+limits and its verifier unchanged. It connects to a server only when you
+name a repository, and then only reads. Like `analyze`, it refuses to
+start when a Ghidra Server variable is set in its environment.
 
-## Run an export
+## Export a local binary
 
 Use the image and launch flags from the [reader guide](ghidra-reader.md).
 Mount the binary read-only and give the export a writable directory.
@@ -38,6 +39,7 @@ disk mount for a large binary.
 
 | Option | Default | Meaning |
 |---|---|---|
+| `--repository`, `--path`, `--revision` | none | Export this saved program instead of a file. |
 | `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, or `all`. |
 | `--function-seconds` | 120 | Time limit for one item, 1 to 86400. |
 | `--total-seconds` | 172800 (48 hours) | Time limit for the export step of one run, 60 to 1209600 (14 days). Import and analysis are not counted. |
@@ -46,11 +48,54 @@ disk mount for a large binary.
 | `--part-mib` | 64 | Start a new part file after this size. |
 | `--analysis-seconds` | 21600 (6 hours) | Ghidra auto-analysis limit, 10 to 86400. |
 | `--no-analysis` | off | Export without auto-analysis. |
+| `--heap-mb` | 2048 | Java memory in MiB, 512 to 131072. Raise it for a large program. |
+| `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 
 There is no limit on the number of functions or records. Records go to
 part files of about `--part-mib` each, so no single file holds the export.
+
+## Export a saved program from a Ghidra Server
+
+[Configure a source](ghidra-server.md#configure-a-source) and set the
+`reader` array of that guide. Use `browse` to find the exact path and
+revision. Then name them in place of the file:
+
+```bash
+out=$(mktemp -d)
+"${reader[@]}" -v "$out:/artifacts:rw,Z" "$image" export-verbose \
+  --repository Weather --path /products/v1/temperature --revision 4 \
+  --output /artifacts/temperature > "$out/result.json" 2> "$out/progress.jsonl"
+```
+
+The reader copies that one saved revision into `project/` in the export
+directory, then exports the copy. So:
+
+- The records hold what people saved on the server: names, comments,
+  types and the analysis. The reader analyzes nothing again.
+  `program.analyzed` in the manifest says whether Ghidra marked the
+  program as analyzed. Without analysis there is little to export.
+- Any revision that the server still keeps can be exported, not only the
+  current one.
+- Nothing is checked out, changed or locked on the server. An account
+  with read-only access is enough.
+- The server is used only during the copy. A resume after that needs no
+  connection, but it still needs the same settings folder mounted.
+
+The records have the same format as those of a local binary. The manifest
+has `source` with `server` (the `id` in your settings), `repository`,
+`program_path` and `revision`. It has no `size`, because the server does not hold the binary.
+`sha256` is the digest that Ghidra noted when the program was imported,
+or null. The host name and the account are not written to the export. If
+the copy is killed, for example with `docker kill`, the account's name can
+stay in `project/` until you resume or delete that directory.
+
+The copy needs about the size of the program in the repository, and it
+is removed when the export is complete. It must finish within six hours.
+A server that no longer answers gives no error before that. If the
+progress shows only `copy` for much longer than the size explains, stop
+the export and check the server.
 
 ## What the export contains
 
@@ -64,7 +109,7 @@ temperature/
   records/global-00001.jsonl
   records/function-00001.jsonl
   logs/analyzeHeadless.log
-  project/              the saved analysis, removed when the export is complete
+  project/              the program with its analysis, removed when the export is complete
 ```
 
 Kinds are written in that order, each sorted: data types by path,
@@ -119,7 +164,7 @@ with `TIME_LIMIT`. Run the same command with `--resume` to continue.
 
 Every `--heartbeat-seconds` the reader rewrites `heartbeat.json` and
 prints the same JSON line to stderr. `phase` is `analysis` during import
-and analysis, then `export`, then `checking` while the reader checks
+and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
 `export`, `progress` gives the items done and the totals per kind, and
 the current item with `elapsed_ms`. A slow item shows a growing
@@ -147,7 +192,8 @@ export from the beginning.
 Before it changes anything, the reader checks that the checkpoint has
 the same format version, program SHA-256 and size, kinds, item time
 limit, analysis mode and time limit, reader version and build, and
-Ghidra version. Any difference gives `CHECKPOINT_MISMATCH`, so a resume
+Ghidra version. For a server program it checks the source instead of the
+SHA-256 and size. Any difference gives `CHECKPOINT_MISMATCH`, so a resume
 never mixes two programs or two format versions. It then checks the
 digest of every part up to its checkpointed size. A changed part gives
 `INVALID_CHECKPOINT`.
@@ -208,7 +254,9 @@ refuses a checkpoint from another version.
 
 | Code | Meaning |
 |---|---|
-| `TARGET_EXISTS` | `--output` exists. Use `--resume` or a new name. |
+| `CONFIG_INVALID`, `LOGIN_REFUSED`, `CERTIFICATE_NOT_TRUSTED`, `SERVER_NOT_FOUND`, `CONNECTION_FAILED` | The server cannot be reached with these settings. See the [server guide](ghidra-server.md#interpret-failures-and-coverage), then resume. |
+| `REPOSITORY_NOT_FOUND`, `PATH_NOT_FOUND`, `NOT_A_PROGRAM`, `REVISION_NOT_FOUND` | The server has no such program for this account. `browse` shows the exact names. |
+| `TARGET_EXISTS` | `--output` exists: use `--resume` or a new name. Or `--backend-log` exists: use a new name. |
 | `ALREADY_COMPLETE` | The export has a manifest. Nothing to resume. |
 | `CHECKPOINT_MISMATCH` | Another program, build, format version or option. Start a new export. |
 | `INVALID_CHECKPOINT` | Missing or changed checkpoint, part or saved analysis. Start a new export. |
@@ -220,8 +268,7 @@ refuses a checkpoint from another version.
 
 ## Limits
 
-- Programs on a Ghidra Server are not exported this way yet. Use the
-  [saved-program export](ghidra-export.md) for their listing.
+- A program is copied whole, also when `--kinds` selects little of it.
 - The saved analysis needs disk space in the export directory until the
   export is complete.
 - A record has no size cap. One very large function makes one large line.

@@ -351,9 +351,14 @@ def bench(tmp_path, monkeypatch):
     for number in before:
         signal.signal(number, signal.SIG_DFL)  # a shell's & starts pytest with SIGINT ignored
     old_mask = os.umask(0o022)
+    watching, started = [], qpt.qa_protocol_signals.Signals.started
+    monkeypatch.setattr(qpt.qa_protocol_signals.Signals, "started", lambda self: (watching.append(self), started(self))[1])
     yield Bench(tmp_path, monkeypatch)
     followers = [thread for thread in threading.enumerate() if "Signals" in getattr(getattr(thread, "_target", None), "__qualname__", "")]
     shutil.rmtree(tmp_path / "docker/containers")  # ends every stand-in that still waits for one
+    for signals in watching:
+        signals.finish()  # else one that a job left would go on starting docker during later tests
+        assert not any(thread.is_alive() for thread in signals._threads)
     os.umask(old_mask)
     for number, handler in before.items():
         signal.signal(number, handler)

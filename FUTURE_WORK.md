@@ -287,10 +287,10 @@ there is a concrete workflow that needs them.
   - Open a tiny fixture project or binary.
   - Request function list, symbols, comments, and/or decompiler output.
   - Assert expected fixture output.
-- Add an automated reader check against a saved server program.
-  - The reader qualification job runs no MCP session and uses no Ghidra Server.
-  - Start a disposable Ghidra Server with a tiny saved fixture program.
-  - Open it read-only through `mcp`, page the full listing and close it.
+- Add an MCP session to the reader check against a real Ghidra Server.
+  - The reader qualification job reads and exports saved programs of a
+    disposable server, but opens no MCP session with it.
+  - Open a saved program read-only through `mcp`, page the full listing and close it.
   - Assert expected fixture output, revision and a saved annotation.
 - Validate existing Ghidra server/project workflows.
   - Record provenance difference between fresh local binary analysis and analyst-enriched server/project state.

@@ -5,6 +5,11 @@ reopening the project per page or decoding upstream bridge messages.
 The consumer can use the same [SPT verifier](../contributing/evidence-export.md)
 as any other producer of `spt.export/1-draft`.
 
+This is the listing: name, address, signature and comment of up to
+50,000 functions. For decompiled C, disassembly, callers, strings and
+types, without a cap, use the
+[verbose export](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
+
 ## Run and verify
 
 Keep `image` and the offline `local_run` array from the transfer guide.

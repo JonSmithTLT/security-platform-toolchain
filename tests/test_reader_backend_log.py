@@ -93,10 +93,9 @@ def test_backend_output_goes_to_the_log_only_when_asked(tmp_path, monkeypatch):
 
     async def launch(*command, **options):
         launched.append(options)
-        piped = options["stdout"] == asyncio.subprocess.PIPE
         return SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0),
-                               stdout=feed(b"started\n") if piped else None,
-                               stderr=feed(CANARY + b" at /private/path\n") if piped else None)
+                               stdout=feed(b"started\n"),
+                               stderr=feed(CANARY + b" at /private/path\n") if options["stderr"] == asyncio.subprocess.PIPE else None)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     monkeypatch.setattr(transport, "_ready", AsyncMock())
@@ -109,7 +108,9 @@ def test_backend_output_goes_to_the_log_only_when_asked(tmp_path, monkeypatch):
             pass
 
     asyncio.run(run(None))
-    assert launched[0]["stdout"] == launched[0]["stderr"] == asyncio.subprocess.DEVNULL
+    # Without a log, the output is only searched for the reason of a failed login. Nothing is written.
+    assert launched[0]["stdout"] == asyncio.subprocess.PIPE and launched[0]["stderr"] == asyncio.subprocess.DEVNULL
+    assert not path.exists()
     log = transport.PrivateLog(path)
     asyncio.run(run(log))
     log.close()

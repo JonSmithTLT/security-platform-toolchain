@@ -113,7 +113,7 @@ Skip that guide's standalone OCI archive installation for this delivery.
 ## Read a saved program
 
 Follow [Configure a source](ghidra-server.md#configure-a-source) for the
-separate private `server.json`, `ca.crt` and `password` files. Keep them,
+separate private `server.json`, `password` and `ca.crt` files. Keep them,
 jobs, exports and indexes outside both installation and delivery. Set
 `READER_SETTINGS` to that dedicated absolute directory. Limit network
 access to the approved service. Use this launch array for either engine
