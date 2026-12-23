@@ -418,8 +418,9 @@ def test_a_setup_in_wsl_says_how_to_add_the_servers_on_windows(home, monkeypatch
     assert f"$t = wsl.exe -d 'Rocky 8' -u 'me' -- cat '{home / 'token'}'" in said
     assert 'spt-source http://127.0.0.1:8801/mcp --header "Authorization: Bearer $t"' in said
     assert "spt-search http://127.0.0.1:8813/mcp" in said
-    # The desktop app alone has no claude command, and a new install is not on the PATH yet.
-    assert "irm https://claude.ai/install.ps1 | iex" in said
+    # The desktop app has no claude command, so it gets a text to paste, before the commands.
+    assert "spt-source with url http://127.0.0.1:8801/mcp; spt-search with url http://127.0.0.1:8813/mcp" in said
+    assert said.index("Code tab") < said.index("claude mcp add")
     assert '$env:Path += ";$env:USERPROFILE\\.local\\bin"' in said
     assert (home / "token").read_text().strip() not in said
     # A setup that finds Claude Code has nothing to add.

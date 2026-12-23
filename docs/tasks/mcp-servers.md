@@ -65,8 +65,16 @@ does not count swap.
 ## Clients on Windows
 
 When SPT runs in WSL and Claude Code on Windows, the setup does not find Claude
-Code. It then prints commands for PowerShell, with your own names and folders
-filled in:
+Code. It then prints two ways to add the servers there, with your own names and
+folders filled in. Windows reaches servers in WSL at the same address.
+
+**In the Claude desktop app:** start a local session in the Code tab and paste
+the text that the setup prints. Claude then adds the servers to `.claude.json` in
+your Windows home folder, which the app reads. Quit the app, open it again and
+start a new session.
+
+**In PowerShell**, if you have the `claude` command. The desktop app does not
+bring it; `irm https://claude.ai/install.ps1 | iex` installs it.
 
 ```powershell
 $env:Path += ";$env:USERPROFILE\.local\bin"
@@ -76,15 +84,9 @@ claude mcp add --transport http --scope user spt-search http://127.0.0.1:8803/mc
 claude mcp list
 ```
 
-If PowerShell does not find `claude`, install the command first with
-`irm https://claude.ai/install.ps1 | iex`, and run the commands again. The Claude
-desktop app does not bring this command. It uses the servers that you add with
-it, once you have quit the app and opened it again.
-
-Both servers must show as connected. Windows reaches servers in WSL at the same
-address. This keeps a copy of the token in your settings on Windows. After
-`--new-token`, or with another port, first run `claude mcp remove --scope user`
-with each name, and then these commands again.
+Both ways keep a copy of the token in your settings on Windows. After
+`--new-token`, or with another port, paste the new text in the app again. In
+PowerShell, first run `claude mcp remove --scope user` with each name.
 
 For Codex on Windows, add this to `%USERPROFILE%\.codex\config.toml`, and the
 same for `spt-search` with port 8803:

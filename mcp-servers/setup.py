@@ -281,19 +281,26 @@ def codex(home, urls):
 
 
 def windows_steps(home, urls):
-    """What to run in PowerShell when the setup ran in WSL and Claude Code is on Windows. "" outside WSL."""
+    """How to add the servers to Claude Code on Windows when the setup ran in WSL. "" outside WSL."""
     distro = os.environ.get("WSL_DISTRO_NAME")
     if not distro:
         return ""
-    lines = ['$env:Path += ";$env:USERPROFILE\\.local\\bin"',
-             f"$t = wsl.exe -d '{distro}' -u '{getpass.getuser()}' -- cat '{home / 'token'}'"]
-    for name, url in urls.items():
-        lines.append(f'claude mcp add --transport http --scope user {name} {url} --header "Authorization: Bearer $t"')
+    token = f"wsl.exe -d '{distro}' -u '{getpass.getuser()}' -- cat '{home / 'token'}'"
+    servers = "; ".join(f"{name} with url {url}" for name, url in urls.items())
+    commands = ['$env:Path += ";$env:USERPROFILE\\.local\\bin"', f"$t = {token}",
+                *(f'claude mcp add --transport http --scope user {name} {url} --header "Authorization: Bearer $t"'
+                  for name, url in urls.items()), "claude mcp list"]
     return "\n".join([
-        "", "The servers run in WSL. If you use Claude Code on Windows, run this in PowerShell there:", "",
-        *(f"  {line}" for line in [*lines, "claude mcp list"]), "",
-        "If PowerShell does not find claude, install the command there first. The desktop app does not bring it:", "",
-        "  irm https://claude.ai/install.ps1 | iex", "",
+        "", "The servers run in WSL. For the Claude desktop app on Windows, start a local session in its Code tab",
+        "and paste this:", "",
+        "  Add two MCP servers to the top-level mcpServers in .claude.json in my Windows home folder: "
+        f"{servers}. Both have type http and the header Authorization with the value Bearer TOKEN. "
+        f"In PowerShell, this prints the token: {token}. Write the file with a script that reads the token itself, "
+        "and never show the token. First make a backup. Keep everything else in the file, and save it as UTF-8 "
+        "without a byte order mark.", "",
+        "Then quit the app, open it again and start a new session.", "",
+        "Or use PowerShell on Windows, if you have the claude command there:", "",
+        *(f"  {line}" for line in commands), "",
         'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
 
 
