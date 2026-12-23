@@ -7,14 +7,27 @@
 #   turns its fast Unicorn engine off. Python 3.12 brings no setuptools itself.
 
 ARG BASE_IMAGE=registry.internal/security-platform/spt-python-runtime:latest
+
+# The site's dnf repository files, as for images/tools-base. Empty by default. Mounted only while dnf runs.
+FROM scratch AS site-repos
+
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.description="SPT symbolic execution image"
 
 USER root
 
-RUN --mount=type=cache,target=/root/.cache/pip \
-    dnf -y --setopt=install_weak_deps=False install \
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
+    --mount=type=tmpfs,target=/run/site-dnf \
+    --mount=type=cache,target=/root/.cache/pip \
+    set -- \
+    && found=$(ls -A /run/site-repos) \
+    && if [ -n "$found" ]; then \
+        ls /run/site-repos/*.repo > /dev/null \
+        && set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \
+            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
+    fi \
+    && dnf -y "$@" --setopt=install_weak_deps=False install \
         gcc \
         gcc-c++ \
         libffi-devel \
