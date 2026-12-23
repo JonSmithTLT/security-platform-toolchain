@@ -331,6 +331,7 @@ class TargetWatch:
         every = self._settings["reset_seconds"]
         self._every = max(DEFAULT_RESET_SECONDS, RESET_PER_START_SECOND * seconds) if every is None else every
         self._since = self._last_byte = time.monotonic()
+        self._asking = 0.0  # seconds since then that went into state checks, which are no silence of the cases
         # Why this target must go: set once its end is counted.
         self._ended = ""
         self._answered_ever = False
@@ -350,6 +351,10 @@ class TargetWatch:
         self._silent: list[tuple[int, str, int]] = []
         # A case failed, so its state is worth a look. Or: it answers nothing at all, which the silence rule decides.
         self._suspect = self._mute = False
+        # It is damaged and counted, and only waits for its replacement.
+        self._leaving = False
+        # The last answered case, once a state check was right after it.
+        self._proved_case: tuple[int, str] | None = None
 
     def begin(self, normal: Iterable[tuple[str, Callable[[], None]]], seconds: float) -> None:
         """Get to know the first target before its first case. QAToolError when a state check cannot be used.
@@ -419,14 +424,13 @@ class TargetWatch:
         self._heard()
 
     def _proved_alive(self) -> None:
-        """A state check had an answer, so the target runs, and an answered case just before did it no harm.
+        """A state check had an answer, so the target runs.
 
         That says nothing of a silence of cases that used to be answered: a part of the target can hang."""
         self._answers = self._answered_ever = True
         self._mute, self._unproved = False, None
-        if self._unanswered is None and self._answered_case is not None and self.hangs is not None:
-            self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
-            self._answered_case = None
+        if self._unanswered is None:
+            self._proved_case = self._answered_case
         if not self._cases_answered:
             self._heard()
 
@@ -437,7 +441,7 @@ class TargetWatch:
         self._silent.clear()
         self._late = 0
         self._unanswered = self._unproved = None
-        self._silent_cases, self._last_byte = 0, time.monotonic()
+        self._silent_cases, self._last_byte, self._asking = 0, time.monotonic(), 0.0
 
     # ---- around boofuzz's own steps ----
 
@@ -450,12 +454,11 @@ class TargetWatch:
                     self._look = now + 1
                 if self.checks is not None and not self._ended and not self._mute:
                     self._ask(self.checks.due(self._suspect))
-                    # The time for the checks is no silence of the cases.
                     now, before = time.monotonic(), now
-                    self._last_byte = min(now, self._last_byte + now - before)
+                    self._asking = min(self._asking + now - before, now - self._last_byte)
                 silence = self._settings["silence_seconds"]
                 if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
-                        and now - self._last_byte >= silence and (self._cases_answered or not self._lives())):
+                        and now - self._last_byte - self._asking >= silence and (self._cases_answered or not self._lives())):
                     self._late += 1
                     if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
                         self._hangs_in_row = 0
@@ -598,7 +601,10 @@ class TargetWatch:
         if stuck is not None:
             name = next(name for index, name, _ in self._silent if index == stuck)
             before = None
-            if self._answered_case is not None and stuck == self._silent[0][0]:
+            # When the checks are silent too, one that was right after the answered case clears that case. Else only a part of
+            # the target hangs, and the checks may not see that part.
+            cleared = self._mute and self._proved_case == self._answered_case
+            if self._answered_case is not None and stuck == self._silent[0][0] and not cleared:
                 before = (self._answered_case[0], qa_protocol_findings.changed_values(self._answered_case[1]))
             self.hangs.blame(stuck, qa_protocol_findings.changed_values(name), before)
 
@@ -613,7 +619,7 @@ class TargetWatch:
         self._adopt(why, start, time.monotonic() - began)
         if self.checks is not None:
             self.checks.fresh()
-            self._last_byte = time.monotonic()  # the time for this was no silence
+            self._asking = time.monotonic() - self._last_byte
             if self.checks.active():
                 self._proved_alive()
 
@@ -637,7 +643,7 @@ class TargetWatch:
 
     def _lives(self) -> bool:
         """Whether the target still answers a known-good request."""
-        if self.checks is None or not self.checks.alive():
+        if self.checks is None or not self.checks.alive(self._stopping):
             return False
         self._proved_alive()
         return True
@@ -651,20 +657,23 @@ class TargetWatch:
         if not names:
             return
         self._suspect = False
-        quiet = self._unanswered is not None
+        quiet, suspects = self._unanswered is not None, self._unproved
         heard, wrong = self.checks.ask(names, self._stopping, last=last)
         if quiet and not heard and not last and wrong and len(wrong) < len(self.checks.active()):
-            heard = self.checks.alive(without=wrong)  # then it is one part of the state, and no hang
+            heard = self.checks.alive(self._stopping, without=wrong)  # then it is one part of the state, and no hang
         if heard:
             self._proved_alive()
         if not wrong:
             return
         if not last:
-            # A target that has ended is no damaged one, and the engine can say so late.
+            # A target that has ended is no damaged one, and the engine can say so late. A later check of this round can have
+            # shown the end, after an earlier one had its answer.
+            self._unproved = suspects
             self._client.check_end(self._stopping)
             self._count_exit(END_AFTER_REFUSAL_SECONDS if any(said == qa_protocol_state.NOT_REACHED for said, _ in wrong.values()) else 0.0)
             if self._ended:
                 return
+            self._unproved = None if heard else suspects
         # A target without a listener is the matter of the next connect.
         wrong = {name: item for name, item in wrong.items() if item[0] == qa_protocol_state.CHANGED or (
             item[0] == qa_protocol_state.NO_ANSWER and not last)}
@@ -692,7 +701,7 @@ class TargetWatch:
                 for name, (said, got) in wrong.items():
                     results[name] = checks.untouched(name, said, got, age, self._stopping, tape)
         finally:  # also when no new target starts, or when a stop interrupts this
-            self._mute = True  # until there is a new target
+            self._mute = self._leaving = True
             if not self._ended:
                 self._count_damage(wrong, before, results, age)
         if start is not None:
@@ -733,17 +742,20 @@ class TargetWatch:
             return
         if not stopped:
             self._ask_before_it_goes()
-        elif self.checks is not None and not self._mute:
+        elif self.checks is not None and not self._leaving:
+            hung = self._mute  # there is no time to find that out now
             self._ask(self.checks.due(True), last=True)
+            if hung and self._mute:
+                self._count_silence()
 
     def _ask_before_it_goes(self) -> None:
         """Ask all checks before the target is replaced or the session ends. Nothing else would tell of a hang then."""
-        if self.checks is None:
+        if self.checks is None or self._leaving:
             return
         if self._mute and not self._lives():  # it can have been busy when it was asked last
             hangs = True
         else:
             self._ask(self.checks.due(True))
             hangs = self._mute
-        if hangs and not self._ended and not self._stopping():
+        if hangs and not self._ended and not self._leaving:
             self._count_silence()

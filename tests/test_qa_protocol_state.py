@@ -470,12 +470,59 @@ def test_the_time_for_the_checks_is_no_silence(tmp_path, monkeypatch, target):
     assert "not_answering" not in job.client.asked
 
 
-def test_an_answered_case_is_no_suspect_when_a_check_was_right_after_it(tmp_path, target):
-    job = Checked(tmp_path, target)
+@pytest.mark.parametrize("whole", [True, False])
+def test_an_answered_case_is_a_suspect_unless_the_checks_went_silent_only_after_it(tmp_path, monkeypatch, target, whole):
+    job, blamed = Checked(tmp_path, target, silence_seconds=30), []
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before))
     job.fuzz()
-    assert job.watch._answered_case is not None
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", (lambda _: None) if whole else None))
+    for _ in range(12):
+        job.fuzz(reply=b"")
+    assert [before and before[0] for before in blamed] == [None if whole else 1]
+
+
+def test_an_end_that_a_later_check_of_the_round_showed_keeps_its_cases(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, FLAG, {**FLAG, "name": "other"})
+    for _ in range(3):
+        job.fuzz()
     job.fuzz(reply=b"")
-    assert job.watch._answered_case is None
+
+    def ask(*_args, **_more):
+        job.client.dies()
+        return True, {"other": (qps.NOT_REACHED, None)}
+
+    monkeypatch.setattr(job.checks, "ask", ask)
+    job.fuzz()
+    assert [end[:3] for end in job.ends()] == [("silent", 4, 4)]
+
+
+def test_the_time_of_the_last_answer_stays_the_real_one(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, silence_seconds=100)
+    job.fuzz()
+    last, ask = job.watch._last_byte, job.checks.ask
+
+    def slow(*args, **more):
+        Clock.now += 40
+        return ask(*args, **more)
+
+    monkeypatch.setattr(job.checks, "ask", slow)
+    for _ in range(3):
+        job.fuzz(reply=b"")
+    assert job.watch._last_byte == last and job.watch._asking == 120
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_a_known_hang_is_reported_also_when_a_stop_comes(tmp_path, target, stopped):
+    job = Checked(tmp_path, target, silence_seconds=30)
+    job.fuzz()
+    job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    job.fuzz(reply=b"")
+    assert job.watch._mute
+    job.stopping = True
+    job.watch.finish(stopped)
+    counts, _ = job.end()
+    assert [item["rule_id"] for item in report(tmp_path, counts)] == [qpf.NOT_ANSWERING_RULE]
 
 
 @pytest.mark.parametrize("last, result", [((qps.NOT_REACHED, None, 3), "not_compared"), ((qps.NO_ANSWER, (b"",), 1), "not_compared"),
@@ -596,7 +643,7 @@ def test_endlessly_many_messages_end_soon(tmp_path, monkeypatch, target):
 
 def test_a_stopped_session_does_not_wait_for_the_other_checks(tmp_path, monkeypatch, target):
     job = Checked(tmp_path, target, {**FLAG, "every": 100}, {**FLAG, "name": "other", "every": 100})
-    monkeypatch.setattr(job.checks, "alive", lambda **_: pytest.fail("there is no time for this"))
+    monkeypatch.setattr(job.checks, "alive", lambda *_args, **_more: pytest.fail("there is no time for this"))
     monkeypatch.setattr(job.checks, "ask", lambda *_args, **_more: (False, {"flag": (qps.NO_ANSWER, (b"",))}))
     job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
     job.stopping = True

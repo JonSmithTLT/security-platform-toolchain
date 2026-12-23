@@ -495,10 +495,12 @@ class Checks:
         """The first case after the last good answer."""
         return self._since[name]
 
-    def alive(self, without: Iterable[str] = ()) -> bool:
+    def alive(self, stop: Callable[[], bool] = lambda: False, without: Iterable[str] = ()) -> bool:
         """Whether the target answers anything to a known-good request. without: checks that had no answer just now."""
         names = [name for name in self.active() if name not in without]
         for name in (*names, *names[:1]):
+            if stop():
+                return False
             got = exchange(self._checks[name], self._checks[name].ask, self._port, self._seconds, self.known[name], self._store)
             if got is not None and any(got):
                 return True
