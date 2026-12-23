@@ -976,6 +976,11 @@ def run_session_child(args: argparse.Namespace) -> int:
                 )
             try:
                 import boofuzz  # noqa: PLC0415 - only the session child needs boofuzz
+
+                # These import boofuzz at module load, so keep them here with it, not at the top of the file,
+                # where the offline unit tests import qa_protocol without boofuzz installed.
+                import qa_protocol_boundary  # noqa: PLC0415
+                import qa_protocol_fields  # noqa: PLC0415
             except ImportError as exc:
                 raise CampaignError("BOOFUZZ_MISSING", f"boofuzz is not installed: {exc}") from exc
             module = _load_campaign(args.campaign)
@@ -1048,9 +1053,11 @@ def run_session_child(args: argparse.Namespace) -> int:
                                     f"{CAMPAIGN_HOOK} must not call session.fuzz(); SPT runs the session")
 
             session.fuzz = _no_fuzz
+            ctx = CampaignContext(host=args.host, port=args.port, protocol=args.protocol, mode=args.mode,
+                                  transport=args.transport)
+            qa_protocol_fields.install(ctx)
             try:
-                hook(session, CampaignContext(host=args.host, port=args.port, protocol=args.protocol, mode=args.mode,
-                                              transport=args.transport))
+                hook(session, ctx)
             except CampaignError:
                 raise
             except Exception as exc:  # noqa: BLE001 - any error in the operator's script is reported
@@ -1066,6 +1073,18 @@ def run_session_child(args: argparse.Namespace) -> int:
             if not getattr(session, "edges", None):
                 raise CampaignError("CAMPAIGN_EMPTY",
                                     f"{CAMPAIGN_HOOK} added no messages: call session.connect(s_get(...))")
+            # A length-prefixed field written as s_size + s_string can never render an empty, oversized or
+            # mismatched length, so it misses the cases that break most parsers. Warn, and name it, so the gap
+            # is not silent; ctx.text(...) covers it.
+            unhelpered = qa_protocol_fields.unhelpered_length_prefixes(session)
+            if unhelpered:
+                summary.setdefault("warnings", []).extend(
+                    f"length-prefixed field {name!r} uses s_size + s_string, so it misses the empty, oversized "
+                    f"and length/content-mismatch cases; use ctx.text(...) for boundary coverage" for name in unhelpered)
+                for name in unhelpered:
+                    print(f"warning: length-prefixed field {name!r} uses s_size + s_string, so it misses the empty, "
+                          f"oversized and length/content-mismatch cases; use ctx.text(...) for boundary coverage",
+                          file=sys.stderr, flush=True)
             if checks and args.target_container is None:
                 summary["state_checks"] = {"active": False, "messages_untried": 0, "checks": {}}
             elif args.target_container is not None:
@@ -1092,7 +1111,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 print(f"--- fuzzing from case {index_start} to {index_end or 'the end'} ---", flush=True)
                 fuzzing_since = time.monotonic()
                 try:
-                    session.fuzz()
+                    qa_protocol_boundary.fuzz(session, boundary_first=args.boundary_first == "on")
                     if tracker.watch is not None and not stop["requested"]:
                         tracker.watch.finish(False)
                 except KeyboardInterrupt:
@@ -1206,6 +1225,7 @@ def _session_child_command(
     target_container: Path | None = None,
     transport: Transport = TCP,
     timeout: int = 45,
+    boundary_first: bool = True,
 ) -> list[str]:
     return [
         sys.executable, "-I", "-B", str(Path(__file__).resolve()), "session-child",
@@ -1219,6 +1239,7 @@ def _session_child_command(
         *(["--parent-pid", str(parent_pid)] if parent_pid else []),
         *(["--target-container", str(target_container)] if target_container is not None else []),
         "--timeout", str(timeout),
+        "--boundary-first", "on" if boundary_first else "off",
     ]
 
 
@@ -1266,6 +1287,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
     run.add_argument("--record", choices=["on", "off"], default="on",
                      help="Record every message that is sent and received (default on)")
+    run.add_argument("--boundary-first", choices=["on", "off"], default="on",
+                     help="Try every field's extreme values (empty/0/min/max/oversized) first, before the ordinary campaign (default on)")
     run.add_argument("--record-max-bytes", type=int, default=qa_protocol_record.DEFAULT_MAX_BYTES,
                      help="Limit on the traffic records kept in --state-dir")
     run.add_argument("--record-artifact-max-bytes", type=int, default=qa_protocol_record.DEFAULT_ARTIFACT_MAX_BYTES,
@@ -1319,6 +1342,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--parent-pid", type=int, default=0)
     child.add_argument("--target-container", type=Path, default=None)
     child.add_argument("--timeout", type=int, default=45, help="The time budget of the campaign. The session does not end itself")
+    child.add_argument("--boundary-first", choices=["on", "off"], default="on")
 
     records = subparsers.add_parser("records", help="List the traffic records of one .spr file as JSON lines",
                                     allow_abbrev=False)
@@ -1694,6 +1718,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "protocol": args.protocol, "mode": args.mode, "script_sha256": script_sha256,
                 "boofuzz_version": _pkg_version("boofuzz"), "python": ".".join(platform.python_version_tuple()[:2]),
                 "transport": transport.name, "host": args.host, "port": args.port, "numbering": CASE_NUMBERING,
+                "boundary_first": args.boundary_first == "on",
                 **({"tls_server_name": transport.server_name} if transport.server_name else {}),
             }
             if container is not None:
@@ -1845,6 +1870,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     target_container=args.target_container,
                     transport=transport,
                     timeout=args.timeout,
+                    boundary_first=args.boundary_first == "on",
                 )
                 session_started = True
                 hb.emit("running")
