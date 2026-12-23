@@ -55,14 +55,19 @@ Without `--build-context site-repos`, both recipes use the public mirrors, as be
 
 The other Rocky 8 recipes take the same `--build-context site-repos` for their dnf steps:
 `images/base/Dockerfile.rocky8` (the base of the Ghidra reader), `images/tools-base/Dockerfile` (the
-[base for tool images](../../images/tools-base/README.md)), `images/fuzzing/Dockerfile.rocky8` (qa-native) and
+[base for tool images](../../images/tools-base/README.md)),
+`images/frontend-node-toolchain/Dockerfile` (the [frontend image](../frontend-node-toolchain.md#updating-the-cache)),
+`images/frontend-browser/Dockerfile.rocky8` (the [browser image](../../images/frontend-browser/README.md)),
+`images/fuzzing/Dockerfile.rocky8` (qa-native) and
 `images/protocol-fuzzing/Dockerfile.rocky8` (qa-protocol). They name the repositories in
-`/opt/spt/rocky8-base-repos.txt`, `tools-base-repos.txt`, `qa-native-repos.txt` and `qa-protocol-repos.txt`. They keep
+`/opt/spt/rocky8-base-repos.txt`, `tools-base-repos.txt`, `frontend-node-repos.txt`, `frontend-browser-repos.txt`, `qa-native-repos.txt` and `qa-protocol-repos.txt`. They keep
 their pinned public base. The base for tool images still downloads tini and the jsonschema wheels from the internet.
-So does qa-protocol with Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
+The browser image downloads its browsers, npm packages and two
+libraries. qa-protocol downloads Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
 
 `images/symbolic/Dockerfile` takes it too, but it writes no list and installs angr from PyPI. For the images that Make
-builds, `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so does `make symbolic`.
+builds, `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do `make symbolic`,
+`make frontend-npm-fetch`, `make frontend-node-toolchain` and `make frontend-browser`.
 
 ## Put the Rocky base in the local registry
 

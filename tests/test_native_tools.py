@@ -642,6 +642,8 @@ UPGRADED_RECIPES = {
     "images/fuzzing/Dockerfile.rocky8": ("--enablerepo=powertools", "qa-native"),
     "images/protocol-fuzzing/Dockerfile.rocky8": ("", "qa-protocol"),
     "images/tools-base/Dockerfile": ("", "tools-base"),
+    "images/frontend-node-toolchain/Dockerfile": ("", "frontend-node"),
+    "images/frontend-browser/Dockerfile.rocky8": ("", "frontend-browser"),
 }
 
 
@@ -658,7 +660,8 @@ def test_other_rocky8_recipes_upgrade_from_the_site_repositories_when_given(tmp_
         recipe = (root / name).read_text(encoding="utf-8").replace("\r\n", "\n")
         assert not any(line.replace(" ", "").lower().startswith("#syntax=") for line in recipe.splitlines()), name
         froms = [line.split()[1] for line in recipe.splitlines() if line.startswith("FROM ")]
-        assert froms[0] == "scratch" and set(froms) == {"scratch", ROCKY_BASE} and froms[-1] == ROCKY_BASE, name
+        stages = re.findall(r"^FROM \S+ AS (\S+)$", recipe, re.M)
+        assert froms[0] == "scratch" and set(froms) - {"scratch", *stages} == {ROCKY_BASE}, name
         assert "\nFROM scratch AS site-repos\n" in recipe, name
         runs = [run for run in _runs(recipe) if "dnf " in run]
         assert len(runs) == 1, name
