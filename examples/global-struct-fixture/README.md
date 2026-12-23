@@ -163,9 +163,10 @@ and accesses of an untyped export are not scored.
   keyed on the whole array, so an export that names the wrong element still matches.
 - Expected noise comes from a scan of the disassembly for addresses inside the globals. It is a
   list of what to excuse, not a binary-level access trace; there is no dynamic memory trace.
-- Not in the program yet: block copies of a struct (and so no `cover` access kind), a function
+- Not in the program: block copies of a struct (and so no `cover` access kind), a function
   reached only through a function-pointer table, and an initializer the compiler turns into
-  merged stores. The only data reference is `gs_active`.
+  merged stores. The only data reference is `gs_active`. The [reader fixtures](../reader-fixtures/README.md)
+  have struct copies, a merged store and helpers that take a nested struct.
 - An untyped export (of `gsfix-o2.sym`) is scored on its headers only.
 - No PIE or shared-library variant, no C++ or vtables, and no DWARF 5 build.
 - x86-64 Linux with GCC only. CI's GCC 13 and binutils 2.42 have not been tried.
