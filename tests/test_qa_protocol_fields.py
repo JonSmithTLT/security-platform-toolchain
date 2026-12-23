@@ -253,3 +253,22 @@ def test_plain_string_is_not_forced_first():
     from boofuzz.primitives import String
 
     assert boundary._extremes_for(String(name="s", default_value="x")) == []
+
+
+def test_signed_integer_gets_its_negative_and_minimum_forced_first():
+    # Jon's standard is "huge negative, 0, huge positive in every field, first". boofuzz stores a signed field's
+    # negatives as two's complement in its unsigned library, so the first pass must map to that representation or
+    # the negative extremes vanish.
+    from boofuzz.primitives.bit_field import BitField
+
+    field = BitField(name="n", width=8, signed=True, default_value=0)
+    library = list(field.mutations(0))
+    pairs = boundary._extremes_for(field)
+    for index, value in pairs:
+        assert library[index] == value, "first-pass index must name the value in boofuzz's own library"
+    values = {v for _, v in pairs}
+    # -1 -> 0xFF, the minimum (-128) -> 0x80, plus 0, 1 and the positive max (127).
+    assert {0, 1, 127, 128, 255} <= values
+    # No case number is emitted twice.
+    indices = [i for i, _ in pairs]
+    assert len(indices) == len(set(indices))

@@ -31,11 +31,26 @@ import qa_protocol_fields as fields
 
 
 def _int_extremes(width_bits: int, signed: bool) -> list[int]:
+    mask = (1 << width_bits) - 1
     if signed:
         lo, hi = -(1 << (width_bits - 1)), (1 << (width_bits - 1)) - 1
-        return [0, 1, -1, hi, lo]
-    hi = (1 << width_bits) - 1
-    return [0, 1, hi, hi - 1]
+        wanted = [0, 1, -1, hi, lo]
+    else:
+        hi = (1 << width_bits) - 1
+        wanted = [0, 1, hi, hi - 1]
+    # boofuzz's BitField mutation library stores every value as an unsigned int in [0, 2**width); a signed field
+    # encodes a negative as its two's complement (e.g. -1 -> 2**width-1, the minimum -> 2**(width-1)). Map each
+    # wanted value into that representation so _library_indices can find it -- otherwise the huge-negative and
+    # minimum extremes, which are the whole point of a signed field's first pass, are silently dropped. Masking is
+    # a no-op for the already-unsigned values. Dedup, preserving order, so a collision never makes two wanted
+    # entries (the unsigned path can't collide, but width 1 signed can).
+    seen: set[int] = set()
+    out: list[int] = []
+    for value in (v & mask for v in wanted):
+        if value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
 
 
 def _extremes_for(element: Any) -> list[tuple[int, Any]]:
@@ -72,11 +87,15 @@ def _library_indices(element: Any, wanted: list[Any]) -> list[tuple[int, Any]]:
     default = getattr(element, "_default_value", 0)
     library = list(element.mutations(default))
     out: list[tuple[int, Any]] = []
+    seen: set[int] = set()
     for value in wanted:
         try:
-            out.append((library.index(value), value))
+            index = library.index(value)
         except ValueError:
             continue
+        if index not in seen:  # never emit the same case number twice in the first pass
+            seen.add(index)
+            out.append((index, value))
     return out
 
 
