@@ -20,18 +20,19 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
     # A 0.x preview candidate takes a minor step, also for a breaking change.
-    assert expected["previous"] == "0.9.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.10.0-dev.1"
+    assert expected["previous"] == "0.10.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.11.0-dev.1"
     assert expected["backend_log"] == {
         "stability": "experimental", "default": False, "enable": "--backend-log",
         "commands": ["mcp", "repositories", "browse", "read", "export"],
         "max_bytes": transport.PrivateLog.MAX_BYTES,
     }
     assert expected["legacy_impact"] == "additive"
-    # The reason must say that the option is off by default, and what changes.
+    # The reason must say what a caller can meet that it did not meet before.
     assert all(text in expected["reason"] for text in (
-        "mcp --research", "--local-project", "off by default", "experimental", *research.TOOLS, "stays spt.tool-result/2",
-        "Without the option, all tools keep their arguments and replies"))
+        "export-verbose", "--repository", "experimental", "ca.crt is optional", "not started with -u",
+        "LOGIN_REFUSED", "CERTIFICATE_NOT_TRUSTED", "SERVER_NOT_FOUND", "stays spt.tool-result/2",
+        "all tools keep their arguments and replies"))
     assert expected["contracts"]["tool_result"] == "spt.tool-result/2"
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"

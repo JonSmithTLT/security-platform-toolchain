@@ -15,6 +15,19 @@
     "target_sha256": { "type": "string" },
     "target_build_id": { "type": "string", "description": "The GNU build ID of the target, or empty if it has none." },
     "target_libraries": { "type": ["object", "null"], "additionalProperties": { "type": "string" }, "description": "The SHA-256 of each shared library that the loader maps when the target starts, by name. Empty for a static target, null if they could not be listed. A library that was not found has an empty hash. One that the target opens with dlopen is not here." },
+    "package": {
+      "type": ["object", "null"],
+      "description": "What the manifest of the target's fuzz package says about the build, with --package.",
+      "required": ["manifest_sha256", "instrumentation", "compilers", "flags", "sanitizers", "afl_commit"],
+      "properties": {
+        "manifest_sha256": { "type": "string", "description": "The SHA-256 of fuzz-package.json. It covers the target and every shared library in the package." },
+        "instrumentation": { "type": "string", "enum": ["afl", "libfuzzer", "none"] },
+        "compilers": { "type": "array", "items": { "type": "string" } },
+        "flags": { "type": "array", "items": { "type": "string" }, "description": "The code generation options of all files in the target together." },
+        "sanitizers": { "type": "array", "items": { "type": "string" } },
+        "afl_commit": { "type": "string" }
+      }
+    },
     "target_args": { "type": "array", "items": { "type": "string" }, "description": "The arguments of the target from --target-arg." },
     "from_campaign": {
       "type": ["object", "null"],

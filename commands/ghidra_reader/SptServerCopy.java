@@ -1,0 +1,146 @@
+// Copy one saved revision of a program from a Ghidra Server into the open local project. It reads
+// the server and never checks a file out. The reader supplies one properties file and the login in
+// two environment variables; see commands/ghidra_reader/verbose_export.py.
+//@category SPT
+
+import ghidra.app.util.headless.HeadlessScript;
+import ghidra.framework.client.ClientUtil;
+import ghidra.framework.client.PasswordClientAuthenticator;
+import ghidra.framework.client.RepositoryAdapter;
+import ghidra.framework.client.RepositoryNotFoundException;
+import ghidra.framework.client.RepositoryServerAdapter;
+import ghidra.framework.model.DomainFile;
+import ghidra.framework.model.ProjectData;
+import ghidra.framework.protocol.ghidra.GhidraURL;
+import ghidra.framework.protocol.ghidra.GhidraURLConnection;
+import ghidra.framework.remote.RMIServerPortFactory;
+import ghidra.framework.remote.RepositoryItem;
+import ghidra.framework.store.Version;
+import ghidra.util.exception.UserAccessException;
+
+import java.io.InputStream;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.cert.CertificateException;
+import java.util.Properties;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.security.auth.login.LoginException;
+
+public class SptServerCopy extends HeadlessScript {
+    /** One fixed code for the reader. Its text never holds an address, an account or a server message. */
+    static final class Refused extends Exception {
+        Refused(String code) { super(code); }
+    }
+
+    @Override
+    protected void run() throws Exception {
+        Properties config = new Properties();
+        try (InputStream in = Files.newInputStream(Path.of(getScriptArgs()[0]))) {
+            config.load(in);
+        }
+        String outcome;
+        try {
+            copy(config);
+            outcome = "copied";
+        } catch (Refused refused) {
+            outcome = "refused " + refused.getMessage();
+        } catch (Exception error) {
+            printerr("Copy failed: " + error);
+            outcome = "failed " + error.getClass().getName();
+        }
+        Files.writeString(Path.of(config.getProperty("status")), outcome + "\n", StandardCharsets.UTF_8);
+    }
+
+    void copy(Properties config) throws Exception {
+        String host = config.getProperty("host");
+        int port = Integer.parseInt(config.getProperty("port"));
+        String name = config.getProperty("repository");
+        String path = config.getProperty("path");
+        int revision = Integer.parseInt(config.getProperty("revision"));
+        String folder = path.substring(0, Math.max(1, path.lastIndexOf('/')));
+        String file = path.substring(path.lastIndexOf('/') + 1);
+
+        ClientUtil.setClientAuthenticator(new PasswordClientAuthenticator(
+                System.getenv("SPT_COPY_USER"), System.getenv("SPT_COPY_PASSWORD")));
+        RepositoryServerAdapter server = ClientUtil.getRepositoryServer(host, port, true);
+        if (server == null || !server.isConnected()) {
+            throw new Refused(reason(server == null ? null : server.getLastConnectError(), host, port));
+        }
+        RepositoryAdapter repository = server.getRepository(name);
+        try {
+            repository.connect();
+        } catch (RepositoryNotFoundException | UserAccessException error) {
+            throw new Refused("REPOSITORY_NOT_FOUND");
+        }
+        RepositoryItem item = repository.getItem(folder, file);
+        if (item == null) {
+            throw new Refused("PATH_NOT_FOUND");
+        }
+        if (!"Program".equals(item.getContentType())) {
+            throw new Refused("NOT_A_PROGRAM");
+        }
+        boolean saved = false;
+        for (Version version : repository.getVersions(folder, file)) {
+            saved |= version.getVersion() == revision;
+        }
+        if (!saved) {
+            throw new Refused("REVISION_NOT_FOUND");
+        }
+
+        GhidraURLConnection connection = new GhidraURLConnection(GhidraURL.makeURL(host, port, name));
+        connection.setReadOnly(true);
+        ProjectData remote = connection.getProjectData();
+        if (remote == null) {
+            throw new Refused("CONNECTION_FAILED");
+        }
+        try {
+            DomainFile source = remote.getFile(path);
+            if (source == null) {
+                // The file was there a moment ago. Ghidra gives null when the connection is lost.
+                throw new Refused("CONNECTION_FAILED");
+            }
+            DomainFile copy = source.copyVersionTo(revision,
+                    state.getProject().getProjectData().getRootFolder(), monitor);
+            if (copy == null) {
+                throw new Refused("CONNECTION_FAILED");
+            }
+            copy.setName(file);
+        } finally {
+            remote.close();
+        }
+    }
+
+    static String reason(Throwable error, String host, int port) {
+        if (error == null) {
+            // Ghidra keeps no error of a failed TLS handshake, so do one more to learn why.
+            int tls = new RMIServerPortFactory(port).getRMISSLPort();
+            try (SSLSocket socket = (SSLSocket) SSLContext.getDefault().getSocketFactory().createSocket(host, tls)) {
+                socket.setSoTimeout(30_000);
+                // As Ghidra does. Without it, a certificate for another name would pass here.
+                SSLParameters parameters = socket.getSSLParameters();
+                parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                socket.setSSLParameters(parameters);
+                socket.startHandshake();
+            } catch (Exception handshake) {
+                error = handshake;
+            }
+        }
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof LoginException) {
+                return "LOGIN_REFUSED";
+            }
+            if (cause instanceof CertificateException) {
+                return "CERTIFICATE_NOT_TRUSTED";
+            }
+            if (cause instanceof UnknownHostException || cause instanceof java.rmi.UnknownHostException) {
+                return "SERVER_NOT_FOUND";
+            }
+        }
+        return "CONNECTION_FAILED";
+    }
+}

@@ -1291,7 +1291,7 @@ def test_a_connection_uses_one_heap_size_and_its_own_folder(monkeypatch, tmp_pat
     started = []
 
     @asynccontextmanager
-    async def backend(settings, home, token, log=None, heap_mb=None):
+    async def backend(settings, home, token, log=None, heap_mb=None, login=None):
         started.append(heap_mb)
         yield 20000
 

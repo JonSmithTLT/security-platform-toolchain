@@ -1817,7 +1817,7 @@ def test_a_seed_that_hangs_leaves_no_process(tmp_path):
         try:
             if "State:\tZ" in status.read_text():
                 break
-        except (FileNotFoundError, ProcessLookupError):     # it can end at any moment, also while this reads
+        except (FileNotFoundError, ProcessLookupError):  # It is gone, perhaps between opening and reading.
             break
         time.sleep(0.1)
     else:
