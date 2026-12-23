@@ -54,6 +54,16 @@ docker run --rm --pull=never --network=none "$tools" /bin/bash -ec '
     for name in curl find git jq mountpoint sha256sum tar tini; do command -v "$name"; done
     for list in rpms repos; do test -s "/opt/spt/tools-base-$list.txt"; done
 '
+# A child image installs packages with dnf. One that needs Rocky's python36 must not take over python3.
+docker build -t "$tools-child" - <<EOF
+FROM $tools
+USER root
+RUN dnf -y --setopt=install_weak_deps=False install python3-pip && rpm -q python36 && dnf clean all
+USER spt
+EOF
+check_base "$tools-child"
+docker run --rm --pull=never --network=none "$tools-child" \
+    python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
 [[ $(stat -c %a "$parent_context/common/entrypoint.sh") == 600 ]]
 docker build --network=none -f "$PWD/images/python-wheelhouse-py312/Dockerfile" -t "$wheel" "$stage"
 docker build --network=none --build-arg BASE_IMAGE="$base" --build-arg WHEELHOUSE_IMAGE="$wheel" \

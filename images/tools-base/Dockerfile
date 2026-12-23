@@ -22,6 +22,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # An error in listing them stops the build. tools-base-repos.txt names the repositories enabled for dnf, with their
 # URLs but without user names, passwords, queries or fragments. The URL paths stay.
 # git-core is git without its Perl commands.
+# alternatives --set keeps python3 on 3.12 when a child image installs a package that needs Rocky's python36.
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
     --mount=type=tmpfs,target=/run/site-dnf \
     set -- \
@@ -53,6 +54,7 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         | LC_ALL=C sort > /opt/spt/tools-base-repos.txt \
     && test -s /opt/spt/tools-base-repos.txt \
     && dnf clean all \
+    && alternatives --set python3 /usr/bin/python3.12 \
     && groupadd --gid 1001 spt \
     && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt \
     && rpm -qa > /opt/spt/tools-base-rpms.txt \
