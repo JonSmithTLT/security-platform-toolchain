@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Fetch the newest Grype vulnerability database for the image-scanner image.
-# Run it on a connected machine about once a month. Opt-in: fetch-all.sh runs
-# it only with INCLUDE_GRYPE_DB=1.
+# Fetch the newest Grype vulnerability database for the scanners image.
+# Run it on a connected machine about once a month. fetch-all.sh runs it too,
+# unless INCLUDE_GRYPE_DB=0.
 #
 # Writes <out>/grype-db/:
 #   vulnerability-db.tar.zst  the archive named in Grype's listing, checked
@@ -23,7 +23,7 @@ OUT_ROOT="${1:-data-bundles/sources}"
 OUT_DIR="${OUT_ROOT}/grype-db"
 ARCHIVE_NAME="vulnerability-db.tar.zst"
 MANIFEST_NAME="grype-db-manifest.json"
-DOCKERFILE="${FETCH_ROOT_DIR}/images/image-scanner/Dockerfile"
+DOCKERFILE="${FETCH_ROOT_DIR}/images/scanners/Dockerfile"
 
 # The Grype version and its database schema travel as a pair. Read the version
 # the image installs, unless one is given.

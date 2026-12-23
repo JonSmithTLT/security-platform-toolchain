@@ -11,9 +11,9 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
-    base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime
+    base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search
     c-cpp-analysis coverage-tools harness-builder protocol-fuzzing
-    sbom osv-scanner secrets image-scanner yara
+    scanners yara
     semgrep codeql symbolic
 """.split())
 READER = "images/ghidra-mcp/Dockerfile.reader"
@@ -27,7 +27,7 @@ ALTERNATES = (
     "images/protocol-fuzzing/Dockerfile.rocky8",
     "images/python-runtime/Dockerfile.offline",
 )
-EVIDENCE = ("sbom", "image-scanner", "secrets", "osv-scanner")
+EVIDENCE = ("scanners",)
 DUTIES = (".github/workflows/ci.yml", "make test", "make verify-offline")
 
 
