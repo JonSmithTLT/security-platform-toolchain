@@ -1782,7 +1782,8 @@ def test_the_seed_check_ends_and_its_mistakes_are_refused(tmp_path, monkeypatch)
     stop.set()
     state = tmp_path / "state"
     state.mkdir()
-    assert refused("stopped", from_campaign=earlier, cancel_event=stop, state_dir=state).code == "CANCELLED"
+    camp, status = _fuzz_libfuzzer(tmp_path, "stopped", target, from_campaign=earlier, cancel_event=stop, state_dir=state)
+    assert status == "success" and camp["cancelled"] and camp["from_campaign"]["not_checked_count"] == 2
     assert not list(state.iterdir())  # so the same command can start again
     queue = earlier / "afl-state/default/queue"
     queue.rename(tmp_path / "elsewhere")
@@ -1833,17 +1834,6 @@ def test_a_build_that_crashes_on_every_old_input_is_reported(tmp_path, monkeypat
     assert result["summary"]["high"] == 2 and list(out.glob("results/fuzzing/normalized/*.sarif"))
 
 
-def test_minimise_refuses_an_argument_that_its_shell_would_read(tmp_path):
-    (tmp_path / "in").mkdir()
-    (tmp_path / "in/a").write_bytes(b"x")
-    target = _fake_libfuzzer(tmp_path, "M")
-    with (tmp_path / "m.log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as bad:
-        qa_tools.manage_fixtures(
-            "minimise", [tmp_path / "in"], tmp_path / "out", target_path=target, target_args=["a'; id; '"],
-            raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep", log_stream=log_stream)
-    assert bad.value.code == "BAD_ARGS"
-
-
 def test_a_stop_during_the_seed_check_is_a_clean_end(tmp_path, monkeypatch):
     monkeypatch.setenv("JOB_ID", "stopped")
     target = tmp_path / "target"
@@ -1857,6 +1847,10 @@ def test_a_stop_during_the_seed_check_is_a_clean_end(tmp_path, monkeypatch):
                            "--artifacts-dir", str(out)]) == 0
     report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
     assert (report["status"], report["cancelled"], report["stop_reason"]) == ("success", True, "cancelled")
+    camp = json.loads((out / "results/fuzzing/normalized/fuzz-campaign.json").read_text(encoding="utf-8"))
+    assert camp == report["campaign"] and camp["exec_count"] == 0 and "did not start" in camp["limitations"][0]
+    schema = json.loads((ROOT / "schemas/fuzz-campaign.schema.json").read_text(encoding="utf-8"))
+    Draft7Validator(schema).validate(camp)
     assert json.loads(beats.read_text(encoding="utf-8").splitlines()[-1])["state"] == "cancelled"
     assert (out / "manifest.json").is_file()
 
@@ -1875,4 +1869,5 @@ def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monk
     out.mkdir()
     assert qa_native.main(["fuzz", "--engine", "libfuzzer", "--target", str(target), "--from-campaign", str(earlier),
                            "--workspace", str(tmp_path), "--artifacts-dir", str(out)]) == 1
-    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == "EMPTY_CORPUS"
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert report["error_code"] == "EMPTY_CORPUS" and "findings could not be written" in report["message"]

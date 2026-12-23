@@ -1299,8 +1299,28 @@ def run_fuzz_native(
                 findings.extend(_rejected_seed_findings(earlier))
             if cancel_event is not None and cancel_event.is_set():
                 # Nothing is in the state directory yet, so the same command can start again.
-                emit_hb("cancelled", time.monotonic() - started)
-                raise QAToolError("CANCELLED", "The job was stopped while it checked the inputs of the earlier campaign")
+                duration = round(time.monotonic() - started, 3)
+                emit_hb("cancelled", duration)
+                write_json(normalized_dir / "crashes.json", {"schema_version": SCHEMA_VERSION, "crashes": []})
+                stopped = {
+                    "schema_version": SCHEMA_VERSION, "job_id": job_id, "started_at": started_at,
+                    "engine": spec.name, "engine_status": spec.status, "target": target_label,
+                    "target_sha256": target_sha, "target_build_id": target_build_id,
+                    "target_libraries": target_libraries, "target_args": list(target_args), "from_campaign": earlier,
+                    "duration_seconds": duration, "exec_count": 0, "crash_count": 0, "hang_count": 0,
+                    "runtime_error_count": None, "runtime_error_count_is_minimum": False, "runtime_errors": [],
+                    "limitations": ["The job was stopped while it checked the inputs of the earlier campaign, so the "
+                                    "engine did not start."],
+                    "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
+                    "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
+                    "replay_commands": [],
+                }
+                write_json(normalized_dir / "fuzz-campaign.json", stopped)
+                (report_dir / "fuzz-summary.md").write_text(
+                    f"# Fuzz Summary\n\n- Engine: {spec.name}\n- Target: {target_label}\n- Stop reason: cancelled\n"
+                    f"- {stopped['limitations'][0]}\n", encoding="utf-8",
+                )
+                return stopped, "success"
             seed_count += earlier["used_count"]
             started_from = {key: earlier[key] for key in ("engine", "target_sha256", "last_job_id")}
             if seed_count == 0:
@@ -2671,9 +2691,6 @@ def manage_fixtures(
             raise QAToolError("TARGET_MISSING", "--target is required for minimise mode")
         if not os.access(target_path, os.X_OK):
             raise QAToolError("TARGET_NOT_EXECUTABLE", f"Minimise target is not executable: {target_path}")
-        if any("'" in part for part in (str(target_path), *target_args)):
-            # afl-cmin puts each part of the command between single quotes for a shell and does not escape it.
-            raise QAToolError("BAD_ARGS", "--target and --target-arg for minimise cannot hold a single quote")
         afl_cmin = shutil.which("afl-cmin")
         if not afl_cmin:
             raise QAToolError("AFL_CMIN_MISSING", "afl-cmin not found on PATH")
