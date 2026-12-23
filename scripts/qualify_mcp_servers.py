@@ -55,6 +55,8 @@ async def search(client, commit, query="meter_report"):
     assert body["result"]["source"] == {"repository": "meter", "commit": commit}, body
     assert [(row["path"], row["line"]) for row in body["result"]["records"]] == [
         ("src/decoy.c", 2), ("src/meter.c", 10)], body
+    reply = await client.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
+    assert reply.structuredContent["status"] == "ok", reply.structuredContent
 
 
 async def look_up(client):
