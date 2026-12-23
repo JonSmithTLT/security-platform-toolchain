@@ -42,6 +42,11 @@ is 1. What you add to the entries of the setup, such as a timeout, stays, unless
 Claude Code refuses it. Then the setup says so and writes the entry without
 your additions.
 
+The token of the setup is the only one that the servers accept. So an
+authorization header that you add to the Claude Code entry is removed. A Codex
+entry that takes a token from an environment variable is not changed, and the
+setup says what to remove.
+
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
 starts when you sign in.

@@ -188,7 +188,7 @@ def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, 
     before = path.read_text()
     assert setup.codex(home, URLS) is True and path.read_text() == before
     # Header names ignore case, so a second one would send the old token too.
-    path.write_text(before.replace('"X-Team"', '"authorization" = "old", "X-Team"'))
+    path.write_text(before.replace('"X-Team"', '"authorization" = "old", "AUTHORIZATION" = "old", "X-Team"'))
     setup.configure(home, options(home, new_token=True))
     setup.codex(home, {"spt-source": "http://127.0.0.1:9/mcp"})
     after = tomllib.loads(path.read_text())
@@ -197,6 +197,31 @@ def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, 
     assert entry["url"] == "http://127.0.0.1:9/mcp" and entry["tool_timeout_sec"] == 300 and entry["enabled"] is False
     assert entry["tools"] == {"search_source": {"approval_mode": "approve"}}
     assert path.read_text().endswith(added) and "projects" in after
+
+
+@pytest.mark.parametrize("line", ['bearer_token_env_var = "X"', 'env_http_headers = { "authorization" = "X" }'])
+def test_a_codex_entry_with_a_token_of_its_own_is_said(home, tmp_path, monkeypatch, line):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    setup.codex(home, URLS)
+    path = tmp_path / "config.toml"
+    path.write_text(path.read_text() + line + "\n")
+    before = path.read_text()
+    with pytest.raises(setup.Failure, match="environment variable"):
+        setup.codex(home, URLS)
+    assert path.read_text() == before
+
+
+def test_codex_settings_keep_their_line_ends(home, tmp_path, monkeypatch):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    path = tmp_path / "config.toml"
+    path.write_bytes(b'model = "m"\r\n')
+    setup.codex(home, URLS)
+    data = path.read_bytes()
+    assert data.startswith(b'model = "m"\r\n') and data.count(b"\n") == data.count(b"\r\n") > 5
+    setup.codex(home, URLS)
+    assert path.read_bytes() == data
 
 
 def test_codex_changes_are_checked_before_they_are_written(monkeypatch):
@@ -245,6 +270,9 @@ def test_an_old_claude_entry_that_stays_is_said(home, tmp_path, monkeypatch, pro
         with pytest.raises(setup.Failure, match="cannot be read as JSON"):
             setup.claude(home, URLS)
     else:
+        assert setup.claude(home, URLS) is False
+        # Such as a file that root wrote.
+        monkeypatch.setattr(setup, "claude_entries", lambda: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
         assert setup.claude(home, URLS) is False
 
 
@@ -299,6 +327,11 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     setup.claude(home, {"spt-source": "http://127.0.0.1:9/mcp"})
     assert json.loads(commands[1][-1]) == dict(entry, url="http://127.0.0.1:9/mcp", timeout=300000)
     commands.clear()
+    # Claude Code would send this old token beside the one from the file.
+    settings.write_text(json.dumps({"mcpServers": {"spt-source": dict(entry, headers={"authorization": "old", "X-Team": "a"})}}))
+    assert setup.claude(home, URLS) is True
+    assert json.loads(commands[1][-1]) == dict(entry, headers={"X-Team": "a"})
+    commands.clear()
     for own in ({"type": "http", "url": "http://elsewhere"}, dict(entry, headersHelper="cat ~/work/headers.json"), "x"):
         settings.write_text(json.dumps({"mcpServers": {"spt-source": own}}))
         with pytest.raises(setup.Failure, match="of your own"):
@@ -309,17 +342,19 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     assert commands == []
 
 
-@pytest.mark.parametrize("bad, words", [("timeout", None), ("url", "no entry for spt-source now.*yours: timeout[.]$")])
+@pytest.mark.parametrize("bad, words", [("timeout", None), ("silent", None), ("url", "no entry for spt-source now.*yours: timeout, silent[.]$")])
 def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path, monkeypatch, capsys, bad, words):
     setup.configure(home, options(home))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    old = {"type": "http", "url": "http://127.0.0.1:1/mcp", "headersHelper": "cat '/old place/headers.json'", "timeout": "5m"}
+    old = {"type": "http", "url": "http://127.0.0.1:1/mcp", "headersHelper": "cat '/old place/headers.json'", "timeout": "5m",
+           "silent": 1}
     (tmp_path / ".config.json").write_text("\ufeff" + json.dumps({"mcpServers": {"spt-source": old}}))
     commands = []
 
     def run(command, **_):
         commands.append(command)
-        return subprocess.CompletedProcess(command, int(command[2] == "add-json" and bad in command[-1]), "", "no " + bad)
+        return subprocess.CompletedProcess(command, int(command[2] == "add-json" and bad in command[-1]), "",
+                                           "" if bad == "silent" else "no " + bad)
 
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
     monkeypatch.setattr(setup.subprocess, "run", run)
@@ -327,7 +362,9 @@ def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path
         with pytest.raises(setup.Failure, match=words):
             setup.claude(home, URLS)
     else:
-        assert setup.claude(home, URLS) is True and "no timeout" in capsys.readouterr().out
+        assert setup.claude(home, URLS) is True
+        out = capsys.readouterr().out
+        assert "gone: timeout, silent. Its message: " + ("none" if bad == "silent" else "no timeout") in out
     assert commands[0][2] == "remove"
     assert json.loads(commands[-1][-1]) == {"type": "http", "url": URLS["spt-source"], "headersHelper": setup.helper(home)}
 

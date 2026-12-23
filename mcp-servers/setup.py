@@ -136,7 +136,7 @@ def claude(home, urls):
     program = shutil.which("claude")
     try:
         entries = claude_entries()
-    except Failure:
+    except (Failure, OSError):
         # Settings that nothing uses here are no reason to fail.
         if program:
             raise
@@ -154,6 +154,9 @@ def claude(home, urls):
         plain = {"type": "http", "url": url, "headersHelper": helper(home)}
         # Keep what you added to the entry, such as a timeout.
         config = (old or {}) | plain
+        # Header names ignore case, so a second one would send an old token too.
+        if type(config.get("headers")) is dict:
+            config["headers"] = {key: value for key, value in config["headers"].items() if key.lower() != "authorization"}
         if old == config:
             continue
         if old:
@@ -162,6 +165,8 @@ def claude(home, urls):
                 raise Failure(f"its entry for {name} could not be replaced and is still the old one: "
                               f"{done.stderr.strip() or done.stdout.strip()}")
         problem = None
+        # Name what is gone, but not its value, which can be a secret.
+        added = ", ".join(key for key in config if key not in plain)
         for attempt in (config, plain) if config != plain else (plain,):
             done = subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(attempt)],
                                   capture_output=True, text=True)
@@ -169,17 +174,18 @@ def claude(home, urls):
                 break
             problem = problem or done.stderr.strip() or done.stdout.strip()
         else:
-            # Name what is gone, but not its value, which can be a secret.
-            added = ", ".join(key for key in config if key not in plain)
             raise Failure(f"it has no entry for {name} now, because it did not accept one: {problem}"
                           + (f" The old entry also had these settings of yours: {added}." if added else ""))
-        if problem:
-            print(f"Claude Code did not accept what was added to its entry for {name}, so that is gone: {problem}")
+        if attempt != config:
+            print(f"Claude Code did not accept its entry for {name} with these settings of yours, so they are gone: {added}. "
+                  f"Its message: {problem or 'none'}")
     return True
 
 
 def codex_text(text, name, url, header):
-    """Return Codex's settings with one server added or updated, and every other line as it was."""
+    """Return Codex's settings with one server added or updated, and every other line as it was.
+
+    A comment on the line of the address or of the headers is lost."""
     before = tomllib.loads(text)
     old = before.get("mcp_servers", {}).get(name, {"tool_timeout_sec": TIMEOUT})
     # Keep a header that you added.
@@ -189,6 +195,9 @@ def codex_text(text, name, url, header):
         f"{json.dumps(key)} = {json.dumps(value)}" for key, value in headers.items()) + " }"}
     table = re.search(rf"^\[mcp_servers\.{re.escape(name)}\]\n{re.escape(MARK)}\n(?:(?!\[).*\n?)*", text, re.MULTILINE)
     if table:
+        if "bearer_token_env_var" in old or "authorization" in map(str.lower, old.get("env_http_headers", {})):
+            raise Failure(f"its entry for {name} takes a token from an environment variable, which Codex would send in place "
+                          "of the right one. Remove bearer_token_env_var or that header, then run this again.")
         body = table[0]
         for key, value in values.items():
             body = re.sub(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, flags=re.MULTILINE)
@@ -219,7 +228,8 @@ def codex(home, urls):
     path = folder / "config.toml"
     header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
     try:
-        original = text = path.read_text(encoding="utf-8") if path.exists() else ""
+        data = path.read_bytes() if path.exists() else b""
+        original = text = data.decode("utf-8").replace("\r\n", "\n")
         for name, url in urls.items():
             text = codex_text(text, name, url, header)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -228,7 +238,8 @@ def codex(home, urls):
     if text != original:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Follow a link, so that a config file kept elsewhere is updated and not replaced.
-        write(path.resolve(), text)
+        windows = b"\r\n" in data and data.count(b"\r\n") == data.count(b"\n")
+        write(path.resolve(), text.replace("\n", "\r\n") if windows else text)
     return True
 
 
