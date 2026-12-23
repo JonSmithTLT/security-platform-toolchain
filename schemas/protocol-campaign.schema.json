@@ -163,7 +163,23 @@
     "pcap_status": { "type": "string" },
     "pcap_path": { "type": "string" },
     "replay_command": { "type": "string" },
-    "target_container": { "$ref": "#/definitions/TargetContainer" }
+    "target_container": { "$ref": "#/definitions/TargetContainer" },
+    "cases_skipped": { "type": "integer", "minimum": 0, "description": "Cases of this job that did not run, because a value in them kept hanging the target. Not in test_case_count." },
+    "given_up": {
+      "type": "array",
+      "description": "What the campaign goes on without, because it kept hanging the target. The counts are of the whole campaign.",
+      "items": {
+        "type": "object",
+        "required": ["field", "value", "hangs", "cases_skipped", "first_case"],
+        "properties": {
+          "field": { "type": "string" },
+          "value": { "type": ["integer", "null"], "minimum": 0, "description": "Its number, as in the names of cases. null: all values of the field." },
+          "hangs": { "type": "integer", "minimum": 1 },
+          "cases_skipped": { "type": "integer", "minimum": 0 },
+          "first_case": { "type": "integer", "minimum": 0, "description": "The first case where the target got stuck." }
+        }
+      }
+    }
   },
   "definitions": {
     "TargetContainer": {

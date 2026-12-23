@@ -18,6 +18,7 @@ on:
       - commands/qa_protocol.py
       - commands/qa_protocol_findings.py
       - commands/qa_protocol_handshake.py
+      - commands/qa_protocol_hangs.py
       - commands/qa_protocol_record.py
       - commands/qa_protocol_watch.py
       - commands/qa_tools.py

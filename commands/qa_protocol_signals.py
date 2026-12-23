@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import qa_protocol_findings
+import qa_protocol_handshake as handshake
 
 # Exact texts of the C and C++ runtimes, and of servers that tell of a dead child. The first name that matches counts.
 TEXTS: tuple[tuple[str, tuple[bytes, ...]], ...] = (
@@ -76,7 +77,7 @@ def options_error(texts: list[str], log_file: str | None, off: list[str]) -> str
         size = len(text.encode("utf-8", "surrogateescape"))
         if not equals or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or len(name) > 32:
             return "--target-log-text needs NAME=TEXT, with a name of at most 32 of a-z, 0-9 and single dashes"
-        if name in (*NAMES, *SOURCES) or name in names:
+        if name in (*NAMES, *SOURCES, handshake.HANG_SKIP) or name in names:
             return f"--target-log-text: the name {name} is used already"
         if not OWN_TEXT_BYTES[0] <= size <= OWN_TEXT_BYTES[1] or "\n" in text or "\r" in text:
             return f"--target-log-text {name}: the text must be one line of {OWN_TEXT_BYTES[0]} to {OWN_TEXT_BYTES[1]} bytes"
@@ -85,9 +86,9 @@ def options_error(texts: list[str], log_file: str | None, off: list[str]) -> str
         return f"--target-log-text can be given at most {MAX_OWN_TEXTS} times"
     if log_file is not None and (not log_file.startswith("/") or log_file.endswith("/") or "\n" in log_file):
         return "--target-log-file needs the absolute path of a file in the container"
-    unknown = sorted(set(off) - {*SOURCES, *NAMES})
+    unknown = sorted(set(off) - {*SOURCES, *NAMES, handshake.HANG_SKIP})
     if unknown:
-        return f"--target-signal-off: unknown name {unknown[0]}; known are {', '.join((*SOURCES, *NAMES))}"
+        return f"--target-signal-off: unknown name {unknown[0]}; known are {', '.join((*SOURCES, handshake.HANG_SKIP, *NAMES))}"
     if "log" in off and (log_file is not None or names):
         return "--target-signal-off log leaves nothing to read for --target-log-file and --target-log-text"
     return ""

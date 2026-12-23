@@ -89,7 +89,7 @@ CARRIED_REASONS = {"killed": "from-killed-job", "error": "from-failed-job"}
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
 _RULE_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # One changed field of a case name and its mutation number. A field name may itself hold ", " or ":".
-_CASE_FIELD_RE = re.compile(r"(.+?):[0-9]+(?:, (?=.)|\Z)", re.DOTALL)
+_CASE_FIELD_RE = re.compile(r"(.+?):([0-9]+)(?:, (?=.)|\Z)", re.DOTALL)
 
 
 def plain_text(value: Any, limit: int) -> str:
@@ -217,17 +217,23 @@ def parse_case_name(name: str) -> tuple[str, tuple[str, ...]]:
 
     ("", ()) when the name has another form.
     """
+    fields = tuple(sorted({field for field, _ in changed_values(name)}))
+    return (name.partition(":[")[0], fields) if fields else ("", ())
+
+
+def changed_values(name: str) -> list[tuple[str, int]]:
+    """Each changed field of a boofuzz case name with the number of its value. Empty when the name has another form."""
     path, bracket, rest = name.partition(":[")
     if not path or not bracket or not rest.endswith("]"):
-        return "", ()
-    body, fields, at = rest[:-1], set(), 0
+        return []
+    body, found, at = rest[:-1], [], 0
     while at < len(body):
         item = _CASE_FIELD_RE.match(body, at)
         if item is None:
-            return "", ()
-        fields.add(item[1])
+            return []
+        found.append((item[1], int(item[2])))
         at = item.end()
-    return (path, tuple(sorted(fields))) if fields else ("", ())
+    return found
 
 
 def fingerprint(protocol: str, rule_id: str, message_path: str = "", fields: tuple[str, ...] = ()) -> str:

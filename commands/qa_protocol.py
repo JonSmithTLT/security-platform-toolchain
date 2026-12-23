@@ -35,6 +35,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import qa_protocol_findings  # noqa: E402
+import qa_protocol_hangs  # noqa: E402
 import qa_protocol_record  # noqa: E402
 import qa_protocol_watch  # noqa: E402
 import qa_tools  # noqa: E402
@@ -545,6 +546,7 @@ class _CaseTracker:
             # As it looks now. The records of a killed job say what followed.
             "target_lost": self.target_lost or (self._loss(None) if self.target_unreachable else None),
             **({"ended_start": self.ended_start} if self.ended_start else {}),
+            **({"hangs": self.watch.hangs.export()} if self.watch is not None and self.watch.hangs is not None else {}),
         }
 
     def _loss(self, last_case: dict[str, Any] | None) -> dict[str, Any]:
@@ -571,6 +573,12 @@ class _CaseTracker:
                        else "pass" if self.current_sent else "not_sent")
             self.store.case_end(verdict, reached + 1 if self._counted else index, self._counted)
 
+    def skip_case(self, index: int) -> None:
+        """This case is not run, because it has a value that keeps hanging the target. No later job runs it."""
+        self._done_index = max(self._done_index, index)
+        self.write_progress()
+        self._stop_for_the_store()
+
     def write_progress(self, *, force: bool = False) -> None:
         if self._progress_path is None:
             return
@@ -581,7 +589,8 @@ class _CaseTracker:
         qa_tools.write_json_atomic(
             self._progress_path,
             {"test_case_count": self.cases, "failure_count": self.failures, "case_index": self.current_index,
-             "last_case_index": max(0, self._done_index), **(self.store.progress() if self.store is not None else {})},
+             "last_case_index": max(0, self._done_index), **(self.store.progress() if self.store is not None else {}),
+             **({"cases_skipped": self.watch.cases_skipped} if self.watch is not None else {})},
         )
 
     # IFuzzLoggerBackend
@@ -719,7 +728,7 @@ class _CaseTracker:
         """
         cases = self.cases
         if self.current_index is None:
-            return 0, self.index_start - 1
+            return 0, self._done_index
         if self.current_sent and self.interrupted_index != self.current_index:
             last = max(self.current_index, int(getattr(session, "total_mutant_index", 0) or 0))
             if self.watch is not None and not self.case_open:
@@ -728,6 +737,8 @@ class _CaseTracker:
         else:
             cases -= 1
             last = self.current_index - 1
+            if self.watch is not None and self.watch.cases_skipped:
+                last = max(last, self._done_index)
         return max(0, cases), max(self.index_start - 1, last)
 
 
@@ -1058,7 +1069,10 @@ def run_session_child(args: argparse.Namespace) -> int:
             if last_case is not None:
                 summary["last_sent_case"] = last_case
             if tracker.watch is not None:
-                summary.update(ended_start=tracker.ended_start, target_seen=tracker.watch.seen())
+                summary.update(ended_start=tracker.ended_start, target_seen=tracker.watch.seen(),
+                               cases_skipped=tracker.watch.cases_skipped)
+                if tracker.watch.hangs is not None:
+                    summary["hangs"] = tracker.watch.hangs.export()
             tracker.write_progress(force=True)
         summary["stopped_early"] = stop["requested"]
         summary["forced_stop"] = stop["forced"]
@@ -1659,7 +1673,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         c_count = int(progress.get("test_case_count", 0))
                         f_count = int(progress.get("failure_count", 0))
                         extra = {name: int(progress[name]) for name in (
-                            "last_case_index", "segment", "record_bytes", "records_dropped") if name in progress}
+                            "last_case_index", "segment", "record_bytes", "records_dropped", "cases_skipped") if name in progress}
                     except (ValueError, OSError):
                         pass
                 elif db_path.is_file() and not db_path.is_symlink():
@@ -1776,8 +1790,15 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             if not db_path.is_file() and test_case_count > 0:
                 raise qa_tools.QAToolError("BOOFUZZ_DB_MISSING", f"Boofuzz did not write {DB_NAME}")
             exhausted = bool(summary_data.get("exhausted", False))
-            # A resume that finds no case left is the end of the campaign, not an error.
-            if not cancelled and test_case_count <= 0 and not (resumed and exhausted):
+            try:
+                hangs = qa_protocol_hangs.checked(summary_data.get("hangs") or state.doc.get("hangs") or {"values": [], "fields": []})
+                cases_skipped = int(summary_data.get("cases_skipped", 0))
+            except (TypeError, ValueError) as exc:
+                raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
+            given_up = qa_protocol_hangs.given_up(hangs)
+            # A resume that finds no case left is the end of the campaign, not an error. Nor is a job in which each case has
+            # a value that hangs the target.
+            if not cancelled and test_case_count <= 0 and not cases_skipped and not (resumed and exhausted):
                 raise qa_tools.QAToolError("ZERO_TEST_CASES", "Boofuzz executed zero test cases")
 
             # Reaching the time budget is the planned end of the campaign, as in qa-native.
@@ -1793,7 +1814,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             signal_findings = signals.findings(args.protocol) if signals is not None else []
             # Saved before the reports are written: a job that is killed there has not reported its failures.
             state.ended(
-                stop_reason, counts, **({"log_words": signals.words} if signals is not None else {}),
+                stop_reason, counts, **({"log_words": signals.words, "hangs": hangs} if signals is not None else {}),
                 run_count=state.doc["run_count"] + 1, last_job_id=args.job_id,
                 # A later --resume of an exhausted campaign ends at once, as completed.
                 exhausted=exhausted,
@@ -1812,6 +1833,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             ]
             if signals is not None:
                 signals.explain_ends(findings)
+                qa_protocol_hangs.explain(findings, given_up)
             findings += signal_findings
             tool_result.update(summary=writer["summarize"](findings), findings=findings)
             recording = _recording_record(state, recorded, copied)
@@ -1827,7 +1849,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "segment": recording["segment"],
                 "record_bytes": recording["kept_bytes"],
                 "records_dropped": recording["records_dropped"],
-                **(container.progress() if container is not None else {}),
+                **({**container.progress(), "cases_skipped": cases_skipped} if container is not None else {}),
             }
             campaign_record: dict[str, Any] = {
                 "schema_version": qa_tools.SCHEMA_VERSION,
@@ -1877,7 +1899,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "db_pass_cases": args.db_pass_cases,
                 "log_truncated": bool(summary_data.get("log_truncated", False)),
                 "replay_command": f"qa-protocol run --protocol {args.protocol} --host {args.host} --port {port}",
-                **({"target_container": container.summary()} if container is not None else {}),
+                **({"target_container": container.summary(), "cases_skipped": cases_skipped, "given_up": given_up}
+                   if container is not None else {}),
             }
             qa_tools.write_json(normalized_dir / "protocol-campaign.json", campaign_record)
             summary_md = "\n".join(
@@ -1902,7 +1925,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     + (f"; ended early ({recording['stopped']})" if recording["stopped"] else "")
                     if state.recording else "- Traffic records: off",
                     f"- Target unreachable at the end: {target_unreachable}",
-                    *([f"- Target container: {container.sentence()}"] if container is not None else []),
+                    *([f"- Target container: {container.sentence()}",
+                       f"- Cases skipped, because a value in them kept hanging the target: {cases_skipped}"]
+                      if container is not None else []),
                     f"- Pcap status: {pcap_status}",
                     f"- Duration: {duration}s of {args.timeout}s",
                     *_findings_markdown(findings),
@@ -1919,6 +1944,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             notes: list[str] = []
             if exhausted:
                 notes.append("no case left: the campaign is exhausted")
+            if cases_skipped:
+                notes.append(f"{cases_skipped} cases skipped, because a value in them kept hanging the target (see given_up)")
             if target_unreachable:
                 notes.append("target unreachable at the end: it stopped accepting connections")
             if container is not None:
