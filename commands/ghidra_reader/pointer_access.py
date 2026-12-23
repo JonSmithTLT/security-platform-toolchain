@@ -375,11 +375,11 @@ class _Types:
         by, end = offset - begin, min(begin + max(1, width), size)
         for index, member in enumerate(members):
             start, last = member["offset"], member["offset"] + member["size"]
-            if not member["name"] or last <= begin or start >= end:
-                continue
             self.looked += 1
             if self.looked > MAX_LOOKED:
                 return
+            if not member["name"] or last <= begin or start >= end:
+                continue
             first, stop = max(begin, start), min(end, last)
             shared = index in self._shared(kind)
             if member.get("bitfield"):
@@ -412,6 +412,9 @@ class _Types:
         one = self.records.get(array[1], (0,))[0] if array else 0
         if one:
             for index in range(offset // one, (offset + width - 1) // one + 1):
+                self.looked += 1
+                if self.looked > MAX_LOOKED:
+                    return
                 at = max(offset, index * one)
                 text = self._element(kind, length, at, steps)[0]
                 for start, long, path, shared in self.members(array[1], at % one,
@@ -475,10 +478,13 @@ def rows(join: Join, tick=lambda: None) -> list[dict]:
             known = item.get("exact") or item.get("loop") and len(value.steps) < 2
             beside = types.after(struct, value.offset, value.steps) if value.steps and not known else None
             if beside is not None:
-                about, fields = _BEFORE, [
-                    *islice(types.members(struct, value.offset, 1 if kind == "addr" else width, value.steps if
-                                          types.records[struct][0] in value.steps else ()), MAX_FIELDS),
-                    *islice(types.members(struct, beside, 1 if kind == "addr" else width, value.steps), MAX_FIELDS)]
+                # What the index can reach from here on stays possible too.
+                about, fields = about if span else _BEFORE, list(islice(types.members(
+                    struct, value.offset, far, steps if span else value.steps if
+                    types.records[struct][0] in value.steps else ()), MAX_FIELDS + 1))
+                first = [one for one in islice(types.members(
+                    struct, beside, 1 if kind == "addr" else width, value.steps), MAX_FIELDS) if one not in fields]
+                fields = first + fields if len(fields) > MAX_FIELDS else fields + first
             else:
                 fields = list(islice(types.members(struct, value.offset, far, steps), MAX_FIELDS + 1))
             size = types.records.get(struct, (0,))[0]

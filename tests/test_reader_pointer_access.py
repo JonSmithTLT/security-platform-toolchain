@@ -3,6 +3,7 @@
 import copy
 import json
 import random
+import time
 from pathlib import Path
 
 import pytest
@@ -241,7 +242,8 @@ def test_a_copy_over_many_elements_gets_a_few_rows_and_one_for_the_rest(traps):
     ("in_first", {("arrays->names[4]", "read", True), ("arrays->before[*]", "read", True)}),
     ("in_second", {("arrays->before[3]", "read", True), ("arrays->list[*]", "read", True)}),
     ("far_before", {("arrays->before[1]", "read", True), ("arrays->list[*]", "read", True)}),
-    ("in_table", {("tables->used", "read", True), ("tables->cells[*]", "read", True)}),
+    # The index could also mean the field after the array.
+    ("in_table", {("tables->used", "read", True), ("tables->cells[*]", "read", True), ("tables->after", "read", True)}),
     ("third_item", {("items[2].count", "read", True)}),
     ("set_either", {("either->count", "write", True)}),
 ])
@@ -277,3 +279,12 @@ def test_structs_in_structs_do_not_multiply():
                                              "type": {"path": f"/s{depth - 1}"}} for name, at in (("a", 0), ("b", half))])
     found = pointer_access._Types(records).members("/s39", 0, 4 << 39)
     assert [next(found)[0] for _ in range(100)] == list(range(0, 400, 4))
+
+
+def test_members_without_a_name_count_as_work():
+    unnamed = {"name": None, "offset": 0, "size": 8, "type": {"path": "/undefined8"}}
+    many = {"name": "all", "offset": 0, "size": 8 << 24, "type": {"path": f"/one[{1 << 24}]"}}
+    types = pointer_access._Types({"/one": (8, [unnamed]), "/many": (8 << 24, [many])})
+    start = time.monotonic()
+    assert list(types.members("/many", 0, 8 << 24)) == []
+    assert time.monotonic() - start < 5 and types.looked > pointer_access.MAX_LOOKED
