@@ -54,7 +54,7 @@ NORMAL_SHARE, NORMAL_SECONDS = 0.2, 60.0
 MAX_NORMAL, MAX_UNTRIED = 300, 100
 MAX_ANSWER_SECONDS = 30.0
 
-# The client's ports of SPT's own connections to the target of now. One that is left open is no case.
+# The client's ports of SPT's own connections to the target of now, since it last had an answer. One that is left open is no case.
 OWN_PORTS: set[int] = set()
 
 SAME, CHANGED, NO_ANSWER, NOT_REACHED = "same", "changed", "no_answer", "not_reached"
