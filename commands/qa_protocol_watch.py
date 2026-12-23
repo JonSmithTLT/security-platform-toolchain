@@ -10,7 +10,7 @@ import os
 import shutil
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ import qa_protocol_findings
 import qa_protocol_handshake as handshake
 import qa_protocol_hangs
 import qa_protocol_record
+import qa_protocol_state
 import qa_tools
 
 HOST = "127.0.0.1"
@@ -301,13 +302,14 @@ class TargetWatch:
     """
 
     def __init__(self, client: TargetClient, tracker: Any, session: Any, store: Any, port: int,
-                 stopping: Callable[[], bool]) -> None:
+                 stopping: Callable[[], bool], checks: qa_protocol_state.Checks | None = None) -> None:
         self._client = client
         self._tracker = tracker
         self._session = session
         self._store = store
         self._port = port
         self._stopping = stopping
+        self.checks = checks
         self._idle_ends = 0
         self._look = 0.0
         self._sending, self._sent_at = False, 0.0
@@ -343,6 +345,16 @@ class TargetWatch:
         # The last answered case, and each case since then with the port of its connection.
         self._answered_case: tuple[int, str] | None = None
         self._silent: list[tuple[int, str, int]] = []
+        # A case failed, so its state is worth a look. Or: it answers nothing at all, which the silence rule decides.
+        self._suspect = self._mute = False
+
+    def begin(self, normal: Iterable[tuple[str, Callable[[], None]]]) -> None:
+        """Get to know the first target before its first case. QAToolError when a state check cannot be used.
+
+        normal: the campaign's own messages, unchanged (qa_protocol_state.Checks.first)."""
+        if self.checks is not None:
+            self.checks.first(normal)
+            self._heard()
 
     def install(self) -> None:
         """Take the places in boofuzz's Session where a case starts, was sent, and where it restarts its target."""
@@ -362,6 +374,8 @@ class TargetWatch:
         if self._last is None or self._last[0] != case[0]:
             self._cases += 1
             self._silent_cases += 1
+            if self.checks is not None:
+                self.checks.sent(case)
             if self.hangs is not None and len(self._silent) < MAX_SILENT_PORTS:
                 self._silent.append((*case, self._client_port()))
         self._idle_ends = 0
@@ -388,7 +402,12 @@ class TargetWatch:
             self._answered_case = case
             self._answered_since += 1
         self._silent.clear()
+        self._heard()
+
+    def _heard(self) -> None:
+        """The target answered, a case or a state check."""
         self._answers = self._answered_ever = True
+        self._mute = False
         self._late = 0
         self._unanswered = None
         self._silent_cases, self._last_byte = 0, time.monotonic()
@@ -402,9 +421,12 @@ class TargetWatch:
                 if now >= self._look:
                     self._client.check_runner()
                     self._look = now + 1
+                if self.checks is not None and not self._ended and not self._mute:
+                    self._ask(self.checks.due(self._suspect))
+                    now = time.monotonic()
                 silence = self._settings["silence_seconds"]
                 if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
-                        and now - self._last_byte >= silence):
+                        and now - self._last_byte >= silence and not self._lives()):
                     self._late += 1
                     if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
                         self._hangs_in_row = 0
@@ -421,7 +443,11 @@ class TargetWatch:
                 if self._ended:
                     self._replace(self._ended)
                 elif self._every and self._cases and not self._late and now - self._since >= self._every:
-                    self._replace("schedule")
+                    since = self._start
+                    if self.checks is not None and not self._mute:
+                        self._ask(self.checks.due(True))
+                    if self._start == since:  # else a wrong answer had it replaced already
+                        self._replace(self._ended or "schedule")
             self._no_connect_since = 0.0
             return run(*args, **kwargs)
 
@@ -463,6 +489,7 @@ class TargetWatch:
 
         def _restart(target: Any) -> None:
             connecting, stopping = self._tracker.case_open and self._tracker.current_connect_retries > 0, self._stopping()
+            self._suspect = True
             if not self._ended:
                 self._count_exit(END_AFTER_REFUSAL_SECONDS if connecting and not stopping else 0.0)
             if not self._ended and connecting and not stopping:
@@ -553,12 +580,122 @@ class TargetWatch:
         began = time.monotonic()
         start = self._client.start(why, self._port)
         assert start is not None
+        self._count_previous()
+        self._adopt(why, start, time.monotonic() - began)
+        if self.checks is not None:
+            self.checks.fresh()
+            if self.checks.active():
+                self._heard()
+
+    def _count_previous(self) -> None:
+        """Count the end of the last target if it ended just before SPT could replace it."""
         end = self._client.previous
         if not self._ended and end is not None and end["by_itself"] and end["start"] == self._start:
-            self._count(*end_of(end))  # it ended just before SPT could replace it
+            self._count(*end_of(end))
+
+    def _adopt(self, why: str, start: dict[str, Any], seconds: float) -> None:
+        """Go on with a new target."""
         if self._store is not None:
             self._store.next_segment(why, start)
-        self._new_target(start["container_start"], start["state"], time.monotonic() - began)
+        self._new_target(start["container_start"], start["state"], seconds)
         if getattr(self._session, "_reuse_target_connection", False):
             self._session.targets[0].close()
             self._session.targets[0].open()
+
+    # ---- the state of a target that lives ----
+
+    def _lives(self) -> bool:
+        """Whether a target that leaves the cases without an answer still answers a known-good request."""
+        if self.checks is None or not self.checks.alive():
+            return False
+        self._heard()
+        return True
+
+    def _ask(self, names: list[str], last: bool = False) -> None:
+        """Ask the state checks. A wrong answer that stays, and that an untouched target does not give, is damage.
+
+        last: the session is being stopped, so there is no time for a new target.
+        """
+        assert self.checks is not None
+        if not names:
+            return
+        self._suspect = False
+        quiet = self._unanswered is not None
+        heard, wrong = self.checks.ask(names, self._stopping, last=last)
+        if heard:
+            self._heard()
+        if not wrong:
+            return
+        if not last:
+            # A target that has ended is no damaged one, and the engine can say so late.
+            self._client.check_end(self._stopping)
+            self._count_exit(END_AFTER_REFUSAL_SECONDS if any(said == qa_protocol_state.NOT_REACHED for said, _ in wrong.values()) else 0.0)
+            if self._ended:
+                return
+        # A target without a listener is the matter of the next connect.
+        wrong = {name: item for name, item in wrong.items() if item[0] == qa_protocol_state.CHANGED or (
+            item[0] == qa_protocol_state.NO_ANSWER and not last)}
+        if quiet and not heard and self._settings["silence_seconds"] and not any(said == qa_protocol_state.CHANGED for said, _ in wrong.values()):
+            self._mute = True  # it hangs, or seems to: that rule knows which case to blame
+            return
+        if wrong:
+            self._damaged(wrong, last)
+
+    def _damaged(self, wrong: dict[str, tuple[str, Any]], last: bool) -> None:
+        """Compare wrong answers with those of a new target, count what is left, and go on with the new target."""
+        assert self.checks is not None
+        checks, began = self.checks, time.monotonic()
+        # What the damaged target should have answered, and the first case that it got after it last did.
+        before = {name: (checks.known[name], checks.since(name)[0]) for name in wrong}
+        age, start, tape = began - self._since, None, qa_protocol_state.Tape()
+        results: dict[str, tuple[str, float]] = {}
+        try:
+            if not last:
+                start = self._client.start("state_changed", self._port, cancelled=self._stopping)
+            if start is not None:
+                took = time.monotonic() - began
+                self._count_previous()
+                checks.fresh(tape)
+                for name, (said, got) in wrong.items():
+                    results[name] = checks.untouched(name, said, got, age, self._stopping, tape)
+        finally:  # also when no new target starts, or when a stop interrupts this
+            self._mute = True  # until there is a new target
+            if not self._ended:
+                self._count_damage(wrong, before, results, age)
+        if start is not None:
+            self._adopt("state_changed", start, took)
+            if self._store is not None:
+                tape.play(self._store)
+            if checks.active():
+                self._heard()
+
+    def _count_damage(self, wrong: dict[str, tuple[str, Any]], before: dict[str, tuple[Any, int]],
+                      results: dict[str, tuple[str, float]], age: float) -> None:
+        assert self.checks is not None
+        end = self.seen()
+        damaged: list[tuple[str, str, float]] = []
+        for name, (said, got) in wrong.items():
+            result, seconds = results.get(name, ("not_compared", 0.0))
+            self.checks.note(name, said, got, result, before[name][0], start=self._start, first_case=before[name][1], last_case=end["last_case"])
+            if result == "by_itself":
+                self.checks.give_up(name, f"a target without any case changed its answer too, within {seconds:g} s")
+            elif result == "same_damage" and self._clean == "clean":
+                # Nothing of the old target is left, so its cases cannot be the cause.
+                self.checks.give_up(name, "a new target without any case gave the same wrong answer")
+            else:
+                self.checks.found(name)
+                damaged.append((name, result, seconds))
+        if not damaged:
+            return
+        name, result, seconds = damaged[0]
+        rule = qa_protocol_findings.STATE_CHANGED_RULE if wrong[name][0] == qa_protocol_state.CHANGED else qa_protocol_findings.STATE_SILENT_RULE
+        self._client.note_time("case", self._start, end["last_case"])
+        self._tracker.target_ended({
+            **end, "first_case": min(before[name][1], end["last_case"]), "rule_id": rule + name, "exit_code": None, "basis": "since_check",
+            "untouched": result, "untouched_seconds": seconds, "age_seconds": round(age, 1), "also": [other for other, _, _ in damaged[1:]]})
+
+    def finish(self, stopped: bool) -> None:
+        """Ask once more at the end of the session, for the cases since the last time."""
+        if self.checks is None or self._ended or self._mute or not self._cases:
+            return
+        self._ask(self.checks.due(True), last=stopped)

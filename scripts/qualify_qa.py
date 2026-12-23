@@ -169,6 +169,7 @@ import time
 LOCK = threading.Lock()
 WORKERS = []
 ARMED = []
+KEPT = {}
 
 
 def say(text):
@@ -209,6 +210,16 @@ def serve(conn):
                     say("log was rotated")
                 if line.startswith(b"WORKER") and WORKERS:
                     os.kill(WORKERS.pop(), signal.SIGSEGV)
+                if line.startswith(b"SET "):
+                    KEPT[line.split()[1]] = line.split()[2]
+                if line.startswith(b"SPOIL") and os.environ.get("MODE") != "fixed":
+                    KEPT.clear()  # damage that no answer to this message shows
+                if line.startswith(b"JAM"):
+                    KEPT["jammed"] = True
+                if line.startswith(b"GET "):
+                    if "jammed" not in KEPT:
+                        conn.sendall(KEPT.get(line.split()[1], b"none") + b"\\r\\n")
+                    continue
             if os.environ.get("MODE") == "lazy":
                 time.sleep(1.2)
             conn.sendall(b"OK\\r\\n")
@@ -222,6 +233,8 @@ def main():
         time.sleep(3)
     if mode == "dies":
         threading.Timer(2.5, os.abort).start()  # later than the settle time of the replays
+    if mode == "ages":
+        threading.Timer(4, KEPT.clear).start()  # its state changes without any message
     if mode == "worker":
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # a worker that is gone leaves no zombie
         worker = os.fork()
@@ -1884,11 +1897,13 @@ class _TargetJobs:
         return ["docker", "run", "-d", "--restart", "always", "-p", "9000:9000", "-v", f"{self.ws}:/ws:ro", "-v", "/scratch",
                 "-u", f"{os.getuid()}:{os.getgid()}", *options, "--entrypoint", "/opt/spt/venv/bin/python", self.image, "-u", "/ws/target.py"]
 
-    def campaign(self, name: str, messages: list[list[str]], pause: float = 0, recv_timeout: float = 2) -> str:
+    def campaign(self, name: str, messages: list[list[str]], pause: float = 0, recv_timeout: float = 2,
+                 checks: list[dict] | None = None) -> str:
         """A campaign that sends the named lines, one for each case."""
         (self.ws / f"{name}.py").write_bytes(f"""from boofuzz import s_get, s_group, s_initialize, s_static
 SESSION_OPTIONS = {{"receive_data_after_fuzz": True, "sleep_time": {pause}}}
 CONNECTION_OPTIONS = {{"send_timeout": 2.0, "recv_timeout": {recv_timeout}}}
+STATE_CHECKS = {checks or []!r}
 
 
 def define_campaign(session, ctx):
@@ -1989,6 +2004,49 @@ def qualify_protocol_target(image: str, work: Path, out_root: Path, summary: dic
         subprocess.run(["docker", "image", "rm", f"qa-copy-{own}"], capture_output=True, timeout=120, check=False)
         subprocess.run(["docker", "volume", "rm", f"qa-other-{own}", f"qa-named-{own}"], capture_output=True, timeout=120, check=False)
         subprocess.run(["docker", "network", "rm", f"qa-other-{own}"], capture_output=True, timeout=120, check=False)
+
+
+def _state_checks(jobs: _TargetJobs) -> None:
+    """Damage that no answer to a case shows, found by state checks, and what must not be taken for it."""
+    flag = {"name": "stored-flag", "setup": [b"SET flag ready\r\n"], "ask": [b"GET flag\r\n"], "expect": b"ready"}
+    spoil = jobs.campaign("spoil", [["PING"] * 20 + ["SPOIL"] + ["PING"] * 30], checks=[{**flag, "every": 10}])
+    own = jobs.campaign("own", [["SET flag other", "PING"]], checks=[flag])
+    text = (jobs.ws / own).read_text(encoding="utf-8")
+    (jobs.ws / own).write_text(text.replace('values=["", *lines]', "values=lines"), encoding="utf-8")
+    running = {
+        "spoil": jobs.start("protocol-target-state-spoil", spoil),
+        "jam": jobs.start("protocol-target-state-jam", jobs.campaign("jam", [["PING", "JAM", "PING"]], checks=[{**flag, "every": 1}])),
+        # The same campaign, against a target without the bug.
+        "sound": jobs.start("protocol-target-state-sound", spoil, line=jobs.line("-e", "MODE=fixed")),
+        # This one loses its state after some seconds, with or without cases.
+        "ages": jobs.start("protocol-target-state-ages", jobs.campaign("ages", [["PING"] * 60], pause=0.1, checks=[flag]), line=jobs.line("-e", "MODE=ages")),
+        # The campaign's own message, with nothing in it fuzzed, changes what the check asks for.
+        "own": jobs.start("protocol-target-state-own", own),
+    }
+    ended = {name: jobs.end(started, 1 if name == "own" else 0) for name, started in running.items()}
+    for name, rule, first, last in (("spoil", "target-state-changed-stored-flag", 21, 30), ("jam", "target-state-silent-stored-flag", 2, 2)):
+        report, target, findings = ended[name]
+        require([(item["rule_id"], item["confidence"], item["attribution"]["basis"], item["attribution"]["first_case"], item["attribution"]["last_case"])
+                 for item in findings] == [(rule, "medium", "since_check", first, last)] and target["resets"] == {"state_changed": 1}
+                and target["ends"] == {} and report["campaign"]["exhausted"] and report["campaign"]["state_checks"]["checks"]["stored-flag"]["found"] == 1,
+                f"state {name}: {findings}, {target}, {report['campaign'].get('state_checks')}")
+    for name in ("sound", "ages"):
+        report, target, findings = ended[name]
+        facts = report["campaign"]["state_checks"]["checks"]["stored-flag"]
+        require(findings == [] and facts["asked"] >= 1 and facts["found"] == 0 and bool(facts["given_up"]) == (name == "ages"),
+                f"state {name}: {findings}, {facts}, {target}")
+    require(ended["own"][0]["error_code"] == "STATE_CHECK_UNUSABLE" and "own message" in ended["own"][0]["message"], f"state own: {ended['own'][0]}")
+    replays = {
+        "spoil": (jobs.replay("protocol-target-replay-spoil", running["spoil"]), ("reproduced", "case", 3)),
+        "jam": (jobs.replay("protocol-target-replay-jam", running["jam"], "--attempts", "1"), ("reproduced", "case", 1)),
+        "fixed": (jobs.replay("protocol-target-replay-unspoilt", running["spoil"], "--attempts", "1", line=jobs.line("-e", "MODE=fixed")),
+                  ("not_reproduced", "", 0)),
+    }
+    for name, (started, expected) in replays.items():
+        jobs.end(started)
+        (item,) = json.loads((started[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())["results"]
+        by = item.get("damaged_by") or {}
+        require((item["verdict"], item["needs"], item["reproduced"]) == expected and by.get("index") == {"spoil": 21, "jam": 2}.get(name), f"replay {name}: {item}")
 
 
 def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> None:
@@ -2155,6 +2213,8 @@ def define_campaign(session, ctx):
         require(verdicts == expected and target["starts"] == result["attempt_count"] + result["control_count"] and target["stop"] == "confirmed"
                 and result["same_image"] and result["same_options"] == (name in ("again", "late", "lock", "hang"))
                 and len(findings) == sum(item[1] == "reproduced" for item in expected), f"replay {name}: {result}, {target}")
+
+    _state_checks(jobs)
 
     # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at
     # once. It reports what the first had found, lets the second's fuzzer write its report, and removes what the second

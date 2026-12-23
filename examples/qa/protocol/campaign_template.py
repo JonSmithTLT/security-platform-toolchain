@@ -33,6 +33,22 @@ CONNECTION_OPTIONS = {
     "recv_timeout": 2.0,
 }
 
+# Optional. State checks: known-good requests that show whether the target's state is still right, also when
+# every case had a good answer. Only used when SPT runs the target in its own container
+# (qa_protocol_target.py). setup is sent once to each new target, ask again and again between cases. The answer
+# must stay the one that the same target gave before it got a case. Choose something that the messages of this
+# campaign do not change, such as a key of its own. More keys, all optional: "expect" (bytes that the right
+# answer has), "ignore" (regular expressions for parts that may differ, such as a time) and "every" (cases
+# between two asks).
+STATE_CHECKS = [
+    {
+        "name": "stored-value",
+        "setup": [b"SET spt-check ready\r\n"],
+        "ask": [b"GET spt-check\r\n"],
+        "expect": b"VALUE ready",
+    },
+]
+
 
 def check_reply(target, fuzz_data_logger, session, **_kwargs) -> None:
     """Runs after each case. Call fuzz_data_logger.log_fail(...) to record a failure.
