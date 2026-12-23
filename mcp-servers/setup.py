@@ -2,6 +2,7 @@
 """Set up SPT's always-running MCP servers once: token, containers, Codex and Claude Code."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -19,7 +21,8 @@ SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801)}
 TARGET = "/projects"
 # Folders the image needs. A projects folder under one of them is mounted at TARGET.
 SYSTEM = ("artifacts", "bin", "dev", "etc", "lib", "lib64", "opt", "proc", "run", "sbin", "sys", "tmp", "usr", "var")
-BEGIN, END = "# BEGIN SPT MCP servers (written by setup.py)", "# END SPT MCP servers"
+# The first line in each Codex table that this script writes, so that it never changes a table of yours.
+MARK = "# SPT's setup.py wrote this table and updates url and http_headers."
 TIMEOUT = 120
 
 
@@ -41,9 +44,10 @@ def projects_folder(value):
     folder = Path(value).expanduser().resolve()
     if not folder.is_dir():
         raise Failure(f"There is no folder {folder}.")
-    if (folder / ".git").exists():
+    # lexists() skips a folder that cannot be read, where Path.exists() stops with an error.
+    if os.path.lexists(folder / ".git"):
         raise Failure(f"{folder} is a checkout. Give the folder that contains your checkouts, such as {folder.parent}.")
-    if not any((child / ".git").exists() for child in folder.iterdir()):
+    if not any(os.path.lexists(child / ".git") for child in folder.iterdir()):
         raise Failure(f"No folder directly in {folder} is a Git checkout. Give the folder that contains your checkouts.")
     if any(character in str(folder) for character in "\n\r'"):
         raise Failure("The path of the projects folder cannot contain a quote or a line break.")
@@ -68,28 +72,34 @@ def owner():
 
 
 def configure(home, args):
-    """Write the settings. Return whether running servers must be created again to see them."""
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    token = home / "token"
-    fresh = args.new_token or not token.exists()
-    if fresh:
-        write(token, secrets.token_urlsafe(32) + "\n")
-    write(home / "headers.json", json.dumps({"Authorization": f"Bearer {token.read_text().strip()}"}) + "\n")
+    """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
     uid, gid = owner()
-    settings = {"SPT_PROJECTS": folder, "SPT_PROJECTS_TARGET": target(folder), "SPT_UID": uid, "SPT_GID": gid,
-                "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port}
+    compose = (HERE / "compose.yml").read_text(encoding="utf-8")
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = home / "token"
+    if args.new_token or not path.exists():
+        write(path, secrets.token_urlsafe(32) + "\n")
+    token = path.read_text(encoding="utf-8").strip()
+    write(home / "headers.json", json.dumps({"Authorization": f"Bearer {token}"}) + "\n")
+    settings = {
+        # One project name for each settings folder. Two people on one machine then never replace each other's servers.
+        "SPT_NAME": "spt-mcp-" + hashlib.sha256(str(home).encode()).hexdigest()[:8],
+        # Compose does not look into the token file. With this, it makes the containers again for a new token.
+        "SPT_TOKEN_ID": hashlib.sha256(token.encode()).hexdigest()[:16],
+        "SPT_PROJECTS": folder, "SPT_PROJECTS_TARGET": target(folder), "SPT_UID": uid, "SPT_GID": gid,
+        "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
-    write(home / "compose.yml", (HERE / "compose.yml").read_text(encoding="utf-8"))
-    return fresh
+    write(home / "compose.yml", compose)
 
 
-def start(home, fresh):
+def start(home):
     command = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml"), "up",
-               "--detach", "--wait", "--remove-orphans", *["--force-recreate"] * fresh]
+               "--detach", "--wait", "--remove-orphans"]
     if subprocess.run(command).returncode:
-        raise Failure("The servers did not start. Docker's message is above. Then run this again.")
+        raise Failure("The servers did not start. Docker's message is above. If the port is in use, for example by "
+                      "another person's servers, choose another one with --source-port.")
 
 
 def helper(home):
@@ -97,14 +107,34 @@ def helper(home):
     return f'type "{path}"' if os.name == "nt" else "cat " + "'" + path.replace("'", "'\\''") + "'"
 
 
+def claude_entries():
+    """The servers that Claude Code has for this user, or none when it has no settings yet."""
+    folder = os.environ.get("CLAUDE_CONFIG_DIR")
+    path = Path(folder or Path.home()) / ".claude.json"
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})
+    except FileNotFoundError:
+        return {}
+    except (ValueError, AttributeError):
+        raise Failure(f"{path} cannot be read as JSON.") from None
+    return entries if isinstance(entries, dict) else {}
+
+
 def claude(home, urls):
     """Register the servers for this user. The token stays in its file, which Claude Code reads when it connects."""
     program = shutil.which("claude")
     if not program:
         return False
+    entries = claude_entries()
+    for name in urls:
+        if name in entries and "headers.json" not in str(entries[name].get("headersHelper")):
+            raise Failure(f"Claude Code already has its own entry for {name}. Rename or remove it, then run this again.")
     for name, url in urls.items():
         config = {"type": "http", "url": url, "headersHelper": helper(home)}
-        subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True)
+        if entries.get(name) == config:
+            continue
+        if name in entries:
+            subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True)
         done = subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(config)],
                               capture_output=True, text=True)
         if done.returncode:
@@ -112,25 +142,52 @@ def claude(home, urls):
     return True
 
 
+def codex_text(text, name, url, header):
+    """Return Codex's settings with one server added or updated, and every other line as it was."""
+    values = {"url": json.dumps(url), "http_headers": f"{{ Authorization = {json.dumps(header)} }}"}
+    before = tomllib.loads(text)
+    table = re.search(rf"^\[mcp_servers\.{re.escape(name)}\]\n{re.escape(MARK)}\n(?:(?!\[).*\n?)*", text, re.MULTILINE)
+    if table:
+        body = table[0]
+        for key, value in values.items():
+            body = re.sub(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, flags=re.MULTILINE)
+        text = text[:table.start()] + body + text[table.end():]
+    elif name in before.get("mcp_servers", {}):
+        raise Failure(f"Codex already has its own entry for {name}. Rename or remove it, then run this again.")
+    else:
+        lines = [f"[mcp_servers.{name}]", MARK, *(f"{key} = {value}" for key, value in values.items()),
+                 f"tool_timeout_sec = {TIMEOUT}"]
+        text = (text.rstrip("\n") + "\n\n").lstrip("\n") + "\n".join(lines) + "\n"
+    # Read the result as Codex will. Only this server may differ, and only in the values above.
+    after = tomllib.loads(text)
+    entry = after["mcp_servers"][name]
+    wanted = dict(url=url, http_headers={"Authorization": header})
+    if entry | wanted != entry:
+        raise ValueError("The entry was not updated.")
+    old = before.get("mcp_servers", {}).get(name, {"tool_timeout_sec": TIMEOUT})
+    if after != before | {"mcp_servers": before.get("mcp_servers", {}) | {name: old | wanted}}:
+        raise ValueError("Other settings would change.")
+    return text
+
+
 def codex(home, urls):
-    """Write one marked block in Codex's settings. Everything else in the file stays as it is."""
+    """Add or update the servers in Codex's settings."""
     folder = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     if not folder.is_dir() and not shutil.which("codex"):
         return False
     path = folder / "config.toml"
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    text = re.sub(rf"\n*{re.escape(BEGIN)}\n.*?{re.escape(END)}\n?", "\n", text, flags=re.DOTALL)
-    for name in urls:
-        if re.search(rf"^\s*\[\s*mcp_servers\s*\.\s*[\"']?{re.escape(name)}[\"']?\s*[.\]]", text, re.MULTILINE):
-            raise Failure(f"{path} already has its own entry for {name}. Remove it, then run this again.")
-    token = (home / "token").read_text().strip()
-    block = [BEGIN]
-    for name, url in urls.items():
-        block += [f"[mcp_servers.{name}]", f'url = "{url}"', f'http_headers = {{ Authorization = "Bearer {token}" }}',
-                  f"tool_timeout_sec = {TIMEOUT}"]
-    folder.mkdir(mode=0o700, exist_ok=True)
-    # Follow a link, so that a config file kept elsewhere is updated and not replaced.
-    write(path.resolve(), (text.rstrip("\n") + "\n\n").lstrip("\n") + "\n".join([*block, END]) + "\n")
+    original = text = path.read_text(encoding="utf-8") if path.exists() else ""
+    header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
+    try:
+        for name, url in urls.items():
+            text = codex_text(text, name, url, header)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise Failure(f"{path} was not changed, because this script cannot add {name} to it safely ({exc}). Add it "
+                      f"yourself: url {url} and the header in {home / 'headers.json'}.") from None
+    if text != original or not path.exists():
+        folder.mkdir(mode=0o700, exist_ok=True)
+        # Follow a link, so that a config file kept elsewhere is updated and not replaced.
+        write(path.resolve(), text)
     return True
 
 
@@ -150,7 +207,8 @@ def main(argv=None):
     try:
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
-        start(home, configure(home, args))
+        configure(home, args)
+        start(home)
         print("Running, and started again by Docker when needed:")
         for name, url in urls.items():
             print(f"  {name}  {url}")

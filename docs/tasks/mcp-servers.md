@@ -31,10 +31,12 @@ The setup:
 2. starts the servers as your own user, with the projects folder read-only;
 3. adds the servers to Claude Code and Codex, if they are installed. Claude
    Code reads the token from its file. Codex keeps a copy in
-   `~/.codex/config.toml`, which becomes readable by you alone.
+   `~/.codex/config.toml`, which becomes readable by you alone. If you keep
+   that file in a repository, such as your dotfiles, do not commit the token.
 
 Start a new Codex or Claude Code session and ask it to list the repositories.
-With `--no-clients` the setup leaves both clients alone.
+With `--no-clients` the setup leaves both clients alone. If a client already
+has its own entry named `spt-source`, the setup stops and does not change it.
 
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
@@ -49,7 +51,7 @@ starts when you sign in.
   [reader guide](source-search.md) explains the search modes and limits.
 
 Several agents can search at once. Two searches run together and the others
-wait their turn. A call that waits longer than 40 seconds gets `SEARCH_BUSY`,
+wait their turn. A call that waits longer than 30 seconds gets `SEARCH_BUSY`,
 and the agent can send it again.
 
 When a server goes away in the middle of a call, that call fails. The next ones
@@ -91,7 +93,8 @@ mistake.
 Each server listens on `127.0.0.1` only, so other machines cannot connect.
 Other users of the same machine can reach the address but not use it without
 the token. The token gives access to all servers in this setup. Treat it as a
-password, and give each person their own setup.
+password, and give each person their own setup. The second person on one
+machine needs another port, such as `--source-port 8811`.
 
 ## Not checked yet
 

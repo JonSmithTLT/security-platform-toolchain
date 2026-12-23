@@ -3,7 +3,7 @@
 #
 # Each server listens on this machine only, needs the token, and is started again by Docker when it
 # exits or when Docker itself starts. A server that cannot answer any more exits by itself.
-name: spt-mcp
+name: ${SPT_NAME:?Run setup.py}
 
 x-server: &server
   image: ${SPT_MCP_IMAGE:?Run setup.py}
@@ -12,6 +12,7 @@ x-server: &server
   restart: unless-stopped
   user: "${SPT_UID:?Run setup.py}:${SPT_GID:?Run setup.py}"
   secrets: [spt_mcp_token]
+  labels: {spt.token-id: "${SPT_TOKEN_ID:?Run setup.py}"}   # A new token makes new containers.
   read_only: true
   tmpfs:
     - /tmp:mode=1777,size=512m
@@ -23,7 +24,7 @@ x-server: &server
     driver: json-file
     options: {max-size: 10m, max-file: "3"}
   healthcheck:
-    test: [CMD, curl, --fail, --silent, --max-time, "5", --output, /dev/null, "http://127.0.0.1:8000/healthz"]
+    test: [CMD, curl, --noproxy, "*", --fail, --silent, --max-time, "5", --output, /dev/null, "http://127.0.0.1:8000/healthz"]
     interval: 30s
     timeout: 10s
     retries: 3

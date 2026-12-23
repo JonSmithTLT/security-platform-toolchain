@@ -176,6 +176,7 @@ tools-base: ## Build spt-tools-base (Rocky Linux 8)
 
 search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8)
 	@if [ ! -d "$(SEARCH_WHEELS)" ]; then \
+	    [ "$(origin SEARCH_WHEELS)" = file ] || { echo "There is no folder $(SEARCH_WHEELS)." >&2; exit 1; }; \
 	    mkdir -p "$(dir $(patsubst %/,%,$(dir $(SEARCH_WHEELS))))" \
 	        && python3.12 -I -B scripts/fetch_wheelhouse.py --group core-python "$(patsubst %/,%,$(dir $(SEARCH_WHEELS)))"; \
 	fi

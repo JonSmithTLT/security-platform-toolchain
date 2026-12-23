@@ -48,6 +48,32 @@ def test_list_names_every_checkout_or_says_why_not(projects):
     assert "self-contained" in reasons["borrowed"]
 
 
+def test_slow_and_dangling_checkouts_are_named_and_do_not_hold_up_the_rest(projects, tmp_path, monkeypatch):
+    root, (_, commit) = projects
+    shutil.copytree(root / "meter", tmp_path / "zz")
+    (tmp_path / "away").symlink_to("/nowhere/else")
+    for number in range(8):
+        shutil.copytree(root / "meter", tmp_path / f"slow{number}")
+    git = source_http.subprocess.run
+
+    def slow(command, *args, env, **options):
+        if "/slow" in env.get("GIT_DIR", ""):
+            command = ["sleep", "30"]
+        return git(command, *args, env=env, **options)
+
+    monkeypatch.setattr(source_http.subprocess, "run", slow)
+    monkeypatch.setattr(source_http, "LIST_SECONDS", 2)
+    begin = time.monotonic()
+    reply = source_http.list_repositories(tmp_path)
+    assert time.monotonic() - begin < 4
+    Draft7Validator(source_http.LIST_OUTPUT).validate(reply)
+    reasons = {row["folder"]: row["reason"] for row in reply["skipped"]}
+    assert "outside" in reasons.pop("away") and "too long" in reasons["slow0"]
+    # Five slow folders use up the time. The rest are named, not lost.
+    assert reasons.keys() | {row["repository"] for row in reply["repositories"]} == {
+        "zz", *(f"slow{number}" for number in range(8))}
+
+
 def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):
     reply = source_http.list_repositories(tmp_path / "gone")
     Draft7Validator(source_http.LIST_OUTPUT).validate(reply)
@@ -122,8 +148,8 @@ def test_schemas_describe_any_repository_and_commit():
 
 
 def test_every_wait_and_search_fits_in_the_time_a_client_allows():
-    assert source_http.WAIT + source_http.source_git.SECONDS < 60
-    assert source_http.STUCK_SECONDS > source_http.source_git.SECONDS + 2 * source_http.GIT_SECONDS
+    longest = max(source_http.LIST_SECONDS, source_http.HEAD_SECONDS + source_http.source_git.SECONDS)
+    assert source_http.WAIT + longest < 60 and source_http.STUCK_SECONDS > 2 * longest
     assert source_http.MESSAGES.keys() - {"SEARCH_BUSY"} <= source_search.MESSAGES.keys()
 
 

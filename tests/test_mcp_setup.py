@@ -31,21 +31,38 @@ def options(home, **changes):
 
 
 def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
-    assert setup.configure(home, options(home)) is True
+    setup.configure(home, options(home))
     token = (home / "token").read_text()
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}\n", token)
     assert json.loads((home / "headers.json").read_text()) == {"Authorization": f"Bearer {token.strip()}"}
     assert stat.S_IMODE(home.stat().st_mode) == 0o700
     for path in home.iterdir():
         assert stat.S_IMODE(path.stat().st_mode) == 0o600, path.name
-    assert setup.configure(home, options(home)) is False and (home / "token").read_text() == token
-    assert setup.configure(home, options(home, new_token=True)) is True and (home / "token").read_text() != token
+    first = (home / ".env").read_text()
+    setup.configure(home, options(home))
+    assert (home / "token").read_text() == token and (home / ".env").read_text() == first
+    # A setup that is refused leaves the working token alone.
+    with pytest.raises(setup.Failure):
+        setup.configure(home, options(home, new_token=True, projects=str(home / "gone")))
+    assert (home / "token").read_text() == token
+    setup.configure(home, options(home, new_token=True))
     settings = (home / ".env").read_text()
+    assert (home / "token").read_text() != token and token.strip() not in settings
+    ident = re.compile(r"SPT_TOKEN_ID='(\w+)'")
+    assert ident.search(settings)[1] != ident.search(first)[1]
     assert "SPT_UID='1234'\nSPT_GID='5678'\nSPT_MCP_IMAGE='site/image:1'\n" in settings
     names = set(re.findall(r"^(\w+)=", settings, re.MULTILINE))
     compose = (home / "compose.yml").read_text()
     assert compose == (ROOT / "mcp-servers/compose.yml").read_text()
     assert set(re.findall(r"\$\{(\w+)", compose)) == names
+
+
+def test_two_people_on_one_machine_get_their_own_servers(home, tmp_path):
+    names = set()
+    for folder in (home, tmp_path / "other"):
+        setup.configure(folder, options(home))
+        names.add(re.search(r"SPT_NAME='(spt-mcp-\w+)'", (folder / ".env").read_text())[1])
+    assert len(names) == 2
 
 
 def test_the_compose_file_restarts_and_confines_every_server():
@@ -63,6 +80,21 @@ def test_a_folder_that_cannot_work_is_refused(home, tmp_path):
     for folder, words in (("gone", "no folder"), ("code/app", "contains your checkouts"), ("", "Git checkout")):
         with pytest.raises(setup.Failure, match=words):
             setup.projects_folder(tmp_path / folder)
+
+
+def test_a_folder_that_cannot_be_read_does_not_stop_the_setup(home, monkeypatch):
+    # As root every folder can be read, so stand in for the refusal.
+    (home.parent / "code/aaa").mkdir()
+    real = setup.os.stat
+
+    def refuse(path, *args, **options):
+        if str(path).endswith("aaa/.git"):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **options)
+
+    monkeypatch.setattr(setup.os, "stat", refuse)
+    monkeypatch.setattr(setup.os, "lstat", refuse)
+    assert setup.projects_folder(home.parent / "code") == (home.parent / "code").resolve()
 
 
 @pytest.mark.parametrize("folder, expected", [
@@ -92,11 +124,52 @@ def test_codex_settings_keep_everything_else(home, tmp_path, monkeypatch):
     assert setup.codex(home, URLS) is True
     again = tomllib.loads(path.read_text())
     assert again["tui"] == {"theme": "dark"} and again["mcp_servers"].keys() == {"other", "spt-source"}
-    assert path.read_text().count(setup.BEGIN) == 1
+    assert path.read_text().count(setup.MARK) == 1
+
+
+def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, monkeypatch):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    path = tmp_path / "config.toml"
+    setup.codex(home, URLS)
+    # Codex itself adds tables like these right after the entry.
+    added = ('# mine\nenabled = false\n\n[mcp_servers.spt-source.tools.search_source]\napproval_mode = "approve"\n'
+             '\n[projects."/code/app"]\ntrust_level = "trusted"\n')
+    path.write_text(path.read_text().replace("= 120", "= 300") + added)
+    before = path.read_text()
+    assert setup.codex(home, URLS) is True and path.read_text() == before
+    setup.configure(home, options(home, new_token=True))
+    setup.codex(home, {"spt-source": "http://127.0.0.1:9/mcp"})
+    after = tomllib.loads(path.read_text())
+    entry = after["mcp_servers"]["spt-source"]
+    assert entry["http_headers"]["Authorization"] == f"Bearer {(home / 'token').read_text().strip()}"
+    assert entry["url"] == "http://127.0.0.1:9/mcp" and entry["tool_timeout_sec"] == 300 and entry["enabled"] is False
+    assert entry["tools"] == {"search_source": {"approval_mode": "approve"}}
+    assert path.read_text().endswith(added) and "projects" in after
+
+
+@pytest.mark.parametrize("text", ['mcp_servers = { other = { command = "x" } }\n', "model = \n", 'mcp_servers = "x"\n'])
+def test_codex_settings_that_cannot_be_extended_safely_are_not_touched(home, tmp_path, monkeypatch, text):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    path = tmp_path / "config.toml"
+    path.write_text(text)
+    with pytest.raises(setup.Failure, match="was not changed"):
+        setup.codex(home, URLS)
+    assert path.read_text() == text
+
+
+def test_a_linked_codex_config_stays_a_link(home, tmp_path, monkeypatch):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "real.toml").write_text("")
+    (tmp_path / "config.toml").symlink_to(tmp_path / "real.toml")
+    setup.codex(home, URLS)
+    assert (tmp_path / "config.toml").is_symlink() and "spt-source" in (tmp_path / "real.toml").read_text()
 
 
 @pytest.mark.parametrize("header", ["[mcp_servers.spt-source]", '[mcp_servers."spt-source"]',
-                                    "[ mcp_servers . spt-source ]", "[mcp_servers.spt-source.http_headers]"])
+                                    "[ mcp_servers . spt-source ]", "[mcp_servers.spt-source.http_headers]", "[mcp_servers]\nspt-source.enabled = true\n[x]"])
 def test_codex_settings_with_an_own_entry_are_not_touched(home, tmp_path, monkeypatch, header):
     setup.configure(home, options(home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
@@ -107,8 +180,9 @@ def test_codex_settings_with_an_own_entry_are_not_touched(home, tmp_path, monkey
     assert path.read_text() == f'{header}\nurl = "http://elsewhere"\n'
 
 
-def test_claude_gets_the_token_file_and_not_the_token(home, monkeypatch):
+def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatch):
     setup.configure(home, options(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     commands = []
 
     def run(command, **_):
@@ -118,10 +192,22 @@ def test_claude_gets_the_token_file_and_not_the_token(home, monkeypatch):
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
     monkeypatch.setattr(setup.subprocess, "run", run)
     assert setup.claude(home, URLS) is True
-    assert commands[0][:3] == ["claude", "mcp", "remove"]
-    entry = json.loads(commands[1][-1])
-    assert commands[1][-2] == "spt-source" and entry["type"] == "http" and entry["url"] == URLS["spt-source"]
+    (command,) = commands
+    entry = json.loads(command[-1])
+    assert command[:3] == ["claude", "mcp", "add-json"] and command[-2] == "spt-source" and entry["type"] == "http" and entry["url"] == URLS["spt-source"]
     assert (home / "token").read_text().strip() not in str(commands)
+    # The same entry again: nothing to do. Another port: ours is replaced. An entry of the user: refused.
+    settings = tmp_path / ".claude.json"
+    settings.write_text(json.dumps({"mcpServers": {"spt-source": entry, "other": {"command": "x"}}}))
+    commands.clear()
+    assert setup.claude(home, URLS) is True and commands == []
+    setup.claude(home, {"spt-source": "http://127.0.0.1:9/mcp"})
+    assert [command[2] for command in commands] == ["remove", "add-json"]
+    commands.clear()
+    settings.write_text(json.dumps({"mcpServers": {"spt-source": {"type": "http", "url": "http://elsewhere"}}}))
+    with pytest.raises(setup.Failure, match="own entry"):
+        setup.claude(home, URLS)
+    assert commands == []
 
 
 def test_the_claude_helper_prints_the_header(home):

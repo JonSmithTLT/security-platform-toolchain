@@ -7,6 +7,7 @@ exits, and Docker's restart policy starts it again.
 
 import asyncio
 import contextlib
+import contextvars
 import hmac
 import http.client
 import json
@@ -26,15 +27,19 @@ START_SECONDS = 60
 STUCK = 70
 
 
+# Set for each HTTP request: an event that says its client has disconnected.
+GONE = contextvars.ContextVar("GONE", default=None)
+
+
 class Busy(Exception):
-    """The queue did not reach this call in time."""
+    """The queue did not reach this call in time, or its client has gone."""
 
 
 class Queue:
     """Run blocking calls in threads, a few at a time, in the order they arrive.
 
-    A cancelled caller leaves the queue. A call that already runs keeps its slot
-    until it ends, because a thread cannot be cancelled.
+    A caller that is cancelled or disconnects leaves the queue. A call that already
+    runs keeps its slot until it ends, because a thread cannot be cancelled.
     """
 
     def __init__(self, workers, wait, limit):
@@ -49,6 +54,10 @@ class Queue:
                 await self._slots.acquire()
         except TimeoutError:
             raise Busy from None
+        gone = GONE.get()
+        if gone is not None and gone.is_set():
+            self._slots.release()
+            raise Busy
         key = object()
         self._started[key] = time.monotonic()
         call = asyncio.create_task(asyncio.to_thread(function, *args))
@@ -74,6 +83,33 @@ def read_token(path):
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
         raise ValueError("The token file must hold 32 to 256 letters, digits, - or _.")
     return token
+
+
+async def _until_gone(handle, scope, receive, send):
+    """Handle one request, and drop it when its client disconnects. The SDK alone would let it run on."""
+    sent, gone = asyncio.Event(), asyncio.Event()
+
+    async def body():
+        if sent.is_set():
+            await gone.wait()
+            return {"type": "http.disconnect"}
+        message = await receive()
+        if message["type"] == "http.disconnect" or not message.get("more_body"):
+            sent.set()
+        return message
+
+    async def watch():
+        await sent.wait()
+        while (await receive())["type"] != "http.disconnect":
+            pass
+        gone.set()
+
+    GONE.set(gone)
+    watching = asyncio.create_task(watch())
+    try:
+        await handle(scope, body, send)
+    finally:
+        watching.cancel()
 
 
 def application(server, token, healthy, hosts):
@@ -124,7 +160,7 @@ def application(server, token, healthy, hosts):
             # No server-sent stream and no session to end. Clients then use POST only.
             await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
         else:
-            await manager.handle_request(scope, receive, send)
+            await _until_gone(manager.handle_request, scope, receive, send)
 
     return app
 

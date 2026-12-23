@@ -181,6 +181,9 @@ def test_supervise_passes_on_a_stop_and_the_exit_status(tmp_path, port):
     process.send_signal(signal.SIGTERM)
     assert process.wait(timeout=20) != mcp_http.STUCK
     process.stderr.close()
+    # The server itself got the signal too. It does not live on without its watcher.
+    with pytest.raises(OSError):
+        mcp_http._probe(port)
     process = supervised(port, tmp_path / "no", code="raise SystemExit(3)")
     assert process.wait(timeout=20) == 3
     process.stderr.close()
@@ -218,3 +221,58 @@ def test_only_the_token_opens_the_server():
     for method in ("GET", "DELETE"):
         assert call(app, method, headers=[good])[0] == 405
 
+
+
+def test_a_waiting_call_of_a_client_that_left_never_runs(port):
+    pytest.importorskip("mcp")
+    import httpx
+    import uvicorn
+    from mcp import types
+    from mcp.server.lowlevel import Server
+
+    release, ran = threading.Event(), []
+    server = Server("test")
+    queue = mcp_http.Queue(1, 20, 60)
+
+    def work(number):
+        ran.append(number)
+        release.wait(20)
+
+    @server.call_tool()
+    async def tool(name, arguments):
+        await queue.run(work, arguments["number"])
+        return [types.TextContent(type="text", text="done")]
+
+    @server.list_tools()
+    async def tools():
+        return [types.Tool(name="work", inputSchema={"type": "object"})]
+
+    async def main():
+        app = mcp_http.application(server, TOKEN, queue.healthy, ("127.0.0.1",))
+        web = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+        serving = asyncio.create_task(web.serve())
+        while not web.started:
+            await asyncio.sleep(0.01)
+
+        async def send(number, timeout):
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                return await client.post(f"http://127.0.0.1:{port}/mcp", headers={
+                    "Authorization": f"Bearer {TOKEN}", "Accept": "application/json, text/event-stream"}, json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "work", "arguments": {"number": number}}})
+
+        first = asyncio.create_task(send(1, 20))
+        while not ran:
+            assert not first.done(), first.result().text
+            await asyncio.sleep(0.01)
+        with pytest.raises(httpx.ReadTimeout):
+            await send(2, 0.3)
+        third = asyncio.create_task(send(3, 20))
+        await asyncio.sleep(0.2)
+        release.set()
+        assert (await first).status_code == (await third).status_code == 200
+        web.should_exit = True
+        await serving
+
+    asyncio.run(asyncio.wait_for(main(), 15))
+    assert ran == [1, 3]

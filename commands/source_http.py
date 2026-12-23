@@ -7,18 +7,20 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 from commands import mcp_http, source_git, source_mcp, source_search
 
 
-# Codex stops waiting for a tool after 60 seconds by default. A search has its own
-# limit of source_git.SECONDS, so a call must start within the rest of that minute.
+# Codex stops waiting for a tool after 60 seconds by default. Finding the commit can take HEAD_SECONDS and a
+# search source_git.SECONDS, so a call must leave the queue within the rest of that minute.
 WORKERS = 2
-WAIT = 40
+WAIT = 30
+HEAD_SECONDS = 10
+LIST_SECONDS = 15
 STUCK_SECONDS = 4 * source_git.SECONDS
-GIT_SECONDS = 5
 MAX_FOLDERS = 1_000
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 COMMIT = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
@@ -61,6 +63,7 @@ MESSAGES = {
     "COMMIT_UNAVAILABLE": "The checkout has no such commit. Omit commit, or give a full commit ID that exists there.",
     "SEARCH_BUSY": "Other searches are still running. Wait a few seconds and send the same call again.",
 }
+REASONS = {"COMMIT_UNAVAILABLE": "It has no commit yet.", "SEARCH_TIMEOUT": "Reading it took too long. Try it again."}
 
 
 def search_output():
@@ -88,22 +91,25 @@ def _error(code):
     return dict(reply, error={"code": code, "message": MESSAGES.get(code) or reply["error"]["message"]})
 
 
-def _git(checkout, *args):
+def _git(checkout, deadline, *args):
     # The Git directory is named, so Git neither searches parent folders nor checks who
     # owns the checkout. In a container the owner is often another user ID.
     env = dict(PATH=os.defpath, HOME="/nonexistent", GIT_DIR=str(checkout / ".git"), GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     done = subprocess.run(["git", *args], cwd="/", env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                          timeout=GIT_SECONDS)
+                          timeout=source_git.remaining(deadline))
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else None
 
 
-def head(checkout):
+def head(checkout, deadline=None):
     """The commit checked out now. Raise a stable code when there is none."""
+    deadline = time.monotonic() + HEAD_SECONDS if deadline is None else deadline
     try:
-        source_git.open_store(checkout)
-        commit = _git(checkout, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    except (OSError, subprocess.TimeoutExpired):
+        source_git.open_store(checkout, deadline)
+        commit = _git(checkout, deadline, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    except subprocess.TimeoutExpired:
+        raise source_git.SourceError("SEARCH_TIMEOUT") from None
+    except OSError:
         raise source_git.SourceError("REPOSITORY_UNAVAILABLE") from None
     source_git.check(commit is not None and re.fullmatch(COMMIT, commit), "COMMIT_UNAVAILABLE")
     return commit
@@ -112,28 +118,35 @@ def head(checkout):
 def list_repositories(root):
     found, skipped = [], []
     try:
-        folders = sorted(entry for entry in Path(root).iterdir() if os.path.lexists(entry / ".git"))
+        folders = sorted(entry for entry in Path(root).iterdir()
+                         if os.path.lexists(entry / ".git") or entry.is_symlink() and not entry.exists())
     except OSError:
         folders = None
     if folders is None or len(folders) > MAX_FOLDERS:
         return {"status": "error", "repositories": [], "skipped": [], "error": {
             "code": "PROJECTS_UNAVAILABLE",
             "message": "The projects folder cannot be read or holds too many checkouts. Tell the person who set it up."}}
+    deadline = time.monotonic() + LIST_SECONDS
     for folder in folders:
         name = folder.name.encode("utf-8", "replace").decode()
         if not re.fullmatch(NAME, name):
             skipped.append({"folder": name, "reason":
                             "Rename the folder: use up to 64 letters, digits, dots, hyphens or underscores."})
             continue
+        if folder.is_symlink() and not folder.exists():
+            skipped.append({"folder": name, "reason": "It is a link to a place outside the projects folder."})
+            continue
         try:
-            commit = head(folder)
-            branch = _git(folder, "symbolic-ref", "--short", "--quiet", "HEAD")
+            # One slow folder must leave time for the others.
+            limit = min(deadline, time.monotonic() + LIST_SECONDS / 5)
+            commit = head(folder, limit)
+            branch = _git(folder, limit, "symbolic-ref", "--short", "--quiet", "HEAD")
             found.append({"repository": name, "commit": commit, "branch": branch})
         except source_git.SourceError as exc:
-            skipped.append({"folder": name, "reason": "It has no commit yet." if str(exc) == "COMMIT_UNAVAILABLE"
-                            else "It is not a self-contained checkout, or it cannot be read."})
+            skipped.append({"folder": name, "reason": REASONS.get(
+                str(exc), "It is not a self-contained checkout, or it cannot be read.")})
         except (OSError, subprocess.TimeoutExpired):
-            skipped.append({"folder": name, "reason": "Git did not answer."})
+            skipped.append({"folder": name, "reason": REASONS["SEARCH_TIMEOUT"]})
     return {"status": "ok" if found else "empty", "repositories": found, "skipped": skipped}
 
 
