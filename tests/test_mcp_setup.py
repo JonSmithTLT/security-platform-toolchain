@@ -76,6 +76,43 @@ def test_the_compose_file_restarts_and_confines_every_server():
     assert len(ports) == len(names) and all(re.fullmatch(r'\["127\.0\.0\.1:\$\{\w+:-\d+\}:8000"\]', p) for p in ports)
 
 
+def test_the_compose_file_uses_the_settings_that_keep_setups_apart():
+    lines = [line.split("   #")[0].rstrip() for line in
+             (ROOT / "mcp-servers/compose.yml").read_text(encoding="utf-8").splitlines()]
+    assert "name: ${SPT_NAME:?Run setup.py}" in lines
+    # Without this label a new token would not make a new container, and clients would get 401.
+    assert '  labels: {spt.token-id: "${SPT_TOKEN_ID:?Run setup.py}"}' in lines
+    # Docker can put its client's proxy into every container.
+    assert any(line.startswith('    test: [CMD, curl, --noproxy, "*",') for line in lines)
+
+
+def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
+    seen = []
+    monkeypatch.setattr(setup.subprocess, "run",
+                        lambda command, env: seen.append(env) or subprocess.CompletedProcess(command, 0))
+    for name in ("COMPOSE_PROJECT_NAME", "SPT_SOURCE_PORT", "DOCKER_HOST"):
+        monkeypatch.setenv(name, "x")
+    setup.start(home)
+    assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_a_client_that_cannot_be_set_up_stops_the_setup_before_any_change(home, tmp_path, monkeypatch, capsys, client):
+    setup.configure(home, options(home))
+    before = {path.name: path.read_text() for path in home.iterdir()}
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    if client == "claude":
+        (tmp_path / ".claude.json").write_text('{"mcpServers": {"spt-source": {"type": "http", "url": "x"}}}')
+    else:
+        (tmp_path / "config.toml").write_text('[mcp_servers.spt-source]\nurl = "x"\n')
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    monkeypatch.setattr(setup.subprocess, "run", lambda *_, **__: pytest.fail("Nothing may run."))
+    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home), "--new-token"]) == 1
+    assert "own entry" in capsys.readouterr().err
+    assert {path.name: path.read_text() for path in home.iterdir()} == before
+
+
 def test_a_folder_that_cannot_work_is_refused(home, tmp_path):
     for folder, words in (("gone", "no folder"), ("code/app", "contains your checkouts"), ("", "Git checkout")):
         with pytest.raises(setup.Failure, match=words):
@@ -84,17 +121,20 @@ def test_a_folder_that_cannot_work_is_refused(home, tmp_path):
 
 def test_a_folder_that_cannot_be_read_does_not_stop_the_setup(home, monkeypatch):
     # As root every folder can be read, so stand in for the refusal.
-    (home.parent / "code/aaa").mkdir()
+    code = home.parent / "code"
+    (code / "aaa").mkdir()
+    # The unreadable folder comes first, so that the search for a checkout reaches it.
+    monkeypatch.setattr(Path, "iterdir", lambda folder: iter([code / "aaa", code / "app"]))
     real = setup.os.stat
 
     def refuse(path, *args, **options):
-        if str(path).endswith("aaa/.git"):
+        if str(path).endswith(("aaa/.git", "code/.git")):
             raise PermissionError(13, "Permission denied")
         return real(path, *args, **options)
 
     monkeypatch.setattr(setup.os, "stat", refuse)
     monkeypatch.setattr(setup.os, "lstat", refuse)
-    assert setup.projects_folder(home.parent / "code") == (home.parent / "code").resolve()
+    assert setup.projects_folder(code) == code.resolve()
 
 
 @pytest.mark.parametrize("folder, expected", [
@@ -146,6 +186,17 @@ def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, 
     assert entry["url"] == "http://127.0.0.1:9/mcp" and entry["tool_timeout_sec"] == 300 and entry["enabled"] is False
     assert entry["tools"] == {"search_source": {"approval_mode": "approve"}}
     assert path.read_text().endswith(added) and "projects" in after
+
+
+def test_codex_changes_are_checked_before_they_are_written(monkeypatch):
+    text = setup.codex_text("", "spt-source", "http://a", "Bearer a")
+    # The table's end cannot be seen here: the line in the text looks like a line of ours.
+    tricky = text + 'note = """\nurl = "http://b"\n"""\n'
+    with pytest.raises(ValueError, match="Other settings"):
+        setup.codex_text(tricky, "spt-source", "http://c", "Bearer a")
+    # A line of ours that was written another way is not found.
+    with pytest.raises(ValueError, match="not updated"):
+        setup.codex_text(text.replace("url = ", "url="), "spt-source", "http://c", "Bearer a")
 
 
 @pytest.mark.parametrize("text", ['mcp_servers = { other = { command = "x" } }\n', "model = \n", 'mcp_servers = "x"\n'])
@@ -204,10 +255,38 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     setup.claude(home, {"spt-source": "http://127.0.0.1:9/mcp"})
     assert [command[2] for command in commands] == ["remove", "add-json"]
     commands.clear()
-    settings.write_text(json.dumps({"mcpServers": {"spt-source": {"type": "http", "url": "http://elsewhere"}}}))
-    with pytest.raises(setup.Failure, match="own entry"):
+    # What the user added stays.
+    settings.write_text(json.dumps({"mcpServers": {"spt-source": dict(entry, timeout=300000)}}))
+    assert setup.claude(home, URLS) is True and commands == []
+    setup.claude(home, {"spt-source": "http://127.0.0.1:9/mcp"})
+    assert json.loads(commands[1][-1]) == dict(entry, url="http://127.0.0.1:9/mcp", timeout=300000)
+    commands.clear()
+    for own in ({"type": "http", "url": "http://elsewhere"}, dict(entry, headersHelper="cat ~/work/headers.json"), "x"):
+        settings.write_text(json.dumps({"mcpServers": {"spt-source": own}}))
+        with pytest.raises(setup.Failure, match="own entry"):
+            setup.claude(home, URLS)
+    settings.write_text("{")
+    with pytest.raises(setup.Failure, match="JSON"):
         setup.claude(home, URLS)
     assert commands == []
+
+
+def test_a_claude_entry_comes_back_when_the_new_one_is_refused(home, tmp_path, monkeypatch):
+    setup.configure(home, options(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    old = {"type": "http", "url": "http://old", "headersHelper": setup.helper(home)}
+    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"spt-source": old}}))
+    commands = []
+
+    def run(command, **_):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, int(command[2] == "add-json"), "", "no")
+
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name)
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    with pytest.raises(setup.Failure, match="did not accept"):
+        setup.claude(home, URLS)
+    assert json.loads(commands[-1][-1]) == old
 
 
 def test_the_claude_helper_prints_the_header(home):

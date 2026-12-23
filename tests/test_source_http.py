@@ -52,6 +52,8 @@ def test_slow_and_dangling_checkouts_are_named_and_do_not_hold_up_the_rest(proje
     root, (_, commit) = projects
     shutil.copytree(root / "meter", tmp_path / "zz")
     (tmp_path / "away").symlink_to("/nowhere/else")
+    # A link that cannot be followed at all, like one into a folder of another user.
+    (tmp_path / "loop").symlink_to("loop")
     for number in range(8):
         shutil.copytree(root / "meter", tmp_path / f"slow{number}")
     git = source_http.subprocess.run
@@ -65,13 +67,34 @@ def test_slow_and_dangling_checkouts_are_named_and_do_not_hold_up_the_rest(proje
     monkeypatch.setattr(source_http, "LIST_SECONDS", 2)
     begin = time.monotonic()
     reply = source_http.list_repositories(tmp_path)
-    assert time.monotonic() - begin < 4
+    assert time.monotonic() - begin < 3
     Draft7Validator(source_http.LIST_OUTPUT).validate(reply)
     reasons = {row["folder"]: row["reason"] for row in reply["skipped"]}
-    assert "outside" in reasons.pop("away") and "too long" in reasons["slow0"]
+    assert "cannot be read" in reasons.pop("away") and "cannot be read" in reasons.pop("loop")
+    assert "too long" in reasons["slow0"]
     # Five slow folders use up the time. The rest are named, not lost.
     assert reasons.keys() | {row["repository"] for row in reply["repositories"]} == {
         "zz", *(f"slow{number}" for number in range(8))}
+
+    # One slow folder alone does not use up the time of the next one.
+    for number in range(1, 8):
+        shutil.rmtree(tmp_path / f"slow{number}")
+    assert source_http.list_repositories(tmp_path)["repositories"] == [
+        {"repository": "zz", "commit": commit, "branch": "main"}]
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root can follow every link")
+def test_a_link_into_a_closed_folder_does_not_hide_the_others(projects, tmp_path):
+    shutil.copytree(projects[0] / "meter", tmp_path / "root/meter")
+    (tmp_path / "closed").mkdir()
+    (tmp_path / "root/link").symlink_to(tmp_path / "closed/inside")
+    (tmp_path / "closed").chmod(0)
+    try:
+        reply = source_http.list_repositories(tmp_path / "root")
+    finally:
+        (tmp_path / "closed").chmod(0o700)
+    assert [row["repository"] for row in reply["repositories"]] == ["meter"]
+    assert [row["folder"] for row in reply["skipped"]] == ["link"]
 
 
 def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):

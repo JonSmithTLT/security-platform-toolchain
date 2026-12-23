@@ -118,8 +118,9 @@ def head(checkout, deadline=None):
 def list_repositories(root):
     found, skipped = [], []
     try:
+        # os.path.exists() is false for a link that cannot be followed, where Path.exists() stops with an error.
         folders = sorted(entry for entry in Path(root).iterdir()
-                         if os.path.lexists(entry / ".git") or entry.is_symlink() and not entry.exists())
+                         if os.path.lexists(entry / ".git") or entry.is_symlink() and not os.path.exists(entry))
     except OSError:
         folders = None
     if folders is None or len(folders) > MAX_FOLDERS:
@@ -133,8 +134,8 @@ def list_repositories(root):
             skipped.append({"folder": name, "reason":
                             "Rename the folder: use up to 64 letters, digits, dots, hyphens or underscores."})
             continue
-        if folder.is_symlink() and not folder.exists():
-            skipped.append({"folder": name, "reason": "It is a link to a place outside the projects folder."})
+        if folder.is_symlink() and not os.path.exists(folder):
+            skipped.append({"folder": name, "reason": "It is a link to a place that cannot be read here."})
             continue
         try:
             # One slow folder must leave time for the others.

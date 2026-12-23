@@ -97,7 +97,10 @@ def configure(home, args):
 def start(home):
     command = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml"), "up",
                "--detach", "--wait", "--remove-orphans"]
-    if subprocess.run(command).returncode:
+    # Compose prefers these variables to the settings file. COMPOSE_PROJECT_NAME would even make it remove the
+    # containers of another project.
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "SPT_"))}
+    if subprocess.run(command, env=env).returncode:
         raise Failure("The servers did not start. Docker's message is above. If the port is in use, for example by "
                       "another person's servers, choose another one with --source-port.")
 
@@ -107,8 +110,8 @@ def helper(home):
     return f'type "{path}"' if os.name == "nt" else "cat " + "'" + path.replace("'", "'\\''") + "'"
 
 
-def claude_entries():
-    """The servers that Claude Code has for this user, or none when it has no settings yet."""
+def claude_entries(home, urls):
+    """What Claude Code has for these servers now. Refuse an entry that this script did not write."""
     folder = os.environ.get("CLAUDE_CONFIG_DIR")
     path = Path(folder or Path.home()) / ".claude.json"
     try:
@@ -117,7 +120,11 @@ def claude_entries():
         return {}
     except (ValueError, AttributeError):
         raise Failure(f"{path} cannot be read as JSON.") from None
-    return entries if isinstance(entries, dict) else {}
+    found = {name: entries[name] for name in urls if name in entries} if isinstance(entries, dict) else {}
+    for name, entry in found.items():
+        if type(entry) is not dict or entry.get("headersHelper") != helper(home):
+            raise Failure(f"Claude Code already has its own entry for {name}. Rename or remove it, then run this again.")
+    return found
 
 
 def claude(home, urls):
@@ -125,19 +132,23 @@ def claude(home, urls):
     program = shutil.which("claude")
     if not program:
         return False
-    entries = claude_entries()
-    for name in urls:
-        if name in entries and "headers.json" not in str(entries[name].get("headersHelper")):
-            raise Failure(f"Claude Code already has its own entry for {name}. Rename or remove it, then run this again.")
-    for name, url in urls.items():
-        config = {"type": "http", "url": url, "headersHelper": helper(home)}
-        if entries.get(name) == config:
-            continue
-        if name in entries:
-            subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True)
-        done = subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(config)],
+    def add(name, config):
+        return subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(config)],
                               capture_output=True, text=True)
+
+    entries = claude_entries(home, urls)
+    for name, url in urls.items():
+        old = entries.get(name)
+        # Keep what you added to the entry, such as a timeout.
+        config = (old or {}) | {"type": "http", "url": url, "headersHelper": helper(home)}
+        if old == config:
+            continue
+        if old:
+            subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True)
+        done = add(name, config)
         if done.returncode:
+            if old:
+                add(name, old)
             raise Failure(f"Claude Code did not accept {name}: {done.stderr.strip() or done.stdout.strip()}")
     return True
 
@@ -170,22 +181,31 @@ def codex_text(text, name, url, header):
     return text
 
 
-def codex(home, urls):
-    """Add or update the servers in Codex's settings."""
+def codex_settings(home, urls, header):
+    """Return Codex's settings file, its text now and its new text, or None without Codex."""
     folder = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     if not folder.is_dir() and not shutil.which("codex"):
-        return False
+        return None
     path = folder / "config.toml"
     original = text = path.read_text(encoding="utf-8") if path.exists() else ""
-    header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
     try:
         for name, url in urls.items():
             text = codex_text(text, name, url, header)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise Failure(f"{path} was not changed, because this script cannot add {name} to it safely ({exc}). Add it "
                       f"yourself: url {url} and the header in {home / 'headers.json'}.") from None
-    if text != original or not path.exists():
-        folder.mkdir(mode=0o700, exist_ok=True)
+    return path, original, text
+
+
+def codex(home, urls):
+    """Add or update the servers in Codex's settings."""
+    header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
+    settings = codex_settings(home, urls, header)
+    if settings is None:
+        return False
+    path, original, text = settings
+    if text != original:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
         # Follow a link, so that a config file kept elsewhere is updated and not replaced.
         write(path.resolve(), text)
     return True
@@ -207,6 +227,11 @@ def main(argv=None):
     try:
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
+        if not args.no_clients:
+            # Refuse a client that cannot be set up now, before the token or a server changes.
+            if shutil.which("claude"):
+                claude_entries(home, urls)
+            codex_settings(home, urls, "Bearer check")
         configure(home, args)
         start(home)
         print("Running, and started again by Docker when needed:")
