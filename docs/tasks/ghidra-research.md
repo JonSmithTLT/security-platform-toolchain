@@ -27,8 +27,9 @@ files. The tools answer one question at a time.
 
 **The first call can need a second one.** In a large program Ghidra needs
 more than the 20 seconds of one call to list all strings or data.
-`unknown` then has `time_budget`, and `more.next` goes on. Later calls use
-what was read. In a test with 53,507 functions the first `find_function`
+The answer then has `"unfinished": true`, also if it has no rows yet.
+`unknown` has `time_budget`, and `more.next` goes on. Later calls use what
+was read. In a test with 53,507 functions the first `find_function`
 and `read_function` took about 21 seconds, and `find_global` needed
 several calls.
 
@@ -71,6 +72,8 @@ How to read each answer:
 
 - `answer` is `none` only when nothing matched and nothing was skipped.
   `unknown` says what was skipped, and why.
+- `unfinished` means that the time of the call ran out. Make the call in
+  `more.next` before you conclude anything, above all if there are no rows.
 - `detail` is `brief`, `standard` or `full`. It changes how much you see,
   not the facts or the ids. `searched.left_out` counts what is left out.
   For `at_address`, `full` is the same as `standard`.

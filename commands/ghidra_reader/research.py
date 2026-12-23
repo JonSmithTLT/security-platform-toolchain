@@ -152,7 +152,7 @@ def strict_schema(name, local=False):
     listed = _object(program=_TEXT, program_id=_TEXT, **source["properties"])
     lists = {"rows": tool.rows, "searched": tool.searched, "unknown": _UNKNOWN, **tool.lists}
     record = _optional(
-        [*_KEYS, *tool.lists], query=arguments, basis={"const": "live"}, answer=_ANSWER,
+        [*_KEYS, *tool.lists], query=arguments, basis={"const": "live"}, answer=_ANSWER, unfinished=_MARKED,
         programs={"type": "array", "items": listed, "minItems": 1},
         **{key: {"type": "array", "items": item} for key, item in lists.items()},
         more=_object(total={"anyOf": [_NULL, _POSITIVE]}, returned=_NUMBER,
@@ -680,7 +680,8 @@ def response(name, call, query, *, rows, searched, more=None, **lists):
     programs = [{"program": basename(program["program_path"]), "program_id": handle, **call.place.source(program)}
                 for handle, program in call.touched.items()]
     record = {"query": query, "basis": "live", "answer": "found" if rows else "unknown" if unknown else "none",
-              "programs": programs}
+              # An agent that sees no rows yet must not take that for the answer.
+              **({"unfinished": True} if more is not None and more["total"] is None else {}), "programs": programs}
     shared = {"rows": rows, "searched": searched, "unknown": unknown}
     if not (record.keys() | shared.keys()).isdisjoint(lists):
         raise ValueError("a tool cannot replace a shared key")

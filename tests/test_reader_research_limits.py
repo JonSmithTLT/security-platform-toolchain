@@ -191,8 +191,9 @@ def test_work_stops_when_the_time_is_up_and_the_next_call_goes_on(bench, sample)
         assert record["unknown"] == [{"fact": "instructions", "reason": "time_budget", "program": "compass"}]
         assert record["more"] == {"total": None, "returned": 3, "next": {
             "tool": "find_sample", "arguments": {"program_ids": [handle], "text": "north"}}}
+        assert record["unfinished"] is True
         record, = (await reader.dispatch("find_sample", record["more"]["next"]["arguments"]))["records"]
-        assert len(record["rows"]) == 5 and record["unknown"] == [] and "more" not in record
+        assert len(record["rows"]) == 5 and record["unknown"] == [] and not {"more", "unfinished"} & record.keys()
         assert reads(lab) == ["disassemble_function"] * 5
     running(work, bench)
 
