@@ -20,11 +20,10 @@ them one after another. You can delete the export afterwards, because the index
 keeps a copy of every record. An export that is still running, or still being copied, is
 not indexed until it is complete.
 
-`export-verbose` reads local binaries only. The index is ready for programs from
-a Ghidra Server, but nothing exports those in full yet.
-
 | You export | What the index does |
 |---|---|
+| A later revision of the same program on a Ghidra Server | Replaces the program. Only records that differ are written again. |
+| An earlier revision | Skips it. |
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |
 | A damaged export | Changes nothing and reports the job as failed. It tries again twice, five minutes apart. An export with a part that is missing or too short stays under `unfinished`. |
 
@@ -124,6 +123,7 @@ docker compose exec search python3 -m commands.program_search \
   constants and calls.
 - Exports can lie up to four folders deep. Links to folders are not followed.
 - An export with a single record of more than 256 MiB is refused.
+- One revision of each server program is kept.
 - One program at a time is indexed. Searches go on meanwhile.
 - Source code and documents are not in this index. Use
   [source search](mcp-servers.md) for source.

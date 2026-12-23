@@ -20,7 +20,7 @@ EVIDENCE = {
     "Build timing report": ["scripts/build-with-metrics.sh", "make:build-report"],
     "Backlog/release-state reconciliation": ["scripts/backlog-status.py", "make:backlog-status"],
     "Host path safety guard": ["scripts/doctor.sh:ALLOW_SLOW_WORKTREE"],
-    "Python 3.12 wheelhouse": ["images/python-wheelhouse-py312/Dockerfile", "make:python-wheelhouse-image"],
+    "Python 3.12 package archive": ["requirements/py312-wheels.sha256", "make:python-wheelhouse-archive"],
     "`make help`": ["make:help"],
     "Explicit cleanup targets": ["make:clean-bundles", "make:clean-artifacts", "make:clean-data-sources", "make:clean-all-generated"],
     "Image size tracking": ["make:image-sizes"],
