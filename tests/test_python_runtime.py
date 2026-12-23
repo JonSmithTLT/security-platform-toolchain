@@ -165,3 +165,12 @@ def test_offline_runtime_integrity_before_install(tmp_path, case):
     elif case in {"missing", "extra", "empty"}:
         count = len(list(wheel.parent.glob("*.whl")))
         assert f"Expected {len(pins)} wheels, found {count}." in result.stderr
+
+
+def test_symbolic_is_built_on_the_runtime_everywhere():
+    recipe = commands("images/symbolic/Dockerfile")
+    assert re.fullmatch(r"ARG BASE_IMAGE=\S*/spt-python-runtime:\S+", recipe[0])
+    assert any("--build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE)" in line and "-f images/symbolic/Dockerfile" in line
+               for line in commands("Makefile"))
+    service = (ROOT / "docker-compose.yml").read_text(encoding="utf-8").partition("\n  symbolic:\n")[2]
+    assert "/spt-python-runtime:" in re.search(r"^ +BASE_IMAGE: (\S+)$", service, re.M)[1]

@@ -167,7 +167,7 @@ base: ## Build spt-base
 	$(DOCKER_BUILD) -t $(REGISTRY)/spt-base:$(TAG) -f images/base/Dockerfile .
 
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
-	$(DOCKER_BUILD) -t $(TOOLS_BASE_IMAGE) -f images/tools-base/Dockerfile .
+	$(DOCKER_BUILD) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
 
 c-cpp-analysis: base ## Build spt-c-cpp-analysis
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .
