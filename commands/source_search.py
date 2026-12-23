@@ -23,7 +23,8 @@ WORD = rb"[0-9A-Za-z_]"
 MESSAGES = {
     "INVALID_REQUEST": "Check the repository ID, full commit ID, query, relative path and page limit.",
     "INVALID_CURSOR": "Use the latest next_cursor with the same selection, query and limit.",
-    "REPOSITORY_UNAVAILABLE": "Select the root of a self-contained local checkout.",
+    "REPOSITORY_UNAVAILABLE": "Select the root of a local checkout, linked worktree or submodule with its own objects.",
+    "SUBMODULE_UNAVAILABLE": "Run git submodule update --init for the submodule that holds this path.",
     "COMMIT_UNAVAILABLE": "Provide a full commit ID available in the selected checkout.",
     "PATH_NOT_FOUND": "Check the exact path and case at the selected commit.",
     "SEARCH_LIMIT": "Narrow the path or query and check the documented size limits.",
@@ -99,7 +100,7 @@ def _start(request, limit, cursor):
 def _texts(files, coverage):
     """Yield the files a search reads: UTF-8 text with no NUL. Count the others as skipped."""
     skipped = coverage["skipped"]
-    for name, blob, raw in files:
+    for source, name, blob, raw in files:
         if b"\0" in raw:
             skipped["binary"] += 1
             continue
@@ -109,26 +110,29 @@ def _texts(files, coverage):
             skipped["non_utf8"] += 1
             continue
         coverage["searched"] += 1
-        yield name, blob, raw
+        yield source, name, blob, raw
 
 
-def _regex(repo, commit, texts, queries, deadline, ignore_case, word):
-    """Map each blob ID to {line: (Git's text, indexes of the queries that matched)}."""
-    blobs = list(dict.fromkeys(blob for _, blob, _ in texts))
-    # Each Git line is a blob ID, a line number, the text and three separators,
-    # under 96 bytes besides the text. More than MAX_MATCHES lines, or a line
-    # over MAX_LINE bytes plus a CR, always ends in SEARCH_LIMIT. Git may also
-    # report one empty line after each file's final newline. So more output
-    # than this can only end in SEARCH_LIMIT.
-    maximum = MAX_MATCHES * (MAX_LINE + 1 + 96) + len(blobs) * 96
+def _regex(texts, queries, deadline, ignore_case, word):
+    """Map each (source, blob ID) to {line: (Git's text, indexes of the queries that matched)}."""
+    groups = {}
+    for source, _, blob, _ in texts:
+        groups.setdefault(source, {})[blob] = None
     found = {}
-    hits = source_git.grep(repo, commit, blobs, queries, deadline, maximum=maximum,
-                           ignore_case=ignore_case, word=word)
-    for index, lines in enumerate(hits):
-        for (blob, number), text in lines.items():
-            entry = found.setdefault(blob, {}).setdefault(number, (text, []))
-            check(entry[0] == text)
-            entry[1].append(index)
+    for source, blobs in groups.items():
+        # Each Git line is a blob ID, a line number, the text and three separators,
+        # under 96 bytes besides the text. More than MAX_MATCHES lines, or a line
+        # over MAX_LINE bytes plus a CR, always ends in SEARCH_LIMIT. Git may also
+        # report one empty line after each file's final newline. So more output
+        # than this can only end in SEARCH_LIMIT.
+        maximum = MAX_MATCHES * (MAX_LINE + 1 + 96) + len(blobs) * 96
+        hits = source_git.grep(source.store, source.commit, list(blobs), queries, deadline, maximum=maximum,
+                               ignore_case=ignore_case, word=word)
+        for index, lines in enumerate(hits):
+            for (blob, number), text in lines.items():
+                entry = found.setdefault((source, blob), {}).setdefault(number, (text, []))
+                check(entry[0] == text)
+                entry[1].append(index)
     return found
 
 
@@ -155,11 +159,11 @@ def _scan(repo, request, offset, limit):
             # before Git searches. Git then reads only the blobs this scan searches
             # and only decides which lines match. Blobs, text and limits come from here.
             texts = list(texts)
-            found = _regex(repo, source["commit"], texts, queries, deadline, ignore_case, word)
-        for name, blob, raw in texts:
+            found = _regex(texts, queries, deadline, ignore_case, word)
+        for origin, name, blob, raw in texts:
             if request["mode"] == "regex":
                 # One blob may sit at several paths. Each path gets its own copy.
-                wanted = dict(found.get(blob, {}))
+                wanted = dict(found.get((origin, blob), {}))
                 # A pattern that matches empty text also matches after a final
                 # newline in Git. That position is not a line of the file.
                 if not raw or raw.endswith(b"\n"):
@@ -192,6 +196,8 @@ def _scan(repo, request, offset, limit):
                 check(total < MAX_MATCHES and len(line) <= MAX_LINE, "SEARCH_LIMIT")
                 if offset <= total < offset + limit:
                     record = {**source, "path": name, "blob": blob, "line": number, "text": line.decode()}
+                    if origin.path:
+                        record["submodule"] = {"path": origin.path, "commit": origin.commit}
                     if several:
                         record["matched"] = [queries[index] for index in sorted(matched)]
                     records.append(record)
