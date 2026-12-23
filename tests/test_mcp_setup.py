@@ -450,6 +450,34 @@ def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path
     assert json.loads(commands[-1][-1]) == {"type": "http", "url": URLS["spt-source"], "headersHelper": setup.helper(home)}
 
 
+def test_a_setup_in_wsl_says_how_to_add_the_servers_on_windows(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(setup.Path, "home", lambda: home.parent)
+    monkeypatch.setattr(setup.getpass, "getuser", lambda: "me")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    arguments = ["--projects", str(home.parent / "code"), "--home", str(home), "--search-port", "8813"]
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    assert setup.main(arguments) == 0
+    assert "PowerShell" not in capsys.readouterr().out
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Rocky 8")
+    assert setup.main(arguments) == 0
+    said = capsys.readouterr().out
+    assert f"$t = wsl.exe -d 'Rocky 8' -u 'me' -- cat '{home / 'token'}'" in said
+    assert 'spt-source http://127.0.0.1:8801/mcp --header "Authorization: Bearer $t"' in said
+    assert "spt-search http://127.0.0.1:8813/mcp" in said
+    # The desktop app has no claude command, so it gets a text to paste, before the commands.
+    assert "spt-source with url http://127.0.0.1:8801/mcp; spt-search with url http://127.0.0.1:8813/mcp" in said
+    assert said.index("Code tab") < said.index("claude mcp add")
+    assert '$env:Path += ";$env:USERPROFILE\\.local\\bin"' in said
+    assert (home / "token").read_text().strip() not in said
+    # A setup that finds Claude Code has nothing to add.
+    monkeypatch.setattr(setup, "claude", lambda home, urls: True)
+    assert setup.main(arguments) == 0
+    assert "PowerShell" not in capsys.readouterr().out
+
+
 def test_the_claude_helper_prints_the_header(home):
     folder = home.parent / "it's here"
     folder.mkdir()

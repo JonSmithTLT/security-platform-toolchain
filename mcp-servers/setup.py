@@ -2,6 +2,7 @@
 """Set up SPT's always-running MCP servers once: token, containers, Codex and Claude Code."""
 
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -309,6 +310,30 @@ def codex(home, urls):
     return each(urls, register)
 
 
+def windows_steps(home, urls):
+    """How to add the servers to Claude Code on Windows when the setup ran in WSL. "" outside WSL."""
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    if not distro:
+        return ""
+    token = f"wsl.exe -d '{distro}' -u '{getpass.getuser()}' -- cat '{home / 'token'}'"
+    servers = "; ".join(f"{name} with url {url}" for name, url in urls.items())
+    commands = ['$env:Path += ";$env:USERPROFILE\\.local\\bin"', f"$t = {token}",
+                *(f'claude mcp add --transport http --scope user {name} {url} --header "Authorization: Bearer $t"'
+                  for name, url in urls.items()), "claude mcp list"]
+    return "\n".join([
+        "", "The servers run in WSL. For the Claude desktop app on Windows, start a local session in its Code tab",
+        "and paste this:", "",
+        "  Add these MCP servers to the top-level mcpServers in .claude.json in my Windows home folder: "
+        f"{servers}. Each has type http and the header Authorization with the value Bearer TOKEN. "
+        f"In PowerShell, this prints the token: {token}. Write the file with a script that reads the token itself, "
+        "and never show the token. First make a backup. Keep everything else in the file, and save it as UTF-8 "
+        "without a byte order mark.", "",
+        "Then quit the app, open it again and start a new session.", "",
+        "Or use PowerShell on Windows, if you have the claude command there:", "",
+        *(f"  {line}" for line in commands), "",
+        'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--projects", required=True, help="folder that contains your Git checkouts; agents can read "
@@ -348,15 +373,20 @@ def main(argv=None):
     except (Failure, OSError) as exc:
         print(f"Setup stopped: {exc}", file=sys.stderr)
         return 1
-    failed = False
+    failed = missing = False
     # A problem with one client must not leave the other one with an old token or port.
     for title, register in (("Claude Code", claude), ("Codex", codex)):
         try:
-            print(f"{title}: " + ("set up. Start a new session to use the servers." if register(home, urls)
-                                 else "its command was not found, so not set up."))
+            if register(home, urls):
+                print(f"{title}: set up. Start a new session to use the servers.")
+            else:
+                missing = missing or title == "Claude Code"
+                print(f"{title}: not found here, so not set up. If you install it here later, run this again.")
         except (Failure, OSError) as exc:
             failed = True
             print(f"{title}: NOT set up: {exc}", file=sys.stderr)
+    if missing and (steps := windows_steps(home, urls)):
+        print(steps)
     return int(failed)
 
 
