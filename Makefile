@@ -6,7 +6,7 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime mcp-server c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
 GHIDRA_VERSION ?= 12.0.4
@@ -167,6 +167,9 @@ base: ## Build spt-base
 
 tools-base: ## Build spt-tools-base (Rocky Linux 8)
 	$(DOCKER_BUILD) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
+
+mcp-server: tools-base ## Build spt-mcp-server (SPT's own MCP servers over HTTP)
+	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(REGISTRY)/spt-tools-base:$(TAG) -t $(REGISTRY)/spt-mcp-server:$(TAG) -f images/mcp-server/Dockerfile .
 
 c-cpp-analysis: base ## Build spt-c-cpp-analysis
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-c-cpp-analysis:$(TAG) -f images/c-cpp-analysis/Dockerfile .

@@ -11,7 +11,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
-    base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime
+    base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime mcp-server
     c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing
     sbom osv-scanner secrets image-scanner yara
     ghidra-base ghidra-exporter ghidra-mcp semgrep codeql symbolic
@@ -112,7 +112,7 @@ def comparison(root):
         if name not in MAKE_IMAGES:
             continue
         deps = line.partition("#")[0].split()
-        if name in prerequisites or set(deps) - {"base", "ghidra-base", "python-runtime", "python-wheelhouse-image"}:
+        if name in prerequisites or set(deps) - {"base", "tools-base", "ghidra-base", "python-runtime", "python-wheelhouse-image"}:
             raise PlanError("INVENTORY_DRIFT", f"Review the single literal {name} rule in Makefile.")
         prerequisites[name] = deps
     if set(prerequisites) != set(MAKE_IMAGES):

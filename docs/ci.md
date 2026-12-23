@@ -145,6 +145,23 @@ To repeat, run `bash .github/ci/qualify-secrets.sh` from the repository root
 as a non-root user on a disposable Linux x86-64 Docker host with Git, jq and
 internet access for the build. It removes its images and files when it ends.
 
+## MCP server qualification
+
+The [MCP server workflow](../.github/workflows/mcp-server-qualification.yml)
+runs on manual dispatch, [nightly](#nightly-qualification) and on pull
+requests that change the [always-running servers](tasks/mcp-servers.md).
+Check **Always-running MCP servers** alongside the required SPT CI gate.
+It builds the image, runs the setup, and searches from six clients at once.
+Then it kills the server process, freezes it, and restarts Docker. After
+each one a client that stayed open must get the right answer again, and
+nothing but Docker may start the server.
+
+To repeat, build with `make mcp-server`, then run
+`python scripts/qualify_mcp_servers.py --image IMAGE` from the
+[CI environment](#reproduce-locally) as a user who may use Docker. Add
+`--restart-docker "sudo systemctl restart docker"` only on a disposable
+host, because it stops every container there.
+
 ## Scanner qualification
 
 Two workflows check the two dependency scanner images in the same way as the
@@ -227,7 +244,7 @@ Check the actual application and target user separately.
 
 ## Nightly qualification
 
-The nine qualification workflows also run every night on `main`. This catches
+The ten qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -243,6 +260,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
 | [Image scanner qualification](../.github/workflows/image-scanner-qualification.yml) | 03:53 |
 | [OSV scanner qualification](../.github/workflows/osv-scanner-qualification.yml) | 04:07 |
+| [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
 The nightly image run covers **Offline Python parent and file jobs** and
 **Offline parents and file jobs**. A failed QA or chain run keeps its evidence

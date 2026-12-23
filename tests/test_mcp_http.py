@@ -1,0 +1,220 @@
+"""The shared HTTP part of the always-running MCP servers, without the MCP SDK."""
+
+import asyncio
+import json
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from commands import mcp_http
+
+ROOT = Path(__file__).resolve().parents[1]
+TOKEN = "t" * 43
+
+
+def test_queue_runs_a_few_calls_at_once_in_order():
+    order, running, most = [], 0, 0
+    lock = threading.Lock()
+
+    def work(number):
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+            order.append(number)
+        time.sleep(0.02)
+        with lock:
+            running -= 1
+        return number
+
+    async def main():
+        queue = mcp_http.Queue(2, 10, 60)
+        return await asyncio.gather(*[queue.run(work, number) for number in range(10)])
+
+    assert asyncio.run(main()) == list(range(10))
+    assert most == 2 and sorted(order[:2]) == [0, 1] and set(order) == set(range(10))
+
+
+def test_queue_refuses_a_call_that_waits_too_long_and_recovers():
+    release = threading.Event()
+
+    async def main():
+        queue = mcp_http.Queue(1, 0.05, 60)
+        first = asyncio.create_task(queue.run(release.wait, 10))
+        await asyncio.sleep(0.01)
+        with pytest.raises(mcp_http.Busy):
+            await queue.run(int)
+        release.set()
+        assert await first is True
+        return await queue.run(int)
+
+    assert asyncio.run(main()) == 0
+
+
+def test_cancelled_callers_never_lose_a_slot():
+    release = threading.Event()
+
+    async def main():
+        queue = mcp_http.Queue(1, 5, 60)
+        running = asyncio.create_task(queue.run(release.wait, 10))
+        await asyncio.sleep(0.01)
+        waiting = asyncio.create_task(queue.run(int))
+        await asyncio.sleep(0.01)
+        waiting.cancel()
+        running.cancel()
+        await asyncio.gather(waiting, running, return_exceptions=True)
+        # The thread still runs, so its slot is still taken.
+        blocked = asyncio.create_task(queue.run(int))
+        await asyncio.sleep(0.02)
+        assert not blocked.done()
+        release.set()
+        assert await blocked == 0
+        assert await asyncio.gather(*[queue.run(int) for _ in range(3)]) == [0, 0, 0]
+
+    asyncio.run(main())
+
+
+def test_queue_reports_a_failed_call_and_frees_its_slot():
+    async def main():
+        queue = mcp_http.Queue(1, 5, 60)
+        with pytest.raises(ZeroDivisionError):
+            await queue.run(lambda: 1 / 0)
+        assert await queue.run(int) == 0
+
+    asyncio.run(main())
+
+
+def test_queue_is_unhealthy_only_while_a_call_is_overdue():
+    release = threading.Event()
+
+    async def main():
+        queue = mcp_http.Queue(1, 5, 0.05)
+        assert queue.healthy()
+        call = asyncio.create_task(queue.run(release.wait, 10))
+        await asyncio.sleep(0.01)
+        assert queue.healthy()
+        await asyncio.sleep(0.06)
+        assert not queue.healthy()
+        release.set()
+        await call
+        assert queue.healthy()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("text", ["", "short", "a" * 31, "a" * 257, "a" * 40 + " b", "a" * 40 + "\n" + "b" * 40])
+def test_a_weak_or_damaged_token_stops_the_start(tmp_path, text):
+    path = tmp_path / "token"
+    path.write_text(text)
+    with pytest.raises(ValueError, match="token file"):
+        mcp_http.read_token(path)
+    path.write_text(TOKEN + "\n")
+    assert mcp_http.read_token(path) == TOKEN
+
+
+SERVER = """
+import http.server, os, sys, time
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if os.path.exists(sys.argv[2]):
+            time.sleep(60)
+        self.send_response(200); self.send_header("content-length", "0"); self.end_headers()
+    def log_message(self, *args): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+"""
+
+
+def supervised(port, stuck, code=SERVER, **options):
+    """Run supervise() in its own process, because it installs signal handlers."""
+    options = dict(dict(start=20, interval=0.1, failures=2), **options)
+    script = (f"import sys; from commands import mcp_http; mcp_http.PROBE_SECONDS = 0.3; sys.exit(mcp_http.supervise("
+              f"[sys.executable, '-c', {code!r}, '{port}', {str(stuck)!r}], {port}, **{options!r}))")
+    return subprocess.Popen([sys.executable, "-B", "-c", script], cwd=ROOT, stderr=subprocess.PIPE, text=True)
+
+
+@pytest.fixture
+def port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def wait_for(port, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if mcp_http._probe(port):
+                return
+        except OSError:
+            time.sleep(0.05)
+    raise AssertionError("The server did not start.")
+
+
+def test_supervise_ends_a_server_that_stops_answering(tmp_path, port):
+    stuck = tmp_path / "stuck"
+    process = supervised(port, stuck)
+    wait_for(port)
+    assert process.poll() is None
+    time.sleep(1)  # Let supervise() see a good answer too. Without one, only the start limit applies.
+    stuck.touch()
+    _, errors = process.communicate(timeout=15)
+    assert process.returncode == mcp_http.STUCK and "stopped answering" in errors
+    with pytest.raises(OSError):
+        mcp_http._probe(port)
+
+
+def test_supervise_ends_a_server_that_never_answers(tmp_path, port):
+    process = supervised(port, tmp_path / "no", code="import time; time.sleep(60)", start=0.5)
+    assert process.wait(timeout=20) == mcp_http.STUCK
+    process.stderr.close()
+
+
+def test_supervise_passes_on_a_stop_and_the_exit_status(tmp_path, port):
+    process = supervised(port, tmp_path / "no")
+    wait_for(port)
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(timeout=20) != mcp_http.STUCK
+    process.stderr.close()
+    process = supervised(port, tmp_path / "no", code="raise SystemExit(3)")
+    assert process.wait(timeout=20) == 3
+    process.stderr.close()
+
+
+def call(app, method="POST", path="/mcp", headers=()):
+    sent = []
+
+    async def main():
+        async def send(message):
+            sent.append(message)
+
+        await app({"type": "http", "path": path, "method": method, "headers": list(headers)}, None, send)
+
+    asyncio.run(main())
+    return sent[0]["status"], json.loads(sent[1]["body"])
+
+
+def test_only_the_token_opens_the_server():
+    pytest.importorskip("mcp")
+    from mcp.server.lowlevel import Server
+
+    state = {"good": True}
+    app = mcp_http.application(Server("test"), TOKEN, lambda: state["good"], ("127.0.0.1",))
+    good = (b"authorization", b"Bearer " + TOKEN.encode())
+    assert call(app, "GET", "/healthz") == (200, {"status": "ok"})
+    state["good"] = False
+    assert call(app, "GET", "/healthz") == (503, {"status": "stuck"})
+    for headers in ([], [(b"authorization", b"Bearer wrong")], [(b"authorization", TOKEN.encode())],
+                    [(b"authorization", good[1] + b"x")], [good, good], [(b"x-token", good[1])]):
+        for path in ("/mcp", "/", "/other"):
+            assert call(app, path=path, headers=headers)[0] == 401
+    assert call(app, path="/other", headers=[good])[0] == 404
+    # Clients then neither wait on an event stream nor hold a session here.
+    for method in ("GET", "DELETE"):
+        assert call(app, method, headers=[good])[0] == 405
+
