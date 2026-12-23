@@ -841,15 +841,28 @@ def _campaign_inputs(campaign: Path) -> tuple[dict[str, Any], list[Path]]:
 
 
 def _check_seed(command: list[str], work_dir: Path, env: dict[str, str], seconds: int, engine: str) -> str:
-    """Run a target once on an input. "" if it ended by itself, else "crash" or "hang"."""
-    log = work_dir / "seed-check.log"
-    rc, timed_out, sig = run_bounded(command, cwd=work_dir, env=env, timeout=seconds, stdout_path=log)
-    if timed_out:
-        return "hang"
-    # A libFuzzer target exits 0 for every input that it survives.
-    if sig or rc < 0 or rc > 128 or (engine == "libfuzzer" and rc != 0) or has_crash_marker(read_bounded_text(log)):
-        return "crash"
-    return ""
+    """Run a target once on an input. "" if the engine can go on after it, else "crash" or "hang".
+
+    This follows the engines: a report that does not end the program, or an exit code of the program's own, is no
+    crash. A signal is one, and with libFuzzer so is any exit code but 0.
+    """
+    with (work_dir / "seed-check.log").open("wb") as log:
+        proc = subprocess.Popen(
+            command, cwd=work_dir, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            code = proc.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return "hang"
+        finally:
+            # End what the target started too, or it would run on beside the campaign.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
+    return "crash" if code < 0 or (engine == "libfuzzer" and code != 0) else ""
 
 
 def _seed_from_campaign(
@@ -872,9 +885,9 @@ def _seed_from_campaign(
     input that was not checked by then is not used.
     """
     state, inputs = _campaign_inputs(campaign)
-    env = clean_env(
-        work_dir, {"ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1"}
-    )
+    env = clean_env(work_dir, {
+        "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS, "MSAN_OPTIONS": "abort_on_error=1", "UBSAN_OPTIONS": "abort_on_error=1",
+    })
     started = time.monotonic()
     counts = {"used": 0, "crash": 0, "hang": 0, "not_checked": 0}
     rejected: list[dict[str, str]] = []
@@ -1284,14 +1297,21 @@ def run_fuzz_native(
             )
             if findings is not None:
                 findings.extend(_rejected_seed_findings(earlier))
+            if cancel_event is not None and cancel_event.is_set():
+                # Nothing is in the state directory yet, so the same command can start again.
+                emit_hb("cancelled", time.monotonic() - started)
+                raise QAToolError("CANCELLED", "The job was stopped while it checked the inputs of the earlier campaign")
             seed_count += earlier["used_count"]
             started_from = {key: earlier[key] for key in ("engine", "target_sha256", "last_job_id")}
             if seed_count == 0:
                 if not allow_default_seed:
+                    emit_hb("error", time.monotonic() - started)
                     raise QAToolError(
                         "EMPTY_CORPUS",
-                        f"None of the {earlier['input_count']} inputs of the earlier campaign can be a seed for this "
-                        "target; pass --corpus or --allow-default-seed",
+                        f"No input of the earlier campaign can be a seed: of {earlier['input_count']}, "
+                        f"{earlier['crash_count']} crash this target, {earlier['hang_count']} do not end in time and "
+                        f"{earlier['not_checked_count']} were not checked before --timeout. Pass --corpus or "
+                        "--allow-default-seed" + (", or a longer --timeout" if earlier["not_checked_count"] else ""),
                     )
                 (work_corpus / "seed0").write_bytes(b"A\n")
                 default_seed_used = True
@@ -2651,6 +2671,9 @@ def manage_fixtures(
             raise QAToolError("TARGET_MISSING", "--target is required for minimise mode")
         if not os.access(target_path, os.X_OK):
             raise QAToolError("TARGET_NOT_EXECUTABLE", f"Minimise target is not executable: {target_path}")
+        if any("'" in part for part in (str(target_path), *target_args)):
+            # afl-cmin puts each part of the command between single quotes for a shell and does not escape it.
+            raise QAToolError("BAD_ARGS", "--target and --target-arg for minimise cannot hold a single quote")
         afl_cmin = shutil.which("afl-cmin")
         if not afl_cmin:
             raise QAToolError("AFL_CMIN_MISSING", "afl-cmin not found on PATH")

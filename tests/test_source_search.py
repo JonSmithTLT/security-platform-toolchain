@@ -120,7 +120,7 @@ def test_omissions_are_visible_and_never_followed(meter):
         assert result["coverage"] == dict(
             entries=6, searched=1, complete=False, graph="not_used", bytes=24,
             skipped=dict(binary=1, non_utf8=1, path_encoding=1, symlink=1, gitlink=1),
-            submodules=[dict(path="other/submodule", commit=first, searched=False)])
+            submodules=[dict(path="other/submodule", commit=first, searched=False, reason="unavailable")])
     assert lookup(root, commit, query="one line")["result"]["coverage"]["complete"] is False
     assert lookup(root, commit, query="one line", path="other/ok.txt")["result"]["coverage"]["complete"]
 
@@ -693,7 +693,7 @@ def test_a_submodule_without_its_objects_is_named_and_never_an_empty_answer(proj
     assert rows(reply) == ALL[2:]
     coverage = reply["result"]["coverage"]
     assert coverage["complete"] is False and coverage["skipped"]["gitlink"] == 1
-    assert coverage["submodules"] == [dict(path="lib/common", commit=pins["common"], searched=False)]
+    assert coverage["submodules"] == [dict(path="lib/common", commit=pins["common"], searched=False, reason="unavailable")]
     for path in ("lib/common", "lib/common/src", INNER):
         for mode in source_search.MODES:
             error(lookup(clone, pins["app"], query="needle", path=path, mode=mode), "SUBMODULE_UNAVAILABLE")
@@ -759,5 +759,42 @@ def test_limits_cover_the_project_and_its_submodules_together(project, monkeypat
         with monkeypatch.context() as limits:
             limits.setattr(source_git, name, total)
             assert lookup(app, pins["app"], query="needle")["status"] == "ok"
+            # A submodule that does not fit is named and skipped. The others are searched.
             limits.setattr(source_git, name, total - 1)
+            reply = lookup(app, pins["app"], query="needle")
+            assert rows(reply) == ALL[1:] or rows(reply) == ALL[2:]
+            coverage = reply["result"]["coverage"]
+            assert coverage["complete"] is False and coverage["submodules"][-1]["reason"] == "limit"
+            assert coverage["entries"] == coverage["searched"] + coverage["skipped"]["gitlink"]
+            limits.setattr(source_git, name, 1)
             error(lookup(app, pins["app"], query="needle"), "SEARCH_LIMIT")
+            error(lookup(app, pins["app"], query="needle", path="lib/common"), "SEARCH_LIMIT")
+
+
+def test_a_large_submodule_does_not_stop_a_search_of_the_project(project):
+    app, pins = project
+    common = app / "lib/common"
+    (common / "aaa.bin").write_bytes(b"x" * (source_git.MAX_BLOB + 1))
+    sample.git(common, "add", "--all")
+    sample.git(common, "commit", "-qm", "large")
+    sample.git(app, "commit", "-qam", "pin the large file")
+    commit = sample.git(app, "rev-parse", "HEAD")
+    for mode in source_search.MODES:
+        reply = lookup(app, commit, query="needle", mode=mode)
+        assert rows(reply) == ALL[2:]
+        assert reply["result"]["coverage"]["submodules"] == [
+            dict(path="lib/common", commit=sample.git(common, "rev-parse", "HEAD"), searched=False, reason="limit")]
+        assert rows(lookup(app, commit, query="needle", path="lib/common/src", mode=mode)) == ALL[1:2]
+
+
+def test_skipped_submodules_never_take_the_count_over_its_limit(project, monkeypatch):
+    app, pins = project
+    sample.git(app, *allow("submodule", "add", "-q", str(app.parent / "base"), "zzz"))
+    sample.git(app, "commit", "-qm", "one more")
+    commit = sample.git(app, "rev-parse", "HEAD")
+    for limit in range(1, 12):
+        monkeypatch.setattr(source_git, "MAX_ENTRIES", limit)
+        reply = lookup(app, commit, query="needle")
+        if reply["error"] is None:
+            assert reply["result"]["coverage"]["entries"] <= limit
+    assert reply["result"]["coverage"]["complete"]

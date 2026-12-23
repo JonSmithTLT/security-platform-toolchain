@@ -189,6 +189,11 @@ def _sarif_writer() -> dict[str, Any]:
     return runpy.run_path(str(SARIF_WRITER))
 
 
+def _add_findings(tool_result: dict[str, Any], findings: list[dict[str, Any]], writer: dict[str, Any]) -> None:
+    tool_result["findings"] = crash_report.job_findings(findings)
+    tool_result["summary"] = writer["summarize"](tool_result["findings"])
+
+
 def _run_job(args: argparse.Namespace) -> int:
     artifacts_dir = (
         args.artifacts_dir if args.artifacts_dir is not None else Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))
@@ -379,8 +384,7 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fixtures {args.mode} completed"
                 if writer is not None:
-                    tool_result["findings"] = crash_report.job_findings(findings)
-                    tool_result["summary"] = writer["summarize"](tool_result["findings"])
+                    _add_findings(tool_result, findings, writer)
                     # An empty SARIF file says that nothing is wrong. A crash log without a finding was not understood.
                     if report["status"] != "error" and (findings or args.command != "triage-log"):
                         qa_tools.write_json_atomic(
@@ -390,6 +394,20 @@ def _run_job(args: argparse.Namespace) -> int:
                 report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
             except qa_tools.QAToolError as exc:
                 report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
+                if exc.code == "CANCELLED":
+                    # A stop before the engine started is a clean end, as a stop of the engine is.
+                    report.update(status="success", exit_code=0, cancelled=True, stop_reason="cancelled")
+                if findings:
+                    # For example every input of an earlier campaign crashes the new build. A fault in this must not
+                    # cost the job its report.
+                    try:
+                        writer = _sarif_writer()
+                        _add_findings(tool_result, findings, writer)
+                        qa_tools.write_json_atomic(
+                            normalized_dir / f"{tool_name}.sarif", writer["tool_result_to_sarif"](tool_result)
+                        )
+                    except Exception:  # noqa: BLE001
+                        traceback.print_exc(file=log_stream)
             except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 report.update(status="error", exit_code=1, message=str(exc))
             except Exception as exc:  # noqa: BLE001 - a fault in this code must not cost the job its report

@@ -56,8 +56,9 @@ def output_schema(repository, commit):
         graph={"const": "not_used"}, complete={"type": "boolean"})
     # Only a project with submodules adds these. The commit is the one that the project pins.
     pinned = {"type": "string", "pattern": r"^[0-9a-f]{%d}(?![\s\S])" % len(commit)}
-    coverage["properties"]["submodules"] = {
-        "type": "array", "minItems": 1, "items": _object(path=PATH, commit=pinned, searched={"type": "boolean"})}
+    module = _object(path=PATH, commit=pinned, searched={"type": "boolean"})
+    module["properties"]["reason"] = {"enum": ["unavailable", "limit"]}
+    coverage["properties"]["submodules"] = {"type": "array", "minItems": 1, "items": module}
     record = _object(**source, path=PATH, line=_count(source_git.MAX_BLOB, 1),
                      blob={"type": "string", "pattern": r"^[0-9a-f]{%d}(?![\s\S])" % len(commit)},
                      text={"type": "string", "maxLength": source_search.MAX_LINE})

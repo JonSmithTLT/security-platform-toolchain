@@ -310,54 +310,82 @@ def _manifest(source, scope, coverage, deadline):
     with _view(source.store, source.commit, deadline) as (directory, env):
         args = ["ls-tree", "-r", "-l", "-z", "--full-tree", source.commit, "--", *[scope] * (scope is not None)]
         listing = _git(directory, env, args, MAX_TREE, deadline).getvalue()
-    files = []
     skipped = coverage["skipped"]
-
-    def follow(raw, oid, inside):
-        """Add the files of a submodule. Without its objects, count it as skipped, or stop if it was asked for."""
-        try:
-            path, commit = raw.decode("utf-8"), oid.decode("ascii")
-        except UnicodeDecodeError:
-            path = None
-        inner = _follow(source, path, commit, deadline) if path is not None else None
-        check(inner is not None or scope is None or not (scope + b"/").startswith(raw + b"/"), "SUBMODULE_UNAVAILABLE")
-        if path is not None:
-            where = f"{source.path}/{path}" if source.path else path
-            check(len(where.encode()) <= MAX_PATH, "SEARCH_LIMIT")
-            coverage.setdefault("submodules", []).append(dict(path=where, commit=commit, searched=inner is not None))
-        if inner is None:
-            skipped["gitlink"] += 1
-            coverage["entries"] += 1
-        else:
-            files.extend(_manifest(inner, inside, coverage, deadline))
-
     if not listing and scope is not None:
         link = _link_above(source, scope, deadline)
         check(link is not None, "PATH_NOT_FOUND")
-        follow(*link, scope[len(link[0]) + 1:])
-        return files
+        coverage["entries"] += 1
+        return _submodule(source, *link, scope[len(link[0]) + 1:], True, coverage, deadline)
     check(listing.count(b"\0") + coverage["entries"] <= MAX_ENTRIES, "SEARCH_LIMIT")
+    # The files of this repository count first, so that a large submodule never takes their place.
+    parts = []
+    links = []
     for mode, kind, oid, size, raw in _entries(listing, scope):
         if mode == b"160000":
-            follow(raw, oid, None)
+            links.append((len(parts), raw, oid))
+            parts.append([])
+            coverage["entries"] += 1
             continue
         coverage["entries"] += 1
-        check(coverage["entries"] <= MAX_ENTRIES, "SEARCH_LIMIT")
         if mode == b"120000":
             skipped["symlink"] += 1
             continue
         check(mode in (b"100644", b"100755") and kind == b"blob" and size.isdigit())
         try:
-            path = raw.decode("utf-8")
+            path = _join(source, raw)
         except UnicodeDecodeError:
             skipped["path_encoding"] += 1
             continue
-        path = f"{source.path}/{path}" if source.path else path
         count = int(size)
         coverage["bytes"] += count
-        check(len(path.encode()) <= MAX_PATH and count <= MAX_BLOB and coverage["bytes"] <= MAX_BYTES, "SEARCH_LIMIT")
-        files.append((source, path, oid, count))
-    return files
+        check(count <= MAX_BLOB and coverage["bytes"] <= MAX_BYTES, "SEARCH_LIMIT")
+        parts.append([(source, path, oid, count)])
+    for place, raw, oid in links:
+        parts[place] = _submodule(source, raw, oid, None, raw == scope, coverage, deadline)
+    return [item for part in parts for item in part]
+
+
+def _join(source, raw):
+    """Return a path of this repository from the root of the selected one."""
+    path = raw.decode("utf-8")
+    path = f"{source.path}/{path}" if source.path else path
+    check(len(path.encode()) <= MAX_PATH, "SEARCH_LIMIT")
+    return path
+
+
+def _submodule(source, raw, oid, scope, wanted, coverage, deadline):
+    """List the files of a submodule. One that cannot be searched is an error if it was asked for, else skipped.
+
+    The caller has counted the link as one entry. The files of the submodule take its place.
+    """
+    try:
+        path = _join(source, raw)
+    except UnicodeDecodeError:
+        coverage["skipped"]["gitlink"] += 1
+        return []
+    commit = oid.decode("ascii")
+    # Work on a copy, because a submodule that is over a limit must leave no counts behind.
+    trial = {**coverage, "skipped": dict(coverage["skipped"]), "submodules": list(coverage.get("submodules", [])),
+             "entries": coverage["entries"] - 1}
+    record = dict(path=path, commit=commit, searched=True)
+    trial["submodules"].append(record)
+    reason = "unavailable"
+    inner = _follow(source, raw.decode("utf-8"), commit, deadline)
+    if inner is not None:
+        try:
+            files = _manifest(inner, scope, trial, deadline)
+            # Callers hold on to the inner dict, so change it in place.
+            coverage["skipped"].update(trial.pop("skipped"))
+            coverage.update(trial)
+            return files
+        except SourceError as exc:
+            if wanted or str(exc) != "SEARCH_LIMIT":
+                raise
+            reason = "limit"
+    check(not wanted, "SUBMODULE_UNAVAILABLE")
+    coverage["skipped"]["gitlink"] += 1
+    coverage.setdefault("submodules", []).append({**record, "searched": False, "reason": reason})
+    return []
 
 
 def _batch(directory, env, files, deadline):

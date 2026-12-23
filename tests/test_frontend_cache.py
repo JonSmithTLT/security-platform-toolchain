@@ -40,6 +40,8 @@ if [ "$1" = version ]; then
     exit 0
 fi
 echo "$@" >> calls
+if [ "$1" = build ] && [ "${NODE_STAGE:-ok}" != ok ]; then echo "stage failed" >&2; exit 1; fi
+case "$*" in "build --quiet --target node "*) echo sha256:node-stage; exit 0;; esac
 case "$*" in *:/src:ro*) ;; *) exit 0;; esac
 cat > fetch-body
 for arg in "$@"; do
@@ -78,6 +80,18 @@ def test_matching_inputs_reach_docker(repo, goal):
     assert expected in (repo / "calls").read_text()
 
 
+def test_make_passes_the_site_repositories_to_the_build(repo, monkeypatch):
+    monkeypatch.setenv("SITE_REPOS", "/srv/site repos")
+    result = make(repo, "frontend-node-toolchain")
+    assert result.returncode == 0, result.stderr
+    assert "--build-context site-repos=/srv/site repos " in (repo / "calls").read_text()
+
+
+def test_node_has_every_language_for_dates_and_numbers():
+    # Rocky's nodejs only recommends its language data, and the recipes install no recommended packages.
+    assert "\n        nodejs-full-i18n \\\n" in DOCKERFILE.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("goal", ["frontend-node-toolchain", "frontend-npm-verify"])
 @pytest.mark.parametrize("name", INPUTS)
 def test_stale_cache_stops_before_docker(repo, goal, name):
@@ -101,7 +115,7 @@ def test_failed_refresh_preserves_previous_output(repo):
     result = make(repo, "frontend-npm-fetch")
     assert result.returncode != 0
     calls = (repo / "calls").read_text().splitlines()
-    assert len(calls) == 1 and ":/src:ro" in calls[0]
+    assert len(calls) == 2 and calls[0].startswith("build --quiet --target node ") and ":/src:ro" in calls[1]
     assert "fetch diagnostic" in result.stderr
     assert "\n11\n" not in result.stderr and "\n12\n" in result.stderr
     body = (repo / "fetch-body").read_text()
@@ -122,14 +136,29 @@ def test_fetch_engine_and_disposable_mounts(repo, monkeypatch, client, banner, k
     monkeypatch.setenv("FAKE_CLIENT", banner)
     result = make(repo, "frontend-npm-fetch")
     assert result.returncode != 0
-    call = (repo / "calls").read_text()
+    build, call = (repo / "calls").read_text().splitlines()
     assert ("--userns=keep-id" in call) is keep_id
     assert f"--user {os.getuid()}:{os.getgid()}" in call
     assert "requirements/frontend" not in call
     assert "/inputs:/src:ro,Z" in call and "/new:/out:Z" in call
-    image = next(line.split()[1] for line in (repo / DOCKERFILE).read_text().splitlines()
-                 if line.startswith("FROM "))
-    assert "@sha256:" in image and image in call
+    # npm runs in the Node stage of the recipe, built from an empty context.
+    assert f" -f {repo / DOCKERFILE} " in build and build.endswith("/context") and "site-repos" not in build
+    assert " sha256:node-stage bash -s" in call
+
+
+def test_fetch_builds_the_node_stage_from_site_repositories_when_given(repo, monkeypatch):
+    monkeypatch.setenv("SITE_REPOS", "/srv/site repos")
+    make(repo, "frontend-npm-fetch")
+    assert "--build-context site-repos=/srv/site repos -f " in (repo / "calls").read_text().splitlines()[0]
+
+
+def test_failed_node_stage_stops_the_fetch_and_keeps_the_cache(repo, monkeypatch):
+    monkeypatch.setenv("NODE_STAGE", "broken")
+    result = make(repo, "frontend-npm-fetch")
+    assert result.returncode != 0 and "could not build the Node stage" in result.stderr
+    assert "stage failed" in result.stderr
+    assert len((repo / "calls").read_text().splitlines()) == 1
+    assert (repo / "data-bundles/sources/frontend-npm/node22/SHA256SUMS").read_text() == "previous checksums\n"
 
 
 def test_ci_failure_keeps_diagnostics_in_log(repo, monkeypatch):
