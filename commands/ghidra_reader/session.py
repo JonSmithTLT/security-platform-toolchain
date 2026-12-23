@@ -191,8 +191,10 @@ class Reader:
         try:
             await place.check(self.client, selection)
         except ReaderError as exc:
-            if self.outlives_revisions and str(exc) == "PROGRAM_MISMATCH":
-                # It went away since find(), and nothing was opened yet.
+            if self.outlives_revisions and str(exc) == "PROGRAM_MISMATCH" and (
+                    await self.available(selection))["status"] == "error" and not self.stopped:
+                # It went away since find(), and nothing was opened yet. If the server still has it, only a new
+                # session shows it in the project.
                 raise ReaderError("REVISION_MISMATCH") from None
             raise
         with self._changing():
@@ -232,7 +234,8 @@ class Reader:
         try:
             return await self.client.call("open_program", path=path, auto_analyze=False)
         except Exception as exc:
-            if not self.outlives_revisions or not self._answered(exc):
+            # If the bridge only stopped waiting, Ghidra can still open it later.
+            if not self.outlives_revisions or not self._answered(exc) or getattr(exc, "unfinished", False):
                 raise
             failure = exc
         # Ghidra refused this program. The others go on if it is really not open.
@@ -323,7 +326,8 @@ class Reader:
             return False
         try:
             if self.place.project is not None:
-                await self.client.call("list_project_files", folder="/")
+                # A list that is cut short is an answer too.
+                await saved._listing(self.client, "list_project_files", folder="/")
         except Exception:
             return False
         return not self.stopped

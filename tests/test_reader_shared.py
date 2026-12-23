@@ -1,8 +1,10 @@
 """One Ghidra session for several clients that do not know of each other."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from posixpath import basename
+from types import SimpleNamespace
 
 import pytest
 
@@ -581,6 +583,54 @@ def test_a_deleted_program_matters_only_to_its_client(path):
         lab.failing.clear()
         assert code(await room.find("a", mine)) in ("REVISION_MISMATCH", "UPSTREAM_FAILED") and len(room.labs) == 1
         assert (await room.ask("a", "close_program", program_id=mine))["status"] == "ok"
+    running(work)
+
+
+@pytest.mark.parametrize("open_again", [False, True])
+def test_a_deleted_program_does_not_stop_questions_about_another_one(open_again):
+    async def work(room):
+        await room.open("b", "/v1/a")
+        current = await room.open("b", "/v1/b")
+        room.labs[0].deleted.add("/v1/a")
+        if open_again:
+            await room.open("c", "/v2/a")
+        for _ in range(2):
+            result = await room.find("b", current)
+            assert (result["status"], result["records"][0]["unknown"]) == (
+                "ok", [{"fact": "program", "reason": "newer_revision", "subject": "a"}])
+        assert len(room.labs) == 1
+    running(work)
+
+
+def test_a_program_that_is_missing_only_in_the_project_gets_a_new_session():
+    async def work(room):
+        await room.open("a", "/v1/a")
+        lab = room.labs[0]
+        real = lab.list_project_files
+        lab.list_project_files = lambda folder: (view := real(folder)) | {
+            "files": [row for row in view["files"] if row["path"] != "/v1/b"]}
+        wanted = {"repository": "Weather", "program_path": "/v1/b", "revision": 4}
+        assert code(await room.ask("b", "open_program", **wanted)) == "PROGRAM_MISMATCH"
+        assert (await room.ask("b", "open_program", **wanted))["status"] == "ok" and len(room.labs) == 2
+    running(work)
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_an_open_that_the_bridge_stopped_waiting_for_ends_the_session(structured):
+    text = "No complete response for POST /open_program: timed out. The write may have been applied in Ghidra and was not retried."
+
+    def late(path, auto_analyze):
+        if structured:
+            wire.decode_result(SimpleNamespace(isError=False, structuredContent=None, content=[
+                SimpleNamespace(type="text", text=json.dumps({"error": text}))]))
+        wire.decode_result(SimpleNamespace(isError=True, structuredContent=None, content=[
+            SimpleNamespace(type="text", text="Error executing tool open_program: " + text)]))
+
+    async def work(room):
+        await room.open("a", "/v1/a")
+        room.labs[0].open_program = late
+        assert (await room.ask("b", "open_program", repository="Weather", program_path="/v1/b", revision=4))["status"] == "ok"
+        assert len(room.labs) == 2
     running(work)
 
 

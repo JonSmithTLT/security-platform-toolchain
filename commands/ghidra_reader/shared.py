@@ -326,7 +326,7 @@ class Shared:
     async def _bring(self, reader, selections, handles, optional=()):
         """Have Ghidra open these programs of one client. Others make room, and come back when they are needed.
 
-        Return the optional ones that it cannot use because a newer revision was saved.
+        Return the optional ones that it cannot use, because a newer revision was saved or they are gone.
         """
         left_out = []
         full = reader.upstream.free() < research.MIN_FREE
@@ -340,7 +340,8 @@ class Shared:
                 try:
                     await self._done(reader.available(selection))
                 except _Refused as exc:
-                    if handle not in optional or exc.args[0]["code"] not in ("REVISION_MISMATCH", "PROGRAM_MISMATCH"):
+                    # The server can also answer with an error for a program that somebody deleted.
+                    if handle not in optional or reader.stopped:
                         raise
                     left_out.append(handle)
                     continue
