@@ -214,4 +214,4 @@ Both `qa-native doctor` and `qa-protocol doctor` advertise `"lifecycle": {"grace
 
 ## Legacy hold
 
-The Ubuntu Dockerfiles of `fuzzing` and `protocol-fuzzing` stay until explicit retirement approval, and so do their `Makefile` entries. The `crash-triage`, `replay-runner` and `corpus-tools` images are retired: `triage-log`, `replay` and `fixtures` replace them. [Moving to 1.0](../../MIGRATING-1.0.md#images-that-qa-native-replaces) lists the commands and what differs.
+The Ubuntu Dockerfile of `protocol-fuzzing` stays until explicit retirement approval, and so does its `Makefile` entry. The `fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images are retired: `fuzz`, `triage-log`, `replay` and `fixtures` replace them. [Moving to 1.0](../../MIGRATING-1.0.md#images-that-qa-native-replaces) lists the commands and what differs.

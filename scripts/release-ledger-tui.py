@@ -20,7 +20,6 @@ STAGES = [
     "image build",
     "verify offline",
     "functional smoke",
-    "honggfuzz smoke",
     "image bundle",
     "data bundle",
     "data verify",

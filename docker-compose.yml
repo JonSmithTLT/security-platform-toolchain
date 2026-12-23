@@ -91,26 +91,6 @@ services:
       args:
         BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
 
-  fuzzing:
-    <<: *common
-    image: ${REGISTRY:-registry.internal/security-platform}/spt-fuzzing:${TAG:-latest}
-    build:
-      context: .
-      dockerfile: images/fuzzing/Dockerfile
-      args:
-        BASE_IMAGE: ${REGISTRY:-registry.internal/security-platform}/spt-base:${TAG:-latest}
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - JOB_ID=${JOB_ID:-local}
-      - ARTIFACTS_DIR=/artifacts
-      - FUZZ_TARGET=${FUZZ_TARGET:-}
-      - FUZZ_TIMEOUT=${FUZZ_TIMEOUT:-300}
-    volumes:
-      - ${WORKSPACE:-.}:/workspace:ro
-      - artifacts:/artifacts
-    security_opt:
-      - seccomp:unconfined   # required by AFL++
-
   harness-builder:
     <<: *common
     image: ${REGISTRY:-registry.internal/security-platform}/spt-harness-builder:${TAG:-latest}

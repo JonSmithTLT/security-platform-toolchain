@@ -74,7 +74,7 @@ security-platform-toolchain/
 │   ├── c-cpp-analysis/         # clang-tidy, cppcheck, sanitizers (ASan/UBSan/TSan), scan-build, Valgrind/Helgrind, compiler hardening, libFuzzer
 │   ├── coverage-tools/         # gcovr/lcov coverage reports
 │   ├── harness-builder/        # generate/build/smoke harnesses
-│   ├── fuzzing/                # AFL++ / libFuzzer compiled harness fuzzing
+│   ├── fuzzing/                # recipe of the Rocky Linux 8 qa-native image
 │   ├── protocol-fuzzing/       # boofuzz protocol/session fuzzing
 │   ├── sbom/                   # Syft (CycloneDX / SPDX)
 │   ├── osv-scanner/            # OSV dependency scanning
@@ -432,7 +432,7 @@ newer images have first-pass implementations so
 they can travel in the offline bundle and run useful offline workflows. They
 should be deepened in this order:
 
-1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `fuzzing`, `protocol-fuzzing`
+1. `c-cpp-analysis`, `coverage-tools`, `harness-builder`, `protocol-fuzzing`
 2. `sbom`, `osv-scanner`, `secrets`, `image-scanner`
 3. `yara`
 4. `codeql`, `symbolic`
@@ -441,7 +441,7 @@ File jobs replace the retired `result-normalizers`, `intel-ingest`,
 `rag-indexer`, `diff-impact`, `eval-runner`, `schema-validator`,
 `dependency-review` and `re-lightweight` images. The
 [`qa-native` image](docs/tasks/qa-rocky8.md) replaces the retired
-`crash-triage`, `replay-runner` and `corpus-tools` images, and the
+`fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` images, and the
 [`ghidra-reader` image](docs/tasks/ghidra-reader.md) the retired
 `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images. See
 [MIGRATING-1.0.md](MIGRATING-1.0.md).
@@ -460,9 +460,9 @@ The candidate is opt-in and leaves the standard bundle unchanged.
 | Image | Responsibility |
 |-------|----------------|
 | `harness-builder` | Generate, build, validate, smoke, and package harness skeletons before fuzzing jobs. |
-| `fuzzing` | Run coverage-guided compiled/in-process harness fuzzing with AFL++ and libFuzzer. `honggfuzz` has experimental hooks in v0.1.2 and is non-gating. |
+| [`qa-native`](docs/tasks/qa-rocky8.md), `fuzz` | Run coverage-guided compiled/in-process harness fuzzing with AFL++ and libFuzzer. |
 | `protocol-fuzzing` | Run boofuzz/network/session fuzzing and capture failing protocol cases. |
-| [`qa-native`](docs/tasks/qa-rocky8.md), `triage-log` | Explain, deduplicate, symbolize, classify, and reproduce crash evidence. |
+| `qa-native`, `triage-log` | Explain, deduplicate, symbolize, classify, and reproduce crash evidence. |
 | `qa-native`, `fixtures` | Minimize, merge, deduplicate and summarize corpora. |
 | `qa-native`, `replay` | Replay known crashes/tests/regression cases and classify them as `fixed` (did not crash this time), `still_repro`, or `environment_error`. |
 

@@ -9,8 +9,6 @@ distribution.
 
 - Several tools installed through Ubuntu packages are pinned only by the Ubuntu
   base image and package repository state at build time.
-- `HONGGFUZZ_REF` defaults to `master`; a release candidate should pin it to a
-  commit SHA or release tag.
 - Some data sources are time-sensitive and should be represented in generated
   bundle manifests and checksums.
 
@@ -29,15 +27,13 @@ distribution.
   [`source-diff`](docs/tasks/file-diff.md) file job.
   These read Git text only. None of them proves a call.
 
-## honggfuzz
+## Fuzzing
 
-- honggfuzz is installed in the fuzzing image and `FUZZ_ENGINE=honggfuzz` is
-  accepted.
-- It is still experimental and non-gating in `v0.1.2`.
-- AFL++ and libFuzzer are the first-class fuzzing engines for this release.
-- Promotion to first-class should require real campaign execution, crash
-  collection, replay metadata, normalized output parity, and release-gating
-  smoke coverage.
+- The Ubuntu `fuzzing` image is removed. [`qa-native`](docs/tasks/qa-rocky8.md)
+  fuzzes with AFL++ and libFuzzer. See
+  [the migration guide](MIGRATING-1.0.md#images-that-qa-native-replaces).
+- There is no Honggfuzz. The removed image had the program, but its
+  `FUZZ_ENGINE=honggfuzz` mode never started a campaign.
 
 ## Ghidra
 

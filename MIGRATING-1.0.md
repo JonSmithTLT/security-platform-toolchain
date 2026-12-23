@@ -227,8 +227,8 @@ and passed. See
 
 ## Images that qa-native replaces
 
-`crash-triage`, `replay-runner` and `corpus-tools` are no longer built, and
-their folders are gone. One Rocky Linux 8 image, `qa-native`, does their
+`fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` are no longer
+built. One Rocky Linux 8 image, `qa-native`, does their
 work. Make and Compose have no target for it, and the offline image bundle
 does not hold it. Build it on a connected host from the repository root,
 because the build downloads packages and AFL++, and transfer it yourself:
@@ -239,6 +239,10 @@ docker build -t spt-qa-native -f images/fuzzing/Dockerfile.rocky8 .
 
 | v0.1.2 command | 1.0 command |
 |---|---|
+| `run-fuzzing` or `run-afl` in `spt-fuzzing`, with `FUZZ_TARGET`, `FUZZ_CORPUS` and `FUZZ_TIMEOUT` | `fuzz --engine afl --target FILE --corpus DIR --timeout SECONDS` |
+| `run-fuzzing` with `FUZZ_ENGINE=libfuzzer`, or `run-libfuzzer`, in `spt-fuzzing` | `fuzz --engine libfuzzer --target FILE --corpus DIR --timeout SECONDS` |
+| `run-fuzzing` with `FUZZ_ENGINE=honggfuzz`, or `run-honggfuzz`, in `spt-fuzzing` | None. It never started a campaign: it wrote an empty report and succeeded |
+| `afl-clang-fast` and `clang` in `spt-fuzzing` | [The same compilers](#convert-a-fuzzing-experiment) in `qa-native` |
 | `run-crash-triage` or `triage-crash` in `spt-crash-triage`, with `CRASH_LOG`, `CRASH_BINARY` and `CRASH_INPUT` | `triage-log --log FILE [--binary FILE --input FILE] [--repro-timeout SECONDS]` |
 | `parse-asan`, `parse-msan`, `parse-tsan`, `parse-ubsan` and `parse-valgrind` in `spt-crash-triage` | `python3.11 commands/crash_report.py LOG` in a checkout, without a container |
 | `hash-crash` in `spt-crash-triage` | `python3.11 commands/crash_report.py --hash JSON` in a checkout |
@@ -256,7 +260,7 @@ docker run --rm --network=none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 -e 
     spt-qa-native replay --target /workspace/app --cases /workspace/crashes
 ```
 
-What changes for all three:
+What changes for all four:
 
 - **Rebuild your programs.** A program built on Ubuntu 24.04 can need a
   newer C library than Rocky Linux 8 has (glibc 2.28), and then it does not
@@ -267,10 +271,19 @@ What changes for all three:
   `triage-log` is one, the job succeeds but does not run or hash the program.
 - **Your program gets none of the container's environment variables.** The
   sanitizer options are fixed. Set what the program needs in a small script
-  that starts it.
+  that starts it. AFL++ does not take a script as its target: see
+  [below](#convert-a-fuzzing-experiment).
 
 What changes for each:
 
+- **fuzz.** A campaign stops after 15 seconds unless you give `--timeout`,
+  not after 300, and `--timeout` is at most 3600. The old image had no
+  limit. An empty or missing corpus is an error unless you give
+  `--allow-default-seed`. Your corpus is not changed: libFuzzer wrote new
+  inputs into it, and they are now in `results/fuzzing/evidence/seeds/`. A
+  libFuzzer job that finds a crash reports `success`, not `failure`, so read
+  `campaign.crash_count` in `job-report.json`. AFL++ needs no
+  `--privileged` and no `seccomp:unconfined`.
 - **triage-log.** With `--binary` and `--input` it runs the program, and once
   more under gdb if it crashes. The old image only hashed these files. It
   waits 15 seconds, not 30. An empty log or one with binary data fails the
@@ -298,6 +311,9 @@ fields need a change:
 
 | File | v0.1.2 | 1.0 |
 |---|---|---|
+| `job-report.json` of a fuzz job | `engine`, `crash_count`, `hang_count`, `duration_seconds` | The same names in `campaign`, an object |
+| `fuzz-campaign.json` | `target` is a path | It is the file name |
+| `crashes.json` | `replay_command` has full paths | It has file names only |
 | `job-report.json` of a replay | `crashes_total`, `crashes_reproduced` | `replay.case_count`, `replay.reproduced_count` |
 | `replay-result.json` | `input` is a path, such as `/crashes/crash-1` | `input` is a name inside `--cases`, such as `crash-1` |
 | `replay-result.json` | `exit_code` of a crash is 128 and the signal, such as 134 | It is the signal with a minus, such as -6 |
@@ -314,8 +330,48 @@ fields need a change:
 The example pipeline `fuzz-crash-replay.yaml` is removed. Use
 [qa-native-rocky8.yaml](examples/pipelines/qa-native-rocky8.yaml), which
 fuzzes, triages, replays and removes duplicates. `protocol-fuzzing.yaml` no
-longer has a triage step. The `--smoke` names `crash-triage`,
-`replay-runner` and `corpus-tools` of `"${jobs[@]}" validate` are removed.
+longer has a triage step. The `--smoke` names `fuzz-afl`, `fuzz-libfuzzer`,
+`crash-triage`, `replay-runner` and `corpus-tools` of `"${jobs[@]}" validate`
+are removed.
+
+`make smoke-honggfuzz`, `HONGGFUZZ_REPO`, `HONGGFUZZ_REF`, `SKIP_HONGGFUZZ` and
+`RESUME_FROM=honggfuzz-smoke` are removed. `make functional-smoke` no longer
+fuzzes: the qualification of `qa-native` does.
+
+### Convert a fuzzing experiment
+
+Build the target again, in `qa-native`, then fuzz it. `work` is the folder
+with your source and a `corpus` folder:
+
+```bash
+mkdir "$PWD/fuzz-1"
+docker run --rm --network=none --user "$(id -u):$(id -g)" -v "${work:?}:/workspace" \
+    --entrypoint afl-clang-fast spt-qa-native -g -O1 -o /workspace/target /workspace/target.c
+docker run --rm --network=none --user "$(id -u):$(id -g)" -e JOB_ID=fuzz-1 -e ARTIFACTS_DIR=/artifacts \
+    -v "${work:?}:/workspace:ro" -v "$PWD/fuzz-1:/artifacts" \
+    spt-qa-native fuzz --engine afl --target /workspace/target --corpus /workspace/corpus --timeout 300
+```
+
+For libFuzzer, build with `--entrypoint clang` and
+`-fsanitize=fuzzer,address,undefined`, and give `--engine libfuzzer`. For one
+source file, `--build-source FILE` in place of `--target` does both steps.
+`afl-gcc-fast`, `gcc` and `make` are there too. `cmake`, `ninja` and `git`
+are not.
+
+To fuzz for longer than an hour, give `--state-dir DIR`, a writable folder,
+and run the job again with `--resume`. To use AFL++ options that `fuzz` does
+not have, such as a dictionary, or to set variables for your program, start
+AFL++ directly. It then writes no SPT reports:
+
+```bash
+docker run --rm --network=none --user "$(id -u):$(id -g)" -e HOME=/tmp -e AFL_NO_UI=1 -e AFL_SKIP_CPUFREQ=1 \
+    -e AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 -e MY_SETTING=1 \
+    -v "${work:?}:/workspace:ro" -v "$PWD/fuzz-1:/artifacts" --entrypoint afl-fuzz \
+    spt-qa-native -i /workspace/corpus -o /artifacts/afl-out -V 7200 -- /workspace/target @@
+```
+
+An experiment that ran `honggfuzz` itself does not convert: `qa-native` does
+not have it. A harness for libFuzzer runs under AFL++ or libFuzzer instead.
 
 ## Images that ghidra-reader replaces
 

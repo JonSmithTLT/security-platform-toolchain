@@ -120,7 +120,6 @@ covered:
   c-cpp-analysis
   coverage-tools
   harness-builder
-  fuzzing
   protocol-fuzzing
   sbom
   secrets
@@ -175,33 +174,6 @@ int main(int argc, char **argv) {
         strcpy(buf, argv[1]);
     }
     printf("%s\n", buf);
-    return 0;
-}
-C
-
-cat > "${FIXTURE_DIR}/afl_harness.c" <<'C'
-#include <stdio.h>
-#include <stdlib.h>
-
-int main(int argc, char **argv) {
-    if (argc < 2) return 0;
-    FILE *fp = fopen(argv[1], "rb");
-    if (!fp) return 1;
-    char buf[8] = {0};
-    size_t n = fread(buf, 1, sizeof(buf), fp);
-    fclose(fp);
-    if (n >= 4 && buf[0] == 'C' && buf[1] == 'R' && buf[2] == 'S' && buf[3] == 'H') abort();
-    return 0;
-}
-C
-
-cat > "${FIXTURE_DIR}/libfuzzer_harness.c" <<'C'
-#include <stddef.h>
-#include <stdint.h>
-#include <stdlib.h>
-
-int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-    if (size >= 4 && data[0] == 'C' && data[1] == 'R' && data[2] == 'S' && data[3] == 'H') abort();
     return 0;
 }
 C
@@ -457,38 +429,6 @@ assert_contract harness-builder-libfuzzer "${OUT_DIR}/harness-builder-libfuzzer"
 assert_file "${OUT_DIR}/harness-builder-libfuzzer/results/harness-builder/normalized/harness-manifest.json"
 assert_file "${OUT_DIR}/harness-builder-libfuzzer/results/harness-builder/raw/generated/harness.c"
 assert_file "${OUT_DIR}/harness-builder-libfuzzer/results/harness-builder/raw/build/libfuzzer_smoke"
-
-log "Fuzzing runs AFL campaign offline"
-mkdir -p "${OUT_DIR}/fuzz-afl/corpus" "${OUT_DIR}/fuzz-afl/artifacts"
-printf 'A' > "${OUT_DIR}/fuzz-afl/corpus/seed"
-docker run --rm --network none \
-    -e JOB_ID=functional-fuzz-afl \
-    -v "${FIXTURE_DIR}:/src:ro" \
-    -v "${OUT_DIR}/fuzz-afl/corpus:/corpus" \
-    -v "${OUT_DIR}/fuzz-afl/artifacts:/artifacts" \
-    "$(image fuzzing)" \
-    bash -lc "afl-clang-fast -g -O1 -o /tmp/afl_harness /src/afl_harness.c && FUZZ_ENGINE=afl FUZZ_TARGET=/tmp/afl_harness FUZZ_CORPUS=/corpus FUZZ_TIMEOUT=2 ARTIFACTS_DIR=/artifacts run-fuzzing"
-finalize_artifacts fuzz-afl "${OUT_DIR}/fuzz-afl/artifacts"
-assert_contract fuzz-afl "${OUT_DIR}/fuzz-afl/artifacts"
-assert_file "${OUT_DIR}/fuzz-afl/artifacts/results/fuzzing/normalized/fuzz-campaign.json"
-assert_file "${OUT_DIR}/fuzz-afl/artifacts/results/fuzzing/normalized/crashes.json"
-
-# The harness has a planted crash. libFuzzer stops when it finds it, usually in
-# a second, so the timeout is only a limit. The checker requires the crash.
-log "Fuzzing finds the planted crash with libFuzzer offline"
-mkdir -p "${OUT_DIR}/fuzz-libfuzzer/corpus" "${OUT_DIR}/fuzz-libfuzzer/artifacts"
-printf 'A' > "${OUT_DIR}/fuzz-libfuzzer/corpus/seed"
-docker run --rm --network none \
-    -e JOB_ID=functional-fuzz-libfuzzer \
-    -v "${FIXTURE_DIR}:/src:ro" \
-    -v "${OUT_DIR}/fuzz-libfuzzer/corpus:/corpus" \
-    -v "${OUT_DIR}/fuzz-libfuzzer/artifacts:/artifacts" \
-    "$(image fuzzing)" \
-    bash -lc "clang -g -O1 -fsanitize=fuzzer,address,undefined -o /tmp/libfuzzer_harness /src/libfuzzer_harness.c && FUZZ_ENGINE=libfuzzer FUZZ_TARGET=/tmp/libfuzzer_harness FUZZ_CORPUS=/corpus FUZZ_TIMEOUT=60 ARTIFACTS_DIR=/artifacts run-fuzzing"
-finalize_artifacts fuzz-libfuzzer "${OUT_DIR}/fuzz-libfuzzer/artifacts"
-assert_contract fuzz-libfuzzer "${OUT_DIR}/fuzz-libfuzzer/artifacts"
-assert_file "${OUT_DIR}/fuzz-libfuzzer/artifacts/results/fuzzing/normalized/fuzz-campaign.json"
-assert_file "${OUT_DIR}/fuzz-libfuzzer/artifacts/results/fuzzing/normalized/crashes.json"
 
 log "Protocol fuzzing captures toy failing case offline"
 mkdir -p "${OUT_DIR}/protocol-fuzzing"

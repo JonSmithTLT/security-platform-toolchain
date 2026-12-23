@@ -6,11 +6,9 @@
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
 BASE_IMAGE ?= $(REGISTRY)/spt-base:$(TAG)
-IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder fuzzing protocol-fuzzing sbom osv-scanner secrets image-scanner yara semgrep codeql symbolic
+IMAGES     := base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime c-cpp-analysis coverage-tools harness-builder protocol-fuzzing sbom osv-scanner secrets image-scanner yara semgrep codeql symbolic
 TARGET_REGISTRY ?= $(REGISTRY)
 SOURCE_REGISTRY ?= $(REGISTRY)
-HONGGFUZZ_REPO ?= https://github.com/google/honggfuzz.git
-HONGGFUZZ_REF  ?= master
 INCLUDE_GITHUB_ADVISORY_DB ?= 0
 INCLUDE_GRYPE_DB ?= 0
 NVD_INCREMENTAL     ?= 0
@@ -45,7 +43,6 @@ SKIP_FETCH          ?= 0
 SKIP_BUILD          ?= 0
 SKIP_FUNCTIONAL     ?= 0
 SKIP_BUNDLE         ?= 0
-SKIP_HONGGFUZZ      ?= 1
 RESUME_FROM         ?=
 RUN_FUNCTIONAL      ?= 0
 COMPREHENSIVE_RUN_FUNCTIONAL ?= 1
@@ -108,7 +105,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
 .PHONY: all build-all build-report registry-cache-build help \
     doctor native-worktree native-release-smoke \
     lint test test-normalizers test-offline verify-offline \
-	functional-smoke smoke-honggfuzz data-bundle-smoke offline-egress-audit \
+	functional-smoke data-bundle-smoke offline-egress-audit \
     release-smoke release-restore comprehensive-smoke release-upload release-summary release-tui release-ledger-summary release-evidence release-provenance release-sign-images release-verify-image-signatures release-attest-images release-sboms-cache-store release-sboms-cache-restore release-sboms-cache-info release-policy-check scan-platform container-structure-test \
     python-runtime python-runtime-offline \
     python-wheel-locks python-wheel-locks-check python-wheelhouse-fetch python-wheelhouse-image python-wheelhouse-smoke python-wheelhouse-verify python-wheelhouse-plan \
@@ -169,9 +166,6 @@ c-cpp-analysis: base ## Build spt-c-cpp-analysis
 
 coverage-tools: base ## Build spt-coverage-tools
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-coverage-tools:$(TAG) -f images/coverage-tools/Dockerfile .
-
-fuzzing: base ## Build spt-fuzzing (AFL++, libFuzzer, honggfuzz)
-	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg HONGGFUZZ_REPO=$(HONGGFUZZ_REPO) --build-arg HONGGFUZZ_REF=$(HONGGFUZZ_REF) -t $(REGISTRY)/spt-fuzzing:$(TAG) -f images/fuzzing/Dockerfile .
 
 harness-builder: base ## Build spt-harness-builder
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(BASE_IMAGE) -t $(REGISTRY)/spt-harness-builder:$(TAG) -f images/harness-builder/Dockerfile .
@@ -257,17 +251,6 @@ offline-egress-audit: ## Audit offline smoke logs for observable outbound networ
 	    --out-dir "artifacts/offline-egress-audit/$(TAG)" \
 	    --run-functional-smoke \
 	    $(if $(filter 1,$(ALLOW_EGRESS_AUDIT_FINDINGS)),--allow-findings,)
-
-smoke-honggfuzz: ## Run experimental honggfuzz smoke (non-gating)
-	@mkdir -p artifacts/honggfuzz-smoke && chmod 777 artifacts/honggfuzz-smoke
-	@echo "==> Experimental honggfuzz smoke (non-gating)"
-	@docker run --rm --network none \
-	    -e JOB_ID=experimental-honggfuzz \
-	    -e ARTIFACTS_DIR=/artifacts \
-	    -e FUZZ_ENGINE=honggfuzz \
-	    -e FUZZ_TARGET=/bin/true \
-	    -v "$$(pwd)/artifacts/honggfuzz-smoke:/artifacts" \
-	    $(REGISTRY)/spt-fuzzing:$(TAG) || echo "honggfuzz experimental smoke skipped/failed"
 
 data-bundle-smoke: ## Verify data bundle integrity
 	@bash scripts/data-bundle-smoke.sh "$(DATA_DIR)"
@@ -486,7 +469,7 @@ pipeline-playbooks-validate: ## Validate curated offline analyst pipeline playbo
 ## ── Release ─────────────────────────────────────────────────────────────────
 
 release-smoke: ## Run full release smoke (build + verify + bundle)
-	@TAG="$(TAG)" REGISTRY="$(REGISTRY)" DATA_DIR="$(DATA_DIR)" BUNDLE_DIR="$(BUNDLE_DIR)" DATA_BUNDLE_DIR="$(DATA_BUNDLE_DIR)" RELEASE_LEDGER="$(RELEASE_LEDGER)" SPLIT_SIZE="$(SPLIT_SIZE)" MIN_FREE_GB="$(MIN_FREE_GB)" ALLOW_SLOW_WORKTREE="$(ALLOW_SLOW_WORKTREE)" BUILD_JOBS="$(BUILD_JOBS)" RESUME_FROM="$(RESUME_FROM)" SKIP_DOCTOR="$(SKIP_DOCTOR)" SKIP_FETCH="$(SKIP_FETCH)" SKIP_BUILD="$(SKIP_BUILD)" SKIP_FUNCTIONAL="$(SKIP_FUNCTIONAL)" SKIP_BUNDLE="$(SKIP_BUNDLE)" SKIP_HONGGFUZZ="$(SKIP_HONGGFUZZ)" bash scripts/release-smoke-build.sh
+	@TAG="$(TAG)" REGISTRY="$(REGISTRY)" DATA_DIR="$(DATA_DIR)" BUNDLE_DIR="$(BUNDLE_DIR)" DATA_BUNDLE_DIR="$(DATA_BUNDLE_DIR)" RELEASE_LEDGER="$(RELEASE_LEDGER)" SPLIT_SIZE="$(SPLIT_SIZE)" MIN_FREE_GB="$(MIN_FREE_GB)" ALLOW_SLOW_WORKTREE="$(ALLOW_SLOW_WORKTREE)" BUILD_JOBS="$(BUILD_JOBS)" RESUME_FROM="$(RESUME_FROM)" SKIP_DOCTOR="$(SKIP_DOCTOR)" SKIP_FETCH="$(SKIP_FETCH)" SKIP_BUILD="$(SKIP_BUILD)" SKIP_FUNCTIONAL="$(SKIP_FUNCTIONAL)" SKIP_BUNDLE="$(SKIP_BUNDLE)" bash scripts/release-smoke-build.sh
 
 release-restore: ## Restore and validate a release bundle
 	@TAG="$(TAG)" REGISTRY="$(REGISTRY)" BUNDLE_DIR="$(BUNDLE_DIR)" DATA_BUNDLE_DIR="$(DATA_BUNDLE_DIR)" RESTORE_DIR="$(RESTORE_DIR)" RESTORED_DATA_DIR="$(RESTORED_DATA_DIR)" SKIP_DOCKER_LOAD="$(SKIP_DOCKER_LOAD)" SKIP_VERIFY_OFFLINE="$(SKIP_VERIFY_OFFLINE)" SKIP_DATA_EXTRACT="$(SKIP_DATA_EXTRACT)" RUN_FUNCTIONAL="$(RUN_FUNCTIONAL)" bash scripts/restore-release-bundle.sh
