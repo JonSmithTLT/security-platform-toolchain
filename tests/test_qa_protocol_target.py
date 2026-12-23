@@ -318,7 +318,7 @@ class Client:
         # An end that the host command learns of only when it asks the engine.
         self.unnoticed = None
 
-    def look_again(self, cancelled):
+    def check_end(self, cancelled):
         self.exit = self.exit or self.unnoticed
 
     def note_time(self, kind, start, index, ago=0.0):
@@ -574,6 +574,19 @@ def test_a_silent_target_that_had_ended_is_counted_as_an_end(tmp_path, monkeypat
     job.fuzz()
     assert job.client.asked == ["target_died"]
     assert job.end()[0]["failure_groups"]["groups"][0]["rule_id"] == "target-died-sigabrt"
+
+
+def test_a_hang_is_counted_also_when_the_engine_does_not_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(qpw, "listens", lambda port: True)
+    job = Watched(tmp_path, "a", Client(silence_seconds=30), resume=False)
+
+    def _fails(*_args):
+        raise qa_tools.QAToolError("TARGET_RESET_FAILED", "the engine is gone")
+    job.client.check_end = _fails
+    job.fuzz()
+    with pytest.raises(qa_tools.QAToolError, match="the engine is gone"):
+        _silence(job, 12, 40)
+    assert [group["rule_id"] for group in job.end()[0]["failure_groups"]["groups"]] == [qpf.NOT_ANSWERING_RULE]
 
 
 def _silence(job, cases, seconds):
@@ -849,6 +862,16 @@ def test_a_start_says_when_the_port_answered_and_which_start_it_was(host):
     assert client.start("target_died", one.port)["reason"] == "container_with_kept_data"
     assert client.stop() == {"start": 2, "exit_code": 143, "oom": False, "by_itself": False}
     assert one.asked == ["first_start", "target_died", "session_ended"] and client.summary()["stop"] == "confirmed"
+
+
+def test_a_confirmed_stop_says_nothing_of_the_next_target(host):
+    one = host()
+    client = qpw.TargetClient(one.dir)
+    client.start("replay", one.port)
+    client.stop()
+    assert client.stopped == "confirmed"
+    assert client.start("replay", one.port, cancelled=lambda: len(one.asked) > 2) is None or client.stopped == ""
+    assert client.stopped == ""
 
 
 def test_a_log_file_is_read_once_the_target_is_ready(host):

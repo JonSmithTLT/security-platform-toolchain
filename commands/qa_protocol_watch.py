@@ -126,7 +126,7 @@ class TargetClient:
 
         None when cancelled. QAToolError when no try gives a target that accepts connections.
         """
-        problem = ""
+        problem, self.stopped = "", ""  # a stop that was confirmed was that of an earlier target
         for attempt in range(tries):
             state = self._ask("reset", why if attempt == 0 else "start_failed", RESET_LIMIT_SECONDS, cancelled)
             if state is None:
@@ -152,9 +152,9 @@ class TargetClient:
             "TARGET_START_FAILED", f"The target container did not start{f' in {tries} tries' if tries > 1 else ''}: {problem}. "
             "See raw/target/ for its output" + (f". It keeps data that a reset does not touch: {', '.join(map(str, kept))}" if kept else ""))
 
-    def look_again(self, cancelled: Callable[[], bool]) -> None:
+    def check_end(self, cancelled: Callable[[], bool]) -> None:
         """Have the host command ask the engine whether the target still runs. The next state says it."""
-        self._ask("look", "not_answering", RESET_LIMIT_SECONDS, cancelled)
+        self._ask("check", "not_answering", RESET_LIMIT_SECONDS, cancelled)
 
     def _wait_for_port(self, state: dict[str, Any], port: int, settle: float, cancelled: Callable[[], bool]) -> str:
         """Empty once this start of the target accepts connections, else why it does not."""
@@ -495,10 +495,12 @@ class TargetWatch:
 
     def _count_silence(self) -> None:
         """Count a target that no longer answers. One that has ended is silent too, and the engine can say so late."""
-        self._client.look_again(self._stopping)
-        self._count_exit(0.0)
-        if not self._ended:
-            self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+        try:
+            self._client.check_end(self._stopping)
+            self._count_exit(0.0)
+        finally:
+            if not self._ended:  # also when the engine cannot say it, which ends the campaign
+                self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
 
     def seen(self) -> dict[str, Any]:
         """The cases that the target of now got."""

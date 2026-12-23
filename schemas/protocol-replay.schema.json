@@ -213,6 +213,7 @@
                 "ended",
                 "exit_code",
                 "messages_sent",
+                "messages_not_sent",
                 "answers",
                 "target_log",
                 "seconds",
@@ -255,6 +256,10 @@
                   ]
                 },
                 "messages_sent": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "messages_not_sent": {
                   "type": "integer",
                   "minimum": 0
                 },

@@ -221,7 +221,7 @@ def main():
     if mode == "slow":
         time.sleep(3)
     if mode == "dies":
-        threading.Timer(1.5, os.abort).start()
+        threading.Timer(2.5, os.abort).start()  # later than the settle time of the replays
     if mode == "worker":
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # a worker that is gone leaves no zombie
         worker = os.fork()

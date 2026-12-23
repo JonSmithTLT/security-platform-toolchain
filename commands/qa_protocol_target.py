@@ -628,13 +628,15 @@ class Runner:
         try:
             wait_for_engine()
             if request["want"] == "look":
-                if request["why"] == "not_answering":
-                    # On a busy host, docker wait can end long after the target did.
-                    found = self._look() if self.state["state"] == "running" else {"Running": True}
-                    if not found["Running"]:
-                        self._ended(found, True)
-                elif self.signals is not None:
+                if self.signals is not None:
                     self.signals.ready()
+                self.put(answered=request["n"])
+                return
+            if request["want"] == "check":
+                # On a busy host, docker wait can end long after the target did.
+                found = self._look() if self.state["state"] == "running" else {"Running": True}
+                if not found["Running"]:
+                    self._ended(found, True)
                 self.put(answered=request["n"])
                 return
             self.end_target(request["why"])
@@ -820,6 +822,8 @@ def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
     """The fuzzer's options of a replay, with the port and the protocol of the job that is replayed."""
     if any(word.partition("=")[0] in ("--protocol", "--port") for word in words):
         raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "A replay takes --port and --protocol from the job that it replays")
+    if any(word.partition("=")[0] == "--target-container" for word in words):
+        raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "This command sets --target-container itself")
     for option, path in (("--from-job", args.from_job), ("--from-state-dir", args.from_state_dir)):
         if path is not None and not path.is_dir():
             raise qa_tools.QAToolError("REPLAY_SOURCE_INVALID", f"{option} is not a directory: {path}")

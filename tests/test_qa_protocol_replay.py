@@ -84,12 +84,13 @@ class Client:
 
     def __init__(self, server, runner):
         self.server, self.runner, self.starts, self.stopped, self.asked = server, runner, 0, "", False
+        self.late = False  # the engine says only when it is asked that a target ended
         self.signals_sha256, self.stop_code, self.unread, self.logged = SIGNALS, None, "", True
         self.stops_badly = False  # stop_code also for a start without traffic
         runner.mkdir(exist_ok=True)
 
     def state(self):
-        ended = self.server.ended is not None
+        ended = self.server.ended is not None and not self.late
         return {"start": self.starts, "state": "exited" if ended else "running", "container": {
             "image_id": "sha256:1", "options_sha256": "o", "signals_sha256": self.signals_sha256}}
 
@@ -119,6 +120,9 @@ class Client:
 
     def check_runner(self):
         pass
+
+    def check_end(self, cancelled):
+        self.late = False
 
     def progress(self):
         return {"target_state": "running"}
@@ -392,6 +396,131 @@ def test_a_target_that_does_it_without_traffic_proves_nothing(world, rule, setup
         world.job.part((b"PING\n", b"OK\r\n")).finding(rule, 1, basis="later")
     (said,) = world.replay(lambda server, line: None, setup=setup, attempts=1, settle_seconds=0.2)
     assert said["verdict"] == "not_replayable" and "without" not in said["needs"] and "no traffic does the same" in said["reason"]
+
+
+def _after(seconds, act):
+    """What a new target does by itself after this time, while it is still the same start."""
+    def _start(server):
+        lines = server.lines
+        timer = threading.Timer(seconds, lambda: server.lines is lines and act(server))
+        timer.daemon = True
+        timer.start()
+    return lambda client: setattr(client.server, "at_start", _start)
+
+
+@pytest.mark.parametrize("rule, act", [
+    ("target-died-sigabrt", lambda server: server.die()),
+    ("target-log-lock-error", lambda server: log_line("lock-error", ago=0)(server, "LOCK")),
+    (qpf.NOT_ANSWERING_RULE, lambda server: setattr(server, "mute", True)),
+])
+def test_a_target_that_does_it_by_itself_later_than_the_settle_time(world, quick, rule, act):
+    basis = {"target-died-sigabrt": "later", "target-log-lock-error": "by_time"}.get(rule, "silent")
+    world.job.part(*[(b"P\n", b"OK\r\n")] * 40).finding(rule, 40, basis=basis)
+
+    def _slow(server, line):
+        time.sleep(0.02)
+        return b"" if getattr(server, "mute", False) else None
+
+    def _setup(client):
+        _after(0.5, act)(client)
+        start = client.server.at_start
+        client.server.at_start = lambda server: (setattr(server, "mute", False), start(server))
+    (said,) = world.replay(_slow, setup=_setup, attempts=2, settle_seconds=0.2)
+    assert said["verdict"] == "not_replayable" and said["reproduced"], said
+
+
+def test_a_control_that_was_too_short_for_the_next_finding_is_made_again(world):
+    world.job.part(*[(b"P\n", b"OK\r\n")] * 40, (b"ABORT\n", None)).finding("target-died-sigabrt", 41).finding("target-died-sigabrt", 40, basis="later")
+
+    def _act(server, line):
+        time.sleep(0.045)
+        if line == "ABORT":
+            server.die()
+    # The second finding's target ends by itself, but later than the first control of the first finding lasts.
+    first, second = world.replay(_act, setup=_after(1.4, lambda server: server.die()), attempts=1)
+    assert (first["verdict"], first["needs"], second["verdict"]) == ("reproduced", "case", "not_replayable")
+
+
+def test_an_end_before_the_last_silent_case_is_the_same_end(world):
+    world.job.part((b"PING\n", b"OK\r\n"), (b"KILL\n", None), (b"X\n", None), (b"Y\n", None)).finding("target-died-sigabrt", 4, basis="silent")
+    world.job.findings[0]["attribution"]["first_case"] = 2
+
+    def _kill(server, line):
+        if line == "KILL":
+            threading.Timer(0.03, server.die).start()
+        return None if line == "PING" else b""
+    (said,) = world.replay(_kill)
+    assert (said["verdict"], said["needs"], said["reproduced"]) == ("reproduced", "case", 3)
+
+
+def test_a_late_end_can_come_before_the_case_that_was_last_then(world):
+    world.job.part((b"LATE\n", b"OK\r\n"), *[(b"P\n", b"OK\r\n")] * 40).finding("target-died-sigabrt", 41, basis="later")
+
+    def _late(server, line):
+        if line == "LATE":
+            threading.Timer(0.3, server.die).start()
+        time.sleep(0.012)
+    (said,) = world.replay(_late, settle_seconds=0.3)
+    assert (said["verdict"], said["needs"]) == ("reproduced", "sequence")
+
+
+def test_a_message_that_could_not_be_sent_is_no_negative(world):
+    job = world.job
+    job.conn = 1
+    data = job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=1)
+    for case, (message, answer) in enumerate(((b"NONCE\n", b"OK\r\n"), (b"P\n", b"OK\r\n"), (b"P\n", b"OK\r\n"), (b"ABORT\n", b"")), 1):
+        begin = job.seq + 1
+        data += job.frame(qpr.SEND, message, case=case, transferred=len(message), requested=len(message))
+        data += job.frame(qpr.RECV, answer, case=case, transferred=len(answer), requested=100, elapsed_us=50_000)
+        job.ranges[case] = [begin, job.seq]
+    job.add(data, 1, 1, 4).finding("target-died-sigabrt", 4)
+
+    def _refuse(server, line):
+        if line == "NONCE":  # it is of an earlier session
+            server.conns[-1].shutdown(socket.SHUT_RDWR)
+            return b""
+        return None
+    (said,) = world.replay(_refuse, attempts=1)
+    assert said["verdict"] == "changed" and "could not be sent" in said["reason"] and said["attempts"][-1]["messages_not_sent"]
+
+
+def test_a_crash_that_the_engine_tells_late_is_no_hang(world, quick):
+    world.job.part((b"PING\n", b"OK\r\n"), (b"HANG\n", None)).finding(qpf.NOT_ANSWERING_RULE, 2, basis="silent")
+    (said,) = world.replay(lambda server, line: server.die(139) if line == "HANG" else None, setup=lambda client: setattr(client, "late", True), attempts=1)
+    assert said["verdict"] == "changed" and said["attempts"][0]["ended"] == "target-died-sigsegv"
+
+
+def test_a_flaky_finding_gets_as_many_controls_as_attempts(world):
+    world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
+
+    def _sometimes(server, line):
+        if len(server.starts) != 2:
+            server.die()
+    (said,) = world.replay(_sometimes)
+    assert (said["verdict"], said["reproduced"], world.client.starts) == ("flaky", 2, 6)
+    assert "3 targets without this traffic" in said["reason"] and "no proof" in said["reason"]
+
+
+def test_a_control_without_a_readable_log_compares_nothing(world):
+    log_job(world.job)
+
+    def _unread(client):
+        client.server.at_start = lambda server: setattr(client, "unread", "docker logs hung" if len(server.starts) > 1 else "")
+    (said,) = world.replay(log_line("lock-error"), setup=_unread, attempts=1)
+    assert said["verdict"] == "not_replayable" and "nothing to compare with: docker logs hung" in said["reason"]
+
+
+def test_a_copy_of_the_case_that_vanishes_ends_the_finding(world):
+    job = world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
+    part = job.raw / "seg-000001/part-000001.spr"
+    (job.raw / "cases.spr").write_bytes(qpr.encode_frame(qpr.FILE_HEADER, 0, b'{"segment":1}') + part.read_bytes())
+    part.unlink()
+
+    def _delete(server, line):
+        (job.raw / "cases.spr").unlink(missing_ok=True)
+        server.die()
+    (said,) = world.replay(_delete)
+    assert said["verdict"] == "not_run" and "could not be read to the end" in said["reason"]
 
 
 def test_a_target_that_dies_before_it_got_the_case_is_no_reproduction(world):
@@ -745,6 +874,22 @@ def test_a_malformed_finding_is_an_error_with_a_report(world, tmp_path, monkeypa
     assert code == 1 and json.loads((out / "job-report.json").read_bytes())["error_code"] == "REPLAY_SOURCE_INVALID"
 
 
+def test_a_report_that_is_nested_too_deeply_is_refused(world, tmp_path, monkeypatch):
+    world.job.part((b"A\n", None)).finding("target-exited", 1)
+    write = Job.write
+
+    def _write(self):
+        write(self)
+        for name in ("results/protocol-fuzzing/tool-result.json", "job-report.json"):
+            (self.path / name).write_text("[" * 200_000 + "]" * 200_000)
+        return self
+    monkeypatch.setattr(Job, "write", _write)
+    code, out, _ = run_job(world, tmp_path, monkeypatch, lambda server, line: None)
+    assert code == 1 and json.loads((out / "job-report.json").read_bytes())["error_code"] == "REPLAY_SOURCE_INVALID"
+    with pytest.raises(qa_tools.QAToolError, match="nested too deeply"):
+        qpt._replay_words(host_args(world.job), [])
+
+
 def test_a_finding_is_named_by_its_id_or_its_fingerprint(world):
     world.job.part((b"A\n", None)).finding("target-exited", 1).finding("target-died-sigabrt", 1)
     items = world.job.findings
@@ -759,6 +904,8 @@ def test_the_host_takes_the_port_and_the_protocol_from_the_job(world, tmp_path):
     world.job.port = 9123
     world.job.write()
     assert qpt._replay_words(host_args(world.job), ["--attempts", "5"]) == ["--port", "9123", "--protocol=demo", "--attempts", "5"]
+    with pytest.raises(qa_tools.QAToolError, match="sets --target-container itself"):
+        qpt._replay_words(host_args(world.job), ["--target-container", "/x"])
     for words in (["--port", "1"], ["--port=1"], ["--protocol=x"]):
         with pytest.raises(qa_tools.QAToolError, match="takes --port"):
             qpt._replay_words(host_args(world.job), words)

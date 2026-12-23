@@ -42,6 +42,8 @@ END_AFTER_REFUSAL_SECONDS = 1.0
 # How often a target that seems to hang gets a message that an earlier target answered.
 KNOWN_GOOD_TRIES = 3
 KNOWN_GOOD_BYTES = 1 << 20
+# How much longer than the attempts a target without traffic is watched.
+CONTROL_MARGIN_SECONDS = 1.0
 KEPT_ANSWER_BYTES = 4096
 POLL_SECONDS = 0.02
 
@@ -61,7 +63,10 @@ def _read_json(path: Path) -> dict[str, Any]:
         data = handle.read(MAX_JSON_BYTES + 1)
     if len(data) > MAX_JSON_BYTES:
         raise ValueError(f"{path.name} is too large")
-    value = json.loads(data)
+    try:
+        value = json.loads(data)
+    except RecursionError as exc:
+        raise ValueError(f"{path.name} is nested too deeply") from exc
     if not isinstance(value, dict):
         raise ValueError(f"{path.name} is not a JSON object")
     return value
@@ -164,10 +169,13 @@ class SourceJob:
             if path is not None and part["last"] >= first and part["first"] <= last:
                 yield from (frame for frame in record.read_frames(path) if first <= frame.seq <= last)
 
+    def has_case_copy(self) -> bool:
+        return self._intact(self._raw / record.CASES_NAME, self._hashes.get(record.CASES_NAME, ""))
+
     def case_copy(self, segment: int, first: int, last: int) -> Iterator[record.Frame]:
         """The records of one failing case from the job's file with only those."""
         path = self._raw / record.CASES_NAME
-        if not self._intact(path, self._hashes.get(record.CASES_NAME, "")):
+        if not self.has_case_copy():
             return
         now = 0
         for frame in record.read_frames(path):
@@ -212,12 +220,15 @@ class Plan:
             self.sequence = "complete"
         else:
             raise NotReplayableError("the job has no traffic records of it")
-        self._places = source.places(self.segment, self.begin, self.last)
+        self._places, self._had_copy = source.places(self.segment, self.begin, self.last), source.has_case_copy()
         self.case_first = self.first
         if self.basis == "silent":
             # Which of the unanswered cases hung the target is not known, so all of them are the case.
             silent = (frame.seq for frame in source.frames(self.segment, self.begin, self.last) if frame.case >= end["first_case"])
             self.case_first = min(next(silent, self.first), self.first)
+        # An end counts once this record is reached. The finding names the last case before the end was seen, and when an
+        # earlier one is the cause, the target can end earlier now than it did then.
+        self.cause = {"silent": self.case_first, "later": self.begin}.get(self.basis, self.first)
         self.whole = not source.missing(self.segment, self.begin, self.last) and not source.damaged(self.segment)
         if not any(frame.kind == record.SEND for frame in self.frames("case")):
             raise NotReplayableError("the records of its case are not in the job's directory, or it sent nothing")
@@ -244,7 +255,7 @@ class Plan:
 
     def frames(self, scope: str) -> Iterator[record.Frame]:
         """What is sent. An attempt with fewer records than the plan had would look like one that did not bring it back."""
-        if self._source.places(self.segment, self.begin, self.last) != self._places:
+        if self._source.places(self.segment, self.begin, self.last) != self._places or self._source.has_case_copy() != self._had_copy:
             raise FileNotFoundError("records were deleted since the replay began")
         first = self.case_first if scope == "case" else self.begin
         if scope == "case" and self._source.missing(self.segment, first, self.last):
@@ -301,7 +312,7 @@ class Player:
     def __init__(self, port: int, ended: Callable[[], bool], stopping: Callable[[], bool], *, recorded_pace: bool = False) -> None:
         self._port, self._ended, self._stopping, self._paced = port, ended, stopping, recorded_pace
         self._links: dict[int, Link] = {}
-        self.sent = self.case_sent = self.answers = 0
+        self.sent = self.unsent = self.cause_sent = self.answers = 0
         self.unreachable = self.finished = False
         # Of each connection in the compared range: what the campaign had and what the replay has.
         self.sides: list[tuple[Side, Side]] = []
@@ -318,8 +329,11 @@ class Player:
             return "not_compared"
         return "same" if all(before.key() == now.key() for before, now in self.sides) else "different"
 
-    def play(self, frames: Iterator[record.Frame], first: int = 0) -> None:
-        """Play the records in order. From record number first on, they are the case. Ends early when the target ended."""
+    def play(self, frames: Iterator[record.Frame], first: int = 0, cause: int = 0) -> None:
+        """Play the records in order. Ends early when the target ended.
+
+        first: the first record of the case. cause: the first record that can be the cause of the failure.
+        """
         began, base, look = time.monotonic(), 0, 0.0
         for frame in frames:
             if frame.kind not in _PLAYED:
@@ -337,7 +351,7 @@ class Player:
                 look = now + 0.1
                 if self._ended():
                     return
-            if not self._step(frame, frame.seq >= first):
+            if not self._step(frame, frame.seq >= first, frame.seq >= cause):
                 return
         self.finished = True
 
@@ -352,7 +366,7 @@ class Player:
             return False
         return True
 
-    def _step(self, frame: record.Frame, of_case: bool) -> bool:
+    def _step(self, frame: record.Frame, of_case: bool, can_be_cause: bool) -> bool:
         """Play one record. False when the target takes no more connections."""
         if frame.kind == record.OPEN:
             return self._open(frame.conn)
@@ -382,8 +396,9 @@ class Player:
             link.sock.settimeout(CONNECT_SECONDS)
             link.sock.sendall(body)
             self.sent += 1
-            self.case_sent += of_case
+            self.cause_sent += can_be_cause
         except OSError:
+            self.unsent += not failed  # it did not work in the campaign either
             if sides is not None:
                 sides[1].errors.append("send")
         return True
@@ -430,9 +445,9 @@ class Replay:
         self.attempts = self.controls = 0
         # Why no more targets can be started. The verdicts until then still count.
         self.broken: qa_tools.QAToolError | None = None
-        # What a target does without any traffic, once it was needed. None: that could not be seen.
-        self._idle: dict[str, Any] | None = None
-        self._answering: dict[int, bool | None] = {}
+        # What targets did without any traffic, and whether they then answered a message: each with the seconds that it had.
+        self._idle: list[tuple[float, dict[str, Any]]] = []
+        self._answering: dict[int, list[tuple[float, bool]]] = {}
 
     def finding(self, finding: dict[str, Any]) -> dict[str, Any]:
         """The verdict on one finding, with its attempts."""
@@ -447,7 +462,7 @@ class Replay:
             self._same_log_options(plan)
         except NotReplayableError as exc:
             return {**said, "verdict": "not_replayable", "reason": str(exc)}
-        except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError) as exc:
             return {**said, "verdict": "not_replayable", "reason": f"its records cannot be read: {type(exc).__name__}"}
         said.update(sequence=plan.sequence if plan.whole else "incomplete", gaps=plan.gaps)
         problem = ""
@@ -455,12 +470,15 @@ class Replay:
             self._try(plan, said["attempts"])
             said = self._verdict(said, plan)
             if said["reproduced"]:
-                problem = self._by_itself(plan)
+                problem = self._by_itself(plan, said)
+                if said["verdict"] == "flaky" and not problem:
+                    said["reason"] = "; ".join(filter(None, (said["reason"], (
+                        f"{said['of']} targets without this traffic did not do the same, which is no proof for a failure that comes only sometimes"))))
         except qa_tools.QAToolError as exc:
             self.broken = exc
             said = self._verdict(said, plan)
             problem = "no control" if said["reproduced"] else ""
-        except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError) as exc:
             # A campaign that goes on in the same state directory can delete records at any time.
             said = {**self._verdict(said, plan), "verdict": "not_run", "needs": "", "reason": f"its records could not be read to the end: {type(exc).__name__}"}
         if problem == "no control":
@@ -505,9 +523,12 @@ class Replay:
                               + (", before all that led to the case was sent" if scope == "case" and plan.more else ""))
         else:
             said["verdict"] = "changed" if any(item["outcome"] == "changed" for item in done) else "not_reproduced"
+            unsent = sum(item["messages_not_sent"] for item in done)
             unread = next((item["target_log_unread"] for item in done if item["target_log_unread"]), "")
             if plan.rule.startswith(findings_of.LOG_RULE) and unread:
                 said.update(verdict="not_replayable", reason=f"the target's log could not be read in full: {unread}")
+            elif unsent:
+                said["reason"] = f"{unsent} messages could not be sent, because the target had closed the connection"
             elif not plan.whole or plan.sequence != "complete" or plan.gaps:
                 said["reason"] = "not all that led to the case is in the records, so a part of the cause can be missing"
         return said
@@ -534,7 +555,11 @@ class Replay:
             return state["start"] == number and state["state"] == "exited"
 
         began = time.time()
-        traffic(_ended)
+        try:
+            traffic(_ended)
+        except BaseException:
+            self._client.stop()
+            raise
         stopped, end = self._stopping(), self._client.stop()
         if self._client.stopped != "confirmed":
             self._client.check_runner()
@@ -546,9 +571,9 @@ class Replay:
         return {"start": number, "clean_start": start["state"], "ended": watch.end_of(ended)[0] if ended is not None else "",
                 "exit_code": ended["exit_code"] if ended is not None else None, "target_log": names, "target_log_unread": unread}
 
-    def _settle(self, ended: Callable[[], bool]) -> None:
+    def _settle(self, ended: Callable[[], bool], seconds: float | None = None) -> None:
         """Time for a late crash, or for a line of the log that comes later."""
-        deadline = time.monotonic() + self._args.settle_seconds
+        deadline = time.monotonic() + (self._args.settle_seconds if seconds is None else seconds)
         while not ended() and time.monotonic() < deadline and not self._stopping():
             time.sleep(POLL_SECONDS)
 
@@ -562,12 +587,14 @@ class Replay:
             began = time.monotonic()
             player = Player(self._args.port, ended, self._stopping, recorded_pace=self._args.pace == "recorded")
             try:
-                player.play(plan.frames(scope), plan.first)
+                player.play(plan.frames(scope), plan.first, plan.cause)
                 if plan.rule == findings_of.UNREACHABLE_RULE:
                     player.unreachable = player.unreachable or not self._connects()
-                if plan.rule == findings_of.NOT_ANSWERING_RULE and player.finished:
+                if plan.rule == findings_of.NOT_ANSWERING_RULE and (player.finished or player.unreachable) and not ended():
                     player.close()  # a server can serve one connection at a time
-                    silent = not self._answers(plan.known_good, ended) and not ended()
+                    if not self._answers(plan.known_good, ended):
+                        self._client.check_end(self._stopping)  # the engine can say late that it died
+                        silent = not ended()
                 if not silent:
                     self._settle(ended)
             finally:
@@ -582,7 +609,7 @@ class Replay:
             with (self._raw / "answers.jsonl").open("a", encoding="ascii") as lines:
                 lines.write(json.dumps({"start": seen["start"], "campaign": [before.facts() for before, _ in player.sides],
                                         "replay": [now.facts() for _, now in player.sides]}) + "\n")
-        return {"scope": scope, "outcome": self._outcome(plan, player, seen, silent), "messages_sent": player.sent,
+        return {"scope": scope, "outcome": self._outcome(plan, player, seen, silent), "messages_sent": player.sent, "messages_not_sent": player.unsent,
                 "answers": player.compared(), "seconds": seconds, **seen}
 
     def _connects(self) -> bool:
@@ -606,13 +633,13 @@ class Replay:
 
     def _outcome(self, plan: Plan, player: Player, seen: dict[str, Any], silent: bool) -> str:
         """Whether the finding came back. changed: something else went wrong, or a check's case had another answer."""
-        rule, wrong = seen["ended"], bool(seen["ended"]) or silent or player.unreachable
+        rule, wrong = seen["ended"], bool(seen["ended"]) or silent or player.unreachable or player.unsent > 0
         if plan.is_check:
             # A check of the script cannot run without its session. The same answers would fail it again.
             good = player.compared() == "same"
             wrong = wrong or player.compared() == "different"
-        elif not player.case_sent:
-            good = False  # whatever happened, the case did not do it
+        elif not player.cause_sent:
+            good = False  # whatever happened, its messages did not do it
         elif plan.rule == findings_of.UNREACHABLE_RULE:
             good = player.unreachable or bool(rule)
         elif plan.rule == findings_of.NOT_ANSWERING_RULE:
@@ -638,36 +665,55 @@ class Replay:
 
     # ---- does the target do this by itself? ----
 
-    def _by_itself(self, plan: Plan) -> str:
-        """Compare with a target that gets no traffic. Empty when only the traffic explains the failure, else why it does not.
+    def _by_itself(self, plan: Plan, said: dict[str, Any]) -> str:
+        """Compare with targets that do not get this traffic. Empty when they do not do the same, else why it proves nothing.
 
-        "no control" when stopped before that was seen.
+        They run at least as long as the attempts did: a target can also fail by itself after some time. One is enough for a
+        failure that came back each time, else there are as many as attempts. "no control" when stopped before that was seen.
         """
-        if plan.known_good and (plan.rule == findings_of.NOT_ANSWERING_RULE or plan.is_check):
-            key = plan.known_good[0].seq + (plan.segment << 40)
-            if self._answering.get(key) is None:
-                self._answering[key] = self._new_target_answers(plan.known_good)
-            if self._answering[key] is None:
-                return "no control"
-            if not self._answering[key]:
-                return "a new target does not answer a message that the one of the campaign answered, so its silence says nothing"
+        attempts = [item for item in said["attempts"] if item["scope"] == said["needs"]]
+        need = max(self._args.settle_seconds, *(item["seconds"] for item in attempts))
+        wanted = len(attempts) if said["verdict"] == "flaky" else 1
         if plan.is_check or plan.rule == findings_of.NOT_ANSWERING_RULE:
-            return ""
-        if self._idle is None:
-            self._idle = self._with_target(self._settle)
+            if not plan.known_good:
+                return ""
+            seen = self._answering.setdefault(plan.known_good[0].seq + (plan.segment << 40), [])
+            while True:
+                if not all(answered for _, answered in seen):
+                    return "a new target does not answer a message that the one of the campaign answered, so its silence says nothing"
+                if sum(seconds >= need for seconds, _ in seen) >= wanted:
+                    return ""
+                answered = self._new_target_answers(plan.known_good, need)
+                if answered is None:
+                    return "no control"
+                seen.append((need, answered))
+        while True:
+            for _, idle in self._idle:
+                if self._same_end(plan, idle):
+                    return "a target that gets no traffic does the same, so the recorded messages are not the cause"
+            enough = [idle for seconds, idle in self._idle if seconds >= need]
+            unread = next((idle["target_log_unread"] for idle in enough if idle["target_log_unread"]), "")
+            if unread and plan.rule.startswith(findings_of.LOG_RULE):
+                return f"the log of a target that gets no traffic could not be read in full, so there is nothing to compare with: {unread}"
+            if len(enough) >= wanted:
+                return ""
             self.controls += 1
-        if self._idle is None:
-            return "no control"
-        name = plan.rule.removeprefix(findings_of.LOG_RULE)
-        same = (name in self._idle["target_log"] if plan.rule.startswith(findings_of.LOG_RULE) else
-                bool(self._idle["ended"]) if plan.rule == findings_of.UNREACHABLE_RULE else self._idle["ended"] == plan.rule)
-        return "a target that gets no traffic does the same, so the recorded messages are not the cause" if same else ""
+            idle = self._with_target(lambda ended: self._settle(ended, need + CONTROL_MARGIN_SECONDS))
+            if idle is None:
+                return "no control"
+            self._idle.append((need, idle))
 
-    def _new_target_answers(self, known_good: list[record.Frame]) -> bool | None:
+    def _same_end(self, plan: Plan, idle: dict[str, Any]) -> bool:
+        if plan.rule.startswith(findings_of.LOG_RULE):
+            return plan.rule.removeprefix(findings_of.LOG_RULE) in idle["target_log"]
+        return bool(idle["ended"]) if plan.rule == findings_of.UNREACHABLE_RULE else idle["ended"] == plan.rule
+
+    def _new_target_answers(self, known_good: list[record.Frame], seconds: float) -> bool | None:
         answers = False
 
         def _ask(ended: Callable[[], bool]) -> None:
             nonlocal answers
+            self._settle(ended, seconds)
             answers = self._answers(known_good, ended)
 
         self.controls += 1
