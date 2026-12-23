@@ -12,6 +12,7 @@ import hmac
 import http.client
 import json
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -113,6 +114,22 @@ async def _until_gone(handle, scope, receive, send):
         watching.cancel()
 
 
+def _named(scope, send, client):
+    """Set `client` to the name that this client repeats, or send it one. MCP calls this name a session.
+
+    The server keeps nothing for a name, so a client carries on with its own after a restart.
+    """
+    given = [value for name, value in scope["headers"] if name == b"mcp-session-id"]
+    known = len(given) == 1 and re.fullmatch(rb"[0-9a-f]{32}", given[0]) is not None
+    client.set(given[0].decode() if known else None)
+
+    async def named(message):
+        if message["type"] == "http.response.start" and not known:
+            message = {**message, "headers": [*message["headers"], (b"mcp-session-id", secrets.token_hex(16).encode())]}
+        await send(message)
+    return named
+
+
 async def _body(receive):
     """Read a small request body, or return None if it is too long or the client has gone."""
     data, more = b"", True
@@ -126,11 +143,14 @@ async def _body(receive):
     return data
 
 
-def application(server, token, healthy, hosts, routes=None):
+def application(server, token, healthy, hosts, routes=None, background=None, client=None):
     """Build the ASGI application: a token check in front of stateless MCP requests.
 
     `routes` maps other paths to async functions for programs that do not speak
     MCP. Each takes the bytes of a JSON POST and returns a status and a reply.
+
+    `background` is a coroutine function that runs beside the requests. `client` is a context variable that
+    gets a name for the client of each request, or None if the client does not repeat the name that it got.
     """
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
     from mcp.server.transport_security import TransportSecuritySettings
@@ -153,8 +173,12 @@ def application(server, token, healthy, hosts, routes=None):
     async def lifespan(receive, send):
         await receive()
         async with manager.run():
+            task = asyncio.create_task(background()) if background else None
             await send({"type": "lifespan.startup.complete"})
             await receive()
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         await send({"type": "lifespan.shutdown.complete"})
 
     async def app(scope, receive, send):
@@ -189,6 +213,8 @@ def application(server, token, healthy, hosts, routes=None):
             # No server-sent stream and no session to end. Clients then use POST only.
             await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
         else:
+            if client is not None:
+                send = _named(scope, send, client)
             await _until_gone(manager.handle_request, scope, receive, send)
 
     return app
@@ -231,7 +257,8 @@ def supervise(command, port, *, start=START_SECONDS, interval=PROBE_SECONDS, fai
             return STUCK
 
 
-def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, hosts=("127.0.0.1", "localhost")):
+def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, hosts=("127.0.0.1", "localhost"),
+        background=None, client=None):
     """Serve until a stop signal. `healthy` says whether the server can still do its work.
 
     It runs on the event loop for each probe, so it must return at once. Keep it
@@ -239,7 +266,7 @@ def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, 
     """
     import uvicorn
 
-    app = application(server, read_token(token_file), healthy, hosts, routes)
+    app = application(server, read_token(token_file), healthy, hosts, routes, background, client)
     config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False, ws="none",
                             lifespan="on", server_header=False, timeout_graceful_shutdown=5)
     uvicorn.Server(config).run()

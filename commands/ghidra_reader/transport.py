@@ -111,6 +111,8 @@ class LoginWatch:
         self.rest = b""
         self.reason = None
         self.found = asyncio.Event()
+        # The backend whose output this is.
+        self.process = None
 
     async def read(self, size):
         chunk = await self.stream.read(size)
@@ -155,10 +157,18 @@ class Upstream:
         self.home = home
         self.heap_mb = heap_mb
         self.login = login
+        self.killed = False
 
     def free(self):
         """Return the free bytes of the file system that holds the backend's temporary folder."""
         return shutil.disk_usage(self.home).free
+
+    def kill(self):
+        """End the backend at once, and answer nothing more. One that hangs would hold up each step of an orderly end."""
+        self.killed = True
+        if self.login is not None and self.login.process is not None:
+            with suppress(ProcessLookupError):
+                self.login.process.kill()
 
     def project_url(self, repository):
         return f"ghidra://{self.settings.host}:{self.settings.port}/{quote(repository, safe='')}"
@@ -187,6 +197,8 @@ class Upstream:
 
     async def call(self, name, /, **arguments):
         require(name in self.routes and arguments.keys() == self.routes[name], "BRIDGE_INCOMPATIBLE")
+        if self.killed:
+            raise ConnectionResetError
         with checkpoint.track(name):
             report = diagnostics.current.get()
             if report is not None:
@@ -286,6 +298,7 @@ async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB, login=None)
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL if log is None else asyncio.subprocess.PIPE,
     )
+    login.process = process
     tasks = [asyncio.create_task(login.pump(process.stdout, log))]
     if log is not None:
         tasks.append(asyncio.create_task(log.pump("backend-err", process.stderr)))

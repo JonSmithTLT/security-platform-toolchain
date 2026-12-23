@@ -20,6 +20,8 @@ class ProtocolError(ValueError):
         # Set only for a reply that is valid apart from a top-level mark saying it
         # was cut short. The value has the marks removed. It is never complete.
         self.value = value
+        # True if the bridge only stopped waiting, so that the work can still go on in Ghidra.
+        self.unfinished = False
 
     @property
     def cut(self):
@@ -40,7 +42,9 @@ def _check_object(obj):
     if type(status) is str and status.strip().casefold() == "timeout":
         raise ProtocolError("UPSTREAM_ERROR", reason="provider_timeout")
     if obj.get("error") is not None or obj.get("success", True) is not True:
-        raise ProtocolError("UPSTREAM_ERROR")
+        error = ProtocolError("UPSTREAM_ERROR")
+        error.unfinished = _UNFINISHED in str(obj.get("error"))
+        raise error
     if obj.get("isError", False) is not False or obj.get("errors"):
         raise ProtocolError("UPSTREAM_ERROR")
     if type(status) is not str:
@@ -111,11 +115,17 @@ def _canonical(obj):
     return text, cut, body
 
 
+# How the bridge ends its message when it stops waiting for Ghidra.
+_UNFINISHED = " in Ghidra and was not retried."
+
+
 def _accepted(result):
     """Refuse a call that the bridge marks as failed, or that has no such mark at all."""
     flag = getattr(result, "isError", None)
     if flag is not False:
-        raise ProtocolError("TOOL_ERROR", reason="mcp_tool_error" if flag is True else "invalid_envelope")
+        error = ProtocolError("TOOL_ERROR", reason="mcp_tool_error" if flag is True else "invalid_envelope")
+        error.unfinished = _UNFINISHED in error_text(result)
+        raise error
 
 
 def decode_result(result) -> dict:

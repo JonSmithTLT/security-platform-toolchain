@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import batch, local_batch, local_mcp, runtime, service, verbose_export
+from . import batch, local_batch, local_mcp, runtime, service, shared, verbose_export
 
 
 def main():
@@ -22,6 +22,7 @@ def main():
     verbose_export.arguments(commands)
     local_mcp.arguments(commands)
     service.arguments(commands)
+    shared.arguments(commands)
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -39,6 +40,8 @@ def main():
                 result = verbose_export.execute(args)
             elif args.task in ("headless", "bridge"):
                 return local_mcp.execute(Path(home), args)
+            elif args.task == "serve":
+                return shared.execute(Path(home), args, sys.argv[1:])
             else:
                 result = service.execute(Path(home), args)
     except local_mcp.LocalMcpError as exc:
