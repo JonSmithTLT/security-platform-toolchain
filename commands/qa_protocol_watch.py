@@ -19,6 +19,7 @@ import qa_protocol_handshake as handshake
 import qa_protocol_hangs
 import qa_protocol_record
 import qa_tools
+from qa_protocol_transport import TCP, Transport, UdpReads
 
 HOST = "127.0.0.1"
 # A reset takes about a second. This is for an engine that hangs: the session ends then.
@@ -77,7 +78,8 @@ def listens(port: int) -> bool:
 class TargetClient:
     """Speaks with the host command through its private directory."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, transport: Transport = TCP) -> None:
+        self.transport = transport
         self._runner = directory / handshake.RUNNER_DIR
         self._request = directory / handshake.FUZZER_DIR / handshake.REQUEST_NAME
         self._times = directory / handshake.FUZZER_DIR / handshake.TIMES_NAME
@@ -142,7 +144,7 @@ class TargetClient:
                 return {
                     "state": container["start_state"],
                     "reason": "container_started_by_spt" if clean else "container_with_kept_data",
-                    "port": port, "at": at, "target_sha256": "", "probes": [{"purpose": "ready", "at": at}],
+                    "port": port, "at": at, "target_sha256": "", "probes": self.transport.probes(at),
                     "container_start": state["start"],
                 }
             if cancelled():
@@ -157,7 +159,8 @@ class TargetClient:
         self._ask("check", "not_answering", RESET_LIMIT_SECONDS, cancelled)
 
     def _wait_for_port(self, state: dict[str, Any], port: int, settle: float, cancelled: Callable[[], bool]) -> str:
-        """Empty once this start of the target accepts connections, else why it does not."""
+        """Empty once this start of the target can be reached, else why it cannot."""
+        what = f"{'UDP ' if self.transport.name == 'udp' else ''}port {port}"
         start, limit = state["start"], state["container"]["settings"]["ready_seconds"]
         deadline, answered = time.monotonic() + limit, 0.0
         while not cancelled():
@@ -166,18 +169,21 @@ class TargetClient:
                 self.check_runner()  # it can be the host command that failed
                 end = state["end"] or {}
                 return (f"it ended with exit code {end.get('exit_code', 'unknown')} "
-                        + ("after a connection without data" if answered else f"before port {port} answered")
+                        + (("after its port was open" if self.transport.name == "udp" else "after a connection without data") if answered
+                           else f"before {what} {'was open' if self.transport.name == 'udp' else 'answered'}")
                         + (f" ({end['note']})" if end.get("note") else ""))
             if answered and now >= answered + settle:
                 return ""
             if not answered:
                 try:
-                    socket.create_connection((HOST, port), timeout=0.25).close()
+                    self.transport.check(HOST, port, 0.25)
                     answered = time.monotonic()
                     continue
-                except OSError:
+                except OSError as exc:
                     if now >= deadline:
-                        return f"it runs, but port {port} did not answer within {limit} s (--target-ready-seconds)"
+                        hint = self.transport.problem(exc, port)
+                        return (f"it runs, but {what} {'was not open' if self.transport.name == 'udp' else 'did not answer'} within {limit} s "
+                                "(--target-ready-seconds)" + (f": {hint}" if hint else ""))
             time.sleep(0.1 if not answered else POLL_SECONDS)
         return "cancelled"
 
@@ -311,6 +317,8 @@ class TargetWatch:
         self._idle_ends = 0
         self._look = 0.0
         self._sending, self._sent_at = False, 0.0
+        # What a UDP target reads. Its silence says nothing, because many servers drop a wrong message without a word.
+        self._reads = UdpReads(port) if client.transport.name == "udp" else None
         # Whether any target of this session answered. After a hang, the next value often hangs the new target at once.
         self._answers = False
         state = client.state()
@@ -343,6 +351,9 @@ class TargetWatch:
         # The last answered case, and each case since then with the port of its connection.
         self._answered_case: tuple[int, str] | None = None
         self._silent: list[tuple[int, str, int]] = []
+        self._handshakes = 0  # TLS connections since then that did not come about
+        if self._reads is not None:
+            self._reads.new_target()
 
     def install(self) -> None:
         """Take the places in boofuzz's Session where a case starts, was sent, and where it restarts its target."""
@@ -362,7 +373,7 @@ class TargetWatch:
         if self._last is None or self._last[0] != case[0]:
             self._cases += 1
             self._silent_cases += 1
-            if self.hangs is not None and len(self._silent) < MAX_SILENT_PORTS:
+            if self.hangs is not None and self._reads is None and len(self._silent) < MAX_SILENT_PORTS:
                 self._silent.append((*case, self._client_port()))
         self._idle_ends = 0
         self._first, self._last = self._first or case, case
@@ -381,13 +392,14 @@ class TargetWatch:
 
     def answered(self) -> None:
         case = (self._tracker.current_index or 0, self._tracker.current_name)
-        if self.hangs is not None and self._answered_case != case:
+        if self.hangs is not None and self._reads is None and self._answered_case != case:
             if self._answered_case is not None and (self._unanswered is None or self._unanswered[0][0] == case[0]):
                 self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
             self.hangs.answered(qa_protocol_findings.changed_values(case[1]))
             self._answered_case = case
             self._answered_since += 1
         self._silent.clear()
+        self._handshakes = 0
         self._answers = self._answered_ever = True
         self._late = 0
         self._unanswered = None
@@ -402,9 +414,7 @@ class TargetWatch:
                 if now >= self._look:
                     self._client.check_runner()
                     self._look = now + 1
-                silence = self._settings["silence_seconds"]
-                if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
-                        and now - self._last_byte >= silence):
+                if not self._ended and self._silence(now):
                     self._late += 1
                     if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
                         self._hangs_in_row = 0
@@ -427,6 +437,30 @@ class TargetWatch:
 
         return _case
 
+    def _silence(self, now: float) -> bool:
+        """Whether the target has been silent for so long that it hangs."""
+        silence = self._settings["silence_seconds"]
+        if self._reads is None:
+            return bool(silence and self._answers and self._silent_cases >= SILENT_CASES and now - self._last_byte >= silence)
+        if self._last is None:
+            return False
+        before = self._reads.read
+        self._reads.wait(self._last, self._stopping)
+        read = self._reads.read
+        if not self._reads.stuck:
+            self._late = 0
+        if self.hangs is not None and read is not None and read != before:
+            # It went on to read the next case, so the one before did not hang it. For TCP, answers say this.
+            if before is not None:
+                self.hangs.clear(qa_protocol_findings.changed_values(before[1]))
+            self.hangs.answered(qa_protocol_findings.changed_values(read[1]))
+            self._answered_since += 1
+        return bool(silence) and self._reads.hangs(silence, SILENT_CASES)
+
+    def _closed(self) -> bool:
+        """Whether nothing has the target's port open. Sends nothing."""
+        return not (listens(self._port) if self._reads is None else self._reads.look())
+
     def _around_send(self, send: Callable[..., Any]) -> Callable[..., Any]:
         def _send(*args: Any, **kwargs: Any) -> Any:
             self._sending, self._sent_at = True, time.monotonic()
@@ -439,7 +473,7 @@ class TargetWatch:
 
     def _around_check(self, check: Callable[..., Any]) -> Callable[..., Any]:
         def _check(target: Any, failure_already_detected: bool = False) -> Any:
-            # After a case without an answer: does the target still listen? Nothing is sent for this.
+            # After a case without an answer: is the target's port still open? Nothing is sent for this.
             if not self._ended and (failure_already_detected or self._unanswered is not None) and self._listener_gone():
                 self._count_exit(END_AFTER_LISTENER_SECONDS)
             return check(target=target, failure_already_detected=failure_already_detected)
@@ -447,12 +481,12 @@ class TargetWatch:
         return _check
 
     def _listener_gone(self) -> bool:
-        if not listens(self._port):
+        if self._closed():
             return True
         began = now = time.monotonic()
         while self._unanswered is not None and now - began < min(LISTENER_GONE_SECONDS, self._gone_budget):
             time.sleep(LISTENER_GONE_SECONDS / 20)
-            if not listens(self._port):
+            if self._closed():
                 return True
             now = time.monotonic()
         self._gone_budget -= now - began
@@ -466,6 +500,7 @@ class TargetWatch:
             if not self._ended:
                 self._count_exit(END_AFTER_REFUSAL_SECONDS if connecting and not stopping else 0.0)
             if not self._ended and connecting and not stopping:
+                self._handshakes += self._client.transport.name == "tls"
                 self._client.check_runner()
                 now = time.monotonic()
                 self._no_connect_since = self._no_connect_since or now
@@ -513,7 +548,14 @@ class TargetWatch:
     def _count(self, rule_id: str, exit_code: int | None) -> None:
         tracker, end, basis = self._tracker, self.seen(), "later"
         open_case = tracker.current_index if tracker.case_open else None
-        if self._unanswered is not None:
+        reads = self._reads
+        if reads is not None and reads.read is not None and reads.unread:
+            # What the target did not read cannot be the cause.
+            basis, end["first_case"], end["unread_after"] = "silent", reads.read[0], True
+        elif reads is not None and reads.read is not None and self._unanswered is not None:
+            last = self._unanswered[1][0]  # it read all that came before this one, answered or not
+            basis, end["first_case"] = "in_flight" if last == open_case else "silent", last
+        elif self._unanswered is not None:
             first, last = self._unanswered[0][0], self._unanswered[1][0]
             if not self._answered_ever:
                 first = last  # without a single answer, a silence says nothing: only the open case can be meant
@@ -537,7 +579,14 @@ class TargetWatch:
     def _blame(self) -> None:
         """Find the case where the target got stuck, and count it against the values that this case changed."""
         assert self.hangs is not None
-        stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent],
+        if self._reads is not None:
+            # A server that closed its port gives no such sign.
+            if self._reads.stuck and self._reads.read is not None:
+                index, name = self._reads.read
+                self.hangs.blame(index, qa_protocol_findings.changed_values(name), None)
+            return
+        # A case whose handshake failed sent nothing, so it is not blamed, but its connection stays open like the others.
+        stuck = qa_protocol_hangs.stuck_case([*((index, port) for index, _, port in self._silent), *[(0, 0)] * self._handshakes],
                                              qa_protocol_hangs.open_connections(self._port, PROC_NET))
         if stuck is not None:
             name = next(name for index, name, _ in self._silent if index == stuck)

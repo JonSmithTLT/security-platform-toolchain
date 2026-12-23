@@ -140,6 +140,7 @@
             "cases_since_start": { "type": "integer", "minimum": 0 },
             "clean_start": { "type": "string", "enum": ["clean", "unknown"] },
             "answered": { "type": "boolean", "description": "The target had answered at least once since it started." },
+            "unread_after": { "type": "boolean", "description": "Only for UDP: the target read first_case, and then no longer all that came. So the unread messages are not the cause." },
             "exit_code": { "type": ["integer", "null"], "minimum": 0, "description": "null when the target still ran but no longer answered." },
             "start": { "type": "integer", "minimum": 1, "description": "Which start of the container it was. raw/target/ has what is known of it." }
           }

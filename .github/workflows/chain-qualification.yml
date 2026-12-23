@@ -22,6 +22,7 @@ on:
       - commands/qa_protocol_hangs.py
       - commands/qa_protocol_replay.py
       - commands/qa_protocol_record.py
+      - commands/qa_protocol_transport.py
       - commands/qa_protocol_watch.py
       - commands/qa_tools.py
       - common/emit-artifact-manifest.py

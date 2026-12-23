@@ -12,6 +12,9 @@ Run it against the stand-in server next to this file. In the protocol image both
 
 The script is loaded from its own file: keep it in one file, with imports from boofuzz and the
 standard library only.
+
+The same command works for UDP with --transport udp. For TLS, give the target a certificate; see
+docs/tasks/qa-rocky8.md.
 """
 
 from __future__ import annotations
@@ -44,16 +47,22 @@ def check_reply(target, fuzz_data_logger, session, **_kwargs) -> None:
     """
     _ = target
     reply = getattr(session, "last_recv", b"") or b""
-    if not reply:
-        fuzz_data_logger.log_fail("no reply")
-    elif reply.startswith(b"ERR INTERNAL"):
+    if reply.startswith(b"ERR INTERNAL"):
         fuzz_data_logger.log_fail(f"internal error reply: {reply[:80]!r}")
+
+
+def check_silence(target, fuzz_data_logger, session, **_kwargs) -> None:
+    """Runs after each case, except over UDP: there a server may drop a message, and a datagram can be lost."""
+    _ = target
+    if not getattr(session, "last_recv", b""):
+        fuzz_data_logger.log_fail("no reply")
 
 
 def define_campaign(session, ctx) -> None:
     """Add the messages and the order they are sent in.
 
-    ctx.host and ctx.port name the target, ctx.protocol is --protocol and ctx.mode is --mode.
+    ctx.host, ctx.port and ctx.transport ("tcp", "udp" or "tls") name the target, ctx.protocol is --protocol and
+    ctx.mode is --mode.
     """
     # SET <key> <value>: the key comes from a short list, the value is fuzzed.
     s_initialize("set")
@@ -74,3 +83,5 @@ def define_campaign(session, ctx) -> None:
     session.connect(s_get("set"))
     session.connect(s_get("set"), s_get("get"))
     session.register_post_test_case_callback(check_reply)
+    if ctx.transport != "udp":
+        session.register_post_test_case_callback(check_silence)

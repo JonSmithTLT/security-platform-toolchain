@@ -1031,7 +1031,7 @@ def run_job(world, tmp_path, monkeypatch, act, *words):
     (tmp_path / "meet").mkdir()
     (tmp_path / "target-runner").rename(tmp_path / "meet/runner")
     client.runner = tmp_path / "meet/runner"
-    monkeypatch.setattr(qprp.watch, "TargetClient", lambda _directory: client)
+    monkeypatch.setattr(qprp.watch, "TargetClient", lambda _directory, _transport: client)
     monkeypatch.setenv("JOB_ID", "again")
     try:
         code = qa_protocol.main(["replay", "--from-job", str(world.job.path), "--target-container", str(tmp_path / "meet"), "--port", str(server.port),

@@ -1,0 +1,730 @@
+"""Offline tests for UDP and TLS targets: the connections, a UDP target's hangs, and their replays."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
+
+import qa_protocol  # noqa: E402
+import qa_protocol_findings as qpf  # noqa: E402
+import qa_protocol_hangs as qph  # noqa: E402
+import qa_protocol_record as qpr  # noqa: E402
+import qa_protocol_replay as qprp  # noqa: E402
+import qa_protocol_target as qpt  # noqa: E402
+import qa_protocol_transport as qpx  # noqa: E402
+import qa_protocol_watch as qpw  # noqa: E402
+import qa_tools  # noqa: E402
+import test_qa_protocol_replay as of_replay  # noqa: E402
+from test_qa_protocol_record import Command, records  # noqa: E402
+from test_qa_protocol_target import Client, Clock, Watched, report  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not Path("/proc/net/udp").exists(), reason="Linux tells what a UDP socket has not read")
+
+UDP, TLS = qpx.Transport("udp"), qpx.Transport("tls")
+OPTIONS = {"send_timeout": 0.5, "recv_timeout": 0.3}
+
+
+class Reset(Exception):
+    pass
+
+
+class Failed(Exception):
+    pass
+
+
+BOOFUZZ = types.SimpleNamespace(
+    exception=types.SimpleNamespace(BoofuzzTargetConnectionReset=Reset, BoofuzzTargetConnectionFailedError=Failed),
+    TCPSocketConnection=lambda *args, **options: ("boofuzz's own", args, options))
+
+
+@pytest.fixture(scope="session")
+def server_context(tmp_path_factory):
+    """A TLS server's context, with a key that is made for this run only."""
+    folder = tmp_path_factory.mktemp("tls")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(folder / "key.pem"), "-out",
+                    str(folder / "cert.pem"), "-days", "2", "-subj", "/CN=test"], check=True, capture_output=True, timeout=60)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    return context
+
+
+@pytest.fixture
+def udp():
+    """A bound UDP socket that nobody reads unless the test does."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.settimeout(2)
+        yield sock
+
+
+@pytest.fixture
+def tcp():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(8)
+        sock.settimeout(5)
+        yield sock
+
+
+def port_of(sock):
+    return sock.getsockname()[1]
+
+
+def connected(transport, port):
+    conn = qpx.connection(BOOFUZZ, transport, "127.0.0.1", port, OPTIONS)
+    conn.open()
+    return conn
+
+
+def in_thread(work, *args):
+    thread = threading.Thread(target=work, args=args, daemon=True)
+    thread.start()
+    return thread
+
+
+# --------------------------------------------------------------------------------------------------
+# The connections.
+# --------------------------------------------------------------------------------------------------
+
+
+def test_tcp_still_uses_boofuzz_s_own_connection():
+    assert qpx.connection(BOOFUZZ, qpx.TCP, "127.0.0.1", 9, OPTIONS) == ("boofuzz's own", ("127.0.0.1", 9), OPTIONS)
+
+
+def test_the_kernel_says_what_a_udp_target_has_not_read(udp):
+    port = port_of(udp)
+    assert qpx.udp_unread(port) == 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.sendto(b"hello", ("127.0.0.1", port))
+        assert qpx.udp_unread(port) > 0
+        udp.recv(100)
+        assert qpx.udp_unread(port) == 0
+        # A socket that is tied to one peer is a client, not a target.
+        client.connect(("127.0.0.1", port))
+        assert qpx.udp_unread(port_of(client)) is None
+    udp.close()
+    assert qpx.udp_unread(port) is None
+
+
+def test_a_kernel_that_does_not_tell_is_no_closed_port(tmp_path):
+    assert qpx.udp_unread(9, tmp_path) == 0
+    (tmp_path / "udp").write_text("header\nbroken\n")
+    assert qpx.udp_unread(9, tmp_path) == 0
+    (tmp_path / "udp").write_text("header\n")
+    (tmp_path / "udp6").write_text("header\n 1: 00000000:0009 00000000:0000 07 00000000:00000010 rest\n")
+    assert qpx.udp_unread(9, tmp_path) == 16 and qpx.udp_unread(10, tmp_path) is None
+
+
+def test_the_readiness_check_of_udp_sends_nothing(udp):
+    UDP.check("127.0.0.1", port_of(udp), 0.2)
+    assert qpx.udp_unread(port_of(udp)) == 0 and UDP.probes("now") == [] and TLS.probes("now") == [{"purpose": "ready", "at": "now"}]
+    port = port_of(udp)
+    udp.close()
+    with pytest.raises(ConnectionRefusedError):
+        UDP.check("127.0.0.1", port, 0.2)
+
+
+def test_a_udp_message_without_an_answer_is_a_silence_and_no_error(udp):
+    conn = connected(UDP, port_of(udp))
+    assert conn.send(b"A") == 1 and conn.recv(100) == b"" and not conn.refused
+    data, peer = udp.recvfrom(100)
+    # An answer is one datagram, and none of it is lost when it is longer than boofuzz asks for.
+    udp.sendto(b"x" * 30000, peer)
+    assert data == b"A" and conn.recv(10) == b"x" * 30000
+    # An answer of somebody else is not taken for the target's.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+        other.sendto(b"no", peer)
+    assert conn.recv(100) == b""
+    conn.close()
+
+
+def test_a_udp_message_is_cut_at_what_a_datagram_can_hold(udp):
+    udp.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    conn = connected(UDP, port_of(udp))
+    assert conn.send(b"y" * 70000) == qpx.MAX_DATAGRAM and len(udp.recv(70000)) == qpx.MAX_DATAGRAM
+    assert conn.send(b"") == 0 and udp.recv(10) == b""
+    conn.close()
+
+
+def test_a_datagram_to_a_closed_port_is_refused_and_lost(udp):
+    conn = connected(UDP, port_of(udp))
+    udp.close()
+    with pytest.raises(Reset) as caught:
+        conn.send(b"A")
+    assert conn.refused and caught.value.socket_errno
+    with pytest.raises(Reset):
+        conn.recv(10)
+    conn.close()
+    with pytest.raises(Failed):
+        conn.open()
+
+
+def test_a_udp_target_that_dies_of_the_message_refuses_nothing(udp):
+    conn = connected(UDP, port_of(udp))
+    dies = in_thread(lambda: (udp.recv(10), udp.close()))
+    assert conn.send(b"ABORT") == 5
+    dies.join()
+    # The kernel reports only datagrams that came to a closed port. This one was read, so the end comes from the engine.
+    assert conn.recv(10) == b"" and not conn.refused
+    conn.close()
+
+
+def serve_tls(listener, context, work):
+    def _serve():
+        with contextlib.suppress(OSError):
+            conn = listener.accept()[0]
+            with context.wrap_socket(conn, server_side=True) as inside:
+                work(inside)
+    return in_thread(_serve)
+
+
+def test_tls_messages_go_inside_the_connection(tcp, server_context):
+    got = []
+
+    def _echo(conn):
+        while data := conn.recv(100):
+            got.append(data)
+            conn.sendall(b"re:" + data)
+    server = serve_tls(tcp, server_context, _echo)
+    conn = connected(TLS, port_of(tcp))
+    assert conn.send(b"\x00A") == 2 and conn.recv(100) == b"re:\x00A" and conn.send(b"") == 0 and conn.recv(100) == b""
+    began = time.monotonic()
+    conn.close()
+    server.join(2)
+    assert got == [b"\x00A"] and not server.is_alive() and time.monotonic() - began < 1
+
+
+def test_the_server_name_is_asked_for(tcp, server_context):
+    asked = []
+    server_context.sni_callback = lambda _sock, name, _context: asked.append(name)
+    try:
+        for transport in (TLS, qpx.Transport("tls", "db.example")):
+            server = serve_tls(tcp, server_context, lambda conn: conn.recv(1))
+            transport.check("127.0.0.1", port_of(tcp), 1)
+            server.join(2)
+    finally:
+        server_context.sni_callback = None
+    assert asked == [None, "db.example"]
+    with pytest.raises(OSError):
+        qpx.Transport("tls", ".bad.").check("127.0.0.1", port_of(tcp), 1)
+
+
+def test_a_server_that_hangs_ends_the_handshake_in_time(tcp, monkeypatch):
+    monkeypatch.setattr(qpx, "HANDSHAKE_SECONDS", 0.3)
+    began = time.monotonic()
+    with pytest.raises(Failed):
+        connected(TLS, port_of(tcp))
+    assert time.monotonic() - began < 2
+
+
+@pytest.mark.parametrize("how", ["alert", "reset"])
+def test_a_lost_tls_connection_is_a_reset_like_with_tcp(tcp, server_context, how):
+    def _end(conn):
+        conn.recv(10)
+        if how == "reset":
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
+            conn.close()
+        else:  # bytes that are no record
+            with socket.socket(fileno=os.dup(conn.fileno())) as raw:
+                raw.sendall(b"\x15\x03\x03\x00\x02\x02\x28 no record")
+    server = serve_tls(tcp, server_context, _end)
+    conn = connected(TLS, port_of(tcp))
+    conn.send(b"A")
+    server.join(2)
+    with pytest.raises(Reset):
+        conn.recv(10)
+    conn.close()
+
+
+@pytest.mark.parametrize("goodbye", [True, False])
+def test_a_tls_connection_that_the_target_closes_is_an_end_without_an_error(tcp, server_context, goodbye):
+    def _end(conn):
+        conn.recv(10)
+        if goodbye:
+            conn.settimeout(0)
+            with contextlib.suppress(OSError):
+                conn.unwrap()
+        conn.close()
+    server = serve_tls(tcp, server_context, _end)
+    conn = connected(TLS, port_of(tcp))
+    conn.send(b"A")
+    server.join(2)
+    assert conn.recv(10) == b""
+    conn.close()
+
+
+def test_a_port_of_another_kind_gets_a_hint(tcp, udp, monkeypatch):
+    monkeypatch.setattr(qpx, "HANDSHAKE_SECONDS", 0.3)
+    with pytest.raises(OSError) as caught:
+        UDP.check("127.0.0.1", port_of(tcp), 0.2)
+    assert "--transport tcp or tls" in UDP.problem(caught.value, port_of(tcp))
+    with pytest.raises(OSError) as caught:
+        TLS.check("127.0.0.1", port_of(udp), 0.2)
+    assert "--transport udp" in TLS.problem(caught.value, port_of(udp))
+    tcp.accept()[0].close()  # that question
+    # A server that waits for the client to end its line, and one that speaks first.
+    with pytest.raises(TimeoutError) as caught:
+        TLS.check("127.0.0.1", port_of(tcp), 0.2)
+    assert "Does the target speak TLS there?" in TLS.problem(caught.value, port_of(tcp))
+    for _ in range(2):
+        tcp.accept()[0].close()
+    in_thread(lambda: tcp.accept()[0].sendall(b"220 hello\r\n"))
+    with pytest.raises(OSError) as caught:
+        TLS.check("127.0.0.1", port_of(tcp), 1)
+    assert "Does the target speak TLS there?" in TLS.problem(caught.value, port_of(tcp))
+    udp.close()
+    assert qpx.TCP.problem(None, 1) == ""
+
+
+# --------------------------------------------------------------------------------------------------
+# A UDP target in a campaign: what is a hang, and what is not.
+# --------------------------------------------------------------------------------------------------
+
+
+class Queue:
+    """A UDP target as the kernel shows it. It reads all, unless it hangs or was closed."""
+
+    def __init__(self):
+        self.unread, self.hangs, self.open, self.slow = 0, False, True, 0.0
+        self._until = 0.0
+
+    def send(self, line=b"m", hangs=False):
+        if not self.open:
+            return
+        if self.hangs:
+            self.unread += 1000
+            return
+        self.unread, self._until = self.unread + 1000 * bool(self.slow), Clock.now + self.slow
+        self.hangs = hangs
+
+    def __call__(self, _port):
+        if not self.open:
+            return None
+        if not self.hangs and Clock.now >= self._until:
+            self.unread = 0
+        return self.unread
+
+
+class UdpClient(Client):
+    def __init__(self, queue, **settings):
+        super().__init__(transport=UDP, silence_seconds=30, **settings)
+        self.queue = queue
+
+    def start(self, why, port):
+        self.queue.unread, self.queue.hangs, self.queue.open = 0, False, True
+        return super().start(why, port)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """A campaign over UDP, where each case that gets no answer waits two seconds for one."""
+    Clock.now = 1000.0
+
+    def sleep(seconds):
+        Clock.now += seconds
+
+    fake = types.SimpleNamespace(monotonic=lambda: Clock.now, sleep=sleep)
+    monkeypatch.setattr(qpw, "time", fake)
+    monkeypatch.setattr(qpx, "time", fake)
+    monkeypatch.setattr(qpw, "listens", lambda _port: pytest.fail("a UDP port does not listen"))
+    queue = Queue()
+    monkeypatch.setattr(qpx, "udp_unread", queue)
+    job = Watched(tmp_path, "a", UdpClient(queue), resume=False)
+
+    def case(answer=b"", hangs=False, dies=None, lost=False, values=None):
+        def _during():
+            if not lost:
+                queue.send(hangs=hangs)
+            if dies is not None:
+                queue.open = False
+                job.client.dies(dies)
+                job.wire.error = None  # the datagram went out
+            job.wire.reply = b"" if queue.hangs else answer
+            Clock.now += 0 if job.wire.reply else 2
+        return job.fuzz(answer, during=_during, values=values)
+    return types.SimpleNamespace(job=job, queue=queue, case=case, tmp_path=tmp_path)
+
+
+def test_a_udp_target_that_never_answers_neither_hangs_nor_ends(world):
+    for _ in range(100):
+        world.case()
+    assert (world.job.client.asked, world.job.ends()) == ([], [])
+
+
+def test_udp_messages_that_got_lost_are_no_hang(world):
+    world.case(b"OK")
+    for number in range(100):
+        world.case(lost=number % 2 == 0)
+    assert (world.job.client.asked, world.job.ends()) == ([], [])
+
+
+def test_a_slow_udp_target_is_waited_for_and_does_not_hang(world):
+    world.queue.slow = 0.4
+    for _ in range(60):
+        world.case(b"OK")
+    assert world.job.client.asked == []
+    # Slower than the campaign waits: it reads on, so it does not hang either.
+    world.queue.slow = 2.2
+    for _ in range(60):
+        world.case()
+    assert world.job.client.asked == []
+
+
+def test_a_udp_target_that_stops_reading_hangs_at_the_message_that_it_read_last(world):
+    for _ in range(3):
+        world.case(b"OK")
+    stuck = world.case(hangs=True)
+    while not world.job.client.asked:
+        last = world.case()
+        assert last < stuck + 40
+    assert world.job.client.asked == ["not_answering"] and last - stuck >= qpw.SILENT_CASES - 1
+    (basis, first, end_case, start), = world.job.ends()
+    assert (basis, first, start) == ("silent", stuck, 1) and end_case in (last, last - 1)
+    world.case(b"OK")
+    counts, _copied = world.job.end()
+    finding, = report(world.tmp_path, counts)
+    assert finding["rule_id"] == qpf.NOT_ANSWERING_RULE and finding["attribution"]["unread_after"] is True
+    assert f"The target read case-{stuck:04d}, but not all messages after it" in finding["message"]
+
+
+def test_a_udp_target_that_never_read_anything_is_not_called_hanging(world):
+    world.queue.hangs = True
+    for _ in range(100):
+        world.case()
+    assert world.job.client.asked == []
+
+
+def test_a_crash_over_udp_names_the_case_that_was_read(world):
+    world.case(b"OK")
+    for _ in range(5):
+        world.case()  # read, and not answered
+    index = world.case(dies=134)
+    world.case(b"OK")
+    # With TCP, six unanswered cases would all be suspects. Here five of them were seen to be read, and it lived on.
+    assert world.job.client.asked == ["target_died"] and world.job.ends() == [("in_flight", index, index, 1)]
+
+
+def test_values_that_stop_a_udp_target_are_given_up(world):
+    good = 0
+    for number in range(120):
+        values = {"kv.verb": 2 if number % 3 == 0 else 1, "kv.arg": number}
+        before = world.job.watch.cases_skipped
+        world.case(b"OK", hangs=values["kv.verb"] == 2, values=values)
+        good += values["kv.verb"] == 1 and world.job.watch.cases_skipped > before
+    given = {(item["field"], item["value"]) for item in qph.given_up(world.job.watch.hangs.export())}
+    assert ("kv.verb", 2) in given and ("kv.verb", 1) not in given and good == 0
+
+
+# --------------------------------------------------------------------------------------------------
+# Failed TLS handshakes.
+# --------------------------------------------------------------------------------------------------
+
+
+def test_handshakes_that_fail_count_for_the_case_that_hung_the_target(tmp_path, monkeypatch):
+    Clock.now = 1000.0
+    monkeypatch.setattr(qpw, "time", types.SimpleNamespace(monotonic=lambda: Clock.now, sleep=lambda _seconds: None))
+    monkeypatch.setattr(qpw, "listens", lambda _port: True)
+    job = Watched(tmp_path, "a", Client(transport=TLS, silence_seconds=30), resume=False)
+    blamed = []
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda _port, _proc: [])
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, opened: blamed.append(list(silent)))
+    job.watch._silent, job.watch._handshakes = [(7, "kv:[kv.key:7]", 4000)], 2
+    job.watch._blame()
+    assert blamed == [[(7, 4000), (0, 0), (0, 0)]]
+
+
+# --------------------------------------------------------------------------------------------------
+# Replays.
+# --------------------------------------------------------------------------------------------------
+
+
+class UdpServer(of_replay.Server):
+    """The replay tests' target on UDP. mute: words that get no answer. Each start has a socket of its own."""
+
+    def __init__(self, act=lambda server, line: None):
+        self.act, self.lines, self.ended, self.log, self.hung = act, [], None, [], False
+        self.starts, self.at_start, self.down, self.port, self.sock = [], lambda server: None, False, 0, None
+        self.open()
+
+    def open(self):
+        if self.sock is not None:
+            # A thread that waits in recvfrom keeps the port until it returns.
+            self.closing = True
+            self.reader.join(2)
+            self.sock.close()
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.settimeout(0.02)
+        self.sock.bind(("127.0.0.1", self.port))
+        self.port, self.closing = port_of(self.sock), False
+        self.reader = in_thread(self.read, self.sock)
+
+    def restart(self):
+        super().restart()
+        self.open()
+
+    def read(self, sock):
+        while not self.closing and not self.down:
+            if self.hung:
+                time.sleep(0.01)
+                continue
+            try:
+                data, peer = sock.recvfrom(70000)
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self.lines.append(data.decode().strip())
+            answer = self.act(self, self.lines[-1])
+            if self.ended:
+                sock.close()
+                return
+            if not self.hung and answer != b"":
+                with contextlib.suppress(OSError):
+                    sock.sendto(answer or b"OK\r\n", peer)
+
+
+class TlsServer(of_replay.Server):
+    context = None
+
+    def serve(self, conn, lines):
+        with contextlib.suppress(OSError):
+            conn.settimeout(5)
+            with self.context.wrap_socket(conn, server_side=True) as inside:
+                super().serve(inside, lines)
+
+
+class Again:
+    def __init__(self, tmp_path, transport, server_class):
+        self.tmp_path, self.transport, self.server_class, self.servers = tmp_path, transport, server_class, []
+        self.job = of_replay.Job(tmp_path / "job")
+        name = qpx.CONNECTION_CLASSES[transport.name].encode()
+        frame = self.job.frame
+        self.job.frame = lambda kind, body=b"", **fields: frame(kind, body.replace(b"TCPSocketConnection", name), **fields)
+
+    def hang(self, case, first, unread=True):
+        self.job.finding(qpf.NOT_ANSWERING_RULE, case, first=first, basis="silent")
+        if unread:
+            self.job.findings[-1]["attribution"]["unread_after"] = True
+
+    def replay(self, act=lambda server, line: None, **options):
+        self.server = self.server_class(act)
+        self.servers.append(self.server)
+        self.client = of_replay.Client(self.server, self.tmp_path / "runner")
+        (self.tmp_path / "raw").mkdir(exist_ok=True)
+        args = argparse.Namespace(**{"attempts": 1, "settle_seconds": 0.1, "pace": "fast", "port": self.server.port, **options})
+        self.write()
+        source = qprp.SourceJob(self.job.path, None)
+        tried = qprp.Replay(self.client, source, args, self.tmp_path / "runner", self.tmp_path / "raw", lambda: False, self.transport)
+        return [tried.finding(item) for item in source.findings]
+
+    def write(self):
+        self.job.write()
+        path = self.job.path / "job-report.json"
+        facts = json.loads(path.read_text())
+        facts["campaign"]["transport"] = self.transport.name
+        path.write_text(json.dumps(facts))
+
+
+@pytest.fixture
+def again(tmp_path, monkeypatch, server_context):
+    made = []
+
+    def _make(transport):
+        TlsServer.context = server_context
+        made.append(Again(tmp_path, transport, UdpServer if transport is UDP else TlsServer))
+        return made[-1]
+    monkeypatch.setattr(qprp, "ANSWER_SECONDS", 0.3)
+    yield _make
+    for one in made:
+        for server in one.servers:
+            server.down = True
+            server.sock.close()
+
+
+@pytest.mark.parametrize("transport", [UDP, TLS], ids=["udp", "tls"])
+def test_a_crash_is_replayed(again, transport):
+    world = again(transport)
+    world.job.part((b"ARM\n", b"OK\r\n"), (b"PING\n", b"OK\r\n"), (b"FIRE\n", None)).finding("target-died-sigabrt", 3)
+    said, = world.replay(of_replay.crash_on("FIRE", ["ARM"]), attempts=2)
+    assert (said["verdict"], said["needs"], said["reproduced"]) == ("reproduced", "sequence", 2), said
+    assert world.server.starts == [["FIRE"], *[["ARM", "PING", "FIRE"]] * 2, []]
+    said, = world.replay()
+    assert (said["verdict"], said["reason"]) == ("not_reproduced", "")
+
+
+@pytest.mark.parametrize("transport", [UDP, TLS], ids=["udp", "tls"])
+def test_a_failed_check_is_compared_by_its_answers(again, transport):
+    world = again(transport)
+    world.job.part((b"GET\n", b"ERR 1\r\n")).finding("check-internal-error", 1)
+    assert world.replay(lambda server, line: b"ERR 1\r\n")[0]["verdict"] == "reproduced"
+    assert world.replay(lambda server, line: b"ERR 2\r\n")[0]["verdict"] == "changed"
+
+
+def test_a_tls_hang_is_told_by_an_answer(again):
+    world = again(TLS)
+    world.job.part((b"PING\n", b"OK\r\n"), (b"HANG\n", None)).finding(qpf.NOT_ANSWERING_RULE, 2, basis="silent")
+    assert world.replay(of_replay.hang_on("HANG"))[0]["verdict"] == "reproduced"
+    assert world.replay(lambda server, line: b"" if line == "HANG" else None)[0]["verdict"] == "not_reproduced"
+
+
+def test_a_udp_hang_is_told_by_whether_the_target_reads(again):
+    world = again(UDP)
+    # No message of the campaign had an answer.
+    world.job.part((b"PING\n", None), (b"HANG\n", None), (b"NEXT\n", None))
+    world.hang(3, first=2)
+    said, = world.replay(of_replay.hang_on("HANG"))
+    assert (said["verdict"], said["needs"]) == ("reproduced", "case"), said
+    # The same target without the bug says as little, and is not called hanging.
+    said, = world.replay(lambda server, line: b"")
+    assert (said["verdict"], said["reproduced"]) == ("not_reproduced", 0), said
+
+
+def test_a_udp_target_that_never_reads_proves_no_hang(again):
+    world = again(UDP)
+    world.job.part((b"PING\n", None), (b"HANG\n", None))
+    world.hang(2, first=2)
+
+    def _never(server):
+        server.hung = True
+    world.server_class = lambda act: _at_start(UdpServer(act), _never)
+    said, = world.replay()
+    assert said["verdict"] == "not_replayable" and "does not read a message" in said["reason"], said
+
+
+def _at_start(server, act):
+    server.at_start = act
+    return server
+
+
+def test_a_silence_over_udp_needs_an_answered_message_to_compare_with(again):
+    world = again(UDP)
+    world.job.part((b"PING\n", None), (b"HANG\n", None))
+    world.hang(2, first=2, unread=False)
+    said, = world.replay(of_replay.hang_on("HANG"))
+    assert said["verdict"] == "not_replayable" and "told from silence" in said["reason"]
+
+
+def test_a_udp_message_to_a_target_that_is_gone_counts_as_unsent(udp, tmp_path):
+    path = tmp_path / "one.spr"
+    path.write_bytes(qpr.encode_frame(qpr.SEND, 1, b"A\n", conn=1, case=1, transferred=2, requested=2))
+    frame, = qpr.read_frames(path)
+    player = qprp.Player(port_of(udp), lambda: False, lambda: False, transport=UDP)
+    assert player._open(1)
+    udp.close()
+    assert player._step(frame, True, True)
+    assert (player.sent, player.unsent, player.unsent_of_case, player.cause_sent) == (0, 1, 1, 0)
+    player.close()
+
+
+def test_the_records_of_another_transport_are_not_replayed(again):
+    world = again(UDP)
+    world.job.part((b"A\n", b"OK\r\n")).finding("target-died-sigabrt", 1)
+    world.write()
+    path = world.job.path / "job-report.json"
+    path.write_text(path.read_text().replace('"udp"', '"tls"'))
+    with pytest.raises(qprp.NotReplayableError, match="not a TLS one"):
+        source = qprp.SourceJob(world.job.path, None)
+        qprp.Plan(source, source.findings[0])
+
+
+def test_the_host_passes_the_transport_of_the_job_on(again):
+    world = again(TLS)
+    world.write()
+    host = argparse.Namespace(from_job=world.job.path, from_state_dir=None)
+    assert qpt._replay_words(host, []) == ["--port", "9000", "--protocol=demo", "--transport=tls"]
+    path = world.job.path / "job-report.json"
+    facts = json.loads(path.read_text())
+    facts["campaign"]["tls_server_name"] = "db.example"
+    path.write_text(json.dumps(facts))
+    assert qpt._replay_words(host, [])[-1] == "--tls-server-name=db.example"
+    for word in ("--transport=udp", "--tls-server-name"):
+        with pytest.raises(qa_tools.QAToolError, match="from the job that it replays"):
+            qpt._replay_words(host, [word])
+    facts["campaign"]["transport"] = "--x"
+    path.write_text(json.dumps(facts))
+    with pytest.raises(qa_tools.QAToolError, match="transport is malformed"):
+        qpt._replay_words(host, [])
+
+
+# --------------------------------------------------------------------------------------------------
+# The whole command, with a small boofuzz.
+# --------------------------------------------------------------------------------------------------
+
+UDP_TARGET = r'''
+import os, socket, sys
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])))
+while True:
+    data, peer = sock.recvfrom(4096)
+    number = int(data.split()[1])
+    if number == DIES:
+        os._exit(1)
+    if number % 10 == 3:
+        sock.sendto(b"ERR INTERNAL\r\n", peer)
+'''
+
+
+@pytest.fixture
+def command(tmp_path):
+    made = Command(tmp_path)
+    path = tmp_path / "fake/boofuzz/__init__.py"
+    path.write_text(path.read_text().replace(
+        "class BoofuzzTargetConnectionFailedError(Exception): pass",
+        "class BoofuzzTargetConnectionFailedError(Exception): pass\n    class BoofuzzTargetConnectionReset(Exception): pass"))
+    (tmp_path / "campaign.py").write_text((tmp_path / "campaign.py").read_text().replace(
+        'SESSION_OPTIONS = {', 'CONNECTION_OPTIONS = {"recv_timeout": 0.05}\nSESSION_OPTIONS = {'))
+    return made
+
+
+def test_a_udp_campaign_counts_its_failures_and_no_silence(command):
+    (command.base / "target.py").write_text(UDP_TARGET.replace("DIES", "0"))
+    code, _report, result, campaign = command.run("a", "--transport", "udp", "--max-cases", "15", "--state-dir", str(command.base / "state"))
+    assert code == 0 and (campaign["transport"], campaign["test_case_count"], campaign["failure_count"]) == ("udp", 15, 2)
+    command.check_schemas("a")
+    assert [finding["occurrences"] for finding in result["findings"]] == [2] and "--transport udp" in campaign["replay_command"]
+    assert campaign["recording"]["connection_class"] == "UDPConnection" and not campaign["target_unreachable"]
+    sent = [frame.body() for frame in records(command.base) if frame.kind == qpr.SEND]
+    assert sent == [b"SET %d secret-request\r\n" % number for number in range(1, 16)]
+    # Another transport is another campaign.
+    code, facts, *_ = command.run("b", "--transport", "tcp", "--max-cases", "15", "--resume", "--state-dir", str(command.base / "state"))
+    assert code == 1 and facts["error_code"].startswith("RESUME") or "transport" in facts["message"]
+
+
+def test_a_udp_target_that_dies_is_noticed_at_the_next_case(command):
+    (command.base / "target.py").write_text(UDP_TARGET.replace("DIES", "7"))
+    code, facts, result, campaign = command.run("a", "--transport", "udp", "--max-cases", "0", "--timeout", "3")
+    assert code == 0 and facts["target_unreachable"] is True and campaign["test_case_count"] == 7
+    assert qpf.UNREACHABLE_RULE in [finding["rule_id"] for finding in result["findings"]]
+
+
+def test_a_target_with_the_wrong_transport_is_refused_with_a_hint(command, monkeypatch):
+    code, facts, *_ = command.run("a", "--transport", "udp", "--max-cases", "1")
+    assert code == 1 and facts["error_code"] == "TARGET_START_FAILED" and "--transport tcp or tls may be meant" in facts["message"]
+
+
+@pytest.mark.parametrize("words", [["--builtin-benign", "--transport", "udp"], ["--tls-server-name", "x", "--target-script", "t.py"]])
+def test_options_that_contradict_each_other_are_refused(words, monkeypatch):
+    monkeypatch.setenv("JOB_ID", "a")
+    args = qa_protocol._parse_args(["run", *words])
+    with pytest.raises(qa_tools.QAToolError) as caught:
+        qa_protocol._validate_run_args(args)
+    assert caught.value.code == "TRANSPORT_CONFLICT"
