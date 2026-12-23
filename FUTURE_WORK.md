@@ -31,7 +31,7 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Host path safety guard** — warn or fail release targets when running
   from `/mnt/c`, OneDrive, or other known slow/sync-heavy paths unless
   `ALLOW_SLOW_WORKTREE=1` is set
-- [x] **Python 3.11 wheelhouse** (`spt-python-wheelhouse-py311`) — scaffolding complete in v0.1.2
+- [x] **Python 3.12 wheelhouse** (`spt-python-wheelhouse-py312`) — replaces the Python 3.11 wheelhouse of v0.1.2
 - [x] **`make help`** — self-documenting Makefile via inline `##` comments
 - [x] **Explicit cleanup targets** — `make clean-bundles`, `clean-artifacts`, `clean-data-sources`, `clean-all-generated`
 - [x] **Image size tracking** — `make image-sizes` emits a markdown table; catches silent bloat before release
@@ -67,7 +67,7 @@ identity, and final deduplication belong in platform/importer contracts.
 - [x] **Delta data bundles** — `make data-delta-bundle` compares current sources against prior source checksums and publishes added/modified files plus removed-path manifest metadata
 - [x] **Sanitized data bundle mode** — `make data-bundle-sanitized` via `create-sanitized-data-view.py`
 - [x] **Offline egress audit mode** — `make offline-egress-audit` via `offline-egress-audit.py`
-- [x] **`spt-python-runtime` base** — `images/python-runtime/Dockerfile`; promoted into `IMAGES` for v0.1.2; multi-stage COPY from the py311 wheelhouse carrier with a CPython 3.11 runtime so lock files and interpreter ABI match
+- [x] **`spt-python-runtime` base** — `images/python-runtime/Dockerfile`; promoted into `IMAGES` for v0.1.2; multi-stage COPY from the py312 wheelhouse carrier with a CPython 3.12 runtime so lock files and interpreter ABI match
 
 ### Tier 2.5 — Platform handoff contracts
 
@@ -84,8 +84,8 @@ identity, and final deduplication belong in platform/importer contracts.
   - [x] Data bundle tarballs, checksums, manifests, source checksums, and split
     parts can now be stored/restored by bundle SHA-256 via
     `make data-bundle-cache-*`.
-  - [x] Python 3.11 wheelhouse fetches restore from a cache keyed by the
-    requirement input files in `fetch-python-wheels.sh`.
+  - [x] Python 3.12 wheelhouse fetches restore from a cache keyed by the
+    locks and the checksum file in `fetch-python-wheels.sh`.
   - [x] CVE SQLite index artifacts can be checksummed and stored/restored by
     SHA-256 via `make cve-index-cache-*`.
   - [x] Generated release SBOM evidence can be stored/restored by SBOM tree
@@ -135,8 +135,6 @@ there is a concrete workflow that needs them.
 - [x] **SLSA / sigstore / cosign** — after release pipeline is boring; extend
   beyond current data-manifest signing into image signatures and build
   attestations
-- [ ] **Python 3.12 wheelhouse** — after py311 baseline is proven stable; useful
-  for Ubuntu 24.04/system Python compatibility, not a replacement for py311
 - [ ] **Multi-architecture support** — linux/arm64; not while x86_64 toolchain
   and release restore flow are still the primary stabilization target
 
@@ -231,8 +229,8 @@ there is a concrete workflow that needs them.
 ## Build Efficiency
 
 - Added `spt-python-runtime` intermediate base image.
-  - Python 3.11 base built from `spt-base` with `core-python` wheelhouse pre-installed.
-  - Promoted for v0.1.2 after the Python 3.11 wheelhouse artifact, lock groups, and smoke tests passed release validation.
+  - Python 3.12 base built from `spt-base` with `core-python` wheelhouse pre-installed.
+  - Promoted for v0.1.2, then on Python 3.11, after the wheelhouse artifact, lock groups, and smoke tests passed release validation.
   - Tool images that need Python inherit from it rather than rebuilding from scratch.
   - Reduces build time and total image layer duplication.
 - Completed build-efficiency quick wins are tracked in Tier 1 only: parallel builds, auto-detected build job count, BuildKit cache mounts, `make help`, image size tracking, pigz compression, and gzip bundle output.
@@ -258,14 +256,11 @@ there is a concrete workflow that needs them.
 
 ## Python Wheelhouse
 
-- Add Python 3.12 wheelhouse variant (`spt-python-wheelhouse-py312`).
-  - Ubuntu 24.04 system Python; complement to the existing py311 wheelhouse.
-  - py311 remains the explicit dependency contract; py312 is convenience for scripts targeting system Python.
 - Add internal PyPI seeding automation.
   - `make python-wheelhouse-seed-pypi` — extracts wheels from image and runs `twine upload` against configured internal PyPI.
   - Parameterize: `INTERNAL_PYPI_URL`, `INTERNAL_PYPI_USER`, `INTERNAL_PYPI_PASS`.
 - Add incremental wheel update workflow.
-  - Re-run only groups where `.in` file has changed since last lock compilation.
+  - Download only the groups whose lock changed since the last fetch.
   - Avoids full re-download of all groups on minor version bumps.
 - Track which tool images use which wheelhouse groups.
   - Document in a matrix; prevents silent breakage when a group is updated.
