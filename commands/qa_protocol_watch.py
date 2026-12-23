@@ -33,7 +33,7 @@ SETTLE_SECONDS = 0.5
 END_AFTER_LISTENER_SECONDS = 5.0
 END_AFTER_REFUSAL_SECONDS = 1.0
 # The listener of a crashed server can outlive its connection by some ms, while a thread of it still waits in accept().
-# How long to look for that after a case without an answer, and how much of this a job may spend on targets that live.
+# How long to look for that after a case without an answer, and how much of this may be spent on one target that lives.
 LISTENER_GONE_SECONDS, LISTENER_GONE_BUDGET = 0.02, 2.0
 NO_CONNECT_SECONDS = 10.0
 SILENT_CASES = 10

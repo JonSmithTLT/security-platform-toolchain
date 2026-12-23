@@ -339,6 +339,8 @@ class Runner:
     def __init__(self, args: argparse.Namespace, fuzzer: argparse.Namespace, fuzzer_words: list[str]) -> None:
         self.args, self.fuzzer, self.words = args, fuzzer, fuzzer_words
         self.artifacts = args.artifacts_dir.resolve()
+        # Before the campaign's script can make a symlink there.
+        self.beats = args.heartbeat_file and args.heartbeat_file.parent.resolve() / args.heartbeat_file.name
         self.private = self.artifacts.with_name(self.artifacts.name + ".target")
         self.dir = self.private / handshake.RUNNER_DIR
         self.token = secrets.token_hex(4)
@@ -525,7 +527,8 @@ class Runner:
             before = after = self._look()
             if before["Running"] and why == "session_ended":
                 seconds = self.args.target_stop_seconds
-                docker("stop", "-t", str(seconds), self.ids["target"], limit=seconds + QUICK_SECONDS)
+                with contextlib.suppress(EngineError):  # it is killed below, and what it said so far is kept
+                    docker("stop", "-t", str(seconds), self.ids["target"], limit=seconds + QUICK_SECONDS)
                 after = self._look()
             # After a stop these are normal; anything else is a crash on the way out. The engine's mark for "out of memory"
             # stays when only a child was killed, so it counts when it is new.
@@ -697,7 +700,10 @@ class Runner:
         if "fuzzer" in self.waits:
             message += (f". Times that the target container ended by itself: {deaths}. No finding is reported here"
                         + ("; a job with --resume reports what this one found" if self.args.state_dir is not None else ""))
-        qa_tools.HeartbeatWriter(self.args.heartbeat_file, {
+        beats = self.beats
+        if beats is not None and any(path.is_symlink() for path in beats.parents if path.is_relative_to(self.artifacts)):
+            beats = None  # as below: the link can lead anywhere. The file itself is checked where it is opened.
+        qa_tools.HeartbeatWriter(beats, {
             "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
         }).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
         results = self.artifacts / "results/protocol-fuzzing"

@@ -744,6 +744,24 @@ os.kill(os.getpid(), 9)
     assert json.loads((tmp_path / "hb").read_text().splitlines()[-1])["error_code"] == "FUZZER_DIED" and bench.left() == []
 
 
+def test_the_heartbeat_does_not_go_through_a_symlink_in_the_jobs_directory(bench, tmp_path):
+    (tmp_path / "users").mkdir()
+    play = f'''
+ask("reset", "first_start")
+(OUT / "logs").symlink_to({str(tmp_path / "users")!r})
+os.kill(os.getpid(), 9)
+'''
+    assert bench.run(play, "--heartbeat-file", str(bench.out / "logs/hb")) == 1
+    assert list((tmp_path / "users").iterdir()) == [] and bench.report()["error_code"] == "FUZZER_DIED"
+
+
+def test_a_stop_that_fails_loses_no_output_and_no_end(bench, capfd):
+    bench.save(fail={"stop": [1, "the engine is busy"]})
+    assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 0
+    assert bench.left() == [] and [event["event"] for event in bench.events()] == ["start", "end"]
+    assert (bench.out / "target/log-000001.txt").read_text() == "output\n" and "are left" not in capfd.readouterr().err
+
+
 def test_a_target_that_outlives_the_fuzzers_report_is_not_forgotten(bench, capfd):
     assert bench.run('ask("reset", "first_start")\nreport()\n') == 0
     assert bench.left() == [] and str(bench.private) in capfd.readouterr().err
