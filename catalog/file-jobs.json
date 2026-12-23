@@ -45,7 +45,7 @@
       ]
     },
     "documents": {
-      "version": 3,
+      "version": 4,
       "title": "Export text, build a local index or reopen a cited result",
       "requires": {
         "job-output": 3
