@@ -86,7 +86,8 @@ rc=0
 [[ $rc == 1 && ! -e "$work/check/reading" && $(stat -c %a "$work/check/attempt.json") == 600 ]]
 jq -es '. == [{"status":"error","result":null,"error":{"code":"CONFIG_INVALID"}}]' "$work/failure.json"
 jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].result.build_sha256
-    and .[0].publication == "not_attempted" and .[0].events[0].kind == "configuration_invalid"' \
+    and .[0].publication == "not_attempted" and .[0].events[0].kind == "configuration_invalid"
+    and .[0].asked_again == 0 and .[0].cut_lists == 0' \
     "$work/check/attempt.json" "$work/doctor.json"
 
 mkdir "$work/input"
@@ -117,7 +118,8 @@ JAVA
 probe_sha=$(sha256sum "$work/scripts/BenignProbe.java" | awk '{print $1}')
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/analyze:/artifacts:rw,Z" \
     "$image" analyze /sample/temperature --output /artifacts > "$work/analyze.json"
-jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"' \
+jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"
+    and .result.program.analysis_timed_out == false' \
     "$work/analyze.json"
 for artifact in raw/analyzeHeadless.log normalized/ghidra-export.json reports/ghidra-export-summary.md \
     tool-result.json job-report.json artifact-manifest.json; do

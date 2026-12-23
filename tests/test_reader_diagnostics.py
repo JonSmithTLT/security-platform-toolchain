@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from commands.ghidra_reader import config, diagnostics, service, snapshot, transport
+from commands.ghidra_reader import checkpoint, config, diagnostics, rebatch, saved, service, snapshot, transport
 from commands.ghidra_reader.session import Reader
 from test_reader_checkpoint import events, mock_session, request
 from test_reader_checkpoint import site as site
@@ -367,6 +367,133 @@ def test_report_validated_before_connection(tmp_path, site, monkeypatch, invalid
     if invalid == "existing":
         assert args.diagnostics.read_text() == MARKER
     assert not (tmp_path / "other").exists()
+
+
+class Cutting:
+    """Upstream cuts every find_functions reply above a row limit."""
+
+    def __init__(self, above):
+        self.above = above
+        self.limits = []
+
+    async def call_tool(self, method, arguments):
+        offset, limit = arguments["offset"], arguments["limit"]
+        self.limits.append(limit)
+        rows = [dict(name=f"station_{i}", address=f"{i + 1:08x}", is_thunk=False, is_external=False)
+                for i in range(offset, min(45, offset + limit))]
+        body = dict(program="Indoor", offset=offset, limit=limit, total=45, count=len(rows), functions=rows)
+        return envelope({**body, "truncated": True} if limit > self.above else body)
+
+
+class Journal:
+    def __init__(self):
+        self.stages = []
+
+    def note(self, method):
+        pass
+
+    def event(self, stage, **fields):
+        self.stages.append(stage)
+
+
+def split_read(args, client, then=None):
+    """Read one page of 20 through the splitter while a report and a journal are recording."""
+    journal = Journal()
+    token = checkpoint.current.set(journal)
+    try:
+        with diagnostics.recording(args.diagnostics, None, service.error_code) as report:
+            page = asyncio.run(rebatch.Smaller(transport.Upstream(client, None)).call(
+                "find_functions", program="/Indoor", offset=0, limit=20, sort_by="address"))
+            if then is not None:
+                then(report)
+    finally:
+        checkpoint.current.reset(token)
+    return page, journal.stages
+
+
+def test_a_reply_asked_again_is_not_a_failure_and_keeps_the_real_cause(tmp_path, site):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    client = Cutting(above=5)
+
+    def fail_publication(report):
+        report.publication = "unconfirmed"
+        raise OSError(MARKER)
+
+    with pytest.raises(OSError):
+        split_read(args, client, fail_publication)
+    assert client.limits == [20, 10, 5, 5, 10, 5, 5]
+    data = read(args)
+    # The three cut replies were asked again. The storage failure is the cause.
+    assert data["asked_again"] == 3
+    assert [(e["phase"], e["layer"], e["kind"]) for e in data["events"]] == [("publication", "storage", "io_error")]
+    assert data["terminal_code"] == "SESSION_FAILED" and data["publication"] == "unconfirmed"
+
+
+def test_a_successful_split_read_leaves_no_failure_behind(tmp_path, site):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    page, stages = split_read(args, Cutting(above=5))
+    assert page["count"] == 20 and len(page["functions"]) == 20
+    assert "call_failed" not in stages
+    data = read(args)
+    assert data["events"] == [] and data["asked_again"] == 3 and data["terminal_code"] is None
+
+
+def test_a_piece_that_cannot_be_split_is_the_recorded_failure(tmp_path, site):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    client = Cutting(above=0)
+    with pytest.raises(ValueError):
+        split_read(args, client)
+    assert client.limits == [20, 10, 5, 2, 1]
+    data = read(args)
+    assert data["asked_again"] == 4
+    event, = data["events"]
+    assert (event["layer"], event["kind"], event["operation"]) == ("decode", "upstream_truncated", "find_functions")
+    assert (event["offset"], event["limit"], event["request_state"]) == (0, 1, "answered")
+
+
+class CutRepositories:
+    """Upstream cuts the repository list short."""
+
+    def __init__(self, names):
+        self.names = names
+
+    async def call_tool(self, method, arguments):
+        assert method == "server_repositories"
+        return envelope({"repositories": self.names, "count": 99, "truncated": True})
+
+
+def test_a_cut_list_the_reader_can_use_is_not_a_failure(tmp_path, site):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    journal = Journal()
+    token = checkpoint.current.set(journal)
+    try:
+        with pytest.raises(OSError), diagnostics.recording(args.diagnostics, None, service.error_code) as report:
+            # The selected repository is in the part of the list that came back.
+            client = rebatch.Smaller(transport.Upstream(CutRepositories(["Weather"]), None))
+            with diagnostics.validating():
+                asyncio.run(saved.visible(client, "Weather"))
+            report.publication = "unconfirmed"
+            raise OSError(MARKER)
+    finally:
+        checkpoint.current.reset(token)
+    assert "call_failed" not in journal.stages
+    data = read(args)
+    assert data["cut_lists"] == 1 and data["asked_again"] == 0
+    assert [(e["phase"], e["layer"], e["kind"]) for e in data["events"]] == [("publication", "storage", "io_error")]
+
+
+def test_a_cut_list_that_fails_the_read_keeps_its_decode_detail(tmp_path, site, monkeypatch, capfd):
+    args = request(tmp_path, diagnostics=tmp_path / "attempt.json")
+    mock_session(monkeypatch, Reader(transport.Upstream(CutRepositories([]), site), site.id))
+    with pytest.raises(config.ReaderError, match="^INCONSISTENT_RESULT$"):
+        service.execute(tmp_path, args)
+    progress = events(capfd)
+    assert progress[-1]["code"] == "INCONSISTENT_RESULT"
+    data = read(args)
+    assert data["terminal_code"] == "INCONSISTENT_RESULT" and data["cut_lists"] == 1
+    event, = data["events"]
+    assert (event["layer"], event["kind"], event["operation"]) == ("decode", "upstream_truncated", "server_repositories")
+    assert event["request_state"] == "answered" and not args.output.exists()
 
 
 def test_abrupt_exit_and_grouped_failure_are_bounded(tmp_path, site, monkeypatch):

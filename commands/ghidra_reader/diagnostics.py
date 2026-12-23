@@ -14,7 +14,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
-from . import runtime, wire
+from . import rebatch, runtime, wire
 from .config import ReaderError
 
 
@@ -104,11 +104,20 @@ def _decode_kind(exc):
     # name, upstream text, payload or request parameters belong in the report.
     if isinstance(exc, wire.ProtocolError):
         if exc.reason in ("provider_timeout", "provider_status", "mcp_tool_error", "invalid_envelope",
-                          "invalid_response", "nested_marker"):
+                          "invalid_response", "nested_marker", "upstream_truncated"):
             return exc.reason
-        return {"UPSTREAM_ERROR": "provider_error", "INVALID_JSON": "invalid_json"}.get(
-            str(exc), "invalid_response")
+        return {"UPSTREAM_ERROR": "provider_error", "INVALID_JSON": "invalid_json",
+                "RESPONSE_TOO_LARGE": "response_too_large"}.get(str(exc), "invalid_response")
     return _kind(exc)
+
+
+def reason(exc):
+    """Return a fixed sub-code for a reply. Never text taken from the exception."""
+    if isinstance(exc, (wire.ProtocolError, TimeoutError, ConnectionError, OSError)):
+        return _decode_kind(exc)
+    if isinstance(exc, (ValueError, KeyError, IndexError, TypeError, AttributeError, ReaderError)):
+        return "validation_failed"
+    return "unexpected_exception"
 
 
 class Attempt:
@@ -116,13 +125,19 @@ class Attempt:
         self.started = time.monotonic()
         self.ids = dict(operation_id=operation_id or secrets.token_hex(16), attempt_id=secrets.token_hex(16),
                         started_utc=datetime.now(timezone.utc).isoformat())
+        # asked_again counts replies cut short or over the size limit that the
+        # reader asked again in smaller pieces. cut_lists counts repository or
+        # folder lists that upstream cut short. Neither is a failure event by
+        # itself: a cut list becomes one only if the reader then fails on it.
         self.state = dict(phase="startup", last_success="started", active=None,
-                          verified=0, total=None, events=[], omitted=0)
+                          verified=0, total=None, events=[], omitted=0, asked_again=0, cut_lists=0)
         self.calls = 0
         self.decoded = None
         self.publication = "not_attempted"
         self.stop = None
         self.handled = deque(maxlen=MAX_EVENTS)
+        # Decode events for cut lists in use. Recorded only if that same error fails the read.
+        self.kept = deque(maxlen=MAX_EVENTS)
         # The forked worker is the only writer. Swap slots after a complete
         # update, so a killed or blocked worker cannot strand the supervisor.
         self.slots = mmap.mmap(-1, 1 + 2 * MAX_BYTES)
@@ -164,6 +179,13 @@ class Attempt:
 
     def failure(self, exc, layer, kind=None, timeout_ms=None, *, decoded=None):
         if any(exc is saved for saved in self.handled):
+            return
+        kept = next((event for saved, event in self.kept if saved is exc), None)
+        if kept is not None:
+            # A cut list the reader could not use after all. Keep its decode detail.
+            self.handled.append(exc)
+            self._append(kept)
+            self.update()
             return
         if isinstance(exc, BaseExceptionGroup):
             for error in exc.exceptions:
@@ -223,7 +245,14 @@ class Attempt:
             try:
                 value = wire.decode_result(result)
             except BaseException as exc:
-                self.failure(exc, "decode", _decode_kind(exc))
+                if rebatch.will_split(exc):
+                    # Asked again in smaller pieces. A piece that still fails is recorded then.
+                    self.update(asked_again=self.state["asked_again"] + 1)
+                elif rebatch.will_keep(exc):
+                    self.kept.append((exc, self._event(self.state, "decode", _decode_kind(exc))))
+                    self.update(cut_lists=self.state["cut_lists"] + 1)
+                else:
+                    self.failure(exc, "decode", _decode_kind(exc))
                 raise
             self.decoded = dict(active, decoded_ms=_ms(self.started))
             return value
@@ -272,7 +301,8 @@ class Attempt:
         _write(path, dict(schema=SCHEMA, component="ghidra-reader", route="export", build_sha256=build, **self.ids,
                           terminal_code=code,
                           publication=self.publication, elapsed_ms=_ms(self.started),
-                          **{k: self.state[k] for k in ("last_success", "verified", "total", "events", "omitted")}))
+                          **{k: self.state[k] for k in ("last_success", "verified", "total", "events", "omitted",
+                                                        "asked_again", "cut_lists")}))
 
 
 @contextmanager

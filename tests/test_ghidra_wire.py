@@ -1,5 +1,6 @@
 """Exercise the protocol boundary using synthetic metadata and no running server."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,33 @@ def test_one_logical_object():
 def test_invalid_or_conflicting_content(response):
     with pytest.raises(wire.ProtocolError):
         wire.decode_result(response)
+
+
+@pytest.mark.parametrize("marks,code,reason", [
+    ({"truncated": True}, "TRUNCATED_RESULT", "upstream_truncated"),
+    ({"truncation": {"omitted": 2}}, "TRUNCATED_RESULT", "upstream_truncated"),
+    ({"status": " Partial "}, "UPSTREAM_ERROR", "provider_status"),
+    ({"status": "incomplete", "truncated": True}, "UPSTREAM_ERROR", "provider_status"),
+])
+def test_top_level_cut_keeps_its_code_and_hands_back_the_rest(marks, code, reason):
+    body = {"rows": [{"name": "alpha"}], "count": 1}
+    text = json.dumps({**body, **marks})
+    for response in (result({**body, **marks}), result(None, text), result({**body, **marks}, text)):
+        with pytest.raises(wire.ProtocolError) as exc:
+            wire.decode_result(response)
+        assert (str(exc.value), exc.value.reason) == (code, reason)
+        assert exc.value.cut and exc.value.value == body
+
+
+@pytest.mark.parametrize("response", [
+    result({"truncated": True, "error": "x"}), result({"truncated": True, "rows": [{"truncated": True}]}),
+    result({"status": "partial", "isError": True}), result({"rows": [{"truncated": True}]}),
+    result({"status": "error"}), result({"truncated": True}, '{"truncated":true,"x":1}'),
+])
+def test_other_marks_win_over_a_cut(response):
+    with pytest.raises(wire.ProtocolError) as exc:
+        wire.decode_result(response)
+    assert not exc.value.cut
 
 
 def test_tool_failure_wins_without_echoing_diagnostics():

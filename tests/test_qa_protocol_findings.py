@@ -424,6 +424,18 @@ def test_the_unreachable_finding_names_the_last_case_that_sent_data():
         assert other["partial_fingerprints"] == finding["partial_fingerprints"]
 
 
+def test_the_unreachable_finding_says_where_the_records_are():
+    evidence = {"segment": 2, "records": [5, 9], "file": "raw/segments/cases.spr"}
+    finding = qpf.unreachable_finding("kv", "127.0.0.1:9100", 5, {"index": 1, "name": "x", "evidence": evidence})
+    assert finding["evidence"] is evidence is finding["last_case"]["evidence"]
+    assert "are in raw/segments/cases.spr (segment 2, records 5 to 9)." in finding["message"]
+    assert "ended (5 failed connects)" in finding["message"] and "x; an earlier" in finding["message"]
+    missing = {**evidence, "file": "", "file_omitted": "no_space"}
+    finding = qpf.unreachable_finding("kv", "", 5, {"index": 1, "name": "x", "evidence": missing}, earlier_job=True)
+    assert "could not connect to the target when that job ended (5 or more failed connects)" in finding["message"]
+    assert "are not in this job's artifacts (no_space)" in finding["message"] and "That job's raw/target.log" in finding["message"]
+
+
 def test_a_place_is_listed_once_when_two_cut_names_are_the_same():
     long = "set." + "f" * 300
     finding, = qpf.build_findings(_groups((1, f"set:[{long}a:0, {long}b:0]", "no reply")), "kv")
@@ -472,3 +484,49 @@ def test_the_image_holds_every_file_the_command_loads():
     assert {"commands/qa_protocol.py", "commands/qa_protocol_findings.py", "commands/qa_tools.py",
             "images/result-normalizers/result-normalizers.py"} <= copied
     assert "COPY images/result-normalizers/result-normalizers.py /opt/spt/images/result-normalizers/" in recipe
+
+
+EVIDENCE = {"segment": 1, "part": 2, "offset": 0, "records": [5, 9], "sequence_from": 1, "sequence": "complete",
+            "clean_start": "clean", "gaps": 0}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"records": [9, 5]}, {"records": [5]}, {"records": [0, 5]}, {"records": None}, {"segment": 0}, {"part": True},
+     {"offset": -1}, {"gaps": "0"}, {"sequence_from": 6}, {"sequence_from": 0}, {"sequence": "most"},
+     {"clean_start": "yes"}, {"file": None}, {"file_omitted": 1}],
+)
+def test_a_malformed_reference_to_records_is_refused(change):
+    groups = qpf.FailureGroups("kv", ("no reply",))
+    groups.add("no reply", 1, 1, "kv:[kv.key:1]", dict(EVIDENCE))
+    assert qpf.checked_groups(groups.export(), 1)["failed_checks"] == 1
+    groups.export()["groups"][0]["example_cases"][0]["evidence"].update(change)
+    with pytest.raises(ValueError, match="evidence reference"):
+        qpf.checked_groups(groups.export(), 1)
+
+
+def test_references_to_records_do_not_change_a_finding_and_restored_groups_go_on():
+    plain, referenced = (qpf.FailureGroups("kv", ("no reply",)) for _ in range(2))
+    plain.add("no reply", 1, 1, "kv:[kv.key:1]")
+    referenced.add("no reply", 1, 1, "kv:[kv.key:1]", {**EVIDENCE, "file": "raw/segments/cases.spr"})
+    (one,), (two,) = (qpf.build_findings(g.export(), "kv") for g in (plain, referenced))
+    assert (one["id"], one["partial_fingerprints"]) == (two["id"], two["partial_fingerprints"])
+    assert "evidence" not in one and "raw/segments/cases.spr (segment 1, records 5 to 9)" in two["message"]
+    later = qpf.FailureGroups("kv", ("no reply",))
+    later.restore(referenced.export(), 1, referenced.case_keys(1))
+    # The same check of the same case is not counted again; one of the next case is.
+    assert later.add("no reply", 1, 1, "kv:[kv.key:1]") is False and later.failed_checks == 1
+    assert later.add("no reply", 2, 2, "kv:[kv.key:2]") is True and later.export()["groups"][0]["occurrences"] == 2
+    assert referenced.case_keys(2) == []
+
+
+def test_a_carried_finding_names_the_database_of_the_job_that_found_it(monkeypatch):
+    monkeypatch.setattr(qpf, "MAX_FINDINGS", 1)
+    groups = _groups((1, "kv:[kv.key:1]", "no reply"), (2, "kv:[kv.value:1]", "no reply"))
+    assert groups["beyond_limit"] == 1
+    own = qpf.build_findings(groups, "kv")
+    carried = qpf.carried_findings([
+        {"job_id": "a", "reason": "killed", "failure_groups": groups, "target": "127.0.0.1:9", "target_lost": None}], "kv")
+    assert len(own) == len(carried) == 2
+    assert not any("that job's raw/" in finding["message"] for finding in own)
+    assert all("that job's raw/boofuzz-results/run-boofuzz.db" in finding["message"] for finding in carried)

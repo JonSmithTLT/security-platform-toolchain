@@ -378,6 +378,8 @@ def test_the_session_child_command_parses_back_to_the_same_values(tmp_path, monk
         "out_dir": tmp_path / "out", "index_start": 77, "max_cases": 0, "db_pass_cases": 50,
         "log_max_bytes": 123_456, "allow_non_loopback": allow_non_loopback,
         "known_failures": tmp_path / "known.json" if allow_non_loopback else None,
+        "record_plan": tmp_path / "plan.json" if allow_non_loopback else None,
+        "parent_pid": 4711 if allow_non_loopback else 0,
     }
     cmd = qa_protocol._session_child_command(**values)
     assert cmd[:4] == [sys.executable, "-I", "-B", str(Path(qa_protocol.__file__).resolve())]
@@ -388,6 +390,7 @@ def test_the_session_child_command_parses_back_to_the_same_values(tmp_path, monk
         "mode": args.mode, "out_dir": args.out, "index_start": args.index_start, "max_cases": args.max_cases,
         "db_pass_cases": args.db_pass_cases, "log_max_bytes": args.log_max_bytes,
         "allow_non_loopback": args.allow_non_loopback, "known_failures": args.known_failures,
+        "record_plan": args.record_plan, "parent_pid": args.parent_pid,
     }
     assert parsed == values
 
@@ -673,8 +676,23 @@ def test_a_job_that_ends_in_an_error_still_reports_its_failures(tmp_path, monkey
     assert result["summary"]["high"] == result["summary"]["total"] == len(rules)
     assert "secret-" not in json.dumps([result, report, beats])
     assert (beats[-1]["state"], beats[-1]["test_case_count"], beats[-1]["failure_count"]) == ("error", cases, failures)
-    # No SARIF, no record and no state: the job is not a completed one, and a resume repeats its cases.
-    assert sarif is None and camp == {} and list(state.iterdir()) == []
+    # No SARIF and no record: the job is not a completed one. Its progress is kept, and the next job that ends
+    # well reports its failures again, because no SARIF file has them.
+    assert sarif is None and camp == {}
+    saved = json.loads((state / "protocol-state.json").read_text(encoding="utf-8"))
+    assert (saved["last_stop_reason"], saved["last_case_index"], saved["run_count"]) == ("error", cases, 0)
+    fake_child.behavior = "clean"
+    rc, report, camp, _beats = _run(tmp_path, monkeypatch, ["--state-dir", str(state), "--resume"], script_text=DB_SCRIPT)
+    later, sarif = _results(tmp_path, 1)
+    assert rc == 0 and fake_child.calls[1]["index_start"] == cases + 1 and "earlier job(s)" in report["message"]
+    assert [f["id"] for f in later["findings"]] == [f"{f['id']}-from-failed-job" for f in result["findings"]]
+    assert [f["partial_fingerprints"] for f in later["findings"]] == [f["partial_fingerprints"] for f in result["findings"]]
+    assert [r["properties"]["carried_from"] for r in sarif["runs"][0]["results"]] == [
+        {"job_id": "unit-proto-0", "reason": "error"}] * len(rules)
+    assert camp["failure_count"] == 0 and camp["finding_count"] == len(rules)
+    assert [(c["job_id"], c["failure_count"], c["finding_count"]) for c in camp["carried_over"]] == [
+        ("unit-proto-0", failures, len(rules))]
+    assert "secret-" not in json.dumps([later, sarif, camp, report, saved])
 
 
 def test_failures_that_cannot_be_read_do_not_hide_the_error(tmp_path, monkeypatch, fake_child):
@@ -683,7 +701,7 @@ def test_failures_that_cannot_be_read_do_not_hide_the_error(tmp_path, monkeypatc
     result, _sarif = _results(tmp_path)
     assert rc == 1 and report["error_code"] == beats[-1]["error_code"] == "BOOFUZZ_ERROR" and result["findings"] == []
     assert report["message"].startswith("boofuzz stopped: IndexError; failures found before this error could not be read")
-    assert "campaign-summary.json: no failure groups; run-boofuzz.db: not written" in report["message"]
+    assert "campaign-summary.json: no failure groups; no case in the records or run-boofuzz.db" in report["message"]
 
 
 def test_a_script_error_before_any_case_has_no_finding_and_a_plain_message(tmp_path, monkeypatch, fake_child):
@@ -731,8 +749,9 @@ def test_a_state_from_before_known_failures_is_accepted(tmp_path, monkeypatch, f
     flags = ["--state-dir", str(state), "--resume"]
     assert _run(tmp_path, monkeypatch, flags)[0] == 0
     path = state / "protocol-state.json"
-    old = json.loads(path.read_text(encoding="utf-8"))
-    del old["known_failures"], old["known_failures_dropped"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    old = {name: saved[name] for name in ("schema_version", "protocol", "mode", "script_sha256", "last_case_index",
+                                          "run_count", "last_job_id", "last_stop_reason", "exhausted", "updated_at")}
     path.write_text(json.dumps(old), encoding="utf-8")
     assert _run(tmp_path, monkeypatch, flags)[0] == 0 and fake_child.calls[1]["known_failures"] is None
 
@@ -741,11 +760,20 @@ def test_an_error_after_the_campaign_keeps_the_findings_but_leaves_no_sarif(tmp_
     def _full_disk(_findings):
         raise OSError("no space left")
 
-    monkeypatch.setattr(qa_protocol, "_findings_markdown", _full_disk)
-    rc, report, _camp, _beats = _run(tmp_path, monkeypatch, [])
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    with monkeypatch.context() as patch:
+        patch.setattr(qa_protocol, "_findings_markdown", _full_disk)
+        rc, report, _camp, _beats = _run(tmp_path, monkeypatch, flags)
     result, sarif = _results(tmp_path)
     assert rc == 1 and report["status"] == result["status"] == "error" and sarif is None
     assert result["summary"]["total"] == len(result["findings"]) == 1
+    # The next job reports it in its SARIF file, as found by a job that failed, not by one that was killed.
+    fake_child.behavior = "clean"
+    assert _run(tmp_path, monkeypatch, flags)[0] == 0
+    finding, = _results(tmp_path, 1)[0]["findings"]
+    assert finding["carried_from"] == {"job_id": "unit-proto-0", "reason": "error"}
 
 
 def test_a_missing_sarif_writer_stops_the_job_before_the_campaign(tmp_path, monkeypatch, fake_child):
@@ -855,6 +883,31 @@ def test_a_used_artifacts_dir_still_ends_with_an_error_heartbeat(tmp_path, monke
     beats = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()]
     assert rc == 1 and len(beats) == 1
     assert beats[0]["state"] == "error" and "ARTIFACTS_DIR" in beats[0]["message"]
+
+
+def test_an_error_before_the_job_log_opens_is_the_one_that_is_shown(tmp_path, monkeypatch, fake_child, capsys):
+    real = Path.open
+
+    def _open(self, *args, **kwargs):
+        if self.name == "protocol-fuzzing.log":
+            raise OSError(28, "No space left on device")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _open)
+    monkeypatch.setenv("JOB_ID", "unit-proto-full")
+    art = tmp_path / "art"
+    art.mkdir()
+    assert qa_protocol.main(["run", "--artifacts-dir", str(art), "--builtin-benign"]) == 1
+    assert "No space left on device" in capsys.readouterr().err
+
+
+def test_a_new_patch_level_of_python_does_not_refuse_a_resume(tmp_path, monkeypatch, fake_child):
+    state = tmp_path / "state"
+    state.mkdir()
+    flags = ["--state-dir", str(state), "--resume"]
+    for version, rc in ((("3", "11", "4"), 0), (("3", "11", "9"), 0), (("3", "12", "0"), 1)):
+        monkeypatch.setattr(qa_protocol.platform, "python_version_tuple", lambda version=version: version)
+        assert _run(tmp_path, monkeypatch, flags)[0] == rc
 
 
 def test_an_unexpected_error_still_ends_with_an_error_heartbeat(tmp_path, monkeypatch, fake_child):
