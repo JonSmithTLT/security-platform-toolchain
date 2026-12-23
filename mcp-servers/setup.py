@@ -20,7 +20,7 @@ IMAGE = "registry.internal/security-platform/spt-search:latest"
 SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-search": ("SPT_SEARCH_PORT", 8803)}
 TARGET = "/projects"
 # Folders the image needs. A projects folder under one of them is mounted at TARGET.
-SYSTEM = ("artifacts", "bin", "dev", "etc", "lib", "lib64", "opt", "proc", "run", "sbin", "sys", "tmp", "usr", "var")
+SYSTEM = ("artifacts", "bin", "dev", "documents", "etc", "exports", "index", "lib", "lib64", "opt", "proc", "run", "sbin", "sys", "tmp", "usr", "var")
 # The first line in each Codex table that this script writes, so that it never changes a table of yours.
 MARK = "# SPT's setup.py wrote this table and updates url and http_headers."
 TIMEOUT = 120
@@ -54,15 +54,15 @@ def projects_folder(value):
     return folder
 
 
-def exports_folder(value):
-    """The folder for finished Ghidra exports. The default one is made when it is missing, a mistyped one is not."""
-    folder = Path(value or Path.home() / "spt-exports").expanduser().resolve()
+def own_folder(value, name):
+    """The folder for exports or documents. The default one is made when it is missing, a mistyped one is not."""
+    folder = Path(value or Path.home() / f"spt-{name}").expanduser().resolve()
     if value is None:
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
         raise Failure(f"There is no folder {folder}.")
     if any(character in str(folder) for character in "\n\r'"):
-        raise Failure("The path of the exports folder cannot contain a quote or a line break.")
+        raise Failure(f"The path of the {name} folder cannot contain a quote or a line break.")
     return folder
 
 
@@ -87,7 +87,7 @@ def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
     uid, gid = owner()
-    exports = exports_folder(args.exports)
+    exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Docker would make a missing folder as root.
@@ -104,7 +104,7 @@ def configure(home, args):
         "SPT_TOKEN_ID": hashlib.sha256(token.encode()).hexdigest()[:16],
         "SPT_PROJECTS": folder, "SPT_PROJECTS_TARGET": target(folder), "SPT_UID": uid, "SPT_GID": gid,
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
-        "SPT_EXPORTS": exports, "SPT_SEARCH_PORT": args.search_port}
+        "SPT_EXPORTS": exports, "SPT_DOCUMENTS": documents, "SPT_SEARCH_PORT": args.search_port}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
@@ -285,6 +285,8 @@ def main(argv=None):
                         "every committed file in all of them, including old commits")
     parser.add_argument("--exports", help="folder for finished Ghidra exports, which spt-search indexes by itself; "
                         "default: ~/spt-exports, which is made if needed")
+    parser.add_argument("--documents", help="folder with text documents, which spt-search indexes by itself; "
+                        "default: ~/spt-documents, which is made if needed")
     parser.add_argument("--image", default=IMAGE, help="default: %(default)s")
     parser.add_argument("--source-port", type=int, default=SERVERS["spt-source"][1], help="default: %(default)s")
     parser.add_argument("--search-port", type=int, default=SERVERS["spt-search"][1], help="default: %(default)s")

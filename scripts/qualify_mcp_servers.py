@@ -134,16 +134,17 @@ def main():
     if os.getuid() == 0:
         raise SystemExit("Run as a normal user.")
     work = Path(tempfile.mkdtemp(prefix="spt-mcp-check-", dir=Path.home()))
-    home, projects, exports = work / "settings", work / "projects", work / "exports"
+    home, projects, exports, documents = (work / name for name in ("settings", "projects", "exports", "documents"))
     compose = ["docker", "compose", "--project-directory", str(home)]
     try:
         projects.mkdir()
         exports.mkdir()
+        documents.mkdir()
         _, commit = source_sample.history(projects)
         (projects / "original").rename(projects / "meter")
         run(sys.executable, str(ROOT / "mcp-servers/setup.py"), "--projects", str(projects), "--image", args.image,
             "--home", str(home), "--source-port", str(args.port), "--search-port", str(args.port + 2),
-            "--exports", str(exports), "--no-clients")
+            "--exports", str(exports), "--documents", str(documents), "--no-clients")
         print("PASS setup: the servers are up and healthy")
         token = (home / "token").read_text().strip()
         # The export arrives while the server runs, as a new one will.
@@ -151,7 +152,7 @@ def main():
         address = f"http://127.0.0.1:{args.port + 2}"
         end = time.monotonic() + 60
         while not httpx.post(address + "/v1/status", json={}, headers={"Authorization": f"Bearer {token}"},
-                             trust_env=False).json()["result"]["programs"]:
+                             trust_env=False).json()["result"]["collections"]:
             assert time.monotonic() < end, "the export was not indexed"
             time.sleep(1)
         print("PASS index: a new export is searchable without a command")

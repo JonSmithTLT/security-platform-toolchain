@@ -1,0 +1,407 @@
+"""Find what a record connects to in the other collections, how sure that is, and why.
+
+Links are worked out when they are asked for, from the names in the index and
+from one table of terms: the strings, numbers and calls of code, and the names,
+addresses and quotes in documents. So a link never outlives what it rests on.
+
+strong    Two independent things agree, such as the name and a string.
+likely    One thing says so, and nothing else fits as well.
+possible  Other records fit as well, or something speaks against it.
+"""
+
+import hashlib
+import json
+import math
+import re
+import zlib
+
+
+CERTAINTY = ("strong", "likely", "possible")
+PROGRAM = ("function", "data_type", "string", "global")
+# What Ghidra calls a thing whose name it does not know.
+DEFAULT = re.compile(r"(?:thunk_)?(?:FUN|SUB|LAB|DAT|PTR|UNK|EXT|BYTE|switchD|caseD)_[\w]*[0-9a-f]{4,}\w*|entry|_?DT_\w+")
+# The compiler's copies of a function keep its name and add this.
+COPY = re.compile(r"(?:\.(?:constprop|isra|part|cold|lto_priv|localalias|llvm|clone)(?:\.\d+)*)+$|\.\d+$")
+IDENTIFIER = re.compile(r"[A-Za-z_]\w{2,}")
+# A word like this in a text is a name from code: it has an underscore, a digit or a capital inside.
+CODELIKE = re.compile(r"[A-Za-z]\w*(?:_\w|[a-z0-9][A-Z]|\d)\w*|_\w+")
+MARKED = re.compile(r"`+([^`\n]+)`+|\b([A-Za-z_]\w*)\s?\(\)|\b([A-Za-z_]\w{2,})\([^\s()]")
+QUOTED = re.compile(r"`+([^`\n]{8,})`+|\"([^\"\n]{8,})\"|“([^”\n]{8,})”")
+ADDRESS = re.compile(r"\b0x([0-9a-fA-F]{5,16})\b")
+MAX_TERMS = 4_000
+MIN_STRING = 4
+# A term that so many records of one collection share says nothing.
+COMMON = 30
+MAX_LINKS = 500
+MAX_FOLLOWED = 300
+# Weight of shared rare terms that a function without a name needs.
+ENOUGH = 9.0
+AHEAD = 1.6
+
+
+def key(role, value):
+    return int.from_bytes(hashlib.blake2b(f"{role}:{value}".encode("utf-8", "replace"), digest_size=8).digest(), "big", signed=True)
+
+
+def plain(name):
+    """The name as the source has it."""
+    return COPY.sub("", name or "")
+
+
+def named(name):
+    return bool(name) and not DEFAULT.fullmatch(name)
+
+
+def _string(value):
+    return " ".join(value.split())
+
+
+def facts(record):
+    """The strings, numbers, calls, mentioned names and addresses of a record, each as {(role, value)}."""
+    found = set()
+    if record["status"] != "complete":
+        return found
+    kind = record["kind"]
+    if kind == "function":
+        found |= {("string", _string(row["value"])) for row in record["strings"] if row["value"]}
+        found |= {("number", value) for row in record["constants"] for value in (int(row["hex"], 16), abs(row["signed"]))}
+        found |= {("call", plain(row["name"])) for row in (*record["callees"], *record.get("imported_calls", ()))
+                  if named(row["name"])}
+    elif kind == "string":
+        found.add(("string", _string(record["value"] or "")))
+    elif kind == "document":
+        text = "\n".join(record["text"])
+        found |= {("mention", word) for word in CODELIKE.findall(text)}
+        for groups in MARKED.findall(text):
+            found |= {("mention", word) for word in IDENTIFIER.findall(" ".join(groups))}
+        for groups in QUOTED.findall(text):
+            found.add(("string", _string("".join(groups))))
+        found |= {("address", value.lower().zfill(16)) for value in ADDRESS.findall(text)}
+    elif kind.startswith("source_"):
+        found |= {("string", _string(value)) for value in record.get("strings", ())}
+        found |= {("number", value) for value in record.get("numbers", ())}
+        found |= {("call", name) for name in record.get("calls", ())}
+    return {(role, value) for role, value in found
+            if (role != "string" or len(value) >= MIN_STRING) and (role != "number" or value > 255)}
+
+
+def terms(record):
+    """The numbers that stand for the facts in the index."""
+    return sorted(key(role, value) for role, value in facts(record))[:MAX_TERMS]
+
+
+class Links:
+    """Answers for one state of the index. Keep it only as long as one transaction."""
+
+    def __init__(self, db, load):
+        self._db, self._load = db, load
+        self._records, self._facts, self._matches, self._shares = {}, {}, {}, {}
+        self._programs = {number: (name, type_, json.loads(details)) for number, name, type_, details in db.execute(
+            "SELECT id, name, type, details FROM program")}
+
+    # --- Reading ---
+
+    def record(self, number):
+        if number not in self._records:
+            program, digest, body = self._db.execute("SELECT program, digest, body FROM record WHERE id = ?", (number,)).fetchone()
+            self._records[number] = program, digest, self._load(zlib.decompress(body))
+        return self._records[number]
+
+    def _known(self, number):
+        if number not in self._facts:
+            self._facts[number] = facts(self.record(number)[2])
+        return self._facts[number]
+
+    def _collections(self, *types):
+        return [number for number, (_, type_, _) in self._programs.items() if type_ in types]
+
+    def _by_name(self, name, kinds, program=None, copies=False):
+        """Records with exactly this name. The index knows it in small letters."""
+        where, values = "", []
+        if program is not None:
+            where, values = " AND program = ?", [program]
+        rows = self._db.execute(
+            f"SELECT id, name FROM record WHERE folded = ? AND kind IN ({', '.join('?' * len(kinds))}){where} LIMIT 200",
+            (name.lower(), *kinds, *values)).fetchall()
+        if copies:
+            rows += self._db.execute(
+                f"SELECT id, name FROM record WHERE folded > ? AND folded < ? AND kind IN ({', '.join('?' * len(kinds))}){where} LIMIT 50",
+                (name.lower() + ".", name.lower() + "/", *kinds, *values)).fetchall()
+        return [number for number, found in rows if plain(found) == name]
+
+    def _sharing(self, role, value, kinds, program=None):
+        """Records that hold this fact, or None if it is too common to say anything."""
+        where, values = "", []
+        if program is not None:
+            where, values = " AND r.program = ?", [program]
+        rows = self._db.execute(
+            "SELECT r.id FROM term t JOIN record r ON r.id = t.record WHERE t.hash = ? "
+            f"AND r.kind IN ({', '.join('?' * len(kinds))}){where} LIMIT ?",
+            (key(role, value), *kinds, *values, COMMON + 1)).fetchall()
+        return None if len(rows) > COMMON else [number for number, in rows]
+
+    def _share(self, program, repository):
+        """How many of the named functions of a program the repository defines, from 0 to 1."""
+        if (program, repository) not in self._shares:
+            names = [plain(name) for name, in self._db.execute(
+                "SELECT name FROM record WHERE program = ? AND kind = 'function' ORDER BY digest LIMIT 400", (program,)) if named(name)]
+            hits = sum(bool(self._by_name(name, ("source_function",), repository)) for name in names)
+            self._shares[program, repository] = hits / len(names) if len(names) >= 5 else 0.0
+        return self._shares[program, repository]
+
+    # --- One pair of kinds at a time. Each gives {record: (certainty, reasons, found by)}. ---
+
+    def _common(self, one, other, role):
+        return sorted((value for kind, value in self._known(one) & self._known(other) if kind == role), key=lambda value: (-len(str(value)), str(value)))
+
+    def _agreement(self, one, other):
+        """What two functions have in common apart from the name, as reasons and as the number of kinds of things."""
+        reasons = []
+        strings, calls, numbers = (self._common(one, other, role) for role in ("string", "call", "number"))
+        if strings:
+            reasons.append(f"{len(strings)} string{'s' * (len(strings) > 1)} in common, such as {json.dumps(strings[0][:80], ensure_ascii=False)}")
+        if calls:
+            reasons.append(f"{len(calls)} call{'s' * (len(calls) > 1)} in common: {', '.join(calls[:4])}")
+        if numbers:
+            reasons.append(f"{len(numbers)} number{'s' * (len(numbers) > 1)} above 255 in common, such as {numbers[0]:#x}")
+        return reasons, 3 * len(strings) + 2 * len(numbers) + len(calls)
+
+    def _source_of(self, number, repository):
+        """The source functions that a function of a program can come from."""
+        if (number, repository) in self._matches:
+            return self._matches[number, repository]
+        record, found = self.record(number)[2], {}
+        name = plain(record["name"])
+        where = self._programs[repository][0]
+        if named(name):
+            rows = [(self._agreement(number, other), other) for other in self._by_name(name, ("source_function",), repository)]
+            rows.sort(key=lambda row: (-row[0][1], row[1]))
+            has = {role for role, _ in self._known(number)}
+            for place, ((reasons, score), other) in enumerate(rows):
+                alone = len(rows) == 1
+                first = f"same name, and {'the only' if alone else f'one of {len(rows)}'} definition{'s' * (not alone)} in {where}"
+                if alone or place == 0 and score > AHEAD * rows[1][0][1]:
+                    certainty = "strong" if score >= 2 else "likely"
+                    if not score and "string" in has and any(role == "string" for role, _ in self._known(other)):
+                        certainty, reasons = "possible", ["both have strings, but none in common"]
+                else:
+                    certainty = "possible"
+                found[other] = certainty, [first, *reasons], "name"
+        elif not record.get("is_thunk") and not record.get("is_external"):
+            found = self._by_content(number, repository)
+        self._matches[number, repository] = found
+        return found
+
+    def _by_content(self, number, repository):
+        scores, why = {}, {}
+        for role, value in self._known(number):
+            others = self._sharing(role, value, ("source_function",), repository)
+            for other in others or ():
+                weight = {"string": 6.0, "number": 3.0, "call": 2.5}[role] * (1 - math.log(len(others)) / math.log(COMMON + 2))
+                if role == "string" and len(value) < 12:
+                    weight /= 2
+                scores[other] = scores.get(other, 0) + weight
+                why.setdefault(other, set()).add(role)
+        # A long function shares more by chance, so compare with what the source has and the program does not.
+        ranked = []
+        for other, score in scores.items():
+            missing = sum(role == "string" for role, _ in self._known(other) - self._known(number))
+            ranked.append((score - min(1.5 * missing, 0.7 * score), other))
+        ranked.sort(key=lambda row: (-row[0], row[1]))
+        found = {}
+        for place, (score, other) in enumerate(ranked[:3]):
+            if score < ENOUGH / 3:
+                break
+            second = ranked[1][0] if len(ranked) > 1 else 0
+            clear = place == 0 and score >= ENOUGH and score >= AHEAD * second
+            found[other] = "likely" if clear else "possible", [
+                "the program has no name for it, so this rests on what both contain", *self._agreement(number, other)[0]], "content"
+        return found
+
+    def _programs_of(self, number):
+        """The functions of programs that a source function became."""
+        repository, _, record = self.record(number)
+        found, near = {}, {}
+        for other in self._by_name(record["name"], ("function",), copies=True):
+            near[other] = None
+        weights = {}
+        for role, value in self._known(number):
+            for program in self._collections("program"):
+                for other in self._sharing(role, value, ("function",), program) or ():
+                    weights[other] = weights.get(other, 0) + {"string": 3, "number": 1.5, "call": 1}[role]
+        for other in sorted(weights, key=lambda other: (-weights[other], other))[:12]:
+            if not named(self.record(other)[2]["name"]):
+                near[other] = None
+        for other in near:
+            match = self._source_of(other, repository).get(number)
+            if match:
+                found[other] = match
+        return found
+
+    def _type(self, number, other):
+        """How a data type of a program fits a type in source."""
+        mine = {row["name"] for part in ("members", "values") for row in self.record(number)[2].get(part) or () if row["name"]}
+        theirs = set(self.record(other)[2].get("members") or ())
+        same = mine & theirs
+        if not mine or not theirs:
+            return "likely", []
+        if not same:
+            return "possible", ["no member has the same name"]
+        reason = f"{len(same)} of {len(mine)} members have the same name"
+        return ("strong" if len(same) * 2 >= len(mine) else "likely"), [reason]
+
+    def _twins(self, number):
+        """Types and variables: the same name on the other side."""
+        program, _, record = self.record(number)
+        kind = record["kind"]
+        other_kind = {"data_type": "source_type", "source_type": "data_type", "global": "source_variable", "source_variable": "global"}[kind]
+        name, found = plain(record["name"]), {}
+        if not named(name):
+            return found
+        groups = {}
+        for other in self._by_name(name, (other_kind,)):
+            groups.setdefault(self.record(other)[0], []).append(other)
+        for place, others in groups.items():
+            for other in others:
+                ours, theirs = (number, other) if kind in PROGRAM else (other, number)
+                certainty, reasons = self._type(ours, theirs) if "type" in kind else ("likely", [])
+                source = self.record(theirs)[0]
+                siblings = len(self._by_name(name, (self.record(theirs)[2]["kind"],), source))
+                if siblings > 1 and certainty == "likely":
+                    certainty = "possible"
+                first = f"same name, and {'the only' if siblings == 1 else f'one of {siblings}'} definition{'s' * (siblings > 1)} in {self._programs[source][0]}"
+                found[other] = certainty, [first, *reasons], "name"
+        return found
+
+    def _texts(self, number, kinds):
+        """Records that hold the text of a string."""
+        found, record = {}, self.record(number)[2]
+        for role, value in self._known(number):
+            if role != "string" or record["kind"] == "document" and " " not in value:
+                continue
+            others = self._sharing("string", value, kinds)
+            for other in others or ():
+                certainty = "possible" if len(value) < 8 and len(others) > 1 else "likely" if len(others) > 1 or len(value) < 8 else "strong"
+                shown = json.dumps(value[:80], ensure_ascii=False)
+                found[other] = certainty, [f"the same text, {shown}, which {'only it has' if len(others) == 1 else f'{len(others)} records have'}"], "string"
+        return found
+
+    def _mention(self, document, number, name, alike):
+        """How sure it is that a document means this record when it uses its name."""
+        place, target = self.record(document)[0], self.record(number)[0]
+        if not CODELIKE.fullmatch(name) and not re.search(rf"\b{re.escape(name)}\s?\(", "\n".join(self.record(document)[2]["text"])):
+            return "possible", [f"the text has {name} as code, but that is also an ordinary word"]
+        reasons = [f"the text names {name}"]
+        near = place == target or self._programs[target][1] == "program" and self._programs[place][1] == "repository" and self._share(target, place) >= 0.3
+        if near:
+            reasons.append("both are in the same repository" if place == target else
+                           f"{self._programs[place][0]} defines {self._share(target, place):.0%} of the named functions of this program")
+        if alike > 1:
+            reasons.append(f"{alike} records there have this name")
+        elif self._programs[place][1] == "repository" and not near and self._by_name(name, ("source_function", "source_type", "source_macro", "source_variable"), place):
+            return "possible", [*reasons, f"{self._programs[place][0]} has its own {name}"]
+        return ("possible" if alike > 3 else "strong" if near and alike == 1 else "likely"), reasons
+
+    def _documents_of(self, number):
+        program, _, record = self.record(number)
+        name, found = plain(record["name"]), {}
+        if record["kind"] != "string" and len(name) > 2:
+            alike = max(1, len(self._by_name(name, (record["kind"],), program)))
+            for other in self._sharing("mention", name, ("document",)) or self._first("mention", name):
+                found[other] = *self._mention(other, number, name, alike), "name"
+        if record["kind"] in PROGRAM and record.get("address"):
+            where = record["address"].lower().removeprefix("0x").zfill(16)
+            for other in self._sharing("address", where, ("document",)) or ():
+                found.setdefault(other, ("likely" if len(self._collections("program")) == 1 else "possible",
+                                         [f"the text has the address {record['address']}, without a program" ], "address"))
+        return found
+
+    def _first(self, role, value):
+        """Some of the records with a common fact. For documents it still says something."""
+        return [number for number, in self._db.execute(
+            "SELECT r.id FROM term t JOIN record r ON r.id = t.record WHERE t.hash = ? AND r.kind = 'document' ORDER BY r.id LIMIT ?",
+            (key(role, value), COMMON))]
+
+    def _named_by(self, number):
+        """What a document talks about."""
+        found = {}
+        kinds = ("function", "data_type", "global", "source_function", "source_type", "source_variable", "source_macro")
+        for role, value in sorted(self._known(number), key=lambda fact: (fact[0], str(fact[1])))[:MAX_FOLLOWED]:
+            if role == "mention":
+                groups = {}
+                for other in self._by_name(value, kinds):
+                    groups.setdefault((self.record(other)[0], self.record(other)[2]["kind"]), []).append(other)
+                for others in groups.values():
+                    for other in others:
+                        found[other] = *self._mention(number, other, value, len(others)), "name"
+            elif role == "address":
+                for other, in self._db.execute("SELECT id FROM record WHERE address = ? AND kind IN ('function', 'global', 'string') LIMIT 20", (value,)):
+                    found.setdefault(other, ("likely" if len(self._collections("program")) == 1 else "possible",
+                                             [f"the text has the address 0x{value.lstrip('0')}, without a program"], "address"))
+        return found
+
+    # --- The answer ---
+
+    def direct(self, number):
+        """{record: (certainty, reasons, found by)} for all that this record connects to in one step."""
+        kind, found = self.record(number)[2]["kind"], {}
+        if kind == "function":
+            for repository in self._collections("repository"):
+                found |= self._source_of(number, repository)
+        elif kind == "source_function":
+            found |= self._programs_of(number)
+        elif kind in ("data_type", "source_type", "global", "source_variable"):
+            found |= self._twins(number)
+        if kind == "string":
+            found |= self._texts(number, ("source_function", "source_variable", "source_macro", "document"))
+        elif kind == "document":
+            found |= self._texts(number, ("string",)) | self._named_by(number)
+        elif kind != "source_text":
+            found |= self._documents_of(number)
+        found.pop(number, None)
+        return found
+
+    def of(self, number):
+        """All links of one record, the surest first."""
+        kind, found = self.record(number)[2]["kind"], {other: (*match, None) for other, match in self.direct(number).items()}
+        # A function without a name reaches the documents through its source, and they reach it the same way.
+        middle = [other for other, match in found.items() if match[0] != "possible" and self.record(other)[2]["kind"] == "source_function"]
+        if kind == "function" and not named(self.record(number)[2]["name"]):
+            for source in middle:
+                for other, match in self._documents_of(source).items():
+                    self._through(found, other, source, found[source], match)
+        elif kind == "document":
+            for source in middle[:20]:
+                for other, match in self._programs_of(source).items():
+                    if not named(self.record(other)[2]["name"]):
+                        self._through(found, other, source, found[source], match)
+        order = {"source_function": 0, "function": 0, "source_type": 1, "data_type": 1, "document": 2}
+        rows = sorted(found.items(), key=lambda row: (
+            CERTAINTY.index(row[1][0]), order.get(self.record(row[0])[2]["kind"], 3), row[1][3] is not None, row[0]))
+        return [self._shown(other, *match) for other, match in rows[:MAX_LINKS]]
+
+    def _through(self, found, other, source, first, second):
+        if other in found or "possible" in (first[0], second[0]):
+            return
+        # A chain is as sure as its weakest part.
+        certainty = CERTAINTY[max(CERTAINTY.index(first[0]), CERTAINTY.index(second[0]))]
+        found[other] = certainty, [*first[1], *second[1]], second[2], source
+
+    def _shown(self, number, certainty, reasons, by, through):
+        program, digest, record = self.record(number)
+        name, _, details = self._programs[program]
+        row = {"evidence": f"{name}#{digest.hex()[:16]}", "collection": name, "kind": record["kind"],
+               "name": record.get("qualified_name") or record["name"] or record["id"], "where": place(record),
+               "certainty": certainty, "found_by": by, "because": reasons}
+        for field in ("commit", "revision"):
+            if details.get(field) is not None:
+                row[field] = details[field]
+        if through is not None:
+            _, _, source = self.record(through)
+            row["through"] = f"{source['name']} at {place(source)}"
+        return row
+
+
+def place(record):
+    """Where a person finds it: file and line, or the address."""
+    return f"{record['path']}:{record['line']}" if record.get("path") and "line" in record else record.get("address")

@@ -65,8 +65,11 @@ def decode(raw):
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def records(path, raw):
-    """Yield the records of one file. The same bytes always give the same records."""
+def records(path, raw, documents=False):
+    """Yield the records of one file. The same bytes always give the same records.
+
+    In a folder of documents, data files such as JSON are documents too.
+    """
     text, kind = decode(raw), kind_of(path)
     if text is None or kind is None or not text.strip():
         return
@@ -76,7 +79,7 @@ def records(path, raw):
     elif kind == "document":
         found = _document(text, PurePosixPath(path).suffix.lower())
     else:
-        found = _pieces(text.split("\n"), 1, "source_text", "")
+        found = _pieces(text.split("\n"), 1, DOCUMENT if documents and kind == "data" else "source_text", "")
     for record in found:
         name = record["name"] or PurePosixPath(path).name
         # Two versions of a function can stand in one file, under #if.

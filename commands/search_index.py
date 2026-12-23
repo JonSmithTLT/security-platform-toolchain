@@ -1,9 +1,9 @@
-"""Keep one keyword index over the full Ghidra exports of several programs.
+"""Keep one keyword index over Ghidra exports, source code and text documents.
 
-The index is one SQLite file. It holds a copy of every exported record, so a
-search and its evidence need neither the export folder nor Ghidra. Only one
-process may add to it at a time. Searches go on meanwhile and see the last
-complete state.
+Each program, repository and folder of documents is one collection. The index is
+one SQLite file. It holds a copy of every record, so a search and its evidence
+need neither the export folder nor Ghidra. Only one process may add to it at a
+time. Searches go on meanwhile and see the last complete state.
 """
 
 import contextlib
@@ -17,17 +17,26 @@ import time
 import zlib
 from pathlib import Path
 
+from commands import search_links, search_text
+
 
 FORMAT = "spt.ghidra-verbose/1-draft"
 KINDS = ("function", "data_type", "string", "global")
+SOURCE = search_text.SOURCE
+ALL_KINDS = (*KINDS, *SOURCE, search_text.DOCUMENT)
+# What a search can be limited to: one kind, or all kinds from one side.
+GROUPS = {"program": KINDS, "source": SOURCE, **{kind: (kind,) for kind in ALL_KINDS}}
 FIELDS = ("name", "signature", "comment", "string", "number", "code")
 # A hit in a name says more than one in the decompiled code.
 WEIGHTS = (10.0, 4.0, 5.0, 4.0, 3.0, 1.0)
 # A short record scores high, so names and strings would push out the function that uses them. Strings such as
 # .strtab::0010 come from sections that only repeat the names of the symbols.
 IMPORTANCE = ("CASE r.kind WHEN 'function' THEN 1.0 WHEN 'global' THEN 0.6 WHEN 'data_type' THEN 0.6 "
-              "ELSE CASE WHEN instr(r.address, '::') THEN 0.1 ELSE 0.8 END END")
-VERSION = 1
+              "WHEN 'string' THEN CASE WHEN instr(r.address, '::') THEN 0.1 ELSE 0.8 END "
+              "WHEN 'source_function' THEN 1.0 WHEN 'source_type' THEN 0.8 WHEN 'document' THEN 1.0 ELSE 0.5 END")
+# A search shows results from each side in turn, because their scores cannot be compared.
+SIDE = "CASE WHEN r.kind = 'document' THEN 2 WHEN r.kind LIKE 'source_%' THEN 1 ELSE 0 END"
+VERSION = 2
 SEARCH_SECONDS = 15
 WRITE_SECONDS = 60
 MAX_QUERY = 500
@@ -40,16 +49,18 @@ MAX_RECORD = 256 << 20
 PAGE_CHARS = 40_000
 LINE_CHARS = 200
 LINES = 3
+# Links that a hit in a search shows. The evidence has them all.
+HIT_LINKS = 3
 MESSAGES = {
     "INVALID_QUERY": "Give up to 16 words, numbers or \"quoted phrases\", at least one with a letter or digit.",
     "INVALID_ARGUMENTS": "Check the arguments against the tool's schema.",
     "INVALID_CURSOR": "Repeat the search without cursor.",
-    "INDEX_CHANGED": "A program was added or updated since that page. Repeat the search without cursor.",
-    "PROGRAM_UNKNOWN": "No indexed program matches. See collection_status for the names.",
-    "PROGRAM_AMBIGUOUS": "Several programs match. Give one of the names in choices.",
+    "INDEX_CHANGED": "A collection was added or updated since that page. Repeat the search without cursor.",
+    "COLLECTION_UNKNOWN": "No indexed collection matches. See collection_status for the names.",
+    "COLLECTION_AMBIGUOUS": "Several collections match. Give one of the names in choices.",
     "EVIDENCE_UNKNOWN": "The index does not hold this record any more. Search again.",
     "FIELD_UNKNOWN": "This record has no such field. fields and omitted name the ones it has.",
-    "SEARCH_TIMEOUT": "The search took too long. Name a program, a kind or a field, or use rarer words.",
+    "SEARCH_TIMEOUT": "The search took too long. Name a collection, a kind or a field, or use rarer words.",
     "INDEX_UNAVAILABLE": "The index is missing or cannot be read.",
     "INDEX_BUSY": "Another import is writing to the index. Try again when it has finished.",
     "EXPORT_INCOMPLETE": "The export is not finished, or not copied in full.",
@@ -57,17 +68,22 @@ MESSAGES = {
     "EXPORT_INVALID": "The export differs from its manifest, or it has another format. Export the program again.",
     "EXPORT_UNKNOWN": "There is no such folder in the exports folder.",
     "JOB_UNKNOWN": "There is no such import job.",
+    "SOURCE_UNREADABLE": "The repository or folder cannot be read.",
+    "SOURCE_TOO_LARGE": "The repository or folder has more files or text than the index takes.",
     "EXPORT_OLDER": "The index already holds a later revision or export of this program.",
 }
 TABLES = """
 CREATE TABLE state (generation INTEGER NOT NULL, identity TEXT NOT NULL);
 INSERT INTO state VALUES (1, lower(hex(randomblob(16))));
 CREATE TABLE program (
-    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, revision INTEGER, created TEXT NOT NULL,
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, type TEXT NOT NULL, revision INTEGER, created TEXT NOT NULL,
     manifest TEXT NOT NULL, details TEXT NOT NULL);
 CREATE TABLE record (
     id INTEGER PRIMARY KEY, program INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
-    folded TEXT NOT NULL, address TEXT, digest BLOB NOT NULL, body BLOB NOT NULL, UNIQUE (program, kind, key));
+    folded TEXT NOT NULL, address TEXT, digest BLOB NOT NULL, body BLOB NOT NULL, file INTEGER, UNIQUE (program, kind, key));
+CREATE INDEX record_file ON record (file);
+CREATE TABLE file (id INTEGER PRIMARY KEY, program INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL, UNIQUE (program, path));
+CREATE TABLE term (hash INTEGER NOT NULL, record INTEGER NOT NULL, PRIMARY KEY (hash, record)) WITHOUT ROWID;
 CREATE INDEX record_name ON record (folded, program, kind);
 CREATE INDEX record_address ON record (address);
 CREATE INDEX record_digest ON record (digest);
@@ -136,7 +152,13 @@ def lines(record):
     signature, comment, string, number, code = [], [], [], [], []
     if record["status"] != "complete":
         return dict(zip(FIELDS, (list(dict.fromkeys(name)), [], [], [], [], [])))
-    if record["kind"] == "function":
+    if record["format"] == search_text.FORMAT:
+        # The text comes last. A name or a string that also stands in it then counts for more.
+        signature += _texts(record.get("signature"), record["path"], *record.get("members", ()))
+        string += record.get("strings", ())
+        number += record.get("numbers", ())
+        code += record["text"]
+    elif record["kind"] == "function":
         signature += _texts(record["signature"], record["namespace"], *record["tags"])
         signature += [row["name"] for row in (*record["parameters"], *record["locals"])]
         comments = record["comments"]
@@ -197,6 +219,12 @@ def opened(path, *, write=False):
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("PRAGMA cache_size = -200000")
             with transaction(db):
+                if 0 < _version(db) < VERSION:
+                    # Everything in the index can be read again from where it came.
+                    for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
+                                            "('state', 'program', 'record', 'span', 'words')").fetchall():
+                        db.execute(f"DROP TABLE {name}")
+                    db.execute("PRAGMA user_version = 0")
                 if not _version(db):
                     for statement in TABLES.split(";\n"):
                         db.execute(statement)
@@ -265,7 +293,7 @@ def read_manifest(folder):
             found = sum(part["records"] for part in manifest["parts"] if part["kind"] == kind)
             require(found == counts.get(kind, {"total": 0})["total"], "EXPORT_INVALID")
         details = {
-            "program": name, "revision": revision, "source": source, "file": program["file_name"],
+            "collection": name, "type": "program", "revision": revision, "source": source, "file": program["file_name"],
             "sha256": program["sha256"], "language": program["language"], "compiler": program["compiler"],
             "analyzed": program.get("analyzed"), "analysis_timed_out": program["analysis_timed_out"],
             "exported": manifest["created"], "ghidra": manifest["tools"]["ghidra"],
@@ -322,16 +350,19 @@ def _forget(db, rows):
         db.execute(f"INSERT INTO words (words, rowid, {', '.join(FIELDS)}) VALUES ('delete', ?, ?, ?, ?, ?, ?, ?)",
                    (number, *_row(load(zlib.decompress(body)))))
         db.execute("DELETE FROM span WHERE record = ?", (number,))
+        db.executemany("DELETE FROM term WHERE hash = ? AND record = ?",
+                       ((value, number) for value in search_links.terms(load(zlib.decompress(body)))))
         db.execute("DELETE FROM record WHERE id = ?", (number,))
 
 
-def _add(db, program, record, line, digest):
-    where = record.get("address") or (record["id"] if record["kind"] != "data_type" else None)
+def _add(db, program, record, line, digest, file=None):
+    where = record.get("address") or (record["id"] if record["kind"] not in ("data_type", *SOURCE, search_text.DOCUMENT) else None)
     number = db.execute(
-        "INSERT INTO record (program, kind, key, name, folded, address, digest, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO record (program, kind, key, name, folded, address, digest, body, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (program, record["kind"], record["id"], record["name"], record["name"].lower(), address(where) or where, digest,
-         zlib.compress(line, 6))).lastrowid
+         zlib.compress(line, 6), file)).lastrowid
     db.execute(f"INSERT INTO words (rowid, {', '.join(FIELDS)}) VALUES (?, ?, ?, ?, ?, ?, ?)", (number, *_row(record)))
+    db.executemany("INSERT INTO term VALUES (?, ?)", ((value, number) for value in search_links.terms(record)))
     if record["kind"] == "function" and record["status"] == "complete":
         for row in record["body"]:
             first, last = address(row["start"]), address(row["end"])
@@ -345,16 +376,16 @@ def add(path, folder, progress=lambda done: None):
     require(complete(folder, manifest), "EXPORT_INVALID")
     with opened(path, write=True) as db, transaction(db):
         old = db.execute("SELECT id, revision, created, manifest FROM program WHERE name = ?",
-                         (details["program"],)).fetchone()
+                         (details["collection"],)).fetchone()
         if old and old[3] == digest:
-            return {"program": details["program"], "revision": details["revision"], "state": "unchanged",
+            return {"collection": details["collection"], "revision": details["revision"], "state": "unchanged",
                     "added": 0, "updated": 0, "removed": 0, "kept": sum(details["records"].values())}
         if old:
             require((details["revision"] or 0, details["exported"]) >= (old[1] or 0, old[2]), "EXPORT_OLDER")
             program = old[0]
         else:
-            program = db.execute("INSERT INTO program (name, created, manifest, details) VALUES (?, '', '', '')",
-                                 (details["program"],)).lastrowid
+            program = db.execute("INSERT INTO program (name, type, created, manifest, details) VALUES (?, 'program', '', '', '')",
+                                 (details["collection"],)).lastrowid
         known = {(kind, key): (number, sha) for number, kind, key, sha in db.execute(
             "SELECT id, kind, key, digest FROM record WHERE program = ?", (program,))}
         changes = dict.fromkeys(("added", "updated", "kept"), 0)
@@ -379,36 +410,78 @@ def add(path, folder, progress=lambda done: None):
         db.execute("UPDATE program SET revision = ?, created = ?, manifest = ?, details = ? WHERE id = ?",
                    (details["revision"], details["exported"], digest, json.dumps(details), program))
         db.execute("UPDATE state SET generation = generation + 1")
-        return {"program": details["program"], "revision": details["revision"],
+        return {"collection": details["collection"], "revision": details["revision"],
                 "state": "updated" if old else "added", **changes, "removed": len(known)}
+
+
+def files_known(path, name):
+    """The digest of each indexed file of a repository or folder, by path."""
+    with opened(path) as db:
+        return dict(db.execute("SELECT f.path, f.digest FROM file f JOIN program p ON p.id = f.program WHERE p.name = ?", (name,)))
+
+
+def add_files(path, details, digest, listed, read, progress=lambda done: None):
+    """Add or update a repository or folder. Only files that changed are read.
+
+    `listed` maps each path to the digest of the file, and `read(paths)` yields (path, bytes) for some of them.
+    """
+    name = details["collection"]
+    with opened(path, write=True) as db, transaction(db):
+        old = db.execute("SELECT id, manifest FROM program WHERE name = ?", (name,)).fetchone()
+        number = old[0] if old else db.execute(
+            "INSERT INTO program (name, type, created, manifest, details) VALUES (?, ?, '', '', '')", (name, details["type"])).lastrowid
+        known = {row[1]: (row[0], row[2]) for row in db.execute("SELECT id, path, digest FROM file WHERE program = ?", (number,))}
+        gone = [place for place, (_, sha) in known.items() if listed.get(place) != sha]
+        removed = added = 0
+        for place in gone:
+            rows = db.execute("SELECT id, body FROM record WHERE file = ?", known[place][:1]).fetchall()
+            _forget(db, rows)
+            removed += len(rows)
+            db.execute("DELETE FROM file WHERE id = ?", known[place][:1])
+        new = [place for place in listed if place not in known or known[place][1] != listed[place]]
+        for done, (place, raw) in enumerate(read(new)):
+            if done % 50 == 0:
+                progress(done)
+            file = db.execute("INSERT INTO file (program, path, digest) VALUES (?, ?, ?)", (number, place, listed[place])).lastrowid
+            for record in search_text.records(place, raw, documents=details["type"] == "documents"):
+                line = json.dumps(_clean(record), ensure_ascii=False, separators=(",", ":")).encode()
+                _add(db, number, load(line), line, hashlib.sha256(name.encode() + b"\0" + line).digest(), file)
+                added += 1
+        counts = dict(db.execute("SELECT kind, count(*) FROM record WHERE program = ? GROUP BY kind", (number,)))
+        db.execute("UPDATE program SET manifest = ?, details = ? WHERE id = ?",
+                   (digest, json.dumps(dict(details, records=counts)), number))
+        db.execute("UPDATE state SET generation = generation + 1")
+        return {"collection": name, "state": "updated" if old else "added", "files_read": len(new), "files_kept": len(listed) - len(new),
+                "added": added, "removed": removed, "kept": sum(counts.values()) - added}
 
 
 def remove(path, name):
     with opened(path, write=True) as db, transaction(db):
         row = db.execute("SELECT id FROM program WHERE name = ?", (name,)).fetchone()
-        require(row, "PROGRAM_UNKNOWN")
+        require(row, "COLLECTION_UNKNOWN")
         numbers = [number for number, in db.execute("SELECT id FROM record WHERE program = ?", row)]
         for number in numbers:
             _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", (number,)).fetchall())
+        db.execute("DELETE FROM file WHERE program = ?", row)
         db.execute("DELETE FROM program WHERE id = ?", row)
         db.execute("UPDATE state SET generation = generation + 1")
-        return {"program": name, "state": "removed", "removed": len(numbers)}
+        return {"collection": name, "state": "removed", "removed": len(numbers)}
 
 
 # --- Read ---
 
-def programs(path):
-    """List what is indexed, from which revision, and what each export is missing."""
+def collections(path):
+    """List what is indexed, from which revision or commit, and what each one is missing."""
     with opened(path) as db:
-        return [json.loads(row) for row, in db.execute("SELECT details FROM program ORDER BY name")]
+        return [json.loads(row) for row, in db.execute("SELECT details FROM program ORDER BY type, name")]
 
 
-def _program(db, text):
-    """Find a program by its name, or by a part of the name that only one has."""
+def _collection(db, text):
+    """Find a collection by its name, or by a part of the name that only one has."""
     rows = db.execute("SELECT id, name FROM program ORDER BY name").fetchall()
     found = [row for row in rows if row[1] == text] or [row for row in rows if text.lower() in row[1].lower()]
-    require(found, "PROGRAM_UNKNOWN")
-    require(len(found) == 1, "PROGRAM_AMBIGUOUS", choices=[name for _, name in found[:20]])
+    require(found, "COLLECTION_UNKNOWN")
+    require(len(found) == 1, "COLLECTION_AMBIGUOUS", choices=[name for _, name in found[:20]])
     return found[0][0]
 
 
@@ -447,7 +520,8 @@ def _by_name(db, text, where, values):
     """Records whose name holds the text, or that hold this address, best first."""
     found = {}
     exact = address(text)
-    order = "CASE r.kind WHEN 'function' THEN 0 WHEN 'global' THEN 1 WHEN 'data_type' THEN 2 ELSE 3 END"
+    order = "CASE r.kind WHEN 'function' THEN 0 WHEN 'global' THEN 1 WHEN 'data_type' THEN 2 "
+    order += "WHEN 'source_function' THEN 0 WHEN 'source_variable' THEN 1 WHEN 'source_macro' THEN 2 WHEN 'source_type' THEN 2 ELSE 3 END"
     for match, sql, given in (
             ("name", "r.folded = ?", text.lower()),
             ("address", "r.address = ?", exact or text)):
@@ -489,7 +563,9 @@ def _excerpts(record, terms, fields):
             if hits:
                 line = line.strip()
                 row = {"field": field, "text": line if len(line) <= LINE_CHARS else line[:LINE_CHARS] + "…"}
-                if field == "code" and record["decompiled"]["c"]:
+                if field == "code" and record["format"] == search_text.FORMAT:
+                    row["line"] = record["first"] + number - 1
+                elif field == "code" and record["decompiled"]["c"]:
                     row["line"] = number
                 found.append((-hits, FIELDS.index(field), number, row))
     return [row for *_, row in sorted(found, key=lambda item: item[:3])[:LINES]]
@@ -500,10 +576,10 @@ def _deadline(db, seconds):
     db.set_progress_handler(lambda: time.monotonic() > end, 20_000)
 
 
-def search(path, query, *, program=None, kind=None, field=None, limit=10, cursor=None):
+def search(path, query, *, collection=None, kind=None, field=None, limit=10, cursor=None):
     """Find records, best first. Every word must match. If no record has them all, any word may match."""
     terms = _terms(query)
-    require(kind in (None, *KINDS) and field in (None, *FIELDS) and type(limit) is int and 1 <= limit <= MAX_LIMIT,
+    require(kind in (None, *GROUPS) and field in (None, *FIELDS) and type(limit) is int and 1 <= limit <= MAX_LIMIT,
             "INVALID_ARGUMENTS")
     with opened(path) as db:
         _deadline(db, SEARCH_SECONDS)
@@ -517,11 +593,12 @@ def search(path, query, *, program=None, kind=None, field=None, limit=10, cursor
             # The next page goes on in the way that the first one was found.
             offset, ways = int(match[3]), [way for way in ways if way[0].startswith(match[2])]
         where, values = "", []
-        if program is not None:
-            require(isinstance(program, str) and program, "INVALID_ARGUMENTS")
-            where, values = " AND r.program = ?", [_program(db, program)]
+        if collection is not None:
+            require(isinstance(collection, str) and collection, "INVALID_ARGUMENTS")
+            where, values = " AND r.program = ?", [_collection(db, collection)]
         if kind:
-            where, values = where + " AND r.kind = ?", [*values, kind]
+            where += f" AND r.kind IN ({', '.join('?' * len(GROUPS[kind]))})"
+            values += GROUPS[kind]
         named = _by_name(db, terms[0][0], where, values) if len(terms) == 1 and field in (None, "name") else {}
         # So many names contain the text that the rest is left out. The answer says so.
         cut = len(named) > MAX_NAMES
@@ -533,29 +610,42 @@ def search(path, query, *, program=None, kind=None, field=None, limit=10, cursor
             if field:
                 expression = f"{{{field}}} : ({expression})"
             more = db.execute(
-                f"SELECT r.id FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} "
-                "AND r.id NOT IN (SELECT value FROM json_each(?)) "
-                f"ORDER BY bm25(words, {', '.join(map(str, WEIGHTS))}) * {IMPORTANCE}, r.id LIMIT ? OFFSET ?",
+                "SELECT id FROM (SELECT id, score, row_number() OVER (PARTITION BY side ORDER BY score, id) AS place FROM ("
+                f"SELECT r.id AS id, {SIDE} AS side, bm25(words, {', '.join(map(str, WEIGHTS))}) * {IMPORTANCE} AS score "
+                f"FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} "
+                "AND r.id NOT IN (SELECT value FROM json_each(?)))) ORDER BY place, score, id LIMIT ? OFFSET ?",
                 (expression, *values, json.dumps(list(named)), limit + 1 - len(rows), skip)).fetchall() if len(rows) <= limit else []
             if more or rows or len(terms) == 1:
                 break
         rows += [(number, "words") for number, in more]
-        hits = []
+        hits, links = [], search_links.Links(db, load)
         for number, match in rows[:limit]:
             name, details, key, where_, digest, body = db.execute(
                 "SELECT p.name, p.details, r.key, r.address, r.digest, r.body FROM record r "
                 "JOIN program p ON p.id = r.program WHERE r.id = ?", (number,)).fetchone()
             record = load(zlib.decompress(body))
+            found, details = links.of(number), json.loads(details)
             hits.append({
-                "program": name, "revision": json.loads(details)["revision"], "kind": record["kind"],
-                "name": record.get("qualified_name") or record["name"] or key, "address": record.get("address"),
-                "match": match, "excerpts": _excerpts(record, terms, [field] if field else FIELDS),
+                "collection": name, **{part: details[part] for part in ("revision", "commit") if part in details}, "kind": record["kind"],
+                "name": record.get("qualified_name") or record["name"] or key,
+                **({"path": record["path"], "line": record["line"]} if "path" in record and "line" in record else {"address": record.get("address")}),
+                "match": match, "links": _best(found), "links_total": len(found), "excerpts": _excerpts(record, terms, [field] if field else FIELDS),
                 "evidence": f"{name}#{digest.hex()[:16]}"})
         following = offset + limit
         more = len(rows) > limit
         return {"matched": matched, "hits": hits,
                 "next_cursor": f"{generation}-{matched[:3]}-{following}" if more and following <= MAX_OFFSET else None,
                 "incomplete": cut or more and following > MAX_OFFSET}
+
+
+def _best(links):
+    """The first link to each kind of thing, then the next ones. All of them are in the evidence."""
+    seen, first, rest = set(), [], []
+    for row in [row for row in links if row["certainty"] != "possible"] or links[:1]:
+        (rest if row["kind"] in seen else first).append(row)
+        seen.add(row["kind"])
+    short = ("evidence", "collection", "kind", "name", "where", "certainty", "because")
+    return [{key: row[key] for key in short} for row in (first + rest)[:HIT_LINKS]]
 
 
 def evidence(path, reference, *, field=None, offset=0):
@@ -565,19 +655,24 @@ def evidence(path, reference, *, field=None, offset=0):
             "INVALID_ARGUMENTS")
     first = bytes.fromhex(match[2])
     with opened(path) as db:
+        db.execute("BEGIN")
         row = db.execute(
-            "SELECT p.details, r.body, r.digest FROM record r JOIN program p ON p.id = r.program "
+            "SELECT p.details, r.body, r.digest, r.id FROM record r JOIN program p ON p.id = r.program "
             "WHERE p.name = ? AND r.digest >= ? AND r.digest <= ?",
             (match[1], first, first + b"\xff" * 24)).fetchone()
-    require(row, "EVIDENCE_UNKNOWN")
+        require(row, "EVIDENCE_UNKNOWN")
+        _deadline(db, SEARCH_SECONDS)
+        links = search_links.Links(db, load).of(row[3])
     details, record = json.loads(row[0]), load(zlib.decompress(row[1]))
-    source = {key: details[key] for key in ("program", "revision", "source", "file", "sha256", "exported", "ghidra")}
+    source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")
+              if key in details}
     source["record_sha256"] = row[2].hex()
     if record.get("decompiled"):
         # Lines can be counted, cited and read in parts.
         record["decompiled"]["c"] = (record["decompiled"]["c"] or "").splitlines()
     parts = {key: value for key, value in record.items() if key not in ("format", "decompiled")}
     parts |= {f"decompiled.{key}": value for key, value in (record.get("decompiled") or {}).items()}
+    parts["links"] = links
     for key, value in list(parts.items()):
         # Only texts and lists can be read in parts, so take a long object apart.
         if isinstance(value, dict) and len(json.dumps(value)) > PAGE_CHARS:
@@ -590,7 +685,7 @@ def evidence(path, reference, *, field=None, offset=0):
     # Short fields first, but the code before the instructions, which repeat it.
     size = {key: len(json.dumps(value)) for key, value in parts.items()}
     kept, room = {}, PAGE_CHARS
-    for key in sorted(parts, key=lambda key: (key == "disassembly", key != "decompiled.c" and size[key] > 2000, size[key])):
+    for key in sorted(parts, key=lambda key: (key == "disassembly", key != "links" or size[key] > PAGE_CHARS // 2, key != "decompiled.c" and size[key] > 2000, size[key])):
         if size[key] <= room:
             kept[key], room = parts[key], room - size[key]
     return {"source": source, "record": {key: kept[key] for key in parts if key in kept},

@@ -52,7 +52,7 @@ def test_schemas_are_valid_and_name_the_limits():
 @pytest.mark.parametrize("name, arguments, code", [
     ("search", None, "INVALID_ARGUMENTS"), ("search", {}, "INVALID_ARGUMENTS"), ("search", {"query": "x", "path": "/etc"}, "INVALID_ARGUMENTS"),
     ("search", {"query": "x", "limit": 1000}, "INVALID_ARGUMENTS"), ("search", {"query": "->"}, "INVALID_QUERY"),
-    ("search", {"query": "x", "program": "no such"}, "PROGRAM_UNKNOWN"), ("collection_status", {"x": 1}, "INVALID_ARGUMENTS"),
+    ("search", {"query": "x", "collection": "no such"}, "COLLECTION_UNKNOWN"), ("collection_status", {"x": 1}, "INVALID_ARGUMENTS"),
     ("get_evidence", {"evidence": "x"}, "INVALID_ARGUMENTS"), ("get_evidence", {"evidence": PROGRAM + "#" + "0" * 16}, "EVIDENCE_UNKNOWN"),
     ("import", {"export": "../station"}, "EXPORT_UNKNOWN"), ("job", {"job": "0" * 64}, "JOB_UNKNOWN"),
 ])
@@ -76,8 +76,8 @@ def test_a_search_says_when_a_program_is_not_indexed_yet(service, tmp_path):
     assert call(service, "search", {"query": "sensor"})["result"]["exports_not_indexed_yet"] == 2
     search_jobs.work(tmp_path / "index.sqlite", tmp_path / "exports")
     result = call(service, "collection_status", {})["result"]
-    assert [row["program"] for row in result["programs"]] == [PROGRAM, "station@" + "b" * 12]
-    assert [(job["export"], job["error"]["code"]) for job in result["jobs"]] == [("bad", "EXPORT_INVALID")]
+    assert [row["collection"] for row in result["collections"]] == [PROGRAM, "station@" + "b" * 12]
+    assert [(job["source"], job["error"]["code"]) for job in result["jobs"]] == [("bad", "EXPORT_INVALID")]
 
 
 @pytest.fixture
@@ -173,7 +173,7 @@ def test_http_requests_need_the_token_and_json(server):
     assert post("/v1/search", b"[" * 200_000)[1]["error"]["code"] == "INVALID_ARGUMENTS"
     assert post("/v1/search", {"query": "x", "limit": 1.0})[0] == 200
     assert post("/v1/search", b"{")[0] == 400 and post("/v1/search", b"[]")[0] == 400
-    assert post("/v1/search", {"query": "x", "program": "none"})[0] == 404
+    assert post("/v1/search", {"query": "x", "collection": "none"})[0] == 404
     assert post("/v1/search", b'{"query": "' + b"x" * (1 << 20) + b'"}')[0] == 413
     assert post("/v1/other")[0] == 404
 
@@ -198,7 +198,7 @@ def test_an_import_that_ends_its_process_fails_and_a_deleted_index_is_made_again
             super().__init__([sys.executable, "-B", "-c", code, str(index), str(tmp_path / "exports")], cwd=ROOT)
 
     def states():
-        return {job["export"]: job["state"] for job in search_jobs.jobs(index)}
+        return {job["source"]: job["state"] for job in search_jobs.jobs(index)}
 
     monkeypatch.setattr(search_http.subprocess, "Popen", Process)
     monkeypatch.setattr(search_http, "RESTART_SECONDS", 0.1)
@@ -210,7 +210,7 @@ def test_an_import_that_ends_its_process_fails_and_a_deleted_index_is_made_again
         (tmp_path / "exports/poison/manifest.json").unlink()
         for path in tmp_path.glob("index.sqlite*"):
             path.unlink()
-        wait(lambda: index.exists() and states() == {"station": "done"} and search_index.programs(index))
+        wait(lambda: index.exists() and states() == {"station": "done"} and search_index.collections(index))
         assert len(started) == 1 + search_jobs.ATTEMPTS + 1
     finally:
         monkeypatch.setattr(search_http, "RESTART_SECONDS", 1000)

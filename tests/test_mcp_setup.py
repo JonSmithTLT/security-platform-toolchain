@@ -27,7 +27,7 @@ def home(tmp_path, monkeypatch):
 
 def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
-                                       search_port=8803, exports=str(home.parent / "code"),
+                                       search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
                                        new_token=False), **changes))
 
 
@@ -71,8 +71,9 @@ def test_the_exports_folder_is_made_only_when_it_is_the_default(home, tmp_path, 
     with pytest.raises(setup.Failure, match="no folder"):
         setup.configure(home, options(home, exports=str(tmp_path / "typo")))
     assert not home.exists()
-    setup.configure(home, options(home, exports=None))
+    setup.configure(home, options(home, exports=None, documents=None))
     assert f"SPT_EXPORTS='{tmp_path / 'spt-exports'}'" in (home / ".env").read_text()
+    assert f"SPT_DOCUMENTS='{tmp_path / 'spt-documents'}'" in (home / ".env").read_text()
     assert [stat.S_IMODE(folder.stat().st_mode) for folder in (tmp_path / "spt-exports", home / "index")] == [0o700, 0o700]
 
 
