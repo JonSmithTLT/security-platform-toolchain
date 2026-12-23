@@ -76,7 +76,7 @@
     "planned_seconds": { "type": "integer", "minimum": 1, "description": "The time budget the campaign was given." },
     "engine_seconds": { "type": "number", "minimum": 0, "description": "How long the engine itself ran." },
     "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, without a cancellation, a run limit or libFuzzer's stop at its first finding." },
-    "exit_code": { "type": "integer" },
+    "exit_code": { "type": ["integer", "null"], "description": "Null when the engine did not start." },
     "engine_signal": { "type": "string" },
     "corpus_in": { "type": "string" },
     "corpus_out": { "type": "string" },
