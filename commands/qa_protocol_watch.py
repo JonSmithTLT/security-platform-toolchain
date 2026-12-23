@@ -339,6 +339,8 @@ class TargetWatch:
         limit = self._settings.get("memory_mb", 0)
         self.memory = client.memory(limit) if limit else None
         self.judge = qa_protocol_memory.Judge(limit)
+        # Linux keeps the highest values of a process, so after a jump of this target a smaller one would not be seen.
+        self._masked = False
         # Gives the campaign's own messages with nothing in them fuzzed (qa_protocol._normal_messages).
         self.normal: Callable[[], Iterable[tuple[str, Callable[[], None]]]] | None = None
         self.cases_skipped = 0
@@ -347,6 +349,7 @@ class TargetWatch:
 
     def _new_target(self, start: int, clean: str, seconds: float) -> None:
         self._start = start
+        self._masked = False
         if self.memory is not None:
             self.memory.new_target(start)
         self._clean = clean
@@ -525,11 +528,14 @@ class TargetWatch:
             if not self._stopping():
                 if self._ended:
                     self._replace(self._ended)
-                elif self._every and self._cases and not self._late and now - self._since >= self._every:
-                    since = self._start
+                elif self._cases and not self._late and (self._masked and self.judge.worth_a_target()
+                                                         or self._every and now - self._since >= self._every):
+                    since, masked = self._start, self._masked
                     self._ask_before_it_goes()
                     if self._start == since:  # else a wrong answer had it replaced already
-                        self._replace(self._ended or "schedule")
+                        self._replace(self._ended or ("memory_jump" if masked else "schedule"))
+                    if masked:
+                        self.judge.spent(time.monotonic() - now)
             self._no_connect_since = 0.0
             return run(*args, **kwargs)
 
@@ -941,6 +947,7 @@ class TargetWatch:
             facts["like_normal"] += 1
         elif last or self._ended or self._leaving or self._stopping() or not self.judge.worth_a_target():
             self._count_jump(jump, "not_compared", 0.0)
+            self._masked = True
         else:
             self._compare_jump(jump)
 

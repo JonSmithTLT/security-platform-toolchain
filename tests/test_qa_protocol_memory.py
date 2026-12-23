@@ -364,6 +364,18 @@ def test_a_second_jump_is_found_on_the_new_target(job):
     assert [end[:3] for end in job.ends()] == [("by_memory", 1, 1), ("by_memory", 2, 2)]
 
 
+def test_a_target_whose_jump_was_not_compared_is_replaced_when_there_is_time(job, monkeypatch):
+    monkeypatch.setattr(qpm, "FREE_FINDS", 0)
+    job.watch.judge.spent(5)
+    job.fuzz(lambda: job.meter.brief(3000))
+    job.fuzz()
+    assert [end[:3] for end in job.ends()] == [("by_memory", 1, 1)] and job.client.asked == [] and job.watch.judge.facts["not_compared"] == 1
+    Clock.now += 60
+    job.fuzz()
+    job.fuzz()
+    assert job.client.asked == ["memory_jump"] and len(job.ends()) == 1
+
+
 def test_a_target_that_does_it_by_itself_gives_no_finding(tmp_path, job):
     job.meter.alone = (2, 3000)
     for _ in range(300):

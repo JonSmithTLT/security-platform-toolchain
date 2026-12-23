@@ -378,6 +378,7 @@ A message that makes the target ask for gigabytes is a serious finding, also whe
   - Shared memory and mapped files do not count, and neither does address space without access rights. A jump of 1 TiB or more counts as the shadow memory of a sanitizer.
   - A child process that starts, takes the memory and ends between two readings is not seen.
   - A target that keeps a large pool and serves requests from it asks the kernel for nothing. AddressSanitizer changes that: its allocator hands large requests on.
+  - Linux keeps only the highest value. So on a target that was not replaced yet after a jump, an equal or smaller one is not seen, and `occurrences` can be too low. SPT replaces such a target as soon as that tenth of the time allows it.
   - A growth just below the limit is only in the highest values.
 
 ### Replaying findings

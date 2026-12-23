@@ -714,11 +714,11 @@ class Replay:
         began, clock = time.time(), time.monotonic()
         try:
             traffic(_ended)
-            self._look_at_memory(fresh=True)
+            lasted = time.monotonic() - clock
+            self._look_at_memory(fresh=not _ended())
         except BaseException:
             self._client.stop()
             raise
-        lasted = time.monotonic() - clock
         stopped, end = self._stopping(), self._client.stop()
         if self._client.stopped != "confirmed":
             self._client.check_runner()
