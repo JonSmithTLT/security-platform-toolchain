@@ -294,22 +294,23 @@ JOB_ID=app-0008 python3.11 commands/qa_protocol_target.py replay \
 ```
 
 - **What is sent.** First the failing case alone, once. If that brings the failure back, the other attempts use the case alone too, and `needs` is `case`. If not, each attempt sends all that the target had got since its start, and then the case (`needs: sequence`). The bytes come from the traffic records, not from the campaign script, so the script is not needed.
-- **Verdicts.** `reproduced`: in each attempt. `flaky`: in some. `changed`: it did not come back, but something else happened, such as another signal. `not_reproduced`: nothing of this. `not_replayable` and `not_run` give the `reason`. **`not_reproduced` is no proof that a bug is gone:** it can need another timing, or data that the records do not have.
+- **Verdicts.** `reproduced`: in each attempt. `flaky`: in some. `changed`: it did not come back, but something else happened, such as another signal. `not_reproduced`: nothing of this. `not_replayable` and `not_run` give the `reason`. Fewer attempts than wanted, because the time was up or the job was stopped, never give `not_reproduced`. **`not_reproduced` is no proof that a bug is gone:** it can need another timing, or data that the records do not have.
+- **Does the target do it by itself?** Something that a target also does without this traffic is no reproduction. So before SPT says that a crash or a line of the log came back, it starts one more target and sends it nothing. Before it says that a hang or a silence came back, it asks a new target for an answer that the campaign got, with more time than the campaign needed. If that fails too, the finding is `not_replayable`, with the reason. `control_count` counts these extra targets.
 - **What counts as the same failure.**
 
   | Finding | It came back when |
   |---|---|
-  | `target-died-…`, `target-exited` | the target ended by itself in the same way, at the latest `--settle-seconds` after the last message or when SPT stopped it |
+  | `target-died-…`, `target-exited` | after it got the case, the target ended by itself in the same way, at the latest `--settle-seconds` after the last message or when SPT stopped it |
   | `target-not-answering` | the target no longer answers a message that a target of the campaign had answered |
   | `target-unreachable` | the target ended, or takes no more connections |
   | `target-log-…` | the target's log had a line of the same name after the first message. Give the same `--target-log-…` and `--target-signal-off` options as in the campaign |
-  | a check of the script, or one of boofuzz's own | the case had the same answers, byte for byte. The check itself does not run again. An answer with a time or a random value is `changed` even when the check would fail again. `raw/answers.jsonl` has both answers |
+  | a check of the script, or one of boofuzz's own | the case was sent to its end and had the same answers, byte for byte on each connection. How an answer is cut into pieces does not matter. The check itself does not run again. An answer with a time or a random value is `changed` even when the check would fail again. `raw/answers.jsonl` has both answers. `answers: not_compared` in an attempt means that the case did not get that far |
 
-  `target-threads-…` findings are `not_replayable`, because they need minutes of traffic.
+  `target-threads-…` findings are `not_replayable`, because they need minutes of traffic. So is a finding from the log when the log of the new target could not be read in full, for example with `--log-driver none`.
 - **Options.** `--finding ID` (an ID or a fingerprint, can be given more than once; default: all), `--attempts` (3), `--settle-seconds` (5), `--timeout` (600), and `--pace recorded` to keep the pauses of the campaign, for a failure that depends on time. `--from-state-dir` is for a campaign with `--state-dir`: its jobs copy only the records that led to failed checks, and the others are only there. The port comes from the job. The options for the target and the line after `--` are those of `run`.
 - **Did a fix work?** Give the line of the fixed target. `same_image` and `same_options` in the result say whether the target is the one of the campaign. They do not look into mounted files.
-- **Results.** `normalized/protocol-replay.json` has the verdict on each finding and its attempts. `tool-result.json` and the SARIF file have only the findings that came back, with the same fingerprints. The job exits 0 whatever the verdicts are. `raw/target/` has the target's output for each attempt.
-- **Limits.** A target that gives out session numbers, nonces or sequence numbers can refuse recorded bytes. SPT does not adapt them. The sequence is sent as a whole and is not made shorter. Only campaigns with a target in its own container can be replayed this way.
+- **Results.** `normalized/protocol-replay.json` has the verdict on each finding and its attempts. `tool-result.json` and the SARIF file have only the findings that came back, with the same fingerprints. The job exits 0 whatever the verdicts are. If a target does not start, the job ends as an error, and `protocol-replay.json` still has the verdicts until then. `raw/target/` has the target's output for each attempt.
+- **Limits.** Damaged, changed or deleted record files count as missing. When some of what led to the case is missing, `sequence` is `incomplete`. A target that gives out session numbers, nonces or sequence numbers can refuse recorded bytes. SPT does not adapt them. The sequence is sent as a whole and is not made shorter. Only campaigns with a target in its own container can be replayed this way.
 
 ### Guardrails and capture
 

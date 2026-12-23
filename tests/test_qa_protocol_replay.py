@@ -38,6 +38,8 @@ class Server:
 
     def __init__(self, act=lambda server, line: None):
         self.act, self.lines, self.ended, self.log, self.hung = act, [], None, [], False
+        # What each start got. at_start: what happens to a new one before any traffic.
+        self.starts, self.at_start = [], lambda server: None
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(16)
@@ -49,6 +51,8 @@ class Server:
     def restart(self):
         """The next start: nothing of the last one is left."""
         self.lines, self.ended, self.log, self.hung = [], None, [], False
+        self.starts.append(self.lines)
+        self.at_start(self)
 
     def accept(self):
         while not self.down:
@@ -80,7 +84,8 @@ class Client:
 
     def __init__(self, server, runner):
         self.server, self.runner, self.starts, self.stopped, self.asked = server, runner, 0, "", False
-        self.signals_sha256, self.stop_code = SIGNALS, None
+        self.signals_sha256, self.stop_code, self.unread, self.logged = SIGNALS, None, "", True
+        self.stops_badly = False  # stop_code also for a start without traffic
         runner.mkdir(exist_ok=True)
 
     def state(self):
@@ -103,12 +108,13 @@ class Client:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now % 1 * 1000):03d}Z"
         with (self.runner / handshake.STARTS_NAME).open("a") as lines:
             lines.write(json.dumps({"event": "end", "start": self.starts, "stop_at": stamp}) + "\n")
-        if self.server.log:
+        if self.logged:
             marks = [{"name": name, "source": "output", "line": 1, "since": when, "at": when} for name, when in self.server.log]
             counts = {name: sum(name == other for other, _ in self.server.log) for name, _ in self.server.log}
             with (self.runner / handshake.SIGNALS_NAME).open("a") as lines:
-                lines.write(json.dumps({"start": self.starts, "marks": marks, "counts": counts, "threads": None}) + "\n")
-        code = self.stop_code if self.server.ended is None else self.server.ended
+                lines.write(json.dumps({"start": self.starts, "marks": marks, "counts": counts, "threads": None,
+                                        "sources": {"output": {"unread": self.unread, "gaps": []}}}) + "\n")
+        code = self.stop_code if self.server.ended is None and (self.server.lines or self.stops_badly) else self.server.ended
         return {"start": self.starts, "by_itself": code is not None, "exit_code": code or 0, "oom": False}
 
     def check_runner(self):
@@ -144,7 +150,7 @@ class Job:
             self.conn += 1
             begin = self.seq + 1
             data += self.frame(qpr.CASE_BEGIN, b'{"name":"m"}', case=number)
-            data += self.frame(qpr.OPEN, b'{"connection":"tcp"}', case=number)
+            data += self.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=number)
             data += self.frame(qpr.SEND, message, case=number, traffic=qpr.FUZZ, transferred=len(message), requested=len(message))
             if isinstance(answer, OSError):
                 data += self.frame(qpr.IO_ERROR, b'{"operation":"recv","error":"ConnectionResetError","errno":104}\n', case=number, requested=100)
@@ -152,10 +158,21 @@ class Job:
                 data += self.frame(qpr.RECV, answer or b"", case=number, transferred=len(answer or b""), requested=10000, elapsed_us=50_000)
             data += self.frame(qpr.CLOSE, b"{}", case=number)
             self.ranges[number] = [begin, self.seq]
+        return self.add(data, first, first_case, first_case + len(cases) - 1)
+
+    def add(self, data, first, first_case, last_case):
         name = f"seg-000001/part-{len(self.parts) + 1:06d}.spr"
         (self.raw / name).write_bytes(data)
-        self.parts.append({"n": len(self.parts) + 1, "first": first, "last": self.seq, "sha256": hashlib.sha256(data).hexdigest(), "file": name})
+        self.parts.append({"n": len(self.parts) + 1, "first": first, "last": self.seq, "first_case": first_case, "last_case": last_case,
+                           "sha256": hashlib.sha256(data).hexdigest(), "file": name})
         return self
+
+    def change(self, number, **fields):
+        """Change the send records of a part, as if they had been written so."""
+        path = self.raw / self.parts[number - 1]["file"]
+        data = b"".join(qpr.encode_again(frame._replace(**fields) if frame.kind == qpr.SEND else frame) for frame in qpr.read_frames(path))
+        path.write_bytes(data)
+        self.parts[number - 1]["sha256"] = hashlib.sha256(data).hexdigest()
 
     def finding(self, rule, case, first=None, basis="in_flight", **more):
         ref = {"segment": 1, "part": 1, "offset": 0, "records": self.ranges[case], "sequence_from": 1, "sequence": "complete", "clean_start": "clean",
@@ -167,7 +184,9 @@ class Job:
         return self
 
     def write(self):
-        index = {"files": [{"file": part["file"], "sha256": part["sha256"]} for part in self.parts],
+        copies = self.raw / "cases.spr"
+        index = {"files": [*({"file": part["file"], "sha256": part["sha256"]} for part in self.parts),
+                           *([{"file": copies.name, "sha256": hashlib.sha256(copies.read_bytes()).hexdigest()}] if copies.exists() else [])],
                  "segments": [{"id": 1, "start": {"container_start": 1}, "parts": self.parts}]}
         (self.raw / "index.json").write_text(json.dumps(index))
         (self.path / "results/protocol-fuzzing/tool-result.json").write_text(json.dumps({"target": "demo", "findings": self.findings}))
@@ -225,7 +244,8 @@ def test_a_crash_by_one_message_needs_only_its_case(world):
     world.job.part((b"PING\n", b"OK\r\n"), (b"ABORT\n", None)).finding("target-died-sigabrt", 2)
     (said,) = world.replay(crash_on("ABORT"))
     assert (said["verdict"], said["needs"], said["reproduced"], said["of"]) == ("reproduced", "case", 3, 3)
-    assert world.server.lines == ["ABORT"] and world.client.starts == 3
+    # The fourth target shows what one does without traffic.
+    assert world.server.starts == [["ABORT"]] * 3 + [[]] and world.client.starts == 4
     assert {item["ended"] for item in said["attempts"]} == {"target-died-sigabrt"}
 
 
@@ -234,7 +254,7 @@ def test_a_crash_that_needs_an_earlier_message_needs_the_sequence(world):
     (said,) = world.replay(crash_on("FIRE", ["ARM"]))
     assert (said["verdict"], said["needs"], said["reproduced"], said["of"]) == ("reproduced", "sequence", 3, 3)
     assert outcomes(said) == [("case", "not_reproduced")] + [("sequence", "reproduced")] * 3
-    assert world.server.lines == ["ARM", "PING", "FIRE"]
+    assert world.server.starts == [["FIRE"]] + [["ARM", "PING", "FIRE"]] * 3 + [[]]
 
 
 def test_a_target_without_the_bug_is_not_reproduced(world):
@@ -287,7 +307,7 @@ def test_a_hang_is_told_by_a_message_that_had_an_answer(world, quick):
     (said,) = world.replay(hang_on("HANG"), attempts=1)
     # The silence began at HANG, so that is part of the case.
     assert (said["verdict"], said["needs"]) == ("reproduced", "case")
-    assert world.server.lines == ["HANG", "NEXT"] + ["PING"] * qprp.KNOWN_GOOD_TRIES
+    assert world.server.starts == [["HANG", "NEXT"] + ["PING"] * qprp.KNOWN_GOOD_TRIES, ["PING"]]
 
 
 def test_a_target_that_is_only_silent_does_not_hang(world, quick):
@@ -320,7 +340,7 @@ def test_a_line_of_the_log_is_reproduced_by_its_name(world):
     log_job(world.job)
     (said,) = world.replay(log_line("lock-error"), attempts=1)
     assert (said["verdict"], said["needs"]) == ("reproduced", "case") and said["attempts"][0]["target_log"] == ["lock-error"]
-    assert world.server.lines == ["LOCK", "PING"]
+    assert world.server.starts == [["LOCK", "PING"], []]
 
 
 @pytest.mark.parametrize("act", [log_line("word-fatal"), log_line("lock-error", ago=60)])
@@ -351,9 +371,159 @@ def test_a_reset_connection_is_compared_as_such(world):
     def _reset(server, line):
         server.conns[-1].setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
         server.conns[-1].close()
-    world.job.part((b"RST\n", ConnectionResetError())).finding("boofuzz-connection-reset", 1)
-    assert world.replay(_reset, attempts=1)[0]["verdict"] == "reproduced"
+    world.job.part((b"PING\n", b"OK\r\n"), (b"RST\n", ConnectionResetError())).finding("boofuzz-connection-reset", 2)
+    assert world.replay(lambda server, line: _reset(server, line) if line == "RST" else None, attempts=1)[0]["verdict"] == "reproduced"
     assert world.replay(lambda server, line: None, attempts=1)[0]["verdict"] == "changed"
+
+
+# --------------------------------------------------------------------------------------------------
+# What only looks like the failure.
+# --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rule, setup", [
+    ("target-died-sigabrt", lambda client: vars(client).update(stop_code=134, stops_badly=True)),
+    ("target-log-lock-error", lambda client: setattr(client.server, "at_start", lambda server: log_line("lock-error", ago=-0.05)(server, "LOCK"))),
+])
+def test_a_target_that_does_it_without_traffic_proves_nothing(world, rule, setup):
+    if "log" in rule:
+        log_job(world.job)
+    else:
+        world.job.part((b"PING\n", b"OK\r\n")).finding(rule, 1, basis="later")
+    (said,) = world.replay(lambda server, line: None, setup=setup, attempts=1, settle_seconds=0.2)
+    assert said["verdict"] == "not_replayable" and "without" not in said["needs"] and "no traffic does the same" in said["reason"]
+
+
+def test_a_target_that_dies_before_it_got_the_case_is_no_reproduction(world):
+    world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
+    (said,) = world.replay(lambda server, line: None, setup=lambda client: setattr(client.server, "at_start", lambda server: server.die()))
+    assert said["verdict"] == "changed" and {item["messages_sent"] for item in said["attempts"]} == {0}
+
+
+def test_the_same_signal_before_the_case_is_another_failure(world):
+    world.job.part((b"A\n", b"OK\r\n"), (b"B\n", b"OK\r\n"), (b"FIRE\n", None)).finding("target-died-sigabrt", 3)
+
+    def _early(server, line):
+        if line == "A":
+            server.die()
+            time.sleep(0.15)
+    assert world.replay(_early, attempts=1)[0]["verdict"] == "changed"
+
+
+def test_a_control_that_could_not_run_leaves_no_verdict(world):
+    world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
+    (said,) = world.replay(crash_on("ABORT"), stopping=lambda: world.client.starts == 3 and world.client.stopped == "confirmed")
+    assert (said["verdict"], said["reproduced"], said["needs"]) == ("not_run", 3, "") and "may do this by itself" in said["reason"]
+
+
+def test_a_check_needs_its_case_to_be_played_to_the_end(world):
+    world.job.part((b"A\n", b"OK\r\n"), (b"B\n", b"OK\r\n"), (b"GET\n", b"ERR\r\n")).finding("check-x", 3)
+
+    def _crash(server, line):
+        if line == "A":
+            server.die(139)
+            time.sleep(0.15)
+    (said,) = world.replay(_crash)
+    # The case alone has another answer, and in the sequence the target is gone before it.
+    assert said["verdict"] == "changed" and [item["answers"] for item in said["attempts"]] == ["different"] + ["not_compared"] * 3
+
+
+def test_a_check_against_a_closed_port_is_no_reproduction(world):
+    world.job.part((b"GET\n", b"ERR\r\n")).finding("check-x", 1)
+
+    def _close(client):
+        client.server.sock.shutdown(socket.SHUT_RDWR)
+        client.server.sock.close()
+    (said,) = world.replay(lambda server, line: None, setup=_close, attempts=1)
+    assert said["verdict"] == "changed" and said["attempts"][0]["answers"] == "not_compared"
+
+
+def test_a_check_without_a_recorded_answer_cannot_be_judged(world):
+    job = world.job
+    job.conn = 1
+    data = job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=1) + job.frame(qpr.SEND, b"X\n", case=1, transferred=2, requested=2)
+    job.ranges[1] = [1, 2]
+    job.add(data, 1, 1, 1).finding("check-x", 1)
+    (said,) = world.replay(lambda server, line: None)
+    assert said["verdict"] == "not_replayable" and "no recorded answer" in said["reason"]
+
+
+def test_a_stop_in_the_middle_of_an_attempt_drops_it(world):
+    world.job.part((b"A\n", b"OK\r\n"), (b"B\n", b"OK\r\n"), (b"GET\n", b"ERR\r\n")).finding("check-x", 3)
+    (said,) = world.replay(lambda server, line: None, stopping=lambda: world.client.starts == 2 and "A" in world.server.lines)
+    assert said["verdict"] == "not_run" and [item["scope"] for item in said["attempts"]] == ["case"]
+
+
+@pytest.mark.parametrize("rule, message", [(qpf.NOT_ANSWERING_RULE, b"HANG\n"), ("boofuzz-no-reply", b"MUTE\n")])
+def test_a_target_that_never_answers_is_no_reproduction_of_a_silence(world, quick, rule, message):
+    world.job.part((b"PING\n", b"OK\r\n"), (message, None)).finding(rule, 2, basis="silent" if "answering" in rule else "in_flight")
+    (said,) = world.replay(lambda server, line: b"", attempts=2)
+    assert said["verdict"] == "not_replayable" and "its silence says nothing" in said["reason"]
+
+
+def test_a_slow_target_gets_more_time_than_the_campaign_needed(world):
+    job = world.job
+    job.conn = 1
+    data = b""
+    for case, (message, answer) in enumerate(((b"PING\n", b"OK\r\n"), (b"MUTE\n", b"")), 1):
+        begin = job.seq + 1
+        data += job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=case)
+        data += job.frame(qpr.SEND, message, case=case, transferred=len(message), requested=len(message))
+        data += job.frame(qpr.RECV, answer, case=case, transferred=len(answer), requested=100, elapsed_us=1_000_000 if answer else 50_000)
+        job.ranges[case] = [begin, job.seq]
+        job.conn += 1
+    job.add(data, 1, 1, 2).finding(qpf.NOT_ANSWERING_RULE, 2, basis="silent")
+
+    def _slow(server, line):
+        time.sleep(2.2 if line == "PING" else 0)
+        return b"" if line == "MUTE" else None
+    assert world.replay(_slow, attempts=1)[0]["verdict"] == "not_reproduced"
+
+
+def test_a_server_of_one_connection_is_asked_after_the_case_has_closed(world, quick, monkeypatch):
+    job = world.job
+    job.conn = 1
+    data = job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=1)
+    for case, (message, answer) in enumerate(((b"PING\n", b"OK\r\n"), (b"MUTE\n", b"")), 1):
+        begin = job.seq + 1
+        data += job.frame(qpr.SEND, message, case=case, transferred=len(message), requested=len(message))
+        data += job.frame(qpr.RECV, answer, case=case, transferred=len(answer), requested=100, elapsed_us=50_000)
+        job.ranges[case] = [begin, job.seq]
+    job.add(data, 1, 1, 2).finding(qpf.NOT_ANSWERING_RULE, 2, basis="silent")
+    one, serve = threading.Lock(), Server.serve
+
+    def _serve(self, conn, lines):
+        with one:
+            serve(self, conn, lines)
+    monkeypatch.setattr(Server, "serve", _serve)
+    assert world.replay(lambda server, line: b"" if line == "MUTE" else None, attempts=1)[0]["verdict"] == "not_reproduced"
+
+
+def test_a_log_that_was_not_read_is_no_negative(world):
+    log_job(world.job)
+    for setup in (lambda client: setattr(client, "unread", "the driver keeps no log"), lambda client: setattr(client, "logged", False)):
+        (said,) = world.replay(lambda server, line: None, setup=setup, attempts=1)
+        assert said["verdict"] == "not_replayable" and "could not be read in full" in said["reason"]
+
+
+@pytest.mark.parametrize("answer", [[b"HEL", b"LO"], [b"HELLO"]])
+@pytest.mark.parametrize("sent", [[b"HE", b"LLO"], [b"HELLO"]])
+def test_the_pieces_of_an_answer_do_not_matter(world, answer, sent):
+    job = world.job
+    job.conn = 1
+    data = job.frame(qpr.OPEN, b'{"connection":"TCPSocketConnection"}', case=1) + job.frame(qpr.SEND, b"X\n", case=1, transferred=2, requested=2)
+    data += b"".join(job.frame(qpr.RECV, piece, case=1, transferred=len(piece), requested=1000) for piece in answer)
+    job.ranges[1] = [1, job.seq]
+    job.add(data, 1, 1, 1).finding("check-x", 1)
+
+    def _pieces(server, line):
+        for piece in sent[:-1]:
+            server.conns[-1].sendall(piece)
+            time.sleep(0.2)
+        return sent[-1]
+    (said,) = world.replay(_pieces, attempts=1)
+    assert (said["verdict"], said["attempts"][0]["answers"]) == ("reproduced", "same")
+    assert world.replay(lambda server, line: b"HELLO!", attempts=1)[0]["verdict"] == "changed"
 
 
 # --------------------------------------------------------------------------------------------------
@@ -367,7 +537,7 @@ def test_records_that_are_gone_are_said_and_found_in_the_state_directory(world, 
     moved.parent.mkdir(parents=True)
     (job.raw / "seg-000001/part-000001.spr").rename(moved)
     (said,) = world.replay(crash_on("FIRE", ["ARM"]))
-    assert said["verdict"] == "not_reproduced" and said["sequence"] == "incomplete"
+    assert said["verdict"] == "not_reproduced" and said["sequence"] == "incomplete" and "can be missing" in said["reason"]
     (said,) = world.replay(crash_on("FIRE", ["ARM"]), state_dir=tmp_path / "state")
     assert (said["verdict"], said["needs"], said["sequence"]) == ("reproduced", "sequence", "complete")
     # A file that is not the one of the job is not sent.
@@ -383,7 +553,7 @@ def test_a_case_that_is_only_in_the_copies_is_played_from_there(world):
     (job.raw / "cases.spr").write_bytes(copy)
     part.unlink()
     (said,) = world.replay(crash_on("ABORT"))
-    assert (said["verdict"], said["needs"], said["sequence"]) == ("reproduced", "case", "incomplete") and world.server.lines == ["ABORT"]
+    assert (said["verdict"], said["needs"], said["sequence"]) == ("reproduced", "case", "incomplete") and world.server.starts[0] == ["ABORT"]
 
 
 @pytest.mark.parametrize("change, reason", [
@@ -402,12 +572,50 @@ def test_what_cannot_be_replayed_says_why(world, change, reason):
 
 def test_a_message_that_was_cut_is_not_sent(world):
     job = world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
-    data = b"".join(qpr.encode_again(frame._replace(flags=qpr.FLAG_TRUNCATED if frame.kind == qpr.SEND else 0))
-                    for frame in qpr.read_frames(job.raw / "seg-000001/part-000001.spr"))
-    (job.raw / "seg-000001/part-000001.spr").write_bytes(data)
-    job.parts[0]["sha256"] = hashlib.sha256(data).hexdigest()
+    job.change(1, flags=qpr.FLAG_TRUNCATED)
     (said,) = world.replay(crash_on("ABORT"))
     assert said["verdict"] == "not_replayable" and "in full" in said["reason"]
+
+
+def test_a_message_before_the_case_that_was_cut_is_said(world):
+    world.job.part((b"ARM\n", b"OK\r\n")).part((b"FIRE\n", None), first_case=2).finding("target-died-sigabrt", 2)
+    world.job.change(1, flags=qpr.FLAG_TRUNCATED, stored=b"AR")
+    (said,) = world.replay(crash_on("FIRE", ["ARM"]), attempts=1)
+    assert (said["verdict"], said["sequence"]) == ("not_reproduced", "incomplete") and "can be missing" in said["reason"]
+
+
+def test_all_records_before_the_case_can_be_gone(world):
+    job = world.job.part((b"ARM\n", b"OK\r\n")).part((b"FIRE\n", None), first_case=2).finding("target-died-sigabrt", 2)
+    (job.raw / "seg-000001/part-000001.spr").unlink()
+    (said,) = world.replay(crash_on("FIRE", ["ARM"]), attempts=1)
+    assert (said["verdict"], said["sequence"]) == ("not_reproduced", "incomplete") and "can be missing" in said["reason"]
+
+
+def test_a_line_of_the_log_needs_the_records_of_all_its_cases(world):
+    job = world.job.part((b"PING\n", b"OK\r\n")).part((b"LOCK\n", b"OK\r\n"), first_case=2).finding("target-log-lock-error", 1, basis="by_time")
+    job.findings[0]["attribution"].update(first_case=1, last_case=2)
+    del job.findings[0]["evidence"]
+    (job.raw / "seg-000001/part-000002.spr").unlink()
+    (said,) = world.replay(log_line("lock-error"))
+    assert said["verdict"] == "not_replayable" and "--from-state-dir" in said["reason"]
+
+
+def test_a_part_that_is_a_symlink_is_missing(world, tmp_path):
+    job = world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
+    path = job.raw / "seg-000001/part-000001.spr"
+    path.rename(tmp_path / "elsewhere")
+    path.symlink_to(tmp_path / "elsewhere")
+    assert world.replay(crash_on("ABORT"))[0]["verdict"] == "not_replayable" and not world.client.starts
+
+
+def test_another_kind_of_connection_is_refused(world):
+    job = world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
+    path = job.raw / "seg-000001/part-000001.spr"
+    data = b"".join(qpr.encode_again(frame._replace(stored=b'{"connection":"UDPSocketConnection"}') if frame.kind == qpr.OPEN else frame)
+                    for frame in qpr.read_frames(path))
+    path.write_bytes(data)
+    job.parts[0]["sha256"] = hashlib.sha256(data).hexdigest()
+    assert "not a TCP one" in world.replay(crash_on("ABORT"))[0]["reason"]
 
 
 def test_the_recorded_pace_keeps_the_pauses(world, monkeypatch):
@@ -426,6 +634,14 @@ def test_no_time_left_is_no_verdict(world):
     # The case alone was tried. That does not say that the sequence would not bring it back.
     (said,) = world.replay(crash_on("FIRE", ["ARM"]), stopping=lambda: world.client.starts == 1 and world.client.stopped == "confirmed")
     assert said["verdict"] == "not_run" and "all that led to the case" in said["reason"] and len(said["attempts"]) == 1
+
+
+def test_fewer_attempts_than_wanted_are_said(world):
+    world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
+    def once():
+        return world.client.starts == 1 and world.client.stopped == "confirmed"
+    (said,) = world.replay(lambda server, line: None, stopping=once)
+    assert said["verdict"] == "not_run" and "after 1 of 3 attempts" in said["reason"]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -487,6 +703,48 @@ def test_a_wrong_option_ends_the_job_with_an_error(world, tmp_path, monkeypatch,
     assert not (out / "results/protocol-fuzzing/normalized/protocol-fuzzing.sarif").exists()
 
 
+def test_records_that_vanish_cost_one_finding_and_not_the_job(world, tmp_path, monkeypatch):
+    job = world.job.part((b"A\n", b"OK\r\n")).part((b"B\n", None), first_case=2).part((b"ABORT\n", None), first_case=3)
+    job.finding("target-died-sigabrt", 2).finding("target-died-sigabrt", 3)
+    path = job.raw / "seg-000001/part-000002.spr"
+
+    def _delete(server, line):
+        if line == "B":
+            path.unlink(missing_ok=True)
+        if line in ("B", "ABORT"):
+            server.die()
+    code, out, _ = run_job(world, tmp_path, monkeypatch, _delete)
+    result = json.loads((out / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())
+    assert code == 0 and [item["verdict"] for item in result["results"]] == ["not_run", "reproduced"]
+    assert "could not be read to the end" in result["results"][0]["reason"]
+
+
+def test_a_target_that_starts_no_more_keeps_the_verdicts_until_then(world, tmp_path, monkeypatch):
+    world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1).finding("target-died-sigabrt", 1)
+    start = Client.start
+
+    def _start(self, *args, **kwargs):
+        if self.starts == 5:  # three attempts, the control and one more attempt
+            raise qa_tools.QAToolError("TARGET_START_FAILED", "no")
+        return start(self, *args, **kwargs)
+    monkeypatch.setattr(Client, "start", _start)
+    code, out, beats = run_job(world, tmp_path, monkeypatch, crash_on("ABORT"))
+    base = out / "results/protocol-fuzzing"
+    result, report = (json.loads(path.read_bytes()) for path in (base / "normalized/protocol-replay.json", out / "job-report.json"))
+    assert (code, report["error_code"], beats[-1]["state"]) == (1, "TARGET_START_FAILED", "error")
+    assert [(item["verdict"], item["of"]) for item in result["results"]] == [("reproduced", 3), ("not_run", 1)]
+    assert "may do this by itself" in result["results"][1]["reason"]
+    assert json.loads((base / "tool-result.json").read_bytes())["status"] == "error" and not (base / "normalized/protocol-fuzzing.sarif").exists()
+
+
+@pytest.mark.parametrize("change", [{"attribution": "x"}, {"partial_fingerprints": "x"}, {"attribution": {"first_case": "1"}}])
+def test_a_malformed_finding_is_an_error_with_a_report(world, tmp_path, monkeypatch, change):
+    world.job.part((b"A\n", None)).finding("target-exited", 1)
+    world.job.findings[0].update(change)
+    code, out, _ = run_job(world, tmp_path, monkeypatch, lambda server, line: None)
+    assert code == 1 and json.loads((out / "job-report.json").read_bytes())["error_code"] == "REPLAY_SOURCE_INVALID"
+
+
 def test_a_finding_is_named_by_its_id_or_its_fingerprint(world):
     world.job.part((b"A\n", None)).finding("target-exited", 1).finding("target-died-sigabrt", 1)
     items = world.job.findings
@@ -501,8 +759,12 @@ def test_the_host_takes_the_port_and_the_protocol_from_the_job(world, tmp_path):
     world.job.port = 9123
     world.job.write()
     assert qpt._replay_words(host_args(world.job), ["--attempts", "5"]) == ["--port", "9123", "--protocol=demo", "--attempts", "5"]
-    with pytest.raises(qa_tools.QAToolError, match="takes --port"):
-        qpt._replay_words(host_args(world.job), ["--port", "1"])
+    for words in (["--port", "1"], ["--port=1"], ["--protocol=x"]):
+        with pytest.raises(qa_tools.QAToolError, match="takes --port"):
+            qpt._replay_words(host_args(world.job), words)
+    (world.job.path / "job-report.json").write_text('{"campaign": {"protocol": "x", "target_port": 1}}')
+    with pytest.raises(qa_tools.QAToolError, match="container of its own"):
+        qpt._replay_words(host_args(world.job), [])
     (world.job.path / "job-report.json").write_text('{"job_id": "x"}')
     with pytest.raises(qa_tools.QAToolError, match="ended well") as caught:
         qpt._replay_words(host_args(world.job), [])

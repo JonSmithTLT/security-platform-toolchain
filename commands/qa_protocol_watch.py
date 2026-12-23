@@ -29,7 +29,8 @@ STOP_MARGIN_SECONDS = 30
 LATER_START_TRIES = 3
 # A new target that ends before it got a case, this often in a row, is a target that does not start.
 IDLE_ENDS = 3
-# How long the first target must live after its port answered: a server that an empty connection kills ends here.
+# How long the first target, and each one of a replay, must live after its port answered: a server that an empty connection
+# kills ends here.
 SETTLE_SECONDS = 0.5
 # How long after the listener is gone, and after a refused connect, the engine may take to say that the target ended.
 END_AFTER_LISTENER_SECONDS = 5.0
@@ -132,7 +133,7 @@ class TargetClient:
                 return None
             if attempt == 0:
                 self.previous = state["end"]
-            problem = self._wait_for_port(state, port, SETTLE_SECONDS if why == "first_start" else 0, cancelled)
+            problem = self._wait_for_port(state, port, SETTLE_SECONDS if why in ("first_start", "replay") else 0, cancelled)
             if not problem:
                 container = state["container"]
                 if container["signals"].get("file") and self._ask("look", why, RESET_LIMIT_SECONDS, cancelled) is None:

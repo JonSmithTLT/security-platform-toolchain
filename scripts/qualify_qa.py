@@ -193,10 +193,12 @@ def serve(conn):
                     os._exit(0)
                 if line.startswith(b"LATE"):
                     threading.Timer(0.1, os.abort).start()
-                if line.startswith(b"HANG"):
+                if line.startswith(b"HANG") and os.environ.get("MODE") != "lazy":
                     time.sleep(3600)
-                if line.startswith(b"MUTE"):
+                if line.startswith(b"MUTE") or os.environ.get("MODE") == "mute":
                     continue
+                if os.environ.get("MODE") == "lazy":
+                    time.sleep(1.2)
                 if line.startswith(b"LOCK"):
                     say("srv: pthread_mutex_lock: Resource deadlock avoided")
                 if line.startswith(b"NOISE"):
@@ -218,6 +220,8 @@ def main():
         sys.exit("bad configuration")
     if mode == "slow":
         time.sleep(3)
+    if mode == "dies":
+        threading.Timer(1.5, os.abort).start()
     if mode == "worker":
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # a worker that is gone leaves no zombie
         worker = os.fork()
@@ -2133,13 +2137,22 @@ def define_campaign(session, ctx):
         "hang": (jobs.replay("protocol-target-replay-hang", running["hang"], "--attempts", "1"), [("target-not-answering", "reproduced", "case", 1)]),
         "fixed": (jobs.replay("protocol-target-replay-fixed", again, line=jobs.line("-e", "MODE=fixed")),
                   [("target-died-sigabrt", "not_reproduced", "", 0)] * 2),
+        # Targets that do by themselves what the finding says, or whose log cannot be read.
+        "mute": (jobs.replay("protocol-target-replay-mute", running["hang"], "--attempts", "1", line=jobs.line("-e", "MODE=mute")),
+                 [("target-not-answering", "not_replayable", "", 1)]),
+        "lazy": (jobs.replay("protocol-target-replay-lazy", running["hang"], "--attempts", "1", line=jobs.line("-e", "MODE=lazy")),
+                 [("target-not-answering", "not_reproduced", "", 0)]),
+        "dies": (jobs.replay("protocol-target-replay-dies", again, "--attempts", "1", line=jobs.line("-e", "MODE=dies", "--ulimit", "core=1")),
+                 [("target-died-sigabrt", "not_replayable", "", 1)] * 2),
+        "nolog": (jobs.replay("protocol-target-replay-nolog", signals["lock"], "--attempts", "1", line=jobs.line("--log-driver", "none")),
+                  [("target-log-lock-error", "not_replayable", "", 0)]),
     }
     for name, (started, expected) in replays.items():
         report, target, findings = jobs.end(started)
         result = json.loads((started[1] / "results/protocol-fuzzing/normalized/protocol-replay.json").read_bytes())
         verdicts = [(item["rule_id"], item["verdict"], item["needs"], item["reproduced"]) for item in result["results"]]
-        require(verdicts == expected and target["starts"] == result["attempt_count"] and target["stop"] == "confirmed"
-                and result["same_image"] and result["same_options"] == (name != "fixed")
+        require(verdicts == expected and target["starts"] == result["attempt_count"] + result["control_count"] and target["stop"] == "confirmed"
+                and result["same_image"] and result["same_options"] == (name in ("again", "late", "lock", "hang"))
                 and len(findings) == sum(item[1] == "reproduced" for item in expected), f"replay {name}: {result}, {target}")
 
     # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at

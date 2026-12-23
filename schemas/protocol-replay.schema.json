@@ -16,6 +16,7 @@
     "same_image",
     "same_options",
     "attempt_count",
+    "control_count",
     "verdicts",
     "stop_reason",
     "budget_reached",
@@ -70,6 +71,11 @@
       "type": "integer",
       "minimum": 0
     },
+    "control_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Targets that got no recorded case, to see what a target does by itself."
+    },
     "verdicts": {
       "type": "object",
       "required": [
@@ -116,7 +122,7 @@
     },
     "budget_reached": {
       "type": "boolean",
-      "description": "Whether the time was up before each finding had a verdict."
+      "description": "Whether the time was up before all attempts were made."
     },
     "duration_seconds": {
       "type": "number",
@@ -159,7 +165,7 @@
               "not_replayable",
               "not_run"
             ],
-            "description": "reproduced: it came back in each attempt. flaky: in some. changed: it did not, but the target ended or hung in another way, or gave other answers to the case of a failed check. not_reproduced: nothing of this, which is no proof that the bug is gone. not_replayable: reason says why. not_run: the time was up, or the job was stopped."
+            "description": "reproduced: it came back in each attempt, and a target without the traffic does not do it. flaky: in some. changed: it did not, but the target ended or hung in another way, or gave other answers to the case of a failed check. not_reproduced: nothing of this, which is no proof that the bug is gone. not_replayable, not_run: reason says why."
           },
           "needs": {
             "enum": [
@@ -209,7 +215,8 @@
                 "messages_sent",
                 "answers",
                 "target_log",
-                "seconds"
+                "seconds",
+                "target_log_unread"
               ],
               "additionalProperties": false,
               "properties": {
@@ -254,9 +261,10 @@
                 "answers": {
                   "enum": [
                     "same",
-                    "different"
+                    "different",
+                    "not_compared"
                   ],
-                  "description": "Whether the case had the answers of the campaign, byte for byte. raw/answers.jsonl has both if not."
+                  "description": "Whether the case had the answers of the campaign, byte for byte on each connection. raw/answers.jsonl has both if they differ. not_compared: the case was not played to its end, or had no answer to compare."
                 },
                 "target_log": {
                   "type": "array",
@@ -268,6 +276,10 @@
                 "seconds": {
                   "type": "number",
                   "minimum": 0
+                },
+                "target_log_unread": {
+                  "type": "string",
+                  "description": "Why not all of the target's log was read, or empty."
                 }
               }
             }

@@ -611,7 +611,8 @@ class Runner:
                 sums["lowest"] = min(threads["low"] if sums["lowest"] is None else [sums["lowest"], *threads["low"]])
         # A start with nothing to tell is only in the sums: a target can die every few seconds for days.
         watched = len(threads["low"]) * threads["every"] if threads is not None else 0
-        if (found["marks"] or watched >= 2 * qa_protocol_findings.STEADY_SECONDS or (watched and why == "not_answering")
+        # A replay wants to know of each start whether its log was read.
+        if (self.fuzzer.command == "replay" or found["marks"] or watched >= 2 * qa_protocol_findings.STEADY_SECONDS or (watched and why == "not_answering")
                 or any(source["gaps"] or source["fast_seconds"] for source in found["sources"].values())):
             with (self.dir / handshake.SIGNALS_NAME).open("a", encoding="utf-8") as lines:
                 lines.write(json.dumps({"start": start, **found}) + "\n")
@@ -804,7 +805,7 @@ class Runner:
 
 def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
     """The fuzzer's options of a replay, with the port and the protocol of the job that is replayed."""
-    if "--protocol" in words or "--port" in words:
+    if any(word.partition("=")[0] in ("--protocol", "--port") for word in words):
         raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", "A replay takes --port and --protocol from the job that it replays")
     for option, path in (("--from-job", args.from_job), ("--from-state-dir", args.from_state_dir)):
         if path is not None and not path.is_dir():
@@ -812,6 +813,8 @@ def _replay_words(args: argparse.Namespace, words: list[str]) -> list[str]:
     try:
         report = handshake._load(args.from_job / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)
         port, protocol = report["campaign"]["target_port"], report["campaign"]["protocol"]
+        if not isinstance(report.get("target_container"), dict):
+            raise ValueError("its target did not run in a container of its own")
         if not handshake._count(port, 1) or not isinstance(protocol, str):
             raise ValueError("its port or its protocol is malformed")
     except (OSError, ValueError, KeyError, TypeError) as exc:
