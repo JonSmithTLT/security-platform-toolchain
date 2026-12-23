@@ -590,6 +590,26 @@ def test_a_udp_target_that_ends_in_a_lead_message_leaves_its_case_as_the_last(wo
     assert end[:3] == ("silent", last, last + 1)
 
 
+def test_a_udp_target_that_answered_all_and_ends_in_a_lead_message_leaves_only_that_case(world):
+    for _ in range(5):
+        last = world.case(b"OK")
+    world.job.watch._reads.read = (last + 1, "kv:[kv.key:3]")
+    world.job.watch._count("target-died", 134)
+    end, = world.job.ends()
+    assert end[:3] == ("silent", last + 1, last + 1)
+
+
+def test_a_udp_target_that_was_stuck_before_the_last_message_leaves_the_range(world):
+    known = world.case()
+    last = world.case()
+    reads = world.job.watch._reads
+    reads.read, reads.caught_up, reads.left, reads._blind = (known, "kv:[kv.key:1]"), True, 700, 2.0
+    reads._waits_since, reads._looked = Clock.now - 4, Clock.now - 2
+    world.job.watch._count("target-died", 134)
+    end, = world.job.ends()
+    assert end[:3] == ("silent", known, last) and not reads.unread and reads.waited
+
+
 def test_what_a_udp_target_read_is_noted_before_each_message_of_a_case(world):
     world.case()
     seen, look = [], world.job.watch._reads.look
@@ -896,6 +916,7 @@ def test_a_state_check_whose_handshake_failed_is_known_as_a_connection_of_spt(tc
     check, = qps.checked([{"name": "echo", "ask": [b"A"]}])
     # It took the connection, so it is silent as a TCP server that hangs is, and not gone.
     assert qps.exchange(check, check.ask, port_of(tcp), 0.2, transport=TLS) == (b"",)
+    assert qps.exchange(check, check.ask, port_of(tcp), 0.2, transport=TLS, all_of_them=True) is None  # a setup is tried again
     conn, peer = tcp.accept()
     conn.close()
     assert peer[1] in qps.OWN_PORTS  # so it is not taken for that of a case

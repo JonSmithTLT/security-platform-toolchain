@@ -667,7 +667,7 @@ class TargetWatch:
             basis, end["first_case"], end["unread_after"] = "silent", reads.read[0], True
         elif reads is not None and reads.read is not None and silent is not None:
             last = silent[1]
-            if reads.caught_up or reads.read == last:  # it read all that came before this one, answered or not
+            if (reads.caught_up and not reads.waited) or reads.read == last:  # it read all that came before this one, answered or not
                 basis, end["first_case"] = "in_flight" if last[0] == open_case else "silent", last[0]
             else:
                 basis, end["first_case"] = "silent", max(reads.read[0], silent[0][0])
@@ -683,7 +683,7 @@ class TargetWatch:
                 end["first_case"] = first
         if reads is not None and reads.read is not None and reads.read[0] > end["last_case"]:
             # It read a message that only leads to the changed one of a later case, so that case can have ended it too.
-            basis, end["first_case"] = "silent", min(end["first_case"], end["last_case"])
+            basis, end["first_case"] = "silent", min(end["first_case"], end["last_case"]) if silent is not None else reads.read[0]
             end["last_case"], end["last_name"] = reads.read[0], reads.read[1][: tracker.NAME_CHARS]
         self._ended = "not_answering" if rule_id == qa_protocol_findings.NOT_ANSWERING_RULE else "target_died"
         self._idle_ends += not self._cases

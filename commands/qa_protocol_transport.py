@@ -336,10 +336,15 @@ class UdpReads:
             time.sleep(POLL_SECONDS)
 
     @property
+    def waited(self) -> bool:
+        """Something waited for longer than a message takes to be read, when last looked at."""
+        return self.left > 0 and self._looked - self._waits_since >= UNREAD_SECONDS
+
+    @property
     def unread(self) -> bool:
         """The target did not take the last messages, although it had the time. Also true once its port is closed, unless it can
         have read them since the last look."""
-        return self.left > 0 and self._blind < BLIND_SECONDS and self._looked - self._waits_since >= UNREAD_SECONDS
+        return self.waited and self._blind < BLIND_SECONDS
 
     @property
     def stuck(self) -> bool:

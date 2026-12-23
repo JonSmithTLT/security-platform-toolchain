@@ -265,7 +265,7 @@ def exchange(check: Check, messages: tuple[bytes, ...], port: int, seconds: floa
         try:
             line = _Line(port, seconds, store, until, transport)
         except HandshakeTimeoutError:  # it took the connection, as a TCP server that hangs does
-            return (b"",) * len(messages)
+            return None if all_of_them else (b"",) * len(messages)  # the setup is tried again
         except OSError:
             return None
         for number, message in enumerate(messages):
