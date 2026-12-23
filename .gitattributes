@@ -11,6 +11,7 @@ requirements/py3*-wheels.sha256 text eol=lf
 requirements/py3*/*.in text eol=lf
 requirements/py3*/*.lock text eol=lf
 commands/ghidra_reader/*.java text eol=lf
+examples/ghidra-reader/settings.c text eol=lf
 examples/ghidra-reader/temperature.c text eol=lf
 Makefile text eol=lf
 *.yml text eol=lf

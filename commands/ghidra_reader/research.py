@@ -1,4 +1,4 @@
-"""The opt-in, experimental research tools: their registry, their one record and its strict schemas.
+"""The research tools of the MCP server: their registry, their one record and its strict schemas.
 
 Every tool answers with one record. Its `answer` is none only if nothing
 matched and nothing was skipped. What was skipped is always in `unknown`.
@@ -97,17 +97,22 @@ def input_schema(name):
 
 def validate(name, arguments):
     require(_Validator(input_schema(name)).is_valid(arguments), "INVALID_ARGUMENT")
+    for key in ("function", "functions", "target", "reach", "field"):
+        value = arguments.get(key, [])
+        # Upstream cannot find what has no visible character, and it refuses a control character.
+        require(all(text.strip() and min(text) >= " " for text in ([value] if type(value) is str else value)),
+                "INVALID_ARGUMENT")
 
 
 def output_schema():
-    """Return the one small schema advertised for every research tool. Each strict reply satisfies it.
+    """Return the one small schema advertised for every tool. Each strict reply satisfies it.
 
     A client gets a copy with every tool, so it holds only what a reader needs first. strict_schema() also
     says which keys are always there.
     """
     record = {"type": "object", "properties": {"answer": _ANSWER}}
     return deepcopy({"type": "object", "required": ["status", "records"], "properties": {
-        "schema": {"const": "spt.tool-result/2"}, "status": {"enum": ["ok", "error"]},
+        "schema": {"const": "spt.tool-result/2"}, "status": {"type": "string"},
         "records": {"type": "array", "items": record}}})
 
 
@@ -283,11 +288,15 @@ class Functions:
 
     def __init__(self, rows, blocks):
         self.rows, self.dropped = [], []
+        # The placeholder of each import, by address. Code that calls an import refers to it.
+        self.placeholders = {}
         for row in rows:
             space = row.get("address_space")
             if space == EXTERNAL or space is None and _within(row, blocks.placeholder):
                 # A tool that leaves these names out says so in `searched`.
                 self.dropped.append(row["name"])
+                if space is None:
+                    self.placeholders[int(row["address"], 16)] = row["name"]
             else:
                 self.rows.append(row)
         # By address in the default space, and by name. A name from an earlier answer is escaped.
@@ -346,6 +355,8 @@ class Call:
         self.paging = paging
         self.touched = {}
         self.unknown = []
+        # True once the rows are known and finish() adds to those of the page.
+        self.paged = False
         # The programs that attempt() gave up in this call.
         self.failed = set()
 
@@ -366,8 +377,14 @@ class Call:
         An error that leaves the session in doubt, such as a timeout, still ends the whole call.
         """
         label = await self.program(handle)
-        if handle in self.failed:
+        broken = self.cache(handle).get("broken", False)
+        if handle in self.failed or self.paging and broken:
+            # A call with a cursor says what the call before it said.
+            if handle not in self.failed:
+                self.failed.add(handle)
+                self.miss("program", "upstream_error", program=label)
             return None
+        self.cache(handle).pop("broken", None)
         try:
             return await work(self, handle, *arguments)
         except Exception as exc:
@@ -378,6 +395,8 @@ class Call:
             for key in [key for key in kept if type(key) is tuple]:
                 del kept[key]
             self.failed.add(handle)
+            if not self.paged:
+                kept["broken"] = True
             self.miss("program", "upstream_error", program=label)
             return None
 
@@ -432,8 +451,24 @@ class Call:
         It is also None if the call was not made: too late, on a route that rests, or for too large a block.
         """
         label = await self.program(handle)
-        reply = await self._ask(handle, route, arguments)
+        key = route, json.dumps(arguments, sort_keys=True)
+        reply = self.refused(handle).get(key) or await self._ask(handle, route, arguments)
+        if reply.value is None and not any(gap["reason"] in {*LATER, "not_searched"} for gap in reply.unknown):
+            # The answer stays the same. A call with a cursor must give the same reason as the call before it.
+            self.cache(handle).setdefault("refused", {})[key] = reply
         return Reply(reply.value, [self.miss(**gap, program=label) for gap in reply.unknown])
+
+    def refused(self, handle):
+        """Return the reads of one program that gave nothing for a reason that stays, by route and arguments."""
+        return self.cache(handle).get("refused", {})
+
+    async def fresh(self, handle, route, where=None, /, **arguments):
+        """Read what is not in cache() yet: read() after may_start(). `where` is what may_start() says about it."""
+        label = await self.program(handle)
+        if (route, json.dumps(arguments, sort_keys=True)) not in self.refused(handle) and not self.may_start(
+                route, program=label, **(about(arguments) if where is None else where)):
+            return Reply(None, self.unknown[-1:])
+        return await self.read(handle, route, **arguments)
 
     async def _ask(self, handle, route, arguments):
         if route == "search_byte_patterns":
@@ -474,14 +509,12 @@ class Call:
         The value is None while a page is missing. The next call then goes on after the last page.
         Once the list is whole it is no longer kept here, so keep what you need of it in cache().
         """
-        label = await self.program(handle)
+        await self.program(handle)
         key = (route, *sorted(arguments.items()))
         kept = self.cache(handle).setdefault(key, {"rows": [], "total": None, "size": size})
         rows = kept["rows"]
         while kept["total"] is None or len(rows) < kept["total"]:
-            if not self.may_start(route, program=label, **about(arguments)):
-                return Reply(None, self.unknown[-1:])
-            reply = await self.read(handle, route, offset=len(rows), limit=kept["size"], **arguments)
+            reply = await self.fresh(handle, route, about(arguments), offset=len(rows), limit=kept["size"], **arguments)
             if reply.value is None:
                 if kept["size"] == 1 or reply.unknown[0]["reason"] != "response_too_large":
                     return reply
@@ -576,6 +609,7 @@ class Call:
         """
         unfinished = self.unfinished
         shown, more = page(name, query, rows, size, unfinished)
+        self.paged = True
         done, room = [], PAGE_BYTES
         for item in shown:
             before = len(self.unknown)

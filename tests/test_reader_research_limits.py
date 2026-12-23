@@ -1228,11 +1228,12 @@ def test_a_page_is_full_at_24_kib_and_always_holds_a_row(text, fits):
 
 # How much one session may hold.
 
-@pytest.mark.parametrize("options,limit", [({}, 2), ({"with_data": True}, 2), ({"research": True}, 4)])
-def test_how_many_programs_can_be_open(options, limit):
+def test_how_many_programs_can_be_open():
+    limit = 4
+
     async def run():
         lab = Bench()
-        async with Reader(lab, "example", **options) as reader:
+        async with Reader(lab, "example", research=True) as reader:
             handles = [await opened(reader, lab, path) for path in FLEET[:limit]]
             result = await reader.dispatch("open_program", selector(FLEET[limit]))
             assert result["error"] == {"code": "PROGRAM_LIMIT", "session": "open"}
@@ -1252,7 +1253,7 @@ def parsed(*request):
     return parser.parse_args(list(request))
 
 
-def test_the_heap_grows_only_with_research_or_on_request(monkeypatch, tmp_path):
+def test_the_mcp_server_gets_a_larger_heap(monkeypatch, tmp_path):
     asked = []
 
     class Stop(Exception):
@@ -1264,10 +1265,10 @@ def test_the_heap_grows_only_with_research_or_on_request(monkeypatch, tmp_path):
 
     monkeypatch.setattr(config, "load", lambda: SimpleNamespace(id="example"))
     monkeypatch.setattr(service.transport, "connected", connected)
-    for request in ([], ["--with-data"], ["--research"], ["--heap-mb", "512"], ["--research", "--heap-mb", "32768"]):
+    for request in ([], ["--heap-mb", "512"], ["--heap-mb", "32768"]):
         with pytest.raises(Stop):
             asyncio.run(service.run(tmp_path, parsed("mcp", *request)))
-    assert asked == [None, None, 2048, 512, 32768]
+    assert asked == [2048, 512, 32768]
     monkeypatch.setattr(config, "load", lambda: pytest.fail("unexpected startup"))
     for size in ("511", "32769", "0", "-1"):
         with pytest.raises(ReaderError, match="^INVALID_ARGUMENT$"):
@@ -1331,14 +1332,15 @@ def test_the_heap_is_given_once(capsys):
 
 # The tool list.
 
-def test_the_research_tool_list_stays_small():
+def test_the_tool_list_stays_small():
     """A client gets this list with every request. Three characters are about one token."""
-    tools = [tool for tool in service.listing(Reader(None, "example", research=True)) if tool["name"] not in routes.TOOLS]
-    assert [tool["name"] for tool in tools] == ["struct_layout", *research.TOOLS]
+    tools = service.listing(Reader(None, "example", research=True))
+    assert [tool["name"] for tool in tools] == [*routes.TOOLS, *routes.DATA_TOOLS, *research.TOOLS]
     assert all(tool.keys() == {"name", "description", "inputSchema", "outputSchema"} for tool in tools)
-    layout, *own = [len(json.dumps(tool, separators=(",", ":"))) / 3 for tool in tools]
-    # The schema of struct_layout is fixed, so it is counted apart. It takes about 1,800.
-    assert layout < 2000
+    sizes = [len(json.dumps(tool, separators=(",", ":"))) / 3 for tool in tools]
+    count = len(tools) - len(research.TOOLS)
+    assert sum(sizes[:count]) < 2000
+    own = sizes[count:]
     assert sum(own) < 6000
     # With this share for each research tool there is room for 13 of them.
     assert sum(own) < 100 + 450 * len(own), "make the research tools smaller, or the last ones will not fit"
@@ -1354,24 +1356,24 @@ class Types(Bench, Catalog):
         vars(self).update(types)
 
 
-def test_struct_layout_answers_the_same_with_either_flag():
-    async def layouts(**options):
+def test_struct_layout_keeps_its_answers():
+    async def layouts():
         lab, replies = Types(), []
         lab.rows = lab.rows[:3]
-        async with Reader(lab, "example", **options) as reader:
+        async with Reader(lab, "example", research=True) as reader:
             handle = await opened(reader, lab)
             for arguments in (request(handle), request(handle, nested=True), request(handle, "Mode"),
                               request(handle, "Twin"), request(handle, "gone"), request(handle, "a b"),
                               request(handle, cursor="256.0123456789abcdef"), request("other")):
-                replies.append(json.dumps(await reader.dispatch("struct_layout", arguments)).replace(handle, "HANDLE"))
+                replies.append(await reader.dispatch("struct_layout", arguments))
+                # Also the replies of these tools satisfy the one schema that a client sees.
+                assert responses._Validator(research.output_schema()).is_valid(replies[-1])
         return replies
-    plain, research_mode = asyncio.run(layouts(with_data=True)), asyncio.run(layouts(research=True))
-    assert plain == research_mode
-    states = [json.loads(reply)["status"] for reply in plain]
+    states = [reply["status"] for reply in asyncio.run(layouts())]
     assert states == ["ok", "ok", "ok", "error", "empty", "error", "error", "error"]
 
 
-def test_struct_layout_reaches_its_routes_with_research_alone():
+def test_struct_layout_reaches_its_routes_only_in_the_mcp_server():
     client = AsyncMock()
     client.call_tool.return_value = SimpleNamespace(isError=False, structuredContent=None, content=[
         SimpleNamespace(type="text", text='{"program": "compass"}')])
@@ -1380,5 +1382,3 @@ def test_struct_layout_reaches_its_routes_with_research_alone():
     assert asyncio.run(upstream.call("get_struct_layout", **arguments)) == {"program": "compass"}
     with pytest.raises(ReaderError, match="BRIDGE_INCOMPATIBLE"):
         asyncio.run(transport.Upstream(client, None).call("get_struct_layout", **arguments))
-    reader = Reader(None, "example", research=True)
-    assert "defined_data" not in reader.tools and responses.output_schema("struct_layout")

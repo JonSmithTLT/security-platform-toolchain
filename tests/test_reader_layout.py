@@ -133,7 +133,7 @@ async def walk(reader, handle, marks=None, **extra):
 def test_large_config_structure_pages_fully_and_in_order():
     async def run():
         catalog = Catalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             marks = []
             fields, pages = await walk(reader, handle, marks)
@@ -167,7 +167,7 @@ def test_large_config_structure_pages_fully_and_in_order():
 def test_nested_members_give_their_size_and_the_call_that_opens_them():
     async def run():
         catalog = Catalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             fields, _ = await walk(reader, handle, nested=True)
             opener = {"tool": "struct_layout", "arguments": {"program_id": handle, "name": "Inner"}}
@@ -207,7 +207,7 @@ def test_ambiguous_nested_type_is_marked_not_guessed():
         catalog.structs["Config"] = (8, [{"offset": 0, "size": 4, "type": "Twin", "name": "twin"},
                                          {"offset": 4, "size": 4, "type": "Twin[1]", "name": "twins"}])
         catalog.types[0]["size"] = 8
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", request(handle, nested=True))
             twin = {"kind": "ambiguous", "type_path": None, "children": None, "next": None}
@@ -229,7 +229,7 @@ def test_nested_search_over_the_bound_is_marked_unknown(monkeypatch):
         # 150 structures contain "Mode", over the lowered bound.
         catalog.types += [{"name": f"Modem{i}", "kind": "struct", "category": "/m", "size": 4,
                            "path": f"/m/Modem{i}"} for i in range(150)]
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", request(handle, nested=True))
             count, mode = result["records"][0]["fields"]
@@ -259,7 +259,7 @@ def distinct_types(count):
 def test_nested_lookups_have_a_budget_per_reply():
     async def run():
         catalog = distinct_types(256)
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             calls, replies = [], []
             while True:
@@ -298,7 +298,7 @@ def test_typedef_members_are_marked_and_built_in_names_are_not():
         catalog.types += [{"name": "INT", "kind": "struct", "category": "/x", "size": 4, "path": "/x/INT"},
                           {"name": "conf_t", "kind": "typedef", "category": "/cfg", "size": 4,
                            "path": "/cfg/conf_t"}]
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", request(handle, nested=True))
             count, conf = result["records"][0]["fields"]
@@ -327,7 +327,7 @@ def test_a_failed_nested_lookup_marks_the_member(fault, kept):
                 raise fault()
             return read(program, struct_name)
         catalog.get_struct_layout = failing
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             plain = await reader.dispatch("struct_layout", request(handle))
             assert plain["status"] == "ok"
@@ -353,7 +353,7 @@ def test_a_view_cut_by_a_page_keeps_the_session():
                    {"offset": 1020, "size": 1, "type": "uint:3", "name": "tail"}]
         catalog.structs["Config"] = (1024, fields)
         catalog.types[0]["size"] = 1024
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             got, pages = await walk(reader, handle)
             view = {"offset": 1020, "size": 4, "members": 2}
@@ -376,7 +376,7 @@ def test_bit_widths_come_from_the_type_label():
             {"offset": 4, "size": 4, "type": "std::size", "name": "named"},
         ])
         catalog.types[0]["size"] = 8
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", request(handle))
             assert not reader.stopped
@@ -393,7 +393,7 @@ def test_bit_widths_come_from_the_type_label():
 def test_changed_layout_between_pages_gives_a_stale_cursor_and_keeps_the_session():
     async def run():
         catalog = Catalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             first = await reader.dispatch("struct_layout", request(handle))
             cursor = first["page"]["next_cursor"]
@@ -416,7 +416,7 @@ def test_changed_layout_between_pages_gives_a_stale_cursor_and_keeps_the_session
 def test_a_page_and_its_rows_must_agree():
     async def run():
         catalog = Catalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             return await reader.dispatch("struct_layout", request(handle))
     result = asyncio.run(run())
@@ -452,7 +452,7 @@ def test_a_page_and_its_rows_must_agree():
 def test_the_record_says_whether_it_holds_the_whole_layout():
     async def run():
         catalog = Catalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             first = await reader.dispatch("struct_layout", request(handle))
             stamp = first["page"]["next_cursor"].partition(".")[2]
@@ -539,7 +539,7 @@ def test_a_layout_error_says_why_and_whether_the_session_ended(name):
 
     async def run():
         catalog = WiredCatalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             catalog.faults["get_struct_layout"] = fault
             result = await reader.dispatch("struct_layout", request(handle))
@@ -558,7 +558,7 @@ def test_a_nested_lookup_keeps_the_session_for_the_same_errors(name):
 
     async def run():
         catalog = WiredCatalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             catalog.faults["get_struct_layout"] = lambda kw, r: fault(kw, r) if kw["struct_name"] == "Inner" else r
             result = await reader.dispatch("struct_layout", request(handle, nested=True))
@@ -596,7 +596,7 @@ def test_a_failed_nested_lookup_rechecks_every_open_program(failing):
             # The other program's saved revision moves while this lookup runs.
             catalog.faults["list_project_files"] = moved
             return {**result, "error": CANARY} if failing else result
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle, _ = await open_saved(reader, FIRST), await open_saved(reader, SECOND)
             catalog.faults["get_struct_layout"] = inner
             result = await reader.dispatch("struct_layout", request(handle, nested=True))
@@ -613,7 +613,7 @@ def test_a_failed_nested_lookup_rechecks_every_open_program(failing):
 def test_a_refusal_does_not_hide_a_changed_program():
     async def run():
         catalog = Catalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             catalog.fault = "newer"
             stale = await reader.dispatch("struct_layout", request(handle, cursor="256." + "0" * 16))
@@ -625,7 +625,7 @@ def test_a_refusal_does_not_hide_a_changed_program():
 def test_a_cut_type_search_is_split_for_the_named_type_but_not_for_members():
     async def run():
         catalog = WiredCatalog()
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             plain = await reader.dispatch("struct_layout", request(handle, "Inner"))
             reader.types.clear()
@@ -654,7 +654,7 @@ def test_a_rejected_type_search_is_not_kept():
             for row in result["data_types"]:
                 row["path"] = "/elsewhere"
             return result
-        async with Reader(catalog, "example", with_data=True) as reader:
+        async with Reader(catalog, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             catalog.faults["find_data_types"] = misplaced
             result = await reader.dispatch("struct_layout", request(handle))
