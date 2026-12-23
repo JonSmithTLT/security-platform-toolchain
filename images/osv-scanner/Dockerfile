@@ -1,7 +1,7 @@
 # images/osv-scanner/Dockerfile
 # Offline OSV dependency vulnerability scanning.
 
-ARG BASE_IMAGE=registry.internal/security-platform/spt-base:latest
+ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.description="SPT OSV scanner image"

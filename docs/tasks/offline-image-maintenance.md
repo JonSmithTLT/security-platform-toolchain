@@ -61,6 +61,9 @@ The other Rocky 8 recipes take the same `--build-context site-repos` for their d
 their pinned public base. The base for tool images still downloads tini and the jsonschema wheels from the internet.
 So does qa-protocol with Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
 
+`images/symbolic/Dockerfile` takes it too, but it writes no list and installs angr from PyPI. For the images that Make
+builds, `make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so does `make symbolic`.
+
 ## Put the Rocky base in the local registry
 
 The recipe starts from a pinned public image, which `ROCKY_IMAGE` replaces. Copy it once, on a connected machine, or

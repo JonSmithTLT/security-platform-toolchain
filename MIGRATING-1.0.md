@@ -3,10 +3,10 @@
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, three images replaced by `qa-native`, GitNexus's
-removal with no replacement, Python 3.12 in the images, wheels and file
-jobs, and the Ghidra reader's changed results. A file job is a command that
-runs on ordinary files with CPython 3.12 and the reporting wheels. It needs
-no container.
+removal with no replacement, scanner images on Rocky Linux 8, Python 3.12 in
+the images, wheels and file jobs, and the Ghidra reader's changed results. A
+file job is a command that runs on ordinary files with CPython 3.12 and the
+reporting wheels. It needs no container.
 
 The guide grows as more changes land on `main`.
 
@@ -92,6 +92,23 @@ job has ExifTool or `xxd` now. For the module, use `python-magic` in the
 [`research-wheels` component](docs/tasks/wheel-components.md). For the
 other tools of that image, install the Rocky 8 packages `file` and
 `binutils`, which has `strings`, `readelf`, `objdump` and `nm`.
+
+## Rocky Linux 8 scanner images
+
+`secrets`, `osv-scanner` and `image-scanner` run on Rocky Linux 8.10. In
+v0.1.2 they ran on Ubuntu 24.04. The commands, settings, mounts, user
+(1001:1001), reports and exit codes are the same on both. This matters only
+if you build on these images or start other programs in them:
+
+- Install packages with `dnf`, not `apt-get`.
+- These are not installed: `wget`, `unzip`, `perl`, `diff`, `ps`,
+  `openssl`, `which` and Git's Perl commands, such as `git send-email`.
+- `jq` is 1.6. It was 1.7.
+- `python3` is Rocky's Python 3.12. It does not find the installed modules
+  when it runs with `-I`.
+
+Their parent is `spt-tools-base`, not `spt-base`. If you pass `BASE_IMAGE`
+to `make`, pass `TOOLS_BASE_IMAGE` for these three.
 
 ## Retired images and their file jobs
 
@@ -371,7 +388,8 @@ native images still call `python3.11`.
 | Subject | v0.1.2 | 1.0 |
 |---|---|---|
 | Wheelhouse image | `spt-python-wheelhouse-py311`, CPython 3.11 wheels under `/wheelhouse/py311` | `spt-python-wheelhouse-py312`, CPython 3.12 wheels under `/wheelhouse/py312`. Wheels tagged `cp311-cp311` do not install on 3.12, and wheels tagged `cp312` do not install on 3.11 |
-| `python-runtime` image | CPython 3.11 | CPython 3.12 |
+| `python-runtime` image | CPython 3.11 on Ubuntu 24.04 | CPython 3.12 on Rocky Linux 8, from `spt-tools-base` |
+| `symbolic` image | CPython 3.11 on Ubuntu 24.04 | CPython 3.12 on Rocky Linux 8 |
 | `orjson` in the wheelhouse | In `api-future-fastapi`. Later builds from `main` also had it in `large-artifact-compression` and `security-parsers` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
 
 - **Change the names in your scripts.** The Make target is
@@ -383,7 +401,9 @@ native images still call `python3.11`.
   as Rocky Linux 8. The v0.1.2 wheels needed 2.17.
 - **Build your own images again** if they start from `python-runtime` or
   `symbolic`. Python 3.12 has no `distutils` module, and `python-runtime`
-  no longer has `setuptools` or `wheel`.
+  no longer has `setuptools` or `wheel`. Use `dnf` in place of `apt-get`,
+  with Rocky's package names. The Python packages are in `/opt/spt/python`,
+  which is first on `PATH`. `/usr/bin/python3` does not have them.
 
 ### `native-rocky8` and `qa-native`
 

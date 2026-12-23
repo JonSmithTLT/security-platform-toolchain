@@ -119,7 +119,7 @@ updates:
       - release-review-required
 
   - package-ecosystem: docker
-    directory: /images/python-runtime
+    directory: /images/python-wheelhouse-py312
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -127,17 +127,6 @@ updates:
     ignore:
       - dependency-name: python
         versions: [">= 3.13"]
-    commit-message:
-      prefix: deps
-    labels:
-      - dependencies
-      - release-review-required
-
-  - package-ecosystem: docker
-    directory: /images/python-wheelhouse-py312
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
     commit-message:
       prefix: deps
     labels:

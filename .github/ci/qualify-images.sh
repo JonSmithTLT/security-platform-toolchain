@@ -66,7 +66,7 @@ docker run --rm --pull=never --network=none "$tools-child" \
     python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
 [[ $(stat -c %a "$parent_context/common/entrypoint.sh") == 600 ]]
 docker build --network=none -f "$PWD/images/python-wheelhouse-py312/Dockerfile" -t "$wheel" "$stage"
-docker build --network=none --build-arg BASE_IMAGE="$base" --build-arg WHEELHOUSE_IMAGE="$wheel" \
+docker build --network=none --build-arg BASE_IMAGE="$tools" --build-arg WHEELHOUSE_IMAGE="$wheel" \
     -f images/python-runtime/Dockerfile -t "$runtime" .
 
 # Reload the parents from an archive, then use python-runtime as the file jobs' host, with
