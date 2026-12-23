@@ -36,6 +36,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_record  # noqa: E402
+import qa_protocol_watch  # noqa: E402
 import qa_tools  # noqa: E402
 
 BUILTIN_PROTOCOL_EXAMPLES = ROOT / "examples/qa/protocol"
@@ -220,6 +221,8 @@ def _failing_case(item: dict[str, Any]) -> dict[str, Any]:
         if error:
             raise ValueError(error)
         case["evidence"] = item["evidence"]
+    if "target_end" in item:
+        case["target_end"] = str(item["target_end"])
     return case
 
 
@@ -238,6 +241,7 @@ def _summary_counts(data: dict[str, Any], index_start: int) -> dict[str, Any]:
         "failing_cases": [_failing_case(item) for item in data.get("failing_cases", []) if isinstance(item, dict)],
         "failure_groups": qa_protocol_findings.checked_groups(data.get("failure_groups"), failures),
         "target_lost": qa_protocol_findings.checked_target_lost(lost),
+        **({"ended_start": int(data["ended_start"])} if "ended_start" in data else {}),
     }
 
 
@@ -498,6 +502,12 @@ class _CaseTracker:
         self.interrupted_index: int | None = None
         self.forced_stop = False
         self._current_failed = False
+        # While log_fail counts the end of a target container: what is known of it (qa_protocol_findings.checked_end).
+        self._end: dict[str, Any] | None = None
+        # The last start of a target container whose end is counted.
+        self.ended_start = 0
+        # What watches the target container, when there is one (qa_protocol_watch.TargetWatch).
+        self.watch: Any = None
         # Set at the end of a session whose target no longer accepted connections.
         self.target_lost: dict[str, Any] | None = None
         # The last case that a resume need not run again, and whether the latest opened case is one of them.
@@ -534,6 +544,7 @@ class _CaseTracker:
             "case_keys": self.groups.case_keys(self.cases),
             # As it looks now. The records of a killed job say what followed.
             "target_lost": self.target_lost or (self._loss(None) if self.target_unreachable else None),
+            **({"ended_start": self.ended_start} if self.ended_start else {}),
         }
 
     def _loss(self, last_case: dict[str, Any] | None) -> dict[str, Any]:
@@ -607,17 +618,50 @@ class _CaseTracker:
         return
 
     def log_recv(self, data: Any) -> None:
-        return
+        if self.watch is not None and data:
+            self.watch.answered()
 
     def log_send(self, data: Any) -> None:
         self.current_sent = True
         self.last_sent = (self.current_index or 0, self.current_name)
+        if self.watch is not None:
+            self.watch.sent()
+
+    def target_ended(self, end: dict[str, Any]) -> None:
+        """Count the end of the target container: as a failed check of the open case if that is the one unanswered
+        case, else as one more failing case that names no message or field."""
+        text = qa_protocol_findings.end_text(end)
+        # It is why the connects before it failed.
+        self.current_connect_retries = 0
+        if end["basis"] == "in_flight":
+            self._end = end
+            try:
+                # Through boofuzz, which gives up a field after it failed a few times.
+                self.session._fuzz_data_logger.log_fail(text)
+            finally:
+                self._end, self.ended_start = None, end["start"]
+            return
+        self.counting = True
+        try:
+            evidence = self.store.target_end(end) if self.store is not None else None
+            self.failures += 1
+            if len(self.failing_ids) < MAX_FAILING_IDS:
+                case = qa_protocol_record.ended_case(end, evidence)
+                self.failing_ids.append(case["id"])
+                self.failing_cases.append(case)
+            self.groups.add(text, None, end["last_case"], end["last_name"], evidence, end)
+            self.ended_start = end["start"]
+        finally:
+            self.counting = False
+        if evidence is not None and self.store is not None:
+            self.store.settle_end(evidence)
+        self._line("TARGET", f"{text}, last case {end['last_case']}, {end['basis']}", 0)
 
     def log_fail(self, description: Any = "") -> None:
         self.counting = True
         record = 0
         try:
-            evidence = self.store.fail(description) if self.store is not None else None
+            evidence = self.store.fail(description, self._end) if self.store is not None else None
             record = evidence["records"][1] if evidence is not None else 0
             listed = False
             if not self._current_failed:
@@ -631,7 +675,8 @@ class _CaseTracker:
                     listed = True
             # By position, and without the reference when there is none: it is not part of a failure's identity.
             listed = bool(self.groups.add(description, self.cases, self.current_index or 0, self.current_name,
-                                          *([evidence] if evidence is not None else []))) or listed
+                                          *([evidence] if evidence is not None else []),
+                                          **({"end": self._end} if self._end is not None else {}))) or listed
             if listed and self.store is not None:
                 self.store.keep_case()
         finally:
@@ -677,6 +722,9 @@ class _CaseTracker:
             return 0, self.index_start - 1
         if self.current_sent and self.interrupted_index != self.current_index:
             last = max(self.current_index, int(getattr(session, "total_mutant_index", 0) or 0))
+            if self.watch is not None and not self.case_open:
+                # The session can end while the target is replaced for a case that boofuzz already numbered.
+                last = self._done_index
         else:
             cases -= 1
             last = self.current_index - 1
@@ -939,6 +987,10 @@ def run_session_child(args: argparse.Namespace) -> int:
             if not getattr(session, "edges", None):
                 raise CampaignError("CAMPAIGN_EMPTY",
                                     f"{CAMPAIGN_HOOK} added no messages: call session.connect(s_get(...))")
+            if args.target_container is not None:
+                qa_protocol_watch.TargetWatch(
+                    qa_protocol_watch.TargetClient(args.target_container), tracker, session, store, args.port,
+                    lambda: stop["requested"]).install()
             _watch_connection_failures(session, boofuzz, lost)
             if store is not None and not stop["requested"]:
                 store.facts = tracker.state_facts
@@ -955,6 +1007,9 @@ def run_session_child(args: argparse.Namespace) -> int:
                     session.fuzz()
                 except KeyboardInterrupt:
                     stop["requested"] = True
+                except qa_tools.QAToolError as exc:
+                    # Only SPT's own text: the target container could not be replaced.
+                    raise CampaignError(exc.code, str(exc)) from exc
                 except Exception as exc:  # noqa: BLE001 - reported in the summary
                     # Where it was raised, not its message: that can quote what the target sent.
                     print("".join(traceback.format_tb(exc.__traceback__)), file=sys.stderr)
@@ -1002,6 +1057,8 @@ def run_session_child(args: argparse.Namespace) -> int:
             last_case = tracker.target_lost["last_case"] if tracker.target_lost is not None else None
             if last_case is not None:
                 summary["last_sent_case"] = last_case
+            if tracker.watch is not None:
+                summary.update(ended_start=tracker.ended_start, target_seen=tracker.watch.seen())
             tracker.write_progress(force=True)
         summary["stopped_early"] = stop["requested"]
         summary["forced_stop"] = stop["forced"]
@@ -1044,6 +1101,7 @@ def _session_child_command(
     known_failures: Path | None = None,
     record_plan: Path | None = None,
     parent_pid: int = 0,
+    target_container: Path | None = None,
 ) -> list[str]:
     return [
         sys.executable, "-I", "-B", str(Path(__file__).resolve()), "session-child",
@@ -1054,6 +1112,7 @@ def _session_child_command(
         *(["--known-failures", str(known_failures)] if known_failures is not None else []),
         *(["--record-plan", str(record_plan)] if record_plan is not None else []),
         *(["--parent-pid", str(parent_pid)] if parent_pid else []),
+        *(["--target-container", str(target_container)] if target_container is not None else []),
     ]
 
 
@@ -1106,6 +1165,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run.add_argument("--heartbeat-interval", type=float, default=5.0, help="Heartbeat write interval in seconds")
     run.add_argument("--workspace", type=Path, default=None)
     run.add_argument("--artifacts-dir", type=Path, default=None)
+    # Set by qa_protocol_target.py, the host command that runs the target's container: where they meet.
+    run.add_argument("--target-container", type=Path, default=None, help=argparse.SUPPRESS)
 
     # No abbreviations: a flag the run command passes under another name must fail, not match a prefix.
     child = subparsers.add_parser("session-child", help="Internal: run SPT's boofuzz Session (started by run)",
@@ -1124,6 +1185,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--known-failures", type=Path, default=None)
     child.add_argument("--record-plan", type=Path, default=None)
     child.add_argument("--parent-pid", type=int, default=0)
+    child.add_argument("--target-container", type=Path, default=None)
 
     records = subparsers.add_parser("records", help="List the traffic records of one .spr file as JSON lines",
                                     allow_abbrev=False)
@@ -1197,6 +1259,14 @@ def _validate_run_args(args: argparse.Namespace) -> None:
             "LOCAL_TARGET_ONLY",
             f"Refusing non-loopback host {args.host!r} without --allow-non-loopback",
         )
+    if args.target_container is not None:
+        refused = [option for option, used in (
+            ("--host", args.host != qa_protocol_watch.HOST), ("--port 0", not args.port),
+            ("--target-script", args.target_script is not None), ("--builtin-benign", args.builtin_benign),
+            ("--allow-non-loopback", args.allow_non_loopback), ("--pcap", args.pcap), ("--require-pcap", args.require_pcap)) if used]
+        if refused:
+            raise qa_tools.QAToolError("TARGET_OPTION_CONFLICT", f"With a target container, SPT connects to {qa_protocol_watch.HOST} "
+                                       f"at the port that --port names, and it cannot capture packets. Leave out: {', '.join(refused)}")
     if args.max_cases < 0 or args.max_cases > MAX_CASES_LIMIT:
         raise qa_tools.QAToolError("BAD_MAX_CASES", f"--max-cases must be between 0 (no limit) and {MAX_CASES_LIMIT}")
     if args.timeout < 1 or args.timeout > TIMEOUT_LIMIT_SECONDS:
@@ -1336,7 +1406,7 @@ def _report_after_an_error(
     report: dict[str, Any], tool_result: dict[str, Any], final_hb: dict[str, Any],
     state: qa_protocol_record.CampaignState, writer: dict[str, Any], *, args: argparse.Namespace,
     summary_data: dict[str, Any], db_path: Path, index_start: int, campaign: Path, known: list[str], port: int,
-    state_ended: bool,
+    state_ended: bool, last_end: dict[str, Any] | None = None,
 ) -> None:
     """Report and save what the session of a job found before the error: from its summary, else its records or DB."""
     counts, reasons = None, []
@@ -1355,6 +1425,8 @@ def _report_after_an_error(
                 raise ValueError(f"no case in the records or {DB_NAME}")
         except (ValueError, OSError) as error:
             reasons.append(str(error))
+    if counts is not None:
+        qa_protocol_watch.count_last_end(counts, state, args.protocol, summary_data.get("target_seen"), last_end)
     _close_state_after_an_error(report, state, counts, known, state_ended)
     if counts is None:
         report["message"] += f"; failures found before this error could not be read ({'; '.join(reasons)})"
@@ -1454,6 +1526,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
         summary_data: dict[str, Any] = {}
         recorded: dict[str, Any] = {}
         state_ended = False
+        # The target container, when the host command runs one, and how it ended after the session.
+        container = qa_protocol_watch.TargetClient(args.target_container) if args.target_container is not None else None
+        last_end: dict[str, Any] | None = None
 
         try:
             _validate_run_args(args)
@@ -1482,6 +1557,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "boofuzz_version": _pkg_version("boofuzz"), "python": ".".join(platform.python_version_tuple()[:2]),
                 "transport": "tcp", "host": args.host, "port": args.port, "numbering": CASE_NUMBERING,
             }
+            if container is not None:
+                facts = container.state()["container"]
+                identity.update(target_image=facts["image_id"], target_options=facts["options_sha256"])
             state = qa_protocol_record.CampaignState(
                 state_dir=args.state_dir.resolve() if args.state_dir is not None else None, work_dir=boofuzz_out,
                 artifact_dir=raw_dir / qa_protocol_record.SEGMENTS_NAME, recording=args.record == "on",
@@ -1507,7 +1585,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
 
             port = args.port if args.port else _pick_free_port(args.host)
             if not already_exhausted:
-                state.check_room(external=target_script is None)
+                state.check_room(external=target_script is None and container is None)
                 if state.active:
                     state.begin(f"{args.host}:{port}")
             target_start = _target_start(None, port)
@@ -1537,6 +1615,19 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 ready_at = qa_tools.utc_now()
                 target_start = _target_start(target_script, port, was_open=was_open,
                                              exited=target_proc.poll() is not None, ready_at=ready_at)
+
+            if container is not None and not already_exhausted:
+                next_line = time.monotonic() + args.heartbeat_interval
+
+                def _cancelled() -> bool:
+                    nonlocal next_line
+                    if time.monotonic() >= next_line:
+                        next_line = time.monotonic() + args.heartbeat_interval
+                        hb.emit("starting", **container.progress())
+                    return cancel_event.is_set()
+
+                # None: the job was cancelled, so the session below does not run either.
+                target_start = container.start("first_start", port, tries=1, cancelled=_cancelled) or target_start
 
             if (args.pcap or args.require_pcap) and not already_exhausted:
                 pcap_proc = _start_pcap(args.host, port, pcap_file, pcap_err)
@@ -1575,6 +1666,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         c_count, f_count, _ = _inspect_boofuzz_db(db_path)
                     except sqlite3.Error:
                         pass
+                extra.update(container.progress() if container is not None else {})
                 hb.emit("running", cases=c_count, failures=f_count, **extra)
 
             if already_exhausted:
@@ -1609,6 +1701,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     known_failures=known_path,
                     record_plan=plan_path,
                     parent_pid=os.getpid(),
+                    target_container=args.target_container,
                 )
                 session_started = True
                 hb.emit("running")
@@ -1631,6 +1724,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     pass_fds=(state.lock_fd,) if state.lock_fd is not None else (),
                 )
                 qa_tools.echo_bounded(boofuzz_log, log_stream)
+                if container is not None:
+                    last_end = container.stop()
                 summary_data = _read_summary(boofuzz_out / SUMMARY_NAME)
                 recorded = summary_data.get("recording")
                 recorded = recorded if isinstance(recorded, dict) else {}
@@ -1671,6 +1766,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         counts = _counts_without_summary(
                             state, db_path=db_path, index_start=index_start, protocol=args.protocol,
                             campaign=campaign_script, known=known_failures)
+                qa_protocol_watch.count_last_end(counts, state, args.protocol, summary_data.get("target_seen"), last_end)
             except (TypeError, ValueError) as exc:
                 source = SUMMARY_NAME if summary_data else "what the session left"
                 raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{source} is malformed: {exc}") from exc
@@ -1724,6 +1820,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "segment": recording["segment"],
                 "record_bytes": recording["kept_bytes"],
                 "records_dropped": recording["records_dropped"],
+                **(container.progress() if container is not None else {}),
             }
             campaign_record: dict[str, Any] = {
                 "schema_version": qa_tools.SCHEMA_VERSION,
@@ -1773,6 +1870,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "db_pass_cases": args.db_pass_cases,
                 "log_truncated": bool(summary_data.get("log_truncated", False)),
                 "replay_command": f"qa-protocol run --protocol {args.protocol} --host {args.host} --port {port}",
+                **({"target_container": container.summary()} if container is not None else {}),
             }
             qa_tools.write_json(normalized_dir / "protocol-campaign.json", campaign_record)
             summary_md = "\n".join(
@@ -1797,6 +1895,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     + (f"; ended early ({recording['stopped']})" if recording["stopped"] else "")
                     if state.recording else "- Traffic records: off",
                     f"- Target unreachable at the end: {target_unreachable}",
+                    *([f"- Target container: {container.sentence()}"] if container is not None else []),
                     f"- Pcap status: {pcap_status}",
                     f"- Duration: {duration}s of {args.timeout}s",
                     *_findings_markdown(findings),
@@ -1815,6 +1914,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 notes.append("no case left: the campaign is exhausted")
             if target_unreachable:
                 notes.append("target unreachable at the end: it stopped accepting connections")
+            if container is not None:
+                notes.append(f"target container: {container.sentence()}")
             if recording["stopped"]:
                 why = "the limit is reached" if recording["stopped"] == "limit" else "the disk is nearly full"
                 notes.append(f"no room for more traffic records ({why}): "
@@ -1854,13 +1955,20 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 except subprocess.TimeoutExpired:
                     target_proc.kill()
                     target_proc.wait(timeout=3)
+        if container is not None:
+            if not container.stopped and container.asked:
+                last_end = container.stop()
+            problem = container.copy_evidence(raw_dir / "target")
+            report["target_container"] = container.summary()
+            if problem:
+                report["message"] = f"{report.get('message', '')}; raw/target/ is not complete ({problem})"
         if report["status"] != "success" and state is not None:
             # The job ends in an error, but its session may have found failures first: report them too.
             if session_started:
                 _report_after_an_error(
                     report, tool_result, final_hb, state, writer, args=args, summary_data=summary_data,
                     db_path=db_path, index_start=index_start, campaign=campaign_script, known=known_failures,
-                    port=port, state_ended=state_ended)
+                    port=port, state_ended=state_ended, last_end=last_end)
             else:
                 _close_state_after_an_error(report, state, None, known_failures, state_ended)
             note = state.waiting_note()
@@ -1871,6 +1979,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 "state": "error",
                 "error_code": report.get("error_code", ""),
                 "message": str(report.get("message", ""))[:300],
+                **(container.progress() if container is not None else {}),
             }
         state_label = final_hb.pop("state")
         cases = final_hb.pop("test_case_count")

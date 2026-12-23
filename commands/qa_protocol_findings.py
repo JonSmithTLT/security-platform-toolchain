@@ -5,6 +5,9 @@ field that was changed. Repeats are counted, not listed again. The key and its f
 that differs between two jobs of one campaign (no case number, port, job ID or script hash), so findings
 of several jobs can be compared by fingerprint.
 
+When SPT runs the target's container, the end of a target is counted the same way: as one more failed check, and as
+one more failing case. When the traffic does not say which case did it, the finding names no message or field.
+
 A check's text may quote what the target sent, so it never goes into a finding as it is. Only the fixed
 words of the campaign script do: the longest string literal of a log_fail(...) or BoofuzzFailure(...)
 call that the text starts with. The full text stays in the traffic records and the boofuzz database.
@@ -19,6 +22,8 @@ import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
+
+import qa_tools
 
 # Caps of one job. Past MAX_FINDINGS, further failures of other kinds or in other places are counted in one
 # extra finding.
@@ -46,6 +51,15 @@ BOOFUZZ_FAILURES = (
 # The calls whose text becomes a failure: a check's log_fail, and a BoofuzzFailure raised in a message
 # callback (session.connect). boofuzz logs one raised in a post-test-case callback as an error instead.
 FAILURE_CALLS = {"log_fail", "BoofuzzFailure"}
+
+# How a target ended while SPT ran its container, and what the traffic says about the cause (checked_end).
+# in_flight: one case was unanswered. silent: several were. later: the traffic does not name one.
+END_BASES = ("in_flight", "silent", "later")
+NOT_ANSWERING_RULE = "target-not-answering"
+_END_RULE_RE = re.compile(r"target-(?:died-(?:sig[a-z0-9]{1,12}|exit-[0-9]{1,3}|out-of-memory)|exited|not-answering)")
+# Ends that need not be the target's own fault: another program sent the signal, or the target just left.
+_SENT_SIGNALS = {"target-died-sigkill", "target-died-sigterm"}
+_MILD_ENDS = {*_SENT_SIGNALS, "target-exited", NOT_ANSWERING_RULE}
 
 # How much of the traffic before a failing case is kept: every record since the target's start, the records
 # just before the case, or only the case.
@@ -120,8 +134,50 @@ def _check_name(literal: str) -> str:
     return name if len(name) >= 3 and any(ch.isalpha() for ch in name) else ""
 
 
+def end_rule(exit_code: int, out_of_memory: bool) -> str:
+    """The rule ID for the end of a target's container."""
+    if exit_code == 0:
+        return "target-exited"
+    if exit_code == 128 + 9 and out_of_memory:
+        return "target-died-out-of-memory"
+    if 128 < exit_code <= 128 + 64:
+        return f"target-died-{qa_tools.signal_name_from_exit(exit_code).lower()}"
+    return f"target-died-exit-{exit_code}"
+
+
+def end_words(rule_id: str) -> str:
+    kind = rule_id.removeprefix("target-").removeprefix("died-")
+    return {
+        "exited": "the target ended by itself with exit code 0",
+        "not-answering": "the target no longer answered",
+        "out-of-memory": "the target ran out of memory and was killed",
+    }.get(kind) or "the target died: " + (kind.upper() if kind.startswith("sig") else kind.replace("-", " code "))
+
+
+def end_text(end: dict[str, Any]) -> str:
+    return f"{end['rule_id']}: {end_words(end['rule_id'])}"
+
+
+def checked_end(value: Any) -> dict[str, Any]:
+    """What SPT knows of a target's end, or ValueError.
+
+    start: the number of the container's start. first_case, last_case: the cases that can be the cause. last_name: the
+    name of the last one. answered: whether this target ever answered. exit_code: None when it still ran.
+    """
+    if not (isinstance(value, dict) and isinstance(value.get("rule_id"), str) and _END_RULE_RE.fullmatch(value["rule_id"])
+            and value.get("basis") in END_BASES and value.get("clean_start") in START_STATES
+            and all(_is_count(value.get(name)) for name in ("start", "first_case", "last_case", "cases_since_start"))
+            and isinstance(value.get("last_name"), str) and isinstance(value.get("answered"), bool)
+            and (value.get("exit_code", "") is None or _is_count(value["exit_code"]))):
+        raise ValueError("the end of a target is malformed")
+    return value
+
+
 def classify(description: str, literals: tuple[str, ...]) -> tuple[str, str]:
     """(rule ID, check name) of a failure text."""
+    ended = _END_RULE_RE.match(description)
+    if ended is not None and description == f"{ended[0]}: {end_words(ended[0])}":
+        return ended[0], end_words(ended[0])
     for start, rule_id, check in BOOFUZZ_FAILURES:
         if description.startswith(start):
             return rule_id, check
@@ -204,22 +260,28 @@ class FailureGroups:
                 return single, (field,)
         return fingerprint(self._protocol, rule_id, path, fields), fields
 
-    def add(self, description: Any, case: Any, index: int, name: str, evidence: dict[str, Any] | None = None) -> bool:
+    def add(self, description: Any, case: Any, index: int, name: str, evidence: dict[str, Any] | None = None,
+            end: dict[str, Any] | None = None) -> bool:
         """Count one failed check of a case, and say whether the case became an example of its group.
 
         A check that fails twice in one case counts once.
 
         evidence says where the case's traffic records are. It is kept with an example case and is never
         part of the key.
+
+        end: the failure is the end of a target (checked_end). Unless one case was unanswered, this is no check of the
+        given case, which is only the last one that the target got: no message or field is named, and each end counts.
         """
         rule_id, check = self.classify(description)
-        path, fields = parse_case_name(name)
+        named = end is None or end["basis"] == "in_flight"
+        path, fields = parse_case_name(name) if named else ("", ())
         key, key_fields = self._key(rule_id, path, fields)
-        if case != self._case:
-            self._case, self._case_keys = case, set()
-        if key in self._case_keys:
-            return False
-        self._case_keys.add(key)
+        if named:
+            if case != self._case:
+                self._case, self._case_keys = case, set()
+            if key in self._case_keys:
+                return False
+            self._case_keys.add(key)
         self.failed_checks += 1
         group = self._groups.get(key)
         if group is None:
@@ -243,6 +305,8 @@ class FailureGroups:
         example = {"id": f"case-{index:04d}", "index": index, "name": plain_text(name, NAME_CHARS)}
         if evidence is not None:
             example["evidence"] = evidence
+        if end is not None:
+            example["end"] = end
         group["example_cases"].append(example)
         return True
 
@@ -340,6 +404,8 @@ def _group_error(group: Any, failure_count: int) -> str:
         error = evidence_error(case["evidence"]) if "evidence" in case else ""
         if error:
             return error
+        if "end" in case:
+            checked_end(case["end"])
     return ""
 
 
@@ -405,6 +471,47 @@ def _target_log(earlier_job: bool) -> str:
     return ("That job's " if earlier_job else "") + "raw/target.log"
 
 
+def _end_message(end: dict[str, Any], earlier_job: bool) -> str:
+    """What the traffic says about the cause of a target's end."""
+    first, last = f"case-{end['first_case']:04d}", f"case-{end['last_case']:04d}"
+    if end["basis"] == "in_flight":
+        cause = ("The cause is this case or an earlier one, because a late effect looks the same."
+                 if end["answered"] else
+                 "The target had not answered since it started, so an earlier case can be the cause as well.")
+    elif end["basis"] == "silent":
+        cause = (f"The last answers came before {first}, and the target got messages up to {last}. The cause is likely "
+                 f"{first} or the case before it.")
+    elif not end["cases_since_start"]:
+        cause = "No case was sent since this start of the target, so the target ended for another reason."
+    else:
+        cause = (f"The traffic does not show the cause, so no case can be named. This start of the target got "
+                 f"{_cases(end['cases_since_start'])}, {first} to {last}.")
+    owner = "That job's " if earlier_job else ""
+    return f"{cause} {owner}raw/target/ has what SPT kept of the target's output (start {end['start']})."
+
+
+def _end_finding(finding: dict[str, Any], group: dict[str, Any], end: dict[str, Any], where: str,
+                 earlier_job: bool) -> dict[str, Any]:
+    """The finding of a target's end, from the one that a failed check would give."""
+    count, first = group["occurrences"], group["example_cases"][0]
+    title, silent = group["check"][0].upper() + group["check"][1:], group["rule_id"] == NOT_ANSWERING_RULE
+    finding.update(
+        title=title,
+        severity="medium" if group["rule_id"] in _MILD_ENDS else "high",
+        # An engine says that the target ended. Which case did it is a conclusion.
+        confidence="low" if silent else "medium" if end["basis"] == "in_flight" else "high",
+        message=f"{title} ({count} time{'s' if count > 1 else ''})."
+        + (" SPT replaced it with a new one." if silent else "")
+        + (" SPT did not send the signal." if group["rule_id"] in _SENT_SIGNALS else "")
+        + (f" {where}." if end["basis"] == "in_flight" else "")
+        + f" The first time, the last case that the target got was {first['id']} {first['name']}. "
+        f"{_end_message(end, earlier_job)} This is a lead: nothing was replayed. "
+        f"{_where_the_bytes_are(first.get('evidence'), earlier_job)}",
+        attribution={name: value for name, value in end.items() if name not in ("rule_id", "last_name")},
+    )
+    return finding
+
+
 def _group_finding(group: dict[str, Any], earlier_job: bool) -> dict[str, Any]:
     count, path, fields = group["occurrences"], group["message_path"], group["fields"]
     first = group["example_cases"][0]
@@ -441,7 +548,7 @@ def _group_finding(group: dict[str, Any], earlier_job: bool) -> dict[str, Any]:
     places = _logical_locations(path, fields)
     if places:
         finding["logical_locations"] = places
-    return finding
+    return _end_finding(finding, group, first["end"], where, earlier_job) if "end" in first else finding
 
 
 def build_findings(groups: dict[str, Any], protocol: str, earlier_job: bool = False) -> list[dict[str, Any]]:

@@ -27,6 +27,7 @@
         "properties": {
           "id": { "type": "string" },
           "name": { "type": "string" },
+          "target_end": { "type": "string", "enum": ["silent", "later"], "description": "The target container ended and this was the last case that it got. The case need not be the cause: see the finding." },
           "evidence": { "$ref": "#/definitions/Evidence" }
         }
       }
@@ -105,7 +106,11 @@
           "type": ["object", "null"],
           "properties": {
             "state": { "type": "string", "enum": ["clean", "unknown"] },
-            "reason": { "type": "string", "enum": ["started_by_spt", "external_target", "port_already_open", "exited_before_ready"] }
+            "reason": {
+              "type": "string",
+              "enum": ["started_by_spt", "external_target", "port_already_open", "exited_before_ready", "container_started_by_spt", "container_with_kept_data"],
+              "description": "container_with_kept_data: SPT started a new container, but it has data that outlives it, so the start is not known to be clean."
+            }
           }
         },
         "segments": { "type": "integer", "minimum": 0 },
@@ -157,9 +162,63 @@
     "heartbeat_error": { "type": "string" },
     "pcap_status": { "type": "string" },
     "pcap_path": { "type": "string" },
-    "replay_command": { "type": "string" }
+    "replay_command": { "type": "string" },
+    "target_container": { "$ref": "#/definitions/TargetContainer" }
   },
   "definitions": {
+    "TargetContainer": {
+      "type": "object",
+      "description": "The target's container, when SPT ran it (qa_protocol_target.py). It has names of options and places, never their values.",
+      "required": ["stop"],
+      "properties": {
+        "stop": { "type": "string", "enum": ["confirmed", "not_confirmed", "not_asked"], "description": "Whether the host command said that the target had stopped, before this report was written." },
+        "error": { "type": "string", "description": "Why the other fields are missing: what the host command said could not be read." },
+        "image": { "type": "string" },
+        "image_id": { "type": "string", "description": "Every start used this image." },
+        "options_sha256": { "type": "string", "description": "Of the options, the command and the environment. A resume needs the same." },
+        "started_with": { "type": "string", "enum": ["docker run", "docker compose"] },
+        "dropped_options": { "type": "array", "items": { "type": "string" }, "description": "Options, or keys of the Compose service, that SPT did not use." },
+        "services_not_started": { "type": "array", "items": { "type": "string" }, "description": "Compose services that the target depends on." },
+        "start_state": { "type": "string", "enum": ["clean", "unknown"], "description": "unknown: the target has data that a reset does not touch, see kept_data." },
+        "kept_data": { "type": "array", "items": { "type": "string" }, "description": "What a target can hand on to the next one: writable bind mounts, named volumes, devices, capabilities and system settings." },
+        "starts": { "type": "integer", "minimum": 0 },
+        "ends": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "How often the target ended by itself, by rule ID." },
+        "resets": {
+          "type": "object",
+          "propertyNames": { "enum": ["first_start", "start_failed", "target_died", "not_answering", "schedule"] },
+          "additionalProperties": { "type": "integer", "minimum": 1 },
+          "description": "How often the target was replaced, by reason."
+        },
+        "reset_seconds_total": { "type": "number", "minimum": 0, "description": "What the host command needed for all resets. The time until the port answers is not in it." },
+        "reset_seconds_max": { "type": "number", "minimum": 0 },
+        "logs_not_kept": { "type": "integer", "minimum": 0, "description": "Ends past the first 200, whose output was not kept." },
+        "core_dumps": {
+          "type": "object",
+          "properties": {
+            "core_pattern": { "type": "string" },
+            "goes_to": { "type": "string", "enum": ["host_program", "container_file", "unknown"], "description": "container_file: a core dump is written inside the container, so a reset deletes it." }
+          }
+        },
+        "engine": {
+          "type": "object",
+          "properties": {
+            "version": { "type": "string" },
+            "kernel": { "type": "string" },
+            "cgroup": { "type": "string" },
+            "untested": { "type": "array", "items": { "type": "string" }, "description": "What SPT was not tested with. Not empty only with --allow-untested-engine." }
+          }
+        },
+        "settings": {
+          "type": "object",
+          "properties": {
+            "reset_seconds": { "type": ["integer", "null"], "minimum": 0, "description": "null: the default, 600 or 20 times what the last replacement took." },
+            "ready_seconds": { "type": "integer", "minimum": 1 },
+            "stop_seconds": { "type": "integer", "minimum": 0 },
+            "silence_seconds": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
     "Evidence": {
       "type": "object",
       "description": "Where the traffic records of a failing case are. It never holds their bytes.",
@@ -171,7 +230,7 @@
         "records": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2, "description": "The first and the last record of the case." },
         "sequence_from": { "type": "integer", "minimum": 1, "description": "The first record that was kept of what led to the case." },
         "sequence": { "type": "string", "enum": ["complete", "window", "case_only"], "description": "complete: every record since the segment started. window: the records just before the case. case_only: the case alone." },
-        "clean_start": { "type": "string", "enum": ["clean", "unknown"], "description": "clean only when SPT started the target process itself and saw it take the port." },
+        "clean_start": { "type": "string", "enum": ["clean", "unknown"], "description": "clean only when SPT started the target itself, saw it take the port, and knows of no data that it took over." },
         "gaps": { "type": "integer", "minimum": 0, "description": "Known gaps in the segment's records, such as the time between two jobs." },
         "file": { "type": "string", "description": "The copy in this job's artifacts, below results/protocol-fuzzing. Empty when there is none." },
         "file_sha256": { "type": "string" },
