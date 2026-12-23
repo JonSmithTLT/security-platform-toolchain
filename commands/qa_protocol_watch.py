@@ -16,6 +16,7 @@ from typing import Any
 
 import qa_protocol_findings
 import qa_protocol_handshake as handshake
+import qa_protocol_hangs
 import qa_protocol_record
 import qa_tools
 
@@ -38,10 +39,15 @@ END_AFTER_REFUSAL_SECONDS = 1.0
 LISTENER_GONE_SECONDS, LISTENER_GONE_BUDGET = 0.02, 2.0
 NO_CONNECT_SECONDS = 10.0
 SILENT_CASES = 10
+# Hangs that follow each other closely are noticed 0, 1, 2, ... cases later than the first, and then from 0 again. Else bad
+# values that are as far apart as a silence is long would meet each new target first, like in a field with only bad ones.
+LATER_STEPS = 6
 DEFAULT_RESET_SECONDS = 600
 RESET_PER_START_SECOND = 20
 POLL_SECONDS = 0.01
 CASE_TIME_SECONDS = 1.0
+# Of the cases since the last answer. The first ones are those that can be blamed.
+MAX_SILENT_PORTS = 10_000
 PROC_NET = Path("/proc/net")
 
 
@@ -304,6 +310,11 @@ class TargetWatch:
         self._answers = False
         state = client.state()
         self._settings = state["container"]["settings"]
+        # The values that hang the target, over all jobs of the campaign. None: --target-signal-off hang-skip.
+        doc = store.doc.get("hangs") if store is not None else None
+        self.hangs = None if handshake.HANG_SKIP in state["container"]["signals"].get("off", []) else qa_protocol_hangs.HangRule(doc)
+        self.cases_skipped = 0
+        self._hangs_in_row = self._answered_since = 0
         self._new_target(state["start"], state["container"]["start_state"], 0.0)
 
     def _new_target(self, start: int, clean: str, seconds: float) -> None:
@@ -320,10 +331,13 @@ class TargetWatch:
         self._last: tuple[int, str] | None = None
         self._unanswered: tuple[tuple[int, str], tuple[int, str]] | None = None
         self._cases = 0
-        self._silent_cases = 0
+        self._silent_cases = self._late = 0
         self._no_connect_since = 0.0
         self._next_time = 0.0
         self._gone_budget = LISTENER_GONE_BUDGET
+        # The last answered case, and each case since then with the port of its connection.
+        self._answered_case: tuple[int, str] | None = None
+        self._silent: list[tuple[int, str, int]] = []
 
     def install(self) -> None:
         """Take the places in boofuzz's Session where a case starts, was sent, and where it restarts its target."""
@@ -343,6 +357,8 @@ class TargetWatch:
         if self._last is None or self._last[0] != case[0]:
             self._cases += 1
             self._silent_cases += 1
+            if self.hangs is not None and len(self._silent) < MAX_SILENT_PORTS:
+                self._silent.append((*case, self._client_port()))
         self._idle_ends = 0
         self._first, self._last = self._first or case, case
         now = time.monotonic()
@@ -352,8 +368,23 @@ class TargetWatch:
             self._next_time = now + CASE_TIME_SECONDS
         self._unanswered = (self._unanswered[0] if self._unanswered is not None else case, case)
 
+    def _client_port(self) -> int:
+        try:
+            return int(self._session.targets[0]._target_connection._sock.getsockname()[1])
+        except (AttributeError, IndexError, TypeError, ValueError, OSError):
+            return 0  # another kind of connection: no hang is blamed on a case then
+
     def answered(self) -> None:
+        case = (self._tracker.current_index or 0, self._tracker.current_name)
+        if self.hangs is not None and self._answered_case != case:
+            if self._answered_case is not None and (self._unanswered is None or self._unanswered[0][0] == case[0]):
+                self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
+            self.hangs.answered(qa_protocol_findings.changed_values(case[1]))
+            self._answered_case = case
+            self._answered_since += 1
+        self._silent.clear()
         self._answers = self._answered_ever = True
+        self._late = 0
         self._unanswered = None
         self._silent_cases, self._last_byte = 0, time.monotonic()
 
@@ -369,10 +400,22 @@ class TargetWatch:
                 silence = self._settings["silence_seconds"]
                 if (not self._ended and silence and self._answers and self._silent_cases >= SILENT_CASES
                         and now - self._last_byte >= silence):
-                    self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+                    self._late += 1
+                    if self._answered_since >= qa_protocol_hangs.FIELD_ANSWERS:
+                        self._hangs_in_row = 0
+                    if self.hangs is None or self._late > self._hangs_in_row % LATER_STEPS:
+                        self._count(qa_protocol_findings.NOT_ANSWERING_RULE, None)
+                        self._hangs_in_row, self._answered_since = self._hangs_in_row + 1, 0
+            # Before a target is replaced: it is not worth a new one.
+            if self.hangs is not None and self.hangs.skips(
+                    [(name, mutation.index) for name, mutation in getattr(args[0] if args else None, "mutations", {}).items()]):
+                self.cases_skipped += 1
+                self._tracker.skip_case(int(self._session.total_mutant_index))
+                return None
+            if not self._stopping():
                 if self._ended:
                     self._replace(self._ended)
-                elif self._every and self._cases and now - self._since >= self._every:
+                elif self._every and self._cases and not self._late and now - self._since >= self._every:
                     self._replace("schedule")
             self._no_connect_since = 0.0
             return run(*args, **kwargs)
@@ -468,12 +511,26 @@ class TargetWatch:
                 end["first_case"] = first
         self._ended = "not_answering" if rule_id == qa_protocol_findings.NOT_ANSWERING_RULE else "target_died"
         self._idle_ends += not self._cases
+        if self._ended == "not_answering" and self.hangs is not None:
+            self._blame()
         if self._last is not None:
             self._client.note_time("case", self._start, self._last[0])
         if self._ended == "not_answering":
             self._client.note_time("answer", self._start, self._last[0] if self._last else 0,
                                    time.monotonic() - self._last_byte)
         tracker.target_ended({**end, "rule_id": rule_id, "exit_code": exit_code, "basis": basis})
+
+    def _blame(self) -> None:
+        """Find the case where the target got stuck, and count it against the values that this case changed."""
+        assert self.hangs is not None
+        stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent],
+                                             qa_protocol_hangs.open_connections(self._port, PROC_NET))
+        if stuck is not None:
+            name = next(name for index, name, _ in self._silent if index == stuck)
+            before = None
+            if self._answered_case is not None and stuck == self._silent[0][0]:
+                before = (self._answered_case[0], qa_protocol_findings.changed_values(self._answered_case[1]))
+            self.hangs.blame(stuck, qa_protocol_findings.changed_values(name), before)
 
     def _replace(self, why: str) -> None:
         if self._idle_ends >= IDLE_ENDS:

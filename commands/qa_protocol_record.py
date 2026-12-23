@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import qa_protocol_findings
+import qa_protocol_hangs
 import qa_tools
 
 FORMAT = 1
@@ -666,6 +667,8 @@ def check_state(doc: dict[str, Any]) -> None:
     words = doc.get("log_words", {})
     if not isinstance(words, dict) or not all(name in qa_protocol_findings.WORD_NAMES and _is_int(count) for name, count in words.items()):
         raise ValueError("log_words is malformed")
+    if "hangs" in doc:
+        qa_protocol_hangs.checked(doc["hangs"])
     segments, unreported = doc.get("segments"), doc.get("unreported")
     if not isinstance(segments, list) or not isinstance(unreported, list):
         raise ValueError("segments or unreported is not a list")
@@ -1222,6 +1225,8 @@ class CampaignStore:
         if self.facts is not None:
             facts = self.facts()
             self.doc["last_case_index"] = max(self.doc["last_case_index"], facts.pop("last_case_index"))
+            if "hangs" in facts:
+                self.doc["hangs"] = facts.pop("hangs")
             if facts.pop("approximate"):
                 self.doc["case_numbers"] = "approximate"
             self.doc["job"].update(facts)

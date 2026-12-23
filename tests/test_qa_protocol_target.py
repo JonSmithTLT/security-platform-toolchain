@@ -314,7 +314,7 @@ class Client:
         self.number, self.exit, self.previous, self.asked, self.gone = 1, None, None, [], False
         self.start_seconds = 0.0
         self.wire = None
-        self.times = []
+        self.times, self.off = [], []
 
     def note_time(self, kind, start, index, ago=0.0):
         self.times.append((kind, start, index, ago))
@@ -326,7 +326,7 @@ class Client:
 
     def state(self):
         return {"start": self.number, "state": "exited" if self.exit else "running", "end": self.exit,
-                "container": {"start_state": "clean", "settings": self.settings}}
+                "container": {"start_state": "clean", "settings": self.settings, "signals": {"off": self.off}}}
 
     def check_runner(self):
         if self.gone:
@@ -370,17 +370,21 @@ class Watched(Held):
             self.watch = qpw.TargetWatch(self.client, self.tracker, session, self.store, 9, lambda: self.stopping)
             self.watch.install()
 
-    def fuzz(self, reply=b"OK\r\n", *, during=None, fails=(), before=None):
-        """Run one case. during: called when the case's message was sent. before: called when the case is open."""
+    def fuzz(self, reply=b"OK\r\n", *, during=None, fails=(), before=None, values=None):
+        """Run one case. during: called when the case's message was sent. before: called when the case is open.
+        values: the changed fields with the numbers of their values."""
         self.wire.reply, self._during, self._fails, self._before = reply, during, fails, before
         index, self.index = self.index, self.index + 1
         self.session.total_mutant_index = index
-        self.session._fuzz_current_case(index)
+        values = values or {"kv.key": index}
+        self.session._fuzz_current_case(types.SimpleNamespace(
+            index=index, mutations={name: types.SimpleNamespace(index=number) for name, number in values.items()}))
         return index
 
-    def _run_case(self, index):
+    def _run_case(self, context):
         self.failed = False
-        self.tracker.open_test_case("", f"kv:[kv.key:{index}]", index)
+        changed = ", ".join(f"{name}:{mutation.index}" for name, mutation in context.mutations.items())
+        self.tracker.open_test_case("", f"kv:[{changed}]", context.index)
         if self._before:
             self._before()
         try:
@@ -1140,6 +1144,41 @@ def test_a_word_that_a_campaign_logs_often_is_routine_over_two_jobs(tmp_path, mo
     assert json.loads((tmp_path / "state/protocol-state.json").read_bytes())["log_words"] == {"word-fatal": 4}
 
 
+HANGS = {"values": [], "fields": [{"field": "kv.key", "values": [1, 2, 3], "answers": 0, "hangs": 3, "given_up": True, "cases_skipped": 7,
+                                   "first_case": 1}]}
+
+
+@pytest.mark.parametrize("skipped, code", [(3, 0), (0, 1)])
+def test_a_job_whose_cases_are_all_skipped_is_a_success(tmp_path, monkeypatch, fake_child, host, skipped, code):
+    one = host()
+    fake_child.behavior = "clean"
+    (tmp_path / "state").mkdir()
+    read = qa_protocol._read_summary
+    monkeypatch.setattr(qa_protocol, "_read_summary", lambda path: {
+        **read(path), "test_case_count": 0, "cases_skipped": skipped, "hangs": HANGS})
+    rc, job, camp, beats = _job(tmp_path, monkeypatch, one, "--state-dir", str(tmp_path / "state"))
+    assert rc == code and (job.get("error_code") == "ZERO_TEST_CASES") == bool(code)
+    if skipped:
+        given = [{"field": "kv.key", "value": None, "hangs": 3, "cases_skipped": 7, "first_case": 1}]
+        assert camp["given_up"] == given and camp["cases_skipped"] == beats[-1]["cases_skipped"] == 3 and "3 cases skipped" in job["message"]
+        assert json.loads((tmp_path / "state/protocol-state.json").read_bytes())["hangs"] == HANGS
+        schema = json.loads((ROOT / "schemas/protocol-campaign.schema.json").read_text(encoding="utf-8"))
+        assert list(Draft7Validator(schema).iter_errors(camp)) == []
+
+
+def test_a_job_that_runs_all_values_says_that_none_is_given_up(tmp_path, monkeypatch, fake_child, host):
+    one = host()
+    one.container["signals"]["off"] = ["hang-skip"]
+    one.put()
+    fake_child.behavior = "clean"
+    (tmp_path / "state").mkdir()
+    read = qa_protocol._read_summary
+    monkeypatch.setattr(qa_protocol, "_read_summary", lambda path: {**read(path), "hangs": HANGS})
+    rc, _job_report, camp, _beats = _job(tmp_path, monkeypatch, one, "--state-dir", str(tmp_path / "state"))
+    assert rc == 0 and camp["given_up"] == []
+    assert json.loads((tmp_path / "state/protocol-state.json").read_bytes())["hangs"] == HANGS
+
+
 def test_a_text_before_an_end_that_no_finding_tells_of_is_one_of_its_own(tmp_path, monkeypatch, fake_child, host):
     one = host()
     fake_child.behavior = "clean"
@@ -1173,11 +1212,12 @@ def test_without_a_target_container_nothing_is_added(tmp_path, monkeypatch, fake
     rc, job, camp, beats = _run(tmp_path, monkeypatch, ["--state-dir", str(tmp_path / "state")])
     assert rc == 0 and fake_child.calls[0]["target_container"] is None
     texts = [json.dumps(item) for item in (job, camp, beats, json.loads((tmp_path / "state/protocol-state.json").read_bytes()))]
-    assert not [text for text in texts if "target_container" in text or "target_image" in text or "target_starts" in text]
+    assert not [text for text in texts if "target_container" in text or "target_image" in text or "target_starts" in text
+                or "cases_skipped" in text or "given_up" in text or "hangs" in text]
     assert not (tmp_path / "art-0/results/protocol-fuzzing/raw/target").exists()
 
 
 def test_the_image_holds_the_fuzzers_side_and_not_the_host_command():
     recipe = (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
     copied = {word.removeprefix("commands/") for line in recipe.splitlines() if line.startswith("COPY ") for word in line.split()[1:-1]}
-    assert {"qa_protocol_handshake.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]
+    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]

@@ -836,7 +836,8 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--target-log-text", action="append", default=[], metavar="NAME=TEXT",
                        help="A text whose line in the target's log is a finding, target-log-NAME. Can be given 20 times")
     start.add_argument("--target-signal-off", action="append", default=[], metavar="NAME",
-                       help="Do not look at this signal: log, threads, or the name of a text that SPT knows. Can be given more than once")
+                       help="Do not look at this signal: log, threads, or the name of a text that SPT knows. hang-skip: "
+                            "run also the values that keep hanging the target. Can be given more than once")
     start.add_argument("--allow-untested-engine", action="store_true", help="Go on with Podman, rootless mode or SELinux")
     clean = commands.add_parser("cleanup", allow_abbrev=False, help="Remove the containers that killed commands left")
     clean.add_argument("--job", default="", help="Also those of this job whose private directory is gone")

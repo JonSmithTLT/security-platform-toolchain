@@ -33,6 +33,8 @@ VERSION = 2
 RUNNER_DIR, FUZZER_DIR = "runner", "fuzzer"
 LOCK_NAME, STATE_NAME, STARTS_NAME, REQUEST_NAME = "lock", "target.json", "starts.jsonl", "request.json"
 SIGNALS_NAME, TIMES_NAME = "signals.jsonl", "case-times.txt"
+# With this name in --target-signal-off, the fuzzer runs also the values that keep hanging the target.
+HANG_SKIP = "hang-skip"
 MAX_REQUEST_BYTES = 4096
 MAX_LINES_BYTES = 1 << 30
 MAX_STATE_BYTES = 1 << 20

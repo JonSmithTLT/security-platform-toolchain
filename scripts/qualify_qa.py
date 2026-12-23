@@ -2065,6 +2065,21 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
         "file": jobs.start("protocol-target-file", jobs.campaign("file", [["PING", "LOCK"] + ["PING"] * 40 + ["ROTATE", "LOCK", "PING"]], pause=0.5),
                            "--target-log-file", "/tmp/srv.log", line=jobs.line("-e", "MODE=file")),
     }
+    # A verb that hangs the target with each argument: after two hangs the campaign goes on without it.
+    (jobs.ws / "verbs.py").write_text("""from boofuzz import s_get, s_group, s_initialize, s_static
+SESSION_OPTIONS = {"receive_data_after_fuzz": True}
+CONNECTION_OPTIONS = {"send_timeout": 2.0, "recv_timeout": 0.3}
+
+
+def define_campaign(session, ctx):
+    s_initialize("cmd")
+    s_group("verb", values=["PING", "PONG", "HANG", "PUNG"])
+    s_static(" ")
+    s_group("arg", values=[f"a{number}" for number in range(40)])
+    s_static("\\r\\n")
+    session.connect(s_get("cmd"))
+""", encoding="utf-8")
+    verbs = jobs.start("protocol-target-verbs", "verbs.py", "--target-silence-seconds", "3")
     for name, started in signals.items():
         report, target, findings = jobs.end(started)
         facts, (finding,) = target["signals"], findings
@@ -2084,6 +2099,14 @@ def _target_checks(jobs: _TargetJobs, work: Path, own: str, summary: dict) -> No
         require(all(source["unread"] == "" and source["gaps"] == (kind == "file") for kind, source in facts["sources"].items())
                 and set(facts["sources"]) == ({"output", "file"} if name == "file" else {"output"})
                 and facts["threads"]["unread"] == "" and facts["threads"]["highest"] >= 2, f"{name}: {facts}")
+
+    report, target, findings = jobs.end(verbs)
+    campaign, (finding,) = report["campaign"], findings
+    (given,) = campaign["given_up"]
+    require(finding["rule_id"] == "target-not-answering" and finding["occurrences"] == 2 and target["starts"] == 3 and campaign["exhausted"]
+            and (given["field"], given["hangs"]) == ("cmd.verb", 2) and 0 < given["cases_skipped"] == campaign["cases_skipped"] < 40
+            and campaign["test_case_count"] + campaign["cases_skipped"] == campaign["last_case_index"]
+            and "SPT gave up value" in finding["message"], f"verbs: {campaign['given_up']}, {findings}, {target}")
 
     # 34. SIGKILL to the fuzzer's container, then to the host command, while another job goes on. The next job starts at
     # once. It reports what the first had found, lets the second's fuzzer write its report, and removes what the second
