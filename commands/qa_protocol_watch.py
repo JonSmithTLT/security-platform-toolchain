@@ -612,7 +612,9 @@ class TargetWatch:
         assert self.hangs is not None
         still_open = qa_protocol_hangs.open_connections(self._port, PROC_NET)
         of_cases = [port for port in still_open if port not in qa_protocol_state.OWN_PORTS]
-        stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent], of_cases, len(still_open) - len(of_cases))
+        # Only when the checks have no answer either. Else these are connections that the target closes late, or never.
+        own = len(still_open) - len(of_cases) if self._mute else 0
+        stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent], of_cases, own)
         if stuck is not None:
             name = next(name for index, name, _ in self._silent if index == stuck)
             before = None

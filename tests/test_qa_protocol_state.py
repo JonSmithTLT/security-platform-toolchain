@@ -493,10 +493,12 @@ def test_connections_of_spt_are_no_cases_but_show_that_none_is_closed(tmp_path, 
     job.watch.sent()  # this case got the port of an old request
     assert qps.OWN_PORTS == {101, 102, 103}
     job.watch._silent = [(1, "a", 7), (2, "a", 8)]
-    for still_open in ([7, 8, 101, 102, 103], [7, 101, 102], [*range(201, 206), 101]):
+    for still_open, mute in (([7, 8, 101, 102, 103], True), ([7, 101, 102], True), ([*range(201, 206), 101], True), ([7, 8, 101, 102, 103], False)):
+        job.watch._mute = mute
         monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda *_args, ports=still_open: ports)
         job.watch._blame()
-    # Too few in the second. In the third the target closed no connection of earlier cases either.
+    # Too few in the second. In the third the target closed no connection of earlier cases either. In the last the checks have
+    # answers, so their open connections are no sign of a hang.
     assert blamed == [1]
 
 
