@@ -7,20 +7,18 @@ import os
 import re
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 
 if __package__:
-    from .qualify_file_jobs import expect, read, require, sha
+    from .qualify_file_jobs import expect, require, sha
 else:  # Direct invocation with python -I.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from qualify_file_jobs import expect, read, require, sha
+    from qualify_file_jobs import expect, require, sha
 
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = "requirements/py311/core-python.lock"
-JOBS = ("schema-validator",)
-REQUIRED = ("python-runtime", *JOBS)
+PARENT = "python-runtime"
 # Probe the actual default interpreter and UID before applying any mount mapping.
 PROBE = """
 import importlib, json, os, re, sqlite3, ssl, sys
@@ -46,13 +44,9 @@ print(json.dumps({
 """
 
 
-def command(engine, *, mounts=False):
-    flags = [engine, "run", "--rm", "--pull=never", "--network=none", "--read-only",
-             "--cap-drop=ALL", "--security-opt=no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec"]
-    if mounts:
-        flags += (["--userns=keep-id:uid=1001,gid=1001"] if engine == "podman" else
-                  ["--user", f"{os.getuid()}:{os.getgid()}"])
-    return flags
+def command(engine):
+    return [engine, "run", "--rm", "--pull=never", "--network=none", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec"]
 
 
 def run(argv, code=0):
@@ -84,68 +78,18 @@ def check_runtime(engine, image, digest, symbolic=False):
             "installed_count": len(data["versions"]), "installed_versions": data["versions"]}
 
 
-def fixture(tool, source, bad):
-    source.mkdir(mode=0o700)
-    example = ROOT / "examples/validate-job-report" / ("invalid" if bad else "valid")
-    (source / "job-report.json").write_bytes((example / "job-report.json").read_bytes())
-    return ["-e", "VALIDATE_TARGET=/incoming"]
-
-
-def check_job(tool, out, job_id, bad):
-    # The legacy schema-validator wrapper returns zero even when the job failed.
-    folder = out / "results" / tool
-    result = json.loads(read(folder / "tool-result.json"))
-    report = json.loads(read(out / "job-report.json"))
-    expect(report, schema_version="1.0.0", job_id=job_id, tool=tool,
-           status="failure" if bad else "success", results=result)
-    high = int(bad)
-    expect(result, tool=tool, schema_version="1.0.0", target="/incoming")
-    expect(result["summary"], total=high, critical=0, high=high, medium=0, low=0, info=0)
-    require(isinstance(result.get("findings"), list), "missing findings")
-    raw = json.loads(read(folder / "raw/validation-summary.json"))
-    counts = {"validated_count": 1, "error_count": int(bad)}
-    row, = raw["validations"]
-    expect(row, path="/incoming/job-report.json", schema="job-report.schema.json", valid=not bad)
-    if bad:
-        finding, = result["findings"]
-        expect(finding, severity="high", rule_id=row["schema"], location={"file": row["path"]},
-               message=row["errors"][0])
-        require("finished" in finding["message"], "expected the invalid report status")
-    else:
-        expect(result, findings=[])
-    expect(report, **counts)
-    expect(raw, **counts)
-
-
-def workload(engine, tool, image, root, bad):
-    source, out = root / "input", root / "artifacts"
-    root.mkdir(mode=0o700)
-    settings = fixture(tool, source, bad)
-    out.mkdir(mode=0o700)
-    job = "runtime-" + uuid.uuid4().hex[:12]
-    run([*command(engine, mounts=True), "-e", f"JOB_ID={job}", *settings,
-         "-v", f"{source}:/incoming:ro,Z", "-v", f"{out}:/artifacts:rw,Z", image])
-    check_job(tool, out, job, bad)
-
-
 def qualify(args, images, output, summary):
     # Preserve partial evidence and the failed stage if a downstream image fails.
     checks = summary["checks"]
     for name, ref in images.items():
         summary["stage"] = "profile/" + name
         checks[summary["stage"]] = check_runtime(args.engine, ref, args.profile_sha256, name == "symbolic")
-    for tool in JOBS:
-        for bad in (False, True):
-            stage = tool + ("-invalid" if bad else "-valid")
-            summary["stage"] = stage
-            workload(args.engine, tool, images[tool], output / stage, bad)
-            checks[stage] = "passed"
 
     # Run the file jobs inside the parent itself, without mixing their stdout with JSON.
     summary["stage"] = "file-jobs"
     script = Path(__file__).with_name("qualify_file_jobs.py")
     subprocess.run([sys.executable, "-I", "-B", script, "--engine", args.engine, "--output", output / "file-jobs",
-                    images["python-runtime"]], stdin=subprocess.DEVNULL, stdout=sys.stderr,
+                    images[PARENT]], stdin=subprocess.DEVNULL, stdout=sys.stderr,
                    check=True, timeout=1200)
     checks["file-jobs"] = "passed"
 
@@ -163,11 +107,10 @@ def from_receipt(path, expected):
     expect(receipt, status="ok", error=None)
     result = receipt["result"]
     expect(result, profile_sha256=expected)
-    require(set(result["images"]) == set(REQUIRED), "build the complete set with python-jobs-offline")
-    refs = {name: result["images"][name]["id"] for name in REQUIRED}
-    require(all(isinstance(ref, str) and re.fullmatch("sha256:[0-9a-f]{64}", ref) for ref in refs.values())
-            and len(set(refs.values())) == len(refs), "expected distinct full image IDs")
-    return {name: ref.removeprefix("sha256:") for name, ref in refs.items()}
+    require(set(result["images"]) == {PARENT}, "build just the parent with python-runtime-offline")
+    ref = result["images"][PARENT]["id"]
+    require(isinstance(ref, str) and re.fullmatch("sha256:[0-9a-f]{64}", ref), "expected a full image ID")
+    return {PARENT: ref.removeprefix("sha256:")}
 
 
 def main(argv=None):
@@ -175,7 +118,7 @@ def main(argv=None):
     parser.add_argument("--engine", choices=("docker", "podman"), required=True)
     parser.add_argument("--output", type=Path, required=True, help="new directory for qualification evidence")
     parser.add_argument("--profile-sha256", required=True, help="approved runtime wheel-profile.json digest")
-    parser.add_argument("--build-receipt", type=Path, required=True, help="trusted local python-jobs-offline JSON")
+    parser.add_argument("--build-receipt", type=Path, required=True, help="trusted local python-runtime-offline JSON")
     extra = parser.add_mutually_exclusive_group(required=True)
     extra.add_argument("--symbolic", metavar="REF", help="test imports and missing-input handling only")
     extra.add_argument("--defer-symbolic", action="store_true", help="record an unqualified legacy hold")

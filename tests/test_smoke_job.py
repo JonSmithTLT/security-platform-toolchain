@@ -34,18 +34,18 @@ def evaluate(tmp_path, installed, monkeypatch):
     cases = tmp_path / "cases.jsonl"
 
     def validator(argv, *, check):
-        # Simulate only the engine boundary. Run the real validator wrapper below.
-        assert check and argv[:3] == ["docker", "run", "--rm"]
-        assert argv[-1] == "test-validator" and "--pull=never" in argv
+        # Simulate only the engine boundary. Run the real validate job below.
+        assert check and argv[:3] == ["docker", "run", "--rm"] and "--pull=never" in argv
         assert argv[argv.index("--network") + 1] == "none"
-        assert argv[argv.index("-w") + 1] == "/incoming"
+        assert argv[argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
         assert [argv[i+1] for i, value in enumerate(argv) if value == "-v"] == [
-            f"{root}:/incoming:ro", f"{validation}:/artifacts:rw",
+            f"{ROOT}:{ROOT}:ro", f"{root}:{root}:ro", f"{validation.parent}:{validation.parent}:rw",
         ]
-        assert {"VALIDATE_TARGET=.", "ARTIFACTS_DIR=/artifacts", f"JOB_ID={job_id}-validator"} <= set(argv)
-        assert not list(validation.iterdir())
-        return installed("run-schema-validator", validation, f"{job_id}-validator",
-                         cwd=root, VALIDATE_TARGET=".")
+        assert argv[argv.index("-e") + 1] == f"JOB_ID={job_id}-validator"
+        command = argv[argv.index("test-runtime") + 1:]
+        assert command[:5] == ["python3", "-I", "-B", f"{ROOT}/scripts/file_jobs.py", "validate"]
+        return RUN([sys.executable, *command[1:]], env={**os.environ, "JOB_ID": f"{job_id}-validator"},
+                   check=True, capture_output=True, timeout=20)
 
     monkeypatch.setattr(smoke.subprocess, "run", validator)
 
@@ -64,41 +64,50 @@ def evaluate(tmp_path, installed, monkeypatch):
     return produce
 
 
+def refused(root, validation, reason, again):
+    """The validate job refuses the evidence. The separate check must refuse it too."""
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        smoke.check("eval-runner", root, validation, "test-runtime")
+    assert exc.value.returncode == 1
+    assert reason in json.loads(exc.value.stdout)["error"]["message"]
+    assert smoke.read(validation / "job-report.json")["status"] == "failure"
+    with pytest.raises((ValueError, OSError), match=again):
+        smoke.check_job("eval-runner", root, validation)
+
+
 @pytest.mark.parametrize("phrase,expected", [("example", "success"), ("absent", "failure")])
 def test_validation_preserves_producer_and_verdict(evaluate, phrase, expected):
     root, validation = evaluate(phrase)
     originals = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert smoke.read(root / "job-report.json")["status"] == expected
     if expected == "success":
-        smoke.check("eval-runner", root, validation, "test-validator")
+        smoke.check("eval-runner", root, validation, "test-runtime")
+        assert smoke.read(validation / "job-report.json")["status"] == "success"
     else:
-        with pytest.raises(ValueError, match="status=success"):
-            smoke.check("eval-runner", root, validation, "test-validator")
-    assert smoke.read(validation / "job-report.json")["status"] == "success"
+        refused(root, validation, "status=success", "status=success")
     assert originals == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    with pytest.raises(FileExistsError):
-        smoke.check("eval-runner", root, validation, "test-validator")
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        smoke.check("eval-runner", root, validation, "test-runtime")
+    assert exc.value.returncode == 2 and b"NEW_DIRECTORY" in exc.value.stdout
 
 
-@pytest.mark.parametrize("edits,reason", [
-    ({"status": "finished"}, "status=success"),  # schema failure reported by a zero-exit wrapper
-    ({"status": "error"}, "status=success"),
-    ({"job_id": "unrelated"}, "job_id=functional-eval-runner"),
-    ({"tool": "schema-validator"}, "tool=eval-runner"),
-    ({"exit_code": 23}, "exit_code=0"),
+@pytest.mark.parametrize("edits,reason,again", [
+    ({"status": "finished"}, "Invalid field at $.status", "status=success"),
+    ({"status": "error"}, "status=success", "status=success"),
+    ({"job_id": "unrelated"}, "job_id=functional-eval-runner", "job_id=functional-eval-runner"),
+    ({"tool": "schema-validator"}, "tool=eval-runner", "tool=eval-runner"),
+    ({"exit_code": 23}, "exit_code=0", "exit_code=0"),
 ])
-def test_invalid_or_failed_report_stops_smoke(evaluate, edits, reason):
+def test_invalid_or_failed_report_stops_smoke(evaluate, edits, reason, again):
     root, validation = evaluate(**edits)
-    with pytest.raises(ValueError, match=reason):
-        smoke.check("eval-runner", root, validation, "test-validator")
+    refused(root, validation, reason, again)
 
 
 def test_no_evaluation_is_not_a_pass(evaluate):
     # A missing case file is a failed job, not a zero-case pass.
     root, validation = evaluate(None)
     assert smoke.read(root / "job-report.json")["case_count"] == 0
-    with pytest.raises(ValueError, match="status=success"):
-        smoke.check("eval-runner", root, validation, "test-validator")
+    refused(root, validation, "status=success", "status=success")
 
 
 @pytest.mark.parametrize("rebuild_manifest", [False, True])
@@ -107,8 +116,14 @@ def test_missing_tool_result_cannot_shrink_required_coverage(evaluate, installed
     (root / "results/eval-runner/tool-result.json").unlink()
     if rebuild_manifest:
         installed("emit-artifact-manifest", root, "functional-eval-runner")
+    refused(root, validation, "Missing required evidence: results/eval-runner/tool-result.json",
+            "status=success" if rebuild_manifest else "inventory mismatch")
+    # A validator that passes the remaining files still falls short of the required count.
+    partial, job_id = root.parent / "partial", "functional-eval-runner-validator"
+    proc = file_job(job_id, "validate", "--mode", "schemas", "--input", str(root), "--artifacts", str(partial))
+    assert proc.returncode == 0, proc.stdout
     with pytest.raises(ValueError, match="validated_count"):
-        smoke.check("eval-runner", root, validation, "test-validator")
+        smoke.check_validation(root, partial, job_id, "eval-runner")
 
 
 def test_changed_raw_evaluation_is_rejected_even_if_the_case_still_passes(evaluate):
@@ -119,8 +134,7 @@ def test_changed_raw_evaluation_is_rejected_even_if_the_case_still_passes(evalua
     changed = raw.replace(b"generated_at", b"generated_on")
     assert changed != raw
     path.write_bytes(changed)
-    with pytest.raises(ValueError, match="sha256"):
-        smoke.check("eval-runner", root, validation, "test-validator")
+    refused(root, validation, "sha256", "sha256")
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -129,10 +143,10 @@ def test_missing_report_and_empty_validation_cannot_pass(evaluate, empty):
     if empty:
         root.rename(root.with_name("unused"))
         root.mkdir()
+        refused(root, validation, "No supported SPT JSON files", "manifest.json")
     else:
         (root / "job-report.json").unlink()
-    with pytest.raises(ValueError, match="validated_count"):
-        smoke.check("eval-runner", root, validation, "test-validator")
+        refused(root, validation, "Missing required evidence: job-report.json", "inventory mismatch")
 
 
 def test_failed_validator_command_cannot_pass(tmp_path, monkeypatch):
@@ -144,15 +158,29 @@ def test_failed_validator_command_cannot_pass(tmp_path, monkeypatch):
     producer = tmp_path / "producer"
     producer.mkdir()
     with pytest.raises(subprocess.CalledProcessError) as exc:
-        smoke.check("fixture", producer, tmp_path / "out", "test-validator")
+        smoke.check("fixture", producer, tmp_path / "out", "test-runtime")
     assert exc.value.returncode == 23
     with pytest.raises(ValueError, match="overlaps"):
-        smoke.check("fixture", producer, producer / "out", "test-validator")
+        smoke.check("fixture", producer, producer / "out", "test-runtime")
+
+
+def test_a_wrong_verdict_from_the_validator_still_stops_the_smoke(evaluate, monkeypatch):
+    root, validation = evaluate(status="error")
+
+    def accepts(argv, *, check):
+        # This mode checks the schemas only, so it passes a job that reports an error.
+        proc = file_job("functional-eval-runner-validator", "validate", "--mode", "schemas",
+                        "--input", str(root), "--artifacts", str(validation))
+        assert proc.returncode == 0, proc.stdout
+
+    monkeypatch.setattr(smoke.subprocess, "run", accepts)
+    with pytest.raises(ValueError, match="status=success"):
+        smoke.check("eval-runner", root, validation, "test-runtime")
 
 
 def test_incomplete_checks_and_changed_report_are_rejected(evaluate):
     root, validation = evaluate()
-    smoke.check("eval-runner", root, validation, "test-validator")
+    smoke.check("eval-runner", root, validation, "test-runtime")
     path = validation / "results/schema-validator/raw/validation-summary.json"
     summary = smoke.read(path)
     summary["validations"][-1] = summary["validations"][0]
@@ -274,7 +302,8 @@ def test_driver_checks_every_finalized_job_and_propagates_command_failures():
     commands = script.replace("\\\n", " ").splitlines()
     assert not any("||" in line for line in commands if line.startswith("docker run "))
     assert 'file_job normalizers convert --input "${OUT_DIR}/semgrep/results/semgrep/raw/semgrep.json"' in script
-    assert "scripts/check_smoke_job.py" in script
+    # The default checker runs the validate file job in the Python runtime image.
+    assert re.search(r'scripts/check_smoke_job\.py" "\$\{name\}" "\$\{dir\}" \\\n.*"\$\(image python-runtime\)"', script)
     # The fixtures hold findings, so each scanner must give the findings code 10.
     for status in ("secrets_status", "osv_status", "scanner_status"):
         assert f'if [[ "${{{status}}}" != 10 ]]; then' in script

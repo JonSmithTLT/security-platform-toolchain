@@ -523,6 +523,7 @@ def run_managed(
     stop_grace_seconds: float = 3.0,
     signal_leader_only: bool = False,
     stop_signal: int = signal.SIGTERM,
+    pass_fds: tuple[int, ...] = (),
 ) -> tuple[int, bool, str, bool]:
     """Run a child command with graceful SIGTERM cancellation, timeout, and heartbeats.
 
@@ -530,6 +531,7 @@ def run_managed(
     resync) does not shorten or lengthen it. At the timeout the child gets stop_grace_seconds to exit
     after SIGTERM; a cancellation always gets 5 seconds, so a supervisor's stop grace is enough to
     write the job's reports. See _terminate_process_group for signal_leader_only.
+    The child inherits pass_fds, such as a lock that it must go on holding if this process dies.
     Returns (exit_code, timed_out, signal_name, cancelled). A timed-out run returns exit code 124,
     with signal "SIGKILL" if the child outlived its grace and had to be killed.
     """
@@ -554,6 +556,8 @@ def run_managed(
         }
         if os.name == "posix":
             popen_kwargs["start_new_session"] = True
+        if pass_fds:
+            popen_kwargs["pass_fds"] = pass_fds
         proc = subprocess.Popen(cmd, **popen_kwargs)
         try:
             while proc.poll() is None:

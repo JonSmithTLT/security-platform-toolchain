@@ -60,6 +60,20 @@ Keep the original index unchanged. Do not remove a journal or WAL to
 make an active database look complete. After a failed attempt verify
 the input and use new output paths.
 
+`prepare` stops with "Close all writers and checkpoint the index" when
+`-wal` or `-shm` files are next to the index. A reader such as
+`make cve-api` can leave them there. Stop every program that uses the
+index. Then let SQLite finish the file and remove them:
+
+```bash
+"${verify_py:?}" -I -c 'import sqlite3, sys
+index = sqlite3.connect(sys.argv[1])
+index.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+index.close()' "${closed_index:?}"
+```
+
+If the files are still there, a program still uses the index.
+
 Review `snapshot.json` (format `spt.candidate-data/1`). It binds
 `index.sqlite` by length, SHA-256 and schema `1.0.0`. Transfer those
 two files together in a dedicated directory. Give the lower-case

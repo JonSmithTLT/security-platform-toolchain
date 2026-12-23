@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -150,6 +151,42 @@ def test_reject_unsafe_files_and_links(tmp_path):
         inventory._snapshot(source)
 
 
+@pytest.mark.parametrize("name,shown", [
+    (b"unit\\x2dname", r"'sub/unit\\x2dname'"), (b"a\x01b", r"'sub/a\x01b'"), (b"caf\xe9", r"'sub/caf\udce9'"),
+])
+def test_a_refused_name_is_in_the_error(tmp_path, name, shown):
+    source = tmp_path / "source"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub/plain").touch()
+    with open(os.fsencode(source / "sub") + b"/" + name, "wb"):
+        pass
+    report = run("inventory", source, tmp_path / "out", failure=f"Unsupported path {shown}")
+    assert report["file_count"] == 0
+
+
+def test_the_guide_makes_a_plain_copy_of_a_tree_with_links(tmp_path):
+    tree = tmp_path / "tree"
+    (tree / "units").mkdir(parents=True)
+    (tree / "one").write_text("same\n")
+    (tree / "two").hardlink_to(tree / "one")
+    (tree / "link").symlink_to("one")
+    os.mkfifo(tree / "pipe")
+    odd = ["units/a\\x2db", os.fsdecode(b"units/caf\xe9"), "units/c\x01d"]
+    for name in odd:
+        (tree / name).touch()
+    text = (ROOT / "docs/tasks/file-inventory.md").read_text(encoding="utf-8")
+    copy, = re.findall(r"^```bash\n(cp -r .*?)^```$", text, re.M | re.S)
+    plain = tmp_path / "plain"
+    proc = subprocess.run(["bash", "-euo", "pipefail", "-c", copy], capture_output=True, timeout=20,
+                          env={"PATH": os.environ["PATH"], "tree": str(tree), "plain": str(plain)})
+    assert proc.returncode == 0 and not proc.stderr, proc
+    assert set(os.fsdecode(proc.stdout).splitlines()) == {f"{plain}/{name}" for name in ["link", "pipe", *odd]}
+    for name in odd:
+        (plain / name).unlink()
+    assert run("inventory", plain, tmp_path / "out")["file_count"] == 2
+    assert (tree / "link").is_symlink() and (tree / "one").stat().st_nlink == 2
+
+
 def test_discard_staged_output_if_files_change(tmp_path, monkeypatch):
     source = tmp_path / "input"
     source.write_text("first")
@@ -183,18 +220,18 @@ def test_regular_checks_work_without_inspection_utilities(tmp_path, monkeypatch)
     assert inventory._verify(args, scope, files) == digest
 
 
-def test_inspect_matches_image_for_a_single_text_sample(tmp_path, installed):
-    source = tmp_path / "sample.txt"
+def test_inspect_keeps_the_image_result_for_a_single_text_sample(tmp_path):
+    source, out = tmp_path / "sample.txt", tmp_path / "job"
     source.write_text("short\nThis line contains a sample.\n")
-    old, new = tmp_path / "image", tmp_path / "job"
-    installed("run-re-lightweight", old, "sample", RE_TARGET=str(source))
-    report = run("inventory", source, new, "--inspect")
-    assert report["file_count"] == json.loads((old / "job-report.json").read_bytes())["file_count"] == 1
-    before, after = (json.loads((directory / INDEX).read_bytes()) for directory in (old, new))
-    assert before.pop("path") == str(source) and after["path"] == source.name
-    assert before == {key: after[key] for key in ("mime_type", "description", "sha256", "size_bytes")}
-    previous = old / RAW / "sample.txt.strings.txt"
-    assert previous.read_bytes() == (new / RAW / after["strings_path"]).read_bytes() == b"This line contains a sample.\n"
+    report = run("inventory", source, out, "--inspect")
+    assert report["file_count"] == 1
+    row = json.loads((out / INDEX).read_bytes())
+    assert row["path"] == source.name
+    # The retired re-lightweight image gave these values and this text for the same file.
+    before = dict(mime_type="text/plain", description="ASCII text", size_bytes=35,
+                  sha256="b583a433090738ecc10e4960152ab83811dcf8c99388418b378cc4a38824f675")
+    assert before == {key: row[key] for key in before}
+    assert (out / RAW / row["strings_path"]).read_bytes() == b"This line contains a sample.\n"
 
 
 def test_inspect_preserves_bounded_text_under_duplicate_basenames(tmp_path):
