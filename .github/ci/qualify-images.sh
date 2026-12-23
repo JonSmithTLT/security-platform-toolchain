@@ -25,21 +25,26 @@ for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-ma
     install -D -m 0600 "$file" "$parent_context/$file"
 done
 docker build --pull -f "$parent_context/images/base/Dockerfile" -t "$base" "$parent_context"
-docker run --rm --pull=never --network=none "$base" /bin/bash -ec '
+# The report writer must refuse an invalid report. Without jsonschema it only warns.
+docker run --rm --pull=never --network=none -e ARTIFACTS_DIR=/tmp/check "$base" /bin/bash -ec '
     test "$(id -u)" -ne 0
     test -r /usr/local/lib/spt/logging.sh
     for path in /usr/local/bin/{entrypoint.sh,emit-job-report,emit-artifact-manifest,spt-stub-tool}; do
         test -r "$path" && test -x "$path" || exit 1
     done
     for path in /usr/local/share/spt/schemas/*.schema.json; do test -r "$path"; done
+    emit-job-report --tool sample --job-id base
+    rm /tmp/check/job-report.json
+    if emit-job-report --tool sample --job-id base --extra status=finished; then exit 1; fi
+    test ! -e /tmp/check/job-report.json
 '
 [[ $(stat -c %a "$parent_context/common/entrypoint.sh") == 600 ]]
 docker build --network=none -f "$PWD/images/python-wheelhouse-py312/Dockerfile" -t "$wheel" "$stage"
 docker build --network=none --build-arg BASE_IMAGE="$base" --build-arg WHEELHOUSE_IMAGE="$wheel" \
     -f images/python-runtime/Dockerfile -t "$runtime" .
 
-# Reload both parents from an archive, then use python-runtime as the file jobs' host:
-# convert, eval, diff and the three document commands, with no source checkout mounted.
+# Reload both parents from an archive, then use python-runtime as the file jobs' host, with
+# no source checkout mounted. validate must accept a valid report and reject an invalid one.
 images=("$base" "$runtime")
 expected=$(docker image inspect --format '{{.Id}}' "${images[@]}")
 docker image save --output "$work/images.tar" "${images[@]}"

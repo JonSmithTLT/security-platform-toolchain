@@ -77,8 +77,12 @@ then runs the [file jobs](tasks/file-jobs.md) inside the Python runtime,
 with networking disabled and a read-only copy of the job files:
 [conversion](tasks/file-conversion.md), [evaluation](tasks/file-evaluation.md),
 [path comparison](tasks/file-diff.md) between two commits and in a worktree,
-and [document export, index and query](tasks/file-documents.md). Each has a
-passing case and a case that must fail.
+[document export, index and query](tasks/file-documents.md),
+[report checks](tasks/file-validation.md) on a valid and an invalid report,
+[name lookup](tasks/file-candidates.md) and [file inventory](tasks/file-inventory.md).
+Each has a passing case and a case that must fail. The image's own report
+and manifest commands are checked the same way. The base image's report
+command must also refuse an invalid report.
 
 To repeat, run `bash .github/ci/qualify-images.sh` as a non-root user from
 the repository root on a disposable Linux x86-64 Docker host with Bash,
@@ -294,11 +298,12 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 ## Maintaining the checks
 
 - [Evidence export tests](../tests/test_evidence_export.py) cover the [draft snapshot contract](contributing/evidence-export.md). Recompute the inventory when testing a semantic error so a stale checksum cannot mask it.
-- [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
+- [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions, a sample definition and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
 - The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
 - Review [Ghidra version inputs](contributing/version-inputs.md) together. The static check compares the reviewed version record with the Make, Compose and Dockerfile defaults, including the archive URL template and Java major.
 - The [Python runtime contract](../tests/test_python_runtime.py) checks that the wheelhouse and the connected runtime are for CPython 3.12, and the offline parent for CPython 3.11. It reads the current Dockerfile, Makefile and script syntax without running them. The [wheelhouse tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
+- The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.

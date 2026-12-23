@@ -84,6 +84,22 @@ def tool_result(tool: str, target: str, findings: list[dict[str, Any]]) -> dict[
     }
 
 
+# What a finding can say about where its raw records are, by name and type.
+RECORD_REFERENCE = {
+    "segment": int, "part": int, "offset": int, "sequence_from": int, "sequence": str, "clean_start": str, "gaps": int,
+    "file": str, "file_sha256": str, "file_omitted": str,
+}
+
+
+def record_reference(evidence: Any) -> dict[str, Any] | None:
+    """A finding's reference to raw records, or None. Any other evidence of a tool can hold target data."""
+    records = evidence.get("records") if isinstance(evidence, dict) else None
+    if not (isinstance(records, list) and len(records) == 2 and all(type(item) is int for item in records)):
+        return None
+    return {"records": list(records),
+            **{name: evidence[name] for name, kind in RECORD_REFERENCE.items() if type(evidence.get(name)) is kind}}
+
+
 def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
     tool = str(result.get("tool") or "spt")
     rules: dict[str, dict[str, Any]] = {}
@@ -136,6 +152,30 @@ def tool_result_to_sarif(result: dict[str, Any]) -> dict[str, Any]:
                     }
                 }
             ]
+
+        # Optional fields, for findings that name a place instead of a file: the place, how often the
+        # finding was seen in this run, and fingerprints that stay the same from one run to the next.
+        if finding.get("logical_locations"):
+            places = [
+                {
+                    "name": str(place["name"]),
+                    "fullyQualifiedName": str(place["fully_qualified_name"]),
+                    "kind": str(place["kind"]),
+                }
+                for place in finding["logical_locations"]
+            ]
+            sarif_result.setdefault("locations", [{}])[0]["logicalLocations"] = places
+        if finding.get("occurrences"):
+            sarif_result["occurrenceCount"] = finding["occurrences"]
+        if finding.get("partial_fingerprints"):
+            sarif_result["partialFingerprints"] = dict(finding["partial_fingerprints"])
+        # Where the raw records of the finding are, and the earlier job that found it when that one could not
+        # report it.
+        reference = record_reference(finding.get("evidence"))
+        if reference is not None:
+            sarif_result["properties"]["evidence"] = reference
+        if finding.get("carried_from"):
+            sarif_result["properties"]["carried_from"] = finding["carried_from"]
 
         sarif_results.append(sarif_result)
 

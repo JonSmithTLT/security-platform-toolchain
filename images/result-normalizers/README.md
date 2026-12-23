@@ -9,7 +9,8 @@ Dockerfile here, and Make and Compose no longer build it.
 - For the old command and the new one, see [MIGRATING-1.0.md](../../MIGRATING-1.0.md).
 
 Keep this folder. The [file job catalog](../../catalog/file-jobs.json) copies the
-worker from this path.
+worker from this path. The `qa-protocol` image also holds a copy, which writes its
+SARIF file: rebuild that image after a change to the worker.
 
 ## Supported Inputs
 

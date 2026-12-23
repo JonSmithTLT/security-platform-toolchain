@@ -1,7 +1,7 @@
 # Build the Python parent after transfer
 
 Use this opt-in path when a disconnected Linux host must **build** the
-Python parent or one of its job images. If you only want to run a job, a
+Python parent. If you only want to run a job, a
 ready-built image already contains its runtime. If you just want Python
 packages, [install one pack](wheel-components.md) and skip the engine steps.
 
@@ -174,10 +174,9 @@ grep '^packaging==' "$WHEEL_PROFILE/requirements.txt" > "$run/packaging.txt"
 PIP_CONFIG_FILE=/dev/null "$VERIFY_PY" -I -m pip --isolated --disable-pip-version-check \
     --no-cache-dir install --no-index --no-deps --require-hashes --only-binary=:all: \
     --find-links "$WHEEL_PROFILE/wheels" -r "$run/packaging.txt"
-make -s python-jobs-offline | tee "$run/build.json"
+make -s python-runtime-offline | tee "$run/build.json"
 ```
 
-For just the parent run `make -s python-runtime-offline` **instead**.
 The builder rejects an existing output tag, wrong platform, wrong input
 ID, missing wheel or mismatched profile. It uses a temporary context and
 the engine's bundled frontend. An intermediate scratch stage can stay
@@ -187,9 +186,9 @@ under `/usr/local/share/spt/python-runtime`. It runs as `spt`, UID/GID
 
 ## Prove the parent and its jobs
 
-Use the complete job build above and an unused output path. Run from
+Use the build above and an unused output path. Run from
 the checkout as the receiving user. The verifier uses full image IDs from
-your local receipt. It runs each image with pulls and networking disabled.
+your local receipt. It runs the image with pulls and networking disabled.
 The default user check comes before the writable mount mapping. Docker
 uses the caller's UID/GID for outputs. Rootless Podman uses keep-id
 mapping to 1001:1001. Use a writable local filesystem with matching
@@ -204,18 +203,20 @@ jq '{status, stage, symbolic, jobs: (.checks | keys)}' "$run/qualification/quali
 
 Expect `status=ok`, `stage=complete` and `symbolic=legacy-hold`. Inspect
 `checks["profile/python-runtime"].installed_versions` for the complete
-interpreter inventory. Each image must retain the core versions, imports,
-profile identity, FTS5 and default user. The harness checks the actual
-results because the `schema-validator` wrapper exits zero even for a
-failed job.
+interpreter inventory. The image must retain the core versions, imports,
+profile identity, FTS5 and default user. The harness checks the exit code
+and the results of each job.
 
 | Job | Positive and negative evidence |
 |---|---|
-| `schema-validator` image | Valid report and invalid status, with the expected finding |
+| `validate` file job | Valid report, then an invalid status with the expected finding, for one file and for a complete job |
+| The image's own report and manifest commands | Accept a valid status and refuse an invalid one |
 | `convert` file job | Converted record and SARIF rule, then malformed input |
 | `eval` file job | A matching file, a failed content assertion and an empty case file |
 | `diff` file job | Two commits, local changes and a missing commit |
 | `export`, `index` and `query` file jobs | Reopen a cited sentence and version, an empty result, a wrong digest and an empty folder |
+| `candidates` file job | A match in a small snapshot, then a wrong snapshot digest |
+| `inventory` and `verify` file jobs | Record and verify two files, then a changed file |
 
 The file jobs run inside the parent itself, from a read-only copy of
 their files in the checkout. See [file jobs](file-jobs.md).
@@ -232,8 +233,7 @@ from this staged parent, and it uses CPython 3.12.
 
 ## Recovery and extraction
 
-On failure, inspect the JSON error and last stage. A failed build can leave
-tags for completed jobs. Retain its log, choose a new tag and rerun after
+On failure, inspect the JSON error and last stage. Retain the build log, choose a new tag and rerun after
 addressing the cause. Use the previous verified image IDs until all checks
 pass. Keep the earlier environment when replacing a domain. `spt rollback`
 covers the previous file selection only. It cannot undo an image load,
