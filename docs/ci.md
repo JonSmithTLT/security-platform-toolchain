@@ -27,7 +27,12 @@ verifies the launcher and catalog, installs from parts, sets the media
 aside and checks the loaded image configuration, build fingerprint,
 versions and runtime identity. It tests private mounts under two different
 users and imports a locally compiled example with networking disabled.
-There is no Ghidra Server in this job. So the research tools run on a
+Then a [second script](../.github/ci/qualify-reader-server.sh) starts a
+real Ghidra Server from the same image, with its default options. It
+saves two programs there, reads and exports one as a read-only account,
+stops an export, finishes it with the server down, and checks that the
+server still holds the same bytes.
+The research tools run on a
 [local project](tasks/ghidra-local.md#read-a-local-project-with-an-agent)
 made from that example, and their answers are compared with `nm`,
 `objdump` and the verbose export.
@@ -37,7 +42,7 @@ On a disposable Linux x86-64 Docker host with CPython 3.11 and 3.12, pip, jq,
 a C compiler with binutils and internet access, run `bash .github/ci/qualify-reader.sh`
 as a non-root user. This one-daemon variant rechecks the existing image
 and leaves local images on the builder. Use the hosted workflow to prove
-a fresh load. Server compatibility and site-specific UID mappings require
+a fresh load. Compatibility with another server version and site-specific UID mappings require
 [separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
 
 ## Native qualification

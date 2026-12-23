@@ -36,7 +36,10 @@ resume from.
    more Java memory to it, and the option `mcp --heap-mb`. Candidate
    `0.9.0-dev.1` adds the first three research tools to it. Candidate
    `0.10.0-dev.1` adds the option `mcp --research --local-project`. Without
-   these options nothing changes.
+   these options nothing changes. Candidate `0.11.0-dev.1` lets
+   `export-verbose` read a saved program from a server, makes `ca.crt`
+   optional, logs in to servers that never ask for a user name, and says
+   why a login failed.
    Exports and progress events keep their shape. Earlier
    deliveries still use their own declarations and readers. Component
    candidates are independent of integer transfer revisions, MCP versions

@@ -1,10 +1,12 @@
-"""Verbose, resumable JSON Lines export of one local program (experimental).
+"""Verbose, resumable JSON Lines export of one program (experimental).
 
-Ghidra runs the packaged SptVerboseExport.java script twice. The first launch imports and
-analyzes the binary and saves it in a Ghidra project inside the export directory. The second
-launch opens that saved program read-only and writes records in parts, a checkpoint after every
-N items and a progress file. A resume skips the first launch once the analysis is saved, so every
-run of one export reads the same analysis. This module owns the identity check, resume
+Ghidra runs twice. For a local binary, the first launch imports and analyzes it and saves it in a
+Ghidra project inside the export directory. For a program of a Ghidra Server, the first launch
+copies one saved revision into that project instead, with SptServerCopy.java. It analyzes nothing,
+and it is the only launch that gets the login. The second launch runs SptVerboseExport.java. It
+opens the program of that project read-only and writes records in parts, a checkpoint after every
+N items and a progress file. A resume skips the first launch once the project is saved, so every
+run of one export reads the same program. This module owns the identity check, resume
 preparation, the heartbeat, the time limits and the final manifest.
 """
 
@@ -28,13 +30,15 @@ from pathlib import Path
 
 from jsonschema import Draft7Validator
 
-from . import local_batch, local_mcp, profile, runtime
+from . import config as server_config
+from . import local_batch, local_mcp, local_project, profile, routes, runtime
 
 
 FORMAT = "spt.ghidra-verbose/1-draft"
 CHECKPOINT_FORMAT = "spt.ghidra-verbose-checkpoint/1-draft"
 HEARTBEAT_FORMAT = "spt.ghidra-verbose-heartbeat/1-draft"
 SCRIPT = Path(__file__).with_name("SptVerboseExport.java")
+COPY_SCRIPT = Path(__file__).with_name("SptServerCopy.java")
 COMPATIBILITY = Path(__file__).with_name("compatibility.json")
 RECORD_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-record.schema.json"
 MANIFEST_SCHEMA = profile.ROOT / "schemas/ghidra-verbose-manifest.schema.json"
@@ -53,6 +57,20 @@ DEFAULT_FUNCTION_SECONDS = 120.0
 DEFAULT_ANALYSIS_SECONDS = 6 * 3600
 # Import and saving are not covered by --analysis-seconds; this bounds them.
 ANALYSIS_GRACE_SECONDS = 3600
+# For the copy of one program from a server. Nothing is analyzed in that time.
+COPY_SECONDS = 6 * 3600
+MIN_HEAP_MB, MAX_HEAP_MB = 512, 131072
+# What SptServerCopy.java can refuse, and what to tell the caller.
+REFUSED = {
+    "CERTIFICATE_NOT_TRUSTED": "the server's certificate is not trusted; put it or its CA in ca.crt",
+    "CONNECTION_FAILED": "no connection to the Ghidra Server; check its host, its port and the network",
+    "LOGIN_REFUSED": "the Ghidra Server refused the username or password, or the password has expired",
+    "NOT_A_PROGRAM": "the file at --path is not a program",
+    "PATH_NOT_FOUND": "the repository has no file at --path",
+    "REPOSITORY_NOT_FOUND": "the server has no such repository, or this account may not read it",
+    "REVISION_NOT_FOUND": "the program has no such saved revision",
+    "SERVER_NOT_FOUND": "the host name of the Ghidra Server cannot be resolved",
+}
 STOP_GRACE_SECONDS = 300
 MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024
 CHECK_BEAT_RECORDS = 1024
@@ -75,9 +93,12 @@ def require(condition, code, message):
 def arguments(commands) -> None:
     export = commands.add_parser(
         "export-verbose",
-        help="experimental: verbose, resumable JSON Lines export of one local binary",
+        help="experimental: verbose, resumable JSON Lines export of one local binary or saved server program",
     )
-    export.add_argument("file", type=Path, help="local binary file to analyze and export")
+    export.add_argument("file", type=Path, nargs="?", help="local binary file to analyze and export")
+    export.add_argument("--repository", help="instead of a file: export a saved program of this server repository")
+    export.add_argument("--path", help="with --repository: the program's path in the repository")
+    export.add_argument("--revision", type=int, help="with --repository: the saved revision to export")
     export.add_argument("--output", type=Path, required=True,
                         help="new export directory, or an existing one with --resume")
     export.add_argument("--resume", action="store_true",
@@ -99,6 +120,8 @@ def arguments(commands) -> None:
                         help="Ghidra analysis time limit, 10-86400 (default 21600, 6 hours)")
     export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
     export.add_argument("--max-cpu", type=int, default=2, help="Ghidra max CPU count (1-16)")
+    export.add_argument("--heap-mb", type=int,
+                        help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} (default a quarter of the memory)")
     export.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
     export.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
     export.add_argument("--stall-function", default=None,
@@ -127,12 +150,38 @@ def check_options(args) -> tuple[str, ...]:
         ("--max-file-mib", args.max_file_mib, 1, 1024),
         ("--max-cpu", args.max_cpu, 1, 16),
     ]
+    if args.heap_mb is not None:
+        ranges.append(("--heap-mb", args.heap_mb, MIN_HEAP_MB, MAX_HEAP_MB))
     for name, value, low, high in ranges:
         require(low <= value <= high, "INVALID_ARGUMENT", f"{name} must be between {low} and {high}")
     stall = args.stall_function
     require(stall is None or (stall.strip() == stall and 0 < len(stall) <= 200 and stall.isprintable()),
             "INVALID_ARGUMENT", "--stall-function must be a printable function name")
     return parse_kinds(args.kinds)
+
+
+def server_selection(args) -> dict | None:
+    """Return the repository, path and revision to export, or None for a local file."""
+    chosen = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
+    if all(value is None for value in chosen.values()):
+        require(args.file is not None, "INVALID_ARGUMENT", "give a file, or --repository, --path and --revision")
+        return None
+    require(args.file is None and None not in chosen.values(), "INVALID_ARGUMENT",
+            "give either a file, or --repository, --path and --revision together")
+    require(not args.no_analysis, "INVALID_ARGUMENT", "a saved program is never analyzed; leave out --no-analysis")
+    require(routes.leaf(args.repository) and routes.file_path(args.path)
+            and 1 <= args.revision < 2 ** 31, "INVALID_ARGUMENT",
+            "--repository, --path or --revision is not valid; browse shows the exact values")
+    return chosen
+
+
+def server_settings() -> server_config.Settings:
+    try:
+        settings = server_config.load()
+        server_config.require('"' not in settings.username, "CONFIG_INVALID")
+        return settings
+    except server_config.ReaderError:
+        raise ExportError("CONFIG_INVALID", "the server settings in /run/spt are missing or not valid") from None
 
 
 def canonical(value) -> bytes:
@@ -151,14 +200,18 @@ def candidate() -> str:
 
 def identity(*, program: dict, kinds, function_seconds: float, analysis: bool, analysis_seconds: int,
              build_sha256: str, ghidra: str, reader_candidate: str) -> dict:
-    """Everything that changes record content. The run budget and the checkpoint interval do not."""
+    """Everything that changes record content. The run budget and the checkpoint interval do not.
+
+    A program of a server is known by its source, which names one saved revision.
+    """
+    source = program.get("source")
     return {
         "format": FORMAT,
-        "program": {"sha256": program["sha256"], "size": program["size"]},
+        "program": {"source": source} if source else {"sha256": program["sha256"], "size": program["size"]},
         "kinds": list(kinds),
         "function_seconds": float(function_seconds),
-        "analysis": "enabled" if analysis else "disabled",
-        "analysis_seconds": int(analysis_seconds),
+        "analysis": "saved" if source else "enabled" if analysis else "disabled",
+        "analysis_seconds": None if source else int(analysis_seconds),
         "reader": {"version": runtime.VERSION, "candidate": reader_candidate, "build_sha256": build_sha256},
         "ghidra": ghidra,
     }
@@ -378,7 +431,7 @@ def _read_json(path: Path, limit: int = 1 << 20):
 
 def heartbeat(output: Path, phase: str, run_started: str, started: float, *, progress=None,
               emit: bool = True) -> dict:
-    if progress is None and phase != "analysis":
+    if progress is None and phase not in ("analysis", "copy"):
         progress = _read_json(output / ".progress.json")
     beat = {
         "format": HEARTBEAT_FORMAT,
@@ -460,7 +513,9 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "state": "complete",
         "created": _now(),
         "program": {**data["program"], "file_name": program["name"], "size": program["size"],
-                    "sha256": program["sha256"]},
+                    # Of a server program, only what Ghidra noted about its binary when it was imported.
+                    "sha256": program["sha256"] or data["program"]["sha256"]},
+        "source": program.get("source"),
         "tools": {
             "reader": runtime.VERSION,
             "reader_candidate": expected["reader"]["candidate"],
@@ -582,6 +637,8 @@ def _outcome(status: Path) -> list[str]:
 def run(args) -> dict:
     local_mcp.ensure_no_server_env()
     kinds = check_options(args)
+    selection = server_selection(args)
+    settings = server_settings() if selection else None
     output = args.output
     _check_output(output, args.resume)
     started = time.monotonic()
@@ -593,19 +650,25 @@ def run(args) -> dict:
         "checkpoint_every": args.checkpoint_every,
         "heartbeat_seconds": args.heartbeat_seconds,
         "part_mib": args.part_mib,
-        "analysis": "disabled" if args.no_analysis else "enabled",
-        "analysis_seconds": args.analysis_seconds,
+        "analysis": "saved" if selection else "disabled" if args.no_analysis else "enabled",
+        "analysis_seconds": None if selection else args.analysis_seconds,
+        "heap_mb": args.heap_mb,
         "stall_function": args.stall_function,
     }
     scratch_base = local_batch._require_dir(args.scratch_dir, "scratch directory")
     with tempfile.TemporaryDirectory(prefix="spt-verbose-", dir=scratch_base) as scratch:
         root = Path(scratch)
         os.chmod(root, 0o700)
-        (root / "input").mkdir()
-        target = root / "input" / args.file.name
-        # Stage and hash the binary before the export directory exists, so a bad input leaves nothing.
-        sha256 = local_batch._stage_binary(args.file, target, args.max_file_mib)
-        program = {"name": args.file.name, "sha256": sha256, "size": target.stat().st_size}
+        if selection:
+            target = None
+            program = {"name": args.path.rsplit("/", 1)[1], "sha256": None, "size": None,
+                       "source": {"server": settings.id, **selection}}
+        else:
+            (root / "input").mkdir()
+            target = root / "input" / args.file.name
+            # Stage and hash the binary before the export directory exists, so a bad input leaves nothing.
+            sha256 = local_batch._stage_binary(args.file, target, args.max_file_mib)
+            program = {"name": args.file.name, "sha256": sha256, "size": target.stat().st_size}
         expected = identity(program=program, kinds=kinds, function_seconds=args.function_seconds,
                             analysis=not args.no_analysis, analysis_seconds=args.analysis_seconds,
                             build_sha256=runtime.build_id(), ghidra=_ghidra_version(),
@@ -625,7 +688,7 @@ def run(args) -> dict:
             # A refused resume leaves every file as it was, the heartbeat included.
             context = {"started": fresh}
             try:
-                return _run_locked(args, root=root, target=target, output=output, kinds=kinds,
+                return _run_locked(args, root=root, target=target, settings=settings, output=output, kinds=kinds,
                                    expected=expected, options=options, program=program,
                                    run_started=run_started, started=started, fresh=fresh, context=context)
             except Exception as exc:
@@ -636,8 +699,64 @@ def run(args) -> dict:
                 raise
 
 
-def _run_locked(args, *, root: Path, target: Path, output: Path, kinds, expected: dict, options: dict,
-                program: dict, run_started: str, started: float, fresh: bool, context: dict) -> dict:
+def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: Path, output: Path, log: Path,
+                        run_started: str, started: float) -> bool:
+    """Import the local binary into the project of this export. Return whether its analysis was cut short."""
+    status = root / "analysis-status.txt"
+    config = root / "analysis.properties"
+    config.write_bytes(_properties({"mode": "analysis", "status": str(status)}))
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-import", str(target)]
+    if args.no_analysis:
+        command.append("-noanalysis")
+    command += ["-analysisTimeoutPerFile", str(args.analysis_seconds), "-max-cpu", str(args.max_cpu),
+                "-scriptPath", str(root / "scripts"), "-postScript", SCRIPT.name, str(config)]
+    heartbeat(output, "analysis", run_started, started)
+    code = _run_ghidra(command, env, root, log, output=output, phase="analysis", run_started=run_started,
+                       started=started, heartbeat_seconds=args.heartbeat_seconds,
+                       hard_deadline=time.monotonic() + args.analysis_seconds + ANALYSIS_GRACE_SECONDS,
+                       late=ExportError("TIME_LIMIT", "import and analysis ran far past --analysis-seconds; "
+                                                      "rerun with --resume to analyze again"))
+    outcome = _outcome(status)
+    # Ghidra saves the program after the script writes its status, so also require a clean exit.
+    require(code == 0 and len(outcome) == 2 and outcome[0] == "analyzed" and outcome[1] in ("true", "false")
+            and _project_saved(output), "EXPORT_FAILED",
+            "Ghidra did not finish import and analysis; see logs/analyzeHeadless.log, then resume")
+    return outcome[1] == "true"
+
+
+def _copy_from_server(args, settings, *, env: dict, root: Path, project: Path, output: Path, run_started: str,
+                      started: float) -> None:
+    """Copy the saved revision into the project of this export. Only this launch gets the login."""
+    status = root / "copy-status.txt"
+    properties = root / "copy.properties"
+    properties.write_bytes(_properties({
+        "status": str(status), "host": settings.host, "port": settings.port, "repository": args.repository,
+        "path": args.path, "revision": args.revision}))
+    # Java splits this variable at spaces outside of quotes, and has no escape for a quote inside them.
+    quoted = [f'"{option}"' for option in ("-Djava.net.preferIPv4Stack=true", *settings.java())]
+    env = {**env, "SPT_COPY_USER": settings.username, "SPT_COPY_PASSWORD": settings.password,
+           "JAVA_TOOL_OPTIONS": " ".join([env["JAVA_TOOL_OPTIONS"], *quoted])}
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-scriptPath", str(root / "scripts"),
+               "-preScript", COPY_SCRIPT.name, str(properties)]
+    heartbeat(output, "copy", run_started, started)
+    # The log of this launch can name the server and the account, so it is not kept with the export.
+    code = _run_ghidra(command, env, root, root / "copy.log", output=output, phase="copy", run_started=run_started,
+                       started=started, heartbeat_seconds=args.heartbeat_seconds,
+                       hard_deadline=time.monotonic() + COPY_SECONDS,
+                       late=ExportError("TIME_LIMIT", "the copy from the server took more than six hours; "
+                                                      "rerun with --resume to copy again"))
+    outcome = _outcome(status)
+    if len(outcome) == 2 and outcome[0] == "refused" and outcome[1] in REFUSED:
+        raise ExportError(outcome[1], REFUSED[outcome[1]])
+    detail = f" ({outcome[1]})" if len(outcome) == 2 and re.fullmatch(r"[\w.$]{1,200}", outcome[1]) else ""
+    require(code == 0 and outcome == ["copied"] and _project_saved(output), "EXPORT_FAILED",
+            f"Ghidra did not finish the copy from the server{detail}; rerun with --resume to copy again")
+    # The login made the account the owner of the project. This makes it the one of every other launch.
+    _replace(project / (PROJECT_NAME + ".rep") / "project.prp", local_project.PROPERTIES)
+
+
+def _run_locked(args, *, root: Path, target: Path | None, settings, output: Path, kinds, expected: dict,
+                options: dict, program: dict, run_started: str, started: float, fresh: bool, context: dict) -> dict:
     data = load_checkpoint(output) if fresh else prepare_resume(output, expected)
     context["started"] = True
     if data["state"] == "complete":
@@ -656,8 +775,13 @@ def _run_locked(args, *, root: Path, target: Path, output: Path, kinds, expected
     log = output / "logs" / "analyzeHeadless.log"
     scripts = root / "scripts"
     scripts.mkdir()
-    (scripts / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
+    for script in (SCRIPT, COPY_SCRIPT) if settings else (SCRIPT,):
+        (scripts / script.name).write_bytes(script.read_bytes())
     env = local_batch._child_env(root)
+    # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.
+    env["JAVA_TOOL_OPTIONS"] += " -Duser.name=reader"
+    if args.heap_mb is not None:
+        env["GHIDRA_HEADLESS_MAXMEM"] = f"{args.heap_mb}M"
     project = output / PROJECT
 
     if data["state"] == "analysis":
@@ -671,28 +795,16 @@ def _run_locked(args, *, root: Path, target: Path, output: Path, kinds, expected
         elif project.exists():
             shutil.rmtree(project)
         project.mkdir(mode=0o700)
-        status = root / "analysis-status.txt"
-        config = root / "analysis.properties"
-        config.write_bytes(_properties({"mode": "analysis", "status": str(status)}))
-        command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-import", str(target)]
-        if args.no_analysis:
-            command.append("-noanalysis")
-        command += ["-analysisTimeoutPerFile", str(args.analysis_seconds), "-max-cpu", str(args.max_cpu),
-                    "-scriptPath", str(root / "scripts"), "-postScript", SCRIPT.name, str(config)]
         step = time.monotonic()
-        heartbeat(output, "analysis", run_started, started)
-        code = _run_ghidra(command, env, root, log, output=output, phase="analysis", run_started=run_started,
-                           started=started, heartbeat_seconds=args.heartbeat_seconds,
-                           hard_deadline=step + args.analysis_seconds + ANALYSIS_GRACE_SECONDS,
-                           late=ExportError("TIME_LIMIT", "import and analysis ran far past --analysis-seconds; "
-                                                          "rerun with --resume to analyze again"))
-        outcome = _outcome(status)
-        # Ghidra saves the program after the script writes its status, so also require a clean exit.
-        require(code == 0 and len(outcome) == 2 and outcome[0] == "analyzed" and outcome[1] in ("true", "false")
-                and _project_saved(output), "EXPORT_FAILED",
-                "Ghidra did not finish import and analysis; see logs/analyzeHeadless.log, then resume")
+        if settings:
+            _copy_from_server(args, settings, env=env, root=root, project=project, output=output,
+                              run_started=run_started, started=started)
+            timed_out = False
+        else:
+            timed_out = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,
+                                            log=log, run_started=run_started, started=started)
         seconds = int(time.monotonic() - step)
-        analysis = {"timed_out": outcome[1] == "true", "seconds": seconds, "finished": _now()}
+        analysis = {"timed_out": timed_out, "seconds": seconds, "finished": _now()}
         runs[-1] = {**runs[-1], "analysis": {"timed_out": analysis["timed_out"], "seconds": seconds}}
         sequence += 1
         write_early_checkpoint(output, expected=expected, kinds=kinds, state="analyzed", sequence=sequence,
@@ -708,7 +820,9 @@ def _run_locked(args, *, root: Path, target: Path, output: Path, kinds, expected
     config.write_bytes(_properties(script_config(
         output=output.resolve(), status=status, kinds=kinds, args=args, deadline_ms=deadline_ms,
         expected=expected, runs=runs, analysis=analysis, sequence=sequence, resume=resume)))
-    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", program["name"],
+    # The project of a server program holds only that one, and -process would read a * in its name as a pattern.
+    names = [] if settings else [program["name"]]
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", *names,
                "-noanalysis", "-readOnly", "-max-cpu", str(args.max_cpu),
                "-scriptPath", str(root / "scripts"), "-postScript", SCRIPT.name, str(config)]
     heartbeat(output, "export", run_started, started)

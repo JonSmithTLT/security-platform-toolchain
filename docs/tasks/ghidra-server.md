@@ -6,11 +6,13 @@ annotation saved in that program. Use the shell for individual reads or the
 stdio MCP server to keep two programs open while you work.
 Use [export](ghidra-export.md) to capture the complete listing in one
 session with a verified manifest, without a loop of CLI page requests.
+Use the [verbose export](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server)
+for everything about a program, with its decompiled C, callers and types.
 Without a server, an agent can [read a local
 project](ghidra-local.md#read-a-local-project-with-an-agent).
 
 The pilot targets Linux x86-64, Ghidra 12.2 on both sides, a read-only
-username and password, and an explicit trust certificate. It reads
+username and password, and a server certificate that is checked. It reads
 the **current saved revision** of one exact path. If revision 4 has been
 replaced by revision 5, asking for 4 fails. A different product version
 stored under a different folder has its own path and Ghidra revision.
@@ -19,14 +21,16 @@ The reader neither upgrades the project nor starts automatic analysis.
 ## Configure a source
 
 1. Ask the server administrator for the advertised host, base port,
-   trusted PEM certificate or CA, a read-only account and a known saved
+   PEM certificate or CA of the server, a read-only account and a known saved
    annotation to check. Confirm the container can reach the server's
    advertised addresses and required ports. A typical test setup needs
    the base port and the next two. A container's own loopback is local
    to the container.
-2. Create a dedicated directory outside the checkout for three regular
+2. Create a dedicated directory outside the checkout for these regular
    files. Give only the reader's host user access. Put the verified
    certificate in `ca.crt` and the single-line password in `password`.
+   Leave out `ca.crt` only if a public authority issued the server's
+   certificate. See [server certificates](#server-certificates).
    Use a secret manager or editor. Keep the password out of arguments,
    prompts and image layers. A final newline is allowed.
 3. Save the following shape as `server.json`. Replace the example values.
@@ -67,6 +71,29 @@ By default the upstream bridge loads tools lazily and lists only some
 of them at first. So the reader starts it with `--no-lazy` and checks
 that every tool it needs is listed with the expected inputs. A missing
 tool stops the read with `BRIDGE_INCOMPATIBLE`.
+
+## Server certificates
+
+The reader always checks the certificate of the server, and no option
+turns that off. With `ca.crt`, it trusts only what that file holds.
+Without it, it trusts the public authorities that the image and its Java
+trust. Most Ghidra Servers have a certificate of their own or of the
+site, and then the reader stops with `CERTIFICATE_NOT_TRUSTED`.
+
+If nobody can send you the certificate, take it from the server. Its
+second port, the base port plus one, speaks TLS:
+
+```bash
+openssl s_client -connect ghidra.example.invalid:13101 < /dev/null 2> /dev/null \
+  | openssl x509 > ca.crt
+openssl x509 -in ca.crt -noout -subject -enddate -fingerprint -sha256
+```
+
+Compare the fingerprint with the administrator before you use the file.
+Until then you only know that you talk to the same server each time. A
+server without a configured keystore makes a new certificate when it
+starts, so the file can stop working after a restart. Ask for a fixed
+keystore (`ghidra.keystore` in `server.conf`).
 
 ## Find and check the exact file
 
@@ -491,9 +518,12 @@ short diagnostic on stderr and exits before exposing tools.
 
 | Code | Action |
 |---|---|
-| `CONFIG_INVALID` | Check the three filenames, settings keys, file permissions and format. |
+| `CONFIG_INVALID` | Check the filenames, settings keys, file permissions and format. |
 | `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
-| `CONNECTION_FAILED`, `TIMEOUT` | Check network access, trust and account status. The upstream response may not identify the exact cause. |
+| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only. Change it in the Ghidra desktop application, because the reader cannot. |
+| `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
+| `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
+| `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network. |
 | `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is two programs per reader, or four with `--research`. Open programs need different file names, because upstream names a program in its replies by the file name only. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |

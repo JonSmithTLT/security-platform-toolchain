@@ -14,7 +14,7 @@ For local binary batch analysis, allowlisted post-scripts, and guardrailed
 local-only `headless`/`bridge` analyst modes (with Ghidra Server writes
 forbidden), see [local Ghidra workflows](ghidra-local.md).
 For an experimental, resumable export of everything about a local
-program, see [verbose export](ghidra-verbose-export.md).
+or saved program, see [verbose export](ghidra-verbose-export.md).
 
 ## Moving from v0.1.2
 
