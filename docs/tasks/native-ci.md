@@ -356,12 +356,13 @@ They replace the retired Ubuntu images `c-cpp-analysis`, `coverage-tools` and
   Earlier images ran GCC 8.5's `gcov` on them, which only warned and could
   return incomplete data.
 - A source named by a relative path, as most Makefiles do, is looked up in the
-  folder where the compiler ran. GCC 8.5 does not record that folder, and a
-  project can be mounted at another path than it was built at. Then the
-  `.gcda` file's folder is tried first and then each one above it. If two of
+  folder where the compiler ran, also when the project is now mounted at
+  another path. GCC 8.5 does not record that folder. Then the `.gcda` file's
+  folder is tried first and then each one above it. If two of
   them hold a file of that name, the nearest that is long enough counts.
 - Sources that are gone or were built at another path are left out. The report
-  counts them in `sources_not_found`, and `coverage.json` names them. For
+  counts them in `sources_not_found`, and `coverage.json` names them. It counts
+  folders without read permission in `folders_not_read`, and the log names them. For
   `collect-coverage`, build with the project at `/workspace` or with relative
   paths.
 - With a toolset compiler, `--with-analysis` makes clang-tidy read that
@@ -370,8 +371,9 @@ They replace the retired Ubuntu images `c-cpp-analysis`, `coverage-tools` and
 - `analyze-source` reads the project in place, so that each file gets its own
   flags from `compile_commands.json`. It exits 1 when cppcheck or clang-tidy
   fails, for example on a file that Clang cannot parse, or when it may not read
-  a folder. A `compile_commands.json` that names no file in the project counts
-  as missing, because it was made at another path.
+  a folder. A `compile_commands.json` that is empty, or that names no file in
+  the project because it was made at another path, does not count.
+  `compile_commands` in the report then says `empty` or `other_paths`.
 - Standalone `analyze-source` treats a missing `compile_commands.json` as
   `completeness="incomplete"` (`status="error"`). A project without CMake
   can [record one](native-build.md#record-compile_commandsjson). Pass

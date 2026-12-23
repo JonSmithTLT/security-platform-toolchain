@@ -273,8 +273,9 @@ def execute_collect_coverage(args, raw, log, report, result):
         raise ValueError("--coverage-root must be an existing directory")
     cov = native_tools.collect_gcov_coverage(target, WORKSPACE, raw, log)
     report["coverage"] = result["coverage"] = cov
-    report.update(status="success", exit_code=0, message="coverage collected" + (
-        f"; sources not found: {cov['sources_not_found']}" if cov["sources_not_found"] else ""))
+    gaps = "".join(f"; {name.replace('_', ' ')}: {cov[name]}"
+                   for name in ("sources_not_found", "folders_not_read") if cov[name])
+    report.update(status="success", exit_code=0, message="coverage collected" + gaps)
 
 
 def execute_package_fixture(args, raw, normalized, log, report, result):

@@ -67,6 +67,7 @@ def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
     assert find("src/c.c", "/elsewhere/project", "obj/c.gcda") == "src/c.c"
     (tmp_path.parent / "elsewhere").mkdir()
     assert find("src/c.c", str(tmp_path.parent / "elsewhere"), "obj/c.gcda") == "src/c.c"
+    assert find("c.c", "/elsewhere/project/lib", "obj/c.gcda") == "lib/c.c"
     assert find("src/c.c", ".", "obj/c.gcda") == "src/c.c"  # -ffile-prefix-map
     # GCC 8 does not: a separate object folder, a recursive make, and a build folder with ../ paths.
     assert find("src/c.c", None, "obj/c.gcda") == "src/c.c"
@@ -79,23 +80,50 @@ def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
     assert find("outside.c", None, "build/c.gcda") is None
 
 
-def test_a_compile_database_of_another_path_is_not_used(tmp_path):
+def test_only_a_compile_database_of_this_project_is_used(tmp_path):
     (tmp_path / "a.c").write_text("int a;\n")
-    database = tmp_path / "compile_commands.json"
-    for directory, file, expected in ((str(tmp_path), "a.c", True), ("/", str(tmp_path / "a.c"), True),
-                                      ("/elsewhere", "a.c", False), (str(tmp_path), "/etc/passwd", False)):
-        database.write_text(json.dumps([{"directory": directory, "file": file, "arguments": ["cc", file]}]))
-        assert native_tools._names_a_source(tmp_path, tmp_path) is expected
+
+    def find(text, folder="."):
+        (tmp_path / folder).mkdir(exist_ok=True)
+        (tmp_path / folder / "compile_commands.json").write_text(text, encoding="utf-8")
+        found, state = native_tools._find_compile_commands(tmp_path, None)
+        return found and str(found.relative_to(tmp_path)), state
+
+    def rows(directory, file):
+        return json.dumps([{"directory": str(directory), "file": str(file), "arguments": ["cc", str(file)]}])
+
+    assert native_tools._find_compile_commands(tmp_path, None) == (None, "missing")
+    assert find("[]") == (None, "empty")
+    assert find(rows(tmp_path, "/etc/passwd")) == (None, "other_paths")
+    assert find(rows("/elsewhere", "a.c")) == (None, "other_paths")
+    assert find(rows(tmp_path, "a.c"), "out") == ("out", "present")
+    assert find(rows("/", tmp_path / "a.c")) == (".", "present")
+    # clang-tidy also reads these.
+    assert find("\ufeff" + rows(tmp_path, "a.c")) == (".", "present")
+    assert find(rows(tmp_path, "a.c")[:-1] + ",]") == (".", "present")
 
 
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a user who is not root")
-def test_a_folder_that_cannot_be_read_is_an_error(tmp_path):
+def test_a_folder_that_cannot_be_read_is_never_left_out_unseen(tmp_path, monkeypatch):
     (tmp_path / "locked").mkdir(mode=0)
     try:
         with pytest.raises(PermissionError):
             native_tools._collect_source_files(tmp_path)
-        with pytest.raises(PermissionError), (tmp_path / "log").open("w") as log:
-            native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
+        (tmp_path / "locked").rename(tmp_path / "build")  # Not analyzed, so it does not matter.
+        assert native_tools._collect_source_files(tmp_path)[1] == 0
+        (tmp_path / "build").rename(tmp_path / "locked")
+        (tmp_path / "x.c").write_text("int x;\n", encoding="utf-8")
+        (tmp_path / "x.gcda").write_bytes(GCC8_GCDA)
+
+        def fake_run(cmd, cwd, **kwargs):
+            (Path(cwd) / "x.gcov").write_text(f"file:{tmp_path / 'x.c'}\nlcount:1,1,0\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        monkeypatch.setattr(native_tools, "_gcov_tools", lambda: GCOV_TOOLS)
+        monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
+        log = io.StringIO()
+        summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
+        assert summary["folders_not_read"] == 1 and f"cannot read {tmp_path / 'locked'}" in log.getvalue()
         absolute = str(tmp_path / "locked/a.h")
         assert native_tools._find_covered_source(absolute, None, tmp_path / "a.gcda", tmp_path) is None
     finally:
@@ -170,6 +198,7 @@ def test_collect_gcov_coverage_aggregates_and_writes_reports(tmp_path, monkeypat
         "line_rate": round(2 / 3, 4),
         "files": 1,
         "sources_not_found": 0,
+        "folders_not_read": 0,
     }
     cov_doc = json.loads((raw_dir / "coverage.json").read_text(encoding="utf-8"))
     assert cov_doc["files"][0]["path"] == "sum.c"
