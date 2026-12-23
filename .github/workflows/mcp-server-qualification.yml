@@ -1,0 +1,62 @@
+name: MCP server qualification
+
+on:
+  # Nightly on the default branch, staggered with the other qualifications. Times are UTC.
+  schedule:
+    - cron: '21 4 * * *' # 04:21
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .gitattributes
+      - .github/ci/requirements.txt
+      - .github/workflows/mcp-server-qualification.yml
+      - commands/mcp_http.py
+      - commands/source_c.py
+      - commands/source_git.py
+      - commands/source_http.py
+      - commands/source_index.py
+      - commands/source_mcp.py
+      - commands/source_search.py
+      - commands/source_trace.py
+      - common/**
+      - images/search/**
+      - images/tools-base/**
+      - mcp-servers/**
+      - requirements/py312-wheels.sha256
+      - requirements/py312/**
+      - schemas/**
+      - scripts/fetch_wheelhouse.py
+      - scripts/qualify_mcp_servers.py
+      - scripts/source_sample.py
+
+permissions: {}
+
+concurrency:
+  group: mcp-server-qualification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  servers:
+    name: Always-running MCP servers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install the pinned MCP client
+        run: |
+          python -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+      - name: Build the image
+        run: make search REGISTRY=spt-ci TAG=check
+      - name: Check several clients, a crash, a hang and a Docker restart
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" -B scripts/qualify_mcp_servers.py \
+            --image spt-ci/spt-search:check --restart-docker "sudo systemctl restart docker"

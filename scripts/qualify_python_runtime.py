@@ -61,7 +61,8 @@ def check_runtime(engine, image, digest, symbolic=False):
     pins = dict(line.split("==") for line in raw.decode().splitlines() if line and not line.lstrip().startswith("#"))
     aliases = {"pyyaml": "yaml", "python-dotenv": "dotenv", "python-dateutil": "dateutil"}
     direct = (ROOT / LOCK).with_suffix(".in").read_text(encoding="utf-8").splitlines()
-    modules = [aliases.get(name, name.replace("-", "_")) for name in direct if name and not name.startswith("#")]
+    names = [line.split("==")[0] for line in direct if line and not line.startswith("#")]
+    modules = [aliases.get(name, name.replace("-", "_")) for name in names]
     if symbolic:
         pins["angr"] = "9.2.127"
         modules.append("angr")

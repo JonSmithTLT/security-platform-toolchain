@@ -31,7 +31,7 @@ bundle loader.
 | A Python build or library pack | [Build from local inputs](docs/tasks/offline-python-runtime.md) or [install one environment](docs/tasks/wheel-components.md) | Verify the parent and the file jobs, identify known text or rank and tokenize passages. Add only the next domain you need. |
 | A reporting wheel component | [Install six wheels](docs/tasks/reporting-component.md) | Validate two sample reports offline, including a well-formed report of a failed job. |
 | A frontend build component | [Build now and add Chromium later](docs/tasks/frontend-components.md) | Pass two tests, then [check the saved UI](docs/tasks/receiver-tasks.md#use-the-selected-frontend) after a browser-only update. |
-| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [connect an agent](docs/tasks/source-agent.md) | For C code, [trace a field or function](docs/tasks/source-trace.md) to its uses, conditions and callers, without a build. For other languages and for impact, SPT has [no call graph](KNOWN_LIMITATIONS.md#no-call-graph): search names with `search_source`, follow a function with `git log -L`, and compare two commits with the `diff` command of the [`source-diff`](docs/tasks/file-diff.md) file job. Keep the Git citations. |
+| A Git repository at a known commit | [Search exact lines](docs/tasks/source-search.md) or [give agents an always-running search server](docs/tasks/mcp-servers.md), or [one pinned session](docs/tasks/source-agent.md) | For C code, [trace a field or function](docs/tasks/source-trace.md) to its uses, conditions and callers, without a build. For other languages and for impact, SPT has [no call graph](KNOWN_LIMITATIONS.md#no-call-graph): search names with `search_source`, follow a function with `git log -L`, and compare two commits with the `diff` command of the [`source-diff`](docs/tasks/file-diff.md) file job. Keep the Git citations. |
 | A reader component | [Load the reader](docs/tasks/reader-component.md) | Check the sample, [open a saved revision](docs/tasks/ghidra-server.md), [compare two programs](docs/tasks/ghidra-data.md) or [resume a listing](docs/tasks/ghidra-recovery.md). |
 | A saved Ghidra function export and its independent controls | [Install the client and six wheels](docs/tasks/saved-job-components.md) and [import the program](docs/tasks/program-import.md) | Reopen a citation locally. With an approved model, [resume a job](docs/tasks/program-job.md) and [measure retrieval](docs/tasks/program-relevance.md) before publishing. |
 | An existing [verified export and keyword index](docs/tasks/ghidra-export.md) | [Run a scheduled delivery offline](docs/tasks/saved-program-jobs.md) | Replay the job without re-encoding unchanged inputs. |
@@ -69,6 +69,7 @@ security-platform-toolchain/
 ├── images/                     # one sub-directory per tool image
 │   ├── base/                   # Ubuntu 24.04 base layer + shared scripts
 │   ├── tools-base/             # Rocky Linux 8.10 base layer + shared scripts
+│   ├── search/                 # search servers for agents, always running
 │   ├── schema-validator/       # worker that checks reports, used by the validate file job (image retired)
 │   ├── result-normalizers/     # worker for the convert file job (image retired)
 │   ├── c-cpp-analysis/         # clang-tidy, cppcheck, sanitizers (ASan/UBSan/TSan), scan-build, Valgrind/Helgrind, compiler hardening, libFuzzer
@@ -89,6 +90,8 @@ security-platform-toolchain/
 │   ├── semgrep/                # Semgrep SAST
 │   ├── codeql/                 # CodeQL CLI
 │   └── symbolic/               # angr / KLEE symbolic execution
+│
+├── mcp-servers/                # setup and Compose file for the always-running MCP servers
 │
 ├── rules/
 │   └── semgrep/                # security.yml — starter Semgrep rules

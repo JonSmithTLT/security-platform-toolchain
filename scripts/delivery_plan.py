@@ -11,7 +11,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
-    base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime
+    base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search
     c-cpp-analysis coverage-tools harness-builder protocol-fuzzing
     sbom osv-scanner secrets image-scanner yara
     semgrep codeql symbolic
