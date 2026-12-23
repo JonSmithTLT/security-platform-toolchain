@@ -129,9 +129,18 @@ def wrong(name, arguments):
         alone = {**schema, "properties": {key: known[key]}, "required": []}
         texts = [text for text in (value if type(value) is list else [value]) if type(text) is str]
         if not _Validator(alone).is_valid({key: value}) or key in _WRITTEN and any(
-                not text.strip() or min(text) < " " for text in texts):
+                not text.strip() or min(text) < " " for text in texts) or (
+                # resolve() wants a function.
+                key in ("function", "functions", "reach") and any(_OTHER_ID.fullmatch(text) for text in texts)):
             return {"argument": key}
     return {}
+
+
+def refusal(name, arguments, exc):
+    """Return what failure() can say about the input of a call that ended with this error."""
+    if isinstance(exc, WrongArgument):
+        return {"argument": exc.argument}
+    return wrong(name, arguments) if str(exc) == "INVALID_ARGUMENT" else {}
 
 
 def output_schema():

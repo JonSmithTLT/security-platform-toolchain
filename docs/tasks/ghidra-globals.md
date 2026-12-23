@@ -151,6 +151,8 @@ behind it have a path such as `g_state->0x18`.
 - At most three pointers in a row are followed, and no list in which the
   same offset leads on. For an array of pointers, ask for one element:
   `g_table[2]->0x8`.
+- A helper that gets the address of a later field, such as a list node,
+  and goes back from it to an earlier field of the same struct has no row.
 - A very long function can be too much for the decompiler. `unknown` then
   has its address. Read its instructions with `read_function` and
   `"sections":["disassembly"]`.

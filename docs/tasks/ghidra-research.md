@@ -72,8 +72,11 @@ How to read each answer:
 
 - `answer` is `none` only when nothing matched and nothing was skipped.
   `unknown` says what was skipped, and why.
-- `unfinished` means that the time of the call ran out. Make the call in
-  `more.next` before you conclude anything, above all if there are no rows.
+- `unfinished` means that work is left, mostly because the time of the
+  call ran out. Make the call in `more.next` before you conclude anything,
+  above all if there are no rows. If `unknown` has `bridge_gave_up` or
+  `backend_busy`, Ghidra is still at work on something. Wait a minute
+  first. If the bridge gives up a second time, the session ends.
 - `detail` is `brief`, `standard` or `full`. It changes how much you see,
   not the facts or the ids. `searched.left_out` counts what is left out.
   For `at_address`, `full` is the same as `standard`.
@@ -305,7 +308,7 @@ steps. No row then does not mean that there is no way.
 `main` with `reach`.
 
 One call follows at most 200 functions. In a large program a walk down
-from `main` reaches that limit early, and then has no rows. Start from the
+from `main` reaches that limit early, and can then have no rows. Start from the
 other end: walk up from the function that you want to reach.
 
 ### references

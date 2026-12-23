@@ -204,7 +204,9 @@ def test_what_one_function_touches(monkeypatch):
 
 @pytest.mark.parametrize("given, named", [
     ({}, None), ({"field": "g_cfg.magic", "function": "main"}, None),
-    ({"field": "g_cfg.magic", "length": 4}, "length"), ({"function": "main", "length": 4}, "length")])
+    ({"field": "g_cfg.magic", "length": 4}, "length"), ({"function": "main", "length": 4}, "length"),
+    ({"field": "g_cfg->390", "length": 4}, "field"), ({"field": "g_cfg->0x8", "length": 0}, "length"),
+    ({"function": "global:5000"}, "function")])
 def test_field_accesses_refuses_what_it_cannot_mean(given, named, monkeypatch):
     async def work(go, lab):
         result = await go.reader.dispatch("field_accesses", {"program_id": go.first, **given})

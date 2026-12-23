@@ -299,7 +299,8 @@ class Shared:
         except _Refused as exc:
             return self._failed(tool, exc.args[0]["code"], reason=exc.args[0].get("reason"))
         except ReaderError as exc:
-            return self._failed(tool, str(exc))
+            about = research.refusal(tool, arguments, exc) if self.is_research(tool) else {}
+            return self._failed(tool, str(exc), **about)
         except Exception as exc:
             # A mistake in this module. The client still gets an answer that it can read.
             print(f"{tool} failed: {type(exc).__name__}", file=sys.stderr, flush=True)

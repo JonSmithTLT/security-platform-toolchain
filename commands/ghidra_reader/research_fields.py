@@ -583,10 +583,11 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
     item = data and _item_at(data, way[0])
     first = _entry(item) if item and way[0] - _entry(item) < _NEAR else way[0]
     starts = await _around(call, handle, first, way[0] + 8 - first, lambda *_: True)
-    waiting = deque((entry, ()) for entry in sorted(starts))
+    # Addresses behind the next pointer rarely lead back to it. They come last and have a limit of their own.
+    waiting, later = deque((entry, ()) for entry in sorted(starts)), deque()
     done, looked, joins, before, outside, targets = set(waiting), set(), Counter(), set(), set(), (*way, offset)
-    while waiting:
-        entry, passed = waiting.popleft()
+    while waiting or later:
+        entry, passed = (waiting or later).popleft()
         if entry not in functions.entries:
             continue
         if entry not in looked and len(looked) == FUNCTIONS:
@@ -648,7 +649,7 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
                 del call.unknown[gaps:]
                 callee = real[1] if real is not None and real[0] == handle else callee
             if callee is None or callee["is_thunk"]:
-                if kind == "addr" and (to != way or at < offset or not offset):
+                if kind == "addr" and at <= target and (to != way or at < offset or not offset):
                     outside.add(one.site)
                 continue
             register = await _register_of(call, handle, callee, one.argument)
@@ -657,13 +658,14 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
             step = _entry(callee), ((register, (to, at, varying, certain)),)
             if step in done:
                 continue
-            if joins[step[0]] == JOINS:
+            back = at > target
+            if joins[step[0], back] == JOINS:
                 call.miss("accesses", "match_limit", program=label,
                           subject=f"more than {JOINS} different addresses passed to {callee['name']}")
                 continue
-            joins[step[0]] += 1
+            joins[step[0], back] += 1
             done.add(step)
-            waiting.append(step)
+            (later if back else waiting).append(step)
     rows.settle()
     if before:
         # Such as a loop, or a memset whose length is not looked at.
@@ -813,12 +815,12 @@ async def _held(call, handle, address):
 
 async def _field_accesses(call, *, program_id, field=None, function=None, length=None, kind="all", cursor=None):
     require((field is None) != (function is None), "INVALID_ARGUMENT")
-    label, rows, about, candidates = await call.program(program_id), _Rows(), {"program": await call.program(program_id)}, []
-    ground, functions = await _ground(call, program_id), await call.functions(program_id)
     behind = field and _BEHIND.fullmatch(field)
     if length is not None and not (field and (behind or _ADDRESS.fullmatch(field))):
-        # A field with a name has the size of its type.
-        raise WrongArgument("length")
+        # A field with a name has the size of its type. An arrow needs offsets such as 0x390.
+        raise WrongArgument("field" if field and "->" in field else "length")
+    label, rows, about, candidates = await call.program(program_id), _Rows(), {"program": await call.program(program_id)}, []
+    ground, functions = await _ground(call, program_id), await call.functions(program_id)
     if ground is not None and not ground[0]["language"].startswith("x86:LE:64"):
         call.miss("accesses", "not_searched", subject="only x86-64 programs", program=label)
     elif ground is not None and functions is not None and function is not None:

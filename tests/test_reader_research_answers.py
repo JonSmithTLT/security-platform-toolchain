@@ -280,6 +280,30 @@ def test_the_same_address_passed_often_counts_once(monkeypatch):
     session(monkeypatch, work, app=app)
 
 
+def test_later_fields_leave_room_for_the_next_pointer(monkeypatch):
+    # other(&g_state->0x20), other(&g_state->0x28) and so on for 33 fields, then other(g_state->0x10).
+    passed = [line for at in range(33) for line in (
+        f"{0x2000 + at:08x} uniq:{0x1000 + 16 * at:x}:8 = INT_ADD ram:5000:8 const:{0x20 + 8 * at:x}:8",
+        f"{0x2000 + at:08x} CALL ram:2100:8 uniq:{0x1000 + 16 * at:x}:8")]
+    app = state(*passed, "00002040 uniq:200:8 = INT_ADD ram:5000:8 const:10:8",
+                "00002040 uniq:300:8 = LOAD const:1:8 uniq:200:8", "00002040 CALL ram:2100:8 uniq:300:8")
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="g_state->0x10->0x8", length=4)
+        assert seen(record, "function", "kind", "possible") == {("other", "write", None)}
+        assert ("accesses", "match_limit") in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+def test_a_call_that_gets_a_later_field_is_not_counted(monkeypatch):
+    app = state("00002000 uniq:200:8 = INT_ADD ram:5000:8 const:30:8", "00002001 uniq:900:8 = LOAD const:1:8 ram:5000:8",
+                "00002002 CALLIND uniq:900:8 uniq:200:8")
+
+    async def work(go, lab):
+        assert ("accesses", "helper_accesses_not_included") not in gaps(await go("field_accesses", field="g_state->0x10->0x8"))
+    session(monkeypatch, work, app=app)
+
+
 def test_a_call_that_is_not_followed_is_counted(monkeypatch):
     app = state("00002000 uniq:200:8 = LOAD const:1:8 ram:5000:8", "00002001 uniq:300:8 = INT_ADD ram:5000:8 const:4:8",
                 "00002002 CALLIND uniq:200:8 ram:5000:8 uniq:300:8")

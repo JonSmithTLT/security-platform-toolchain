@@ -396,6 +396,16 @@ def test_the_other_tools_know_only_the_programs_of_their_client(tool, more):
     running(work)
 
 
+@pytest.mark.parametrize("given, about", [
+    ({"text": 5}, {"argument": "text"}), ({"txt": "a"}, {"arguments": ["program_ids", "text", "cursor"]})])
+def test_a_refused_call_says_what_is_wrong(given, about):
+    async def work(room):
+        handle = await room.open("a", "/v1/a")
+        result = await room.ask("a", "find_sample", program_ids=[handle], **given)
+        assert result["error"] == {"code": "INVALID_ARGUMENT", "session": "open", **about}
+    running(work)
+
+
 def test_a_mistake_in_the_server_is_an_answer_too(monkeypatch, capsys):
     async def work(room):
         handle = await room.open("a", "/v1/a")
