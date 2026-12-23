@@ -24,6 +24,8 @@ MAX_FIELDS = 64
 MAX_HOMES = 8
 # The most bytes that one instruction reads or writes.
 MAX_WIDTH = 64
+# The most unused bytes between two globals that are next to each other.
+MAX_GAP = 32
 # What the arguments of a library function are used for, and which argument gives the length.
 _LIBRARY = {name: (kinds, length) for names, kinds, length in (
     ("memset __memset_chk", ("write",), 2),
@@ -142,7 +144,8 @@ class Global:
                 # More than one element. One field stands for the same field in all of them.
                 before = self.at(offset, begin - offset) if offset < begin else []
                 after = self.at(end, offset + width - end) if offset + width > end else []
-                return before + [self._across(field, one, first, last) for field in self.at(begin, size)] + after
+                return before + [field for field in (self._across(each, one, first, last)
+                                                     for each in self.at(begin, size)) if field] + after
             index = (offset - begin) // size
             if 0 < index < one["elements"]:
                 by = index * one["element_length"]
@@ -151,12 +154,14 @@ class Global:
         last = bisect.bisect_left(self._starts, offset + width)
         return [field for field in self.fields[first:last] if field[0] + field[1] > offset]
 
-    def _across(self, field: tuple, one: dict, first: int, last: int) -> tuple:
-        """Return a field of the first element for all elements that have a byte from first to last."""
+    def _across(self, field: tuple, one: dict, first: int, last: int) -> tuple | None:
+        """Return a field of the first element for all elements that have it in the bytes from first to last."""
         place, length, bits, key, views = field
         begin, size = one["offset"], one["element_length"]
         place += (first - begin) // size * size
         place += size if place + length <= first else 0
+        if place >= last:
+            return None
         count = (last - 1 - place) // size
         start = f"{one['path']}[0]"
         return place, count * size + length, bits, key, tuple(
@@ -211,17 +216,24 @@ class Global:
                 position = begin + (position - begin) % size
         return position, certain
 
-    def doubtful(self, position: int, steps: tuple) -> bool:
-        """True if an index can mean the next array: for next[i - 3] the sum starts at the end of the one before."""
+    def after(self, position: int, steps: tuple) -> tuple[int, int] | None:
+        """Return the end of the array that an index can already have left, and the bytes of one element.
+
+        For next[i - 3] the sum starts near the end of the array before it. The code does not say which one it means.
+        """
         for begin, length, size in self.scalars(position):
-            if size in steps and position - begin >= size:
-                return any(other == size for _, _, other in self.scalars(begin + length))
+            if size in steps:
+                return (begin + length, size) if position - begin >= max(size, length / 2) else None
         for array in self.around(position):
             begin = array.begin(position)
-            if array.stride in steps and position - begin >= array.stride:
-                end = begin + array.stride * array.count
-                return any(other.stride == array.stride and other is not array for other in self.around(end))
-        return False
+            if array.stride in steps and position - begin >= array.stride * max(1, array.count / 2):
+                return begin + array.stride * array.count, array.stride
+        return None
+
+    def begins(self, position: int, size: int) -> bool:
+        """True if an array with elements of this size starts here."""
+        return any(start == position and of == size for start, _, of in self.scalars(position)) or any(
+            array.stride == size and array.begin(position) == position for array in self.around(position))
 
     def _fitting(self, steps: tuple, width: int) -> list[tuple]:
         """Return (start, bytes of one element) of each array that these steps can go through."""
@@ -239,6 +251,10 @@ class Global:
             begin, array = chosen[0].begin(anchor), chosen[0]
             if not begin <= position < begin + array.stride * array.count:
                 position = begin + (position - begin) % array.stride
+        elif any(size in steps and position < begin == anchor for begin, _, size in self.scalars(anchor)):
+            # For list[i - 1] the sum starts before the list, but the code names the list.
+            size = next(size for _, _, size in self.scalars(anchor) if size in steps)
+            position = anchor + (position - anchor) % size
         elif not any(size in steps for _, _, size in self.scalars(position)) and not any(
                 array.stride in steps for array in self.around(position)):
             for begin, length, size in self.scalars(anchor):
@@ -340,11 +356,47 @@ class Join:
                 return None
             if steps and not one.typed:
                 return one, start + (address - anchor) % max(1, min(steps)), False
+        before = meant is not None and not meant[0].sized and bool(steps) and address < anchor
+        if before:
+            # For list[i - 1] the sum starts before the list. The use is in the list.
+            address = anchor + (address - anchor) % max(1, min(steps))
         found = self.locate(address)
+        index = bisect.bisect_right(self.ordered, address)
+        if found is None and steps and index < len(self.ordered):
+            # The sum starts in the unused bytes before a list.
+            one, size = self.globals[self.ordered[index]], min(steps)
+            if one.sized and size > 1 and one.start - address <= max(size, MAX_GAP) and (
+                    not one.typed or one.begins(0, size)):
+                return one, (address - one.start) % size, False
         if found is None:
             one = self.unlisted(address, width)
             return None if one is None else (one, 0, not steps)
-        return *found, meant is None or not meant[0].sized
+        return *found, not before and (meant is None or not meant[0].sized)
+
+    def neighbour(self, one: Global, offset: int, steps: tuple) -> tuple[Global, int] | None:
+        """Return the place in the next array, if an index near the end of an array can mean that one."""
+        left = one.after(offset, steps) if one.typed else None
+        if left is None:
+            return None
+        end, size = left
+        into = (offset - end) % size
+        if end < one.length:
+            return (one, end + into) if one.begins(end, size) else None
+        index = bisect.bisect_right(self.ordered, one.start)
+        if index < len(self.ordered):
+            other = self.globals[self.ordered[index]]
+            gap = other.start - one.start - end
+            if other.typed and 0 <= gap < MAX_GAP and other.begins(0, size):
+                return other, (offset - end - gap) % size
+        return None
+
+    def unbounded(self, address: int) -> bool:
+        """True for a table of pointers of which the program does not say how long it is."""
+        if address not in self.tables:
+            return False
+        found = self.locate(address)
+        # Ghidra can show only the first pointer of a table.
+        return found is None or not found[0].sized or found[0].length <= self.tables[address][0]
 
     def locate(self, address: int) -> tuple[Global, int] | None:
         """Return the global that has this byte, and the offset in it."""
@@ -370,7 +422,8 @@ class Join:
                 start, step = table["offset"], table["step"]
                 self.tables[start] = step, len(table["values"])
                 for index, value in enumerate(table["values"]):
-                    self.pointers.setdefault(start + index * step, value)
+                    if value:
+                        self.pointers.setdefault(start + index * step, value)
         self.stored = sorted(self.pointers)
         flow = _Flow(self, tick)
         return _Rows(self, flow, tick).all()
@@ -531,7 +584,7 @@ class _Flow:
                     value = self.join.pointers[stored[index]]
                     found.add((value, (), value))
         # Nothing says how long a table is that Ghidra did not find.
-        return found, unknown or len(cells) > MAX_ELEMENTS or bool(steps) and address in self.join.tables
+        return found, unknown or len(cells) > MAX_ELEMENTS or bool(steps) and self.join.unbounded(address)
 
     def _list(self, entry: str, base: dict, at: dict) -> tuple[set, bool]:
         """Return the values of a pointer that a loop moves along a list."""
@@ -566,7 +619,7 @@ class _Flow:
         """Return the place of each element that the steps can lead to."""
         if not steps:
             return range(address, address + 1)
-        if address in self.join.tables:
+        if self.join.unbounded(address):
             step, count = self.join.tables[address]
             return range(address, address + step * count, step)
         located = self.join.place(address, steps, anchor)
@@ -616,6 +669,8 @@ class _Rows:
         self.join, self.flow, self.tick = join, flow, tick
         self.found: dict[tuple, dict] = {}
         self.touched: set[tuple] = set()
+        # The fields that each function is known to read, and those that it is known to write.
+        self.seen: dict[str, set] = {"read": set(), "write": set()}
         # The instructions whose use of a global the decompiled code shows.
         self.explained: set[tuple] = set()
         self.strides: dict[tuple, set] = defaultdict(set)
@@ -625,6 +680,7 @@ class _Rows:
             if kind == "DATA":
                 self.referenced[entry].add(address)
         self.named: dict[str, set] = {}
+        self.ends: dict[str, set] = {}
         self.found_homes: dict[tuple, tuple] = {}
         # Where each struct type is in the globals.
         self.types: dict[str, list] = defaultdict(list)
@@ -683,8 +739,11 @@ class _Rows:
                     self.add(_Use(entry, item, kind, method, steps, True, others, passed_to,
                                   "The code uses this global, but it does not show which field."),
                              one, None, [], 0, one.length)
+                elif other is not None:
+                    hit = True
+                    self.row(_Use(entry, item, kind, method, steps, True, others, passed_to, note), *other[:2], width)
+                if other is not None and (located is None or other[2]):
                     continue
-                located = other or located
                 if located is None and self.join.blocks:
                     nowhere = self.join.unlisted(address, width, outside=True)
                     if nowhere is not None:
@@ -695,8 +754,10 @@ class _Rows:
             if located is not None:
                 hit = True
                 one, offset, certain = located
-                possible = not item["certain"] or len(values) > 1 or not certain or others or (
-                    bool(steps) and not item.get("exact") and not item["loop"] and one.doubtful(offset, steps))
+                # A loop that moves a pointer starts at a known element.
+                known = item.get("exact") or item.get("loop") and len(steps) < 2
+                beside = self.join.neighbour(one, offset, steps) if steps and not known else None
+                possible = not item["certain"] or len(values) > 1 or not certain or others or beside is not None
                 use = _Use(entry, item, kind, method, steps, possible, others, passed_to, note)
                 self.touched.add((entry, one.start, "from", anchor - one.start))
                 if steps:
@@ -704,6 +765,9 @@ class _Rows:
                     self.touched.update((entry, one.start, "from", start) for start in (
                         0, *(array.begin(offset) for array in one.around(offset))))
                 self.row(use, one, offset, width)
+                if beside is not None:
+                    self.row(replace(use, note="An index near the end of the array before this one can mean this one."),
+                             *beside, width)
                 rest = offset + width - max(1, one.length)
                 while rest > 0 and not steps and kind != "addr" and width <= MAX_WIDTH:
                     # One instruction can use two globals that are next to each other.
@@ -746,24 +810,37 @@ class _Rows:
         return self.found_homes[key]
 
     def elsewhere(self, entry, address, steps, width):
-        """Return the global that an index counts from, when the compiler took a constant from its address.
+        """Return the global that an index counts from, the offset, and if it has such elements there, when the compiler took a constant from its address.
 
         The sum is then before the global. Ghidra still has a reference to the global, and nothing else uses it.
         """
         if entry not in self.named:
             memory = self.join.functions[entry]["memory"]
             places = (self.join.locate(at) for item in memory["accesses"] + memory["addresses"]
-                      if item["base"]["kind"] == "global" for at in (item["offset"], item["anchor"]))
-            self.named[entry] = {place[0].start for place in places if place is not None}
+                      for value in self.flow.resolve(entry, item["base"], item)[0] for at in (value[0], value[2]))
+            named = {place[0].start: place[0] for place in places if place is not None}
+            self.named[entry] = named.keys()
+            self.ends[entry] = {one.start + one.length for one in named.values()}
         found = []
         for reference in sorted(self.referenced[entry]):
             meant = self.join.locate(reference)
             if meant is not None and meant[0].sized and meant[0].start not in self.named[entry]:
                 one, start = meant
+                fits = one.typed and any(one.begins(start, step) for step in steps)
+                if reference in self.ends[entry] and not fits:
+                    # A loop can compare with the end of an array, where the next global starts.
+                    continue
                 offset, _ = one.settle(start, start + address - reference, steps, width, False)
                 # Which array it is can be unknown. Then only the global is known.
-                found.append((one, offset if 0 <= offset < one.length else None, False))
+                found.append((one, offset if 0 <= offset < one.length else None, fits))
         return found[0] if len(found) == 1 else None
+
+    def see(self, use: _Use, fields) -> None:
+        """Note that a function uses these fields. What it does with an address is not known."""
+        fields = list(fields)
+        for kind, seen in self.seen.items():
+            if use.kind != ("write" if kind == "read" else "read"):
+                seen.update(fields)
 
     def row(self, use: _Use, one: Global, offset: int, width: int) -> None:
         """Add a row for each field of the global that these bytes are in."""
@@ -778,7 +855,7 @@ class _Rows:
         if not one.typed:
             width = max(1, min(width, one.length - offset))
             self.strides[here].update((offset, width, step) for step in use.steps if step > 1)
-            self.touched.update((*here, at) for at in range(offset, offset + min(width, 64)))
+            self.see(use, ((*here, at) for at in range(offset, offset + min(width, 64))))
             self.add(use, one, None, [f"{one.address}+0x{offset:x}/{width}"], offset, width)
             return
         sweep = use.kind != "addr" and self.sweeps(one, offset, width, use)
@@ -788,7 +865,7 @@ class _Rows:
             use = replace(use, possible=True, note="A loop starts here. It can go on to every field after this one.")
         width = max(1, min(width, one.length - offset))
         fields = one.at(offset, width)
-        self.touched.update((*here, field[3]) for field in fields)
+        self.see(use, ((*here, field[3]) for field in fields))
         # Members of a union lie over each other. Take those that have just these bytes, if there are any.
         just = [field for field in fields if field[:2] == (offset, width) and field[2] is None]
         over = [view[0] for field in fields if just and field not in just for view in field[4]]
@@ -796,7 +873,7 @@ class _Rows:
         if use.kind == "addr":
             fields = [field for field in fields if field[0] == offset or any(view[1] for view in field[4])] or fields
         if any(use.steps) and not sweep:
-            self.touched.update((*here, _plain(view[0])) for field in fields for view in field[4])
+            self.see(use, ((*here, _plain(view[0])) for field in fields for view in field[4]))
         if use.kind != "addr" and "bits" in use.item and not sweep:
             # Machine code reads and writes the bytes that hold a bit field. The code says which bits it means.
             mask = int(use.item["bits"], 16)
@@ -922,14 +999,16 @@ class _Rows:
                 # The code has this address too. A use that is known can start from it.
                 use = replace(use, possible=True, note="The code has this address. It can be only a step to another "
                                                        "field that it uses.")
+            # The decompiled code can leave out a read whose value it does not follow.
+            seen = [self.seen[use.kind]] if use.kind in self.seen else list(self.seen.values())
             if not one.typed:
-                if (*here, offset) not in self.touched and not any(
+                if not any((*here, offset) in each for each in seen) and not any(
                         (offset - at) % step < width for at, width, step in self.strides[here]):
                     self.add(use, one, None, [f"{one.address}+0x{offset:x}/1"], offset, 1)
                 continue
             for field in one.at(offset, 1)[:1]:
                 path = field[4][0][0]
-                if (*here, field[3]) not in self.touched and (*here, _plain(path)) not in self.touched:
+                if not any((*here, key) in each for each in seen for key in (field[3], _plain(path))):
                     self.add(use, one, self.path(one, field, field[4][0], offset, ()), [field[3]], field[0], field[1])
 
     def data(self, place: int, address: int) -> None:

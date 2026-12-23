@@ -37,6 +37,23 @@ struct flags flags[4] = {{1, 2, 3, 4}};
 const char digits[] = "0123456789abcdef";
 int *many[2000] = {[3] = &first.before[1], [1500] = &first.last};
 struct work { struct range *where; int by; };
+struct tree { struct tree *less, *more; int key; };
+struct tree leaf = {0, 0, 1};
+struct tree low_leaf = {0, 0, 0};
+struct tree inner = {&low_leaf, &leaf, 2};
+struct tree top = {&inner, 0, 3};
+struct tree *root = &top;
+struct device { int id; int speed; };
+struct device pump = {1, 2};
+struct device valve = {3, 4};
+struct device fan = {5, 6};
+struct device *devices[6] = {&pump, 0, &valve, 0, &fan, 0};
+struct range gates[4] = {{1, 2}};
+struct range doors[4] = {{3, 4}};
+struct row { int id; int before[4]; int values[8]; };
+struct row rows[10] = {{1}};
+struct level { int low : 4, high : 5, rest : 23; };
+struct level level = {1, 2, 3};
 
 /* The compiler calls these two for a struct. */
 void *memcpy(void *to, const void *from, size_t size)
@@ -83,6 +100,31 @@ KEEP void local_struct(int v) { struct work w = {&first.ranges[3], v}; first.las
 KEEP void take(int *p) { *p = 6; }
 KEEP int give(void) { int local = 1; take(&first.last); take(&local); return local; }
 KEEP int next_of(struct wide *p) { return p[1].d; }
+KEEP void copy_flags(int i, int j) { flags[i] = flags[j]; }
+KEEP void copy_mode(int i, int j) { flags[i].mode = flags[j].mode; }
+KEEP void swap_rest(int i, int j)
+{
+    unsigned rest = flags[i].rest;
+    flags[i].rest = flags[j].rest;
+    flags[j].rest = rest;
+}
+KEEP void save_flags(void) { struct flags old = flags[0]; flags[0].mode = 3; close_plant(1); flags[0] = old; }
+KEEP int find_key(int key)
+{
+    for (struct tree *t = root; t; t = key < t->key ? t->less : t->more) if (t->key == key) return 1;
+    return 0;
+}
+KEEP void set_speed(int i) { devices[i]->speed = 1; }
+KEEP void door_before(int i) { doors[i - 1].high = 3; }
+KEEP void clear_part(void) { memset(&wides[70].e, 0, 16); }
+KEEP int get_high(void) { return level.high; }
+KEEP int all_values(void)
+{
+    int sum = 0;
+    for (int i = 0; i < 10; i++) for (int j = 0; j < 8; j++) sum = sum * 7 + rows[i].values[j];
+    return sum;
+}
+KEEP int value_before(int j) { int sum = 0; for (int i = 0; i < 10; i++) sum += rows[i].values[j - 1]; return sum; }
 
 void _start(int i)
 {
@@ -92,5 +134,7 @@ void _start(int i)
     set_middle(i); clear_last_wides(); set_mode(i, 3); add_count(i); local_struct(i);
     sink = sum_late() + walk() + digit(i) + from_many(i) + give() + next_of((struct wide *)(long)i);
     clear_wides();
+    copy_flags(i, 1); copy_mode(i, 1); swap_rest(i, 1); save_flags(); set_speed(i); door_before(i); clear_part();
+    sink = find_key(i) + get_high() + all_values() + value_before(i);
     for (;;) { }
 }

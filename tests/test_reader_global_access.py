@@ -243,6 +243,16 @@ def fields(rows, function, *kinds):
     # It gets a struct of this function too, which is not in a global.
     ("take", {("first", "last", "write", False)}),
     ("next_of", {("wides", "[*].d", "read", False)}),
+    # Two elements of one array are two places, also for a bit field.
+    ("copy_flags", {("flags", f"[*].{name}", "rmw", True) for name in ("enabled", "mode", "count", "rest")}),
+    ("copy_mode", {("flags", "[*].mode", "rmw", True)}),
+    ("swap_rest", {("flags", "[*].rest", "rmw", True)}),
+    ("get_high", {("level", "high", "read", True)}),
+    # The table has empty places.
+    ("set_speed", {("devices", "[*]", "read", True), ("pump", "speed", "write", False),
+                   ("valve", "speed", "write", False), ("fan", "speed", "write", False)}),
+    # It starts at the last field of an element and ends in the next one.
+    ("clear_part", {("wides", f"[*].{name}", "write", True) for name in "eab"}),
 ])
 def test_what_an_optimizing_compiler_makes_of_a_field(compiled, compiler, function, expected):
     assert fields(compiled[compiler], function) == expected
@@ -252,6 +262,38 @@ def test_what_an_optimizing_compiler_makes_of_a_field(compiled, compiler, functi
 def test_every_element_of_a_list(compiled, compiler):
     found = {item[0] for item in fields(compiled[compiler], "walk") if item[1] == "value"}
     assert found == {"head", "second_node", "third"}
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_every_element_of_a_tree(compiled, compiler):
+    found = {item[:2] for item in fields(compiled[compiler], "find_key") if item[0] != "root"}
+    assert found == {(name, path) for name in ("leaf", "low_leaf", "inner", "top") for path in ("less", "more", "key")}
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_an_index_before_an_array_names_the_array(compiled, compiler):
+    found = fields(compiled[compiler], "door_before")
+    # GCC keeps the address of the array. For Clang the sum starts in the array before it, and both get a row.
+    assert found == ({("doors", "[*].high", "write", True)} if compiler == "gcc" else
+                     {("doors", "[*].high", "write", False), ("gates", "[*].high", "write", False)})
+    found = {(row["path"].partition(".")[2], row["possible"]) for row in compiled[compiler]
+             if row["function_name"] == "value_before"}
+    assert found == {("before[*]", True), ("values[*]", True)}
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_two_loops_over_an_array_in_an_array(compiled, compiler):
+    rows = [row for row in compiled[compiler] if row["function_name"] == "all_values"]
+    assert {(row["global_name"], row["path"].partition("[*]")[2][:7], row["possible"]) for row in rows} == {
+        ("rows", ".values", False)}
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_a_value_that_is_put_back_after_a_call(compiled, compiler):
+    # The call can have changed the fields, so each of them is written.
+    found = fields(compiled[compiler], "save_flags", "write", "rmw")
+    assert {item[1] for item in found} == {f"[0].{name}" for name in ("enabled", "mode", "count", "rest")}
+    assert fields(compiled[compiler], "save_flags", "read", "rmw")
 
 
 @pytest.mark.parametrize("compiler", COMPILERS)
@@ -327,18 +369,18 @@ def test_a_function_that_is_only_called_through_a_table(compiled, compiler):
 
 def test_without_symbols_every_use_has_an_address():
     records = load("compiled-stripped.jsonl")
-    blocks = [{"start": "00401000", "end": "0040155e", "loaded": True, "execute": True},
-              {"start": "00402000", "end": "00407ce7", "loaded": True, "execute": False}]
+    blocks = [{"start": "00401000", "end": "00401795", "loaded": True, "execute": True},
+              {"start": "00402000", "end": "00408047", "loaded": True, "execute": False}]
     rows = join(records, blocks=blocks)
     known = join(load("compiled-gcc.jsonl"))
     entries = {row["function"]: row["function_name"] for row in known}
     # Where Ghidra has no data, the row has an address and no global.
     assert {row["global"] is None for row in rows} == {True, False}
     found = {(entries.get(row["function"]), int(row["address"], 16) + by) for row in rows for by in range(row["width"])}
-    # Only a table has the addresses of these two, so without symbols Ghidra has no function there.
+    # Only a table has the address of this one, so without symbols Ghidra has no function there.
     listed = {item["id"] for item in records if item["kind"] == "function"}
     assert entries.keys() - listed - {None} == {
-        row["function"] for row in known if row["function_name"] in ("open_plant", "close_plant")}
+        row["function"] for row in known if row["function_name"] == "open_plant"}
     for row in known:
         # Only its name says what memset does with an address.
         if row["function"] in listed and "passed_to" not in row and row["access_kind"] in ("read", "write") and not row["indexed"] and row["method"] == "direct":
@@ -443,4 +485,46 @@ def test_an_index_can_mean_the_next_array():
                    access(0x4030, steps=[4], at="00001008")])]
     # before[i], then before[i + 7] or list[i - 3], then list[i + 2]
     assert [(row["path"], row["offset"], row["possible"]) for row in join(records)] == [
-        ("before[*]", 0, False), ("before[*]", 28, True), ("list[*]", 48, False)]
+        ("before[*]", 0, False), ("before[*]", 28, True), ("list[*]", 40, True), ("list[*]", 48, False)]
+
+
+def test_a_table_with_a_known_length_has_all_its_pointers():
+    base = {"kind": "loaded", "from": {"kind": "global", "offset": 0x4800, "anchor": 0x4800, "loop": False,
+                                       "steps": [8]}}
+    start = function("00001000", "start", accesses=[access(0, base=base, kind="write")])
+    # The exporter stopped at the first empty place.
+    start["memory"]["tables"] = [{"offset": 0x4800, "step": 8, "values": [0x4000, 0]}]
+    table = {"kind": "global_fields", "id": "global_fields:00004800", "name": "devices", "status": "complete",
+             "address": "00004800", "references": [], "rows": [],
+             "pointers": [{"offset": 0, "address": "00004000"}, {"offset": 24, "address": "00004010"}]}
+    devices = {**number("00004800", "devices", 32), "length_from": "symbol"}
+    rows = join([number("00004000", "table", 64), devices, table, start])
+    assert [(row["offset"], row["others"]) for row in rows if row["function_name"]] == [(0, False), (16, False)]
+
+
+def test_an_index_before_data_without_a_length():
+    # emp[i - 1].high: the sum starts in the data before it, and the code names the list.
+    before = access(0x3ffc, steps=[8], anchor=0x4000)
+    rows = join([number("00003ff0", "other", 16), number("00004000", "list", 4), number("00004004", "part", 4),
+                 function("00001000", "start", accesses=[before])])
+    assert [(row["global_name"], row["offset"], row["possible"]) for row in rows] == [("part", 0, True)]
+
+
+def test_a_reference_to_the_end_of_an_array_is_not_a_use():
+    node = {"kind": "global_fields", "id": "global_fields:00004040", "name": "node", "status": "complete",
+            "address": "00004040", "rows": [],
+            "references": [{"offset": 0, "function": "00001000", "from": "00001004", "type": "DATA"}]}
+    length = {"length_from": "symbol"}
+    rows = join([{**number("00004000", "table", 64), **length}, {**number("00004040", "node", 24), **length}, node,
+                 function("00001000", "start", accesses=[access(0x4008, steps=[8])])])
+    assert [(row["global_name"], row["offset"], row["method"]) for row in rows] == [
+        ("table", 8, "direct"), ("node", 0, "reference")]
+
+
+def test_a_read_that_the_decompiled_code_leaves_out():
+    fields_of = {"kind": "global_fields", "id": "global_fields:00004000", "name": "table", "status": "complete",
+                 "address": "00004000", "rows": [],
+                 "references": [{"offset": 0, "function": "00001000", "from": "00001004", "type": "READ"}]}
+    rows = join([number("00004000", "table", 64), fields_of,
+                 function("00001000", "start", accesses=[access(0x4000, kind="write")])])
+    assert {(row["access_kind"], row["method"]) for row in rows} == {("write", "direct"), ("read", "reference")}

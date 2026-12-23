@@ -1737,6 +1737,13 @@ public class SptVerboseExport extends HeadlessScript {
                     exact ? offset + by : steps.isEmpty() && !more.isEmpty() ? offset : anchor));
         }
 
+        /** The ways to the next address, for an address that is this many bytes further on. */
+        Set<List<Long>> links(long by) {
+            Set<List<Long>> all = new LinkedHashSet<>();
+            next.forEach(link -> all.add(List.of(link.get(0) - by, link.get(1) + by)));
+            return all;
+        }
+
         Place like(Place made) {
             made.loop = loop;
             made.exact = exact;
@@ -1828,6 +1835,7 @@ public class SptVerboseExport extends HeadlessScript {
         long begin;
         boolean exact;
         final Map<Long, Object> tables = new TreeMap<>();
+        final Map<Object, List<PcodeOp>> blocks = new HashMap<>();
 
         Memory(HighFunction high, TaskMonitor monitor) {
             this.high = high;
@@ -1883,7 +1891,7 @@ public class SptVerboseExport extends HeadlessScript {
                     }
                 } else if (global(in)) {
                     Place place = Place.at("global", null, in.getOffset());
-                    access(op, place, in.getSize(), "read", true, null, used(op, in, List.of(place), 0));
+                    access(op, place, in.getSize(), "read", true, null, used(op, in, new Spot(List.of(place), null, op, in), 0));
                 }
             }
             if (!joins && out != null && out.getAddress().isStackAddress() && out.getSize() == pointerSize
@@ -1897,11 +1905,11 @@ public class SptVerboseExport extends HeadlessScript {
             switch (code) {
                 case PcodeOp.LOAD:
                     through(op, op.getInput(1), out.getSize(), "read", null,
-                            used(out, places(op.getInput(1), 0), 0));
+                            used(out, new Spot(places(op.getInput(1), 0), op.getInput(1), op, out), 0));
                     break;
                 case PcodeOp.STORE:
                     through(op, op.getInput(1), op.getInput(2).getSize(), "write", op.getInput(2),
-                            changed(op.getInput(2), places(op.getInput(1), 0), 0));
+                            changed(op.getInput(2), new Spot(places(op.getInput(1), 0), op.getInput(1), op, null), 0));
                     handed(op, op.getInput(2), "stored", null, 0, places(op.getInput(1), 0));
                     break;
                 case PcodeOp.CALL:
@@ -1940,7 +1948,8 @@ public class SptVerboseExport extends HeadlessScript {
 
         void write(PcodeOp op, Varnode to, Varnode value) throws CancelledException {
             Place place = Place.at("global", null, to.getOffset());
-            access(op, place, to.getSize(), "write", true, value, changed(value, List.of(place), 0));
+            access(op, place, to.getSize(), "write", true, value,
+                    changed(value, new Spot(List.of(place), null, op, null), 0));
             handed(op, value, "stored", null, 0, List.of(place));
         }
 
@@ -1977,22 +1986,27 @@ public class SptVerboseExport extends HeadlessScript {
                 return;
             }
             List<Object> found = new ArrayList<>();
+            int length = 0;
             try {
                 for (int i = 0; i < 1024; i++) {
                     Address at = space.getAddress(p.offset + i * step);
                     long to = pointerSize == 8 ? currentProgram.getMemory().getLong(at)
                             : pointerSize == 4 ? currentProgram.getMemory().getInt(at) & 0xffffffffL : 0;
-                    if (!inData(to) && !isFunction(to)) {
+                    // After an empty place, the table goes on only to the next thing that the program names.
+                    boolean named = i > 0 && (to == 0 || found.size() > length) && currentProgram.getSymbolTable().hasSymbol(at);
+                    if (named || to != 0 && !inData(to) && !isFunction(to)) {
                         break;
                     }
                     found.add(new Raw(Long.toUnsignedString(to)));
+                    length = to == 0 ? length : found.size();
                 }
             } catch (ghidra.program.model.mem.MemoryAccessException
                     | ghidra.program.model.address.AddressOutOfBoundsException end) {
                 // The table ends with the memory.
             }
-            if (!found.isEmpty()) {
-                tables.put(p.offset, Map.of("offset", p.offset, "step", step, "values", found));
+            if (length > 0) {
+                tables.put(p.offset, Map.of("offset", p.offset, "step", step, "values",
+                        new ArrayList<>(found.subList(0, length))));
             }
         }
 
@@ -2160,21 +2174,165 @@ public class SptVerboseExport extends HeadlessScript {
             return bits == 0 ? 0 : -1L >>> Long.numberOfLeadingZeros(bits);
         }
 
-        boolean same(List<Place> a, List<Place> b) {
-            return a.size() == 1 && b.size() == 1
-                    && !Set.of("unknown", "computed", "loop", "next").contains(a.get(0).base)
-                    && a.get(0).steps.equals(b.get(0).steps) && a.get(0).key().equals(b.get(0).key());
+        /** What one operation reads or writes: the place, the pointer to it if there is one, and the value it read. */
+        record Spot(List<Place> places, Varnode pointer, PcodeOp op, Varnode value) {
+            boolean global(Varnode v) {
+                return places.size() == 1 && places.get(0).base.equals("global") && places.get(0).steps.isEmpty()
+                        && places.get(0).offset == v.getOffset();
+            }
+        }
+
+        /** True if a pointer has the address of this spot. Two elements of one array have the same Place. */
+        boolean same(Varnode pointer, Spot spot) throws CancelledException {
+            List<Place> a = places(pointer, 0);
+            List<Place> b = spot.places;
+            if (a.size() != 1 || b.size() != 1 || !a.get(0).key().equals(b.get(0).key())
+                    || Set.of("unknown", "computed", "loop", "next").contains(a.get(0).base)) {
+                return false;
+            }
+            return a.get(0).steps.isEmpty() && Set.of("global", "parameter", "stack").contains(a.get(0).base)
+                    || spot.pointer != null && alike(pointer, spot.pointer, 0);
+        }
+
+        /** True if two values are computed in the same way from the same values. */
+        boolean alike(Varnode a, Varnode b, int depth) {
+            if (a == b) {
+                return true;
+            }
+            if (depth > 6) {
+                return false;
+            }
+            List<Object[]> first = new ArrayList<>();
+            List<Object[]> second = new ArrayList<>();
+            if (terms(a, 1, 0, first) != terms(b, 1, 0, second) || first.size() != second.size()) {
+                return false;
+            }
+            for (Object[] one : first) {
+                Object[] other = null;
+                for (Object[] each : second) {
+                    if (each[1].equals(one[1]) && equal((Varnode) one[0], (Varnode) each[0], depth + 1)) {
+                        other = each;
+                        break;
+                    }
+                }
+                if (other == null) {
+                    return false;
+                }
+                second.remove(other);
+            }
+            return true;
+        }
+
+        /** Take a sum apart: add each value that is not constant with its factor, and return the constant part. */
+        long terms(Varnode v, long factor, int depth, List<Object[]> found) {
+            if (v.isConstant()) {
+                int unused = 64 - 8 * Math.min(8, v.getSize());
+                return factor * (v.getOffset() << unused >> unused);
+            }
+            PcodeOp op = v.getDef();
+            switch (op == null || depth > 12 ? -1 : op.getOpcode()) {
+                case PcodeOp.COPY:
+                case PcodeOp.CAST:
+                case PcodeOp.INT_SEXT:
+                case PcodeOp.INT_ZEXT:
+                    return terms(op.getInput(0), factor, depth + 1, found);
+                case PcodeOp.INT_ADD:
+                case PcodeOp.PTRSUB:
+                    return terms(op.getInput(0), factor, depth + 1, found)
+                            + terms(op.getInput(1), factor, depth + 1, found);
+                case PcodeOp.PTRADD:
+                    return terms(op.getInput(0), factor, depth + 1, found)
+                            + terms(op.getInput(1), factor * op.getInput(2).getOffset(), depth + 1, found);
+                case PcodeOp.INT_MULT:
+                    if (op.getInput(1).isConstant()) {
+                        return terms(op.getInput(0), factor * terms(op.getInput(1), 1, 0, found), depth + 1, found);
+                    }
+                    break;
+                case PcodeOp.INT_LEFT:
+                    if (constants(op, 1)) {
+                        return terms(op.getInput(0), factor << constant(op, 1), depth + 1, found);
+                    }
+                    break;
+                default:
+            }
+            found.add(new Object[] {v, factor});
+            return 0;
+        }
+
+        /** The same for a value that is not a sum. Two calls can give two results. */
+        boolean equal(Varnode a, Varnode b, int depth) {
+            PcodeOp one = a.getDef();
+            PcodeOp two = b.getDef();
+            if (a == b) {
+                return true;
+            }
+            if (one == null || two == null || global(a) || global(b) || one.getOpcode() != two.getOpcode()
+                    || one.getNumInputs() != two.getNumInputs() || Set.of(PcodeOp.CALL, PcodeOp.CALLIND,
+                            PcodeOp.CALLOTHER, PcodeOp.MULTIEQUAL, PcodeOp.INDIRECT).contains(one.getOpcode())) {
+                return false;
+            }
+            for (int i = 0; i < one.getNumInputs(); i++) {
+                if (!alike(one.getInput(i), two.getInput(i), depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** True if something can have changed a place between the read of a value and this write to the place. */
+        boolean stale(PcodeOp write, Varnode read) throws CancelledException {
+            ghidra.program.model.pcode.PcodeBlockBasic block = write.getParent();
+            Set<Object> seen = new HashSet<>();
+            int count = 0;
+            PcodeOp load = global(read) ? null : read.getDef();
+            Spot spot = load == null || load.getOpcode() != PcodeOp.LOAD ? null
+                    : new Spot(places(load.getInput(1), 0), load.getInput(1), load, read);
+            boolean before = false;
+            while (block != null && seen.add(block)) {
+                List<PcodeOp> all = blocks.get(block);
+                if (all == null) {
+                    all = new ArrayList<>();
+                    block.getIterator().forEachRemaining(all::add);
+                    blocks.put(block, all);
+                }
+                for (int i = all.size() - 1; i >= 0; i--) {
+                    PcodeOp op = all.get(i);
+                    if (!before) {
+                        before = op == write;
+                        continue;
+                    }
+                    if (++count > 1000 || op == load || op.getOutput() == read) {
+                        return false;
+                    }
+                    int code = op.getOpcode();
+                    if (spot != null) {
+                        if (Set.of(PcodeOp.CALL, PcodeOp.CALLIND).contains(code)
+                                || code == PcodeOp.STORE && op != write && same(op.getInput(1), spot)) {
+                            return true;
+                        }
+                    } else if (global(op.getOutput()) && op != write && op.getOutput().getSize() == read.getSize()
+                            && op.getOutput().getOffset() == read.getOffset()) {
+                        PcodeOp by = code == PcodeOp.INDIRECT ? high.getOpRef((int) op.getInput(1).getOffset()) : null;
+                        if (code != PcodeOp.INDIRECT || by != null && by.getOpcode() != PcodeOp.STORE) {
+                            return true;
+                        }
+                    }
+                }
+                before = true;
+                block = block.getInSize() == 0 ? null
+                        : (ghidra.program.model.pcode.PcodeBlockBasic) block.getIn(0);
+            }
+            return false;
         }
 
         /** The bits of a value that can differ from what this place had before. */
-        long changed(Varnode v, List<Place> place, int depth) throws CancelledException {
+        long changed(Varnode v, Spot place, int depth) throws CancelledException {
             long all = all(v.getSize());
             PcodeOp op = v.getDef();
             if (v.getSize() > 8 || depth > 12) {
                 return -1;
             }
-            if (global(v) && depth > 0 && place.size() == 1 && place.get(0).base.equals("global")
-                    && place.get(0).offset == v.getOffset()) {
+            if (global(v) && depth > 0 && place.global(v) && !stale(place.op, v)) {
                 return 0;
             }
             if (op == null) {
@@ -2182,7 +2340,7 @@ public class SptVerboseExport extends HeadlessScript {
             }
             switch (op.getOpcode()) {
                 case PcodeOp.LOAD:
-                    return same(places(op.getInput(1), 0), place) ? 0 : all;
+                    return same(op.getInput(1), place) && !stale(place.op, v) ? 0 : all;
                 case PcodeOp.COPY:
                 case PcodeOp.CAST:
                     return changed(op.getInput(0), place, depth + 1);
@@ -2203,6 +2361,9 @@ public class SptVerboseExport extends HeadlessScript {
                     long both = op.getOpcode() != PcodeOp.INT_XOR ? first & second : 0;
                     return ~(both | first & ~set(op.getInput(1), 0) | second & ~set(op.getInput(0), 0)) & all;
                 }
+                case PcodeOp.ZPULL:
+                    return constants(op, 1) && constant(op, 1) == 0 && op.getInput(0).getSize() == v.getSize()
+                            ? (changed(op.getInput(0), place, depth + 1) | ~field(op, 1)) & all : all;
                 case PcodeOp.INT_ZEXT:
                     return changed(op.getInput(0), place, depth + 1) | ~all(op.getInput(0).getSize()) & all;
                 case PcodeOp.SUBPIECE:
@@ -2216,7 +2377,7 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         /** The bits of a value that the function uses for more than to write them back. */
-        long used(Varnode v, List<Place> place, int depth) throws CancelledException {
+        long used(Varnode v, Spot place, int depth) throws CancelledException {
             long all = all(v.getSize());
             if (v.getSize() > 8 || depth > 12) {
                 return -1;
@@ -2233,7 +2394,7 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         /** The same for a value that was made of others: to write it back is to use what it was made of. */
-        long moved(Varnode v, List<Place> place, int depth) throws CancelledException {
+        long moved(Varnode v, Spot place, int depth) throws CancelledException {
             long bits = used(v, place, depth + 1);
             if (bits != 0) {
                 return bits;
@@ -2251,7 +2412,7 @@ public class SptVerboseExport extends HeadlessScript {
             return op.getOpcode() == PcodeOp.INT_ADD && (set(op.getInput(0), 0) & set(op.getInput(1), 0)) == 0;
         }
 
-        long used(PcodeOp op, Varnode v, List<Place> place, int depth) throws CancelledException {
+        long used(PcodeOp op, Varnode v, Spot place, int depth) throws CancelledException {
             long all = v.getSize() > 8 ? -1 : all(v.getSize());
             Varnode out = op.getOutput();
             if (v.getSize() > 8 || depth > 12) {
@@ -2259,12 +2420,12 @@ public class SptVerboseExport extends HeadlessScript {
             }
             // The value that is written back to the place that it came from.
             boolean back = op.getOpcode() == PcodeOp.STORE && op.getInput(2) == v
-                    && same(places(op.getInput(1), 0), place);
+                    && same(op.getInput(1), place) && !stale(op, place.value);
             if (back) {
-                return changed(v, place, 0) == 0 ? all : 0;
+                return changed(v, new Spot(place.places, op.getInput(1), op, null), 0) == 0 ? all : 0;
             }
-            boolean ends = global(out) && place.size() == 1 && place.get(0).base.equals("global")
-                    && place.get(0).offset == out.getOffset() && out.getSize() == v.getSize();
+            boolean ends = global(out) && place.global(out) && out.getSize() == v.getSize()
+                    && !stale(op, place.value);
             switch (op.getOpcode()) {
                 case PcodeOp.INT_AND:
                     if (op.getInput(1).isConstant()) {
@@ -2285,6 +2446,11 @@ public class SptVerboseExport extends HeadlessScript {
                     return op.getInput(0) != v && op.getInput(1) == v && constants(op, 2)
                             ? field(op, 2) >>> constant(op, 2) : all;
                 case PcodeOp.ZPULL:
+                    if (!constants(op, 1)) {
+                        return all;
+                    }
+                    return field(op, 1) & (constant(op, 1) == 0 ? ends ? 0 : used(out, place, depth + 1)
+                            : moved(out, place, depth) << constant(op, 1));
                 case PcodeOp.SPULL:
                     return constants(op, 1) ? field(op, 1) : all;
                 case PcodeOp.COPY:
@@ -2296,6 +2462,16 @@ public class SptVerboseExport extends HeadlessScript {
                             : op.getInput(1).getOffset() < 8 ? moved(out, place, depth) << 8 * constant(op, 1) : all;
                 case PcodeOp.INT_RIGHT:
                     return constants(op, 1) ? moved(out, place, depth) << constant(op, 1) : all;
+                case PcodeOp.INT_SRIGHT: {
+                    if (!constants(op, 1)) {
+                        return all;
+                    }
+                    // The highest bit fills the places that become free.
+                    long wanted = moved(out, place, depth);
+                    long sign = all ^ all >>> 1;
+                    return wanted << constant(op, 1) & all
+                            | (Long.compareUnsigned(wanted, all >>> constant(op, 1)) > 0 ? sign : 0);
+                }
                 case PcodeOp.INT_NEGATE:
                     return ends ? all : moved(out, place, depth);
                 case PcodeOp.INT_LEFT:
@@ -2487,12 +2663,14 @@ public class SptVerboseExport extends HeadlessScript {
             for (Place p : made) {
                 if (p.base.equals("next") && ((Object[]) p.of)[0] == v && p.steps.isEmpty()) {
                     links.add(List.of((Long) ((Object[]) p.of)[1], p.offset));
+                    links.addAll(p.links(-p.nextAt));
                 }
                 if (p.base.equals("loop") && p.of == v) {
                     moves.addAll(p.steps);
                     if (p.offset != 0) {
                         moves.add(Math.abs(p.offset));
                     }
+                    links.addAll(p.links(-p.nextAt));
                 }
             }
             for (Place p : made) {
@@ -2506,9 +2684,13 @@ public class SptVerboseExport extends HeadlessScript {
                 }
                 Place one = p.typed(struct).move(0, moves);
                 one.loop |= !moves.isEmpty();
-                if (!links.isEmpty() && one.next.isEmpty()) {
-                    one.next = links;
-                    one.nextAt = one.offset;
+                if (!links.isEmpty()) {
+                    // A loop in a loop, or a tree, has more than one way to the next address.
+                    Set<List<Long>> all = new LinkedHashSet<>(one.next);
+                    long by = one.next.isEmpty() ? 0 : one.offset - one.nextAt;
+                    links.forEach(link -> all.add(List.of(link.get(0) + by, link.get(1) - by)));
+                    one.nextAt = one.offset - by;
+                    one.next = all;
                 }
                 if (seen.add(one.key())) {
                     places.add(one);
@@ -2620,9 +2802,16 @@ public class SptVerboseExport extends HeadlessScript {
                     List<Place> from = places(op.getInput(1), depth + 1);
                     List<Place> all = new ArrayList<>();
                     for (Place p : from) {
-                        if (p.base.equals("loop") && p.steps.isEmpty()) {
-                            // The next element of a list.
-                            all.add(Place.at("next", new Object[] {p.of, p.offset}, 0));
+                        if (Set.of("loop", "next").contains(p.base) && p.steps.isEmpty()) {
+                            // The next element of a list. The way to it can have other elements.
+                            Object of = p.base.equals("loop") ? p.of : ((Object[]) p.of)[0];
+                            all.add(Place.at("next", new Object[] {of, p.offset}, 0));
+                            if (p.base.equals("next")) {
+                                all.add(Place.at("next", p.of, 0));
+                            }
+                            for (List<Long> link : p.links(-p.nextAt)) {
+                                all.add(Place.at("next", new Object[] {of, link.get(0)}, link.get(1)));
+                            }
                             continue;
                         }
                         boolean nameless = Set.of("unknown", "stack", "loop", "next", "number").contains(p.base)
@@ -2704,6 +2893,15 @@ public class SptVerboseExport extends HeadlessScript {
             return 0;
         }
 
+        /** Return the value that this one is a copy of. */
+        Varnode source(Varnode v) {
+            for (int i = 0; i < 12 && v.getDef() != null && Set.of(PcodeOp.COPY, PcodeOp.CAST)
+                    .contains(v.getDef().getOpcode()); i++) {
+                v = v.getDef().getInput(0);
+            }
+            return v;
+        }
+
         /** Return by how much a loop changes a number of bytes in each turn, or 1, and what the number is at first. */
         long[] turn(Varnode v) {
             long[] unknown = {1, 0};
@@ -2712,19 +2910,17 @@ public class SptVerboseExport extends HeadlessScript {
             Long start = null;
             int unused = 64 - 8 * Math.min(8, v.getSize());
             for (int i = 0; op != null && op.getOpcode() == PcodeOp.MULTIEQUAL && i < op.getNumInputs(); i++) {
-                Varnode in = op.getInput(i);
-                PcodeOp next = in.getDef();
-                Varnode first = in.isConstant() ? in : next != null && next.getOpcode() == PcodeOp.COPY
-                        && next.getInput(0).isConstant() ? next.getInput(0) : null;
-                if (first != null) {
-                    long value = first.getOffset() << unused >> unused;
+                Varnode in = source(op.getInput(i));
+                if (in.isConstant()) {
+                    long value = in.getOffset() << unused >> unused;
                     if (start != null && start != value) {
                         return unknown;
                     }
                     start = value;
                     continue;
                 }
-                if (next == null || next.getOpcode() != PcodeOp.INT_ADD || next.getInput(0) != v
+                PcodeOp next = in.getDef();
+                if (next == null || next.getOpcode() != PcodeOp.INT_ADD || source(next.getInput(0)) != v
                         || !next.getInput(1).isConstant() || by != 0) {
                     return unknown;
                 }

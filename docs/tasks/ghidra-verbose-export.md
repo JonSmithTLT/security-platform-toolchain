@@ -233,11 +233,14 @@ or listed only as `reference`:
   `list[c - 'a']`, when nothing else in the function names the list. The
   row then has no `global`, and `note` says why
 
-One kind of row can name the wrong field. In `list[i - 3]` the compiler
-can take the constant from the address. If the array before `list` has
-elements of the same size, the row names that array, as the decompiled
-code of Ghidra does. `possible` is true then. This was seen in 32-bit
-programs.
+One use can have two rows. In `list[i - 3]` the compiler can take the
+constant from the address, which is then in the array before `list`. If
+that array has elements of the same size, the code can mean both. So both
+get a row with `possible`, and the `note` of the second one says why.
+
+A `read` or `write` with the method `reference` can also be one that the
+decompiled code leaves out, for example a value that is saved over a
+call.
 
 A pointer with more than 64 known places keeps 64 and has `others` set.
 
