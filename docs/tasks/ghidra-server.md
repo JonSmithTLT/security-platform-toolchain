@@ -585,7 +585,9 @@ name. Each line starts with `backend-out`, `backend-err` or
 `bridge-err`. The file stops at 8 MiB, and a last line counts the bytes
 it did not keep. If a write fails, for example on a full disk, the
 reader stops writing but goes on reading the output, so the read itself
-is not affected. Nothing from it reaches a reply, the progress stream or
+is not affected. `export-verbose` has this option too. Its file holds
+Ghidra's output as it is, without those line starts and without a limit.
+Nothing from these files reaches a reply, the progress stream or
 a diagnostic report. Use a new name for each run. The reader does not
 rotate or delete these files: delete each one when you are done, keep
 none longer than your local retention policy allows, and never share

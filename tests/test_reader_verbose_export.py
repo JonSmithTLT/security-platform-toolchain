@@ -792,7 +792,10 @@ def test_the_raw_output_of_a_copy_is_kept_only_on_request(server):
     assert path.stat().st_mode & 0o777 == 0o600 and "copy.log" not in str(snapshot(server.tmp / "export").keys())
     with pytest.raises(ve.ExportError) as exc:
         ve.run(saved(server, "second", backend_log=path))
-    assert exc.value.code == "TARGET_EXISTS"
+    assert exc.value.code == "TARGET_EXISTS" and not (server.tmp / "second").exists()
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, "second", backend_log=server.tmp / "missing/copy.log"))
+    assert exc.value.code == "OUTPUT_UNWRITABLE" and not (server.tmp / "second").exists()
 
 
 @pytest.mark.parametrize("outcome,detail", [

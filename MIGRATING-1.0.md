@@ -472,7 +472,7 @@ What changes for `ghidra-exporter`:
 - A file over 128 MiB is refused unless you give `--max-file-mib`, up to 1024.
 - `--script-dir` must hold the script. To run one of Ghidra's own scripts,
   copy it there first.
-- A failed run exits 1. A script that fails is the exception: see below.
+- A failed run exits 1, also when only your script fails.
 - Results are directly in the output folder, not in
   `results/ghidra-exporter/`. Ghidra's log is `raw/analyzeHeadless.log`.
 

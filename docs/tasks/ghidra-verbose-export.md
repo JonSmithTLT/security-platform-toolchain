@@ -49,7 +49,7 @@ disk mount for a large binary.
 | `--analysis-seconds` | 21600 (6 hours) | Ghidra auto-analysis limit, 10 to 86400. |
 | `--no-analysis` | off | Export without auto-analysis. |
 | `--heap-mb` | 2048 | Java memory in MiB, 512 to 131072. Raise it for a large program. |
-| `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. |
+| `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. It stays empty if a resume needs no copy. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 
@@ -84,13 +84,18 @@ directory, then exports the copy. So:
   connection, but it still needs the same settings folder mounted.
 
 The records have the same format as those of a local binary. The manifest
-has `source` with the server's `id`, the repository, the path and the
-revision. It has no `size`, because the server does not hold the binary.
+has `source` with `server` (the `id` in your settings), `repository`,
+`program_path` and `revision`. It has no `size`, because the server does not hold the binary.
 `sha256` is the digest that Ghidra noted when the program was imported,
-or null. The host name and the account are not written to the export.
+or null. The host name and the account are not written to the export. If
+the copy is killed, for example with `docker kill`, the account's name can
+stay in `project/` until you resume or delete that directory.
 
 The copy needs about the size of the program in the repository, and it
 is removed when the export is complete. It must finish within six hours.
+A server that no longer answers gives no error before that. If the
+progress shows only `copy` for much longer than the size explains, stop
+the export and check the server.
 
 ## What the export contains
 
