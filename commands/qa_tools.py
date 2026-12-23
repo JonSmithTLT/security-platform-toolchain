@@ -157,6 +157,8 @@ AFL_STOP_GRACE_SECONDS = 15.0
 MAX_RUNTIME_ERRORS = 50
 
 # How long an input of an earlier campaign may run in the check for a new one. AFL++ allows a seed one second.
+# What a shell does not take as part of a plain file name.
+SHELL_CHARACTER = re.compile(r"""^[~#]|[\s'"`$&|;<>()*?\[\]{}\\]""")
 SEED_CHECK_SECONDS = {"afl": 1, "libfuzzer": 10}
 # How many of the inputs that fail this check get a finding of their own. fuzz-campaign.json lists them all.
 MAX_REJECTED_FINDINGS = 50
@@ -1307,6 +1309,17 @@ def run_fuzz_native(
             )
         if unverified:
             print(f"WARNING: {unverified}", file=log_stream, flush=True)
+        if built_target is not None:
+            # Keep the binary that ran, so triage-log and replay can reproduce its
+            # findings against the bytes recorded in target_sha256. The engine still
+            # runs the /tmp copy, because /artifacts may be mounted noexec.
+            built_target.parent.mkdir(parents=True, exist_ok=True)
+            partial = built_target.with_name(built_target.name + ".partial")
+            shutil.copyfile(binary, partial)
+            os.chmod(partial, 0o700)
+            os.replace(partial, built_target)
+            if hash_regular_file(built_target) != target_sha:
+                raise QAToolError("TARGET_COPY_MISMATCH", f"Saved copy of the built target differs: {built_target}")
         # A resumed campaign keeps the record of where its first inputs came from.
         started_from = prev_state.get("from_campaign")
         earlier: dict[str, Any] | None = None
@@ -1329,8 +1342,34 @@ def run_fuzz_native(
                 findings.extend(_rejected_seed_findings(earlier))
             if cancel_event is not None and cancel_event.is_set():
                 # Nothing is in the state directory yet, so the same command can start again.
-                emit_hb("cancelled", time.monotonic() - started)
-                raise QAToolError("CANCELLED", "The job was stopped while it checked the inputs of the earlier campaign")
+                duration = round(time.monotonic() - started, 3)
+                emit_hb("cancelled", duration)
+                write_json(normalized_dir / "crashes.json", {"schema_version": SCHEMA_VERSION, "crashes": []})
+                stopped = {
+                    "schema_version": SCHEMA_VERSION, "job_id": job_id, "started_at": started_at,
+                    "engine": spec.name, "engine_status": spec.status, "target": target_label,
+                    "target_sha256": target_sha, "target_build_id": target_build_id,
+                    "target_libraries": target_libraries, "target_args": list(target_args), "from_campaign": earlier,
+                    "duration_seconds": duration, "exec_count": 0, "crash_count": 0, "hang_count": 0,
+                    "runtime_error_count": None, "runtime_error_count_is_minimum": False, "runtime_errors": [],
+                    "limitations": ["The job was stopped while it checked the inputs of the earlier campaign, so the "
+                                    "engine did not start."],
+                    "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
+                    "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
+                    "replay_commands": [], "exit_code": None, "engine_signal": "",
+                    "compiler": spec.compiler, "instrumentation": spec.instrumentation,
+                    "sanitizers": list(spec.sanitizers), "default_seed_used": default_seed_used,
+                    "seed_count_in": seed_count + earlier["used_count"], "seed_count_out": 0,
+                    "corpus_in": corpus_dir.as_posix() if corpus_dir is not None else "default-seed",
+                    "corpus_out": seeds_ev.as_posix(),
+                    "built_target": built_target.as_posix() if built_target is not None else None,
+                }
+                write_json(normalized_dir / "fuzz-campaign.json", stopped)
+                (report_dir / "fuzz-summary.md").write_text(
+                    f"# Fuzz Summary\n\n- Engine: {spec.name}\n- Target: {target_label}\n- Stop reason: cancelled\n"
+                    f"- {stopped['limitations'][0]}\n", encoding="utf-8",
+                )
+                return stopped, "success"
             seed_count += earlier["used_count"]
             started_from = {key: earlier[key] for key in ("engine", "target_sha256", "last_job_id")}
             if seed_count == 0:
@@ -1346,17 +1385,6 @@ def run_fuzz_native(
                 (work_corpus / "seed0").write_bytes(b"A\n")
                 default_seed_used = True
                 seed_count = 1
-        if built_target is not None:
-            # Keep the binary that ran, so triage-log and replay can reproduce its
-            # findings against the bytes recorded in target_sha256. The engine still
-            # runs the /tmp copy, because /artifacts may be mounted noexec.
-            built_target.parent.mkdir(parents=True, exist_ok=True)
-            partial = built_target.with_name(built_target.name + ".partial")
-            shutil.copyfile(binary, partial)
-            os.chmod(partial, 0o700)
-            os.replace(partial, built_target)
-            if hash_regular_file(built_target) != target_sha:
-                raise QAToolError("TARGET_COPY_MISMATCH", f"Saved copy of the built target differs: {built_target}")
         if state_file is not None:
             # Record the campaign identity before the engine writes into the state
             # directory, so a run killed mid-flight can still be verified on resume.
@@ -2746,15 +2774,25 @@ def manage_fixtures(
             raise QAToolError("TARGET_MISSING", "--target is required for minimise mode")
         if not os.access(target_path, os.X_OK):
             raise QAToolError("TARGET_NOT_EXECUTABLE", f"Minimise target is not executable: {target_path}")
-        if any("'" in part for part in (str(target_path), *target_args)):
-            # afl-cmin puts each part of the command between single quotes for a shell and does not escape it.
-            raise QAToolError("BAD_ARGS", "--target and --target-arg for minimise cannot hold a single quote")
         afl_cmin = shutil.which("afl-cmin")
         if not afl_cmin:
             raise QAToolError("AFL_CMIN_MISSING", "afl-cmin not found on PATH")
+        with open(afl_cmin, "rb") as stream:
+            is_script = stream.read(2) == b"#!"
         with tempfile.TemporaryDirectory(prefix="spt-cmin-") as tmp:
             work_dir = Path(tmp)
             staged_in = work_dir / "in"
+            # The image has the C program, which needs no shell. The older awk script gives a shell the paths as
+            # they are, and each argument between single quotes that it does not escape.
+            if is_script and (
+                any(SHELL_CHARACTER.search(str(path)) for path in (target_path, output_dir, staged_in))
+                or any("'" in arg for arg in target_args)
+            ):
+                raise QAToolError(
+                    "BAD_ARGS",
+                    "This afl-cmin is a script that uses a shell. It cannot take a space or a special shell character "
+                    "in the path of the target, the output or the temporary folder, or a single quote in --target-arg",
+                )
             staged_in.mkdir(parents=True)
             for idx, (src_path, entry) in enumerate(all_sources):
                 shutil.copyfile(src_path, staged_in / f"{idx:04d}-{safe_filename(src_path.name)}")

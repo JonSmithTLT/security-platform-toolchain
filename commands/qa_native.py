@@ -452,9 +452,6 @@ def _run_job(args: argparse.Namespace) -> int:
                 report.update(status="error", exit_code=2, error_code=exc.code, message=str(exc))
             except qa_tools.QAToolError as exc:
                 report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
-                if exc.code == "CANCELLED":
-                    # A stop before the engine started is a clean end, as a stop of the engine is.
-                    report.update(status="success", exit_code=0, cancelled=True, stop_reason="cancelled")
                 if findings:
                     # For example every input of an earlier campaign crashes the new build. A fault in this must not
                     # cost the job its report.
@@ -464,8 +461,9 @@ def _run_job(args: argparse.Namespace) -> int:
                         qa_tools.write_json_atomic(
                             normalized_dir / f"{tool_name}.sarif", writer["tool_result_to_sarif"](tool_result)
                         )
-                    except Exception:  # noqa: BLE001
+                    except Exception as fault:  # noqa: BLE001
                         traceback.print_exc(file=log_stream)
+                        report["message"] += f". Its findings could not be written ({type(fault).__name__}: {fault})"
             except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 report.update(status="error", exit_code=1, message=str(exc))
             except Exception as exc:  # noqa: BLE001 - a fault in this code must not cost the job its report
