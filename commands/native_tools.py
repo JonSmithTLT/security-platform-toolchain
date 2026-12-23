@@ -215,17 +215,18 @@ def _find_compile_commands(source_root: Path, compile_db_dir: Path | None) -> tu
         candidates = [compile_db_dir / "compile_commands.json"]
     else:
         candidates = [source_root / "compile_commands.json", *sorted(source_root.rglob("compile_commands.json"))]
-    state, unclear = "missing", None
+    state = "missing"
     for path in candidates:
         if path.is_file() and not path.is_symlink():
             entries = _read_compile_commands(path)
             if entries is None:
-                unclear = unclear or path.parent
+                if state != "other_paths":
+                    return path.parent, "present"
             elif any(_is_below(source_root, path.parent, entry) for entry in entries):
                 return path.parent, "present"
             elif state != "other_paths":
                 state = "other_paths" if entries else "empty"
-    return (unclear, "present") if unclear else (None, state)
+    return None, state
 
 
 def _read_compile_commands(path: Path) -> list[dict] | None:
@@ -395,8 +396,8 @@ def run_source_analysis(
         raise AnalysisIncompleteError(
             f"{reason}; pass --allow-missing-compile-commands for cppcheck-only analysis"
         )
-    if clang_tidy_status == "bad_compile_commands":
-        raise ValueError("clang-tidy cannot read compile_commands.json")
+    if clang_tidy_status == "bad_compile_commands" and require_compile_commands:
+        raise ValueError(f"clang-tidy cannot read {db_dir / 'compile_commands.json'}")
     if clang_tidy_exit is not None and clang_tidy_exit != 0:
         raise ValueError(f"clang-tidy failed with exit code {clang_tidy_exit}")
     return summary, findings
@@ -434,25 +435,39 @@ def _may_have_line(path: Path, number: int) -> bool:
         return True
 
 
-def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Path, last_line: int = 1) -> Path | None:
+def _find_old_root(records: list[tuple[Path, str | None, str, dict[int, int]]], root: Path) -> Path | None:
+    """Return the folder that was the project's root when it was compiled, or None when that is unclear.
+
+    Only GCC 9 and later record where they ran. The answer is the one folder that explains the most sources.
+    """
+    compiled = {(directory, name, max(lines)) for _, directory, name, lines in records
+                if directory and os.path.isabs(directory) and not os.path.isabs(name)}
+    if any(Path(directory).is_relative_to(root) and os.path.isfile(os.path.join(directory, name))
+           for directory, name, _ in compiled):
+        return root
+    explained: dict[Path, int] = {}
+    for directory, name, last_line in compiled:
+        for old in (Path(directory), *Path(directory).parents):
+            path = root / Path(directory).relative_to(old) / name
+            if os.path.isfile(path) and _may_have_line(path, last_line):
+                explained[old] = explained.get(old, 0) + 1
+    best = [old for old, count in explained.items() if count == max(explained.values())]
+    return best[0] if len(best) == 1 else None
+
+
+def _find_covered_source(name: str, directory: str | None, gcda: Path, root: Path, old_root: Path | None,
+                         last_line: int) -> Path | None:
     """Find a source as the compiler named it. root is the resolved source root."""
     # os.path.isfile also says no for a path that this user may not read, such as one in /root.
     if os.path.isabs(name):
         return Path(name).resolve() if os.path.isfile(name) else None
-    if directory is not None and os.path.isabs(directory):
-        if os.path.isfile(os.path.join(directory, name)):
-            return Path(directory, name).resolve()
-        if os.path.isdir(directory) and Path(directory).resolve().is_relative_to(root):
+    if directory and os.path.isabs(directory):
+        if old_root is None or not Path(directory).is_relative_to(old_root):
             return None
-        # The project has moved since. The end of the recorded folder may still be the same, or the object is
-        # near its source. When several files fit, none is taken: a missing file shows, a wrong count does not.
-        parts = Path(directory).parts[1:]
-        folders = [root.joinpath(*parts[start:]) for start in range(len(parts) + 1)]
-        folders += [folder for folder in gcda.resolve().parents if folder.is_relative_to(root)]
-        fitting = {(folder / name).resolve() for folder in folders
-                   if os.path.isfile(folder / name) and _may_have_line(folder / name, last_line)}
-        return fitting.pop() if len(fitting) == 1 else None
+        path = root / Path(directory).relative_to(old_root) / name
+        return path.resolve() if os.path.isfile(path) else None
     # GCC 8 does not record where it ran. Make usually runs it in the object's folder or in one above it.
+    # A file with too few lines is another one.
     for folder in gcda.resolve().parents:
         if not folder.is_relative_to(root):
             break
@@ -578,25 +593,30 @@ def _write_cobertura(path: Path, aggregated: dict[str, dict[int, int]]) -> None:
 
 def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, log) -> dict:
     raw_dir.mkdir(parents=True, exist_ok=True)
-    not_read: list[OSError] = []
+    not_read: dict[str, str] = {}
+
+    def cannot_read(error, folder=None):
+        not_read[str(folder or error.filename)] = error.strerror
+
     gcda_files = []
-    for path in _walk_files(search_root, not_read.append):
+    for path in _walk_files(search_root, cannot_read):
         if path.suffix == ".gcda":
             try:
                 if stat.S_ISREG(path.lstat().st_mode):
                     gcda_files.append(path)
             except OSError as error:  # Its folder can be listed but not entered.
-                not_read.append(error)
-    for error in not_read:
-        print(f"cannot read {error.filename}: {error.strerror}", file=log, flush=True)
+                cannot_read(error, path.parent)
+    for folder, reason in not_read.items():
+        print(f"cannot read {folder}: {reason}", file=log, flush=True)
     if not gcda_files:
-        reason = f"; cannot read {not_read[0].filename}" if not_read else ""
+        reason = f"; cannot read {min(not_read)}" if not_read else ""
         raise CoverageMissingError(
             f"no .gcda coverage measurements found; enable --coverage instrumentation{reason}")
 
     print(f"--- gcov ({len(gcda_files)} .gcda files) ---", file=log, flush=True)
     aggregated: dict[str, dict[int, int]] = {}
     not_found: set[str] = set()
+    records: list[tuple[Path, str | None, str, dict[int, int]]] = []
     resolved_root = source_root.resolve()
     failed_count = 0
     for gcda in gcda_files:
@@ -629,25 +649,24 @@ def collect_gcov_coverage(search_root: Path, source_root: Path, raw_dir: Path, l
                 continue
             for gcov_file in sorted(run_dir.iterdir()):
                 directory, files = parse_gcov(gcov_file.read_bytes(), gcov_file.suffix == ".gz")
-                for name, line_map in files.items():
-                    if not line_map or name.startswith(("/usr/", "<")):
-                        continue
-                    found = _find_covered_source(name, directory, gcda, resolved_root, max(line_map))
-                    if found is None:
-                        not_found.add(name.encode("utf-8", "replace").decode())
-                        continue
-                    if not found.is_relative_to(resolved_root):
-                        continue
-                    rel_path = found.relative_to(resolved_root).as_posix()
-                    if not rel_path.isprintable():  # The reports cannot hold such a name.
-                        not_found.add(name.encode("utf-8", "replace").decode())
-                        continue
-                    bucket = aggregated.setdefault(rel_path, {})
-                    for lineno, count in line_map.items():
-                        bucket[lineno] = max(bucket.get(lineno, 0), count)
+                records += [(gcda, directory, name, line_map) for name, line_map in files.items()
+                            if line_map and not name.startswith(("/usr/", "<"))]
 
     if failed_count > 0:
         raise CoverageMissingError(f"gcov failed for {failed_count} of {len(gcda_files)} .gcda files")
+
+    old_root = _find_old_root(records, resolved_root)
+    for gcda, directory, name, line_map in records:
+        found = _find_covered_source(name, directory, gcda, resolved_root, old_root, max(line_map))
+        if found is not None and not found.is_relative_to(resolved_root):
+            continue
+        rel_path = "" if found is None else found.relative_to(resolved_root).as_posix()
+        if not rel_path.isprintable() or not rel_path:  # The reports cannot hold a name with control characters.
+            not_found.add(os.path.join(directory or "", name).encode("utf-8", "replace").decode())
+            continue
+        bucket = aggregated.setdefault(rel_path, {})
+        for lineno, count in line_map.items():
+            bucket[lineno] = max(bucket.get(lineno, 0), count)
 
     if not_found:
         print(f"no source file for the counts of: {', '.join(sorted(not_found))}", file=log, flush=True)

@@ -49,39 +49,38 @@ def test_both_gcov_formats_add_up_the_instances_of_a_template():
 
 
 def test_relative_sources_are_found_where_the_compiler_ran(tmp_path):
-    for name in ("src/c.c", "lib/c.c", "c.c", "lib/deep/x.c"):
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text("int x;\n")
-    (tmp_path / "build").mkdir()
-    outside = tmp_path.parent / "outside.c"
-    outside.write_text("int x;\n")
+    root = tmp_path / "project"
+    for name, lines in (("c.c", 9), ("src/c.c", 1), ("lib/c.c", 5), ("lib/deep/x.c", 1), ("tests/c.c", 5),
+                        ("build/x", 1), ("../outside.c", 1)):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("int x;\n" * lines)
 
-    def find(name, directory, gcda):
-        found = native_tools._find_covered_source(name, directory, tmp_path / gcda, tmp_path)
-        return found and str(found.relative_to(tmp_path))
+    def find(*compiled):
+        records = [(root / gcda, directory and str(directory), name, {last: 1})
+                   for directory, name, gcda, last in compiled]
+        old = native_tools._find_old_root(records, root)
+        found = [native_tools._find_covered_source(name, directory, gcda, root, old, max(lines))
+                 for gcda, directory, name, lines in records]
+        return [path and str(path.relative_to(root)) for path in found]
 
-    # GCC 16 names the directory.
-    assert find("c.c", str(tmp_path / "lib"), "obj/c.gcda") == "lib/c.c"
-    assert find("gone.c", str(tmp_path / "lib"), "obj/c.gcda") is None
-    # The project was built at another path.
-    assert find("src/c.c", "/elsewhere/project", "obj/c.gcda") == "src/c.c"
-    (tmp_path.parent / "elsewhere").mkdir()
-    assert find("src/c.c", str(tmp_path.parent / "elsewhere"), "obj/c.gcda") == "src/c.c"
-    assert find("x.c", "/elsewhere/project/lib/deep", "obj/x.gcda") == "lib/deep/x.c"
-    # lib/c.c and c.c both fit, whether the project or only its folder is called lib.
-    assert find("c.c", "/elsewhere/lib", "obj/c.gcda") is None
-    assert find("src/c.c", ".", "obj/c.gcda") == "src/c.c"  # -ffile-prefix-map
-    # GCC 8 does not: a separate object folder, a recursive make, and a build folder with ../ paths.
-    assert find("src/c.c", None, "obj/c.gcda") == "src/c.c"
-    assert find("c.c", None, "lib/c.gcda") == "lib/c.c"
-    assert find("../src/c.c", None, "build/c.gcda") == "src/c.c"
-    assert find("gone.c", None, "build/c.gcda") is None
-    # A nearer file that is too short is another one.
-    (tmp_path / "c.c").write_text("int x;\n" * 9)
-    for directory in (None, "/elsewhere/lib"):
-        found = native_tools._find_covered_source("c.c", directory, tmp_path / "lib/c.gcda", tmp_path, 9)
-        assert found == tmp_path / "c.c"
-    assert find("outside.c", None, "build/c.gcda") is None
+    # GCC 16 names the folder.
+    assert find((root / "lib", "c.c", "obj/c.gcda", 1), (root / "lib", "gone.c", "obj/g.gcda", 1)) == ["lib/c.c", None]
+    # The project was built elsewhere, also in a folder that exists here.
+    (tmp_path / "old").mkdir()
+    for old in ("/old/project", str(tmp_path / "old"), "/old/lib"):
+        assert find((old, "c.c", "obj/c.gcda", 9), (f"{old}/lib", "c.c", "obj/l.gcda", 5),
+                    (f"{old}/tests", "c.c", "obj/t.gcda", 5), (f"{old}/src", "gone.c", "obj/g.gcda", 1)
+                    ) == ["c.c", "lib/c.c", "tests/c.c", None]
+    # Either the project or its folder was called lib.
+    assert find(("/old/lib", "c.c", "obj/c.gcda", 1)) == [None]
+    assert find(("/old/lib", "c.c", "obj/c.gcda", 9)) == ["c.c"]
+    # GCC 8, or -ffile-prefix-map: a separate object folder, a recursive make, and a build folder with ../ paths.
+    for directory in (None, "."):
+        assert find((directory, "src/c.c", "obj/c.gcda", 1), (directory, "c.c", "lib/c.gcda", 1),
+                    (directory, "../src/c.c", "build/c.gcda", 1), (directory, "gone.c", "build/c.gcda", 1),
+                    (directory, "../outside.c", "../outside.gcda", 1)) == ["src/c.c", "lib/c.c", "src/c.c", None, None]
+        # A nearer file that is too short is another one.
+        assert find((directory, "c.c", "lib/c.gcda", 9)) == ["c.c"]
 
 
 def test_only_a_compile_database_of_this_project_is_used(tmp_path):
@@ -104,8 +103,6 @@ def test_only_a_compile_database_of_this_project_is_used(tmp_path):
     assert find(rows("/", tmp_path / "a.c")) == (".", "present")
     # clang-tidy also reads these.
     assert find("\ufeff" + rows(tmp_path, "a.c")) == (".", "present")
-    assert find(rows(tmp_path, "a.c")[:-1] + ",]") == ("out", "present")
-    (tmp_path / "out/compile_commands.json").unlink()
     assert find(rows(tmp_path, "a.c")[:-1] + ",]") == (".", "present")
 
 
@@ -122,10 +119,11 @@ def test_a_compile_database_that_clang_tidy_cannot_read_fails(tmp_path, monkeypa
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
-    with pytest.raises(ValueError, match="cannot read compile_commands.json"):
+    with pytest.raises(ValueError, match="cannot read .*compile_commands.json"):
         native_tools.run_source_analysis(tmp_path, None, tmp_path / "raw", io.StringIO())
     summary = json.loads((tmp_path / "raw/analysis-summary.json").read_text())
     assert (summary["clang_tidy"], summary["completeness"]) == ("bad_compile_commands", "partial")
+    native_tools.run_source_analysis(tmp_path, None, tmp_path / "raw", io.StringIO(), require_compile_commands=False)
 
 
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a user who is not root")
@@ -150,7 +148,7 @@ def test_a_folder_that_cannot_be_read_is_never_left_out_unseen(tmp_path, monkeyp
         summary = native_tools.collect_gcov_coverage(tmp_path, tmp_path, tmp_path / "raw", log)
         assert summary["folders_not_read"] == 1 and f"cannot read {tmp_path / 'locked'}" in log.getvalue()
         absolute = str(tmp_path / "locked/a.h")
-        assert native_tools._find_covered_source(absolute, None, tmp_path / "a.gcda", tmp_path) is None
+        assert native_tools._find_covered_source(absolute, None, tmp_path / "a.gcda", tmp_path, None, 1) is None
     finally:
         (tmp_path / "locked").chmod(0o700)
 
@@ -176,7 +174,7 @@ def test_coverage_of_a_make_style_build(tmp_path, monkeypatch):
     assert (summary["lines_hit"], summary["lines_missed"], summary["sources_not_found"]) == (4, 1, 1)
     document = json.loads((tmp_path / "raw/coverage.json").read_text(encoding="utf-8"))
     assert {row["path"]: row["missed_lines"] for row in document["files"]} == {"main.c": [], "src/c.c": [3]}
-    assert document["sources_not_found"] == ["gone.c"]
+    assert [Path(name).name for name in document["sources_not_found"]] == ["gone.c"]
 
 
 def test_sources_are_analyzed_at_the_paths_in_the_compile_database(tmp_path, monkeypatch):
