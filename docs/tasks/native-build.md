@@ -145,6 +145,9 @@ A build tree that the old build left behind still belongs to root. The checks ab
 docker run --rm --user 0:0 -v "$PWD:$PWD" -w "$PWD" --entrypoint chown "$image" -R "$(id -u):$(id -g)" .
 ```
 
+To fuzz the project, compile it once more in the same image: see
+[Compile a fuzz build in your project image](fuzz-build.md).
+
 ## Static libraries
 
 Keep each build of a library in its own prefix, and let each CMake preset select
