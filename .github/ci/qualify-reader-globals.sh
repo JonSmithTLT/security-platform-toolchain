@@ -23,7 +23,10 @@ score() {
     python3.12 "$fixture/score.py" "$work/programs/oracle-$2.json" "$work/$1.jsonl" "${@:3}" > "$work/$1.score"
 }
 declare -A running
-for name in gsfix-o0 gsfix-o2 gsfix-o2.sym; do
+# Strings and arrays that have a symbol and no type.
+gcc -O1 -fno-inline -fno-builtin -ffreestanding -nostdlib -static -no-pie \
+    "$root/tests/fixtures/global-access/compiled.c" -o "$work/programs/plain"
+for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain; do
     export_one "$name" &
     running[$name]=$!
 done
@@ -47,4 +50,6 @@ jq -e .perfect "$work/gsfix-o2.sym.score" > /dev/null || { cat "$work/gsfix-o2.s
 # Without types, the offsets are the same, also through a pointer.
 jq -es '[.[] | select(.function_name == "gs_apply" and .global_name == "g_cfg" and .access_kind != "addr") | .offset]
     | contains([104, 108, 3606])' "$work/out/gsfix-o2.sym/derived/global_access-00001.jsonl" > /dev/null
+jq -es '[.[] | select(.name == "digits") | .rows[]? | [.length, .views[0].value.text]] == [[17, "0123456789abcdef"]]' \
+    "$work/out/plain/records/"global_fields-*.jsonl > /dev/null
 echo "gsfix-o2.sym: every global has its length and its bytes without debug information"

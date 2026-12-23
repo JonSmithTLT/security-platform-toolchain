@@ -63,6 +63,7 @@
         "offset": {"type": "integer"},
         "anchor": {"description": "The offset that an index counts from. Without an index, the offset at first.", "type": "integer"},
         "loop": {"description": "True if a loop moves the pointer.", "type": "boolean"},
+        "exact": {"description": "True if the offset is the one of the first turn of a loop.", "type": "boolean"},
         "steps": {"$ref": "#/definitions/steps"}
       }
     },
@@ -76,37 +77,42 @@
         "function": {"$ref": "#/definitions/text"},
         "from": {"$ref": "#/definitions/place"},
         "type": {"type": "string"},
-        "type_offset": {"type": "integer"}
+        "type_offset": {"type": "integer"},
+        "next": {"description": "For a list: a loop goes on with the address that is stored at the first number of a link, counted from this one, plus the second. at is the offset before anything was added for the read or write.", "type": "object", "required": ["at", "links"], "properties": {"at": {"type": "integer"}, "links": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer"}}}}}
       }
     },
     "access": {
       "type": "object",
-      "required": ["instruction", "base", "offset", "width", "kind", "steps", "anchor", "loop", "certain"],
+      "required": ["instruction", "base", "offset", "width", "kind", "steps", "anchor", "loop", "certain", "others"],
       "properties": {
         "instruction": {"$ref": "#/definitions/address"},
         "base": {"$ref": "#/definitions/base"},
         "offset": {"type": "integer"},
         "anchor": {"description": "The offset that an index counts from. Without an index, the offset at first.", "type": "integer"},
         "loop": {"description": "True if a loop moves the pointer.", "type": "boolean"},
+        "exact": {"description": "True if the offset is the one of the first turn of a loop.", "type": "boolean"},
         "width": {"type": "integer", "minimum": 1},
         "kind": {"enum": ["read", "write"]},
         "steps": {"$ref": "#/definitions/steps"},
         "certain": {"description": "False if the pointer has more than one possible place.", "type": "boolean"},
+        "others": {"description": "True if the pointer can also have a place that is not known or not in a global.", "type": "boolean"},
         "bits": {"description": "The bits that the code uses or changes, in hex. Absent if that is all of them.", "type": "string", "pattern": "^[0-9a-f]+$"},
         "stored_value": {"type": "integer", "minimum": 0}
       }
     },
     "handed": {
       "type": "object",
-      "required": ["instruction", "base", "offset", "steps", "anchor", "loop", "certain", "use", "points_to"],
+      "required": ["instruction", "base", "offset", "steps", "anchor", "loop", "certain", "others", "use", "points_to"],
       "properties": {
         "instruction": {"$ref": "#/definitions/address"},
         "base": {"$ref": "#/definitions/base"},
         "offset": {"type": "integer"},
         "anchor": {"description": "The offset that an index counts from. Without an index, the offset at first.", "type": "integer"},
         "loop": {"description": "True if a loop moves the pointer.", "type": "boolean"},
+        "exact": {"description": "True if the offset is the one of the first turn of a loop.", "type": "boolean"},
         "steps": {"$ref": "#/definitions/steps"},
         "certain": {"type": "boolean"},
+        "others": {"description": "True if the pointer can also have a place that is not known or not in a global.", "type": "boolean"},
         "use": {"enum": ["passed", "stored", "returned"]},
         "points_to": {"$ref": "#/definitions/type_ref"},
         "callee": {"$ref": "#/definitions/text"},
@@ -119,10 +125,13 @@
       "type": "object",
       "required": ["status", "accesses", "addresses"],
       "properties": {
-        "status": {"description": "no_syntax_tree and partial: see the references of the globals too.", "enum": ["complete", "partial", "no_syntax_tree", "external"]},
+        "status": {"description": "All but complete and external: see the references of the globals too.", "enum": ["complete", "partial", "no_syntax_tree", "error", "external"]},
         "accesses": {"type": "array", "items": {"$ref": "#/definitions/access"}},
         "addresses": {"type": "array", "items": {"$ref": "#/definitions/handed"}},
-        "unknown_bases": {"description": "Reads and writes through a pointer that says nothing.", "type": "integer", "minimum": 0}
+        "unknown_bases": {"description": "Reads and writes through a pointer that says nothing.", "type": "integer", "minimum": 0},
+        "open_arguments": {"description": "Calls that pass an address that is not in a global or not known: the function, and the number of the argument.", "type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2}},
+        "open_result": {"description": "True if the function can return such an address.", "type": "boolean"},
+        "tables": {"description": "Tables of pointers that the function reads where Ghidra has no array.", "type": "array", "items": {"type": "object", "required": ["offset", "step", "values"], "properties": {"offset": {"type": "integer", "minimum": 0}, "step": {"type": "integer", "minimum": 1}, "values": {"type": "array", "items": {"type": "integer", "minimum": 0}}}}}
       }
     },
     "field": {

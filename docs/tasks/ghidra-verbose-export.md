@@ -185,8 +185,11 @@ jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .meth
 
 `possible` is true when this is one of several places that the pointer
 can have, or when the code does not show which field it is. `others` is
-true when the pointer can also have a place that is not known. In a path,
-`[*]` is an element that the code chooses.
+true when the pointer can also have a place that is not known or not in a
+global, such as a local variable or new memory. In a path, `[*]` is an
+element that the code chooses. `offset` and `width` are the bytes of the
+field that the function uses. For a chosen element they are the bytes of
+the first one that the code can mean.
 
 Some rows have no `path`. To find every use of a field, take these too:
 
@@ -205,7 +208,11 @@ jq -c 'select(.global_name == "config" and .offset <= 104 and .offset + .width >
 
 A loop that copies or clears a struct in steps of one word has a row for
 each field from its start to the end of the global. `note` says that, and
-`possible` is true, because the length is not known.
+`possible` is true, because the length is not known. A loop over one
+element of an array goes only to the end of that element.
+
+A `reference` row for an address (`addr`) with a `note` can be only a
+step on the way to another field that the function uses.
 
 For the method `type`, up to 8 globals get a row, and `could_be_count`
 says how many more fit. `struct` and `struct_offset` say what the code
@@ -216,13 +223,21 @@ uses, so you can find the rest: every global that has this type in
 or listed only as `reference`:
 
 - a call through a function pointer does not pass on what it is given
-- a pointer that was saved in allocated memory or in a local struct
+- a use through a pointer that was saved in allocated memory, in a local
+  struct or in a local array. The function that saves it has an `addr`
+  row
 - a function that timed out, or whose `memory.status` is not `complete`
 - code that Ghidra did not find
 - variables that each thread has its own copy of
 - an index with a constant that the compiler took from the address, as in
   `list[c - 'a']`, when nothing else in the function names the list. The
   row then has no `global`, and `note` says why
+
+One kind of row can name the wrong field. In `list[i - 3]` the compiler
+can take the constant from the address. If the array before `list` has
+elements of the same size, the row names that array, as the decompiled
+code of Ghidra does. `possible` is true then. This was seen in 32-bit
+programs.
 
 A pointer with more than 64 known places keeps 64 and has `others` set.
 

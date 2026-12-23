@@ -476,7 +476,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
     used = {"global", "global_fields", "function"}
     join = None
     if used <= set(data["kinds"]):
-        join = global_access.Join(":BE:" in data["program"]["language"], data["program"].get("memory_blocks"))
+        join = global_access.Join(":BE:" in data["program"]["language"], data["program"].get("memory_blocks"),
+                                  4 if ":32:" in data["program"]["language"] else 8)
     total_records = sum(part["records"] for part in data["parts"])
     checked = 0
     next_beat = time.monotonic() + beat_seconds

@@ -17,7 +17,8 @@ def main():
         for line in path.read_text(encoding="utf-8").splitlines():
             item = json.loads(line)
             if item["kind"] in ("global", "global_fields") and ({item["name"], "*"} & wanted):
-                keep = {"kind", "id", "name", "status", "address", "label", "length", "length_from", "data_type", "structs", "typed",
+                keep = {"kind", "id", "name", "status", "address", "label", "length", "length_from",
+                        "data_type", "structs", "typed",
                         "inside", "long_arrays", "rows", "references", "pointers"}
                 if item["kind"] == "global":
                     keep -= {"references"}

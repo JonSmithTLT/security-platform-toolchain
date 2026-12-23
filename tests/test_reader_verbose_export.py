@@ -56,7 +56,7 @@ FUNCTION = {
     "decompiled": {"c": "int main(void)\n{\n  return 0;\n}\n", "signature": "int main(void);", "error": None},
     "memory": {"status": "complete", "unknown_bases": 0, "addresses": [], "accesses": [
         {"instruction": "00401010", "base": {"kind": "global"}, "offset": 0x404000, "width": 4, "kind": "read",
-         "steps": [], "anchor": 0x404000, "loop": False, "certain": True}]},
+         "steps": [], "anchor": 0x404000, "loop": False, "certain": True, "others": False}]},
 }
 DATA_TYPE = {
     "format": ve.FORMAT, "kind": "data_type", "id": "data_type:/demo/point", "name": "point", "status": "complete",
