@@ -618,11 +618,13 @@ class TargetWatch:
         """Find the case where the target got stuck, and count it against the values that this case changed."""
         assert self.hangs is not None
         still_open = qa_protocol_hangs.open_connections(self._port, PROC_NET)
-        if self._mute and not self._old_ports.isdisjoint(still_open):
-            return  # it leaves connections open also when it does not hang
-        of_cases = [port for port in still_open if port not in qa_protocol_state.OWN_PORTS and port not in self._old_ports]
+        new = qa_protocol_state.OWN_PORTS.intersection(still_open)
+        old = self._old_ports.intersection(still_open) - new  # the kernel gives a port again
+        if self.checks is not None and self._mute and len(old) > len(self.checks.active()):
+            return  # more than the last round of checks: it leaves connections open also when it does not hang
+        of_cases = [port for port in still_open if port not in new and port not in old]
         # Only when the checks have no answer either. Else these are connections that the target closes late, or never.
-        own = len(still_open) - len(of_cases) if self._mute else 0
+        own = len(new) if self._mute else 0
         stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent], of_cases, own)
         if stuck is not None:
             name = next(name for index, name, _ in self._silent if index == stuck)
