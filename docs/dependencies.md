@@ -53,8 +53,8 @@ runs every Monday and by hand. It runs [`scripts/version_currency.py`](../script
   each with a reason and a review-by date, and flags any hold past that date;
 - writes the result to the job summary.
 
-Pins are read from the build input itself. The Playwright browser image has no
-pin of its own: it takes the version from the npm lock. The Notes column of the report shows such limits for each pin.
+Pins are read from the build input itself. The browser image has no
+pin for Playwright: it takes that version from the npm lock. The Notes column of the report shows such limits for each pin.
 
 A hold with `below` caps the version: the report shows the pin as held
 when only versions at or above the cap are newer. For PyPI it still reports

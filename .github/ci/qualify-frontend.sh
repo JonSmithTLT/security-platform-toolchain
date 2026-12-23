@@ -32,7 +32,8 @@ if [[ $1 == send ]]; then
         [[ $(stat -c %a "$input") == 600 ]]
     done
     pack frontend-build
-    # The build starts Chromium and Firefox once each. The receiver checks the saved UI with Chromium.
+    # The build starts Chromium and Firefox once each. The receiver starts both
+    # again and checks the saved UI with Chromium.
     docker build -t "$browser" -f "$stage/images/frontend-browser/Dockerfile.rocky8" "$stage"
     pack frontend-browser --build-version 1
     exit 0
