@@ -61,9 +61,9 @@ FAST_BYTES = 20_000_000
 READ_BYTES = 1 << 16
 END_SECONDS, AGAIN_SECONDS, LOOK_SECONDS = 10.0, 1.0, 5.0
 FILE_SECONDS, FILE_SHARE, FILE_LIMIT, CHECK_BYTES = 2.0, 50, 60.0, 64
-# A file does not say when a line was written, only between which two reads. So a start begins with some quick ones: a line
+# A file does not say when a line was written, only between which two reads. So a start begins with quick ones: a line
 # from before the first case is told from the others then.
-FIRST_READS, FIRST_FILE_SECONDS = 6, 0.5
+FIRST_SECONDS, FIRST_FILE_SECONDS, FIRST_SHARE = 20.0, 0.5, 2
 SAMPLE_SECONDS, MAX_MINIMA = 0.5, 360
 STAMP = re.compile(rb"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\.[0-9]{9}Z) ")
 
@@ -449,12 +449,12 @@ class Signals:
     def _watch_file(self) -> None:
         source = self.sources["file"]
         source["busy"] = True
-        lines, wait, read, reads = _Lines(self.plan, "file", False, self._mark), FIRST_FILE_SECONDS, False, 0
+        lines, wait, read, first = _Lines(self.plan, "file", False, self._mark), FIRST_FILE_SECONDS, False, time.monotonic()
         while True:
             asked = self._wake.wait(wait)
             self._wake.clear()
             over = self._over.is_set()
-            began, at, reads = time.monotonic(), now(), reads + 1
+            began, at = time.monotonic(), now()
             try:
                 if not self._read_file(lines, at):
                     source["gaps"].append([self._file_at, at])
@@ -466,7 +466,9 @@ class Signals:
                 if not read:
                     source["unread"] = qa_protocol_findings.plain_text(str(exc), 300)
             source["bytes"] = max(source["bytes"], self._offset)
-            wait = FIRST_FILE_SECONDS if reads < FIRST_READS else max(FILE_SECONDS, FILE_SHARE * (time.monotonic() - began))
+            took = time.monotonic() - began
+            wait = (max(FIRST_FILE_SECONDS, FIRST_SHARE * took) if began - first < FIRST_SECONDS
+                    else max(FILE_SECONDS, FILE_SHARE * took))
             if asked:
                 self._looked.set()
             if over:
