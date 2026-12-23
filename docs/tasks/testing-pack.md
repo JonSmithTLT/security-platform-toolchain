@@ -1,0 +1,168 @@
+# Load the SPT testing pack
+
+This folder brings SPT to a machine without internet: the images, the
+repository with its guides, and what you need to rebuild the build images
+there. It is a first testing build, not a release.
+
+`CONTENTS.md` lists every archive with its size. You need Rocky Linux 8 on
+x86-64 (another Linux with Docker works too), about three times the size of the
+pack as free space, and access to Docker for your own user.
+
+## Load it
+
+Work in the pack's folder.
+
+1. **Check the files.** Compare the first line that this prints with the
+   SHA-256 that you got separately from the pack:
+
+   ```bash
+   bash spt-pack.sh check
+   ```
+
+2. **Only if Docker, Python 3.12, Git, jq or make is missing:** install what is
+   missing from the pack. Skip this when your site has its own Docker packages.
+
+   ```bash
+   sudo bash spt-pack.sh host
+   sudo usermod -aG docker "$USER"   # then sign out and in again
+   ```
+
+   Docker cannot be installed next to Podman's `runc`. If dnf reports that
+   conflict, decide with your administrator which one stays.
+
+3. **Load the images and try each one.** The test runs a small job in every
+   image as you, without a network, in about two minutes.
+
+   ```bash
+   bash spt-pack.sh load
+   bash spt-pack.sh test
+   ```
+
+4. **Unpack the rest and get the repository:**
+
+   ```bash
+   bash spt-pack.sh unpack ~/spt-pack
+   git clone --branch spt-testing-pack ~/spt-pack/tools/spt.bundle ~/spt
+   ```
+
+`load native-rocky8 qa-native` loads only these two, and `test` takes names too.
+If `check` finds a damaged or missing file, copy that file again.
+
+## What to try first
+
+All paths are in `~/spt`. Each image has the tag `latest`, so the names in the
+guides work: `registry.internal/security-platform/spt-NAME:latest`. The names
+are at the end of `CONTENTS.md`.
+
+| To | Read | Image |
+|---|---|---|
+| Build and test a C or C++ project | `docs/tasks/native-build.md` | `native-rocky8` |
+| Fuzz a component | `docs/tasks/fuzz-build.md`, then `docs/tasks/qa-rocky8.md` | `native-rocky8`, `qa-native` |
+| Fuzz a network protocol | `docs/tasks/qa-rocky8.md` | `qa-protocol` |
+| Export a Ghidra program | `docs/tasks/ghidra-verbose-export.md` | `ghidra-reader` |
+| Let agents search code and programs | `docs/tasks/mcp-servers.md` | `search` |
+| Look for secrets, list packages | `images/scanners/README.md` | `scanners` |
+| Build and check a web frontend | `docs/frontend-node-toolchain.md`, `images/frontend-browser/README.md` | both frontend images |
+
+For the agent servers, one command is enough once the images are loaded:
+
+```bash
+python3.12 ~/spt/mcp-servers/setup.py --projects ~/code
+```
+
+The file jobs in `~/spt-pack/tools/file-jobs` need no image. Follow its
+`START-HERE.md`, with `~/spt-pack/tools/file-jobs-receipt.json` as the receipt.
+The check in step 1 covers that receipt.
+
+## The part that needs approval
+
+`needs-approval/` has only public vulnerability data. Antivirus programs can
+report such data, because advisories quote attack code. Nothing in it runs.
+`needs-approval/FILES.sha256` lists every file in the archive.
+
+You can leave the whole folder behind and add it later. Without it:
+
+- `run-image-scanner` (known vulnerabilities in an image) does not work. It
+  needs `grype-db`.
+- `run-osv-scanner` (known vulnerabilities in lockfiles) does not work. It
+  needs `osv`.
+- Everything else works, secret scanning and package lists included.
+
+After `unpack`, the data is in `~/spt-pack/vulnerability-data`. Import `grype-db`
+once, as `docs/tasks/vulnerability-check.md` shows, and mount `osv` at `/osv-db`.
+
+## Rebuild or extend an image without internet
+
+`~/spt-pack/rebuild` has the Rocky packages of both build images, the packages
+that projects often need (such as `openssl-devel`), the AFL++ source and the
+Python packages of the search image.
+
+**Add packages to the build image**, in your project's Dockerfile:
+
+```dockerfile
+FROM registry.internal/security-platform/spt-native-rocky8:latest
+USER 0:0
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
+    dnf -y --setopt=reposdir=/run/site-repos --setopt=install_weak_deps=False install openssl-devel && dnf clean all
+USER 1001:1001
+```
+
+```bash
+docker build --network=none --build-context site-repos="$HOME/spt-pack/rebuild/site-repos" -t my-build:1 .
+```
+
+`ls ~/spt-pack/rebuild/site-repos/packages` shows what you can install. For
+anything else, put the `.repo` files of your site's own mirror in a folder and
+give that as `site-repos`: see `docs/tasks/offline-image-maintenance.md`.
+
+**Rebuild an image from its recipe**, in `~/spt`:
+
+```bash
+in="$HOME/spt-pack/rebuild"
+spt=registry.internal/security-platform
+rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' images/c-cpp-analysis/Dockerfile.rocky8)
+offline=(--network=none --build-context site-repos="$in/site-repos" --build-context aflpp-source="$in/aflpp-source"
+         --build-context "$rocky=docker-image://$spt/spt-rockylinux:latest")
+
+docker build "${offline[@]}" -f images/c-cpp-analysis/Dockerfile.rocky8 -t "$spt/spt-native-rocky8:mine" .
+docker build "${offline[@]}" -f images/fuzzing/Dockerfile.rocky8 -t "$spt/spt-qa-native:mine" .
+docker build --network=none --build-arg BASE_IMAGE="$spt/spt-tools-base:latest" \
+    --build-context wheels="$in/search-wheels" -f images/search/Dockerfile -t "$spt/spt-search:mine" .
+```
+
+## What is not in the pack
+
+- **The inputs to rebuild the other images:** the Ghidra reader, `qa-protocol`,
+  the scanners, both frontend images and `tools-base`. Their recipes download
+  from the internet. You can still build on top of them with `FROM`, for example
+  to replace a script.
+- **Codex and Claude Code**, and any model.
+- **Your own software:** compilers other than GCC 8.5, GCC 16 and Clang, and
+  libraries that are not in `rebuild/site-repos/packages`.
+- **Newer packages.** The Rocky packages are those of the day of the pack.
+- **The retired images**, such as `protocol-fuzzing` and the Ubuntu ones.
+- **The separate deliveries for saved programs and exact Git search.** The
+  `search` image and the repository have what they do.
+
+## Make a pack
+
+On a connected Linux x86-64 machine with Docker, Python 3.11 and 3.12, from a
+clean checkout of the commit that you want to pack:
+
+```bash
+make data-fetch-grype-db
+OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz" bash data-bundles/fetch/fetch-osv-db.sh data-bundles/sources
+make testing-pack
+```
+
+It builds every image again, writes the pack to `offline-bundles/out/spt-testing-DATE-COMMIT`,
+and prints its sizes and the SHA-256 to send separately. Keep about 40 GB free. It takes about 20 minutes.
+Options go in `PACK_ARGS`:
+
+| Option | Use it to |
+|---|---|
+| `--split 650M` | Make no file larger than this, for a transfer with a size limit |
+| `--data` | Leave out the part that needs approval. Name folders to choose others |
+| `--extra-rpm NAME...` | Add Rocky packages, with what they need, for your project images |
+| `--output FOLDER` | Write the pack somewhere else |
+| `--skip-build --version NAME` | Pack again from images that have this version already |

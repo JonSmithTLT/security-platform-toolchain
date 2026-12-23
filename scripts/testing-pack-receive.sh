@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Check, load and try an SPT testing pack. START-HERE.md, next to this file, is the guide.
+# It needs Bash, coreutils, tar and gzip. "load" and "test" also need Docker. Nothing here uses a network.
+set -euo pipefail
+
+pack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+usage() {
+    cat <<'TEXT'
+Usage: ./spt-pack.sh COMMAND
+  check                Compare every file that is here with SHA256SUMS
+  host                 As root: install Docker, Python, Git, jq and make where they are missing
+  unpack FOLDER        Unpack the tools, the rebuild inputs and the vulnerability data into a new folder
+  load [NAME...]       Load all images that are here, or only these, and compare them with the sender's
+  test [NAME...]       Run a small job in each loaded image, without a network
+TEXT
+}
+
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+# The files of one archive, in order: one .tar.gz, or its .part-NNN files. Nothing when the archive is not here.
+files_of() {
+    local file
+    for file in "$pack/$1.tar.gz" "$pack/$1.tar.gz.part-"*; do
+        if [[ -f $file ]]; then printf '%s\n' "$file"; fi
+    done
+}
+
+stream() {
+    local files
+    mapfile -t files < <(files_of "$1")
+    cat -- "${files[@]}"
+}
+
+# An archive can stay behind as a whole. One that is here in part is an error.
+check() {
+    local sum file archive problems=0
+    local -A here=() missing=()
+    [[ -f $pack/SHA256SUMS ]] || fail "SHA256SUMS is missing."
+    printf 'SHA-256 of SHA256SUMS, to compare with the one that the sender gave you:\n  %s\n' \
+        "$(sha256sum < "$pack/SHA256SUMS" | cut -d' ' -f1)"
+    while read -r sum file; do
+        [[ $sum =~ ^[0-9a-f]{64}$ && $file != /* && $file != *..* ]] || fail "SHA256SUMS has a line that is not valid."
+        archive=${file%%.tar.gz*}
+        if [[ ! -f $pack/$file ]]; then
+            if [[ $file == *.tar.gz* ]]; then
+                missing[$archive]+=" $file"
+            else
+                echo "MISSING  $file"
+                problems=1
+            fi
+        elif [[ $(sha256sum < "$pack/$file") == "$sum  -" ]]; then
+            echo "ok       $file"
+            here[$archive]=1
+        else
+            echo "DAMAGED  $file"
+            problems=1
+        fi
+    done < "$pack/SHA256SUMS"
+    for archive in "${!missing[@]}"; do
+        if [[ ${here[$archive]:-} ]]; then
+            echo "MISSING ${missing[$archive]}"
+            problems=1
+        else
+            echo "not here $archive"
+        fi
+    done
+    [[ $problems == 0 ]] || fail "Copy the files above again."
+    echo "Every file that is here is intact."
+}
+
+host() {
+    [[ $(id -u) == 0 ]] || fail "Run this as root: sudo ./spt-pack.sh host"
+    # shellcheck disable=SC1091
+    [[ $(. /etc/os-release && echo "$PLATFORM_ID") == platform:el8 ]] || fail "These packages are for Rocky Linux 8."
+    [[ $(files_of other/host-setup) ]] || fail "other/host-setup is not here."
+    local work wanted=()
+    command -v python3.12 > /dev/null || wanted+=(python3.12 python3.12-pip)
+    command -v python3.11 > /dev/null || wanted+=(python3.11)
+    command -v make > /dev/null || wanted+=(make)
+    command -v git > /dev/null || wanted+=(git-core)
+    command -v jq > /dev/null || wanted+=(jq)
+    command -v docker > /dev/null ||
+        wanted+=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
+    if [[ ${#wanted[@]} == 0 ]]; then echo "Nothing is missing."; return; fi
+    work=$(mktemp -d)
+    # shellcheck disable=SC2064  # The path is known now and gone later.
+    trap "rm -rf -- '$work'" EXIT
+    stream other/host-setup | tar -xz -C "$work"
+    mkdir "$work/repos"
+    printf '[spt-pack]\nname=SPT testing pack\nbaseurl=file://%s\ngpgcheck=1\ngpgkey=%s file://%s\n' \
+        "$work/host-setup/packages" file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rockyofficial "$work/host-setup/docker.asc" \
+        > "$work/repos/spt.repo"
+    dnf -y --setopt=reposdir="$work/repos" --setopt=cachedir="$work/cache" --setopt=install_weak_deps=False \
+        install "${wanted[@]}"
+    if [[ " ${wanted[*]} " == *" docker-ce "* && -d /run/systemd/system ]]; then systemctl enable --now docker; fi
+    echo "Installed: ${wanted[*]}"
+    echo "To use Docker without sudo: usermod -aG docker YOUR-NAME, then sign in again. That gives root rights."
+}
+
+unpack() {
+    local folder=${1:-} archive
+    [[ $folder ]] || fail "Give a new folder, for example ~/spt-pack."
+    [[ ! -e $folder ]] || fail "$folder exists already."
+    mkdir -p -- "$folder"
+    for archive in other/tools other/rebuild needs-approval/vulnerability-data; do
+        if [[ $(files_of "$archive") ]]; then
+            stream "$archive" | tar -xz --no-same-owner -C "$folder"
+            echo "Unpacked $folder/${archive##*/}"
+        else
+            echo "Not here: $archive"
+        fi
+    done
+}
+
+row() {
+    awk -F'\t' -v name="$1" '$1 == name { print $2, $3; found = 1 } END { exit !found }' "$pack/images.tsv" ||
+        fail "There is no image $1. CONTENTS.md lists them."
+}
+
+need_docker() {
+    docker info > /dev/null 2>&1 || fail "Docker does not answer. Start it, or ask for access to it."
+}
+
+load() {
+    local names=("$@") all=0 name tag layers actual loaded=0
+    need_docker
+    if [[ $# == 0 ]]; then
+        all=1
+        mapfile -t names < <(cut -f1 "$pack/images.tsv")
+    fi
+    for name in "${names[@]}"; do
+        read -r tag layers <<< "$(row "$name")"
+        [[ $tag ]] || exit 1
+        if [[ ! $(files_of "images/$name") ]]; then
+            [[ $all == 1 ]] || fail "images/$name is not here."
+            echo "Not here: images/$name"
+            continue
+        fi
+        echo "Loading $name"
+        stream "images/$name" | docker image load --quiet > /dev/null
+        actual=$(docker image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$tag" |
+            sed '/^$/d' | sha256sum | cut -d' ' -f1)
+        [[ $actual == "$layers" ]] || fail "$tag is not the image that the sender packed."
+        echo "ok       $tag"
+        loaded=$((loaded + 1))
+    done
+    [[ $loaded -gt 0 ]] || fail "No image is here."
+}
+
+# Each test runs as you, without a network, and in a read-only container.
+try() {
+    local tag=$1
+    shift
+    docker run --rm --pull=never --network=none --read-only --user "$(id -u):$(id -g)" --cap-drop=ALL \
+        --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g "${mounts[@]}" "$tag" "$@"
+}
+
+test_image() {
+    local name=$1 tag=$2 work=$3 mounts=()
+    mkdir -p "$work/in" "$work/out"
+    case $name in
+        native-rocky8)
+            printf '#include <stdio.h>\nint main(void) { puts("built"); return 0; }\n' > "$work/in/hello.c"
+            mounts=(-v "$work/in:$work/in:z" -w "$work/in")
+            try "$tag" build -- bash -c 'gcc hello.c -o gcc8 && /opt/rh/gcc-toolset-16/root/usr/bin/gcc hello.c -o gcc16 &&
+                /opt/spt/afl/gcc8/bin/afl-gcc-fast hello.c -o fuzz && ./gcc8 && ./gcc16 && ./fuzz'
+            ;;
+        qa-native)
+            mkdir "$work/in/seeds"
+            printf 'seed' > "$work/in/seeds/one"
+            mounts=(-v "$work/in:/workspace:ro,z" -v "$work/out:/artifacts:z" -e JOB_ID=pack-test)
+            try "$tag" fuzz --engine afl --build-source /opt/spt/examples/qa/native/afl_target.c \
+                --corpus /workspace/seeds --timeout 10
+            ;;
+        qa-protocol)
+            mounts=(-v "$work/in:/workspace:ro,z" -v "$work/out:/artifacts:z" -e JOB_ID=pack-test)
+            try "$tag" run --builtin-benign --max-cases 20 --timeout 60
+            ;;
+        ghidra-reader) try "$tag" doctor ;;
+        search)
+            try "$tag" python3 -E -s -B -c 'import commands.source_http, commands.search_http; print("The servers can start.")'
+            ;;
+        scanners)
+            echo 'nothing secret' > "$work/in/file.txt"
+            mounts=(-v "$work/in:/workspace:ro,z" -v "$work/out:/artifacts:z")
+            try "$tag" run-secrets
+            ;;
+        frontend-node-toolchain) try "$tag" node -e 'console.log("Node " + process.version)' ;;
+        frontend-browser)
+            try "$tag" bash -c 'export HOME=/tmp; set -- /ms-playwright/chromium-*/chrome-linux*/chrome
+                "$1" --headless --no-sandbox --disable-gpu --dump-dom "data:text/html,<p>drawn</p>" | grep drawn &&
+                /ms-playwright/firefox-*/firefox/firefox --version'
+            ;;
+        tools-base | rockylinux) try "$tag" bash -c '. /etc/os-release && echo "$PRETTY_NAME"' ;;
+        *) echo "There is no test for $name." >&2; return 1 ;;
+    esac
+}
+
+run_tests() {
+    local names=("$@") name tag layers work failed=()
+    need_docker
+    [[ $(id -u) != 0 ]] || fail "Run the tests as yourself, not as root."
+    if [[ $# == 0 ]]; then mapfile -t names < <(cut -f1 "$pack/images.tsv"); fi
+    work=$(mktemp -d "$HOME/spt-pack-test.XXXXXX")
+    for name in "${names[@]}"; do
+        read -r tag layers <<< "$(row "$name")"
+        [[ $tag ]] || exit 1
+        if ! docker image inspect "$tag" > /dev/null 2>&1; then
+            [[ $# == 0 ]] || fail "$tag is not loaded."
+            echo "not loaded  $name"
+            continue
+        fi
+        if (test_image "$name" "$tag" "$work/$name") > "$work/$name.log" 2>&1; then
+            echo "ok          $name"
+        else
+            echo "FAILED      $name, see $work/$name.log"
+            failed+=("$name")
+        fi
+    done
+    [[ ${#failed[@]} == 0 ]] || fail "These images did not work: ${failed[*]}"
+    rm -rf -- "$work"
+}
+
+command=${1:-}
+[[ $# == 0 ]] || shift
+case $command in
+    check) check ;;
+    host) host ;;
+    unpack) unpack "$@" ;;
+    load) load "$@" ;;
+    test) run_tests "$@" ;;
+    *) usage; [[ $command == -h || $command == --help || $command == help ]] || exit 2 ;;
+esac

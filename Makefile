@@ -39,6 +39,7 @@ DOCKER_BUILD = $(if $(filter 1,$(REGISTRY_CACHE)),docker buildx build --load $(O
 
 ## ── Bundle paths ────────────────────────────────────────────────────────────
 BUNDLE_DIR          ?= offline-bundles/out
+PACK_ARGS           ?=
 RESTORE_DIR         ?= artifacts/release-restore/$(TAG)
 RESTORED_DATA_DIR   ?= $(RESTORE_DIR)/spt-data
 SKIP_DOCKER_LOAD    ?= 0
@@ -121,7 +122,7 @@ ALLOW_EGRESS_AUDIT_FINDINGS ?= 0
 	vulnerability-enrichments \
 	pipeline-validate pipeline-dry-run pipeline-run-sample pipeline-smoke pipeline-playbooks-validate \
 	platform-handoff-bundle \
-    bundle bundle-save load-bundle image-list pull-bundle image-bundle-cache-store image-bundle-cache-restore image-bundle-cache-info push push-registry \
+    bundle bundle-save testing-pack load-bundle image-list pull-bundle image-bundle-cache-store image-bundle-cache-restore image-bundle-cache-info push push-registry \
     image-sizes tool-versions-declared tool-versions-installed tool-drift-check backlog-status license-inventory cve-index cve-index-cache-store cve-index-cache-restore cve-index-cache-info \
     artifact-cache-list artifact-cache-size artifact-cache-verify artifact-cache-prune \
     clean clean-bundles clean-artifacts clean-data-sources clean-all-generated \
@@ -544,6 +545,9 @@ bundle-save: ## Save all images to a bundle tar + SHA256
 	@echo "==> Generating SHA-256 checksum"
 	@sha256sum $(BUNDLE_TAR) > $(BUNDLE_TAR).sha256
 	@cat $(BUNDLE_TAR).sha256
+
+testing-pack: ## Pack the current images, tools and rebuild inputs for a machine without internet (options in PACK_ARGS)
+	@python3.12 -I -B scripts/testing_pack.py $(PACK_ARGS)
 
 image-bundle-cache-store: ## Store image bundle artifacts in the content-addressed cache
 	@SPT_ARTIFACT_CACHE="$(SPT_ARTIFACT_CACHE)" TAG="$(TAG)" BUNDLE_DIR="$(BUNDLE_DIR)" BUNDLE_TAR="$(BUNDLE_TAR)" BUNDLE_MANIFEST="$(BUNDLE_MANIFEST)" bash scripts/cache-image-bundle.sh store

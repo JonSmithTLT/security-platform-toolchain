@@ -1,0 +1,71 @@
+name: Testing pack
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: Keep the pack for 5 days, for everyone who can read this repository
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/testing-pack.yml
+      - .github/ci/qualify-testing-pack.sh
+      - docs/tasks/testing-pack.md
+      - scripts/testing-pack-receive.sh
+      - scripts/testing_pack.py
+
+permissions: {}
+
+concurrency:
+  group: testing-pack-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    name: Pack, and install without a network
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The pack carries the history.
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # The Ghidra reader needs 3.11, for the wheels in the image.
+          python-version: |
+            3.11
+            3.12
+      - name: Make room for two sets of images
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/share/swift
+          df -h /
+      - name: Fetch the vulnerability data
+        run: |
+          make data-fetch-grype-db
+          OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz" bash data-bundles/fetch/fetch-osv-db.sh data-bundles/sources
+      - name: Build and pack
+        env:
+          PACK_ARGS: --output ${{ runner.temp }}/pack
+        run: |
+          make testing-pack
+          cat "$RUNNER_TEMP"/pack/spt-testing-*/CONTENTS.md >> "$GITHUB_STEP_SUMMARY"
+          printf '\nSHA-256 of SHA256SUMS: `%s`\n' \
+            "$(sha256sum < "$(echo "$RUNNER_TEMP"/pack/spt-testing-*/SHA256SUMS)" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+          docker system prune --all --force > /dev/null
+          df -h /
+      - name: Install it on a clean Rocky 8 machine without a network
+        run: bash .github/ci/qualify-testing-pack.sh "$RUNNER_TEMP"/pack/spt-testing-*
+      - name: Keep the pack
+        if: inputs.keep
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spt-testing-pack
+          path: ${{ runner.temp }}/pack
+          # The archives are compressed already.
+          compression-level: 0
+          retention-days: 5

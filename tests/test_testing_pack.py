@@ -1,0 +1,97 @@
+import hashlib
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from scripts import testing_pack  # noqa: E402
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the pack is made and read on Linux")
+
+
+def receive(pack, *arguments):
+    return subprocess.run(["bash", str(pack / "spt-pack.sh"), *map(str, arguments)], capture_output=True, text=True,
+                          timeout=60)
+
+
+@pytest.fixture
+def pack(tmp_path):
+    """A small pack with one split archive and one whole one, made with the sender's own functions."""
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    (folder / "spt-pack.sh").write_bytes((ROOT / testing_pack.RECEIVER).read_bytes())
+    (folder / "START-HERE.md").write_text("guide\n")
+    for name, content in (("tools", os.urandom(5000)), ("vulnerability-data", b"small")):
+        source = tmp_path / name
+        source.mkdir()
+        (source / "file").write_bytes(content)
+        target = testing_pack.DATA if name == "vulnerability-data" else f"other/{name}"
+        testing_pack.save_folder(source, folder / f"{target}.tar.gz", 2000)
+    testing_pack.checksums(folder)
+    return folder
+
+
+def test_an_intact_pack_passes_and_unpacks_to_the_same_bytes(pack, tmp_path):
+    assert len(list(pack.glob("other/tools.tar.gz.part-*"))) >= 3
+    assert (pack / f"{testing_pack.DATA}.tar.gz").is_file()
+    checked = receive(pack, "check")
+    assert checked.returncode == 0, checked.stderr
+    assert hashlib.sha256((pack / "SHA256SUMS").read_bytes()).hexdigest() in checked.stdout
+    target = tmp_path / "new"
+    assert receive(pack, "unpack", target).returncode == 0
+    assert (target / "tools/file").read_bytes() == (tmp_path / "tools/file").read_bytes()
+    again = receive(pack, "unpack", target)
+    assert again.returncode == 1 and "exists already" in again.stderr
+
+
+def test_an_archive_can_stay_behind(pack, tmp_path):
+    (pack / f"{testing_pack.DATA}.tar.gz").unlink()
+    checked = receive(pack, "check")
+    assert checked.returncode == 0 and f"not here {testing_pack.DATA}" in checked.stdout
+    unpacked = receive(pack, "unpack", tmp_path / "new")
+    assert unpacked.returncode == 0 and f"Not here: {testing_pack.DATA}" in unpacked.stdout
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda pack: (pack / "other/tools.tar.gz.part-001").unlink(), "MISSING  other/tools.tar.gz.part-001"),
+    (lambda pack: (pack / "START-HERE.md").unlink(), "MISSING  START-HERE.md"),
+    (lambda pack: (pack / "other/tools.tar.gz.part-000").write_bytes(b"x"), "DAMAGED  other/tools.tar.gz.part-000"),
+])
+def test_a_pack_that_is_not_complete_fails(pack, change, message):
+    change(pack)
+    checked = receive(pack, "check")
+    assert checked.returncode == 1 and message in checked.stdout, checked.stdout
+
+
+def test_checksums_cannot_name_files_outside_the_pack(pack):
+    with open(pack / "SHA256SUMS", "a", encoding="utf-8") as stream:
+        stream.write("0" * 64 + "  ../outside\n")
+    checked = receive(pack, "check")
+    assert checked.returncode == 1 and "not valid" in checked.stderr
+
+
+def test_a_failed_command_leaves_no_archive_that_looks_whole(tmp_path):
+    with pytest.raises(testing_pack.Problem):
+        testing_pack.save(["false"], tmp_path / "images/one.tar.gz", 1000)
+
+
+@pytest.mark.parametrize("text, value", [("5", 5), ("650M", 650 << 20), ("2G", 2 << 30)])
+def test_sizes(text, value):
+    assert testing_pack.bytes_of(text) == value
+
+
+def test_every_image_has_a_recipe_and_a_test():
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    receiver = (ROOT / testing_pack.RECEIVER).read_text(encoding="utf-8")
+    for name, (how, _) in testing_pack.IMAGES.items():
+        if how.startswith("make "):
+            assert f"\n{how.removeprefix('make ')}: " in makefile
+            assert f"$(REGISTRY)/spt-{name}:$(TAG)" in makefile or f"$({'FRONTEND_NODE_IMAGE'})" in makefile
+        elif how.startswith("images/"):
+            assert (ROOT / how).is_file()
+        assert f" {name})" in receiver or f" {name} |" in receiver or f"| {name})" in receiver
