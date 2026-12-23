@@ -1,7 +1,7 @@
 # Using file jobs alongside the image pipelines
 
 The YAML examples run images. File jobs take ordinary paths and run
-locally. They replace three pipelines whose images are retired. Pick the required tasks in the
+locally. They replace three of the four pipelines whose images are retired. Pick the required tasks in the
 [offline file guide](../../docs/tasks/file-jobs.md), complete the
 return checks, then use the verified `jobs` array. For a trusted source
 checkout use `jobs=(python3.11 -I -B "$PWD/scripts/file_jobs.py")`
@@ -11,6 +11,7 @@ from the repository root with the reporting wheels installed.
 |---|---|---|
 | `dependency-triage.yaml`, removed | [Lookup, validate and inventory](../../docs/tasks/file-candidate-data.md#validate-a-handoff) | Input identity, approved index and date, candidate rows, manifest and inventory digest. |
 | `release-validation.yaml` and `release-evidence-review.yaml`, removed | [Review an evidence directory](#review-an-evidence-directory) with `report-directory`, and `file-inventory` for transfers | Selected schemas, skipped JSON, integrity evidence and separately retained approval. |
+| `fuzz-crash-replay.yaml`, removed | None. [qa-native-rocky8.yaml](qa-native-rocky8.yaml) runs the [`qa-native` image](../../docs/tasks/qa-rocky8.md) instead | Campaign, triage, replay and corpus results, each with its job report. |
 | [Export to search](re-export-rag.yaml) | `file-inventory` for the initial inventory, then `documents` for text | Relative paths, file lengths, hashes and optional identification. The pipeline runs only the Ghidra export. |
 
 The removed pipelines set `TARGET_DIR` for their validation step. The
