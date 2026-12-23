@@ -472,7 +472,7 @@ What changes for `ghidra-exporter`:
 - A file over 128 MiB is refused unless you give `--max-file-mib`, up to 1024.
 - `--script-dir` must hold the script. To run one of Ghidra's own scripts,
   copy it there first.
-- A failed run exits 1. A script that fails is the exception: see below.
+- A failed run exits 1, also when only your script fails.
 - Results are directly in the output folder, not in
   `results/ghidra-exporter/`. Ghidra's log is `raw/analyzeHeadless.log`.
 
@@ -506,11 +506,10 @@ docker run --rm --pull=never --network=none --read-only --user "$(id -u):$(id -g
     -v "$PWD/sample:/sample:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/out:/artifacts" \
     "$image" run-script /sample/program --output /artifacts \
     --script-dir /scripts --post-script ListFns.java --script-arg /artifacts/functions.txt
-grep 'SCRIPT ERROR' out/raw/analyzeHeadless.log
 ```
 
-**Check the log.** Ghidra ends normally when a script fails, so `run-script`
-exits 0 and reports success. The `grep` must print nothing.
+**A script that fails ends the command with exit status 1.** The reason is
+in `out/raw/analyzeHeadless.log`, after `SCRIPT ERROR`.
 
 `run-script` copies only the named script. It cannot use a second class file
 from your folder, run a script before the analysis, run several scripts, or

@@ -1,0 +1,568 @@
+"""Keyword search over full Ghidra exports: the index, its jobs and the command."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from commands import program_search, search_index, search_jobs  # noqa: E402
+from scripts.export_sample import STATION, export, function, text  # noqa: E402
+
+@pytest.fixture
+def index(tmp_path):
+    path = tmp_path / "data/index.sqlite"
+    path.parent.mkdir()
+    search_index.add(path, export(tmp_path / "exports/station"))
+    return path
+
+
+def names(index, query, **options):
+    return [hit["name"] for hit in search_index.search(index, query, **options)["hits"]]
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("readSensorValue", ["readSensorValue", "station_report"]),
+    ("sensor value", ["readSensorValue", "station_report"]),       # The parts of a camelCase name.
+    ("STATION_REPORT", ["station_report"]),
+    ("ensorVal", ["readSensorValue"]),                              # A part of a name.
+    ('"sensor lost"', ["station_report", "s_sensor"]),
+    ('"lost sensor"', []),
+    ("0x1f40", ["readSensorValue"]), ("8000", ["readSensorValue"]), ("0x00001F40u", ["readSensorValue"]),
+    ("-1", ["FUN_00101200"]), ("4294967295", ["FUN_00101200"]),
+    ("millivolts", ["Station"]), ("calibration offset", ["Station"]),
+    ("00101100", ["station_report"]), ("0x101100", ["station_report"]),
+    ("0x101120", ["station_report"]),                               # An address inside the function.
+    ("probe", ["station_report"]), ("calib*", ["Station"]), ("calib", []),
+    ("adc -> channel", ["readSensorValue"]),
+    ("printf zebra", ["station_report"]),
+])
+def test_each_kind_of_question_finds_its_records(index, query, expected):
+    found = names(index, query)
+    assert sorted(found) == sorted(expected) and found[:1] == expected[:1]
+
+
+def test_a_reply_says_when_no_record_has_every_word(index):
+    assert search_index.search(index, "printf")["matched"] == "all_words"
+    assert search_index.search(index, "printf zebra")["matched"] == "any_word"
+
+
+def test_kind_field_and_program_narrow_a_search(index, tmp_path):
+    assert names(index, "sensor", kind="string") == ["s_sensor"]
+    assert names(index, "printf", field="name") == [] and names(index, "printf", field="code") == ["station_report"]
+    search_index.add(index, export(tmp_path / "exports/new", [function("readSensorValue", "00200000")], sha="b" * 64))
+    assert names(index, "readSensorValue", program="station@bbbb") == ["readSensorValue"]
+    with pytest.raises(search_index.Problem, match="PROGRAM_AMBIGUOUS") as caught:
+        search_index.search(index, "sensor", program="station")
+    assert caught.value.details == {"choices": ["station@" + "a" * 12, "station@" + "b" * 12]}
+    with pytest.raises(search_index.Problem, match="PROGRAM_UNKNOWN"):
+        search_index.search(index, "sensor", program="other")
+
+
+def test_an_excerpt_shows_the_line_and_its_number(index):
+    hit, = search_index.search(index, "printf")["hits"]
+    assert hit["excerpts"] == [{"field": "code", "text": 'printf("sensor lost");', "line": 4}]
+    hit, = search_index.search(index, "0x1f40")["hits"]
+    assert {"field": "number", "text": "8000 (0x1f40)"} in hit["excerpts"]
+    assert (hit["program"], hit["revision"], hit["address"], hit["kind"]) == ("station@" + "a" * 12, None, "00101000", "function")
+
+
+def test_evidence_is_the_whole_record_with_its_source(index):
+    hit = search_index.search(index, "station_report")["hits"][0]
+    reply = search_index.evidence(index, hit["evidence"])
+    assert reply["source"]["sha256"] == "a" * 64 and reply["omitted"] == {}
+    assert reply["record"]["strings"] == STATION[1]["strings"] and "  int v = readSensorValue(3);" in reply["record"]["decompiled.c"]
+    with pytest.raises(search_index.Problem, match="FIELD_UNKNOWN"):
+        search_index.evidence(index, hit["evidence"], field="nothing")
+    with pytest.raises(search_index.Problem, match="EVIDENCE_UNKNOWN"):
+        search_index.evidence(index, hit["evidence"][:-16] + "0" * 16)
+
+
+def test_long_fields_are_named_and_read_in_parts(tmp_path):
+    index = tmp_path / "index.sqlite"
+    code = [f"  step({number});" for number in range(9_000)]
+    rows = [{"address": f"{number:08x}", "bytes": "90", "text": "NOP"} for number in range(3_000)]
+    search_index.add(index, export(tmp_path / "e", [function("long_one", "00100000", "\n".join(code), disassembly=rows)]))
+    reference = search_index.search(index, "long_one")["hits"][0]["evidence"]
+    reply = search_index.evidence(index, reference)
+    assert reply["omitted"].keys() == {"decompiled.c", "disassembly"} and len(json.dumps(reply)) < 1.2 * search_index.PAGE_CHARS
+    for field, whole in (("decompiled.c", code), ("disassembly", rows)):
+        parts, offset = [], 0
+        while offset is not None:
+            page = search_index.evidence(index, reference, field=field, offset=offset)
+            assert len(json.dumps(page)) < 1.2 * search_index.PAGE_CHARS
+            parts += page["record"][field]
+            offset = page["next_offset"]
+        assert parts == whole
+
+
+def test_pages_have_every_hit_once(tmp_path):
+    index = tmp_path / "index.sqlite"
+    rows = [function(f"motor_{number}", f"{0x100000 + number * 64:08x}") for number in range(70)]
+    rows += [function(f"other_{number}", f"{0x200000 + number * 64:08x}", "  motor(1);") for number in range(40)]
+    search_index.add(index, export(tmp_path / "e", rows))
+    found, cursor = [], None
+    while True:
+        page = search_index.search(index, "motor", limit=7, cursor=cursor)
+        found += [hit["name"] for hit in page["hits"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert len(found) == 110 and len(set(found)) == 110 and all(name.startswith("motor") for name in found[:70])
+    first = search_index.search(index, "motor", limit=7)["next_cursor"]
+    search_index.add(index, export(tmp_path / "f", rows[:1], sha="c" * 64))
+    with pytest.raises(search_index.Problem, match="INDEX_CHANGED"):
+        search_index.search(index, "motor", limit=7, cursor=first)
+
+
+def test_later_pages_go_on_in_the_same_way(tmp_path):
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "e", [
+        function(f"f_{number}", f"{0x100000 + number * 64:08x}", "  alpha();" if number % 2 else "") for number in range(30)]))
+    first = search_index.search(index, "alpha zebra", limit=10)
+    second = search_index.search(index, "alpha zebra", limit=10, cursor=first["next_cursor"])
+    assert (first["matched"], second["matched"], len(second["hits"]), second["next_cursor"]) == ("any_word", "any_word", 5, None)
+
+
+def test_a_cut_list_of_names_is_said(tmp_path, monkeypatch):
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "e", [function(f"xmotor{n}", f"{0x100000 + n * 64:08x}") for n in range(12)]))
+    assert search_index.search(index, "moto")["incomplete"] is False
+    monkeypatch.setattr(search_index, "MAX_NAMES", 5)
+    assert search_index.search(index, "moto")["incomplete"] is True and len(names(index, "moto")) == 5
+
+
+def test_camel_case_parts_and_long_runs_of_letters(tmp_path):
+    index = tmp_path / "index.sqlite"
+    rows = [function(name, f"{0x100000 + n * 64:08x}") for n, name in enumerate(
+        ["Timer3Handler", "uartRx1Buffer", "readADC2Value", "HTTPServerInit"])]
+    rows.append(text("a" * 300_000 + " needle", "00200000"))
+    begin = time.monotonic()
+    search_index.add(index, export(tmp_path / "e", rows))
+    for query, name in (("timer handler", "Timer3Handler"), ("rx buffer", "uartRx1Buffer"), ("rx1 buffer", "uartRx1Buffer"),
+                        ("adc value", "readADC2Value"), ("http server", "HTTPServerInit")):
+        reply = search_index.search(index, query)
+        assert ([hit["name"] for hit in reply["hits"]], reply["matched"]) == ([name], "all_words"), query
+    assert len(names(index, "needle")) == 1 and time.monotonic() - begin < 5
+
+
+def test_text_that_is_not_unicode_can_be_found_and_opened(tmp_path):
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "e", [text("broken \ud800 half", "00200000")]))
+    assert search_index.load(b'{"a": "\xed\xa0\x80"}') == {"a": "\\ud800"} and search_index.load('{"a": "\ud55c"}'.encode()) == {"a": "\ud55c"}
+    hit, = search_index.search(index, "broken half")["hits"]
+    reply = search_index.evidence(index, hit["evidence"])
+    assert reply["record"]["value"] == "broken \\ud800 half" and json.dumps(reply, ensure_ascii=False).encode("utf-8")
+
+
+def test_a_long_object_is_read_in_parts(tmp_path):
+    index = tmp_path / "index.sqlite"
+    listing = [{"address": f"{n:08x}", "type": "EOL", "text": "note " * 20} for n in range(2_000)]
+    search_index.add(index, export(tmp_path / "e", [
+        function("noted", "00100000", comments={"function": "short", "repeatable": None, "listing": listing})]))
+    reply = search_index.evidence(index, search_index.search(index, "noted")["hits"][0]["evidence"])
+    assert reply["record"]["comments.function"] == "short" and reply["omitted"].keys() == {"comments.listing"}
+
+
+@pytest.mark.parametrize("query, options, code", [
+    ("", {}, "INVALID_QUERY"), ("-> _ *", {}, "INVALID_QUERY"), ("a " * 17, {}, "INVALID_QUERY"), ("x" * 501, {}, "INVALID_QUERY"),
+    ("a\0b", {}, "INVALID_QUERY"), (None, {}, "INVALID_QUERY"),
+    ("a", {"limit": 0}, "INVALID_ARGUMENTS"), ("a", {"limit": 51}, "INVALID_ARGUMENTS"), ("a", {"limit": True}, "INVALID_ARGUMENTS"),
+    ("a", {"kind": "x"}, "INVALID_ARGUMENTS"), ("a", {"field": "name} : x"}, "INVALID_ARGUMENTS"),
+    ("a", {"cursor": "x"}, "INVALID_CURSOR"), ("a", {"cursor": "2-all-99999"}, "INVALID_CURSOR"), ("\ud800", {}, "INVALID_QUERY"),
+])
+def test_wrong_questions_get_a_code(index, query, options, code):
+    with pytest.raises(search_index.Problem, match=code):
+        search_index.search(index, query, **options)
+
+
+@pytest.mark.parametrize("query", ["a\"b", "AND OR NOT", "NEAR(a b)", "name:x", "{name}", "a^b", "'); DROP TABLE record;--",
+                                   "é", "日本語", "0x", "0xffffffffffffffffff", "9" * 40])
+def test_signs_of_the_query_language_are_only_text(index, query):
+    search_index.search(index, query)
+    assert names(index, "station_report")
+
+
+def snapshot(index):
+    with sqlite3.connect(index) as db:
+        words = db.execute("SELECT rowid FROM words WHERE words MATCH 'int OR sensor OR undefined OR a*' ORDER BY rowid").fetchall()
+        return (db.execute("SELECT p.name, kind, key, digest FROM record JOIN program p ON p.id = program ORDER BY 1, 2, 3").fetchall(),
+                len(words), db.execute("SELECT count(*) FROM span").fetchone())
+
+
+def test_a_new_revision_changes_only_what_differs(tmp_path):
+    index, other = tmp_path / "index.sqlite", tmp_path / "other.sqlite"
+    search_index.add(index, export(tmp_path / "e", revision=3))
+    again = [function("readTemperature", "00101000", "  return adc[channel];"), *STATION[1:3], STATION[4], function("added_one", "00103000")]
+    reply = search_index.add(index, export(tmp_path / "f", again, revision=4))
+    assert {key: reply[key] for key in ("program", "revision", "state", "added", "updated", "kept", "removed")} == {
+        "program": "lab/Weather/v1/station", "revision": 4, "state": "updated", "added": 1, "updated": 1, "kept": 3, "removed": 1}
+    assert names(index, "0x1f40") == [] and names(index, "millivolts") == [] and names(index, "readTemperature") == ["readTemperature"]
+    # The result is the same as that of an index made from the new revision alone.
+    search_index.add(other, tmp_path / "f")
+    assert snapshot(index) == snapshot(other)
+    # The check itself is wrong for this kind of table in older versions, such as that of Rocky 8.
+    if sqlite3.sqlite_version_info >= (3, 45):
+        with sqlite3.connect(index) as db:
+            db.execute("INSERT INTO words (words) VALUES ('integrity-check')")
+    with pytest.raises(search_index.Problem, match="EXPORT_OLDER"):
+        search_index.add(index, tmp_path / "e")
+    assert search_index.add(index, tmp_path / "f")["state"] == "unchanged"
+
+
+def test_another_build_is_another_program(index, tmp_path):
+    search_index.add(index, export(tmp_path / "exports/new", sha="b" * 64))
+    assert [row["program"] for row in search_index.programs(index)] == ["station@" + "a" * 12, "station@" + "b" * 12]
+    search_index.remove(index, "station@" + "a" * 12)
+    assert {hit["program"] for hit in search_index.search(index, "sensor")["hits"]} == {"station@" + "b" * 12}
+
+
+def damage(folder, how):
+    manifest, part = folder / "manifest.json", folder / "records/function-00001.jsonl"
+    data = json.loads(manifest.read_text())
+    if how == "part":
+        part.write_bytes(part.read_bytes().replace(b"printf", b"sprint"))
+    elif how == "short":
+        part.write_bytes(b"".join(part.read_bytes().splitlines(keepends=True)[:-1]))
+    elif how == "missing":
+        part.unlink()
+    elif how == "format":
+        manifest.write_text(json.dumps(dict(data, format="other/1")))
+    elif how == "path":
+        data["parts"][0]["path"] = "../../secret"
+        manifest.write_text(json.dumps(data))
+    elif how == "json":
+        manifest.write_text("{")
+    elif how == "record":
+        line = b'{"format": "spt.ghidra-verbose/1-draft", "kind": "function", "id": "x", "name": "x", "status": "complete"}\n'
+        part.write_bytes(line)
+        data["parts"][-1].update(sha256=hashlib.sha256(line).hexdigest(), records=1)
+        manifest.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("how", ["part", "short", "missing", "format", "path", "json", "record"])
+def test_a_wrong_export_changes_nothing(index, tmp_path, how):
+    before = snapshot(index)
+    bad = export(tmp_path / "bad", [*STATION, function("extra", "00105000")], created="2026-02-02T00:00:00Z")
+    damage(bad, how)
+    with pytest.raises(search_index.Problem, match="EXPORT_INVALID"):
+        search_index.add(index, bad)
+    assert snapshot(index) == before
+
+
+def test_items_that_ghidra_did_not_finish_are_counted_and_keep_their_name(tmp_path):
+    index = tmp_path / "index.sqlite"
+    late = {"format": search_index.FORMAT, "kind": "function", "id": "function:00100000", "name": "slow_one", "status": "timed_out",
+            "stage": "decompile", "limit_seconds": 120}
+    search_index.add(index, export(tmp_path / "e", [late]))
+    row, = search_index.programs(index)
+    assert row["missing"]["timed_out"] == 1 and names(index, "slow_one") == ["slow_one"]
+
+
+def test_jobs_run_once_and_take_the_latest_revision(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "old", revision=3)
+    export(root / "team/new", revision=4, created="2026-02-01T00:00:00Z")
+    (root / "running").mkdir()
+    (root / "running/checkpoint.json").write_text("{}")
+    damage(export(root / "bad"), "json")
+    damage(export(root / "changed", name="other"), "part")
+    search_jobs.scan(index, root)
+    assert search_jobs.pending(index) == 3 and len(search_jobs.work(index, root)) == 3
+    states = {job["export"]: (job["state"], (job["error"] or {}).get("code")) for job in search_jobs.jobs(index)}
+    assert states == {"old": ("skipped", "EXPORT_OLDER"), "team/new": ("done", None), "changed": ("failed", "EXPORT_INVALID")}
+    assert search_jobs.problems(root) == (["running"], ["bad"])
+    # A second look, or a repeated request, gives the same job and does nothing.
+    search_jobs.scan(index, root)
+    first = search_jobs.submit(index, root, "team/new")
+    assert first == search_jobs.job(index, first["job"]) and first["state"] == "done" and not search_jobs.work(index, root)
+    # Asked for by name, a failed export and a program that was removed are tried again.
+    export(root / "changed", name="other")
+    assert search_jobs.submit(index, root, "changed")["state"] == "queued"
+    search_index.remove(index, "lab/Weather/v1/station")
+    assert search_jobs.submit(index, root, "team/new")["state"] == "queued"
+    search_jobs.work(index, root)
+    assert len(search_index.programs(index)) == 2
+
+
+@pytest.mark.parametrize("name, code", [("..", "EXPORT_UNKNOWN"), ("../secret", "EXPORT_UNKNOWN"), ("/etc", "EXPORT_UNKNOWN"),
+                                        ("none", "EXPORT_UNKNOWN"), (".", "EXPORT_UNKNOWN"), ("", "INVALID_ARGUMENTS"),
+                                        ("link", "EXPORT_UNKNOWN"), ("empty", "EXPORT_INCOMPLETE")])
+def test_only_exports_in_the_folder_can_be_imported(tmp_path, name, code):
+    export(tmp_path / "secret")
+    (tmp_path / "exports/empty").mkdir(parents=True)
+    (tmp_path / "exports/link").symlink_to(tmp_path / "secret")
+    with pytest.raises(search_index.Problem, match=code):
+        search_jobs.submit(tmp_path / "index.sqlite", tmp_path / "exports", name)
+
+
+def test_an_export_that_is_still_copied_is_indexed_when_it_is_complete(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "station")
+    part = root / "station/records/function-00001.jsonl"
+    whole = part.read_bytes()
+    part.write_bytes(whole[:100])
+    search_jobs.scan(index, root)
+    assert search_jobs.jobs(index) == [] and search_jobs.problems(root) == (["station"], [])
+    with pytest.raises(search_index.Problem, match="EXPORT_INCOMPLETE"):
+        search_jobs.submit(index, root, "station")
+    part.write_bytes(whole)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert names(index, "station_report") == ["station_report"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs names that are not UTF-8, and pipes")
+def test_one_bad_folder_does_not_stop_the_others(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "deep")
+    (root / "deep/manifest.json").write_text("[" * 200_000)
+    export(root / os.fsdecode(b"a\xe9"), name="latin")
+    part = export(root / "pipe", name="pipe") / "records/function-00001.jsonl"
+    part.unlink()
+    os.mkfifo(part)
+    export(root / "station")
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert [job["export"] for job in search_jobs.jobs(index)] == ["station"] and names(index, "station_report")
+    waiting, broken = search_jobs.problems(root)
+    assert waiting == ["pipe"] and sorted(broken) == ["a?", "deep"]
+
+
+def test_a_failed_export_is_tried_again_later_but_not_for_ever(tmp_path, monkeypatch):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "station")
+    monkeypatch.setattr(search_index, "add", lambda *_: 1 / 0)
+    for count in range(1, 6):
+        search_jobs.scan(index, root)
+        ran = search_jobs.work(index, root)
+        assert len(ran) == (count == 1)
+    monkeypatch.setattr(search_jobs, "RETRY_SECONDS", -5)
+    for count in range(2, 6):
+        search_jobs.scan(index, root)
+        assert len(search_jobs.work(index, root)) == (count <= search_jobs.ATTEMPTS)
+    monkeypatch.undo()
+    assert search_jobs.submit(index, root, "station")["state"] == "queued"
+    search_jobs.work(index, root)
+    assert search_jobs.jobs(index)[0]["state"] == "done"
+
+
+def test_an_export_that_ends_the_process_does_not_keep_the_others_waiting(tmp_path, monkeypatch):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "big", name="big", created="2026-05-05T00:00:00Z")
+    export(root / "station")
+    search_jobs.scan(index, root)
+    add = search_index.add
+
+    def killed(path, folder, progress):
+        if folder.name == "big":
+            raise KeyboardInterrupt
+        return add(path, folder, progress)
+
+    monkeypatch.setattr(search_index, "add", killed)
+    # A normal stop, such as a reboot, does not count.
+    for number in range(2 * search_jobs.ATTEMPTS):
+        with pytest.raises(KeyboardInterrupt):
+            search_jobs.work(index, root)
+        if number >= search_jobs.ATTEMPTS:
+            search_jobs.crashed(index)
+    search_jobs.work(index, root)
+    assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"big": "failed", "station": "done"}
+
+
+def test_only_the_import_that_ran_is_blamed_for_a_crash(tmp_path, monkeypatch):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "innocent", name="innocent")
+    search_jobs.scan(index, root)
+    # A stop cut this import off.
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute("UPDATE job SET state = 'running'")
+    export(root / "poison", name="poison", created="2026-05-05T00:00:00Z")
+    add = search_index.add
+
+    def killed(path, folder, progress):
+        if folder.name == "poison":
+            raise KeyboardInterrupt
+        return add(path, folder, progress)
+
+    monkeypatch.setattr(search_index, "add", killed)
+    for _ in range(search_jobs.ATTEMPTS):
+        with pytest.raises(KeyboardInterrupt):
+            search_jobs.watch(index, root)
+        search_jobs.crashed(index)
+    search_jobs.work(index, root)
+    assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
+    # The process can end after the import and before the note about it.
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute("UPDATE job SET state = 'queued', attempts = ? WHERE export = 'innocent'", (search_jobs.ATTEMPTS,))
+    search_jobs.work(index, root)
+    assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
+
+
+def test_an_older_copy_of_the_index_is_brought_up_to_date(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+
+    def cycle():
+        search_jobs.settle(index)
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+        search_jobs.settle(index)
+        return [row["program"].split("@")[0] for row in search_index.programs(index)]
+
+    export(root / "one", name="one")
+    assert cycle() == ["one"]
+    with sqlite3.connect(index) as db, sqlite3.connect(tmp_path / "copy") as copy:
+        db.backup(copy)
+    export(root / "two", name="two")
+    assert cycle() == cycle() == ["one", "two"]
+    for path in tmp_path.glob("index.sqlite*"):
+        path.unlink()
+    (tmp_path / "copy").rename(index)
+    assert cycle() == ["one", "two"]
+    # A program that was taken out stays out.
+    search_index.remove(index, search_index.programs(index)[0]["program"])
+    assert cycle() == ["two"]
+
+
+@pytest.mark.parametrize("change", [
+    {"created": None}, {"created": ["x"]}, {"parts": [{"path": "records/function-00001.jsonl"}]}, {"counts": {}},
+    {"source": {"server": "a", "repository": "b", "program_path": "/c", "revision": [1]}},
+    {"source": {"server": "a", "repository": "b", "program_path": "/c", "revision": 1 << 70}}, {"decompile_errors": 1},
+    {"counts": dict.fromkeys(search_index.KINDS, {"total": float("inf"), "timed_out": 0, "error": 0})}])
+def test_a_manifest_that_makes_no_sense_is_named(tmp_path, change):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    path = export(root / "odd") / "manifest.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | change))
+    export(root / "good")
+    search_jobs.scan(index, root)
+    assert [job["export"] for job in search_jobs.jobs(index)] == ["good"] and search_jobs.problems(root) == ([], ["odd"])
+    with pytest.raises(search_index.Problem, match="EXPORT_INVALID"):
+        search_jobs.submit(index, root, "odd")
+
+
+def test_half_a_character_in_a_manifest_is_written_as_an_escape(tmp_path):
+    path = export(tmp_path / "odd") / "manifest.json"
+    data = json.loads(path.read_text())
+    data["program"]["file_name"] = "a\ud800"
+    path.write_text(json.dumps(data))
+    search_index.add(tmp_path / "index.sqlite", tmp_path / "odd")
+    assert search_index.programs(tmp_path / "index.sqlite")[0]["file"] == "a\\ud800"
+
+
+def test_a_number_in_a_name_is_no_word(tmp_path):
+    assert "7" not in search_index._camel("iVar7 readSensor2Value").split()
+
+
+def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    for name in ("again", "closed"):
+        damage(export(root / name, name=name), "part")
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert {job["state"] for job in search_jobs.jobs(index)} == {"failed"}
+    export(root / "again", name="again", created="2026-03-03T00:00:00Z")
+    export(root / "good")
+    manifest = json.loads((root / "closed/manifest.json").read_text())
+    del manifest["parts"][0]["bytes"]
+    (root / "closed/manifest.json").write_text(json.dumps(manifest))
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"again": "done", "good": "done"}
+    assert search_jobs.problems(root) == ([], ["closed"])
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.getuid() == 0, reason="root can read every file")
+def test_a_failed_export_that_becomes_unreadable_does_not_stop_the_others(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    damage(export(root / "bad", name="bad"), "part")
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    export(root / "good")
+    export(root / "parts", name="parts")
+    (root / "bad").chmod(0)
+    (root / "parts/records").chmod(0)
+    part = export(root / "part", name="part") / "records/function-00001.jsonl"
+    part.chmod(0)
+    try:
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+        assert [job["export"] for job in search_jobs.jobs(index)] == ["good"]
+        assert sorted(search_jobs.problems(root)[1]) == ["bad", "part", "parts"]
+        for name in ("bad", "part", "parts"):
+            with pytest.raises(search_index.Problem, match="EXPORT_UNREADABLE"):
+                search_jobs.submit(index, root, name)
+        with pytest.raises(search_index.Problem, match="EXPORT_UNKNOWN"):
+            search_jobs.submit(index, root, "x" * 300)
+        part.chmod(0o600)
+        search_jobs.scan(index, root)
+        search_jobs.work(index, root)
+        assert {job["export"]: job["state"] for job in search_jobs.jobs(index)} == {"good": "done", "part": "done"}
+    finally:
+        (root / "bad").chmod(0o700)
+        (root / "parts/records").chmod(0o700)
+
+
+def test_an_older_revision_comes_back_by_name_after_a_removal(tmp_path):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "r4", revision=4)
+    export(root / "r5", revision=5)
+    search_jobs.scan(index, root)
+    search_jobs.work(index, root)
+    assert search_jobs.submit(index, root, "r4")["state"] == "skipped"
+    search_index.remove(index, "lab/Weather/v1/station")
+    assert search_jobs.submit(index, root, "r4")["state"] == "queued"
+    search_jobs.work(index, root)
+    assert search_index.programs(index)[0]["revision"] == 4
+
+
+def test_what_arrives_during_a_long_import_is_listed(tmp_path, monkeypatch):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "station")
+    search_jobs.scan(index, root)
+    export(root / "late", sha="b" * 64)
+    monkeypatch.setattr(search_jobs, "PAUSE", -1)
+    seen = []
+    add = search_index.add
+
+    def slow(path, folder, progress):
+        progress(0)
+        seen.append(search_jobs.pending(index))
+        return add(path, folder, progress)
+
+    monkeypatch.setattr(search_index, "add", slow)
+    search_jobs.work(index, root)
+    assert seen == [2, 1]
+
+
+def test_a_job_that_was_cut_off_runs_again(tmp_path, monkeypatch):
+    root, index = tmp_path / "exports", tmp_path / "index.sqlite"
+    export(root / "station")
+    search_jobs.scan(index, root)
+    monkeypatch.setattr(search_index, "_add", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        search_jobs.work(index, root)
+    monkeypatch.undo()
+    assert search_jobs.jobs(index)[0]["state"] == "running" and search_index.programs(index) == []
+    search_jobs.work(index, root)
+    assert search_jobs.jobs(index)[0]["state"] == "done" and names(index, "station_report") == ["station_report"]
+
+
+def test_the_command_covers_the_whole_way(tmp_path, capsys):
+    def run(*arguments):
+        code = program_search.main(["--index", str(tmp_path / "new/index.sqlite"), *map(str, arguments)])
+        return code, json.loads(capsys.readouterr().out)
+
+    assert run("status")[1]["result"]["programs"] == []
+    assert run("search", "sensor")[1]["error"]["code"] == "INDEX_UNAVAILABLE"
+    assert run("import", export(tmp_path / "e"))[0] == 0
+    code, reply = run("search", "readSensorValue", "--limit", 1)
+    assert code == 0 and run("evidence", reply["result"]["hits"][0]["evidence"])[1]["result"]["record"]["address"] == "00101000"
+    assert run("remove", "station")[1]["error"]["code"] == "PROGRAM_UNKNOWN"
+    assert run("remove", "station@" + "a" * 12)[0] == 0 and run("status")[1]["result"]["programs"] == []

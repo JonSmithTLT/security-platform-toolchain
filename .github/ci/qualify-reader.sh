@@ -142,6 +142,15 @@ jq -e --arg sha "$probe_sha" \
     '.status == "ok" and .result.export_mode == "run-script" and .result.post_script == "BenignProbe.java" and .result.script_sha256 == $sha' \
     "$work/scripted.json"
 grep -q 'spt-benign-probe:temperature' "$work/scripted/raw/analyzeHeadless.log"
+sed 's/BenignProbe/Fails/; s/println(.*/throw new IllegalStateException("on purpose");/' \
+    "$work/scripts/BenignProbe.java" > "$work/scripts/Fails.java"
+mkdir -m 700 "$work/fails"
+rc=0
+"${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/fails:/artifacts:rw,Z" "$image" run-script /sample/temperature --output /artifacts \
+    --script-dir /scripts --post-script Fails.java > "$work/fails.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '.error.code == "batch_failed" and (.error.message | contains("script failed"))' "$work/fails.json"
 
 echo "Checking the experimental verbose export, its per-function time limit, and kill and resume"
 mkdir -m 700 "$work/verbose"

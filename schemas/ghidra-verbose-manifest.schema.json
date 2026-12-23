@@ -9,6 +9,8 @@
     "fingerprint", "analysis", "kinds", "counts", "timeouts", "errors", "decompile_errors", "parts", "runs",
     "record_schema"
   ],
+  "if": {"properties": {"source": {"type": "null"}}},
+  "then": {"properties": {"program": {"properties": {"sha256": {"type": "string"}, "size": {"type": "integer"}}}}},
   "properties": {
     "format": {"const": "spt.ghidra-verbose/1-draft"},
     "state": {"const": "complete"},
@@ -18,11 +20,22 @@
       "required": ["name", "file_name", "sha256", "size", "format", "language", "compiler", "processor",
                    "image_base", "function_count", "analysis_timed_out", "tools"],
       "properties": {
-        "sha256": {"$ref": "#/definitions/sha256"},
-        "size": {"type": "integer", "minimum": 1},
+        "sha256": {
+          "description": "SHA-256 of the binary. Of a server program, what Ghidra noted at its import, or null.",
+          "anyOf": [{"$ref": "#/definitions/sha256"}, {"type": "null"}]
+        },
+        "size": {
+          "description": "Size of the binary. Null for a server program: the server does not hold the binary.",
+          "type": ["integer", "null"], "minimum": 1
+        },
+        "analyzed": {"description": "Ghidra's own mark that the program was analyzed.", "type": "boolean"},
         "function_count": {"type": "integer", "minimum": 0},
         "analysis_timed_out": {"type": "boolean"}
       }
+    },
+    "source": {
+      "description": "The saved revision that was exported from a Ghidra Server, or null for a local binary. Manifests from before this field are of local binaries.",
+      "anyOf": [{"$ref": "#/definitions/source"}, {"type": "null"}]
     },
     "tools": {
       "type": "object",
@@ -48,8 +61,9 @@
         "checkpoint_every": {"type": "integer", "minimum": 1},
         "heartbeat_seconds": {"type": "integer", "minimum": 1},
         "part_mib": {"type": "integer", "minimum": 1},
-        "analysis": {"enum": ["enabled", "disabled"]},
-        "analysis_seconds": {"type": "integer", "minimum": 10},
+        "analysis": {"enum": ["enabled", "disabled", "saved"]},
+        "analysis_seconds": {"type": ["integer", "null"], "minimum": 10},
+        "heap_mb": {"type": ["integer", "null"], "minimum": 512},
         "stall_function": {"type": ["string", "null"]}
       }
     },
@@ -106,6 +120,17 @@
       "propertyNames": {"$ref": "#/definitions/kind"},
       "additionalProperties": {"type": "integer", "minimum": 0}
     },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "repository", "program_path", "revision"],
+      "properties": {
+        "server": {"description": "The id from the reader's settings.", "type": "string", "minLength": 1},
+        "repository": {"type": "string", "minLength": 1},
+        "program_path": {"type": "string", "pattern": "^/"},
+        "revision": {"type": "integer", "minimum": 1}
+      }
+    },
     "identity": {
       "type": "object",
       "required": ["format", "program", "kinds", "function_seconds", "analysis", "analysis_seconds", "reader",
@@ -113,14 +138,17 @@
       "properties": {
         "format": {"const": "spt.ghidra-verbose/1-draft"},
         "program": {
+          "description": "A local binary by its digest and size, or a server program by its source.",
           "type": "object",
-          "required": ["sha256", "size"],
-          "properties": {"sha256": {"$ref": "#/definitions/sha256"}, "size": {"type": "integer", "minimum": 1}}
+          "oneOf": [{"required": ["sha256", "size"]}, {"required": ["source"]}],
+          "properties": {"sha256": {"$ref": "#/definitions/sha256"}, "size": {"type": "integer", "minimum": 1},
+                         "source": {"$ref": "#/definitions/source"}}
         },
         "kinds": {"$ref": "#/definitions/kinds"},
         "function_seconds": {"type": "number"},
-        "analysis": {"enum": ["enabled", "disabled"]},
-        "analysis_seconds": {"type": "integer", "minimum": 10},
+        "analysis": {"description": "saved: a server program, exported as it was saved.",
+                     "enum": ["enabled", "disabled", "saved"]},
+        "analysis_seconds": {"type": ["integer", "null"], "minimum": 10},
         "reader": {
           "type": "object",
           "required": ["version", "candidate", "build_sha256"],
@@ -178,7 +206,7 @@
       }
     },
     "analysis": {
-      "description": "The one import and analysis of this export, saved in project/ until the export is complete.",
+      "description": "The one import and analysis of this export, or the one copy from the server, saved in project/ until the export is complete.",
       "type": "object",
       "required": ["timed_out", "seconds", "finished"],
       "properties": {

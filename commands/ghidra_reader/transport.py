@@ -91,6 +91,54 @@ class PrivateLog:
             self.file.close()
 
 
+class LoginWatch:
+    """The backend's own output, read for the reason why it could not log in. The bridge does not say.
+
+    It looks only for these fixed texts of Ghidra 12.2 and keeps nothing else. When Ghidra words a
+    reason in another way, the code stays CONNECTION_FAILED.
+    """
+
+    REASONS = {
+        b"Server access denied (": "LOGIN_REFUSED",
+        b"Server authentication failed: ": "CERTIFICATE_NOT_TRUSTED",
+        b"Server Not Found (": "SERVER_NOT_FOUND",
+    }
+    # Enough of the last output to find a text that two reads split.
+    KEEP = 64
+
+    def __init__(self):
+        self.stream = None
+        self.rest = b""
+        self.reason = None
+        self.found = asyncio.Event()
+
+    async def read(self, size):
+        chunk = await self.stream.read(size)
+        if self.reason is None:
+            text = self.rest + chunk
+            self.reason = next((reason for mark, reason in self.REASONS.items() if mark in text), None)
+            self.rest = text[-self.KEEP:]
+            if self.reason:
+                self.found.set()
+        return chunk
+
+    async def pump(self, stream, log):
+        """Read to the end, also without a log: a pipe that nobody reads would block the backend."""
+        self.stream = stream
+        if log is not None:
+            await log.pump("backend-out", self)
+        else:
+            with suppress(OSError, ValueError):
+                while await self.read(65536):
+                    pass
+
+    async def why(self):
+        """Return the reason. The output can arrive a moment after the reply."""
+        with suppress(TimeoutError):
+            await asyncio.wait_for(self.found.wait(), timeout=2)
+        return self.reason or "CONNECTION_FAILED"
+
+
 async def _drain(tasks):
     with suppress(TimeoutError):
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5)
@@ -99,13 +147,14 @@ async def _drain(tasks):
 
 
 class Upstream:
-    def __init__(self, client, settings, *, with_data=False, research=False, home=None, heap_mb=HEAP_MB):
+    def __init__(self, client, settings, *, with_data=False, research=False, home=None, heap_mb=HEAP_MB, login=None):
         self.routes = {**ROUTES, **DATA_ROUTES} if with_data or research else ROUTES
         self.research = research_routes.ROUTES if research else {}
         self.client = client
         self.settings = settings
         self.home = home
         self.heap_mb = heap_mb
+        self.login = login
 
     def free(self):
         """Return the free bytes of the file system that holds the backend's temporary folder."""
@@ -156,7 +205,7 @@ class Upstream:
         try:
             login = await self.call("server_connect")
         except wire.ProtocolError:
-            raise ReaderError("CONNECTION_FAILED") from None
+            raise ReaderError(await self.login.why() if self.login else "CONNECTION_FAILED") from None
         s = self.settings
         require(login.get("status") == "connected" and login.get("host") == s.host
                 and login.get("user") == s.username and type(login.get("port")) is int
@@ -226,18 +275,20 @@ async def _discover(upstream):
 
 
 @asynccontextmanager
-async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB):
+async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB, login=None):
     with socket.socket() as listener:
         listener.bind((LOOPBACK, 0))
         port = listener.getsockname()[1]
     command, env = _command(settings, home, token, port, heap_mb)
-    stream = asyncio.subprocess.DEVNULL if log is None else asyncio.subprocess.PIPE
+    login = login or LoginWatch()
     process = await asyncio.create_subprocess_exec(
         *command, env=env, cwd=runtime.GHIDRA, stdin=asyncio.subprocess.DEVNULL,
-        stdout=stream, stderr=stream,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL if log is None else asyncio.subprocess.PIPE,
     )
-    tasks = [] if log is None else [asyncio.create_task(log.pump("backend-out", process.stdout)),
-                                    asyncio.create_task(log.pump("backend-err", process.stderr))]
+    tasks = [asyncio.create_task(login.pump(process.stdout, log))]
+    if log is not None:
+        tasks.append(asyncio.create_task(log.pump("backend-err", process.stderr)))
     try:
         await _ready(process, port)
         yield port
@@ -251,8 +302,7 @@ async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB):
                 with suppress(ProcessLookupError):
                     process.kill()
                 await process.wait()
-        if tasks:
-            await _drain(tasks)
+        await _drain(tasks)
 
 
 @asynccontextmanager
@@ -283,7 +333,8 @@ async def connected(settings, home, *, with_data=False, research=False, log=None
     from mcp.client.stdio import stdio_client
 
     token = secrets.token_hex(32)
-    async with _backend(settings, home, token, log, heap_mb) as port:
+    login = LoginWatch()
+    async with _backend(settings, home, token, log, heap_mb, login) as port:
         env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
                    GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
                    GHIDRA_MCP_AUTH_TOKEN=token)
@@ -295,7 +346,7 @@ async def connected(settings, home, *, with_data=False, research=False, log=None
             async with stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
                     upstream = Upstream(client, settings, with_data=with_data, research=research,
-                                        home=home, heap_mb=heap_mb)
+                                        home=home, heap_mb=heap_mb, login=login)
                     await _discover(upstream)
                     with diagnostics.validating():
                         await settings.start(upstream)

@@ -46,14 +46,14 @@ distribution.
 - The `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` images are removed. The
   [Ghidra reader](docs/tasks/ghidra-reader.md) replaces them. See
   [the migration guide](MIGRATING-1.0.md#images-that-ghidra-reader-replaces).
-- `run-script` reports success when the script fails, because Ghidra ends
-  normally. Look for `SCRIPT ERROR` in `raw/analyzeHeadless.log`.
 - Python scripts do not run. They need PyGhidra, which the image does not have.
 - The [reader qualification job](docs/ci.md#reader-qualification) loads the
-  image into an empty store and imports a local example. It opens no MCP
-  session and connects to no Ghidra Server.
-- Offline tests use a simulated upstream, not a real Ghidra Server. Server
-  compatibility needs [separate acceptance](docs/contributing/ghidra-reader.md#acceptance-before-switching).
+  image into an empty store, imports a local example and reads and exports a
+  program of a real Ghidra Server. That server is of the same version, runs
+  with its default options and has a few small programs. It opens no MCP
+  session with that server.
+- The unit tests use a simulated upstream. Compatibility with your own server
+  needs [separate acceptance](docs/contributing/ghidra-reader.md#acceptance-before-switching).
 
 ## OSV Offline Matching
 

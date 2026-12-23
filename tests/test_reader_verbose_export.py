@@ -10,7 +10,9 @@ import argparse
 import copy
 import hashlib
 import json
+import shlex
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +20,7 @@ import pytest
 from jsonschema import Draft7Validator
 
 from commands.ghidra_reader import __main__ as cli
+from commands.ghidra_reader import config as server_config
 from commands.ghidra_reader import build, runtime, verbose_export as ve
 
 
@@ -118,6 +121,8 @@ class FakeScript:
         self.program_missing = False
         self.launches = 0
         self.analyses = 0
+        self.copy_outcome = "copied"
+        self.copies = []
 
     def __call__(self, command):
         self.launches += 1
@@ -125,6 +130,15 @@ class FakeScript:
         project = Path(command[1])
         status = Path(cfg["status"])
         assert command[2] == ve.PROJECT_NAME and "-deleteProject" not in command
+        if command[-2] == ve.COPY_SCRIPT.name:
+            # A launch with no program: it may neither import, analyze nor open one.
+            assert not {"-import", "-process", "-postScript"} & set(command) and not any(project.iterdir())
+            self.copies.append(cfg)
+            (project / (ve.PROJECT_NAME + ".gpr")).write_bytes(b"")
+            (project / (ve.PROJECT_NAME + ".rep")).mkdir()
+            (project / (ve.PROJECT_NAME + ".rep") / "project.prp").write_text('OWNER VALUE="viewer"')
+            status.write_text(self.copy_outcome + "\n")
+            return 0
         if cfg["mode"] == "analysis":
             assert "-import" in command and "-process" not in command
             assert not any(project.iterdir())
@@ -144,6 +158,9 @@ class FakeScript:
         assert cfg["mode"] == "export" and "-import" not in command
         assert {"-process", "-noanalysis", "-readOnly"} <= set(command)
         assert (project / (ve.PROJECT_NAME + ".gpr")).is_file() and not (project / "spt-verbose.lock").exists()
+        owner = project / (ve.PROJECT_NAME + ".rep") / "project.prp"
+        # The export runs as another user than the login, and Ghidra opens a project only for its owner.
+        assert not self.copies or 'VALUE="reader"' in owner.read_text()
         if self.program_missing:
             # -process finds no saved program, so the script never runs.
             self.program_missing = False
@@ -263,10 +280,11 @@ def env(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(runtime, "build_id", lambda: BUILD)
     script = FakeScript({"data_type": 3, "string": 4, "function": 7, "global": 2})
-    commands = []
+    commands, environments = [], []
 
     def popen(command, **options):
         commands.append(command)
+        environments.append(options["env"])
         assert options["env"]["PATH"].startswith("/opt/jdk/bin") and "GHIDRA_SERVER_HOST" not in options["env"]
         return FakeChild(command, script)
 
@@ -274,14 +292,16 @@ def env(tmp_path, monkeypatch):
     binary = tmp_path / "sample"
     binary.write_bytes(DATA)
     (tmp_path / "scratch").mkdir()
-    return SimpleNamespace(tmp=tmp_path, script=script, commands=commands, binary=binary)
+    return SimpleNamespace(tmp=tmp_path, script=script, commands=commands, binary=binary,
+                           environments=environments)
 
 
 def args(env, name="export", **overrides):
     values = dict(file=env.binary, output=env.tmp / name, resume=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
                   analysis_seconds=3600, max_file_mib=128, max_cpu=2, no_analysis=False,
-                  scratch_dir=env.tmp / "scratch", stall_function=None)
+                  scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, backend_log=None, repository=None, path=None,
+                  revision=None)
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -334,6 +354,7 @@ def test_defaults_allow_an_unattended_run_of_more_than_twelve_hours():
 @pytest.mark.parametrize("option,value", [
     ("function_seconds", 0.5), ("total_seconds", 59), ("total_seconds", ve.MAX_TOTAL_SECONDS + 1),
     ("checkpoint_every", 0), ("heartbeat_seconds", 0), ("part_mib", 0), ("stall_function", " main"),
+    ("heap_mb", 511), ("heap_mb", ve.MAX_HEAP_MB + 1),
 ])
 def test_out_of_range_options_are_refused(env, option, value):
     with pytest.raises(ve.ExportError) as exc:
@@ -693,6 +714,166 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     assert all(p["records"] == 16 for p in checking[1:]) and beats[-1][0] == "finished"
 
 
+PASSWORD = "not a real password"
+SELECTION = {"repository": "Weather", "path": "/products/v1/tempera*ture", "revision": 3}
+
+
+@pytest.fixture
+def server(env, monkeypatch):
+    env.settings = server_config.Settings(id="weather-lab", host="ghidra.example.invalid", port=13100,
+                                          username="viewer", password=PASSWORD, ca=env.tmp / "ca.crt")
+    monkeypatch.setattr(server_config, "load", lambda: env.settings)
+    return env
+
+
+def saved(env, name="export", **overrides):
+    return args(env, name, **{"file": None, **SELECTION, **overrides})
+
+
+def test_a_saved_program_is_copied_once_and_exported_without_analysis(server):
+    result = ve.run(saved(server))
+    assert result["state"] == "complete" and server.script.analyses == 0 and len(server.script.copies) == 1
+    manifest, _ = records(server.tmp / "export")
+    source = {"server": "weather-lab", "repository": "Weather", "program_path": SELECTION["path"], "revision": 3}
+    assert manifest["source"] == source and manifest["identity"]["program"] == {"source": source}
+    assert manifest["identity"]["analysis"] == manifest["options"]["analysis"] == "saved"
+    # The server does not hold the binary. The digest is the one that Ghidra noted at the import.
+    assert manifest["program"]["size"] is None and manifest["program"]["file_name"] == "tempera*ture"
+    assert manifest["program"]["sha256"] == hashlib.sha256(DATA).hexdigest()
+    copy_, export = server.commands
+    # A * in a name is a pattern to -process, so the export takes whatever the project holds.
+    assert export[export.index("-process") + 1] == "-noanalysis" and "-readOnly" in export
+    assert {"host", "repository", "path", "revision"} <= set(server.script.copies[0])
+
+
+def test_only_the_copy_gets_the_login_and_no_output_names_the_server_or_the_account(server):
+    ve.run(saved(server))
+    copy_env, export_env = server.environments
+    assert copy_env["SPT_COPY_PASSWORD"] == PASSWORD and copy_env["SPT_COPY_USER"] == "viewer"
+    options = shlex.split(copy_env["JAVA_TOOL_OPTIONS"])
+    # A server that was not started with -u takes the name of Java's user.
+    assert {"-Duser.name=viewer", f"-Dghidra.cacerts={server.tmp / 'ca.crt'}"} <= set(options)
+    assert not {"SPT_COPY_PASSWORD", "SPT_COPY_USER"} & set(export_env)
+    # Of two values for one property, Java takes the last.
+    assert [part for part in options if "user.name" in part] == ["-Duser.name=reader", "-Duser.name=viewer"]
+    assert "viewer" not in export_env["JAVA_TOOL_OPTIONS"] and "cacerts" not in export_env["JAVA_TOOL_OPTIONS"]
+    assert not any(PASSWORD in part or "viewer" in part for command in server.commands for part in command)
+    assert PASSWORD not in str(server.script.copies)
+    for path, data in snapshot(server.tmp / "export").items():
+        assert not any(text in data for text in (PASSWORD.encode(), b"viewer", b"example.invalid")), path
+
+
+def test_without_a_certificate_the_image_s_own_authorities_decide(server):
+    server.settings = replace(server.settings, ca=None)
+    ve.run(saved(server))
+    assert "cacerts" not in server.environments[0]["JAVA_TOOL_OPTIONS"]
+
+
+@pytest.mark.parametrize("code", sorted(ve.REFUSED))
+def test_a_refused_copy_says_why_and_can_resume(server, code):
+    server.script.copy_outcome = "refused " + code
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server))
+    assert exc.value.code == code and exc.value.message == ve.REFUSED[code]
+    assert beat(server.tmp / "export")["phase"] == "failed" and len(server.commands) == 1
+    # The project of the failed copy names the account.
+    assert not (server.tmp / "export/project").exists()
+    assert not any(b"viewer" in data for data in snapshot(server.tmp / "export").values())
+    server.script.copy_outcome = "copied"
+    assert ve.run(saved(server, resume=True))["state"] == "complete"
+
+
+def test_the_raw_output_of_a_copy_is_kept_only_on_request(server):
+    path = server.tmp / "copy.log"
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(server, backend_log=path))
+    assert exc.value.code == "INVALID_ARGUMENT"
+    ve.run(saved(server, backend_log=path))
+    assert path.stat().st_mode & 0o777 == 0o600 and "copy.log" not in str(snapshot(server.tmp / "export").keys())
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, "second", backend_log=path))
+    assert exc.value.code == "TARGET_EXISTS" and not (server.tmp / "second").exists()
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, "second", backend_log=server.tmp / "missing/copy.log"))
+    assert exc.value.code == "OUTPUT_UNWRITABLE" and not (server.tmp / "second").exists()
+
+
+def test_a_resume_after_the_copy_accepts_the_same_command(server):
+    path = server.tmp / "copy.log"
+    server.script.stop_at = ("function", 3)
+    with pytest.raises(ve.ExportError):
+        ve.run(saved(server, backend_log=path))
+    kept = path.read_bytes()
+    # A refused resume makes no log, so the corrected command can use the name.
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, resume=True, revision=9, backend_log=server.tmp / "other.log"))
+    assert exc.value.code == "CHECKPOINT_MISMATCH" and not (server.tmp / "other.log").exists()
+    assert ve.run(saved(server, resume=True, backend_log=path))["state"] == "complete"
+    assert path.read_bytes() == kept
+
+
+@pytest.mark.parametrize("outcome,detail", [
+    ("failed java.io.IOException", " (java.io.IOException)"), ("refused SOMETHING_NEW", " (SOMETHING_NEW)"),
+    ("failed <script>", ""), ("", ""),
+])
+def test_a_failed_copy_never_starts_the_export(server, outcome, detail):
+    server.script.copy_outcome = outcome
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server))
+    assert exc.value.code == "EXPORT_FAILED" and f"from the server{detail};" in exc.value.message
+    assert len(server.commands) == 1
+
+
+def test_a_resume_reads_the_copy_and_not_the_server(server):
+    ve.run(saved(server, "clean"))
+    server.script.copies.clear()
+    server.script.crash_after = 5
+    with pytest.raises(ve.ExportError):
+        ve.run(saved(server))
+    assert ve.run(saved(server, resume=True))["runs"] == 2
+    assert len(server.script.copies) == 1
+    assert records(server.tmp / "export")[1] == records(server.tmp / "clean")[1]
+
+
+@pytest.mark.parametrize("change", [{"revision": 4}, {"path": "/products/v2/other"}, {"repository": "Other"}])
+def test_a_resume_of_another_saved_program_is_refused(server, change):
+    server.script.crash_after = 5
+    with pytest.raises(ve.ExportError):
+        ve.run(saved(server))
+    before = snapshot(server.tmp / "export")
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, resume=True, **change))
+    assert exc.value.code == "CHECKPOINT_MISMATCH" and snapshot(server.tmp / "export") == before
+
+
+@pytest.mark.parametrize("change", [
+    {"path": None}, {"revision": None}, {"repository": None}, {"revision": 0}, {"path": "products"},
+    {"path": "/"}, {"path": "/a//b"}, {"path": "/a/../b"}, {"repository": "a/b"}, {"no_analysis": True},
+    {"file": Path("sample")}, {"repository": None, "path": None, "revision": None},
+])
+def test_an_incomplete_or_mixed_selection_is_refused(server, change):
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(server, **change))
+    assert exc.value.code == "INVALID_ARGUMENT" and not (server.tmp / "export").exists()
+
+
+def test_bad_server_settings_leave_no_output(env, monkeypatch):
+    def load():
+        raise server_config.ReaderError("CONFIG_INVALID")
+
+    monkeypatch.setattr(server_config, "load", load)
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(saved(env))
+    assert exc.value.code == "CONFIG_INVALID" and not (env.tmp / "export").exists()
+
+
+def test_a_local_export_never_reads_the_server_settings(env, monkeypatch):
+    monkeypatch.setattr(server_config, "load", lambda: pytest.fail("read the settings"))
+    ve.run(args(env, heap_mb=3000))
+    assert records(env.tmp / "export")[0]["source"] is None and env.script.copies == []
+    assert {e["GHIDRA_HEADLESS_MAXMEM"] for e in env.environments} == {"3000M"}
+
+
 def test_server_settings_are_refused(env, monkeypatch):
     monkeypatch.setenv("GHIDRA_SERVER_HOST", "shared.invalid")
     with pytest.raises(Exception) as exc:
@@ -729,7 +910,8 @@ def test_records_may_gain_fields_but_not_lose_required_ones():
 
 
 def test_packaging_and_compatibility_declaration():
-    for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/verbose_export.py",
+    for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/SptServerCopy.java",
+                 "commands/ghidra_reader/verbose_export.py",
                  "schemas/ghidra-verbose-record.schema.json", "schemas/ghidra-verbose-manifest.schema.json"):
         assert name in build.SOURCES
     declared = json.loads(Path(cli.__file__).with_name("compatibility.json").read_bytes())["verbose_export"]
@@ -739,7 +921,7 @@ def test_packaging_and_compatibility_declaration():
         "record_schema": "schemas/ghidra-verbose-record.schema.json",
         "manifest_schema": "schemas/ghidra-verbose-manifest.schema.json",
         "kinds": ["functions", "data-types", "strings", "globals"],
-        "server_access": False, "same_build_only": True,
+        "server_access": True, "same_build_only": True,
         "total_seconds": {"min": 60, "default": ve.DEFAULT_TOTAL_SECONDS, "max": ve.MAX_TOTAL_SECONDS},
     }
 

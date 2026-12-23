@@ -128,8 +128,10 @@ class Journal:
         print(json.dumps(data, separators=(",", ":")), file=sys.stderr, flush=True)
 
     def bind(self, settings):
-        with settings.ca.open("rb") as stream:
-            ca = hashlib.file_digest(stream, "sha256").hexdigest()
+        ca = None
+        if settings.ca:
+            with settings.ca.open("rb") as stream:
+                ca = hashlib.file_digest(stream, "sha256").hexdigest()
         self.endpoint = digest(encode([settings.id, settings.host, settings.port, settings.username, ca]))
 
     def _header(self, start, previous):
