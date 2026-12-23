@@ -10,7 +10,7 @@ usage() {
 Usage: ./spt-pack.sh COMMAND
   check                Compare every file that is here with SHA256SUMS
   host                 As root: install Docker, Python, Git, jq and make where they are missing
-  unpack FOLDER        Unpack the tools, the rebuild inputs and the vulnerability data into a new folder
+  unpack FOLDER        Unpack the tools, the rebuild inputs and the vulnerability data, unless they are there
   load [NAME...]       Load all images that are here, or only these, and compare them with the sender's
   test [NAME...]       Run a small job in each loaded image, without a network
 TEXT
@@ -105,14 +105,21 @@ host() {
 }
 
 unpack() {
-    local folder=${1:-} archive
-    [[ $folder ]] || fail "Give a new folder, for example ~/spt-pack."
-    [[ ! -e $folder ]] || fail "$folder exists already."
+    local folder=${1:-} archive name work
+    [[ $folder ]] || fail "Give a folder, for example ~/spt-pack."
     mkdir -p -- "$folder"
+    # A folder gets its name only when it is complete, so that a run after a full disk starts it again.
+    work=$(mktemp -d "$folder/.unpack.XXXXXX")
+    # shellcheck disable=SC2064  # The path is known now and gone later.
+    trap "rm -rf -- $(printf %q "$work")" EXIT
     for archive in other/tools other/rebuild needs-approval/vulnerability-data; do
-        if [[ $(files_of "$archive") ]]; then
-            stream "$archive" | tar -xz --no-same-owner -C "$folder"
-            echo "Unpacked $folder/${archive##*/}"
+        name=${archive##*/}
+        if [[ -e $folder/$name ]]; then
+            echo "Already there, not changed: $folder/$name"
+        elif [[ $(files_of "$archive") ]]; then
+            stream "$archive" | tar -xz --no-same-owner -C "$work"
+            mv -- "$work/$name" "$folder/$name"
+            echo "Unpacked $folder/$name"
         else
             echo "Not here: $archive"
         fi
@@ -204,7 +211,7 @@ test_image() {
 }
 
 run_tests() {
-    local names=("$@") name tag layers work failed=()
+    local names=("$@") name tag layers work tested=0 failed=()
     need_docker
     [[ $(id -u) != 0 ]] || fail "Run the tests as yourself, not as root."
     if [[ $# == 0 ]]; then mapfile -t names < <(cut -f1 "$pack/images.tsv"); fi
@@ -217,6 +224,7 @@ run_tests() {
             echo "not loaded  $name"
             continue
         fi
+        tested=$((tested + 1))
         if (test_image "$name" "$tag" "$work/$name") > "$work/$name.log" 2>&1; then
             echo "ok          $name"
         else
@@ -226,6 +234,7 @@ run_tests() {
     done
     [[ ${#failed[@]} == 0 ]] || fail "These images did not work: ${failed[*]}"
     rm -rf -- "$work"
+    [[ $tested -gt 0 ]] || fail "No image is loaded. Run load first."
 }
 
 command=${1:-}

@@ -358,8 +358,7 @@ def make(args):
             say("Packing the vulnerability data")
             data_part(pack, work, args.data_dir.resolve(), args.data, args.split)
         fetch_aflpp(aflpp)
-        if not args.skip_build:
-            build_images(version, work, aflpp)
+        build_images(version, work, aflpp)
         for name, prepare in (("tools", lambda folder: tools(version, folder, work)),
                               ("rebuild", lambda folder: rebuild_inputs(version, folder, work, aflpp, args.extra_rpm)),
                               ("host-setup", lambda folder: fetch_rpms("host", folder, work, HOST_RPMS))):
@@ -387,10 +386,7 @@ def main():
     parser.add_argument("--data", nargs="*", default=["grype-db", "osv"], metavar="NAME",
                         help="folders of --data-dir for the part that needs approval. Without a name: no such part")
     parser.add_argument("--extra-rpm", nargs="+", default=[], metavar="NAME", help="more Rocky packages for project images")
-    parser.add_argument("--skip-build", action="store_true", help="pack images that already have this --version")
     args = parser.parse_args()
-    if args.skip_build and not args.version:
-        parser.error("--skip-build needs --version")
     try:
         make(args)
     except Problem as exc:

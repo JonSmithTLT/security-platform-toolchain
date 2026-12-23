@@ -71,7 +71,11 @@ For the agent servers, one command is enough once the images are loaded:
 python3.12 ~/spt/mcp-servers/setup.py --projects ~/code
 ```
 
-It connects the agents that are installed on the same system. If SPT is in WSL
+To let agents also research programs on your Ghidra Server, add `--ghidra` with
+your settings folder, as `docs/tasks/mcp-servers.md` explains, and
+`--ghidra-image registry.internal/security-platform/spt-ghidra-reader:latest`.
+
+The command connects the agents that are installed on the same system. If SPT is in WSL
 and Claude Code or Codex is on Windows, connect them on the Windows side, as
 `docs/tasks/mcp-servers.md` explains.
 
@@ -85,7 +89,8 @@ The check in step 1 covers that receipt.
 report such data, because advisories quote attack code. Nothing in it runs.
 `needs-approval/FILES.sha256` lists every file in the archive.
 
-You can leave the whole folder behind and add it later. Without it:
+You can leave the whole folder behind. To add it later, copy it into the pack
+and run `check` and `unpack ~/spt-pack` again. Without it:
 
 - `run-image-scanner` (known vulnerabilities in an image) does not work. It
   needs `grype-db`.
@@ -170,4 +175,3 @@ Options go in `PACK_ARGS`:
 | `--data` | Leave out the part that needs approval. Name folders to choose others |
 | `--extra-rpm NAME...` | Add Rocky packages, with what they need, for your project images |
 | `--output FOLDER` | Write the pack somewhere else |
-| `--skip-build --version NAME` | Pack again from images that have this version already |

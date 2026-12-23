@@ -48,8 +48,7 @@ def test_an_intact_pack_passes_and_unpacks_to_the_same_bytes(pack, tmp_path):
     target = tmp_path / "new"
     assert receive(pack, "unpack", target).returncode == 0
     assert (target / "tools/file").read_bytes() == (tmp_path / "tools/file").read_bytes()
-    again = receive(pack, "unpack", target)
-    assert again.returncode == 1 and "exists already" in again.stderr
+    assert sorted(path.name for path in target.iterdir()) == ["tools", "vulnerability-data"]
 
 
 def test_an_archive_can_stay_behind(pack, tmp_path):
@@ -60,6 +59,23 @@ def test_an_archive_can_stay_behind(pack, tmp_path):
     assert checked.returncode == 0 and f"not here {testing_pack.DATA}" in checked.stdout
     unpacked = receive(pack, "unpack", tmp_path / "new")
     assert unpacked.returncode == 0 and f"Not here: {testing_pack.DATA}" in unpacked.stdout
+
+
+def test_an_archive_that_comes_later_is_added(pack, tmp_path):
+    target = tmp_path / "new"
+    (pack / "needs-approval").rename(tmp_path / "waiting")
+    assert receive(pack, "unpack", target).returncode == 0
+    (target / "tools/file").write_bytes(b"my change")
+    (tmp_path / "waiting").rename(pack / "needs-approval")
+    assert receive(pack, "unpack", target).returncode == 0
+    assert (target / "vulnerability-data/file").read_bytes() == b"small"
+    assert (target / "tools/file").read_bytes() == b"my change"
+
+
+def test_a_damaged_archive_leaves_no_folder_that_looks_whole(pack, tmp_path):
+    (pack / "other/tools.tar.gz.part-002").unlink()
+    assert receive(pack, "unpack", tmp_path / "new").returncode != 0
+    assert list((tmp_path / "new").iterdir()) == []
 
 
 @pytest.mark.parametrize("change, message", [
