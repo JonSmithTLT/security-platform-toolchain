@@ -1777,12 +1777,68 @@ def test_the_seed_check_ends_and_its_mistakes_are_refused(tmp_path, monkeypatch)
     # An AFL++ campaign can feed a libFuzzer target.
     camp, _ = _fuzz_libfuzzer(tmp_path, "other", target, from_campaign=earlier)
     assert camp["from_campaign"]["engine"] == "afl" and camp["from_campaign"]["used_count"] == 1
-    # A stopped job checks nothing more, and says how much is left.
+    # A stopped job starts no campaign from half of the inputs.
     stop = threading.Event()
     stop.set()
-    camp, _ = _fuzz_libfuzzer(tmp_path, "stopped", target, from_campaign=earlier, cancel_event=stop)
-    assert camp["from_campaign"]["not_checked_count"] == 2 and camp["cancelled"] is True
+    state = tmp_path / "state"
+    state.mkdir()
+    assert refused("stopped", from_campaign=earlier, cancel_event=stop, state_dir=state).code == "CANCELLED"
+    assert not list(state.iterdir())  # so the same command can start again
     queue = earlier / "afl-state/default/queue"
     queue.rename(tmp_path / "elsewhere")
     queue.symlink_to(tmp_path / "elsewhere")
     assert refused("link", from_campaign=earlier).code == "SYMLINK_REJECTED"
+
+
+@pytest.mark.parametrize("engine, script, expected", [
+    ("afl", "exit 255", ""),  # a parser that rejects the input
+    ("afl", "echo 'x.c:1:2: runtime error: signed integer overflow'; exit 0", ""),
+    ("afl", "kill -ABRT $$", "crash"),
+    ("libfuzzer", "echo 'x.c:1:2: runtime error: signed integer overflow'; exit 0", ""),
+    ("libfuzzer", "exit 77", "crash"),
+    ("afl", "sleep 30", "hang"),
+])
+def test_a_seed_is_judged_as_the_engine_would(tmp_path, engine, script, expected):
+    target = tmp_path / "target"
+    _exe(target, f"#!/bin/bash\n{script}\n")
+    assert qa_tools._check_seed([str(target)], tmp_path, qa_tools.clean_env(tmp_path), 1, engine) == expected
+
+
+def test_a_seed_that_hangs_leaves_no_process(tmp_path):
+    target = tmp_path / "wrapper"
+    _exe(target, f"#!/bin/bash\nsleep 60 & echo $! > {tmp_path}/pid\nwait\n")
+    assert qa_tools._check_seed([str(target)], tmp_path, qa_tools.clean_env(tmp_path), 1, "afl") == "hang"
+    status = Path("/proc") / (tmp_path / "pid").read_text().strip() / "status"
+    for _ in range(50):
+        if not status.exists() or "State:\tZ" in status.read_text():
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the child of the wrapper still runs")
+
+
+def test_a_build_that_crashes_on_every_old_input_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOB_ID", "regression")
+    target = tmp_path / "broken"
+    _exe(target, "#!/bin/bash\nkill -SEGV $$\n")
+    earlier = _campaign(tmp_path, "libfuzzer", {"a": b"one", "b": b"two"})
+    out = tmp_path / "out"
+    out.mkdir()
+    assert qa_native.main(["fuzz", "--engine", "libfuzzer", "--target", str(target), "--from-campaign", str(earlier),
+                           "--workspace", str(tmp_path), "--artifacts-dir", str(out)]) == 1
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert report["error_code"] == "EMPTY_CORPUS" and "2 crash this target" in report["message"]
+    result = json.loads((out / "results/fuzzing/tool-result.json").read_text(encoding="utf-8"))
+    assert [item["rule_id"] for item in result["findings"]] == ["campaign-input-crash"] * 2
+    assert result["summary"]["high"] == 2 and list(out.glob("results/fuzzing/normalized/*.sarif"))
+
+
+def test_minimise_refuses_an_argument_that_its_shell_would_read(tmp_path):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in/a").write_bytes(b"x")
+    target = _fake_libfuzzer(tmp_path, "M")
+    with (tmp_path / "m.log").open("w", encoding="utf-8") as log_stream, pytest.raises(qa_tools.QAToolError) as bad:
+        qa_tools.manage_fixtures(
+            "minimise", [tmp_path / "in"], tmp_path / "out", target_path=target, target_args=["a'; id; '"],
+            raw_dir=tmp_path / "raw", normalized_dir=tmp_path / "norm", report_dir=tmp_path / "rep", log_stream=log_stream)
+    assert bad.value.code == "BAD_ARGS"

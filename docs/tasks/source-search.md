@@ -165,12 +165,14 @@ has `error=null`. An error has `result=null` and `error.code` and
 - Check `result.coverage` before claiming absence. `entries` counts
   in-scope files and links. `searched` counts regular UTF-8 text files.
   `bytes` counts regular bytes read, including binary and undecodable
-  content. The `skipped` counters disclose symlinks, submodules whose
-  objects are not here (`gitlink`), non-UTF-8 paths (`path_encoding`), files containing NUL
+  content. The `skipped` counters disclose symlinks, submodules that
+  were not searched (`gitlink`), non-UTF-8 paths (`path_encoding`), files containing NUL
   (`binary`) and other non-UTF-8 contents (`non_utf8`). Any skip sets
   `complete=false`. A miss then applies only to the searched text.
   In a project with submodules, `submodules` lists each one in scope with
-  its `path`, pinned `commit` and `searched`, true or false.
+  its `path`, pinned `commit` and `searched`, true or false. When false,
+  `reason` is `unavailable` (its objects are not here) or `limit` (too large
+  to search along with the rest).
   `graph=not_used` says nothing about index freshness.
 
 Try two one-row pages from the same receiver shell. This example checks the
@@ -240,8 +242,9 @@ filenames round-trip through JSON. Never split a result by whitespace.
 
 A search includes the submodules of the project, nested ones too, at the
 commit that the project pins. It does not matter which commit is checked
-out in them. The limits count the project and its submodules together, so
-a large project may need `--path`.
+out in them. The limits count the project first and then its submodules. A
+submodule that no longer fits is skipped with `reason` `limit`, and the
+rest is still searched. Set `--path` to a folder in it to search it alone.
 
 The objects come from the submodule's checkout, or else from the place
 where Git keeps them in the main checkout. A submodule that was never
