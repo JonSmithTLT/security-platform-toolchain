@@ -10,15 +10,17 @@ from test_trace_bench import repository_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RETIRED = ("corpus-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "gitnexus", "intel-ingest",
+RETIRED = ("corpus-tools", "crash-triage", "dependency-review", "diff-impact", "eval-runner", "fuzzing",
+           "ghidra-base", "ghidra-exporter", "ghidra-mcp", "gitnexus", "intel-ingest",
            "rag-indexer", "re-lightweight", "replay-runner", "result-normalizers", "schema-validator")
 NAME = rf"(?:{'|'.join(RETIRED)})(?![\w-])"
 USES = re.compile("|".join((
     rf"spt-{NAME}",                                       # image reference
     rf"(?<![\w-])(?:run-{NAME}(?!-)|run-replay|manage-corpus|triage-crash|hash-crash|reproduce-crash|"
+    r"run-(?:afl|libfuzzer|honggfuzz)|collect-crashes|"
     r"symbolize-stack|emit-triage-report|parse-(?:asan|msan|tsan|ubsan|valgrind))(?![\w-])",  # image command
-    rf"images/{NAME}/(?:Dockerfile|run-)",                # recipe or launcher
-    r"images/(?:corpus-tools|crash-triage|dependency-review|gitnexus|re-lightweight|replay-runner)(?![\w-])",  # these folders are gone
+    rf"images/{NAME}/(?:Dockerfile(?!\.(?:reader|rocky8))|run-)",                # recipe or launcher
+    r"images/(?:corpus-tools|crash-triage|dependency-review|ghidra-base|ghidra-exporter|gitnexus|re-lightweight|replay-runner)(?![\w-])",  # these folders are gone
     rf"\bimage ['\"\\]*{NAME}",                           # $(image NAME) in the smoke driver
     rf"(?:\bmake|\$\(MAKE\))(?: [\w./$(){{}}=:-]+)* {NAME}",  # Make target, after any options
     rf"^\.PHONY:.*(?<![\w-]){NAME}",                      # Make list
@@ -43,9 +45,14 @@ REDIRECTS = {
 }
 
 
+# A link to a file of a released version shows what the image was. It builds nothing.
+OLD_SOURCE = re.compile(r"https://github\.com/JonSmithTLT/security-platform-toolchain/blob/v\d[\w.-]*/[^\s)]*")
+
+
 def uses(path, text):
     if HISTORY.fullmatch(path) or path == "tests/test_retired_images.py":
         return []
+    text = OLD_SOURCE.sub("", text)
     # Join continued lines, so a list or a command split with backslashes is one line.
     blocks = re.split(r"\n\s*\n", text) if path in REDIRECTS else [text]
     found = []
@@ -90,6 +97,14 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("examples/x.sh", "docker run spt manage-corpus\n"),
     ("examples/x.sh", "parse-asan crash.log\n"),
     ("ci.yml", "- images/crash-triage/**\n"),
+    ("ci.yml", "- images/ghidra-mcp/Dockerfile\n"),
+    ("ci.yml", "- images/ghidra-base/**\n"),
+    ("ci.yml", "- images/fuzzing/Dockerfile\n"),
+    ("examples/x.sh", "FUZZ_ENGINE=afl run-fuzzing\n"),
+    ("examples/x.sh", "docker run spt run-libfuzzer\n"),
+    ("README.md", "docker run --rm registry.internal/spt-fuzzing:latest\n"),
+    ("Makefile", "IMAGES := base fuzzing protocol-fuzzing\n"),
+    ("Makefile", "ghidra-mcp: base ## Build it\n"),
     ("README.md", "make TAG=1 re-lightweight\n"),
     ("README.md", "make -C . build-all schema-validator\n"),
     ("Makefile", "\t$(MAKE) schema-validator\n"),
@@ -110,6 +125,14 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "python3 images/schema-validator/schema-validator.py --target x",
     "--expect-tool schema-validator",
     "file_job re-lightweight inventory --input x",
+    "- images/ghidra-mcp/Dockerfile.reader",
+    "docker run localhost/spt-ghidra-reader:1 doctor",
+    "- images/fuzzing/Dockerfile.rocky8",
+    "docker run spt-protocol-fuzzing run-protocol-fuzzing",
+    "IMAGES := base protocol-fuzzing",
+    "results/fuzzing/normalized/crashes.json",
+    "https://github.com/bethington/ghidra-mcp",
+    "https://github.com/JonSmithTLT/security-platform-toolchain/blob/v0.1.2/images/ghidra-base/Dockerfile#L12-L31",
     "results/crash-triage/normalized/crash-triage.json",
     'tool="replay-runner", expect_exit=1',
     'assert_contract dependency-review "${OUT_DIR}/dependency-review"',

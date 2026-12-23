@@ -1,8 +1,7 @@
 # Change the headless reader under test
 
 The [candidate profile](../../catalog/versions/ghidra-reader.json) selects
-one Linux x86-64 build. It is independent of the [existing Ghidra build
-targets](version-inputs.md). The profile is a set of inputs, and a passing
+one Linux x86-64 build. The profile is a set of inputs, and a passing
 input check is the first step in qualifying it.
 
 ## Try a different version

@@ -44,18 +44,6 @@
       "source": {"type": "github", "repo": "bethington/ghidra-mcp"}
     },
     {
-      "name": "Ghidra (legacy image)",
-      "file": "catalog/versions/ghidra.json",
-      "pattern": "\"GHIDRA_VERSION\": \"([^\"]+)\"",
-      "source": {"type": "github", "repo": "NationalSecurityAgency/ghidra", "tag": "^Ghidra_(.+)_build$"}
-    },
-    {
-      "name": "GhidraMCP (legacy image)",
-      "file": "catalog/versions/ghidra.json",
-      "pattern": "\"GHIDRA_MCP_REF\": \"v([^\"]+)\"",
-      "source": {"type": "github", "repo": "bethington/ghidra-mcp"}
-    },
-    {
       "name": "boofuzz (QA protocol image)",
       "file": "images/protocol-fuzzing/Dockerfile.rocky8",
       "pattern": "boofuzz==(\\S+)",
