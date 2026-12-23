@@ -59,7 +59,7 @@ WORD_BYTES = 1 << 20
 # Faster than this, the engine can rotate a part of its log away before it was read.
 FAST_BYTES = 20_000_000
 READ_BYTES = 1 << 16
-END_SECONDS, AGAIN_SECONDS, LOOK_SECONDS = 10.0, 1.0, 5.0
+END_SECONDS, AGAIN_SECONDS, LOOK_SECONDS, CLOSE_SECONDS = 10.0, 1.0, 5.0, 1.0
 FILE_SECONDS, FILE_SHARE, FILE_LIMIT, CHECK_BYTES = 2.0, 50, 60.0, 64
 # A file does not say when a line was written, only between which two reads. So a start begins with quick ones: a line
 # from before the first case is told from the others then.
@@ -298,6 +298,9 @@ class Signals:
         # wake: read the log file now. looked: that was done.
         self._wake, self._looked = threading.Event(), threading.Event()
         self._threads: list[threading.Thread] = []
+        # The command that follows the output now, and whether it may still be started again.
+        self._follower: subprocess.Popen[bytes] | None = None
+        self._closed = False
         self._file_thread: threading.Thread | None = None
         # The last read of the file before the first case. What came later can be the work of a case.
         self._ready_at, self._reads = "", 0
@@ -382,6 +385,18 @@ class Signals:
             for source in self.sources.values():
                 if source.pop("busy", False) and not source["unread"]:
                     source["unread"] = f"its end was not read within {END_SECONDS:g} s"
+        self.close()
+
+    def close(self) -> None:
+        """Watch no more, whatever the container does. A command that hangs would else stay until the job ends."""
+        self._over.set()
+        self._wake.set()
+        with self._lock:
+            self._closed = True
+            if self._follower is not None:
+                self._follower.kill()
+        for thread in self._threads:
+            thread.join(CLOSE_SECONDS)
 
     # ---- marks ----
 
@@ -434,8 +449,13 @@ class Signals:
         lines, broken, second, amount = _Lines(self.plan, "output", True, self._mark), "", 0, 0
         while True:
             over, skip_to, came = self._over.is_set(), lines.last, False
-            with subprocess.Popen(["docker", "logs", "-f", "-t", *(["--since", skip_to] if skip_to else []), self._container],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as proc:
+            with self._lock:
+                if self._closed:
+                    return
+                self._follower = follower = subprocess.Popen(
+                    ["docker", "logs", "-f", "-t", *(["--since", skip_to] if skip_to else []), self._container],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+            with follower as proc:
                 stop = threading.Timer(END_SECONDS, proc.kill) if over else None
                 if stop is not None:
                     stop.start()
@@ -454,6 +474,8 @@ class Signals:
                 lines.end(skip_to=skip_to)
                 if stop is not None:
                     stop.cancel()
+            if self._closed:
+                return  # what is known of this start was taken already
             if proc.returncode:
                 said = qa_protocol_findings.plain_text(lines.last_line.decode("utf-8", "replace"), 300) if not STAMP.match(lines.last_line) else ""
                 if "does not support reading" in said:
@@ -484,6 +506,8 @@ class Signals:
             if asked:
                 self._wake.clear()
             over = self._over.is_set()
+            if self._closed:
+                return
             began, at = time.monotonic(), now()
             try:
                 if not self._read_file(lines):

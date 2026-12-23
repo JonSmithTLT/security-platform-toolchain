@@ -351,10 +351,12 @@ def bench(tmp_path, monkeypatch):
         signal.signal(number, signal.SIG_DFL)  # a shell's & starts pytest with SIGINT ignored
     old_mask = os.umask(0o022)
     yield Bench(tmp_path, monkeypatch)
+    followers = [thread for thread in threading.enumerate() if "Signals" in getattr(getattr(thread, "_target", None), "__qualname__", "")]
     shutil.rmtree(tmp_path / "docker/containers")  # ends every stand-in that still waits for one
     os.umask(old_mask)
     for number, handler in before.items():
         signal.signal(number, handler)
+    assert followers == []  # one that goes on would call the docker of the next test
 
 
 GO_ON = '''

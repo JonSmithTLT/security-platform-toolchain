@@ -726,6 +726,8 @@ class Runner:
         """Remove the containers, write the report if the fuzzer did not, and print last. Returns the exit code of the job."""
         unseen = "target" in self.ids  # the fuzzer has not seen how this target ends
         code, how, left = self._remove_all() if self.facts else (1, "", [])  # without facts no container was made
+        if self.signals is not None:  # the target could not be ended
+            self.signals.close()
         reported = all((self.artifacts / name).is_file() for name in ("job-report.json", "manifest.json"))
         if error is None and not reported:
             if self.killed:
