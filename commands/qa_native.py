@@ -42,6 +42,9 @@ PACKAGE_HELP = (
     "A fuzz package made by spt-fuzz-package on the build side, instead of a target path. Its files are checked "
     "against its manifest before the target runs, with the shared libraries of the package"
 )
+JSON_HELP = "End with the report of the job as one line of JSON, for a program, and not with the summary"
+# The file that a job ends with on stdout.
+SUMMARIES = {"fuzz": "fuzz-summary.md", "triage-log": "triage.md", "replay": "replay-summary.md", "fixtures": "corpus-summary.md"}
 
 
 def _os_release() -> str:
@@ -137,6 +140,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     fix.add_argument("--timeout", type=int, default=120)
     fix.add_argument("--workspace", type=Path, default=None)
     fix.add_argument("--artifacts-dir", type=Path, default=None)
+
+    for command in (fuzz, triage, replay):
+        command.add_argument(
+            "--max-allocation-mb", type=int, default=qa_tools.DEFAULT_MAX_ALLOCATION_MB, metavar="MB",
+            help="A target with AddressSanitizer that asks for more memory than this at once ends there, and that is "
+                 "reported (default: %(default)s). 0 is no limit",
+        )
+    for command in (fuzz, triage, replay, fix):
+        command.add_argument("--json", action="store_true", help=JSON_HELP)
 
     args = parser.parse_args(argv)
     args.job_id = os.environ.get("JOB_ID", "").strip()
@@ -293,6 +305,8 @@ def _run_job(args: argparse.Namespace) -> int:
     prev_sigint = signal.getsignal(signal.SIGINT)
 
     def _on_signal(_signum: int, _frame: Any) -> None:
+        if not cancel_event.is_set():
+            os.write(2, b"\nStopping, and saving the results.\n")
         cancel_event.set()
 
     signal.signal(signal.SIGTERM, _on_signal)
@@ -340,6 +354,8 @@ def _run_job(args: argparse.Namespace) -> int:
                         from_campaign=_resolve_input_path(args.from_campaign, workspace),
                         library_dir=library_dir,
                         package=report.get("package"),
+                        max_allocation_mb=args.max_allocation_mb,
+                        progress=qa_tools.Progress(),
                     )
                     report["metadata"]["engine"] = campaign["engine"]
                     report["campaign"] = campaign
@@ -363,6 +379,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         crash_input_path=crash_in,
                         target_args=args.target_args,
                         library_dir=library_dir,
+                        max_allocation_mb=args.max_allocation_mb,
                         campaign_dir=_resolve_input_path(args.campaign, workspace),
                         job_id=args.job_id,
                         repro_timeout=args.repro_timeout,
@@ -398,10 +415,13 @@ def _run_job(args: argparse.Namespace) -> int:
                         report_dir=report_dir,
                         log_stream=log_stream,
                         findings=findings,
+                        max_allocation_mb=args.max_allocation_mb,
+                        cancel_event=cancel_event,
+                        progress=qa_tools.Progress(),
                     )
                     report["replay"] = {
                         k: replay_res.get(k)
-                        for k in ("status", "case_count", "fixed_count", "reproduced_count", "timeout_count",
+                        for k in ("status", "case_count", "not_reproduced_count", "reproduced_count", "timeout_count",
                                   "environment_error_count", "baseline", "comparison_counts")
                     }
                     tool_result["target"] = target.name
@@ -410,8 +430,13 @@ def _run_job(args: argparse.Namespace) -> int:
                         report["exit_code"] = 0
                     elif status == "failure":
                         report["exit_code"] = 1
+                        report["failure_means"] = (
+                            "an input still crashes the target" if replay_res["reproduced_count"]
+                            else "not every input ran to its end"
+                        )
                     else:
                         report["exit_code"] = 2
+                    report["cancelled"] = replay_res.get("cancelled", False)
                     report["message"] = f"replay {replay_res['status']}"
                     if replay_res.get("baseline"):
                         compared = ", ".join(f"{n} {name}" for name, n in replay_res["comparison_counts"].items() if n)
@@ -485,7 +510,9 @@ def _run_job(args: argparse.Namespace) -> int:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
 
-    print(json.dumps(report))
+    qa_tools.print_result(
+        report, report_dir / SUMMARIES[args.command], f"logs/{tool_name}.log", as_json=args.json
+    )
     return int(report["exit_code"])
 
 

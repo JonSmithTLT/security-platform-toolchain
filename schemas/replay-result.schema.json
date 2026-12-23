@@ -7,7 +7,9 @@
   "additionalProperties": true,
   "properties": {
     "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
-    "status": { "type": "string", "enum": ["fixed", "still_repro", "flaky", "environment_error", "mixed"] },
+    "status": { "type": "string", "enum": ["not_reproduced", "fixed", "still_repro", "flaky", "environment_error", "mixed"], "description": "not_reproduced: no input crashed this time, which is no proof that a bug is fixed. Older jobs called it fixed." },
+    "cancelled": { "type": "boolean", "description": "The job was stopped before it ran every input." },
+    "max_allocation_mb": { "type": ["integer", "null"], "description": "The most memory that the target could ask for at once. null without a limit, also if the target has no AddressSanitizer." },
     "baseline": {
       "type": ["object", "null"],
       "description": "The file of the earlier job that the crashes were compared with, or null.",
@@ -58,7 +60,7 @@
           "comparison_reason": { "type": "string" },
           "matched_prior_crash": { "type": "boolean", "description": "Whether comparison is same." },
           "signature_changed": { "type": "boolean", "description": "Whether comparison is changed." },
-          "status": { "type": "string", "enum": ["fixed", "still_repro", "flaky", "environment_error"] }
+          "status": { "type": "string", "enum": ["not_reproduced", "fixed", "still_repro", "flaky", "environment_error"] }
         }
       }
     }

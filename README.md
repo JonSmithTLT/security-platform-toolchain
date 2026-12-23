@@ -458,7 +458,7 @@ The candidate is opt-in and leaves the standard bundle unchanged.
 | `protocol-fuzzing` | Run boofuzz/network/session fuzzing and capture failing protocol cases. |
 | `qa-native`, `triage-log` | Explain, deduplicate, symbolize, classify, and reproduce crash evidence. |
 | `qa-native`, `fixtures` | Minimize, merge, deduplicate and summarize corpora. |
-| `qa-native`, `replay` | Replay known crashes/tests/regression cases and classify them as `fixed` (did not crash this time), `still_repro`, or `environment_error`. |
+| `qa-native`, `replay` | Replay known crashes/tests/regression cases and classify them as `not_reproduced` (did not crash this time), `still_repro`, or `environment_error`. |
 
 `qa-native` is a Rocky Linux 8 image. `make build-all` does not build it.
 

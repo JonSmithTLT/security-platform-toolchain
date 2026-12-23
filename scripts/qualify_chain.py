@@ -375,7 +375,7 @@ def stage_native_replay(chain: Chain, image: str, work: Path, per_key: dict[byte
                                   "cases-libfuzzer", dict.fromkeys(names, "still_repro"),
                                   baseline="campaigns.json", compared=dict.fromkeys(names, "same"))
     replay_set(chain, image, "replay-native-sanitized-fixed", stage, rel["sanitized-fixed"],
-               "cases-libfuzzer", dict.fromkeys(names, "fixed"),
+               "cases-libfuzzer", dict.fromkeys(names, "not_reproduced"),
                baseline="campaigns.json", compared=dict.fromkeys(names, "not_reproduced"))
     swapped = {k.decode(): "changed" if k in SWAPPED_KEYS else "same" for k in per_key}
     replay_set(chain, image, "replay-native-sanitized-swapped", stage, rel["sanitized-swapped"],
@@ -384,7 +384,7 @@ def stage_native_replay(chain: Chain, image: str, work: Path, per_key: dict[byte
     # Its crashes print no report, so there is nothing to compare.
     silent = {k.decode(): PLANTED_BUGS[k]["plain"] is None for k in per_key}
     replay_set(chain, image, "replay-native-derived-plain", stage, rel["derived-plain"], "cases-libfuzzer",
-               {name: "fixed" if quiet else "still_repro" for name, quiet in silent.items()}, baseline="campaigns.json",
+               {name: "not_reproduced" if quiet else "still_repro" for name, quiet in silent.items()}, baseline="campaigns.json",
                compared={name: "not_reproduced" if quiet else "not_comparable" for name, quiet in silent.items()})
     gcc_classes = {}
     for key, info in per_key.items():
@@ -471,7 +471,7 @@ def stage_afl(chain: Chain, image: str, work: Path, per_key: dict[bytes, dict], 
     require(os.access(original, os.X_OK), "AFL++ saved target is not executable")
     replay_set(chain, image, "replay-afl-saved", stage, "results/fuzzing/evidence/target/afl_target",
                "cases-afl", dict.fromkeys(names, "still_repro"), job=fz)
-    for label, status in (("sanitized-fixed", "fixed"), ("sanitized-plain", "still_repro")):
+    for label, status in (("sanitized-fixed", "not_reproduced"), ("sanitized-plain", "still_repro")):
         replayed, results = replay_set(chain, image, f"replay-afl-native-{label}", stage,
                                        fixtures[label].relative_to(stage).as_posix(), "cases-afl",
                                        dict.fromkeys(names, status))
