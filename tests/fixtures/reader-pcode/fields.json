@@ -1,0 +1,548 @@
+{
+ "fields": {
+  "gs": {
+   "g_cfg:net.peers[*].port": {
+    "at": [160, 2, 56, 8],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [120, "gs_endpoint"]]
+   },
+   "gs_cmds:[*].fn": {
+    "at": [16, 8, 32, 24],
+    "levels": [[0, "gs_cmd"]]
+   },
+   "gs_cmds:[*].code": {
+    "at": [8, 2, 32, 24],
+    "levels": [[0, "gs_cmd"]]
+   },
+   "g_cfg:channels[*].level": {
+    "at": [592, 4, 40, 64],
+    "levels": [[0, "gs_big_config"], [592, "gs_channel"]]
+   },
+   "g_cfg:rules[*].weight": {
+    "at": [3416, 4, 64, 512],
+    "levels": [[0, "gs_big_config"], [3408, "gs_rule"]]
+   },
+   "g_cfg:net.backup.host": {
+    "at": [64, 40, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [64, "gs_endpoint"]]
+   },
+   "g_mod:generation": {
+    "at": [0, 4, 0, 1],
+    "levels": [[0, "gs_module_state"]]
+   },
+   "g_cfg:rules[17].id": {
+    "at": [4496, 4, 0, 1],
+    "levels": [[0, "gs_big_config"], [4496, "gs_rule"]]
+   },
+   "g_cfg:net.primary.timeout_ms": {
+    "at": [52, 4, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [8, "gs_endpoint"]]
+   },
+   "g_cfg:rules[200].mask": {
+    "at": [16256, 8, 0, 1],
+    "levels": [[0, "gs_big_config"], [16208, "gs_rule"]]
+   },
+   "g_cfg:net.peers[4].retries": {
+    "at": [386, 1, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [344, "gs_endpoint"]]
+   },
+   "g_cfg:names": {
+    "at": [3248, 128, 0, 1],
+    "levels": [[0, "gs_big_config"]]
+   },
+   "g_cfg:channels[1].quota": {
+    "at": [637, 3, 0, 1],
+    "levels": [[0, "gs_big_config"], [632, "gs_channel"]]
+   },
+   "g_cfg:rules[100].id": {
+    "at": [9808, 4, 0, 1],
+    "levels": [[0, "gs_big_config"], [9808, "gs_rule"]]
+   },
+   "g_cfg:net.peers[2].port": {
+    "at": [272, 2, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [232, "gs_endpoint"]]
+   },
+   "g_cfg:magic": {
+    "at": [0, 4, 0, 1],
+    "levels": [[0, "gs_big_config"]]
+   },
+   "g_cfg:rules[3].prio": {
+    "at": [3606, 1, 0, 1],
+    "levels": [[0, "gs_big_config"], [3600, "gs_rule"]]
+   },
+   "g_cfg:flags": {
+    "at": [6, 1, 0, 1],
+    "levels": [[0, "gs_big_config"]]
+   },
+   "g_cfg:channels[9].mode": {
+    "at": [956, 1, 0, 1],
+    "levels": [[0, "gs_big_config"], [952, "gs_channel"]]
+   },
+   "g_cfg:net.backup.timeout_ms": {
+    "at": [108, 4, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [64, "gs_endpoint"]]
+   },
+   "g_cfg:net.backup.port": {
+    "at": [104, 2, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [64, "gs_endpoint"]]
+   },
+   "g_mod:counters": {
+    "at": [56, 64, 0, 1],
+    "levels": [[0, "gs_module_state"]]
+   },
+   "g_mod:status": {
+    "at": [24, 8, 0, 1],
+    "levels": [[0, "gs_module_state"]]
+   },
+   "g_mod:phase": {
+    "at": [6, 1, 0, 1],
+    "levels": [[0, "gs_module_state"]]
+   },
+   "g_mod:dirty": {
+    "at": [6, 1, 0, 1],
+    "levels": [[0, "gs_module_state"]]
+   },
+   "g_cfg:sub_17.id": {
+    "at": [38232, 4, 0, 1],
+    "levels": [[0, "gs_big_config"], [38232, "gs_sub_05"]]
+   },
+   "g_cfg:sub_03.id": {
+    "at": [36552, 4, 0, 1],
+    "levels": [[0, "gs_big_config"], [36552, "gs_sub_15"]]
+   },
+   "g_cfg:channels[7].limits.lo8": {
+    "at": [880, 1, 0, 1],
+    "levels": [[0, "gs_big_config"], [872, "gs_channel"], [880, "gs_limits"]]
+   },
+   "g_cfg:channels[7].limits.lo64": {
+    "at": [888, 8, 0, 1],
+    "levels": [[0, "gs_big_config"], [872, "gs_channel"], [880, "gs_limits"]]
+   },
+   "g_cfg:net.bind_addr.hdr.scope": {
+    "at": [572, 4, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [568, "gs_addr"], [568, "gs_addr_hdr"]]
+   },
+   "g_cfg:net.bind_addr.v4": {
+    "at": [568, 4, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [568, "gs_addr"]]
+   },
+   "g_cfg:maint_epoch": {
+    "at": [67704, 4, 0, 1],
+    "levels": [[0, "gs_big_config"]]
+   },
+   "g_cfg:tail_marker": {
+    "at": [67708, 4, 0, 1],
+    "levels": [[0, "gs_big_config"]]
+   },
+   "g_cfg:hooks": {
+    "at": [3376, 32, 0, 1],
+    "levels": [[0, "gs_big_config"]]
+   },
+   "g_cfg:banner": {
+    "at": [3152, 96, 0, 1],
+    "levels": [[0, "gs_big_config"]]
+   },
+   "g_cfg:channels[5].enabled": {
+    "at": [796, 1, 0, 1],
+    "levels": [[0, "gs_big_config"], [792, "gs_channel"]]
+   },
+   "g_cfg:net.primary.secure": {
+    "at": [50, 1, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [8, "gs_endpoint"]]
+   },
+   "g_cfg:net.primary.port": {
+    "at": [48, 2, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"], [8, "gs_endpoint"]]
+   },
+   "g_cfg:version": {
+    "at": [4, 2, 0, 1],
+    "levels": [[0, "gs_big_config"]]
+   },
+   "g_cfg:net.mtu": {
+    "at": [584, 2, 0, 1],
+    "levels": [[0, "gs_big_config"], [8, "gs_net"]]
+   }
+  },
+  "vf": {
+   "vf_main:downlink.alias": {
+    "at": [96, 8, 0, 1],
+    "levels": [[0, "vf_router"], [56, "vf_link"]]
+   },
+   "vf_main:downlink.bytes_in": {
+    "at": [80, 8, 0, 1],
+    "levels": [[0, "vf_router"], [56, "vf_link"]]
+   },
+   "vf_main:downlink.prio": {
+    "at": [63, 1, 0, 1],
+    "levels": [[0, "vf_router"], [56, "vf_link"]]
+   },
+   "vf_main:downlink.speed": {
+    "at": [62, 1, 0, 1],
+    "levels": [[0, "vf_router"], [56, "vf_link"]]
+   },
+   "vf_main:downlink.vlan": {
+    "at": [60, 2, 0, 1],
+    "levels": [[0, "vf_router"], [56, "vf_link"]]
+   },
+   "vf_main:downlink.win.hi": {
+    "at": [68, 4, 0, 1],
+    "levels": [[0, "vf_router"], [56, "vf_link"], [64, "vf_window"]]
+   },
+   "vf_main:drops": {
+    "at": [1432, 4, 0, 1],
+    "levels": [[0, "vf_router"]]
+   },
+   "vf_main:epoch": {
+    "at": [1472, 8, 0, 1],
+    "levels": [[0, "vf_router"]]
+   },
+   "vf_main:errors": {
+    "at": [1436, 4, 0, 1],
+    "levels": [[0, "vf_router"]]
+   },
+   "vf_main:label": {
+    "at": [1440, 24, 0, 1],
+    "levels": [[0, "vf_router"]]
+   },
+   "vf_main:lanes[*].bytes_in": {
+    "at": [128, 8, 48, 6],
+    "levels": [[0, "vf_router"], [104, "vf_link"]]
+   },
+   "vf_main:next": {
+    "at": [1464, 8, 0, 1],
+    "levels": [[0, "vf_router"]]
+   },
+   "vf_main:slots[*].hits": {
+    "at": [396, 4, 32, 32],
+    "levels": [[0, "vf_router"], [392, "vf_slot"]]
+   },
+   "vf_main:slots[*].key": {
+    "at": [392, 4, 32, 32],
+    "levels": [[0, "vf_router"], [392, "vf_slot"]]
+   },
+   "vf_main:slots[*].stamp": {
+    "at": [400, 8, 32, 32],
+    "levels": [[0, "vf_router"], [392, "vf_slot"]]
+   },
+   "vf_main:state": {
+    "at": [4, 4, 0, 1],
+    "levels": [[0, "vf_router"]]
+   },
+   "vf_main:tick.fired": {
+    "at": [1428, 4, 0, 1],
+    "levels": [[0, "vf_router"], [1416, "vf_timer"]]
+   },
+   "vf_main:tick.period": {
+    "at": [1424, 4, 0, 1],
+    "levels": [[0, "vf_router"], [1416, "vf_timer"]]
+   },
+   "vf_main:uplink.bytes_out": {
+    "at": [40, 8, 0, 1],
+    "levels": [[0, "vf_router"], [8, "vf_link"]]
+   },
+   "vf_main:uplink.duplex": {
+    "at": [14, 1, 0, 1],
+    "levels": [[0, "vf_router"], [8, "vf_link"]]
+   },
+   "vf_main:uplink.prio": {
+    "at": [15, 1, 0, 1],
+    "levels": [[0, "vf_router"], [8, "vf_link"]]
+   },
+   "vf_main:uplink.vlan": {
+    "at": [12, 2, 0, 1],
+    "levels": [[0, "vf_router"], [8, "vf_link"]]
+   },
+   "vf_main:uplink.win.mode": {
+    "at": [26, 1, 0, 1],
+    "levels": [[0, "vf_router"], [8, "vf_link"], [16, "vf_window"]]
+   },
+   "vf_main:uplink.win.step": {
+    "at": [24, 2, 0, 1],
+    "levels": [[0, "vf_router"], [8, "vf_link"], [16, "vf_window"]]
+   },
+   "vf_main:version": {
+    "at": [0, 4, 0, 1],
+    "levels": [[0, "vf_router"]]
+   }
+  }
+ },
+ "key": {
+  "vf": [
+   ["vp_set_state", "vf_main:state", "write", "param"],
+   ["vp_add_drops", "vf_main:drops", "rmw", "param"],
+   ["vp_version_errors", "vf_main:version", "read", "param"],
+   ["vp_version_errors", "vf_main:errors", "read", "param"],
+   ["vp_down_vlan", "vf_main:downlink.vlan", "read", "param"],
+   ["vn_mix", "vf_main:state", "write", "param"],
+   ["vp_move_prio", "vf_main:uplink.prio", "read", "param"],
+   ["vp_next_epoch", "vf_main:next", "read", "param"],
+   ["vp_link_prio", "vf_main:downlink.prio", "write", "nested pointer"],
+   ["vp_link_account", "vf_main:downlink.bytes_in", "rmw", "nested pointer"],
+   ["vp_link_account", "vf_main:downlink.win.hi", "write", "nested pointer"],
+   ["vp_win_step", "vf_main:uplink.win.step", "read", "nested pointer"],
+   ["vp_timer_fire", "vf_main:tick.fired", "rmw", "nested pointer"],
+   ["vp_move_prio", "vf_main:downlink.prio", "write", "nested pointer"],
+   ["vp_copy_uplink", "vf_main:uplink.bytes_out", "read", "struct copy"],
+   ["vp_copy_router", "vf_main:drops", "read", "struct copy"],
+   ["vp_set_duplex", "vf_main:uplink.duplex", "write", "bitfield"],
+   ["vp_get_speed", "vf_main:downlink.speed", "read", "bitfield"],
+   ["vp_init_tick", "vf_main:tick.period", "write", "merged store"],
+   ["vp_init_tick", "vf_main:tick.fired", "write", "merged store"],
+   ["vp_sum_lanes", "vf_main:lanes[*].bytes_in", "read", "loop or variable index"],
+   ["vp_clear_hits", "vf_main:slots[*].hits", "write", "loop or variable index"],
+   ["vp_slot_key", "vf_main:slots[*].key", "read", "loop or variable index"],
+   ["vp_cur_epoch", "vf_main:epoch", "read", "run-time pointer"],
+   ["vp_cur_period", "vf_main:tick.period", "write", "run-time pointer"],
+   ["vp_next_epoch", "vf_main:epoch", "read", "run-time pointer"],
+   ["vp_clear_label", "vf_main:label", "write", "getter"],
+   ["vp_bump", "vf_main:errors", "rmw", "scalar helper"],
+   ["vd_get_errors", "vf_main:errors", "read", "direct"],
+   ["vd_set_up_vlan", "vf_main:uplink.vlan", "write", "direct"],
+   ["vd_bump_epoch", "vf_main:epoch", "rmw", "direct"],
+   ["vd_stamp_all", "vf_main:slots[*].stamp", "write", "direct"],
+   ["main", "vf_main:next", "write", "direct"]
+  ]
+ },
+ "cases": {
+  "gs-o0": {
+   "memory": ["400000-40ffff", "600000-61ffff"],
+   "globals": {
+    "g_cfg": "605060",
+    "gs_cmds": "404000",
+    "g_mod": "615920"
+   },
+   "users": {
+    "gs_addr": ["gs_bind_v4", "gs_set_scope"],
+    "gs_addr_hdr": ["gs_set_scope"],
+    "gs_big_config": ["gs_active_clear_name", "gs_active_set_quota", "gs_active_timeout", "gs_apply", "gs_banner", "gs_cfg", "gs_checksum", "gs_peer_ports", "gs_peer_retries", "gs_reset_levels", "gs_rule_weight_sum", "gs_set_rule_mask", "gs_tune", "main"],
+    "gs_channel": ["gs_active_set_quota", "gs_apply", "gs_channel_limits", "gs_reset_levels", "gs_toggle_channel"],
+    "gs_cmd": ["gs_lookup"],
+    "gs_endpoint": ["gs_active_timeout", "gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports", "gs_peer_retries", "gs_set_secure", "gs_tune"],
+    "gs_limits": ["gs_channel_limits"],
+    "gs_module_state": ["gs_tune"],
+    "gs_net": ["gs_active_timeout", "gs_apply", "gs_bind_v4", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports", "gs_peer_retries", "gs_set_mtu", "gs_set_scope", "gs_set_secure", "gs_tune"],
+    "gs_rule": ["gs_apply", "gs_checksum", "gs_rule_weight_sum", "gs_set_rule_mask", "gs_tune"],
+    "gs_sub_05": ["gs_sub_ids"],
+    "gs_sub_15": ["gs_sub_ids"]
+   },
+   "candidates": {
+    "g_cfg:net.peers[*].port": ["gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports"],
+    "gs_cmds:[*].fn": ["gs_lookup"],
+    "gs_cmds:[*].code": ["gs_lookup"],
+    "g_cfg:channels[*].level": ["gs_reset_levels"],
+    "g_cfg:rules[*].weight": ["gs_rule_weight_sum"],
+    "g_cfg:net.backup.host": ["gs_tune"],
+    "g_mod:generation": ["gs_mod_generation", "gs_tune"],
+    "g_cfg:rules[17].id": ["gs_checksum", "gs_tune"],
+    "g_cfg:net.primary.timeout_ms": ["gs_active_timeout", "gs_apply", "gs_tune"],
+    "g_cfg:rules[200].mask": ["gs_set_rule_mask"],
+    "g_cfg:net.peers[4].retries": ["gs_active_timeout", "gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports", "gs_peer_retries", "gs_set_secure", "gs_tune"],
+    "g_cfg:names": ["gs_active_clear_name"],
+    "g_cfg:channels[1].quota": ["gs_active_set_quota", "gs_apply", "gs_channel_limits", "gs_reset_levels", "gs_toggle_channel"],
+    "g_cfg:rules[100].id": ["gs_checksum", "gs_tune"],
+    "g_cfg:net.peers[2].port": ["gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports"],
+    "g_cfg:magic": ["gs_checksum", "gs_read_magic"],
+    "g_cfg:rules[3].prio": ["gs_apply"],
+    "g_cfg:flags": ["gs_apply"],
+    "g_cfg:channels[9].mode": ["gs_active_set_quota", "gs_apply", "gs_channel_limits", "gs_reset_levels", "gs_toggle_channel"],
+    "g_cfg:net.backup.timeout_ms": ["gs_active_timeout", "gs_apply", "gs_tune"],
+    "g_cfg:net.backup.port": ["gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports"],
+    "g_mod:counters": ["gs_mod_mark"],
+    "g_mod:status": ["gs_mod_mark"],
+    "g_mod:phase": ["gs_tune"],
+    "g_mod:dirty": ["gs_tune"],
+    "g_cfg:sub_17.id": ["gs_sub_ids"],
+    "g_cfg:sub_03.id": ["gs_sub_ids"],
+    "g_cfg:channels[7].limits.lo8": ["gs_channel_limits"],
+    "g_cfg:channels[7].limits.lo64": ["gs_channel_limits"],
+    "g_cfg:net.bind_addr.hdr.scope": ["gs_set_scope"],
+    "g_cfg:net.bind_addr.v4": ["gs_bind_v4"],
+    "g_cfg:maint_epoch": ["gs_set_epoch"],
+    "g_cfg:tail_marker": ["gs_tail"],
+    "g_cfg:hooks": ["gs_call_hook"],
+    "g_cfg:banner": ["gs_banner"],
+    "g_cfg:channels[5].enabled": ["gs_active_set_quota", "gs_apply", "gs_channel_limits", "gs_reset_levels", "gs_toggle_channel"],
+    "g_cfg:net.primary.secure": ["gs_active_timeout", "gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports", "gs_peer_retries", "gs_set_secure", "gs_tune"],
+    "g_cfg:net.primary.port": ["gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports"],
+    "g_cfg:version": ["gs_bump_version"],
+    "g_cfg:net.mtu": ["gs_set_mtu"]
+   },
+   "direct": {
+    "gs_cmds:[*].fn": {"gs_lookup": ["addr"]},
+    "gs_cmds:[*].code": {"gs_lookup": ["addr"]},
+    "g_cfg:channels[*].level": {"gs_reset_levels": ["addr"]},
+    "g_cfg:rules[*].weight": {"gs_rule_weight_sum": ["addr"]},
+    "g_cfg:net.backup.host": {"gs_tune": ["addr"]},
+    "g_mod:generation": {"gs_mod_generation": ["read"], "gs_tune": ["addr"]},
+    "g_cfg:rules[17].id": {"gs_tune": ["addr"]},
+    "g_cfg:net.primary.timeout_ms": {"gs_active_timeout": ["read"], "gs_tune": ["addr"]},
+    "g_cfg:names": {"gs_active_clear_name": ["write"]},
+    "g_cfg:channels[1].quota": {"gs_active_set_quota": ["read", "write"]},
+    "g_cfg:magic": {"gs_read_magic": ["read"], "gs_cfg": ["addr"], "main": ["addr"]},
+    "g_cfg:net.backup.port": {"gs_endpoint_ports": ["read"]},
+    "g_mod:counters": {"gs_mod_mark": ["read", "write"]},
+    "g_mod:status": {"gs_mod_mark": ["write"]},
+    "g_mod:phase": {"gs_mod_mark": ["read", "write"]},
+    "g_mod:dirty": {"gs_mod_mark": ["read", "write"]},
+    "g_cfg:sub_17.id": {"gs_sub_ids": ["write"]},
+    "g_cfg:sub_03.id": {"gs_sub_ids": ["read"]},
+    "g_cfg:channels[7].limits.lo8": {"gs_channel_limits": ["read"]},
+    "g_cfg:channels[7].limits.lo64": {"gs_channel_limits": ["read"]},
+    "g_cfg:net.bind_addr.hdr.scope": {"gs_set_scope": ["write"]},
+    "g_cfg:net.bind_addr.v4": {"gs_bind_v4": ["read"]},
+    "g_cfg:maint_epoch": {"gs_set_epoch": ["write"]},
+    "g_cfg:tail_marker": {"gs_tail": ["read"]},
+    "g_cfg:hooks": {"gs_call_hook": ["read"]},
+    "g_cfg:banner": {"gs_banner": ["addr"]},
+    "g_cfg:channels[5].enabled": {"gs_toggle_channel": ["read", "write"]},
+    "g_cfg:net.primary.secure": {"gs_set_secure": ["read", "write"]},
+    "g_cfg:net.primary.port": {"gs_endpoint_ports": ["read"]},
+    "g_cfg:version": {"gs_bump_version": ["read", "write"]},
+    "g_cfg:net.mtu": {"gs_set_mtu": ["write"]}
+   }
+  },
+  "gs-o2": {
+   "memory": ["400000-40ffff", "600000-61ffff"],
+   "globals": {
+    "g_cfg": "605060",
+    "gs_cmds": "403e20",
+    "g_mod": "615920"
+   },
+   "users": {
+    "gs_addr": ["gs_bind_v4", "gs_set_scope"],
+    "gs_addr_hdr": ["gs_set_scope"],
+    "gs_big_config": ["gs_active_clear_name", "gs_active_set_quota", "gs_active_timeout", "gs_apply", "gs_banner", "gs_cfg", "gs_checksum", "gs_peer_ports", "gs_peer_retries", "gs_reset_levels", "gs_rule_weight_sum", "gs_set_rule_mask", "gs_tune", "main"],
+    "gs_channel": ["gs_active_set_quota", "gs_apply", "gs_channel_limits", "gs_peer_ports", "gs_reset_levels", "gs_toggle_channel"],
+    "gs_cmd": ["gs_lookup"],
+    "gs_endpoint": ["gs_active_timeout", "gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports", "gs_peer_retries", "gs_set_secure", "gs_tune"],
+    "gs_limits": ["gs_channel_limits", "gs_peer_ports"],
+    "gs_module_state": ["gs_tune"],
+    "gs_net": ["gs_active_timeout", "gs_apply", "gs_bind_v4", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports", "gs_peer_retries", "gs_set_mtu", "gs_set_scope", "gs_set_secure", "gs_tune"],
+    "gs_rule": ["gs_apply", "gs_checksum", "gs_rule_weight_sum", "gs_set_rule_mask", "gs_tune"],
+    "gs_sub_05": ["gs_sub_ids"],
+    "gs_sub_15": ["gs_sub_ids"]
+   },
+   "candidates": {
+    "g_cfg:net.peers[*].port": ["gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports"],
+    "gs_cmds:[*].fn": ["gs_lookup"],
+    "gs_cmds:[*].code": ["gs_lookup"],
+    "g_cfg:channels[*].level": ["gs_reset_levels"],
+    "g_cfg:rules[*].weight": ["gs_rule_weight_sum"],
+    "g_cfg:net.backup.host": ["gs_tune"],
+    "g_mod:generation": ["gs_mod_generation", "gs_tune"],
+    "g_cfg:rules[17].id": ["gs_checksum", "gs_tune"],
+    "g_cfg:net.primary.timeout_ms": ["gs_active_timeout", "gs_apply", "gs_tune"],
+    "g_cfg:rules[200].mask": ["gs_set_rule_mask"],
+    "g_cfg:net.peers[4].retries": ["gs_active_timeout", "gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports", "gs_peer_retries", "gs_set_secure", "gs_tune"],
+    "g_cfg:names": ["gs_active_clear_name"],
+    "g_cfg:channels[1].quota": ["gs_active_set_quota", "gs_apply", "gs_channel_limits", "gs_peer_ports", "gs_reset_levels", "gs_toggle_channel"],
+    "g_cfg:rules[100].id": ["gs_checksum", "gs_tune"],
+    "g_cfg:net.peers[2].port": ["gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports"],
+    "g_cfg:magic": ["gs_checksum", "gs_read_magic"],
+    "g_cfg:rules[3].prio": ["gs_apply"],
+    "g_cfg:flags": ["gs_apply"],
+    "g_cfg:channels[9].mode": ["gs_active_set_quota", "gs_apply", "gs_channel_limits", "gs_peer_ports", "gs_reset_levels", "gs_toggle_channel"],
+    "g_cfg:net.backup.timeout_ms": ["gs_active_timeout", "gs_apply", "gs_tune"],
+    "g_cfg:net.backup.port": ["gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports"],
+    "g_mod:counters": ["gs_mod_mark"],
+    "g_mod:status": ["gs_mod_mark"],
+    "g_mod:phase": ["gs_tune"],
+    "g_mod:dirty": ["gs_tune"],
+    "g_cfg:sub_17.id": ["gs_sub_ids"],
+    "g_cfg:sub_03.id": ["gs_sub_ids"],
+    "g_cfg:channels[7].limits.lo8": ["gs_channel_limits"],
+    "g_cfg:channels[7].limits.lo64": ["gs_channel_limits", "gs_peer_ports"],
+    "g_cfg:net.bind_addr.hdr.scope": ["gs_set_scope"],
+    "g_cfg:net.bind_addr.v4": ["gs_bind_v4"],
+    "g_cfg:maint_epoch": ["gs_set_epoch"],
+    "g_cfg:tail_marker": ["gs_tail"],
+    "g_cfg:hooks": ["gs_call_hook"],
+    "g_cfg:banner": ["gs_banner", "gs_reset_levels"],
+    "g_cfg:channels[5].enabled": ["gs_active_set_quota", "gs_apply", "gs_channel_limits", "gs_peer_ports", "gs_reset_levels", "gs_toggle_channel"],
+    "g_cfg:net.primary.secure": ["gs_active_timeout", "gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports", "gs_peer_retries", "gs_set_secure", "gs_tune"],
+    "g_cfg:net.primary.port": ["gs_apply", "gs_checksum", "gs_endpoint_ports", "gs_peer_ports"],
+    "g_cfg:version": ["gs_bump_version"],
+    "g_cfg:net.mtu": ["gs_set_mtu"]
+   },
+   "direct": {
+    "gs_cmds:[*].fn": {"gs_lookup": ["read"]},
+    "gs_cmds:[*].code": {"gs_lookup": ["read"]},
+    "g_cfg:channels[*].level": {"gs_reset_levels": ["addr", "write"]},
+    "g_cfg:rules[*].weight": {"gs_rule_weight_sum": ["addr", "read"]},
+    "g_cfg:net.backup.host": {"gs_tune": ["addr"]},
+    "g_mod:generation": {"gs_mod_generation": ["read"], "gs_tune": ["addr"]},
+    "g_cfg:rules[17].id": {"gs_tune": ["addr"]},
+    "g_cfg:net.primary.timeout_ms": {"gs_active_timeout": ["read"], "gs_tune": ["addr"]},
+    "g_cfg:names": {"gs_active_clear_name": ["write"]},
+    "g_cfg:channels[1].quota": {"gs_active_set_quota": ["read", "write"]},
+    "g_cfg:magic": {"main": ["addr"], "gs_read_magic": ["read"], "gs_cfg": ["addr"]},
+    "g_cfg:net.backup.port": {"gs_endpoint_ports": ["read"]},
+    "g_mod:counters": {"gs_mod_mark": ["read", "write"]},
+    "g_mod:status": {"gs_mod_mark": ["write"]},
+    "g_mod:phase": {"gs_mod_mark": ["read", "write"]},
+    "g_mod:dirty": {"gs_mod_mark": ["read", "write"]},
+    "g_cfg:sub_17.id": {"gs_sub_ids": ["write"]},
+    "g_cfg:sub_03.id": {"gs_sub_ids": ["read"]},
+    "g_cfg:channels[7].limits.lo8": {"gs_channel_limits": ["read"]},
+    "g_cfg:channels[7].limits.lo64": {"gs_channel_limits": ["read"]},
+    "g_cfg:net.bind_addr.hdr.scope": {"gs_set_scope": ["write"]},
+    "g_cfg:net.bind_addr.v4": {"gs_bind_v4": ["read"]},
+    "g_cfg:maint_epoch": {"gs_set_epoch": ["write"]},
+    "g_cfg:tail_marker": {"gs_tail": ["read"]},
+    "g_cfg:hooks": {"gs_call_hook": ["read"]},
+    "g_cfg:banner": {"gs_banner": ["addr"], "gs_reset_levels": ["addr"]},
+    "g_cfg:channels[5].enabled": {"gs_toggle_channel": ["read", "write"]},
+    "g_cfg:net.primary.secure": {"gs_set_secure": ["read", "write"]},
+    "g_cfg:net.primary.port": {"gs_endpoint_ports": ["read"]},
+    "g_cfg:version": {"gs_bump_version": ["read", "write"]},
+    "g_cfg:net.mtu": {"gs_set_mtu": ["write"]}
+   }
+  },
+  "vf-o2": {
+   "memory": ["400000-40ffff", "600000-61ffff"],
+   "globals": {
+    "vf_main": "602c20"
+   },
+   "users": {
+    "vf_router": ["main", "vd_stamp_all", "vn_mix", "vp_add_drops", "vp_clear_hits", "vp_clear_label", "vp_copy_router", "vp_copy_uplink", "vp_cur_epoch", "vp_cur_period", "vp_down_vlan", "vp_get_speed", "vp_init_tick", "vp_move_prio", "vp_next_epoch", "vp_router", "vp_set_current", "vp_set_duplex", "vp_set_state", "vp_slot_key", "vp_sum_lanes", "vp_version_errors"],
+    "vf_link": ["main", "vd_set_up_vlan", "vp_copy_router", "vp_copy_uplink", "vp_down_vlan", "vp_get_speed", "vp_link_account", "vp_link_prio", "vp_move_prio", "vp_set_duplex", "vp_sum_lanes"],
+    "vf_window": ["main", "vp_copy_uplink", "vp_link_account", "vp_win_step"],
+    "vf_timer": ["main", "vd_stamp_all", "vp_clear_hits", "vp_cur_period", "vp_init_tick", "vp_sum_lanes", "vp_timer_fire"],
+    "vf_slot": ["vd_stamp_all", "vp_clear_hits", "vp_slot_key", "vp_sum_lanes"]
+   },
+   "candidates": {
+    "vf_main:downlink.alias": ["vp_copy_uplink"],
+    "vf_main:downlink.bytes_in": ["vp_copy_uplink", "vp_link_account", "vp_sum_lanes"],
+    "vf_main:downlink.prio": ["vn_loop_prio", "vp_copy_uplink", "vp_link_prio", "vp_move_prio"],
+    "vf_main:downlink.speed": ["main", "vd_set_up_vlan", "vp_copy_router", "vp_copy_uplink", "vp_down_vlan", "vp_get_speed", "vp_link_account", "vp_link_prio", "vp_move_prio", "vp_set_duplex", "vp_sum_lanes"],
+    "vf_main:downlink.vlan": ["vd_set_up_vlan", "vp_copy_uplink", "vp_down_vlan"],
+    "vf_main:downlink.win.hi": ["vp_copy_uplink", "vp_link_account"],
+    "vf_main:drops": ["vn_spare_drops", "vp_add_drops"],
+    "vf_main:epoch": ["vd_bump_epoch", "vp_cur_epoch", "vp_next_epoch"],
+    "vf_main:errors": ["main", "vd_get_errors", "vp_version_errors"],
+    "vf_main:label": ["vp_clear_label"],
+    "vf_main:lanes[*].bytes_in": ["vp_copy_uplink", "vp_link_account", "vp_sum_lanes"],
+    "vf_main:next": ["main", "vp_next_epoch"],
+    "vf_main:slots[*].hits": ["vp_clear_hits"],
+    "vf_main:slots[*].key": ["vp_slot_key"],
+    "vf_main:slots[*].stamp": ["vd_stamp_all"],
+    "vf_main:state": ["vn_mix", "vp_copy_router", "vp_set_state"],
+    "vf_main:tick.fired": ["vn_own_fired", "vp_init_tick", "vp_timer_fire"],
+    "vf_main:tick.period": ["vd_stamp_all", "vp_cur_period", "vp_init_tick", "vp_sum_lanes"],
+    "vf_main:uplink.bytes_out": ["vp_copy_uplink"],
+    "vf_main:uplink.duplex": ["main", "vd_set_up_vlan", "vp_copy_router", "vp_copy_uplink", "vp_down_vlan", "vp_get_speed", "vp_link_account", "vp_link_prio", "vp_move_prio", "vp_set_duplex", "vp_sum_lanes"],
+    "vf_main:uplink.prio": ["vn_loop_prio", "vp_copy_uplink", "vp_link_prio", "vp_move_prio"],
+    "vf_main:uplink.vlan": ["vd_set_up_vlan", "vp_copy_uplink", "vp_down_vlan"],
+    "vf_main:uplink.win.mode": [],
+    "vf_main:uplink.win.step": ["vp_copy_uplink", "vp_win_step"],
+    "vf_main:version": ["vp_copy_router", "vp_version_errors"]
+   },
+   "direct": {
+    "vf_main:epoch": {"vd_bump_epoch": ["read", "write"]},
+    "vf_main:errors": {"vd_get_errors": ["read"]},
+    "vf_main:next": {"main": ["write"]},
+    "vf_main:slots[*].stamp": {"vd_stamp_all": ["write"]},
+    "vf_main:uplink.vlan": {"vd_set_up_vlan": ["write"]}
+   }
+  }
+ }
+}

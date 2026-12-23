@@ -1,0 +1,106 @@
+function vault_compact 00100bc0 1
+block 00100bc0 00100bed
+00100bc4 uniq:8e00:8 = PTRSUB reg:38:8 const:24:8
+00100bc4 uniq:23c00:4 = LOAD const:1b1:4 uniq:8e00:8
+00100bc4 reg:10:8 = INT_ZEXT uniq:23c00:4
+00100be0 uniq:10000049:8 = COPY const:10163e:8
+00100be0 CALL ram:1002b0:8 uniq:10000049:8 reg:38:8 reg:10:8
+00100be5 uniq:9c00:8 = PTRSUB reg:38:8 const:24:8
+00100be5 uniq:23c00:4 = LOAD const:1b1:4 uniq:9c00:8
+00100bea reg:206:1 = INT_NOTEQUAL uniq:23c00:4 const:0:4
+00100bed uniq:10000045:4 = COPY const:0:4
+00100bed uniq:100000a9:4 = COPY uniq:10000045:4
+00100bed CBRANCH ram:100c64:1 reg:206:1
+block 00100bef 00100c00
+00100bf4 reg:a8:4 = COPY const:0:4
+00100bf7 reg:18:4 = COPY const:0:4
+00100bfe reg:28:8 = COPY const:0:8
+00100c00 uniq:100000b1:4 = COPY reg:a8:4
+00100c00 BRANCH ram:100c2e:1
+block 00100c2e 00100c39
+00100c2e reg:a8:4 = MULTIEQUAL uniq:100000b1:4 uniq:100000ad:4 reg:a8:4
+00100c2e reg:28:8 = MULTIEQUAL reg:28:8 reg:28:8 reg:28:8
+00100c2e reg:18:4 = MULTIEQUAL reg:18:4 reg:18:4 reg:18:4
+00100c2e uniq:9c00:8 = PTRSUB reg:38:8 const:30:8
+00100c2e uniq:23d00:8 = LOAD const:1b1:4 uniq:9c00:8
+00100c33 uniq:10000081:8 = INT_ADD reg:28:8 const:fffffffffffffffe:8
+00100c33 uniq:10000089:8 = PTRSUB uniq:23d00:8 const:20:8
+00100c33 uniq:a000:8 = PTRADD uniq:10000089:8 uniq:10000081:8 const:1:8
+00100c33 uniq:100000b9:8 = CAST uniq:a000:8
+00100c33 uniq:23b00:2 = LOAD const:1b1:4 uniq:100000b9:8
+00100c33 reg:206:1 = INT_EQUAL uniq:23b00:2 const:0:2
+00100c39 CBRANCH ram:100c20:1 reg:206:1
+block 00100c3b 00100c58
+00100c43 reg:a8:4 = INT_ADD reg:a8:4 const:1:4
+00100c47 CALL ram:100b20:8 reg:38:8 reg:a8:4 reg:18:4
+00100c4c reg:18:4 = INT_ADD reg:18:4 const:1:4
+00100c4f reg:28:8 = INT_ADD reg:28:8 const:68:8
+00100c53 uniq:9c00:8 = PTRSUB reg:38:8 const:24:8
+00100c53 uniq:d300:4 = LOAD const:1b1:4 uniq:9c00:8
+00100c53 reg:200:1 = INT_LESS reg:18:4 uniq:d300:4
+00100c58 uniq:100000ad:4 = COPY reg:a8:4
+00100c58 CBRANCH ram:100c2e:1 reg:200:1
+block 00100c20 00100c2c
+00100c20 reg:18:4 = INT_ADD reg:18:4 const:1:4
+00100c23 reg:28:8 = INT_ADD reg:28:8 const:68:8
+00100c27 uniq:9c00:8 = PTRSUB reg:38:8 const:24:8
+00100c27 uniq:d300:4 = LOAD const:1b1:4 uniq:9c00:8
+00100c27 reg:200:1 = INT_LESSEQUAL uniq:d300:4 reg:18:4
+00100c2c CBRANCH ram:100c5a:1 reg:200:1
+block 00100c64 00100c85
+00100c64 reg:a8:4 = MULTIEQUAL uniq:100000a9:4 uniq:100000ad:4 reg:a8:4
+00100c64 uniq:9c00:8 = PTRSUB reg:38:8 const:24:8
+00100c64 STORE const:1b1:4 uniq:9c00:8 reg:a8:4
+00100c70 uniq:10000051:8 = COPY const:101659:8
+00100c70 CALL ram:1002c0:8 uniq:10000051:8
+00100c85 reg:0:4 = COPY const:0:4
+00100c85 RETURN const:0:8 reg:0:4
+function vault_repair_index 00100c90 1
+block 00100c90 00100c95
+00100c90 uniq:8e00:8 = PTRSUB reg:38:8 const:24:8
+00100c90 uniq:23c00:4 = LOAD const:1b1:4 uniq:8e00:8
+00100c93 reg:206:1 = INT_NOTEQUAL uniq:23c00:4 const:0:4
+00100c95 CBRANCH ram:100cd8:1 reg:206:1
+block 00100c97 00100ca5
+00100c97 uniq:8e00:8 = PTRSUB reg:38:8 const:30:8
+00100c97 uniq:23d00:8 = LOAD const:1b1:4 uniq:8e00:8
+00100c9b reg:10:4 = COPY const:0:4
+00100c9d reg:8:4 = COPY const:0:4
+00100c9f reg:0:8 = PTRSUB uniq:23d00:8 const:18:8
+block 00100cb0 00100cb5
+00100cb0 reg:10:4 = MULTIEQUAL reg:10:4 reg:10:4
+00100cb0 reg:8:4 = MULTIEQUAL reg:8:4 reg:8:4
+00100cb0 reg:0:8 = MULTIEQUAL reg:0:8 reg:0:8
+00100cb0 uniq:10000067:8 = CAST reg:0:8
+00100cb0 uniq:1000006f:8 = INT_ADD uniq:10000067:8 const:6:8
+00100cb0 uniq:8e00:8 = CAST uniq:1000006f:8
+00100cb0 uniq:23b00:2 = LOAD const:1b1:4 uniq:8e00:8
+00100cb0 reg:206:1 = INT_NOTEQUAL uniq:23b00:2 const:0:2
+00100cb5 CBRANCH ram:100cc8:1 reg:206:1
+block 00100cb7 00100cbd
+00100cb7 uniq:23c00:4 = LOAD const:1b1:4 reg:0:8
+00100cb7 reg:206:1 = INT_NOTEQUAL uniq:23c00:4 const:56534c54:4
+00100cbd CBRANCH ram:100cc8:1 reg:206:1
+block 00100cbf 00100cc5
+00100cbf STORE const:1b1:4 reg:0:8 const:56534c54:4
+00100cc5 reg:8:4 = INT_ADD reg:8:4 const:1:4
+block 00100cc8 00100cd2
+00100cc8 reg:8:4 = MULTIEQUAL reg:8:4 reg:8:4 reg:8:4
+00100cc8 reg:10:4 = INT_ADD reg:10:4 const:1:4
+00100ccb reg:0:8 = PTRADD reg:0:8 const:1a:8 const:4:8
+00100ccf uniq:8e00:8 = PTRSUB reg:38:8 const:24:8
+00100ccf uniq:d300:4 = LOAD const:1b1:4 uniq:8e00:8
+00100ccf reg:200:1 = INT_LESS reg:10:4 uniq:d300:4
+00100cd2 CBRANCH ram:100cb0:1 reg:200:1
+block 00100cd4 00100cd6
+00100cd4 reg:206:1 = INT_NOTEQUAL reg:8:4 const:0:4
+00100cd6 CBRANCH ram:100ce0:1 reg:206:1
+block 00100ce0 00100d05
+00100cf8 uniq:1000002f:8 = COPY const:1015fe:8
+00100cf8 uniq:10000037:8 = PTRSUB const:0:8 const:101788:8
+00100cf8 CALL ram:1002b0:8 uniq:1000002f:8 uniq:10000037:8
+00100d05 reg:0:4 = COPY reg:8:4
+00100d05 RETURN const:0:8 reg:0:4
+block 00100cd8 00100cda
+00100cda reg:0:4 = COPY const:0:4
+00100cda RETURN const:0:8 reg:0:4

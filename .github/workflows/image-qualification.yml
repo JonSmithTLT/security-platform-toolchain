@@ -37,8 +37,11 @@ on:
       - requirements/py311/rag-light.lock
       - requirements/py311/security-research-python.lock
       - schemas/**
+      - scripts/build-cve-index.py
       - scripts/build_python_runtime.py
+      - scripts/candidate_data.py
       - scripts/check_smoke_job.py
+      - scripts/cve-index-smoke.py
       - scripts/fetch_wheel_inputs.py
       - scripts/file_jobs.py
       - scripts/qualify_file_jobs.py
@@ -51,6 +54,7 @@ on:
       - tests/test_build_python_runtime.py
       - tests/test_fetch_wheel_inputs.py
       - tests/test_python_runtime.py
+      - tests/test_qualify_file_jobs.py
       - tests/test_qualify_python_runtime.py
       - tests/test_wheel_delivery.py
       - tests/test_wheel_profile.py

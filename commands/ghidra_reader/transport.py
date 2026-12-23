@@ -3,11 +3,12 @@
 import asyncio
 import os
 import secrets
+import shutil
 import socket
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import quote
 
-from . import checkpoint, diagnostics, profile, runtime, wire
+from . import checkpoint, diagnostics, profile, research_routes, runtime, wire
 from .config import ReaderError, require
 
 
@@ -15,6 +16,7 @@ LOOPBACK = "127.0.0.1"
 CALL_SECONDS = 60
 READY_SECONDS = 90
 DISCOVERY_SECONDS = 60
+HEAP_MB = 768
 ROUTES = {
     "server_status": set(), "server_connect": set(), "server_disconnect": set(),
     "server_repositories": set(), "server_repository_files": {"repo", "path"},
@@ -97,10 +99,17 @@ async def _drain(tasks):
 
 
 class Upstream:
-    def __init__(self, client, settings, *, with_data=False):
-        self.routes = {**ROUTES, **DATA_ROUTES} if with_data else ROUTES
+    def __init__(self, client, settings, *, with_data=False, research=False, home=None, heap_mb=HEAP_MB):
+        self.routes = {**ROUTES, **DATA_ROUTES} if with_data or research else ROUTES
+        self.research = research_routes.ROUTES if research else {}
         self.client = client
         self.settings = settings
+        self.home = home
+        self.heap_mb = heap_mb
+
+    def free(self):
+        """Return the free bytes of the file system that holds the backend's temporary folder."""
+        return shutil.disk_usage(self.home).free
 
     def project_url(self, repository):
         return f"ghidra://{self.settings.host}:{self.settings.port}/{quote(repository, safe='')}"
@@ -119,12 +128,13 @@ class Upstream:
                     schema = tool.inputSchema
                     require(keys <= set(schema.get("properties", {}))
                             and set(schema.get("required", [])) <= keys, "BRIDGE_INCOMPATIBLE")
+                require(tool.name not in self.research or research_routes.pinned(tool), "BRIDGE_INCOMPATIBLE")
             cursor = page.nextCursor
             if cursor is None:
                 break
             require(cursor and cursor not in seen and len(seen) < 50, "BRIDGE_INCOMPATIBLE")
             seen.add(cursor)
-        require(self.routes.keys() <= names, "BRIDGE_INCOMPATIBLE")
+        require(self.routes.keys() | self.research.keys() <= names, "BRIDGE_INCOMPATIBLE")
 
     async def call(self, name, /, **arguments):
         require(name in self.routes and arguments.keys() == self.routes[name], "BRIDGE_INCOMPATIBLE")
@@ -134,6 +144,12 @@ class Upstream:
                 return await report.call(self.client, name, arguments, CALL_SECONDS)
             result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
             return wire.decode_result(result)
+
+    async def read(self, name, /, **arguments):
+        """Call one research route in one of its pinned shapes. Return its research_routes.Reply."""
+        require(name in self.research and research_routes.allowed(name, arguments), "BRIDGE_INCOMPATIBLE")
+        result = await asyncio.wait_for(self.client.call_tool(name, arguments=arguments), timeout=CALL_SECONDS)
+        return research_routes.decode(name, arguments, result)
 
     async def connect(self):
         require((await self.call("server_status")).get("connected") is False, "UNEXPECTED_SESSION")
@@ -160,7 +176,7 @@ def _environment(home):
     }
 
 
-def _command(s, home, token, port):
+def _command(s, home, token, port, heap_mb=HEAP_MB):
     shared = home / "projects"
     shared.mkdir()
     env = dict(_environment(home), GHIDRA_SERVER_HOST=s.host, GHIDRA_SERVER_PORT=str(s.port),
@@ -168,7 +184,7 @@ def _command(s, home, token, port):
                GHIDRA_MCP_SHARED_PROJECT_DIR=str(shared), GHIDRA_MCP_AUTH_TOKEN=token,
                GHIDRA_MCP_ALLOW_SCRIPTS="false", GHIDRA_MCP_BIND_ADDRESS=LOOPBACK)
     command = [
-        str(runtime.JDK / "bin/java"), "-Xmx768m", "-XX:ActiveProcessorCount=2",
+        str(runtime.JDK / "bin/java"), f"-Xmx{heap_mb}m", "-XX:ActiveProcessorCount=2",
         "-Djava.awt.headless=true", "-Djava.net.preferIPv4Stack=true",
         f"-Djava.io.tmpdir={home}", f"-Duser.home={home}", f"-Dghidra.home={runtime.GHIDRA}",
         f"-Dghidra.cacerts={s.ca}", "-Dapplication.name=GhidraMCP",
@@ -213,11 +229,11 @@ async def _discover(upstream):
 
 
 @asynccontextmanager
-async def _backend(settings, home, token, log=None):
+async def _backend(settings, home, token, log=None, heap_mb=HEAP_MB):
     with socket.socket() as listener:
         listener.bind((LOOPBACK, 0))
         port = listener.getsockname()[1]
-    command, env = _command(settings, home, token, port)
+    command, env = _command(settings, home, token, port, heap_mb)
     stream = asyncio.subprocess.DEVNULL if log is None else asyncio.subprocess.PIPE
     process = await asyncio.create_subprocess_exec(
         *command, env=env, cwd=runtime.GHIDRA, stdin=asyncio.subprocess.DEVNULL,
@@ -264,13 +280,13 @@ async def _bridge_errors(log):
 
 
 @asynccontextmanager
-async def connected(settings, home, *, with_data=False, log=None):
+async def connected(settings, home, *, with_data=False, research=False, log=None, heap_mb=HEAP_MB):
     # The full SDK is installed only inside the candidate image.
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     token = secrets.token_hex(32)
-    async with _backend(settings, home, token, log) as port:
+    async with _backend(settings, home, token, log, heap_mb) as port:
         env = dict(_environment(home), GHIDRA_MCP_URL=f"http://{LOOPBACK}:{port}",
                    GHIDRA_MCP_PIN_URL="1", GHIDRA_MCP_REQUIRE_PROGRAM_SELECTORS="1",
                    GHIDRA_MCP_AUTH_TOKEN=token)
@@ -281,7 +297,8 @@ async def connected(settings, home, *, with_data=False, log=None):
         async with _bridge_errors(log) as errors:
             async with stdio_client(params, errlog=errors) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
-                    upstream = Upstream(client, settings, with_data=with_data)
+                    upstream = Upstream(client, settings, with_data=with_data, research=research,
+                                        home=home, heap_mb=heap_mb)
                     await _discover(upstream)
                     with diagnostics.validating():
                         await upstream.connect()

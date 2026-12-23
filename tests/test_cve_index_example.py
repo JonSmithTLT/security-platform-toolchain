@@ -7,10 +7,13 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 import jsonschema
 import pytest
+
+from scripts import candidate_data
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,8 +62,6 @@ def test_cyclonedx_example():
         assert part["version"] == EXPECTED[name]
         assert part["purl"] == f"pkg:pypi/{name}@{EXPECTED[name]}"
     assert not FIXTURE.with_name("requirements.txt").exists()
-    pipeline = (ROOT / "examples/pipelines/dependency-triage.yaml").read_text(encoding="utf-8")
-    assert f"DEPENDENCY_INPUT: /workspace/{FIXTURE.name}" in pipeline
 
 
 def test_smoke_reports_candidates(tmp_path, index):
@@ -76,31 +77,19 @@ def test_smoke_reports_candidates(tmp_path, index):
     assert "Version ranges have not been evaluated" in report
 
 
-def test_dependency_review_reports_candidates(tmp_path, index):
-    # Resolve the image's two installed helpers from source for this Linux test.
-    script = (ROOT / "images/dependency-review/run-dependency-review.sh").read_text(encoding="utf-8")
-    script = script.replace("source /usr/local/lib/spt/logging.sh", "source common/logging.sh")
-    emit = tmp_path / "emit-job-report"
-    emit.write_bytes((ROOT / "common/emit-job-report.py").read_bytes())
-    emit.chmod(0o755)
-    env = {
-        **os.environ,
-        "PATH": f"{tmp_path}:{Path(sys.executable).parent}:{os.environ['PATH']}",
-        "SPT_SCHEMA": str(ROOT / "schemas/job-report.schema.json"),
-        "ARTIFACTS_DIR": str(tmp_path),
-        "CVE_INDEX_DB": str(index),
-        "TARGET_REPO": str(FIXTURE.parent),
-        "DEPENDENCY_INPUT": "",
-        "JOB_ID": "candidate-test",
-    }
+def test_candidates_job_reports_candidates(tmp_path, index):
+    data, out = tmp_path / "snapshot", tmp_path / "job"
+    digest = candidate_data.prepare(index, data, datetime.now(timezone.utc).date().isoformat(), "fixture")
     subprocess.run(
-        ["bash", "-s"], input=script, text=True, cwd=ROOT, env=env, check=True, timeout=15,
+        [sys.executable, "-I", "-B", ROOT / "scripts/file_jobs.py", "candidates", "--input", FIXTURE,
+         "--data", data, "--data-sha256", digest, "--max-age-days", "1", "--artifacts", out],
+        env={**os.environ, "JOB_ID": "candidate-test"}, check=True, timeout=15,
     )
-    out = tmp_path / "results/dependency-review"
-    raw = json.loads((out / "raw/enrichment-candidates.json").read_text(encoding="utf-8"))
+    folder = out / "results/dependency-review"
+    raw = json.loads((folder / "raw/enrichment-candidates.json").read_text(encoding="utf-8"))
     assert Path(raw["dependency_input"]) == FIXTURE
     check_candidates(raw["candidates"])
-    report = json.loads((out / "tool-result.json").read_text(encoding="utf-8"))
+    report = json.loads((folder / "tool-result.json").read_text(encoding="utf-8"))
     schema = json.loads((ROOT / "schemas/tool-result.schema.json").read_text(encoding="utf-8"))
     jsonschema.Draft7Validator(schema).validate(report)
     assert [row["raw"] for row in report["findings"]] == raw["candidates"]
