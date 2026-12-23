@@ -1053,7 +1053,7 @@ def run_session_child(args: argparse.Namespace) -> int:
                 raise CampaignError("CAMPAIGN_EMPTY",
                                     f"{CAMPAIGN_HOOK} added no messages: call session.connect(s_get(...))")
             if checks and args.target_container is None:
-                summary["state_checks"] = {"active": False, "checks": {}}
+                summary["state_checks"] = {"active": False, "messages_untried": 0, "checks": {}}
             elif args.target_container is not None:
                 qa_protocol_watch.TargetWatch(
                     qa_protocol_watch.TargetClient(args.target_container, transport), tracker, session, store, args.port,
@@ -1072,7 +1072,7 @@ def run_session_child(args: argparse.Namespace) -> int:
             if not stop["requested"]:
                 if tracker.watch is not None:
                     try:
-                        tracker.watch.begin(_normal_messages(session, boofuzz))
+                        tracker.watch.begin(_normal_messages(session, boofuzz), qa_protocol_state.NORMAL_SHARE * args.timeout)
                     except qa_tools.QAToolError as exc:
                         raise CampaignError(exc.code, str(exc)) from exc
                 print(f"--- fuzzing from case {index_start} to {index_end or 'the end'} ---", flush=True)
@@ -1143,7 +1143,8 @@ def run_session_child(args: argparse.Namespace) -> int:
                 summary.update(ended_start=tracker.ended_start, target_seen=tracker.watch.seen(),
                                cases_skipped=tracker.watch.cases_skipped)
                 if tracker.watch.checks is not None:
-                    summary["state_checks"] = {"active": True, "checks": tracker.watch.checks.facts}
+                    summary["state_checks"] = {"active": True, "messages_untried": tracker.watch.checks.messages_untried,
+                                               "checks": tracker.watch.checks.facts}
                 if tracker.watch.hangs is not None:
                     summary["hangs"] = tracker.watch.hangs.export()
             tracker.write_progress(force=True)
@@ -1190,6 +1191,7 @@ def _session_child_command(
     parent_pid: int = 0,
     target_container: Path | None = None,
     transport: Transport = TCP,
+    timeout: int = 45,
 ) -> list[str]:
     return [
         sys.executable, "-I", "-B", str(Path(__file__).resolve()), "session-child",
@@ -1202,6 +1204,7 @@ def _session_child_command(
         *(["--record-plan", str(record_plan)] if record_plan is not None else []),
         *(["--parent-pid", str(parent_pid)] if parent_pid else []),
         *(["--target-container", str(target_container)] if target_container is not None else []),
+        "--timeout", str(timeout),
     ]
 
 
@@ -1301,6 +1304,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     child.add_argument("--record-plan", type=Path, default=None)
     child.add_argument("--parent-pid", type=int, default=0)
     child.add_argument("--target-container", type=Path, default=None)
+    child.add_argument("--timeout", type=int, default=45, help="The time budget of the campaign. The session does not end itself")
 
     records = subparsers.add_parser("records", help="List the traffic records of one .spr file as JSON lines",
                                     allow_abbrev=False)
@@ -1826,6 +1830,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                     parent_pid=os.getpid(),
                     target_container=args.target_container,
                     transport=transport,
+                    timeout=args.timeout,
                 )
                 session_started = True
                 hb.emit("running")

@@ -45,8 +45,12 @@ CONTROL_SECONDS = 60.0
 CLOCK_SECONDS = 1.1
 # For all checks together, when the session is being stopped. qa_protocol.STOP_FORCE_SECONDS came before, and 5 are the limit.
 LAST_SECONDS = 1.2
-# How long the campaign's own messages may take before the first case. The checks do without the rest of them.
-NORMAL_SECONDS = 60.0
+# How long the campaign's own messages may take before the first case: this part of the job's time, and never longer than
+# this. The checks do without the rest of them.
+NORMAL_SHARE, NORMAL_SECONDS = 0.2, 60.0
+# A campaign can have endlessly many ways through its messages. So this many are tried, and this many more are counted.
+MAX_NORMAL, MAX_UNTRIED = 300, 100
+MAX_ANSWER_SECONDS = 30.0
 
 SAME, CHANGED, NO_ANSWER, NOT_REACHED = "same", "changed", "no_answer", "not_reached"
 
@@ -106,23 +110,27 @@ def checked(raw: Any) -> list[Check]:
     return found
 
 
-def write_checks(path: Path, checks: list[Check]) -> None:
-    """Keep the checks for a replay, which does not have the script."""
-    qa_tools.write_json(path, [{"name": check.name, "every": check.every, "expect": check.expect.hex(),
+def write_checks(path: Path, checks: list[Check], seconds: float) -> None:
+    """Keep the checks, and how long an answer may take, for a replay, which does not have the script."""
+    qa_tools.write_json(path, {"answer_seconds": seconds, "checks": [{"name": check.name, "every": check.every, "expect": check.expect.hex(),
                                 **{part: [item.hex() for item in getattr(check, part)] for part in ("setup", "ask", "ignore")}}
-                               for check in checks])
+                               for check in checks]})
 
 
-def read_checks(path: Path) -> list[Check]:
+def read_checks(path: Path) -> tuple[list[Check], float]:
     """The checks that a job kept, or ValueError or OSError. The file is not trusted."""
     with os.fdopen(open_regular(path), "rb") as handle:
         data = handle.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise ValueError(f"{path.name} is too large")
     try:
+        doc = json.loads(data)
+        seconds = doc["answer_seconds"]
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not 0 < seconds <= MAX_ANSWER_SECONDS:
+            raise ValueError(f"{path.name} has a bad answer_seconds")
         return checked([{"name": item["name"], "every": item["every"], "expect": bytes.fromhex(item["expect"]),
                          **{part: [bytes.fromhex(text) for text in item[part]] for part in ("setup", "ask", "ignore")}}
-                        for item in json.loads(data)])
+                        for item in doc["checks"]]), float(seconds)
     except (KeyError, TypeError, RecursionError) as exc:
         raise ValueError(f"{path.name} is malformed: {type(exc).__name__}") from exc
 
@@ -237,10 +245,11 @@ Answer = tuple[bytes, ...]
 
 
 def exchange(check: Check, messages: tuple[bytes, ...], port: int, seconds: float, known: Answer | None = None,
-             store: Any = None, until: float = float("inf"), transport: Transport = TCP) -> Answer | None:
+             store: Any = None, until: float = float("inf"), transport: Transport = TCP, *, all_of_them: bool = False) -> Answer | None:
     """What a target answers to each of these messages, on one connection. None when it takes no connection.
 
     The parts that the check ignores are left out. A message that could not be sent has no answer.
+    all_of_them: send the next message also when a known answer did not come.
     """
     before = store.traffic if store is not None else 0
     line, parts = None, []  # type: _Line | None, list[bytes]
@@ -257,7 +266,7 @@ def exchange(check: Check, messages: tuple[bytes, ...], port: int, seconds: floa
             except OSError:
                 break
             parts.append(check.plain(line.read(check, known[number] if known is not None else None)))
-            if known is not None and known[number] and not parts[-1]:
+            if not all_of_them and known is not None and known[number] and not parts[-1]:
                 break  # it waits for an answer that does not come
     finally:
         if line is not None:
@@ -297,7 +306,8 @@ def checked_facts(value: Any) -> dict[str, Any] | None:
     if value is None:
         return None
     checks = value.get("checks") if isinstance(value, dict) else None
-    if not (isinstance(checks, dict) and isinstance(value.get("active"), bool) and all(
+    untried = value.get("messages_untried") if isinstance(value, dict) else None
+    if not (isinstance(checks, dict) and isinstance(value.get("active"), bool) and isinstance(untried, int) and untried >= 0 and all(
             NAME_RE.fullmatch(name) and isinstance(facts, dict) and isinstance(facts.get("given_up"), str)
             and all(isinstance(facts.get(count), int) and facts[count] >= 0 for count in ("asked", "found", "recovered", "starts_differ"))
             for name, facts in checks.items())):
@@ -316,11 +326,23 @@ def notes(facts: dict[str, Any] | None) -> list[str]:
             for name, item in facts["checks"].items()]
     said += [f"state check {name}: {item['starts_differ']} new targets gave another answer than the one before them. Data that a reset "
              "does not touch can be damaged" for name, item in facts["checks"].items() if item["starts_differ"]]
+    if facts["messages_untried"]:
+        count = facts["messages_untried"]
+        said.append(f"state checks: {'at least ' if count >= MAX_UNTRIED else ''}{count} of the campaign's own messages were not tried before the first case. "
+                    "If one of them changes an answer, a finding of a state check can be wrong")
     return said
 
 
 class UnusableError(Exception):
-    """Why a check cannot say anything of this target."""
+    """Why a check cannot say anything of this target. answer: what it said to ask, if that is why."""
+
+    def __init__(self, why: str, answer: Answer | None = None) -> None:
+        super().__init__(why)
+        self.answer = answer
+
+
+class NoAnswerError(qa_tools.QAToolError):
+    """A target gave no answer to a check before the first case. It may have ended."""
 
 
 def baseline(check: Check, port: int, seconds: float, *, store: Any = None, setup: Answer | None = None,
@@ -331,7 +353,7 @@ def baseline(check: Check, port: int, seconds: float, *, store: Any = None, setu
     """
     stored: Answer = ()
     if check.setup:
-        got = exchange(check, check.setup, port, seconds, setup, store, transport=transport)
+        got = exchange(check, check.setup, port, seconds, setup, store, transport=transport, all_of_them=True)
         if got is None:
             raise UnusableError("a new target takes no connection for it")
         stored = got
@@ -342,9 +364,9 @@ def baseline(check: Check, port: int, seconds: float, *, store: Any = None, setu
         if answer is not None and answer[-1]:
             break
     if answer is None or not answer[-1]:
-        raise UnusableError("a new target gives no answer to its last message")
+        raise UnusableError("a new target gives no answer to its last message", answer)
     if check.expect not in b"".join(answer):
-        raise UnusableError("the answer of a new target does not have what expect says")
+        raise UnusableError("the answer of a new target does not have what expect says", answer)
     return stored, answer
 
 
@@ -363,31 +385,37 @@ class Checks:
         self._finds = dict.fromkeys(self._checks, 0)
         # For how long an untouched target was seen to keep its answer.
         self._kept = dict.fromkeys(self._checks, 0.0)
+        # What a new target said when a check was given up for that.
+        self._refused: dict[str, Answer | None] = {}
+        self.messages_untried = 0
         self._began, self._spent, self._lines = time.monotonic(), 0.0, 0
         self.facts: dict[str, dict[str, Any]] = {name: {
             "asked": 0, "found": 0, "recovered": 0, "starts_differ": 0, "given_up": ""} for name in self._checks}
-        write_checks(directory / CHECKS_NAME, checks)
+        write_checks(directory / CHECKS_NAME, checks, seconds)
 
     # ---- targets that got no case ----
 
-    def first(self, normal: Iterable[tuple[str, Callable[[], None]]]) -> None:
+    def first(self, normal: Iterable[tuple[str, Callable[[], None]]], seconds: float = NORMAL_SECONDS,
+              stop: Callable[[], bool] = lambda: False) -> None:
         """Prepare the first target, and refuse a check that would raise false alarms. QAToolError then.
 
         normal: the campaign's own messages, unchanged: (path, what sends it). None of them may change an answer.
+        seconds: how long they may take.
         """
         for name, check in self._checks.items():
             try:
                 self._setup[name], self.known[name] = baseline(check, self._port, self._seconds, store=self._store, transport=self._transport)
             except UnusableError as exc:
-                raise self._refusal(name, str(exc)) from exc
+                raise self._refusal(name, str(exc), exc.answer is None or not exc.answer[-1]) from exc
         time.sleep(CLOCK_SECONDS)
         self._all_same("a new target does not give the same answer twice. Name what differs in ignore, such as a time or a counter")
-        began, tried = time.monotonic(), 0
-        for path, send in normal:
-            if time.monotonic() - began >= NORMAL_SECONDS:
-                print(f"--- state checks: only the first {tried} of the campaign's own messages were tried ---", flush=True)
+        began = time.monotonic()
+        for number, (path, send) in enumerate(normal):
+            if self.messages_untried >= MAX_UNTRIED:
                 break
-            tried += 1
+            if self.messages_untried or number >= MAX_NORMAL or time.monotonic() - began >= min(seconds, NORMAL_SECONDS) or stop():
+                self.messages_untried += 1
+                continue
             send()
             self._all_same(f"the campaign's own message {path} changes the answer, also when nothing in it is fuzzed. "
                            "Ask for something that the campaign's messages leave alone")
@@ -398,11 +426,11 @@ class Checks:
             said, got, _wrong = differs(check, self._port, self._seconds, self.known[name], store=self._store, transport=self._transport)
             if said != SAME:
                 self.note(name, said, got, "refused")
-                raise self._refusal(name, problem if said == CHANGED else f"{problem} (here no answer came)")
+                raise self._refusal(name, problem if said == CHANGED else f"{problem} (here no answer came)", said != CHANGED)
 
     @staticmethod
-    def _refusal(name: str, why: str) -> qa_tools.QAToolError:
-        return qa_tools.QAToolError("STATE_CHECK_UNUSABLE", f"The state check {name!r} cannot be used: {why}")
+    def _refusal(name: str, why: str, silent: bool) -> qa_tools.QAToolError:
+        return (NoAnswerError if silent else qa_tools.QAToolError)("STATE_CHECK_UNUSABLE", f"The state check {name!r} cannot be used: {why}")
 
     def fresh(self, store: Any = None) -> None:
         """Prepare a new target. A check that it does not answer is given up."""
@@ -413,6 +441,7 @@ class Checks:
                 self._setup[name], self.known[name] = baseline(check, self._port, self._seconds, store=store, setup=self._setup[name], known=before,
                                                                     transport=self._transport)
             except UnusableError as exc:
+                self._refused[name] = exc.answer
                 self.give_up(name, str(exc))
                 continue
             self.facts[name]["starts_differ"] += self.known[name] != before
@@ -449,14 +478,14 @@ class Checks:
         """The first case after the last good answer."""
         return self._since[name]
 
-    def alive(self) -> bool:
-        """Whether the target answers anything to a known-good request."""
-        for name in self.active()[:1]:
-            for _ in range(2):
-                got = exchange(self._checks[name], self._checks[name].ask, self._port, self._seconds, self.known[name], self._store,
-                               transport=self._transport)
-                if got is not None and any(got):
-                    return True
+    def alive(self, without: Iterable[str] = ()) -> bool:
+        """Whether the target answers anything to a known-good request. without: checks that had no answer just now."""
+        names = [name for name in self.active() if name not in without]
+        for name in (*names, *names[:1]):
+            got = exchange(self._checks[name], self._checks[name].ask, self._port, self._seconds, self.known[name], self._store,
+                           transport=self._transport)
+            if got is not None and any(got):
+                return True
         return False
 
     def ask(self, names: list[str], stop: Callable[[], bool], *, last: bool = False) -> tuple[bool, dict[str, tuple[str, Answer | None]]]:
@@ -493,7 +522,9 @@ class Checks:
         age: how old the target with the wrong answer was.
         """
         if self.facts[name]["given_up"]:
-            return ("same_damage" if said == NO_ANSWER else "not_compared"), 0.0
+            refused = self._refused.get(name)
+            same = refused is not None and (not refused[-1] if said == NO_ANSWER else refused == got)
+            return ("same_damage" if same else "not_compared"), 0.0
         if self.known[name] == got:
             return "same_damage", 0.0
         need = min(age, CONTROL_SECONDS)

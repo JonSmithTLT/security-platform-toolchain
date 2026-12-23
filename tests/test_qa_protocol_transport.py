@@ -581,7 +581,7 @@ def checked(tmp_path, monkeypatch):
     checks = qps.Checks(qps.checked([flag]), keeper.port, 0.2, job.store, job.out, UDP)
     job.watch = qpw.TargetWatch(job.client, job.tracker, job.session, job.store, keeper.port, lambda: False, checks)
     job.watch.install()
-    job.watch.begin(iter(()))
+    job.watch.begin(iter(()), 60)
 
     def case(answer=b"", during=None):
         def _during():
