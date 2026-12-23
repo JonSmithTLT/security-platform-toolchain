@@ -1,11 +1,11 @@
 {
   "schema": "spt.reader-compatibility/1",
   "component": "ghidra-reader",
-  "candidate": "0.6.0-dev.1",
-  "previous": "0.5.0-dev.1",
+  "candidate": "0.10.0-dev.1",
+  "previous": "0.9.0-dev.1",
   "change": "minor",
-  "legacy_impact": "breaking",
-  "reason": "Callers that opt in to mcp --with-data can read bitfields, unnamed, overlapping and zero-size members, unions and structures over 256 fields with struct_layout. Large layouts are paged with a cursor. This breaks strict callers of struct_layout: field_total and fields_complete are now required keys of every struct_layout record, so a validator built from an earlier outputSchema rejects every new record, and a validator built from this one rejects every earlier record. On a structure over 256 fields, status ok now means one page. A caller must take outputSchema from tools/list and check fields_complete before it treats fields as the whole structure. The result schema stays spt.tool-result/2, and the default tools keep their arguments and replies.",
+  "legacy_impact": "additive",
+  "reason": "Adds the option --local-project to mcp --research, which stays off by default and experimental. It reads a private copy of one local Ghidra project, without a server. The source of such an answer has its own keys. On a server, struct_layout, program_info, find_function and at_address stay as they were. The result schema stays spt.tool-result/2. Without the option, all tools keep their arguments and replies.",
   "platform": "linux/amd64",
   "base_os": "rockylinux-8.10",
   "contracts": {
@@ -139,6 +139,24 @@
     ],
     "server_writes_allowed": false,
     "loopback_only": true
+  },
+  "research_tools": {
+    "stability": "experimental",
+    "default": false,
+    "enable": "mcp --research",
+    "tools": [
+      "struct_layout",
+      "program_info",
+      "find_function",
+      "at_address"
+    ],
+    "local_project": "--local-project",
+    "open_programs": 4,
+    "heap_mb": {
+      "min": 512,
+      "default": 2048,
+      "max": 32768
+    }
   },
   "data_tools": {
     "stability": "experimental",

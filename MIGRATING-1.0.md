@@ -194,6 +194,24 @@ What changes for each:
   - To check a copy against the list, run `"${jobs[@]}" verify`. See
     [check a transferred file set](docs/tasks/file-inventory.md).
 
+Sanitizer logs convert differently from v0.1.2:
+
+- UBSan errors and the `WARNING:` reports of ThreadSanitizer and
+  MemorySanitizer are now findings. They were left out.
+- `rule_id` is `crash-` and the kind of failure, such as
+  `crash-use-after-free`. It was always `sanitizer-error`. The finding IDs
+  are new too.
+- `location` is the source line that the log names. It was the line of the
+  log, which is now `line` in `raw`.
+- Errors that did not stop the program are `medium`. All were `high`.
+- Reports with the same crash key are one finding, and `occurrences` counts
+  them. So `summary` counts findings, not reports or crashes. See
+  [compare two crashes](docs/tasks/crash-key.md#findings).
+
+In SARIF files, `uri` is now percent-encoded as the standard asks:
+`my app/a.c` is `my%20app/a.c`. Decode it before you open the file. Paths
+in `tool-result.json` are as before.
+
 The results keep their v0.1.2 folder names, such as
 `results/diff-impact/raw/impact.json`. Check the `job-report.json`
 fields your scripts read, because the file jobs write their own reports.
@@ -204,6 +222,22 @@ images they ran are retired: `dependency-triage.yaml`,
 validation step checked no files and passed. `re-export-rag.yaml` now runs
 only `ghidra-exporter`, on the file that you put in its input folder. See
 [using file jobs alongside the image pipelines](examples/pipelines/README.md).
+
+## Replay results
+
+`replay-runner` now writes a `crash_key` and a `comparison` for each input.
+The values of `status` are the same as before. `matched_prior_crash` and
+`signature_changed` are still always false in this image, because it takes
+no earlier result.
+
+The replay job of the newer `qa-native` image fills these fields. In
+builds of `main` before 1.0 its `matched_prior_crash` was true for every
+input that crashed. It is now true only if the crash is the same as in the
+file given with `--baseline`. To see whether an input crashed, read
+`status`. The `summary` of its `fuzz` and `replay` jobs counted crashes and
+now counts findings: several crashes of one bug are one finding, and an
+error that did not stop the program is one too. See
+[compare a replay with an earlier job](docs/tasks/crash-key.md#compare-a-replay-with-an-earlier-job).
 
 ## Removed with no replacement
 
@@ -275,6 +309,9 @@ preview builds from `main`. Candidate `0.5.0-dev.1` steps the MCP result
 schema from `spt.tool-result/1` to `spt.tool-result/2`. Candidate
 `0.6.0-dev.1` changes `struct_layout`, which only `mcp --with-data`
 offers, and keeps `/2`. Both can break a caller of an earlier candidate.
+Candidates `0.7.0-dev.1`, `0.8.0-dev.1`, `0.9.0-dev.1` and
+`0.10.0-dev.1` only add options that are off by default, or tools behind
+them.
 See [structured results](docs/contributing/ghidra-results.md).
 
 | Change | From candidate | Earlier candidates | Now |
@@ -287,6 +324,13 @@ See [structured results](docs/contributing/ghidra-results.md).
 | Local `analyze` | `0.5.0-dev.1` | No timeout field | `analysis_timed_out` |
 | `struct_layout` record keys | `0.6.0-dev.1` | No field count | Every record has `field_total` and `fields_complete`. Both are required |
 | `struct_layout` over 256 fields | `0.6.0-dev.1` | Refused with `UNSUPPORTED_LAYOUT` | Status `ok` with one page of fields. `page.next_cursor` continues it |
+| Research mode | `0.7.0-dev.1` | Not available | Experimental, with `mcp --research`. The six default tools are unchanged |
+| `struct_layout` | `0.8.0-dev.1` | With `mcp --with-data` | Also with `mcp --research`, same schema and same replies |
+| Open programs | `0.8.0-dev.1` | 2 | 2 by default, 4 with `mcp --research` |
+| Java memory | `0.8.0-dev.1` | 768 MB | 768 MB by default, 2048 MB with `mcp --research`. Set it with `mcp --heap-mb` |
+| Suggested `/tmp` size | `0.8.0-dev.1` | 768 MB | 768 MB by default, 1 GB with `mcp --research` |
+| `program_info`, `find_function`, `at_address` | `0.9.0-dev.1` | Not available | Experimental, with `mcp --research`. They [find functions](docs/tasks/ghidra-server.md#find-functions) by name or from a crash trace |
+| Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --research --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
 
 **Later rows go here.** Add a row when a reader change on `main` changes
 these results.
@@ -307,5 +351,9 @@ What a caller must do:
   [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
 
 To roll back, go back to an earlier reader delivery. Candidate
+`0.9.0-dev.1` has the same results, but cannot read a local project.
+`0.8.0-dev.1` has the same results too, but its research mode adds only
+`struct_layout`. In `0.7.0-dev.1` that mode adds no tool.
+`0.6.0-dev.1` has the same results without research mode.
 `0.5.0-dev.1` returns `/2` without the `struct_layout` changes. Earlier
 ones return `/1`.

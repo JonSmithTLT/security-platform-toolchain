@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from commands.ghidra_reader import __main__ as cli
-from commands.ghidra_reader import (build, checkpoint, definitions, diagnostics, responses, routes, runtime,
-                                    service, snapshot, transport)
+from commands.ghidra_reader import (build, checkpoint, definitions, diagnostics, research, responses, routes,
+                                    runtime, service, snapshot, transport)
 from scripts import reader_component as sender
 from test_reader_snapshot import Listing, stage
 
@@ -20,19 +20,18 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert sender.DECLARATION in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == sender.COMPONENT
     # A 0.x preview candidate takes a minor step, also for a breaking change.
-    assert expected["previous"] == "0.5.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.6.0-dev.1"
+    assert expected["previous"] == "0.9.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.10.0-dev.1"
     assert expected["backend_log"] == {
         "stability": "experimental", "default": False, "enable": "--backend-log",
         "commands": ["mcp", "repositories", "browse", "read", "export"],
         "max_bytes": transport.PrivateLog.MAX_BYTES,
     }
-    assert expected["legacy_impact"] == "breaking" and "opt in" in expected["reason"]
-    # The reason must say what a strict caller of the earlier record meets, and what a caller must do.
-    reason = expected["reason"]
-    assert "a validator built from an earlier outputSchema rejects every new record" in reason
-    assert all(word in reason for word in (*responses.LAYOUT_KEYS, "required", "tools/list", "ok now means one page",
-                                           "stays spt.tool-result/2"))
+    assert expected["legacy_impact"] == "additive"
+    # The reason must say that the option is off by default, and what changes.
+    assert all(text in expected["reason"] for text in (
+        "mcp --research", "--local-project", "off by default", "experimental", *research.TOOLS, "stays spt.tool-result/2",
+        "Without the option, all tools keep their arguments and replies"))
     assert expected["contracts"]["tool_result"] == "spt.tool-result/2"
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"
@@ -104,6 +103,16 @@ def test_data_tools_declaration_matches_the_routes():
     schema = routes.input_schema("struct_layout")
     assert sorted(layout["optional_arguments"]) == sorted(set(schema["properties"]) - set(schema["required"]))
     assert schema["required"] == ["program_id", "name"]
+
+
+def test_research_declaration_matches_the_registry_and_its_code_ships():
+    info = json.loads((sender.ROOT / sender.DECLARATION).read_bytes())["research_tools"]
+    assert info == {"stability": "experimental", "default": False, "enable": "mcp --research",
+                    "tools": ["struct_layout", *research.TOOLS], "local_project": "--local-project",
+                    "open_programs": 4,
+                    "heap_mb": {"min": 512, "default": service.RESEARCH_HEAP_MB, "max": 32768}}
+    assert {f"commands/ghidra_reader/{name}.py" for name in ("research", "research_find", "research_routes",
+                                                       "local_project")} <= set(build.SOURCES)
 
 
 def test_result_schema_is_two_and_one_is_gone():

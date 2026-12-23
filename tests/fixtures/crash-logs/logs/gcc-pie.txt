@@ -1,0 +1,7 @@
+>>> nested-bug
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==490==ERROR: AddressSanitizer: SEGV on unknown address 0x61467e807e68 (pc 0x7eed301b157f bp 0x000000000000 sp 0x7fffdb631c00 T0)
+==490==The signal is caused by a READ memory access.
+AddressSanitizer:DEADLYSIGNAL
+AddressSanitizer: nested bug in the same thread, aborting.

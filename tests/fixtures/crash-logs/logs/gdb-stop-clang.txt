@@ -1,0 +1,23 @@
+>>> total
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+total.c:6:56: runtime error: signed integer overflow: 2 + 2147483647 cannot be represented in type 'int'
+[Detaching after fork from child process 2879]
+    #0 0x00000042d3c9 in total /src/app/total.c:6:56
+    #1 0x00000042d412 in LLVMFuzzerTestOneInput /src/app/total.c:8:35
+    #2 0x00000042d412 in main /src/app/total.c:12:25
+    #3 0x7cc8083e97e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4) (BuildId: b81415c1738806b536fb1599d7af2d15bf6a86b7)
+    #4 0x0000004006fd in _start (/src/bin/total_clang+0x4006fd) (BuildId: a29fb74ae2beacc4358e57d31b72778351d62a93)
+
+SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior total.c:6:56 
+
+Program received signal SIGABRT, Aborted.
+0x00007cc8083fd52f in raise () from /lib64/libc.so.6
+#0  0x00007cc8083fd52f in raise () from /lib64/libc.so.6
+#1  0x00007cc8083d0e65 in abort () from /lib64/libc.so.6
+#2  0x00000000004183ec in __sanitizer::Abort() ()
+#3  0x00000000004162fe in __sanitizer::Die() ()
+#4  0x0000000000428c37 in __ubsan_handle_add_overflow_abort ()
+#5  0x000000000042d3ca in total (a=1452611648, a@entry=2) at total.c:6
+#6  0x000000000042d413 in LLVMFuzzerTestOneInput (size=2, data=<optimized out>) at total.c:8
+#7  main () at total.c:12

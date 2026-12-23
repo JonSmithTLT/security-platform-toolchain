@@ -1,0 +1,753 @@
+>>> visit3
+=================================================================
+==77==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000401a7d bp 0x7ffd62180fa0 sp 0x7ffd62180f90
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x401a7c in visit(int, char*) /src/app/bugs.cc:19
+    #1 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #2 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #3 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #4 0x40339a in main /src/app/bugs.cc:115
+    #5 0x7ba1a2dd27e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7ba1a3dacbb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/app/bugs.cc:112
+    #2 0x7ba1a2dd27e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:19 in visit(int, char*)
+>>> visit30
+=================================================================
+==90==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000401a7d bp 0x7ffdca6dafb0 sp 0x7ffdca6dafa0
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x401a7c in visit(int, char*) /src/app/bugs.cc:19
+    #1 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #2 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #3 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #4 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #5 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #6 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #7 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #8 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #9 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #10 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #11 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #12 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #13 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #14 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #15 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #16 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #17 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #18 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #19 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #20 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #21 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #22 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #23 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #24 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #25 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #26 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #27 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #28 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #29 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #30 0x401a72 in visit(int, char*) /src/app/bugs.cc:19
+    #31 0x4033b6 in main /src/app/bugs.cc:116
+    #32 0x7a3ee408e7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #33 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7a3ee5068bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/app/bugs.cc:112
+    #2 0x7a3ee408e7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:19 in visit(int, char*)
+>>> endless-load
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==103==ERROR: AddressSanitizer: stack-overflow on address 0x7ffefbb1dfa8 (pc 0x78a7d1c2aa69 bp 0x7ffefbb1e830 sp 0x7ffefbb1dfb0 T0)
+    #0 0x78a7d1c2aa68  (/lib64/libasan.so.5+0xada68)
+    #1 0x401af6 in endless(int) /src/app/bugs.cc:20
+    #2 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #3 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #4 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #5 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #6 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #7 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #8 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #9 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #10 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #11 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #12 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #13 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #14 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #15 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #16 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #17 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #18 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #19 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #20 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #21 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #22 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #23 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #24 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #25 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #26 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #27 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #28 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #29 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #30 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #31 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #32 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #33 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #34 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #35 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #36 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #37 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #38 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #39 0x401b39 in endless(int) /src/app/bugs.cc:20
+
+SUMMARY: AddressSanitizer: stack-overflow (/lib64/libasan.so.5+0xada68) 
+>>> endless-save
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==116==ERROR: AddressSanitizer: stack-overflow on address 0x7ffc25a63f58 (pc 0x7e5f9a16ea69 bp 0x7ffc25a647e0 sp 0x7ffc25a63f60 T0)
+    #0 0x7e5f9a16ea68  (/lib64/libasan.so.5+0xada68)
+    #1 0x401af6 in endless(int) /src/app/bugs.cc:20
+    #2 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #3 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #4 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #5 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #6 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #7 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #8 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #9 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #10 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #11 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #12 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #13 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #14 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #15 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #16 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #17 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #18 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #19 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #20 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #21 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #22 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #23 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #24 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #25 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #26 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #27 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #28 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #29 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #30 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #31 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #32 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #33 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #34 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #35 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #36 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #37 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #38 0x401b39 in endless(int) /src/app/bugs.cc:20
+    #39 0x401b39 in endless(int) /src/app/bugs.cc:20
+
+SUMMARY: AddressSanitizer: stack-overflow (/lib64/libasan.so.5+0xada68) 
+>>> mutual-item
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==129==ERROR: AddressSanitizer: stack-overflow on address 0x7ffddadc0fa8 (pc 0x77ceb4fe1a69 bp 0x7ffddadc1830 sp 0x7ffddadc0fb0 T0)
+    #0 0x77ceb4fe1a68  (/lib64/libasan.so.5+0xada68)
+    #1 0x401dd2 in parse_item(int) /src/app/bugs.cc:24
+    #2 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #3 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #4 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #5 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #6 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #7 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #8 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #9 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #10 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #11 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #12 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #13 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #14 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #15 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #16 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #17 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #18 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #19 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #20 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #21 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #22 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #23 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #24 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #25 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #26 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #27 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #28 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #29 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #30 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #31 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #32 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #33 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #34 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #35 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #36 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #37 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #38 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #39 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+
+SUMMARY: AddressSanitizer: stack-overflow (/lib64/libasan.so.5+0xada68) 
+>>> mutual-list
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==142==ERROR: AddressSanitizer: stack-overflow on address 0x7fff03a56f28 (pc 0x7d1322ef1b26 bp 0x7fff03a577b0 sp 0x7fff03a56f30 T0)
+    #0 0x7d1322ef1b25  (/lib64/libasan.so.5+0xadb25)
+    #1 0x401c87 in parse_list(int) /src/app/bugs.cc:25
+    #2 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #3 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #4 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #5 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #6 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #7 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #8 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #9 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #10 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #11 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #12 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #13 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #14 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #15 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #16 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #17 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #18 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #19 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #20 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #21 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #22 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #23 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #24 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #25 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #26 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #27 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #28 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #29 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #30 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #31 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #32 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #33 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #34 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #35 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #36 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #37 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #38 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #39 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+
+SUMMARY: AddressSanitizer: stack-overflow (/lib64/libasan.so.5+0xadb25) 
+>>> mutual-all
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==155==ERROR: AddressSanitizer: stack-overflow on address 0x7ffef5aa4fe8 (pc 0x7a46eb74cb26 bp 0x7ffef5aa5870 sp 0x7ffef5aa4ff0 T0)
+    #0 0x7a46eb74cb25  (/lib64/libasan.so.5+0xadb25)
+    #1 0x401c87 in parse_list(int) /src/app/bugs.cc:25
+    #2 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #3 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #4 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #5 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #6 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #7 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #8 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #9 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #10 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #11 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #12 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #13 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #14 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #15 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #16 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #17 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #18 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #19 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #20 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #21 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #22 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #23 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #24 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #25 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #26 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #27 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #28 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #29 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #30 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #31 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #32 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #33 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #34 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #35 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #36 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #37 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+    #38 0x401ddc in parse_item(int) /src/app/bugs.cc:24
+    #39 0x401c91 in parse_list(int) /src/app/bugs.cc:25
+
+SUMMARY: AddressSanitizer: stack-overflow (/lib64/libasan.so.5+0xadb25) 
+>>> pull-int
+=================================================================
+==168==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x000000403d2d bp 0x7ffc449a6060 sp 0x7ffc449a6050
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x403d2c in int deep::pull<int>(int*, int) /src/app/bugs.cc:30
+    #1 0x402f61 in pull_int() /src/app/bugs.cc:43
+    #2 0x40345c in main /src/app/bugs.cc:122
+    #3 0x70be460557e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x70be470319a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x402f54 in pull_int() /src/app/bugs.cc:43
+    #2 0x40345c in main /src/app/bugs.cc:122
+    #3 0x70be460557e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:30 in int deep::pull<int>(int*, int)
+>>> pull-long
+=================================================================
+==181==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000040 at pc 0x000000403d51 bp 0x7fff92671960 sp 0x7fff92671950
+READ of size 8 at 0x602000000040 thread T0
+    #0 0x403d50 in long deep::pull<long>(long*, int) /src/app/bugs.cc:30
+    #1 0x402f81 in pull_long() /src/app/bugs.cc:44
+    #2 0x403479 in main /src/app/bugs.cc:123
+    #3 0x7b32eb45c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000040 is located 0 bytes to the right of 16-byte region [0x602000000030,0x602000000040)
+allocated by thread T0 here:
+    #0 0x7b32ec4389a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x402f74 in pull_long() /src/app/bugs.cc:44
+    #2 0x403479 in main /src/app/bugs.cc:123
+    #3 0x7b32eb45c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:30 in long deep::pull<long>(long*, int)
+>>> each-row
+=================================================================
+==194==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x00000040190e bp 0x7ffd2ece40e0 sp 0x7ffd2ece40d0
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x40190d in operator()<std::map<std::__cxx11::basic_string<char>, std::vector<std::pair<int, std::__cxx11::basic_string<char> > > > > /src/app/bugs.cc:49
+    #1 0x40190d in each<each_row()::<lambda(auto:1&)> > /src/app/bugs.cc:32
+    #2 0x403101 in each_row() /src/app/bugs.cc:49
+    #3 0x403496 in main /src/app/bugs.cc:124
+    #4 0x7d9ada48f7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x7d9adb46b9a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x4030ba in each_row() /src/app/bugs.cc:48
+    #2 0x403496 in main /src/app/bugs.cc:124
+    #3 0x7d9ada48f7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:49 in operator()<std::map<std::__cxx11::basic_string<char>, std::vector<std::pair<int, std::__cxx11::basic_string<char> > > > >
+>>> run-later
+=================================================================
+==207==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x0000004019ac bp 0x7fffbdfccc90 sp 0x7fffbdfccc80
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x4019ab in operator() /src/app/bugs.cc:60
+    #1 0x4019ab in _M_invoke /usr/include/c++/8/bits/std_function.h:282
+    #2 0x4025ac in std::function<int (int)>::operator()(int) const /usr/include/c++/8/bits/std_function.h:687
+    #3 0x4025ac in run_later() /src/app/bugs.cc:60
+    #4 0x4034b3 in main /src/app/bugs.cc:125
+    #5 0x7a05b87e57e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x7a05b97c19a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x4024dd in run_later() /src/app/bugs.cc:60
+    #2 0x4034b3 in main /src/app/bugs.cc:125
+    #3 0x7a05b87e57e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:60 in operator()
+>>> read-msg
+=================================================================
+==220==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x000000403b41 bp 0x7ffce5b00b60 sp 0x7ffce5b00b50
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x403b40 in deep::Msg::operator bool() const /src/app/bugs.cc:34
+    #1 0x401f5c in read_msg() /src/app/bugs.cc:51
+    #2 0x4034d0 in main /src/app/bugs.cc:126
+    #3 0x77c0aef9c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x77c0aff789a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x401f3b in read_msg() /src/app/bugs.cc:51
+    #2 0x4034d0 in main /src/app/bugs.cc:126
+    #3 0x77c0aef9c7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:34 in deep::Msg::operator bool() const
+>>> read-pkt
+=================================================================
+==233==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x000000403b8f bp 0x7ffef36c86c0 sp 0x7ffef36c86b0
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x403b8e in deep::Pkt::operator bool() const /src/app/bugs.cc:35
+    #1 0x402066 in read_pkt() /src/app/bugs.cc:52
+    #2 0x4034ed in main /src/app/bugs.cc:127
+    #3 0x70d224c777e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x70d225c539a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x402045 in read_pkt() /src/app/bugs.cc:52
+    #2 0x4034ed in main /src/app/bugs.cc:127
+    #3 0x70d224c777e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:35 in deep::Pkt::operator bool() const
+>>> make-own
+=================================================================
+==246==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000034 at pc 0x000000403bd1 bp 0x7ffde3bd9d80 sp 0x7ffde3bd9d70
+WRITE of size 1 at 0x602000000034 thread T0
+    #0 0x403bd0 in deep::Own::operator new(unsigned long) /src/app/bugs.cc:36
+    #1 0x4020ea in make_own() /src/app/bugs.cc:53
+    #2 0x403535 in main /src/app/bugs.cc:128
+    #3 0x7b8fa456b7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000034 is located 0 bytes to the right of 4-byte region [0x602000000030,0x602000000034)
+allocated by thread T0 here:
+    #0 0x7b8fa5545bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x403b9f in deep::Own::operator new(unsigned long) /src/app/bugs.cc:36
+    #2 0x4020ea in make_own() /src/app/bugs.cc:53
+    #3 0x403535 in main /src/app/bugs.cc:128
+    #4 0x7b8fa456b7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:36 in deep::Own::operator new(unsigned long)
+>>> make-lent
+=================================================================
+==259==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000034 at pc 0x000000403c13 bp 0x7ffe3cac3fd0 sp 0x7ffe3cac3fc0
+WRITE of size 1 at 0x602000000034 thread T0
+    #0 0x403c12 in deep::Lent::operator new(unsigned long) /src/app/bugs.cc:37
+    #1 0x402103 in make_lent() /src/app/bugs.cc:54
+    #2 0x403542 in main /src/app/bugs.cc:129
+    #3 0x76caae62a7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000034 is located 0 bytes to the right of 4-byte region [0x602000000030,0x602000000034)
+allocated by thread T0 here:
+    #0 0x76caaf604bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x403be1 in deep::Lent::operator new(unsigned long) /src/app/bugs.cc:37
+    #2 0x402103 in make_lent() /src/app/bugs.cc:54
+    #3 0x403542 in main /src/app/bugs.cc:129
+    #4 0x76caae62a7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:37 in deep::Lent::operator new(unsigned long)
+>>> hold
+=================================================================
+==272==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x000000403c63 bp 0x7ffda8706f30 sp 0x7ffda8706f20
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x403c62 in deep::Held::Held(int*) /src/app/bugs.cc:38
+    #1 0x402187 in hold() /src/app/bugs.cc:55
+    #2 0x40352e in main /src/app/bugs.cc:130
+    #3 0x7d58cb6677e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x7d58cc6439a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x40217b in hold() /src/app/bugs.cc:55
+    #2 0x40352e in main /src/app/bugs.cc:130
+    #3 0x7d58cb6677e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:38 in deep::Held::Held(int*)
+>>> call-row
+=================================================================
+==285==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x000000403caf bp 0x7ffe4fb1b040 sp 0x7ffe4fb1b030
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x403cae in deep::Row::operator()(int) const /src/app/bugs.cc:39
+    #1 0x402291 in call_row() /src/app/bugs.cc:56
+    #2 0x403567 in main /src/app/bugs.cc:131
+    #3 0x78a42a0377e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x78a42b0139a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x40226b in call_row() /src/app/bugs.cc:56
+    #2 0x403567 in main /src/app/bugs.cc:131
+    #3 0x78a42a0377e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:39 in deep::Row::operator()(int) const
+>>> less-row
+=================================================================
+==298==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000038 at pc 0x000000403cfb bp 0x7ffde58e97e0 sp 0x7ffde58e97d0
+READ of size 4 at 0x602000000038 thread T0
+    #0 0x403cfa in deep::Row::operator<(int) const /src/app/bugs.cc:39
+    #1 0x40239d in less_row() /src/app/bugs.cc:57
+    #2 0x403584 in main /src/app/bugs.cc:132
+    #3 0x7eb6fad697e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000038 is located 0 bytes to the right of 8-byte region [0x602000000030,0x602000000038)
+allocated by thread T0 here:
+    #0 0x7eb6fbd459a0 in operator new[](unsigned long) (/lib64/libasan.so.5+0xf19a0)
+    #1 0x402377 in less_row() /src/app/bugs.cc:57
+    #2 0x403584 in main /src/app/bugs.cc:132
+    #3 0x7eb6fad697e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:39 in deep::Row::operator<(int) const
+>>> read-hidden
+=================================================================
+==311==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x0000004017b7 bp 0x7fff2a133200 sp 0x7fff2a1331f0
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x4017b6 in hidden /src/app/bugs.cc:41
+    #1 0x402420 in read_hidden() /src/app/bugs.cc:58
+    #2 0x4035a1 in main /src/app/bugs.cc:133
+    #3 0x7db90d4067e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7db90e3e0bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/app/bugs.cc:112
+    #2 0x7db90d4067e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:41 in hidden
+>>> read-tagged
+=================================================================
+==324==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000401ec9 bp 0x7ffc833e8580 sp 0x7ffc833e8570
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x401ec8 in tagged[abi:v2](char*) /src/app/bugs.cc:42
+    #1 0x402435 in read_tagged() /src/app/bugs.cc:59
+    #2 0x4035be in main /src/app/bugs.cc:134
+    #3 0x7e5bedbf07e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7e5beebcabb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/app/bugs.cc:112
+    #2 0x7e5bedbf07e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:42 in tagged[abi:v2](char*)
+>>> copy-name
+=================================================================
+==337==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000034 at pc 0x75be3948da2d bp 0x7ffd5079e140 sp 0x7ffd5079d8e8
+WRITE of size 11 at 0x602000000034 thread T0
+    #0 0x75be3948da2c  (/lib64/libasan.so.5+0x40a2c)
+    #1 0x4026b5 in copy_name(char const*) /src/app/bugs.cc:63
+    #2 0x40362f in main /src/app/bugs.cc:135
+    #3 0x75be385627e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #4 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000034 is located 0 bytes to the right of 4-byte region [0x602000000030,0x602000000034)
+allocated by thread T0 here:
+    #0 0x75be3953cbb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x40269c in copy_name(char const*) /src/app/bugs.cc:63
+    #2 0x40362f in main /src/app/bugs.cc:135
+    #3 0x75be385627e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow (/lib64/libasan.so.5+0x40a2c) 
+>>> print-name
+=================================================================
+==350==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000034 at pc 0x7964c67c74b3 bp 0x7ffc68e68cf0 sp 0x7ffc68e68480
+WRITE of size 12 at 0x602000000034 thread T0
+    #0 0x7964c67c74b2 in vsnprintf (/lib64/libasan.so.5+0x574b2)
+    #1 0x7964c67c784e in __interceptor_snprintf (/lib64/libasan.so.5+0x5784e)
+    #2 0x402715 in print_name(char const*) /src/app/bugs.cc:64
+    #3 0x40363b in main /src/app/bugs.cc:136
+    #4 0x7964c58857e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000034 is located 0 bytes to the right of 4-byte region [0x602000000030,0x602000000034)
+allocated by thread T0 here:
+    #0 0x7964c685fbb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4026f8 in print_name(char const*) /src/app/bugs.cc:64
+    #2 0x40363b in main /src/app/bugs.cc:136
+    #3 0x7964c58857e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow (/lib64/libasan.so.5+0x574b2) in vsnprintf
+>>> fail-load
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  load
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==363==ERROR: AddressSanitizer: ABRT on unknown address 0x03e80000016b (pc 0x73444069c52f bp 0x734440a1f7c0 sp 0x7ffcef11bd50 T0)
+    #0 0x73444069c52e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x73444066fe64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x73444104e09a  (/lib64/libstdc++.so.6+0x9009a)
+    #3 0x73444105454b  (/lib64/libstdc++.so.6+0x9654b)
+    #4 0x7344410545a6 in std::terminate() (/lib64/libstdc++.so.6+0x965a6)
+    #5 0x734441054807 in __cxa_throw (/lib64/libstdc++.so.6+0x96807)
+    #6 0x40277f in fail_load() /src/app/bugs.cc:67
+    #7 0x403647 in main /src/app/bugs.cc:137
+    #8 0x7344406887e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #9 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> fail-save
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  save
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==376==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000178 (pc 0x7ce0206b752f bp 0x7ce020a3a7c0 sp 0x7ffe059cbf40 T0)
+    #0 0x7ce0206b752e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7ce02068ae64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x7ce02106909a  (/lib64/libstdc++.so.6+0x9009a)
+    #3 0x7ce02106f54b  (/lib64/libstdc++.so.6+0x9654b)
+    #4 0x7ce02106f5a6 in std::terminate() (/lib64/libstdc++.so.6+0x965a6)
+    #5 0x7ce02106f807 in __cxa_throw (/lib64/libstdc++.so.6+0x96807)
+    #6 0x4027cf in fail_save() /src/app/bugs.cc:68
+    #7 0x403671 in main /src/app/bugs.cc:138
+    #8 0x7ce0206a37e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #9 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> bad-index
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  vector::_M_range_check: __n (which is 5) >= this->size() (which is 2)
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==389==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000185 (pc 0x7698359b952f bp 0x769835d3c7c0 sp 0x7ffc9b6a5360 T0)
+    #0 0x7698359b952e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x76983598ce64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x76983636b09a  (/lib64/libstdc++.so.6+0x9009a)
+    #3 0x76983637154b  (/lib64/libstdc++.so.6+0x9654b)
+    #4 0x7698363715a6 in std::terminate() (/lib64/libstdc++.so.6+0x965a6)
+    #5 0x769836371807 in __cxa_throw (/lib64/libstdc++.so.6+0x96807)
+    #6 0x76983636d06a  (/lib64/libstdc++.so.6+0x9206a)
+    #7 0x402b10 in std::vector<int, std::allocator<int> >::_M_range_check(unsigned long) const /usr/include/c++/8/bits/stl_vector.h:960
+    #8 0x402b10 in std::vector<int, std::allocator<int> >::at(unsigned long) /usr/include/c++/8/bits/stl_vector.h:981
+    #9 0x402b10 in bad_index() /src/app/bugs.cc:71
+    #10 0x403623 in main /src/app/bugs.cc:139
+    #11 0x7698359a57e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #12 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> load-noexcept
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  load
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==402==ERROR: AddressSanitizer: ABRT on unknown address 0x03e800000192 (pc 0x7b56dfed152f bp 0x7b56e02547c0 sp 0x7ffd47bb82d0 T0)
+    #0 0x7b56dfed152e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x7b56dfea4e64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x7b56e088309a  (/lib64/libstdc++.so.6+0x9009a)
+    #3 0x7b56e088954b  (/lib64/libstdc++.so.6+0x9654b)
+    #4 0x7b56e0888568  (/lib64/libstdc++.so.6+0x95568)
+    #5 0x7b56e0888ee7 in __gxx_personality_v0 (/lib64/libstdc++.so.6+0x95ee7)
+    #6 0x7b56e0269b02  (/lib64/libgcc_s.so.1+0x10b02)
+    #7 0x7b56e026a070 in _Unwind_RaiseException (/lib64/libgcc_s.so.1+0x11070)
+    #8 0x7b56e08897fa in __cxa_throw (/lib64/libstdc++.so.6+0x967fa)
+    #9 0x40277f in fail_load() /src/app/bugs.cc:67
+    #10 0x4027f5 in load_noexcept() /src/app/bugs.cc:69
+    #11 0x4036f8 in main /src/app/bugs.cc:140
+    #12 0x7b56dfebd7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #13 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> save-noexcept
+terminate called after throwing an instance of 'std::out_of_range'
+  what():  save
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==415==ERROR: AddressSanitizer: ABRT on unknown address 0x03e80000019f (pc 0x724fec1b252f bp 0x724fec5357c0 sp 0x7ffc94b40280 T0)
+    #0 0x724fec1b252e in __GI_raise (/lib64/libc.so.6+0x4e52e)
+    #1 0x724fec185e64 in __GI_abort (/lib64/libc.so.6+0x21e64)
+    #2 0x724fecb6409a  (/lib64/libstdc++.so.6+0x9009a)
+    #3 0x724fecb6a54b  (/lib64/libstdc++.so.6+0x9654b)
+    #4 0x724fecb69568  (/lib64/libstdc++.so.6+0x95568)
+    #5 0x724fecb69ee7 in __gxx_personality_v0 (/lib64/libstdc++.so.6+0x95ee7)
+    #6 0x724fec54ab02  (/lib64/libgcc_s.so.1+0x10b02)
+    #7 0x724fec54b070 in _Unwind_RaiseException (/lib64/libgcc_s.so.1+0x11070)
+    #8 0x724fecb6a7fa in __cxa_throw (/lib64/libstdc++.so.6+0x967fa)
+    #9 0x4027cf in fail_save() /src/app/bugs.cc:68
+    #10 0x402803 in save_noexcept() /src/app/bugs.cc:70
+    #11 0x403702 in main /src/app/bugs.cc:141
+    #12 0x724fec19e7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #13 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: ABRT (/lib64/libc.so.6+0x4e52e) in __GI_raise
+>>> signal-raise
+=================================================================
+==428==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x0000004017f2 bp 0x7ffd1b5121e0 sp 0x7ffd1b5121d0
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x4017f1 in on_signal(int) /src/app/bugs.cc:74
+    #1 0x738c18e9c5af  (/lib64/libc.so.6+0x4e5af)
+    #2 0x738c19b65bbe in gsignal (/lib64/libpthread.so.0+0x12bbe)
+    #3 0x402b98 in work_raise() /src/app/bugs.cc:75
+    #4 0x403707 in main /src/app/bugs.cc:142
+    #5 0x738c18e887e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x738c19e62bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/app/bugs.cc:112
+    #2 0x738c18e887e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:74 in on_signal(int)
+>>> signal-kill
+=================================================================
+==441==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x0000004017f2 bp 0x7ffe31c94560 sp 0x7ffe31c94550
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x4017f1 in on_signal(int) /src/app/bugs.cc:74
+    #1 0x77ecb28d85af  (/lib64/libc.so.6+0x4e5af)
+    #2 0x77ecb28ad52a in kill (/lib64/libc.so.6+0x2352a)
+    #3 0x402baf in work_kill() /src/app/bugs.cc:76
+    #4 0x403713 in main /src/app/bugs.cc:143
+    #5 0x77ecb28c47e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #6 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x77ecb389ebb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/app/bugs.cc:112
+    #2 0x77ecb28c47e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:74 in on_signal(int)
+>>> signal-alarm
+=================================================================
+==454==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x0000004017f2 bp 0x7ffc4a0eb7e0 sp 0x7ffc4a0eb7d0
+READ of size 1 at 0x602000000018 thread T0
+    #0 0x4017f1 in on_signal(int) /src/app/bugs.cc:74
+    #1 0x7fe3e3d225af  (/lib64/libc.so.6+0x4e5af)
+    #2 0x402bd9 in work_alarm() /src/app/bugs.cc:77
+    #3 0x40371d in main /src/app/bugs.cc:144
+    #4 0x7fe3e3d0e7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+    #5 0x4016cd in _start (/src/bin/gcc_fixed+0x4016cd)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x7fe3e4ce8bb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/app/bugs.cc:112
+    #2 0x7fe3e3d0e7e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:74 in on_signal(int)
+>>> thread-one
+=================================================================
+==467==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x000000402c16 bp 0x762665bf8e50 sp 0x762665bf8e40
+READ of size 1 at 0x602000000018 thread T1
+    #0 0x402c15 in read_past(char*) /src/app/bugs.cc:80
+    #1 0x402c1e in reader(void*) /src/app/bugs.cc:82
+    #2 0x7626648331c9 in start_thread (/lib64/libpthread.so.0+0x81c9)
+    #3 0x762663b5f8d2 in __GI___clone (/lib64/libc.so.6+0x398d2)
+
+0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)
+allocated by thread T0 here:
+    #0 0x762664b3abb8 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x4039fa in main /src/app/bugs.cc:112
+    #2 0x762663b607e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+Thread T1 created by T0 here:
+    #0 0x762664a9deb3 in __interceptor_pthread_create (/lib64/libasan.so.5+0x52eb3)
+    #1 0x402dab in start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:96
+    #2 0x4036ec in main /src/app/bugs.cc:145
+    #3 0x762663b607e4 in __libc_start_main (/lib64/libc.so.6+0x3a7e4)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow /src/app/bugs.cc:80 in read_past(char*)

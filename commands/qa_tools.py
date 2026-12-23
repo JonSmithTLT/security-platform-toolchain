@@ -24,7 +24,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -35,20 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_EMITTER = ROOT / "common/emit-artifact-manifest.py"
 
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
-FRAME_RE = re.compile(r"^\s*#\d+\s+")
-LOC_RE = re.compile(r"(\S+:\d+:\d+|\S+:\d+)")
-ASAN_ERR_RE = re.compile(r"ERROR: AddressSanitizer:\s*(?:attempting\s+)?([^\s]+)")
-LIBFUZZER_ERR_RE = re.compile(r"ERROR: libFuzzer:\s*([^\n(]+)")
-LIBFUZZER_ASAN_NOTE = "Combine libFuzzer with AddressSanitizer"
-UBSAN_ERR_RE = re.compile(r"runtime error:\s*([^\n]+)")
-TSAN_ERR_RE = re.compile(r"WARNING: ThreadSanitizer:\s*([^\n]+)")
-MSAN_ERR_RE = re.compile(r"WARNING: MemorySanitizer:\s*([^\n]+)")
-VALGRIND_LOC_RE = re.compile(r"^(?:==\d+==\s+)?(?:at|by)\s+0x[0-9a-fA-F]+:\s+(.+)$")
 LIBFUZZER_EXECS_RE = re.compile(r"stat::number_of_executed_units:\s*(\d+)")
 LIBFUZZER_PROGRESS_RE = re.compile(r"^#(\d+)\s", re.MULTILINE)
-SIGNAL_RE = re.compile(
-    r"\b(SIGSEGV|SIGABRT|SIGILL|SIGFPE|SIGBUS|SIGTRAP|SIGTERM|SIGKILL)\b"
-)
 CRASH_TEXT_MARKERS = (
     "ERROR: AddressSanitizer:",
     "ERROR: UndefinedBehaviorSanitizer:",
@@ -142,6 +129,11 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def file_time(path: Path) -> str:
+    """When a file was last written, in the form of utc_now()."""
+    return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+
+
 # Replay and triage reproduction run a crashing input once, so ASan should report every deadly signal.
 # handle_abort=1 makes abort() and failed assert() print an ASan report with a stack, which triage-log
 # needs; without it a plain abort() leaves an empty log (GCC builds, AFL++ targets). Fuzzing keeps
@@ -159,6 +151,9 @@ LIBFUZZER_FATAL_MARKERS = (
     "ERROR: libFuzzer:",
 )
 AFL_STOP_GRACE_SECONDS = 15.0
+
+# How many different runtime errors fuzz-campaign.json lists. It counts them all.
+MAX_RUNTIME_ERRORS = 50
 
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1"
 
@@ -649,6 +644,7 @@ def _collect_crashes(
     evidence_dir: Path,
     out_json: Path,
     case_prefix: str = "",
+    crash_key: dict[str, Any] | None = None,
 ) -> tuple[int, int, list[str]]:
     evidence_dir.mkdir(parents=True, exist_ok=True)
     crashes: list[dict[str, Any]] = []
@@ -673,6 +669,8 @@ def _collect_crashes(
                 "sha256": digest,
                 "engine": engine,
                 "kind": kind,
+                "file_time": file_time(src),
+                "crash_key": None,
                 "replay_command": replay_cmd,
             }
         )
@@ -693,10 +691,60 @@ def _collect_crashes(
             add_item(item, "hang")
         for item in sorted(raw_dir.glob("libfuzzer-out/oom-*")):
             add_item(item, "crash")
+        if len(crashes) == 1:
+            # libFuzzer stops at its first crash, so the fatal report of its log is about this input.
+            crashes[0]["crash_key"] = crash_key
 
     write_json(out_json, {"schema_version": SCHEMA_VERSION, "crashes": crashes}, exclusive=False)
     crash_count = sum(1 for item in crashes if item["kind"] == "crash")
     return crash_count, hang_count, replay_commands
+
+
+def _fuzz_findings(engine: str, crashes: list[dict[str, Any]], report: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The findings of a campaign: the reports of libFuzzer's log, and each saved input that no report is about."""
+    import crash_report
+
+    findings: list[dict[str, Any]] = []
+    name = {"afl": "AFL++", "libfuzzer": "libFuzzer"}.get(engine, engine)
+    unexplained = [(item, f"evidence/crashes/{Path(item['path']).name}") for item in crashes]
+    if report is not None:
+        saved_input = ""
+        if any(event["fatal"] for event in report["events"]) and unexplained:
+            saved_input = unexplained.pop(0)[1]
+        findings = crash_report.log_findings(
+            report, f"{engine}.log", log=f"raw/{report['log']}", saved_input=saved_input
+        )
+        if not report["readable"]:
+            finding = crash_report.crash_without_report(f"{engine}.log", "unknown", report["limitation"])
+            findings.append({**finding, "rule_id": "engine-log-not-read", "severity": "medium",
+                             "title": f"The log of {name} could not be read"})
+    for item, saved_input in unexplained:
+        hang = item["kind"] == "hang"
+        finding = crash_report.crash_without_report(
+            item["sha256"], "timeout" if hang else "unknown",
+            f"{name} saved an input that {'did not finish in time' if hang else 'crashes the target'}: {saved_input}. "
+            "No log says where. Replay it against a build with sanitizers.",
+        )
+        # The conversion of saved reports calls an AFL++ crash file by this name too.
+        finding.update(id=f"{engine}-{item['kind']}-{item['sha256'][:16]}", rule_id=f"{engine}-{item['kind']}",
+                       title=f"{name} saved an input that {'did not finish in time' if hang else 'crashes the target'}")
+        if hang:
+            finding["severity"] = "medium"  # a busy machine can be the reason
+        findings.append(finding)
+    return findings
+
+
+def _runtime_errors(report: dict[str, Any]) -> tuple[int | None, list[dict[str, Any]]]:
+    """How many different errors the log of a campaign reports that did not stop it, and the first ones."""
+    import crash_report
+
+    if not report["readable"]:
+        return None, []
+    errors = [event for event in report["events"] if not event["fatal"] and event["same_place_as"] is None]
+    return (
+        len(errors) + report["events_distinct"] - len(report["events"]),
+        [crash_report.listed_report(event) for event in errors[:MAX_RUNTIME_ERRORS]],
+    )
 
 
 def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
@@ -834,8 +882,14 @@ def run_fuzz_native(
     heartbeat_file: Path | None = None,
     heartbeat_interval: float = 5.0,
     job_id: str = "",
+    findings: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Run a bounded offline native fuzzing campaign and emit normalized artifacts."""
+    """Run a bounded offline native fuzzing campaign and emit normalized artifacts.
+
+    findings, if given, gets the findings of the campaign.
+    """
+    import crash_report  # the qa-protocol image has this file but not that one
+
     spec = get_engine_spec(engine)
     if (target_path is None) == (build_source is None):
         raise QAToolError("BAD_ARGS", "Specify exactly one of --target or --build-source")
@@ -865,6 +919,7 @@ def run_fuzz_native(
     seeds_ev.mkdir(parents=True, exist_ok=True)
 
     started = time.monotonic()
+    started_at = utc_now()
     resumed = False
     cancelled = False
     prev_state: dict[str, Any] = {}
@@ -963,7 +1018,8 @@ def run_fuzz_native(
             replay_label = target_label
             case_prefix = ""
 
-        target_sha = hash_regular_file(binary)
+        program = crash_report.binary_identity(binary)
+        target_sha, target_build_id = program["sha256"], program["build_id"]
         if prev_state:
             if prev_state.get("engine") != spec.name or prev_state.get("target_sha256") != target_sha:
                 raise QAToolError(
@@ -997,6 +1053,7 @@ def run_fuzz_native(
         exec_count = 0
         stop_reason = "completed"
         engine_seconds = 0.0
+        engine_report: dict[str, Any] | None = None  # the reports in the target's output, which AFL++ does not keep
 
         if spec.name == "libfuzzer":
             out_dir = raw_dir / "libfuzzer-out"
@@ -1085,8 +1142,13 @@ def run_fuzz_native(
             exec_matches = LIBFUZZER_EXECS_RE.findall(log_text) or LIBFUZZER_PROGRESS_RE.findall(log_text)
             if exec_matches:
                 exec_count = int(exec_matches[-1])
+            engine_report = crash_report.read_report(
+                engine_log, binary=program, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False
+            )
+            stopped_by_report = any(event["fatal"] for event in engine_report["events"])
             crash_count, hang_count, replay_commands = _collect_crashes(
-                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", case_prefix
+                spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", case_prefix,
+                engine_report["crash_key"] if stopped_by_report else None,
             )
             crash_unsaved = crash_count == 0 and hang_count == 0 and any(
                 marker in log_text for marker in LIBFUZZER_FATAL_MARKERS
@@ -1252,6 +1314,7 @@ def run_fuzz_native(
                             dest_name = item.name
                         dst_sub.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(item, dst_sub / dest_name)
+                        os.utime(dst_sub / dest_name, ns=(st.st_atime_ns, st.st_mtime_ns))  # for file_time
                 # Stats an earlier job left behind are not this job's: copy them only if AFL++ rewrote them.
                 src_stats = src_default / "fuzzer_stats"
                 if src_stats.is_file() and not src_stats.is_symlink() and _file_identity(src_stats) != stats_before:
@@ -1308,6 +1371,23 @@ def run_fuzz_native(
             file=log_stream,
             flush=True,
         )
+    runtime_error_count, runtime_errors, limitation, at_least = None, [], "", False
+    if engine_report is not None:
+        runtime_error_count, runtime_errors = _runtime_errors(engine_report)
+        limitation = engine_report["limitation"]
+        at_least = engine_report["readable"] and not engine_report["searched"]
+        if at_least or not engine_report["readable"]:
+            print(f"WARNING: {limitation}", file=log_stream, flush=True)
+    if runtime_error_count:
+        print(
+            f"WARNING: runtime errors that did not stop the campaign: {'at least ' * at_least}{runtime_error_count}. "
+            "See runtime_errors in fuzz-campaign.json.",
+            file=log_stream,
+            flush=True,
+        )
+    if findings is not None:
+        crashes = json.loads((normalized_dir / "crashes.json").read_text(encoding="utf-8"))["crashes"]
+        findings.extend(_fuzz_findings(spec.name, crashes, engine_report))
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
         engine_seconds=engine_seconds, ended_early=ended_early,
@@ -1324,10 +1404,13 @@ def run_fuzz_native(
         )
     campaign: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
+        "job_id": job_id,
+        "started_at": started_at,
         "engine": spec.name,
         "engine_status": spec.status,
         "target": target_label,
         "target_sha256": target_sha,
+        "target_build_id": target_build_id,
         "built_target": built_target.as_posix() if built_target is not None else None,
         "compiler": spec.compiler,
         "instrumentation": spec.instrumentation,
@@ -1336,6 +1419,10 @@ def run_fuzz_native(
         "exec_count": exec_count,
         "crash_count": crash_count,
         "hang_count": hang_count,
+        "runtime_error_count": runtime_error_count,
+        "runtime_error_count_is_minimum": at_least,
+        "runtime_errors": runtime_errors,
+        "limitations": [limitation] if limitation else [],
         "seed_count_in": seed_count,
         "seed_count_out": corpus_out_count,
         "default_seed_used": default_seed_used,
@@ -1365,6 +1452,9 @@ def run_fuzz_native(
             f"- Executions: {exec_count}",
             f"- Crashes: {crash_count}",
             f"- Hangs: {hang_count}",
+            "- Runtime errors that did not stop the campaign: "
+            + (f"{'at least ' * at_least}{runtime_error_count}" if runtime_error_count is not None
+               else "not known, " + (limitation or "AFL++ does not keep the target's output")),
             f"- Seeds in/out: {seed_count}/{corpus_out_count}",
             "",
         ]
@@ -1379,126 +1469,10 @@ def run_fuzz_native(
 
 
 def parse_sanitizer_log(raw_bytes: bytes) -> dict[str, Any]:
-    """Deterministically parse sanitizer or Valgrind crash log bytes."""
-    if not raw_bytes or not raw_bytes.strip():
-        return {
-            "parse_status": "malformed",
-            "sanitizer": "unknown",
-            "crash_type": "empty-log",
-            "signal": "",
-            "frames": [],
-            "top_frame": "",
-            "source_location": "",
-            "limitations": ["Crash log is empty"],
-        }
-    if b"\x00" in raw_bytes:
-        return {
-            "parse_status": "malformed",
-            "sanitizer": "unknown",
-            "crash_type": "binary-or-corrupt-log",
-            "signal": "",
-            "frames": [],
-            "top_frame": "",
-            "source_location": "",
-            "limitations": ["Crash log contains null bytes and cannot be parsed as text"],
-        }
-    text = raw_bytes.decode("utf-8", errors="replace")
-    frames = [line.strip() for line in text.splitlines() if FRAME_RE.match(line)]
-    sig_match = SIGNAL_RE.search(text)
-    sig = sig_match.group(1) if sig_match else ""
+    """The reports in a sanitizer, libFuzzer, Valgrind or gdb log, its hashes and its crash key."""
+    import crash_report  # the qa-protocol image has this file but not that one
 
-    sanitizer = "unknown"
-    crash_type = "unknown"
-    parse_status = "unrecognized"
-    limitations: list[str] = []
-
-    # libFuzzer's crash note ("Combine libFuzzer with AddressSanitizer ...") is not an ASan report.
-    if "AddressSanitizer" in text.replace(LIBFUZZER_ASAN_NOTE, ""):
-        sanitizer = "asan"
-        parse_status = "parsed"
-        m = ASAN_ERR_RE.search(text)
-        if m:
-            crash_type = m.group(1)
-        else:
-            crash_type = "deadly-signal" if "AddressSanitizer:DEADLYSIGNAL" in text else "asan-error"
-        if crash_type == "free":
-            # "attempting free on address which was not malloc()-ed"
-            crash_type = "bad-free"
-    elif "UndefinedBehaviorSanitizer" in text or "runtime error:" in text:
-        sanitizer = "ubsan"
-        parse_status = "parsed"
-        m = UBSAN_ERR_RE.search(text)
-        crash_type = "undefined-behavior" if not m else m.group(1).strip()[:80]
-    elif "ThreadSanitizer" in text:
-        sanitizer = "tsan"
-        parse_status = "parsed"
-        m = TSAN_ERR_RE.search(text)
-        crash_type = "data-race" if not m else m.group(1).strip()[:80]
-    elif "MemorySanitizer" in text:
-        sanitizer = "msan"
-        parse_status = "parsed"
-        m = MSAN_ERR_RE.search(text)
-        crash_type = "uninitialized-use" if not m else m.group(1).strip()[:80]
-    elif (lf_m := LIBFUZZER_ERR_RE.search(text)) is not None:
-        # libFuzzer's own handler reported the crash (for example abort() without a sanitizer report).
-        sanitizer = "libfuzzer"
-        parse_status = "parsed"
-        crash_type = "-".join(lf_m.group(1).split()).lower()[:80] or "libfuzzer-error"
-    elif "Memcheck" in text or "Invalid read" in text or "Invalid write" in text:
-        sanitizer = "valgrind"
-        parse_status = "parsed"
-        if "Invalid read" in text:
-            crash_type = "invalid-read"
-        elif "Invalid write" in text:
-            crash_type = "invalid-write"
-        else:
-            crash_type = "memcheck-error"
-        if not frames:
-            frames = [
-                m.group(1).strip()
-                for line in text.splitlines()
-                if (m := VALGRIND_LOC_RE.match(line))
-            ]
-    elif sig:
-        sanitizer = "signal"
-        parse_status = "parsed"
-        crash_type = f"signal-{sig.lower()}"
-    else:
-        limitations.append("No known sanitizer or signal signature matched")
-
-    top_frame = frames[0] if frames else ""
-    source_location = ""
-    if top_frame:
-        loc_m = LOC_RE.search(top_frame)
-        if loc_m:
-            source_location = loc_m.group(1)
-    else:
-        limitations.append("No symbolized stack frames found")
-
-    return {
-        "parse_status": parse_status,
-        "sanitizer": sanitizer,
-        "crash_type": crash_type,
-        "signal": sig,
-        "frames": frames,
-        "top_frame": top_frame,
-        "source_location": source_location,
-        "limitations": limitations,
-    }
-
-
-def _compute_crash_hashes(parsed: dict[str, Any]) -> dict[str, str]:
-    frames = parsed.get("frames", [])
-    top_frame = parsed.get("top_frame", "")
-    basis = "\n".join(frames[:5]) or top_frame or parsed.get("crash_type", "unknown")
-    stack_hash = hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
-    dedup_basis = f"{parsed.get('sanitizer')}:{parsed.get('crash_type')}:{frames[0] if frames else ''}"
-    dedup_hash = hashlib.sha256(dedup_basis.encode("utf-8")).hexdigest()[:16]
-    return {
-        "stack_hash": stack_hash,
-        "dedup_hash": dedup_hash,
-        "similarity_key": dedup_basis,
-    }
+    return crash_report.parse_log(raw_bytes)
 
 
 def _attempt_reproduction(
@@ -1645,7 +1619,8 @@ def _debugger_backtrace(
 ) -> dict[str, Any]:
     """Run the crashing input once under gdb and keep the backtrace where the target stopped.
 
-    The result is extra evidence: it never changes the triage status, the frames from the log or the hashes.
+    The result is extra evidence: it never changes the triage status, the frames from the log or the old hashes. It
+    can show that a sanitizer ended the program, and so which report of the log is the fatal one.
     A set cancel_event skips the run, or ends it if it has started.
     """
     if cancel_event is not None and cancel_event.is_set():
@@ -1726,11 +1701,64 @@ def _debugger_backtrace(
     return result
 
 
+def _campaign_of(campaign_dir: Path, input_sha: str, binary_sha: str, limitations: list[str]) -> dict[str, Any]:
+    """The campaign and the crash file that a crash input came from, found by its SHA-256."""
+    folder = next(
+        (
+            folder
+            for folder in (campaign_dir / "results/fuzzing/normalized", campaign_dir / "normalized", campaign_dir)
+            if (folder / "fuzz-campaign.json").is_file()
+        ),
+        None,
+    )
+    if folder is None:
+        raise QAToolError("CAMPAIGN_MISSING", f"No fuzz-campaign.json of a fuzz job in: {campaign_dir}")
+    try:
+        campaign = json.loads((folder / "fuzz-campaign.json").read_text(encoding="utf-8"))
+        crashes = json.loads((folder / "crashes.json").read_text(encoding="utf-8"))["crashes"]
+        crash = next((item for item in crashes if input_sha and item["sha256"] == input_sha), None)
+        target_sha = str(campaign.get("target_sha256", ""))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise QAToolError("CAMPAIGN_INVALID", f"Cannot read the campaign in {folder}: {exc}") from exc
+    if crash is None:
+        limitations.append(
+            "The campaign saved no crash with the SHA-256 of this input"
+            if input_sha else "The campaign's crash is not known: name the crash input with --input"
+        )
+    target_match = "unknown"
+    if target_sha and binary_sha:
+        target_match = "match" if target_sha == binary_sha else "mismatch"
+    if target_match == "mismatch":
+        limitations.append("The binary is not the one that the campaign ran: their SHA-256 differ")
+    return {
+        "job_id": campaign.get("job_id", ""),
+        "started_at": campaign.get("started_at", ""),
+        "engine": campaign.get("engine", ""),
+        "target_sha256": target_sha,
+        "target_build_id": campaign.get("target_build_id", ""),
+        "target_match": target_match,
+        "crash": crash,
+    }
+
+
+def _signal_finding(input_name: str, signal_name: str, frames: list[str]) -> dict[str, Any]:
+    """The finding of a run that a signal ended, without a report about it. frames is gdb's stack, if there is one."""
+    import crash_report
+
+    message = f"The program ended with {signal_name} on the input {input_name}, and no report of the log is known to be about it."
+    function = crash_report.program_function(frames)
+    if function:
+        message += f" gdb stopped it in {function}."
+    return crash_report.crash_without_report(input_name, crash_report.kind_of(signal_name), message)
+
+
 def triage_crash_log(
     log_path: Path,
     *,
     binary_path: Path | None = None,
     crash_input_path: Path | None = None,
+    campaign_dir: Path | None = None,
+    job_id: str = "",
     repro_timeout: int = DEFAULT_TIMEOUT_SECONDS,
     require_repro: bool = False,
     gdb_backtrace: bool = True,
@@ -1739,32 +1767,27 @@ def triage_crash_log(
     normalized_dir: Path,
     report_dir: Path,
     log_stream: Any,
+    findings: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Deterministically classify a saved crash log with explicit reproduction state.
 
     A reproduced crash also runs once under gdb (see _debugger_backtrace) unless gdb_backtrace is False.
     cancel_event stops only the gdb run: the reproduction run does not take it.
+    campaign_dir is the output directory of the fuzz job that found the input.
+    findings, if given, gets a finding for each report of the log.
     """
+    import crash_report  # the qa-protocol image has this file but not that one
+
     if log_path.is_symlink() or not log_path.is_file():
         raise QAToolError("LOG_MISSING", f"Crash log not found or symlink: {log_path}")
     raw_dir.mkdir(parents=True, exist_ok=True)
     normalized_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
 
-    with log_path.open("rb") as fh:
-        raw_bytes = fh.read(MAX_LOG_BYTES + 1)
-    truncated = len(raw_bytes) > MAX_LOG_BYTES
-    raw_bytes = raw_bytes[:MAX_LOG_BYTES]
+    raw_bytes, truncated = crash_report.read_log(log_path)
     (raw_dir / "crash.log").write_bytes(raw_bytes)
-
-    parsed = parse_sanitizer_log(raw_bytes)
-    if truncated:
-        parsed["limitations"].append(f"Crash log truncated at {MAX_LOG_BYTES} bytes")
-    hashes = _compute_crash_hashes(parsed)
-
-    binary_sha = ""
-    if binary_path is not None and binary_path.is_file() and not binary_path.is_symlink():
-        binary_sha = hash_regular_file(binary_path)
+    binary = crash_report.binary_identity(binary_path)
+    binary_sha = binary.get("sha256", "")
     input_sha = ""
     if crash_input_path is not None and crash_input_path.is_file() and not crash_input_path.is_symlink():
         input_sha = hash_regular_file(crash_input_path)
@@ -1799,7 +1822,19 @@ def triage_crash_log(
             binary_path, crash_input_path, raw_dir / "gdb.log", timeout=repro_timeout, cancel_event=cancel_event
         )
 
-    if parsed["parse_status"] == "parsed" and parsed["top_frame"]:
+    # With -fno-sanitize-recover UBSan ends the program, and a clang log does not say so. The stack under gdb does.
+    stopped = repro["signal"] == "SIGABRT" and crash_report.sanitizer_ended(debugger["frames"])
+    parsed = crash_report.parse_log(raw_bytes, binary=binary, stopped=stopped)
+    explained = crash_report.check_signal(parsed, repro["signal"])
+    if truncated:
+        parsed["limitations"].append(truncated)
+    identity = crash_report.identity(parsed, binary, job_id=job_id, triaged_at=utc_now())
+    if campaign_dir is not None:
+        identity["campaign"] = _campaign_of(campaign_dir, input_sha, binary_sha, parsed["limitations"])
+
+    if not explained:
+        confidence = "low"
+    elif parsed["parse_status"] == "parsed" and parsed["top_frame"]:
         confidence = "high" if parsed["source_location"] else "medium"
     elif parsed["parse_status"] == "parsed":
         confidence = "medium"
@@ -1822,9 +1857,16 @@ def triage_crash_log(
         "top_frame": parsed["top_frame"],
         "frames": parsed["frames"],
         "source_location": parsed["source_location"],
-        "stack_hash": hashes["stack_hash"],
-        "dedup_hash": hashes["dedup_hash"],
-        "similarity_key": hashes["similarity_key"],
+        "stack_hash": parsed["stack_hash"],
+        "dedup_hash": parsed["dedup_hash"],
+        "similarity_key": parsed["similarity_key"],
+        "crash_key": parsed["crash_key"],
+        "events": parsed["events"],
+        "main_event": parsed["main_event"],
+        "events_total": parsed["events_total"],
+        "events_omitted": parsed["events_omitted"],
+        "events_distinct": parsed["events_distinct"],
+        "identity": identity,
         "confidence": confidence,
         "limitations": parsed["limitations"],
     }
@@ -1840,8 +1882,10 @@ def triage_crash_log(
             "stack_hash": triage["stack_hash"],
             "dedup_hash": triage["dedup_hash"],
             "similarity_key": triage["similarity_key"],
+            "crash_key": triage["crash_key"],
         },
     )
+    key = triage["crash_key"]
     report_md = "\n".join(
         [
             "# Crash Triage",
@@ -1853,6 +1897,8 @@ def triage_crash_log(
             f"- Top frame: {triage['top_frame'] or 'none'}",
             f"- Stack hash: {triage['stack_hash']}",
             f"- Dedup hash: {triage['dedup_hash']}",
+            f"- Crash key: {key['value'] or 'none: ' + key['reason']}",
+            f"- Reports in the log: {triage['events_total']}",
             f"- Reproduction: {repro['status']} ({repro['detail']})",
             f"- Debugger: {debugger['status']} ({debugger['detail']})",
             f"- Debugger top frame: {debugger['top_frame'] or 'none'}",
@@ -1868,6 +1914,11 @@ def triage_crash_log(
         flush=True,
     )
 
+    if findings is not None:
+        findings.extend(crash_report.log_findings(parsed, log_path.name, log="raw/crash.log"))
+        if repro["signal"] and (not explained or not parsed["events"]):
+            findings.append(_signal_finding(crash_input_path.name, repro["signal"], debugger["frames"]))
+
     if require_repro and repro["status"] != "reproduced":
         return triage, "failure"
     if parsed["parse_status"] == "malformed":
@@ -1880,19 +1931,114 @@ def triage_crash_log(
 # ---------------------------------------------------------------------------
 
 
+COMPARISONS = ("same", "changed", "not_comparable", "not_reproduced", "no_baseline")
+
+
+def _read_baseline(path: Path) -> dict[str, list[dict[str, Any]]]:
+    """The crashes of an earlier job by the SHA-256 of the input, for crash_report.compare_runs()."""
+    if path.is_symlink() or not path.is_file():
+        raise QAToolError("BASELINE_MISSING", f"Baseline not found or symlink: {path}")
+    earlier: dict[str, list[dict[str, Any]]] = {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if "crashes" in data:
+            rows = [(row["sha256"], row) for row in data["crashes"] if row.get("kind") != "hang"]
+        elif "results" in data:
+            rows = [(row["input_sha256"], row) for row in data["results"] if row["status"] == "still_repro"]
+        else:
+            reports = [event for event in data.get("events", []) if event.get("same_place_as") is None]
+            rows = [(data["input_sha256"], {**data, "reports": reports, "reports_omitted": data.get("events_omitted")})]
+        for input_sha, row in rows:
+            key = row.get("crash_key")
+            reports = [{"fatal": report["fatal"], "crash_key": report["crash_key"]} for report in row.get("reports") or []]
+            run = {"crash_key": key, "reports": reports, "reports_omitted": row.get("reports_omitted")}
+            keys = [report["crash_key"] for report in reports] + ([] if key is None else [key])
+            if not re.fullmatch(r"[0-9a-f]{64}", input_sha) or not all(isinstance(key["kind"], str) for key in keys):
+                raise ValueError("a crash has no input SHA-256 or an unreadable crash key")
+            earlier.setdefault(input_sha, []).append(run)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise QAToolError(
+            "BASELINE_INVALID",
+            f"{path} is not a crashes.json, a replay-result.json or a crash-triage.json that names its input: {exc}",
+        ) from exc
+    return earlier
+
+
+def _compare_case(earlier: list[dict[str, Any]], status: str, reason: str, crash: dict[str, Any]) -> dict[str, Any]:
+    """How a replayed case compares with the crashes of the same input in the baseline. crash is empty without a crash."""
+    import crash_report
+
+    if not earlier:
+        found = "no_baseline", ""
+    elif status == "fixed":
+        found = "not_reproduced", "the program did not crash this time, which is no proof that the bug is fixed"
+    elif not crash:
+        found = "not_comparable", f"the run gave nothing to compare: {reason}"
+    else:
+        found = min((crash_report.compare_runs(old, crash) for old in earlier), key=lambda item: COMPARISONS.index(item[0]))
+    return {
+        "comparison": found[0],
+        "comparison_reason": found[1],
+        "matched_prior_crash": found[0] == "same",
+        "signature_changed": found[0] == "changed",
+    }
+
+
+def _replayed_crash(
+    target: Path, case: Path, sig: str, program: dict[str, str], out_log: Path, err_log: Path, *, timeout: int
+) -> tuple[dict[str, Any], bool, list[str]]:
+    """(the reports in the output of a crashed case, whether they explain the signal, gdb's stack if gdb ran)."""
+    import crash_report
+
+    log = err_log
+    report = crash_report.read_report(err_log, binary=program)
+    if report["readable"] and not report["events"]:
+        printed = crash_report.read_report(out_log, binary=program)
+        if printed["events"]:
+            log, report = out_log, printed
+    explained = crash_report.check_signal(report, sig)
+    frames: list[str] = []
+    if not explained and sig == "SIGABRT":
+        # UBSan can have ended the program at its own report. The log does not say so, but the stack under gdb does.
+        debugger = _debugger_backtrace(target, case, err_log.with_suffix(".gdb.log"), timeout=timeout)
+        frames = debugger["frames"]
+        if crash_report.sanitizer_ended(frames):
+            report, explained = crash_report.read_report(log, binary=program, stopped=True), True
+    return report, explained and bool(report["events"]), frames
+
+
+def _case_not_finished(name: str, input_sha: str, kind: str, message: str) -> dict[str, Any]:
+    """The finding of a case that did not run to its end: kind is "timeout" or "not-run"."""
+    import crash_report
+
+    finding = crash_report.crash_without_report(name, kind, message)
+    title = "A replayed input did not finish in time" if kind == "timeout" else "A replayed input could not be run"
+    # "medium", because a busy machine can be the reason
+    return {**finding, "id": f"replay-{kind}-{input_sha[:16]}", "rule_id": f"replay-{kind}", "title": title,
+            "severity": "medium"}
+
+
 def replay_cases(
     target_path: Path,
     cases_dir: Path,
     *,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     use_valgrind: bool = False,
+    baseline_path: Path | None = None,
     raw_dir: Path,
     evidence_dir: Path,
     normalized_dir: Path,
     report_dir: Path,
     log_stream: Any,
+    findings: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Replay each regular file in cases_dir against target_path with 1:1 records."""
+    """Replay each regular file in cases_dir against target_path with 1:1 records.
+
+    baseline_path is a crashes.json, crash-triage.json or replay-result.json of an earlier job: a crash is then
+    compared with the earlier one of the same input. findings, if given, gets the findings of the crashes.
+    """
+    import crash_report  # the qa-protocol image has this file but not that one
+
     if target_path.is_symlink() or not target_path.is_file():
         raise QAToolError("TARGET_MISSING", f"Replay target not found or symlink: {target_path}")
     if not os.access(target_path, os.X_OK):
@@ -1905,6 +2051,7 @@ def replay_cases(
     normalized_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
 
+    earlier = _read_baseline(baseline_path) if baseline_path is not None else {}
     cases = collect_regular_files(cases_dir, reject_symlinks=True)
     if not cases:
         empty_result: dict[str, Any] = {
@@ -1927,7 +2074,8 @@ def replay_cases(
         print("replay: zero cases found", file=log_stream, flush=True)
         return empty_result, "error"
 
-    binary_sha = hash_regular_file(target_path)
+    program = crash_report.binary_identity(target_path)
+    binary_sha = program["sha256"]
     results: list[dict[str, Any]] = []
     raw_results: list[dict[str, Any]] = []
 
@@ -1972,13 +2120,17 @@ def replay_cases(
                     "timeout": False,
                     "stdout": "",
                     "stderr": str(exc),
-                    "matched_prior_crash": False,
-                    "signature_changed": False,
+                    "crash_key": None,
+                    **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", {}),
                     "status": "environment_error",
                     "outcome_reason": "execution_error",
                 }
                 results.append(entry)
                 raw_results.append({"case": rel_name, "status": entry["status"], "reason": "execution_error"})
+                if findings is not None:
+                    findings.append(_case_not_finished(
+                        rel_name, input_sha, "not-run", f"The program could not be run on the input {rel_name}: {exc}"
+                    ))
                 continue
 
             stdout_text = read_bounded_text(out_log)
@@ -1998,12 +2150,40 @@ def replay_cases(
                 case_status = "fixed"
                 reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
 
+            compared: dict[str, Any] = {}
+            if timed_out and findings is not None:
+                findings.append(_case_not_finished(
+                    rel_name, input_sha, "timeout",
+                    f"The run on the input {rel_name} did not finish in {timeout_seconds} seconds. "
+                    f"Its output is in raw/{out_log.name} and raw/{err_log.name}.",
+                ))
             if case_status == "still_repro":
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
+                crash, explained, frames = _replayed_crash(
+                    target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds
+                )
+                if crash["limitation"]:
+                    print(f"WARNING: {rel_name}: {crash['limitation']}", file=log_stream, flush=True)
+                compared = {
+                    "crash_key": crash["crash_key"],
+                    "reports": [crash_report.listed_report(event) for event in crash["events"] if event["same_place_as"] is None],
+                    "reports_omitted": crash["events_omitted"],
+                }
+                if findings is not None:
+                    findings.extend(crash_report.log_findings(crash, rel_name, log=f"raw/{crash['log']}", saved_input=rel_name))
+                    if not explained and sig:
+                        findings.append(_signal_finding(rel_name, sig, frames))
+                    elif not crash["events"]:
+                        finding = crash_report.crash_without_report(
+                            rel_name, "unknown", f"The run on {rel_name} counts as a crash ({reason}), but no report was read."
+                        )
+                        # With exit code 0 only a word in the output looked like a crash.
+                        findings.append(finding if rc else {**finding, "severity": "medium"})
+            comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, compared)
 
             print(
                 f"replay [{idx}/{len(cases)}] {rel_name}: status={case_status} exit={rc} "
-                f"timeout={timed_out} reason={reason}",
+                f"timeout={timed_out} reason={reason} comparison={comparison['comparison']}",
                 file=log_stream,
                 flush=True,
             )
@@ -2017,8 +2197,9 @@ def replay_cases(
                 "timeout": timed_out,
                 "stdout": stdout_text,
                 "stderr": stderr_text,
-                "matched_prior_crash": case_status == "still_repro",
-                "signature_changed": False,
+                "crash_key": None,
+                **compared,
+                **comparison,
                 "status": case_status,
                 "outcome_reason": reason,
             }
@@ -2052,6 +2233,7 @@ def replay_cases(
     timeout_count = sum(1 for item in results if item["timeout"])
     fixed_count = sum(1 for item in results if item["status"] == "fixed")
     env_error_count = sum(1 for item in results if item["status"] == "environment_error")
+    comparison_counts = {name: sum(1 for item in results if item["comparison"] == name) for name in COMPARISONS}
 
     replay_result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -2061,6 +2243,10 @@ def replay_cases(
         "reproduced_count": reproduced_count,
         "timeout_count": timeout_count,
         "environment_error_count": env_error_count,
+        "baseline": None if baseline_path is None else {
+            "file": baseline_path.name, "sha256": hash_regular_file(baseline_path), "input_count": len(earlier),
+        },
+        "comparison_counts": comparison_counts,
         "results": results,
     }
     write_json(normalized_dir / "replay-result.json", replay_result)
@@ -2071,10 +2257,13 @@ def replay_cases(
             "",
             f"- Status: {aggregate}",
             f"- Total inputs: {len(results)}",
-            f"- Fixed: {fixed_count}",
+            f"- Fixed: {fixed_count} (did not crash this time, which is no proof that the bug is fixed)",
             f"- Reproduced: {reproduced_count}",
             f"- Timeouts: {timeout_count}",
             f"- Environment errors: {env_error_count}",
+            "- Compared with the baseline: "
+            + ("none given" if baseline_path is None
+               else ", ".join(f"{count} {name}" for name, count in comparison_counts.items())),
             "",
         ]
     )

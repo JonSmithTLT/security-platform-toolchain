@@ -1,0 +1,114 @@
+>>> race-fast-slow
+==================
+WARNING: ThreadSanitizer: data race (pid=720)
+  Read of size 4 at 0x00000060520c by thread T2:
+    #0 add_slow() /src/app/bugs.cc:89 (gcc_tsan+0x402234)
+    #1 slow(void*) /src/app/bugs.cc:92 (gcc_tsan+0x402278)
+    #2 <null> <null> (libtsan.so.0+0x2a68d)
+
+  Previous write of size 4 at 0x00000060520c by thread T1:
+    #0 add_fast() /src/app/bugs.cc:88 (gcc_tsan+0x4021e2)
+    #1 fast(void*) /src/app/bugs.cc:91 (gcc_tsan+0x40220c)
+    #2 <null> <null> (libtsan.so.0+0x2a68d)
+
+  Location is global 'counter' of size 4 at 0x00000060520c (gcc_tsan+0x00000060520c)
+
+  Thread T2 (tid=723, running) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:97 (gcc_tsan+0x40234e)
+    #2 main /src/app/bugs.cc:147 (gcc_tsan+0x402bcb)
+
+  Thread T1 (tid=722, finished) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:96 (gcc_tsan+0x40232c)
+    #2 main /src/app/bugs.cc:147 (gcc_tsan+0x402bcb)
+
+SUMMARY: ThreadSanitizer: data race /src/app/bugs.cc:89 in add_slow()
+>>> race-slow-fast
+==================
+WARNING: ThreadSanitizer: data race (pid=739)
+  Read of size 4 at 0x00000060520c by thread T2:
+    #0 add_fast() /src/app/bugs.cc:88 (gcc_tsan+0x4021c8)
+    #1 fast(void*) /src/app/bugs.cc:91 (gcc_tsan+0x40220c)
+    #2 <null> <null> (libtsan.so.0+0x2a68d)
+
+  Previous write of size 4 at 0x00000060520c by thread T1:
+    #0 add_slow() /src/app/bugs.cc:89 (gcc_tsan+0x40224e)
+    #1 slow(void*) /src/app/bugs.cc:92 (gcc_tsan+0x402278)
+    #2 <null> <null> (libtsan.so.0+0x2a68d)
+
+  Location is global 'counter' of size 4 at 0x00000060520c (gcc_tsan+0x00000060520c)
+
+  Thread T2 (tid=742, running) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:97 (gcc_tsan+0x40234e)
+    #2 main /src/app/bugs.cc:148 (gcc_tsan+0x402bec)
+
+  Thread T1 (tid=741, finished) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:96 (gcc_tsan+0x40232c)
+    #2 main /src/app/bugs.cc:148 (gcc_tsan+0x402bec)
+
+SUMMARY: ThreadSanitizer: data race /src/app/bugs.cc:88 in add_fast()
+>>> race-other
+==================
+WARNING: ThreadSanitizer: data race (pid=758)
+  Read of size 4 at 0x000000605208 by thread T2:
+    #0 add_other() /src/app/bugs.cc:90 (gcc_tsan+0x4022a0)
+    #1 other(void*) /src/app/bugs.cc:93 (gcc_tsan+0x4022e4)
+    #2 <null> <null> (libtsan.so.0+0x2a68d)
+
+  Previous write of size 4 at 0x000000605208 by thread T1:
+    #0 add_other() /src/app/bugs.cc:90 (gcc_tsan+0x4022ba)
+    #1 other(void*) /src/app/bugs.cc:93 (gcc_tsan+0x4022e4)
+    #2 <null> <null> (libtsan.so.0+0x2a68d)
+
+  Location is global 'other_counter' of size 4 at 0x000000605208 (gcc_tsan+0x000000605208)
+
+  Thread T2 (tid=761, running) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:97 (gcc_tsan+0x40234e)
+    #2 main /src/app/bugs.cc:149 (gcc_tsan+0x402c0b)
+
+  Thread T1 (tid=760, finished) created by main thread at:
+    #0 pthread_create <null> (libtsan.so.0+0x2cd42)
+    #1 start_two(void* (*)(void*), void* (*)(void*)) /src/app/bugs.cc:96 (gcc_tsan+0x40232c)
+    #2 main /src/app/bugs.cc:149 (gcc_tsan+0x402c0b)
+
+SUMMARY: ThreadSanitizer: data race /src/app/bugs.cc:90 in add_other()
+>>> lock-order
+==================
+WARNING: ThreadSanitizer: lock-order-inversion (potential deadlock) (pid=777)
+  Cycle in lock order graph: M8 (0x0000006051e0) => M9 (0x0000006051a0) => M8
+
+  Mutex M9 acquired here while holding mutex M8 in main thread:
+    #0 pthread_mutex_lock <null> (libtsan.so.0+0x40f6f)
+    #1 lock_left_right() /src/app/bugs.cc:102 (gcc_tsan+0x4023bb)
+    #2 main /src/app/bugs.cc:150 (gcc_tsan+0x402c7f)
+
+    Hint: use TSAN_OPTIONS=second_deadlock_stack=1 to get more informative warning message
+
+  Mutex M8 acquired here while holding mutex M9 in main thread:
+    #0 pthread_mutex_lock <null> (libtsan.so.0+0x40f6f)
+    #1 lock_right_left() /src/app/bugs.cc:103 (gcc_tsan+0x4023f7)
+    #2 main /src/app/bugs.cc:150 (gcc_tsan+0x402c84)
+
+SUMMARY: ThreadSanitizer: lock-order-inversion (potential deadlock) (/lib64/libtsan.so.0+0x40f6f) in pthread_mutex_lock
+>>> lock-order-turned
+==================
+WARNING: ThreadSanitizer: lock-order-inversion (potential deadlock) (pid=791)
+  Cycle in lock order graph: M8 (0x0000006051a0) => M9 (0x0000006051e0) => M8
+
+  Mutex M9 acquired here while holding mutex M8 in main thread:
+    #0 pthread_mutex_lock <null> (libtsan.so.0+0x40f6f)
+    #1 lock_right_left() /src/app/bugs.cc:103 (gcc_tsan+0x4023f7)
+    #2 main /src/app/bugs.cc:151 (gcc_tsan+0x402c8b)
+
+    Hint: use TSAN_OPTIONS=second_deadlock_stack=1 to get more informative warning message
+
+  Mutex M8 acquired here while holding mutex M9 in main thread:
+    #0 pthread_mutex_lock <null> (libtsan.so.0+0x40f6f)
+    #1 lock_left_right() /src/app/bugs.cc:102 (gcc_tsan+0x4023bb)
+    #2 main /src/app/bugs.cc:151 (gcc_tsan+0x402c90)
+
+SUMMARY: ThreadSanitizer: lock-order-inversion (potential deadlock) (/lib64/libtsan.so.0+0x40f6f) in pthread_mutex_lock
