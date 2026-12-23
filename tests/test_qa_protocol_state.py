@@ -470,12 +470,13 @@ def test_the_time_for_the_checks_is_no_silence(tmp_path, monkeypatch, target):
     assert "not_answering" not in job.client.asked
 
 
+@pytest.mark.parametrize("every", [1, 1000])
 @pytest.mark.parametrize("whole", [True, False])
-def test_an_answered_case_is_a_suspect_unless_the_checks_went_silent_only_after_it(tmp_path, monkeypatch, target, whole):
-    job, blamed = Checked(tmp_path, target, silence_seconds=30), []
+def test_an_answered_case_is_a_suspect_unless_the_checks_went_silent_only_after_it(tmp_path, monkeypatch, target, whole, every):
+    job, blamed = Checked(tmp_path, target, {**FLAG, "every": every}, silence_seconds=30), []
     monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
     monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before))
-    job.fuzz()
+    job.fuzz(fails=["bad reply"])  # so it is followed by the check, however seldom that is due
     job.fuzz(reply=b"", during=lambda: setattr(target, "answer", (lambda _: None) if whole else None))
     for _ in range(12):
         job.fuzz(reply=b"")
@@ -513,16 +514,34 @@ def test_the_time_of_the_last_answer_stays_the_real_one(tmp_path, monkeypatch, t
 
 
 @pytest.mark.parametrize("stopped", [True, False])
-def test_a_known_hang_is_reported_also_when_a_stop_comes(tmp_path, target, stopped):
+@pytest.mark.parametrize("damaged_later", [True, False])
+def test_a_stop_leaves_no_time_to_call_a_busy_target_hung(tmp_path, target, stopped, damaged_later):
     job = Checked(tmp_path, target, silence_seconds=30)
     job.fuzz()
     job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
     job.fuzz(reply=b"")
     assert job.watch._mute
+    if damaged_later:
+        target.answer, target.kept = None, b"broken"
     job.stopping = True
     job.watch.finish(stopped)
-    counts, _ = job.end()
-    assert [item["rule_id"] for item in report(tmp_path, counts)] == [qpf.NOT_ANSWERING_RULE]
+    assert qpf.NOT_ANSWERING_RULE not in [frame.info()["rule_id"] for frame in records(tmp_path) if frame.kind == qpr.TARGET_END]
+
+
+def test_a_stop_while_the_target_is_asked_for_a_sign_of_life_is_no_hang(tmp_path, monkeypatch, target):
+    job = Checked(tmp_path, target, {**FLAG, "every": 1000}, silence_seconds=30)
+    whole = job.checks.alive
+
+    def stopped(*args, **more):
+        job.stopping = True
+        return whole(*args, **more)
+
+    monkeypatch.setattr(job.checks, "alive", stopped)
+    for _ in range(12):
+        job.fuzz(reply=b"")
+        if job.stopping:
+            break
+    assert job.stopping and job.ends() == []
 
 
 @pytest.mark.parametrize("last, result", [((qps.NOT_REACHED, None, 3), "not_compared"), ((qps.NO_ANSWER, (b"",), 1), "not_compared"),
