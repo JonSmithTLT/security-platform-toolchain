@@ -15,6 +15,19 @@ standard library only.
 
 The same command works for UDP with --transport udp. For TLS, give the target a certificate; see
 docs/tasks/qa-rocky8.md.
+
+Boundary values, first, in every field. qa-protocol tries each field's extremes -- 0, the minimum and
+the maximum (with their off-by-ones), and for text an empty field and a very long one -- before the
+ordinary fuzzing, by default (--boundary-first on). For plain integer and string fields boofuzz already
+carries those values and SPT simply runs them first.
+
+A length-prefixed field (a two-byte length then that many bytes, as in MQTT) is the exception: built the
+usual boofuzz way with s_size + s_string the length always matches the content, so the field can never
+be sent empty, oversized, or with a length that disagrees with the content -- and those are exactly the
+shapes that break real parsers (an empty MQTT topic is CVE-2021-34432). For a length-prefixed field use
+ctx.text(...) instead, which renders its own length and emits those extremes first. ctx.integer(...) is
+the matching helper for a fixed-width integer. SPT warns (CAMPAIGN WARNING) if it sees a plain s_size +
+s_string length prefix, because that field will miss its length extremes.
 """
 
 from __future__ import annotations
@@ -79,6 +92,10 @@ def define_campaign(session, ctx) -> None:
 
     ctx.host, ctx.port and ctx.transport ("tcp", "udp" or "tls") name the target, ctx.protocol is --protocol and
     ctx.mode is --mode.
+
+    For a length-prefixed field use ctx.text(name, valid, length_bytes=2, endian=">"); for a fixed-width integer
+    use ctx.integer(name, width, valid, signed=False, endian=">"). Both try their extremes first, and the text
+    helper sends the empty / oversized / mismatched lengths a plain s_size + s_string field never can.
     """
     # SET <key> <value>: the key comes from a short list, the value is fuzzed.
     s_initialize("set")
@@ -93,6 +110,17 @@ def define_campaign(session, ctx) -> None:
     s_static("GET ")
     s_string("alpha", fuzzable=True)
     s_static("\r\n")
+
+    # PUT: how a *binary, length-prefixed* message is built, with the helpers. A two-byte length then the
+    # name, then a one-byte flags field. ctx.text fuzzes the length prefix with empty, oversized and
+    # mismatched lengths (which a plain s_size + s_string never sends, and SPT would warn about), and
+    # ctx.integer tries 0, 1 and the max first. The stand-in server next to this template speaks a line
+    # protocol, so this binary message is defined but not connected; for your own protocol, connect it like
+    # the others with session.connect(s_get("put")).
+    s_initialize("put")
+    s_static(b"\x01")                       # a fixed opcode
+    ctx.text("name", b"item", length_bytes=2)   # two-byte big-endian length, then the name
+    ctx.integer("flags", width=1)               # one unsigned byte: tries 0, 1, 255, 254 first
 
     # Order: every case starts with a new connection. A message reached through others is sent after
     # them, unfuzzed first, so GET cases run after a normal SET on the same connection.
