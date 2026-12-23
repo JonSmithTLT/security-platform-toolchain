@@ -99,8 +99,6 @@ def task_catalog(registry: str, tag: str) -> dict[str, Any]:
         if task["id"] != path.stem or task["runtime"] not in images:
             raise ValueError(f"Check task ID and runtime in {path.name}")
         tasks.append(task)
-    if not tasks:
-        raise ValueError("No explicit task definitions found")
     uncovered = sorted(images.keys() - {task["runtime"] for task in tasks})
     return {
         "schema_version": "1.0.0",

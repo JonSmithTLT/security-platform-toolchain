@@ -160,9 +160,9 @@ bash "$documents/examples/file-jobs/documents.sh" "$sample/publication" \
 Check `query.json` in the publication. A missing phrase must fail the
 pipeline. A direct query with no matches returns `empty`. Keep the
 previous publication until the new one passes. Use a new path on retry.
-The Docker example `re-export-rag.yaml` no longer has an index step,
-because the indexer image is retired. Export and index text with the
-file example above. Saved Ghidra listings still use the separate
+The Docker example `re-export-rag.yaml` runs only the Ghidra export,
+because the inventory and indexer images are retired. Record its inputs
+with `inventory`. Export and index text with the file example above. Saved Ghidra listings still use the separate
 saved-jobs workflow.
 
 ## Review a set of files
@@ -248,7 +248,7 @@ the proposed paths to the saved prior selection. Only after approval
 repeat with `--apply` and that preview's `result.plan_sha256`. Return
 using the prior receipt and compatible environment. Rollback affects one
 component selection. Environments, jobs and databases retain their own
-state. The old image commands remain available.
+state.
 
 ## Upgrade an installation with job-output 1
 
@@ -295,7 +295,8 @@ update=(update "${media:?}" --root "$root" --sha256 "$new_sha" --json --select "
 ```
 
 Compare `changes` with your request. Expect `job-output` and all old
-tasks to change from 1 to 2. New choices start at 1. The runner now
+tasks to change from 1 to 2. The new choices are `candidate-lookup` 2,
+`file-inventory` 2 and `report-directory` 3. The runner now
 checks a command map in each task against `result.tasks` in the trusted
 receipt, so adding future choices need not change the shared component.
 The verified six-wheel component stays at 1 and can be omitted from

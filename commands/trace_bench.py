@@ -443,7 +443,9 @@ def read_program(path, program, tools, build, objdir, fixture, seeds, seed_names
     require(elf["type"] == (2 if program["kind"] == "executable" else 3), f"{name}: unexpected ELF type")
     check_comment_seeds(name, elf, fixture, seeds)
     code = code_ranges(elf)
-    symbols = [s for s in read_nm(tools, path) if s["type"] in "TtWw"
+    # The C library's start-up objects can carry .annobin markers. They have no size and no code, and at -O2
+    # some of them share main's address, so addr2line names main's source file for them.
+    symbols = [s for s in read_nm(tools, path) if s["type"] in "TtWw" and not s["name"].startswith(".annobin")
                and any(lo <= s["address"] < hi for lo, hi in code)]
     places = read_lines(tools, path, [s["address"] for s in symbols])
     functions = {}
@@ -451,7 +453,7 @@ def read_program(path, program, tools, build, objdir, fixture, seeds, seed_names
     for symbol, (file, line) in zip(symbols, places):
         source = strip_prefix(file)
         if source is None or source not in program["sources"]:
-            require(symbol["name"] in CRT or symbol["name"].startswith(".annobin"),
+            require(symbol["name"] in CRT,
                     f"{name}: symbol outside the fixture and the toolchain list: {symbol['name']!r}")
             toolchain.append(symbol["name"])
             continue
