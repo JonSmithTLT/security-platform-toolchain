@@ -10,7 +10,8 @@ pack as free space, and access to Docker for your own user.
 
 ## Load it
 
-Work in the pack's folder.
+Work in the pack's folder. In WSL, copy it to your Linux home folder first,
+because files under `/mnt/c` are slow.
 
 1. **Check the files.** Compare the first line that this prints with the
    SHA-256 that you got separately from the pack:
@@ -69,6 +70,10 @@ For the agent servers, one command is enough once the images are loaded:
 ```bash
 python3.12 ~/spt/mcp-servers/setup.py --projects ~/code
 ```
+
+It connects the agents that are installed on the same system. If SPT is in WSL
+and Claude Code or Codex is on Windows, connect them on the Windows side, as
+`docs/tasks/mcp-servers.md` explains.
 
 The file jobs in `~/spt-pack/tools/file-jobs` need no image. Follow its
 `START-HERE.md`, with `~/spt-pack/tools/file-jobs-receipt.json` as the receipt.
