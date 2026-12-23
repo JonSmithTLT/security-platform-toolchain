@@ -45,7 +45,8 @@ END_AFTER_REFUSAL_SECONDS = 1.0
 KNOWN_GOOD_TRIES = 3
 KNOWN_GOOD_BYTES = 1 << 20
 MAX_NESTING = 20
-# How long the target may take to close the connection after a message of the case, before the next one is sent.
+# How long the target may take to close the connection after an answer, or a silence, before the next message of the case is
+# sent. Messages that the campaign sent without a read between them are not held apart: the failure can depend on that.
 CLOSE_AFTER_SECONDS = 0.05
 # How often an attempt waits for that. A case with many messages would else be slow.
 CLOSE_WAITS = 20
@@ -327,8 +328,9 @@ class Link:
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
         self.due = self.got = 0  # bytes that the campaign had by now, and bytes that came
-        self.strayed = False  # the last answer was another one than in the campaign
-        self.doubt = False  # the last message was sent without the wait for a close
+        # The campaign read from it, or waited to, since the last message. Of a UDP one also when it is new.
+        self.heard = sock.type == socket.SOCK_DGRAM
+        self.doubt = False  # the last message of the case came after such a read, but was sent without the wait for a close
         self.compared: tuple[Side, Side] | None = None
 
     def closed_by_peer(self, seconds: float) -> bool:
@@ -350,7 +352,7 @@ class Player:
         self._port, self._ended, self._stopping, self._paced = port, ended, stopping, recorded_pace
         self._links: dict[int, Link] = {}
         # unsent: messages that the target cannot have got, because it had closed the connection. Whether it had in the campaign
-        # too is not in the records, so they are always counted. unsent_of_case: those of the case.
+        # too is not in the records, so every close that is seen counts. unsent_of_case: those of the case.
         self.unsent = self.unsent_of_case = 0
         self.sent = self.cause_sent = self.answers = self._waits = 0
         self.unreachable = self.finished = False
@@ -441,13 +443,13 @@ class Player:
             return True
         body = frame.body().partition(b"\n")[2] if failed else frame.body()
         udp = self._transport.name == "udp"
-        if udp:
-            self.wait_until_read()
-        wait = of_case and self._waits < CLOSE_WAITS and not udp
+        if udp and link.heard:
+            self.wait_until_read()  # the campaign did too, before each case
+        wait = of_case and link.heard and self._waits < CLOSE_WAITS and not udp
         self._waits += wait
         self._look_again(link)
         lost = link.closed_by_peer(CLOSE_AFTER_SECONDS if wait else 0)
-        link.doubt, link.strayed = not udp and not lost and (link.doubt or (of_case and link.strayed and not wait)), False
+        link.doubt, link.heard = not udp and not lost and (link.doubt or (of_case and link.heard and not wait)), False
         try:
             link.sock.settimeout(CONNECT_SECONDS)
             link.sock.sendall(body)
@@ -474,6 +476,7 @@ class Player:
 
     def _receive(self, link: Link, frame: record.Frame, failed: bool, sides: tuple[Side, Side] | None) -> None:
         """Read until this connection has as many bytes as the campaign had then, or as long as it had waited."""
+        link.heard = True
         if sides is not None and not failed:
             sides[0].add(frame.body())
         link.due += 0 if failed else frame.transferred
@@ -481,8 +484,7 @@ class Player:
         if link.got >= link.due and frame.transferred:
             return  # it came with an earlier part
         limit = max(ANSWER_SECONDS, SLOWER * took) if expected or failed else took + SILENCE_MARGIN_SECONDS
-        deadline, came = time.monotonic() + limit, b""
-        link.strayed = True  # until it came
+        deadline = time.monotonic() + limit
         while not self._stopping():
             left = min(deadline - time.monotonic(), 0.2)
             if left <= 0:
@@ -500,12 +502,10 @@ class Player:
                 return
             link.got += len(chunk)
             link.doubt = False
-            came = (came + chunk)[:frame.transferred + 1]
             self.answers += 1
             if sides is not None:
                 sides[1].add(chunk)
             if link.got >= link.due:
-                link.strayed = came != frame.body()
                 return
 
 

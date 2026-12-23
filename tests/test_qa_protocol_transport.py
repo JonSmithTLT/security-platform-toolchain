@@ -623,6 +623,19 @@ def test_a_silence_over_udp_needs_an_answered_message_to_compare_with(again):
     assert said["verdict"] == "not_replayable" and "told from silence" in said["reason"]
 
 
+def test_a_case_waits_until_the_last_one_was_read_but_its_own_messages_stay_together(udp, tmp_path, monkeypatch):
+    waits = []
+    player = qprp.Player(port_of(udp), lambda: False, lambda: False, transport=UDP)
+    monkeypatch.setattr(player, "wait_until_read", lambda: waits.append(player.sent))
+    parts = [(qpr.OPEN, b'{"connection":"UDPConnection"}', {}), *[(qpr.SEND, b"A\n", {"transferred": 2, "requested": 2})] * 2,
+             (qpr.RECV, b"", {"requested": 10}), (qpr.SEND, b"A\n", {"transferred": 2, "requested": 2}), (qpr.CLOSE, b"{}", {})]
+    path = tmp_path / "cases.spr"
+    path.write_bytes(b"".join(qpr.encode_frame(kind, 6 * case + number, body, conn=case, case=case, **more)
+                              for case in (1, 2) for number, (kind, body, more) in enumerate(parts, 1)))
+    player.play(qpr.read_frames(path))
+    assert player.finished and player.sent == 6 and waits == [0, 2, 3, 5]
+
+
 def test_a_udp_message_to_a_target_that_is_gone_counts_as_unsent(udp, tmp_path):
     path = tmp_path / "one.spr"
     path.write_bytes(qpr.encode_frame(qpr.SEND, 1, b"A\n", conn=1, case=1, transferred=2, requested=2))
