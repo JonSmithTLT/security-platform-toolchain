@@ -864,6 +864,16 @@ def test_a_start_says_when_the_port_answered_and_which_start_it_was(host):
     assert one.asked == ["first_start", "target_died", "session_ended"] and client.summary()["stop"] == "confirmed"
 
 
+def test_a_confirmed_stop_says_nothing_of_the_next_target(host):
+    one = host()
+    client = qpw.TargetClient(one.dir)
+    client.start("replay", one.port)
+    client.stop()
+    assert client.stopped == "confirmed"
+    assert client.start("replay", one.port, cancelled=lambda: len(one.asked) > 2) is None or client.stopped == ""
+    assert client.stopped == ""
+
+
 def test_a_log_file_is_read_once_the_target_is_ready(host):
     one = host(ends=[None, 1, None])
     client = qpw.TargetClient(one.dir)
@@ -1253,4 +1263,4 @@ def test_without_a_target_container_nothing_is_added(tmp_path, monkeypatch, fake
 def test_the_image_holds_the_fuzzers_side_and_not_the_host_command():
     recipe = (ROOT / "images/protocol-fuzzing/Dockerfile.rocky8").read_text(encoding="utf-8")
     copied = {word.removeprefix("commands/") for line in recipe.splitlines() if line.startswith("COPY ") for word in line.split()[1:-1]}
-    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]
+    assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_replay.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]
