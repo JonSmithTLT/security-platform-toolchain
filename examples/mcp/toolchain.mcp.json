@@ -109,17 +109,15 @@
       }
     },
     {
-      "id": "spt-fuzzing",
-      "description": "Run AFL++ coverage-guided fuzzing against an instrumented binary.",
-      "image": "${REGISTRY}/spt-fuzzing:${TAG}",
-      "security_opt": ["seccomp:unconfined"],
+      "id": "spt-qa-native-fuzz",
+      "description": "Run AFL++ coverage-guided fuzzing against an instrumented binary. ARTIFACTS must be a new or empty folder.",
+      "image": "${REGISTRY}/spt-qa-native:${TAG}",
+      "network_mode": "none",
+      "user": "${SPT_UID}:${SPT_GID}",
+      "command": ["fuzz", "--engine", "afl", "--target", "${FUZZ_TARGET}", "--corpus", "/workspace/corpus", "--timeout", "${FUZZ_TIMEOUT:-300}"],
       "environment": {
         "JOB_ID":        "${JOB_ID}",
-        "FUZZ_TARGET":   "${FUZZ_TARGET}",
-        "FUZZ_TIMEOUT":  "${FUZZ_TIMEOUT:-300}",
-        "FUZZ_CORPUS":   "/workspace/corpus",
-        "ARTIFACTS_DIR": "/artifacts",
-        "LOG_LEVEL":     "${LOG_LEVEL:-info}"
+        "ARTIFACTS_DIR": "/artifacts"
       },
       "volumes": {
         "${WORKSPACE}": { "bind": "/workspace", "mode": "ro" },
