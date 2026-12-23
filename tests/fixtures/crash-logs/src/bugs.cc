@@ -21,8 +21,8 @@ NI int endless(int n) { char pad[64]; memset(pad, n, sizeof pad); sink = pad[n &
 NI int endless_from_load() { return endless(1) + 1; }
 NI int endless_from_save() { return endless(1) + 2; }
 NI int parse_list(int n);
-NI int parse_item(int n) { char pad[64]; memset(pad, n, sizeof pad); return parse_list(n + 1) + pad[n & 63]; }
-NI int parse_list(int n) { char pad[200]; memset(pad, n, sizeof pad); return parse_item(n + 1) + pad[n & 63]; }
+NI int parse_item(int n) { char pad[64]; memset(pad, n, sizeof pad); sink = pad[n & 63]; return parse_list(n + 1) + pad[n & 63]; }
+NI int parse_list(int n) { char pad[200]; memset(pad, n, sizeof pad); sink = pad[n & 63]; return parse_item(n + 1) + pad[n & 63]; }
 NI int parse_all() { return parse_item(1) + 1; }
 
 // Names that are hard to read.
@@ -61,7 +61,7 @@ NI int run_later() { int *p = new int[2]; std::function<int(int)> f = [p](int i)
 
 // A crash inside a C library function, from two callers.
 NI void copy_name(const char *s) { char *d = (char *)malloc(4); memcpy(d, s, strlen(s)); sink = d[0]; free(d); }
-NI void print_name(const char *s) { char *d = (char *)malloc(4); snprintf(d, 64, "%s", s); sink = d[0]; free(d); }
+NI void print_name(const char *s) { char *d = (char *)malloc(4); snprintf(d, strlen(s) + 1, "%s", s); sink = d[0]; free(d); }
 
 // Exceptions that nobody catches.
 NI void fail_load() { throw std::runtime_error("load"); }
