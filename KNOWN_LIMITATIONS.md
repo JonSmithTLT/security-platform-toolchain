@@ -27,6 +27,12 @@ distribution.
   [`source-diff`](docs/tasks/file-diff.md) file job.
   These read Git text only. None of them proves a call.
 
+## No general source scan, YARA or symbolic execution
+
+- The `semgrep`, `yara`, `codeql` and `symbolic` images were removed with
+  [no replacement](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
+- For C and C++, `native-rocky8` still runs cppcheck and clang-tidy.
+
 ## Fuzzing
 
 - The Ubuntu `fuzzing` image is removed. [`qa-native`](docs/tasks/qa-rocky8.md)
@@ -122,7 +128,7 @@ distribution.
 
 - Full data bundles may trigger AV, EDR, DLP, mail gateway, or repository
   scanning tools.
-- Public advisory and rule datasets can contain PoC strings, exploit commands,
+- Public advisory datasets can contain PoC strings, exploit commands,
   suspicious indicators, RCE snippets, webshell examples, or scanner fixtures.
 - The bundle is not intended to contain live malware samples, real credentials,
   proprietary target data, or private incident data.

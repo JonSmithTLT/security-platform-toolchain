@@ -3,7 +3,7 @@
 Repeatable Docker toolchain for offline security analysis. Build the images on a
 connected machine, export them as a bundle, then load and run them in an
 air-gapped network without internet access. The repo provides pinned images,
-wrappers, schemas, rules, queries, and examples so external tools emit
+wrappers, schemas, and examples so external tools emit
 consistent artifacts for Jenkins, MCP workflows, and platform ingestion.
 
 **Try a task** · [Check a job report](docs/tasks/file-validation.md)
@@ -260,9 +260,9 @@ manifest, source checksums, and split parts by bundle SHA-256. Restore with
 
 Normal users can import and run the image bundle without importing the data
 bundle. The data bundle is optional, but required for full offline
-vulnerability, advisory, rule, and intelligence coverage.
+vulnerability, advisory, and intelligence coverage.
 
-Full data bundles may trigger AV/DLP because upstream advisory and rule sources
+Full data bundles may trigger AV/DLP because upstream advisory sources
 can contain PoC strings, exploit commands, webshell snippets, suspicious
 indicators, or scanner fixtures. See [`SECURITY_NOTES.md`](SECURITY_NOTES.md)
 before distributing the data bundle.

@@ -18,12 +18,6 @@ require_glob() {
     compgen -G "${pattern}" >/dev/null || fail "missing files matching: ${pattern}"
 }
 
-require_find() {
-    local dir="$1"
-    local name="$2"
-    find "${dir}" -name "${name}" -type f | grep -q . || fail "missing ${name} under ${dir}"
-}
-
 require_file "${DATA_DIR}/cisa-kev/metadata.json"
 require_file "${DATA_DIR}/cwe/metadata.json"
 require_file "${DATA_DIR}/capec/metadata.json"

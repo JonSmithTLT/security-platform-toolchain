@@ -535,7 +535,7 @@ error that did not stop the program is one too. See
 
 ### Semgrep, YARA, CodeQL and angr
 
-Nobody used these images, so SPT no longer builds them.
+These images have no known users, so SPT no longer builds them.
 
 | v0.1.2 | 1.0 |
 |---|---|

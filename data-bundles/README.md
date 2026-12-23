@@ -87,7 +87,7 @@ The data bundle is optional. Import the image bundle by itself for image-only
 or fixture-based smoke tests. Import the data bundle when full offline
 vulnerability/intelligence coverage is required.
 
-Full data bundles may trigger AV/DLP because public advisory and rule datasets
+Full data bundles may trigger AV/DLP because public advisory datasets
 can include PoC strings, exploit commands, webshell snippets, suspicious
 indicators, and scanner fixtures. See `SECURITY_NOTES.md`.
 

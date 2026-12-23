@@ -250,7 +250,7 @@ there is a concrete workflow that needs them.
 - **Trivy** — evaluated for v0.1.2 Tier 3 and deferred. Add later only if IaC/container misconfiguration coverage becomes a real lane and the offline Trivy DB/cache/update pattern is specified.
 - **Nuclei** — web/API vulnerability scanner; offline template bundle follows existing fetch pattern. Useful for API and web app security research workflows.
 - **Container structure test** (Google) — owned by Tier 2 Platform Self-Security; listed here only as a candidate implementation.
-- **Bandit** — Python-specific security linting; worth evaluating, because no image scans Python source.
+- **Bandit** — Python-specific security linting; worth evaluating, because no image checks Python source for security bugs.
 
 ## Python Wheelhouse
 
