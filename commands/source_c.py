@@ -15,17 +15,25 @@ MAX_VARIANTS = 4
 MAX_EXPANSION = 50_000
 MAX_NESTED = 120         # macros inside macros
 MAX_KEY = 200            # characters of a printed name
-MAX_CONDITION = 600      # words in one #if
+MAX_CONDITION = 300      # words in one #if
+MAX_ARMS = 100           # earlier arms that one #elif still rules out
+MAX_CASES = 100          # cases that fall through to one place
+MAX_TRIES = 1_000        # ways tried to turn one #if on
+MAX_SHOWN = 2_000        # characters of one expression that are kept
 MAX_DEPTH = 150
 MAX_RETRIES = 50        # statements in one function that do not parse
+# Work one file may take, and more for each character. Real files need a small part of it.
+WORK, WORK_EACH = 3_000_000, 60
+MAX_COPIED, COPIED_EACH = 1_000_000, 4      # tokens that macros may add to one file
 TEXTUAL = (".def", ".inc", ".tbl", ".x", ".c")
 
 TOKEN = re.compile(
-    r'(?P<space>(?:[ \t\r\f\v\n]|\\\r?\n)+|//(?:\\\r?\n|[^\n])*|/\*.*?(?:\*/|\Z))'
+    r'(?P<space>(?:\s|\\\r?\n)+|//(?:\\\r?\n|[^\n])*|/\*.*?(?:\*/|\Z))'
     r'|(?P<string>(?:u8|[uUL])?"(?:\\.|[^"\\\n])*"?|(?:[uUL])?\'(?:\\.|[^\'\\\n])*\'?)'
-    r'|(?P<word>[A-Za-z_$][\w$]*)|(?P<number>\.?\d(?:[eEpP][+-]|[\w.])*)'
+    r'|(?P<word>(?:[^\W\d]|\$)[\w$]*)|(?P<number>\.?\d(?:[eEpP][+-]|[\w.])*)'
     r'|(?P<punct>\.\.\.|<<=|>>=|->|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[*/%+\-&|^]=|\#\#|[^\s\w])', re.S)
-WORD = re.compile(r"[A-Za-z_$][\w$]*\Z")
+WORD = re.compile(r"(?:[^\W\d]|\$)[\w$]*\Z")
+NAMES = re.compile(r"[^\W\d]\w*")
 BASIC = frozenset("void char short int long float double signed unsigned _Bool bool _Complex __complex__ __int128 "
                   "__int128_t __uint128_t __signed__ __signed __builtin_va_list __auto_type _Float16 _Float32 "
                   "_Float64 _Float128 _Decimal32 _Decimal64 _Decimal128".split())
@@ -60,6 +68,24 @@ class Unread(Exception):
     """This piece of code does not parse as C the reader knows."""
 
 
+class TooMuch(Exception):
+    """Reading this file takes more work than its size explains."""
+
+
+class Meter:
+    """Counts the work for one file, so that no file can hold up a whole project."""
+
+    __slots__ = ("left",)
+
+    def __init__(self, size):
+        self.left = WORK + WORK_EACH * size
+
+    def spend(self, amount=1):
+        self.left -= amount
+        if self.left < 0:
+            raise TooMuch
+
+
 # Tokens are (text, line, start, end, macro). A token from a macro has the place of its use.
 
 
@@ -77,7 +103,8 @@ class Macro:
 # ---------------------------------------------------------------- #if conditions
 
 # A condition is a constant, an atom, or not/and/or over them. Atoms are "D:NAME" for
-# defined(NAME), "NAME" for its value, or the text of a comparison.
+# defined(NAME), "NAME" for its value, or the text of a comparison. A name that changed inside
+# a branch that tests it is another atom from there on: "NAME", a NUL and a number.
 
 
 def condition(words):
@@ -155,7 +182,7 @@ def truth(tree, known):
     if tree[0] == "atom":
         name = tree[1]
         value = known.get(name)
-        if value is None and known.get("D:" + name) is False and WORD.match(name):
+        if value is None and known.get("D:" + name) is False and named(name):
             return False
         return value
     if tree[0] == "not":
@@ -168,24 +195,22 @@ def truth(tree, known):
     return None if left is None or right is None else not stop
 
 
-def satisfy(tree, want, known):
-    """Extend `known` so the condition has the wanted value, or return None."""
-    now = truth(tree, known)
-    if now is not None:
-        return known if now is want else None
-    if tree[0] == "atom":
-        name = tree[1]
-        known = {**known, name: want}
-        if want and WORD.match(name):
-            known["D:" + name] = True
-        return known
-    if tree[0] == "not":
-        return satisfy(tree[1], not want, known)
-    if (tree[0] == "and") is want:
-        known = satisfy(tree[1], want, known)
-        return known if known is None else satisfy(tree[2], want, known)
-    found = satisfy(tree[1], want, known)
-    return found if found is not None else satisfy(tree[2], want, known)
+def named(atom):
+    """Whether an atom is the value of one name."""
+    return WORD.match(atom.partition("\0")[0])
+
+
+def names_in(tree):
+    """The names that a condition tests."""
+    found, queue = set(), [tree]
+    while queue:
+        tree = queue.pop()
+        if type(tree) is tuple:
+            if tree[0] == "atom":
+                found.update(NAMES.findall(tree[1].partition("\0")[0].removeprefix("D:")))
+            else:
+                queue += tree[1:]
+    return found
 
 
 def holds(when, known):
@@ -202,23 +227,53 @@ def without(tree, name):
     return (tree[0], *(without(part, name) for part in tree[1:]))
 
 
-def reach(when, known):
-    for tree, want, _ in when:
-        known = satisfy(tree, want, known)
-        if known is None:
-            return None
-    return known
+def reach(when, known, meter=None):
+    """Extend `known` so that a branch is on. Return None only if nothing can turn it on.
+
+    If there are too many ways to try, `known` comes back as it was.
+    """
+    goals = None
+    for tree, want, _ in reversed(when):
+        goals = (tree, want), goals
+    left, open_ways = MAX_TRIES + 4 * len(when), [(goals, known)]
+    while open_ways:
+        goals, now = open_ways.pop()
+        while goals:
+            left -= 1
+            if meter:
+                meter.spend(4)
+            if left < 0:
+                return known
+            (tree, want), goals = goals
+            value = truth(tree, now)
+            if value is not None:
+                if value is not want:
+                    break
+            elif tree[0] == "atom":
+                now = {**now, tree[1]: want}
+                if want and named(tree[1]):
+                    now["D:" + tree[1]] = True
+            elif tree[0] == "not":
+                goals = (tree[1], not want), goals
+            elif (tree[0] == "and") is want:
+                goals = (tree[1], want), ((tree[2], want), goals)
+            else:
+                open_ways.append((((tree[2], want), goals), now))
+                goals = (tree[1], want), goals
+        else:
+            return now
+    return None
 
 
-def assignments(branches):
+def assignments(branches, meter):
     """Choose branch sets that together turn on every branch that can be on."""
-    left = [when for when in branches if reach(when, {}) is not None]
-    dead = len(branches) - len(left)
+    left = [when for when in branches if reach(when, {}, meter) is not None]
+    dead = set(branches) - set(left)
     chosen = []
     while left and len(chosen) < MAX_PASSES:
         known = {}
         for when in left:
-            known = reach(when, known) or known
+            known = reach(when, known, meter) or known
         chosen.append(known)
         left = [when for when in left if not holds(when, known)]
     return chosen or [{}], len(left), dead
@@ -241,10 +296,21 @@ class Source:
         self.includes = []      # (name, quoted, line, #if condition)
         self.typedefs = set()
         self.defined = set()    # names that look like function definitions
-        self.problems = []      # lines
-        self._lex()
+        self.meter = Meter(len(text))
+        self.read_in = set()    # files read in place
+        self.copied = 0         # tokens that macros added so far
+        self.tests = {}         # name -> first line of an #if that asks for it
+        self.undefs = set()
+        self.failed = False
+        self.changed, self.clock = {}, 0    # name -> when an earlier line last defined or undefined it
+        try:
+            self._lex()
+            self._typedefs()
+        except TooMuch:
+            self.failed = True
+            self.items, self.macros, self.includes = [], [], []
         self.starts = [item[3] for item in self.items]
-        self._typedefs()
+        self.ends = None
 
     def _lex(self):
         text, line, fresh, tokens, stack = self.text, 1, True, [], []
@@ -295,6 +361,7 @@ class Source:
     def _directive(self, words, line, start, end, when, stack):
         name = words[0][0] if words else ""
         rest = words[1:]
+        self.meter.spend(1 + len(words) + (len(when) + len(stack)) // 2)
         text = " ".join(self.text[rest[0][2]:end].split()) if rest else ""
         text = re.sub(r"/\*.*?(?:\*/|\Z)|//.*", "", text.replace("\\ ", "")).strip()
         if name in ("if", "ifdef", "ifndef"):
@@ -302,6 +369,10 @@ class Source:
                 tree = condition([word[0] for word in rest])
             else:
                 tree = condition(["defined", *[word[0] for word in rest[:1]]])
+            asks = names_in(tree)
+            for word in asks:
+                self.tests.setdefault(word, line)
+            tree = self._now(tree, stack)
             named = [word for word in rest if word[0] not in "()"]
             # A guard can stand inside an #if, but only before any code of the file.
             outer = not stack or not self.macros and all(item[0] == "include" for item in self.items)
@@ -309,7 +380,7 @@ class Source:
                 [word[0] for word in named[:2]] == ["!", "defined"] and self._guard(named[2:], end)))
             want = name != "ifndef"
             shown = text if name == "if" else f"{'' if want else '!'}defined({text})"
-            entry = {"outer": when, "before": [], "guard": guard}
+            entry = {"outer": when, "before": [], "guard": guard, "asks": set() if guard else asks, "from": self.clock}
             stack.append(entry)
             if guard:
                 return when
@@ -317,13 +388,19 @@ class Source:
             return when + ((tree, want, shown),)
         if name in ("elif", "elifdef", "elifndef", "else") and stack:
             entry = stack[-1]
-            past = tuple((tree, not want, f"!({shown})") for tree, want, shown in entry["before"])
+            entry["from"] = self.clock
+            past = tuple((tree, not want, f"!({shown})") for tree, want, shown in entry["before"][-MAX_ARMS:])
+            self.meter.spend(len(past) * 4)
             if entry["guard"]:
                 past = ((False, True, "else of an include guard"),)
             if name == "else":
                 return entry["outer"] + past
             words = [word[0] for word in rest]
             tree = condition(words if name == "elif" else ["defined", *words[:1]])
+            for word in names_in(tree):
+                self.tests.setdefault(word, line)
+                entry["asks"].add(word)
+            tree = self._now(tree, stack)
             want = name != "elifndef"
             entry["before"].append((tree, want, text))
             return entry["outer"] + past + ((tree, want, text),)
@@ -333,6 +410,8 @@ class Source:
             self._define(rest, line, start, when)
         elif name == "undef" and rest:
             self.items.append(("undef", rest[0][0], when, start))
+            self.undefs.add(rest[0][0])
+            self._change(rest[0][0])
         elif name in ("include", "include_next", "import") and rest:
             if rest[0][0].startswith('"'):
                 target, quoted = rest[0][0].strip('"'), True
@@ -371,19 +450,38 @@ class Source:
         macro = Macro(name[0], params, variadic, body, self.path, line, when)
         self.macros.append(macro)
         self.items.append(("define", macro, when, start))
+        self._change(name[0])
+
+    def _change(self, name):
+        self.changed[name] = self.clock
+        self.clock += 1
+
+    def _now(self, tree, stack):
+        """Tell a name apart from itself before a line inside the same branch changed it."""
+        if type(tree) is bool:
+            return tree
+        if tree[0] != "atom":
+            return (tree[0], *(self._now(part, stack) for part in tree[1:]))
+        times = [self.changed[name] for name in names_in(tree) if name in self.changed and
+                 any(name in entry["asks"] and self.changed[name] >= entry["from"] for entry in stack)]
+        return ("atom", f"{tree[1]}\0{max(times)}") if times else tree
 
     def _typedefs(self):
         for kind, tokens, _, _ in self.items:
             if kind != "text":
                 continue
+            ends = group_ends(tokens)
             for index, token in enumerate(tokens):
-                if token[0] == "(" and index > 1 and defines(tokens, index - 1, group_end(tokens, index)):
+                if token[0] == "(" and index > 1 and defines(tokens, index - 1, ends[index]):
                     self.defined.add(tokens[index - 1][0])
                 if token[0] != "typedef":
                     continue
                 depth, last = 0, None
                 for step in range(index + 1, len(tokens)):
                     word = tokens[step][0]
+                    self.meter.spend()
+                    if word == "typedef":
+                        break
                     if word in "([{":
                         if word == "(" and depth == 0 and tokens[step + 1:step + 2] and tokens[step + 1][0] == "*":
                             last = next((t[0] for t in tokens[step + 1:step + 4] if WORD.match(t[0])), last)
@@ -403,6 +501,12 @@ class Source:
         """The #if condition at a place in the file."""
         index = bisect.bisect_right(self.starts, offset) - 1
         return self.items[index][2] if index >= 0 else ()
+
+    def when_line(self, line):
+        """The #if condition of the code on a line."""
+        if self.ends is None:
+            self.ends = [found.start() for found in re.finditer(r"\n", self.text)]
+        return self.when(self.ends[line - 1] if 0 < line <= len(self.ends) else len(self.text))
 
     def snippet(self, start, end):
         text = self.text[start:end]
@@ -426,6 +530,23 @@ def group_end(tokens, index):
     return len(tokens)
 
 
+def group_ends(tokens):
+    """The same for every opening parenthesis at once."""
+    ends, open_ = {}, []
+    for step, token in enumerate(tokens):
+        word = token[0]
+        if word == "(":
+            open_.append(step)
+        elif word == ")":
+            if open_:
+                ends[open_.pop()] = step + 1
+        elif word in ("{", ";"):
+            ends.update(dict.fromkeys(open_, len(tokens)))
+            open_ = []
+    ends.update(dict.fromkeys(open_, len(tokens)))
+    return ends
+
+
 def defines(tokens, index, end):
     """Whether NAME(...) at `index` is a function's own definition or prototype, not a use."""
     before = tokens[index - 1][0] if index else ""
@@ -447,6 +568,11 @@ class Expander:
         self.several = {}       # macro use offset -> number of different definitions
         self.used = {}          # macro use offset -> definitions it used, nested ones included
         self.unexpanded = []    # (line, name)
+        self.stuck = set()      # lines of those uses
+        self.inlined = set()    # (path of a file read in place, line of its #include)
+        self.replaced = set()   # lines where a macro took all its arguments
+        self.meter = source.meter
+        self.most = MAX_COPIED + COPIED_EACH * len(source.text)
         self.cost = self.level = 0
 
     def stream(self):
@@ -485,6 +611,12 @@ class Expander:
                 target = self.resolve(source.path, name)
                 if target is not None and target is not self.source:
                     here = place or (line, start, end, f'#include "{name}"')
+                    if target.path not in self.source.read_in:
+                        self.source.read_in.add(target.path)
+                        self.meter.left += WORK_EACH * len(target.text)
+                        self.most += COPIED_EACH * len(target.text)
+                    self.meter.spend(len(target.text))
+                    self.inlined.add((target.path, here[0]))
                     self._items(target, out, pending, depth, here, nested + 1)
         return depth
 
@@ -510,6 +642,7 @@ class Expander:
 
     def _expand(self, tokens, hidden):
         out, index, size = [], 0, len(tokens)
+        self.meter.spend(size)
         while index < size:
             token = tokens[index]
             word = token[0]
@@ -520,7 +653,7 @@ class Expander:
                 continue
             end = index + 1
             macro = self.find(word, token[2], bool(out) and out[-1][0] in (".", "->"))
-            if macro is not None and token[4] is None and self._declares(tokens, index, macro):
+            if macro is not None and token[4] is None and self._declares(self.meter, tokens, index, macro):
                 macro = None
             if macro is None:
                 out.append(token)
@@ -533,9 +666,10 @@ class Expander:
                     out.append(token)
                     index += 1
                     continue
+                start = end
                 args, end = self._arguments(tokens, end, macro)
                 if args is None:
-                    self.unexpanded.append((token[1], word))
+                    self._stuck(token, tokens[group_end(tokens, start) - 1])
                     out.append(token)
                     index += 1
                     continue
@@ -545,8 +679,8 @@ class Expander:
                 self.cost = 0       # each use in the source has its own allowance
             place = (token[1], token[2], max(token[3], tokens[end - 1][3]), token[4] or word)
             self.cost += len(body)
-            if self.cost > MAX_EXPANSION or len(hidden) > MAX_NESTED:
-                self.unexpanded.append((token[1], word))
+            if self.cost > MAX_EXPANSION or len(hidden) > MAX_NESTED or self.source.copied > self.most:
+                self._stuck(token, tokens[end - 1])
                 out.append(token)
                 index += 1
                 continue
@@ -558,11 +692,14 @@ class Expander:
                 continue
             result = self._substitute(macro, body, args, place, hidden)
             self.cost += len(result)
+            self.source.copied += len(result)
             if self.cost > MAX_EXPANSION:
-                self.unexpanded.append((token[1], word))
+                self._stuck(token, tokens[end - 1])
                 out.append(token)
                 index += 1
                 continue
+            if args and self.level == 1 and token[4] is None and self.several.get(token[2], 0) <= MAX_VARIANTS:
+                self.replaced.update(range(token[1], tokens[end - 1][1] + 1))
             result = self.expand(result, hidden | {word})
             # A macro that expands to a function-like macro's name takes its arguments from here.
             if result and end < size and tokens[end][0] == "(" and WORD.match(result[-1][0]):
@@ -571,13 +708,19 @@ class Expander:
                     out.extend(result[:-1])
                     tokens = [result[-1], *tokens[end:]]
                     index, size = 0, len(tokens)
+                    self.meter.spend(size)
                     continue
             out.extend(result)
             index = end
         return out
 
+    def _stuck(self, token, last):
+        """Note a macro use that stays as it is, so what it does with its arguments is not known."""
+        self.unexpanded.append((token[1], token[0]))
+        self.stuck.update(range(token[1], last[1] + 1))
+
     @staticmethod
-    def _declares(tokens, index, macro):
+    def _declares(meter, tokens, index, macro):
         """Whether this is a function or variable that shares its name with a macro for other builds."""
         if index == 0 or index + 1 >= len(tokens):
             return False
@@ -586,6 +729,7 @@ class Expander:
             if after != "(":
                 return False
             end = group_end(tokens, index + 1)
+            meter.spend(end - index)
             if defines(tokens, index, end):
                 return True
             after = tokens[end][0] if end < len(tokens) else ""
@@ -604,6 +748,7 @@ class Expander:
         while index < len(tokens):
             token = tokens[index]
             word = token[0]
+            self.meter.spend()
             if word == "(":
                 depth += 1
                 if depth > 1:
@@ -669,30 +814,25 @@ class Expander:
 class Access:
     """One use of a field or variable. `chain` is a root and the steps from it."""
 
-    __slots__ = ("kind", "op", "step", "chain", "line", "last", "macro", "guards", "run", "callee", "arg", "value",
-                 "when")
+    __slots__ = ("kind", "op", "step", "chain", "line", "last", "offset", "macro", "guards", "run", "callee", "arg",
+                 "value", "when")
 
     def __init__(self, kind, chain, line, macro, guards, run, when, **more):
         self.kind, self.chain, self.line, self.macro = kind, chain, line, macro
         self.guards, self.run, self.when = guards, run, when
-        self.op = self.step = self.callee = self.arg = self.value = None
+        self.op = self.step = self.callee = self.arg = self.value = self.offset = None
         self.last = line        # the last line of a macro use that covers several
         for name, value in more.items():
             setattr(self, name, value)
 
-    def key(self):
-        return self.kind, self.op, self.chain, self.line, self.callee, self.arg
-
 
 class Call:
-    __slots__ = ("name", "chain", "args", "texts", "line", "macro", "guards", "run", "when")
+    __slots__ = ("name", "chain", "args", "texts", "line", "last", "macro", "guards", "run", "when")
 
     def __init__(self, name, chain, args, texts, line, macro, guards, run, when):
         self.name, self.chain, self.args, self.texts = name, chain, args, texts
         self.line, self.macro, self.guards, self.run, self.when = line, macro, guards, run, when
-
-    def key(self):
-        return self.name, self.chain, self.line, tuple(self.texts)
+        self.last = line
 
 
 class Function:
@@ -704,10 +844,12 @@ class Function:
         self.variables = []         # (name, type, parameter index or None, line)
         self.assigns = {}           # variable index -> [(values, text, line, reads, guards)]
         self.accesses, self.calls, self.returns = [], [], []
-        self.guards = []            # (kind, text, line, reads)
+        self.guards = []            # (kind, text, line, reads, #if conditions it depends on)
+        self.skips = {}             # label or case guard -> guards around it that a jump to it does not pass
         self.labels = {}            # name -> {"line", "run", "falls", "gotos": [(line, guards, run)]}
         self.keys = []              # (key, chain, line, when)
         self.stores = []            # (chain, values, line)
+        self.casts = []             # (pointer type, value or None, line)
         self.runs = 0
         self.when = ()
         self.unread = []            # lines
@@ -732,11 +874,19 @@ class Facts:
         self.variables = []
         self.prototypes = {}    # name -> (type, line, static)
         self.functions = []
-        self.outside = None     # accesses in file-scope initializers
+        self.outside = None     # accesses in file-scope initializers of one reading
+        self.outsides = []      # the same, of every reading
         self.unread = []        # (line, why)
+        self.lost = []          # (first line, last line) of each unread piece
         self.unexpanded = []
+        self.named = set()      # (name, line) of everything declared
+        self.used = set()       # id() of every macro definition that was expanded
+        self.stuck = set()
+        self.inlined = set()
+        self.replaced = set()
         self.missed_branches = 0
-        self.dead_branches = 0
+        self.dead = set()       # #if conditions that nothing can turn on
+        self.over = False       # reading stopped early, because it took too much work
 
 
 # ---------------------------------------------------------------- parsing
@@ -749,6 +899,7 @@ class Parser:
         self.i, self.n = 0, len(tokens)
         self.function = None
         self.depth = 0
+        self.meter = source.meter
 
     # -- token helpers
 
@@ -777,6 +928,7 @@ class Parser:
         while self.i < self.n:
             word = self.t[self.i][0]
             self.i += 1
+            self.meter.spend()
             if word in ("(", "[", "{"):
                 depth += 1
             elif word in (")", "]", "}"):
@@ -801,22 +953,23 @@ class Parser:
 
     def text(self, first, last):
         """The source text of tokens first..last-1, as written where possible."""
-        tokens = self.t[first:last]
-        if not tokens:
+        if first >= last or first >= self.n:
             return ""
-        start, end = tokens[0], tokens[-1]
+        start, end = self.t[first], self.t[min(last, self.n) - 1]
         before = self.t[first - 1] if first else None
         inside = start[4] and before and before[4] and before[2] == start[2]
         if inside or start[2] > end[2]:
-            return re.sub(r" ?(->|\.|\[|\]|\)|;|,|\+\+|--) ?", r"\1", " ".join(token[0] for token in tokens)
+            return re.sub(r" ?(->|\.|\[|\]|\)|;|,|\+\+|--) ?", r"\1", " ".join(token[0] for token in self.t[first:min(last, first + MAX_SHOWN)])
                           ).replace("( ", "(").replace(",", ", ").replace("! ", "!").strip()
-        return self.source.snippet(start[2], end[3])
+        self.meter.spend(min(end[3] - start[2], MAX_SHOWN) // 20)
+        return self.source.snippet(start[2], min(end[3], start[2] + MAX_SHOWN))
 
     # -- declarations
 
     def specifiers(self):
         """Return (type, flags) or raise. The type is (base, ()) until a declarator adds to it."""
         base, flags, basic = None, set(), []
+        self.meter.spend(2)
         while self.i < self.n:
             word = self.word()
             if word in STORAGE:
@@ -921,6 +1074,7 @@ class Parser:
             self.i += 1
             self.attributes()
             self.facts.enums[constant] = (name, at)
+            self.facts.named.add((constant, at))
             if self.take("="):
                 while self.i < self.n and self.word() not in (",", "}"):
                     if self.word() in CLOSE:
@@ -955,6 +1109,7 @@ class Parser:
                     self.attributes()
                     if field:
                         token = self.t[self.i - 1]
+                        self.facts.named.add((field, token[1]))
                         fields.setdefault(field, (full, token[1], self.source.when(token[2])))
                     if not self.take(","):
                         break
@@ -989,6 +1144,7 @@ class Parser:
             mark = self.i
             depth = 1
             while self.i < self.n and depth:
+                self.meter.spend()
                 depth += {"(": 1, ")": -1}.get(self.word(), 0)
                 self.i += 1
             inner = (mark, self.i - 1)
@@ -1034,6 +1190,7 @@ class Parser:
             try:
                 if self.name() and self.word(1) in (",", ")") and self.word() not in self.typedefs:
                     found.append((self.word(), (UNKNOWN, ()), line))
+                    self.facts.named.add((self.word(), line))
                     self.i += 1
                 else:
                     type_, _ = self.specifiers()
@@ -1041,6 +1198,7 @@ class Parser:
                     if full[1] and full[1][0][0] == "[":
                         full = (full[0], ("*",) + full[1][1:])
                     found.append((name, full, line))
+                    self.facts.named.add((name, line))
             except Unread:
                 self.i = max(start, self.i)
                 found.append((None, (UNKNOWN, ()), line))
@@ -1081,6 +1239,11 @@ class Parser:
     def resync(self, start, why):
         self.facts.unread.append((self.t[start][1], why))
         self.i = start
+        self._past(start)
+        self.facts.lost.append((self.t[start][1], self.t[max(start, min(self.i, self.n) - 1)][1]))
+
+    def _past(self, start):
+        """Find the end of a piece that did not parse."""
         while self.i < self.n:
             word = self.word()
             if word == ";":
@@ -1150,6 +1313,7 @@ class Parser:
             for index in range(start, self.i):
                 if self.t[index][0] == name:
                     line = self.t[index][1]
+            self.facts.named.add((name, line))
             self.declare(name, full, flags, line, self.source.when(token[2]))
             if not self.take(","):
                 break
@@ -1204,6 +1368,7 @@ class Parser:
                 return
             self.i = mark
         function = Function(name, self.source.path, line)
+        self.facts.named.add((name, line))
         function.static = "static" in flags
         function.type = (full[0], full[1][1:])
         function.when = self.source.when(self.t[start][2])
@@ -1223,7 +1388,9 @@ class Parser:
             raise
         function.end = self.t[self.i - 1][1]
         self.scopes = [dict(self.scopes[0])]
-        Walker(self).statements(block)
+        walker = Walker(self)
+        walker.statements(block)
+        walker.finish()
         self.facts.functions.append(function)
 
     # -- statements
@@ -1346,6 +1513,7 @@ class Parser:
         if self.name() and self.word(1) == ":" and self.word(2) != ":":
             self.i += 2
             self.attributes()
+            self.facts.named.add((word, line))
             return ("label", word, line)
         if word == "__label__" or word in ("_Static_assert", "static_assert"):
             while self.i < self.n and self.word() != ";":
@@ -1416,8 +1584,12 @@ class Parser:
         found = []
         while self.word() != ";":
             mark = self.i
+            if mark >= self.n:
+                raise Unread("end")
             name, full, _ = self.declarator(type_)
             self.attributes()
+            self.facts.named.add((name, self.t[max(mark, self.i - 1)][1]))
+            self.facts.named.add((name, self.t[mark][1]))
             if "typedef" in flags:
                 self.facts.typedefs.setdefault(name, full)
                 self.typedefs.add(name)
@@ -1430,6 +1602,8 @@ class Parser:
                     start = self.i
                     value = self.initializer()
                     found.append(("set", index, value, self.text(start, self.i), at))
+            elif name:
+                self.scopes[-1][name] = None    # this names the global or function, whatever is outside
             if not self.take(","):
                 break
         self.need(";")
@@ -1516,6 +1690,7 @@ class Parser:
 
     def unary(self):
         word = self.word()
+        self.meter.spend(4)
         if word == "&&" and self.name(1):
             self.i += 2
             return ("other",)
@@ -1693,13 +1868,41 @@ class Walker:
 
     def __init__(self, parser):
         self.p, self.f = parser, parser.function
+        self.switches = []      # (text, tested expression, guards outside)
+        self.left = None        # line of the last statement that never goes on
 
     # -- guards and runs
 
-    def push(self, kind, text, line, test=None):
+    # The stack holds guard numbers. A guard that a jump goes around becomes None, so that the
+    # blocks around it still know their own size.
+
+    def push(self, kind, text, line, test=None, left=None):
         reads = tuple(dict.fromkeys(self.reads(test))) if test is not None else ()
-        self.f.guards.append((kind, text, line, reads))
+        when = self.p.source.when_line(line)
+        if left and left != line:
+            when += tuple(part for part in self.p.source.when_line(left) if part not in when)
+        self.f.guards.append((kind, text, line, reads, when))
         self.p.stack.append(len(self.f.guards) - 1)
+
+    def held(self, start=0):
+        self.p.meter.spend(1 + len(self.p.stack) // 2)
+        return tuple(number for number in self.p.stack[start:] if number is not None)
+
+    def forget(self, start=0):
+        """Drop earlier exits, because a jump arrives here without passing them."""
+        for place in range(start, len(self.p.stack)):
+            number = self.p.stack[place]
+            if number is not None and self.f.guards[number][0] in ("early-exit", "label"):
+                self.p.stack[place] = None
+
+    def finish(self):
+        """Work out which conditions around each label a goto does not pass."""
+        computed = self.f.labels.get(None, {"gotos": []})["gotos"]
+        for info in self.f.labels.values():
+            if info.get("number") is not None:
+                passed = [set(guards) for _, guards, _ in [*info["gotos"], *computed]]
+                self.f.skips[info["number"]] = frozenset(
+                    number for number in info["held"] if any(number not in guards for guards in passed))
 
     def cut(self, size):
         del self.p.stack[size:]
@@ -1716,7 +1919,10 @@ class Walker:
         if kind == "expression":
             self.visit(node[1])
             value = node[1]
-            return value[0] == "call" and value[1][0] == "name" and value[1][1] in NO_RETURN
+            if value[0] == "call" and value[1][0] == "name" and value[1][1] in NO_RETURN:
+                self.left = value[4][1]
+                return True
+            return False
         if kind == "set":
             _, index, value, text, line = node
             self.visit(value)
@@ -1732,19 +1938,33 @@ class Walker:
             if node[1] is not None:
                 self.visit(node[1])
                 self.f.returns.append((tuple(self.values(node[1])), node[3], node[2], tuple(self.reads(node[1]))))
+            self.left = node[2]
             return True
         if kind == "goto":
-            self.label(node[1])["gotos"].append((node[2], tuple(self.p.stack), self.p.run))
+            self.label(node[1])["gotos"].append((node[2], self.held(), self.p.run))
+            self.left = node[2]
             return True
         if kind in ("break", "continue"):
+            self.left = node[1]
             return True
         if kind == "label":
             # A goto can arrive here, so earlier exits no longer guard what follows.
             before = self.p.run
-            self.p.stack[:] = [i for i in self.p.stack if self.f.guards[i][0] not in ("early-exit", "label")]
+            self.forget()
             self.split()
-            self.label(node[1]).update(line=node[2], run=self.p.run, before=before)
+            self.label(node[1]).update(line=node[2], run=self.p.run, before=before, number=len(self.f.guards),
+                                       held=self.held())
             self.push("label", node[1], node[2])
+            return False
+        if kind == "case":
+            if self.switches:
+                # A case inside a block of the switch. The jump goes around the conditions of that block.
+                text, test, size = self.switches[-1]
+                self.forget(size)
+                self.split()
+                self.f.skips[len(self.f.guards)] = frozenset(self.held(size))
+                self.push("case", f"switch ({text}) " + (f"case {node[1]}" if node[1] is not None else "default"),
+                          node[2], test)
             return False
         if kind == "loose":
             self.loose(node[1], node[2])
@@ -1758,6 +1978,10 @@ class Walker:
     def sequence(self, children):
         leaves = False
         for child in children:
+            if child[0] == "case":
+                self.statements(child)
+                leaves = False
+                continue
             if child[0] == "label":
                 falls = not leaves
                 self.statements(child)
@@ -1783,7 +2007,7 @@ class Walker:
             self.split()
             leaves = self.body(arm)
             self.cut(len(self.p.stack) - 1)
-            exits.append((leaves, f"!({text})", line, test))
+            exits.append((leaves, f"!({text})", line, test, self.left))
             all_leave = all_leave and leaves
             self.split()
             self.push("else", f"!({text})", line, test)
@@ -1793,11 +2017,11 @@ class Walker:
         if last and node[2] is not None:
             if len(node[1]) == 1 and not exits[0][0]:
                 test, text, line, _ = node[1][0]
-                self.push("early-exit", text, line, test)
+                self.push("early-exit", text, line, test, self.left)
         else:
-            for leaves, text, line, test in exits:
+            for leaves, text, line, test, left in exits:
                 if leaves:
-                    self.push("early-exit", text, line, test)
+                    self.push("early-exit", text, line, test, left)
                 else:
                     break
         return all_leave and last
@@ -1815,9 +2039,9 @@ class Walker:
             once = test[0] == "number" and number(test[1]) == 0
             if once:
                 # do { } while (0) runs once, in line with the code around it. Its exits still hold
-                # after it unless one of them is a break.
+                # after it unless one of them only leaves the loop.
                 leaves = self.sequence(arm[1]) if arm[0] == "block" else self.statements(arm)
-                if self.breaks(arm):
+                if self.breaks(arm, ("break", "continue")):
                     self.cut(size)
                     self.split()
                     return False
@@ -1839,14 +2063,18 @@ class Walker:
         forever = test is None or test[0] == "number" and number(test[1])
         return bool(forever) and not self.breaks(arm)
 
-    def breaks(self, node):
+    def breaks(self, node, words=("break",)):
+        """Whether one of these statements in a loop's body belongs to that loop."""
         kind = node[0]
-        if kind == "break":
+        if kind in words or kind == "loose":
             return True
         if kind == "block":
-            return any(self.breaks(child) for child in node[1])
+            return any(self.breaks(child, words) for child in node[1])
         if kind == "if":
-            return any(self.breaks(arm[3]) for arm in node[1]) or node[2] is not None and self.breaks(node[2])
+            return (any(self.breaks(arm[3], words) for arm in node[1])
+                    or node[2] is not None and self.breaks(node[2], words))
+        if kind == "switch" and "continue" in words:
+            return self.breaks(node[4], ("continue",))
         return False
 
     def switch(self, node):
@@ -1854,6 +2082,7 @@ class Walker:
         self.visit(test)
         size = len(self.p.stack)
         cases, fresh, default, leaves, broke = [], True, False, False, False
+        self.switches.append((text, test, size))
         for child in arm[1] if arm[0] == "block" else [arm]:
             if child[0] == "case":
                 if fresh and leaves or not cases:
@@ -1864,7 +2093,7 @@ class Walker:
                 cases.append(("case " + child[1]) if child[1] is not None else "default")
                 self.cut(size)
                 self.split()
-                self.push("case", f"switch ({text}) " + ", ".join(cases), child[2], test)
+                self.push("case", f"switch ({text}) " + ", ".join(cases[-MAX_CASES:]), child[2], test)
                 fresh, leaves = True, False
                 continue
             fresh = False
@@ -1874,6 +2103,7 @@ class Walker:
                 leaves = False
             else:
                 leaves = self.statements(child) or leaves
+        self.switches.pop()
         self.cut(size)
         self.split()
         return default and leaves and not broke
@@ -1883,11 +2113,20 @@ class Walker:
     def access(self, kind, chain, token, **more):
         if chain is None:
             return
-        access = Access(kind, chain, token[1], token[4], tuple(self.p.stack), self.p.run,
-                        self.p.source.when(token[2]), **more)
-        if token[4]:
-            access.last += self.p.source.text.count("\n", token[2], token[3])
+        self.p.meter.spend(len(chain[1]))
+        access = Access(kind, chain, token[1], token[4], self.held(), self.p.run,
+                        self.p.source.when(token[2]), offset=token[2], **more)
+        access.last = self.last(token)
         self.f.accesses.append(access)
+
+    def last(self, token):
+        """The last line of a use, which matters if a macro use covers several."""
+        return token[1] + (self.p.source.text.count("\n", token[2], token[3]) if token[4] else 0)
+
+    @staticmethod
+    def alone(chain):
+        """The number of a local variable, if this is one and not a part of it."""
+        return chain[0][1] if chain and chain[0][0] == "local" and not chain[1] else None
 
     def visit(self, node, role="read", **more):
         kind = node[0]
@@ -1898,9 +2137,17 @@ class Walker:
         elif kind == "step":
             _, op, target, token = node
             self.visit(target, "rmw", op=op, step=1 if op == "++" else -1)
+            index = self.alone(self.chain(target))
+            if index is not None:
+                self.assigned(index, target, op, token[1], add=True)
         elif kind == "unary":
             _, op, target, token = node
             if op == "&":
+                index = self.alone(self.chain(target))
+                if index is not None:
+                    name = self.f.variables[index][0]
+                    self.assigned(index, None, f"&{name} passed to {more.get('callee')}()" if role == "arg" else
+                                  f"&{name}: anything that has this address can set it", token[1])
                 if role == "arg":
                     self.visit(target, "escape", **more)
                 else:
@@ -1935,6 +2182,9 @@ class Walker:
             self.visit(node[1])
             self.visit(node[2], role, **more)
         elif kind == "cast":
+            if node[1][1][:1] == ("*",):
+                line = self.line(node)
+                self.f.casts += [(node[1], value, line) for value in self.values(node[2])]
             self.visit(node[2], role, **more)
         elif kind == "call":
             self.call(node)
@@ -1988,8 +2238,8 @@ class Walker:
         target = self.chain(left)
         if op == "=":
             same = right
-            if same[0] == "binary" and same[1] in ("+", "-", "|", "&", "*", "^", "<<", ">>", "/", "%"):
-                first, second = self.chain(same[2]), self.chain(same[3])
+            if same[0] == "binary" and self.exact(same[2]) | self.exact(same[3]) and same[1] in ("+", "-", "|", "&", "*", "^", "<<", ">>", "/", "%"):
+                first, second = (self.chain(part) if self.exact(part) else None for part in same[2:4])
                 other = same[3] if first == target else same[2] if second == target and same[1] in "+*|&^" else None
                 if target is not None and other is not None:
                     self.visit(left, "rmw", op=same[1] + "=", step=self.amount(same[1], other), value=text)
@@ -2008,13 +2258,20 @@ class Walker:
             self.assigned(target[0][1], right, f"{op} {text}", token[1], add=True)
 
     @staticmethod
+    def exact(node):
+        """Whether this is one variable or field, with no arithmetic around it."""
+        return node[0] in ("name", "member", "index") or node[0] == "unary" and node[1] == "*"
+
+    @staticmethod
     def amount(op, node):
         value = number(node[1]) if node[0] == "number" else None
         return value if value is None or op == "+" else -value if op == "-" else None
 
     def assigned(self, index, value, text, line, add=False):
-        values = () if add else tuple(self.values(value))
-        self.f.assigns.setdefault(index, []).append((values, text, line, tuple(self.reads(value)), tuple(self.p.stack)))
+        """Note one place that sets a local variable. With no `value`, what it becomes is not known."""
+        values = (None,) if value is None else () if add else tuple(self.values(value))
+        reads = tuple(self.reads(value)) if value is not None else ()
+        self.f.assigns.setdefault(index, []).append((values, text, line, reads, self.held()))
 
     def call(self, node):
         _, target, args, texts, token = node
@@ -2024,11 +2281,12 @@ class Walker:
         chain = None if name else self.chain(target)
         if name is None and target[0] != "name":
             self.visit(target)
-        guards, run = tuple(self.p.stack), self.p.run
+        guards, run = self.held(), self.p.run
         for index, arg in enumerate(args):
             self.visit(arg, "arg", callee=name or "a function pointer", arg=index)
         self.f.calls.append(Call(name, chain, tuple(tuple(self.values(arg)) for arg in args), texts, token[1], token[4],
                                  guards, run, self.p.source.when(token[2])))
+        self.f.calls[-1].last = self.last(token)
         self.call_keys(args, token)
 
     # -- names printed beside values
@@ -2178,48 +2436,64 @@ class Walker:
 
     def reads(self, node):
         """Every variable or field whose value this expression uses."""
-        kind = node[0]
-        if kind in ("name", "member", "index") or kind == "unary" and node[1] == "*":
-            chain = self.chain(node)
-            if chain is not None:
-                yield chain
-            return
-        if kind == "call":
-            target = node[1]
-            if target[0] == "name" and target[2] is None:
-                yield ("call", target[1]), ()
-                node = node[1:]
-        for child in node[1:]:
-            if type(child) is tuple and child and type(child[0]) is str and child[0] in NODES:
-                yield from self.reads(child)
-            elif type(child) is list:
-                for item in child:
-                    if type(item) is tuple and item and item[0] in NODES:
-                        yield from self.reads(item)
+        queue = [node]
+        while queue:
+            node = queue.pop()
+            self.p.meter.spend(2)
+            if self.exact(node):
+                chain = self.chain(node)
+                if chain is not None:
+                    yield chain
+                    continue
+            elif node[0] == "call" and node[1][0] == "name" and node[1][2] is None:
+                yield ("call", node[1][1]), ()
+                queue += reversed(node[2])
+                continue
+            queue += reversed(parts(node))
 
     def loose(self, start, end):
-        """Keep field uses in a statement that did not parse, with their kind unknown."""
+        """Keep the names in a statement that did not parse, with what happens to them unknown."""
         tokens = self.p.t[start:end]
+        self.p.meter.spend(len(tokens))
         index = 0
         while index < len(tokens):
             word = tokens[index][0]
-            if WORD.match(word) and word not in KEYWORDS and (index == 0 or tokens[index - 1][0] not in (".", "->")):
+            before = tokens[index - 1][0] if index else ""
+            if WORD.match(word) and word not in KEYWORDS and before not in (".", "->", "goto", "struct", "union", "enum"):
                 steps, step = [], index + 1
                 while step + 1 < len(tokens) and tokens[step][0] in (".", "->"):
                     steps.append((tokens[step][0], tokens[step + 1][0]))
                     step += 2
-                if steps:
-                    local = next((i for i in range(len(self.f.variables) - 1, -1, -1)
-                                  if self.f.variables[i][0] == word), None)
+                local = next((i for i in range(len(self.f.variables) - 1, -1, -1)
+                              if self.f.variables[i][0] == word), None)
+                if steps or step >= len(tokens) or tokens[step][0] != "(":
                     root = ("global", word) if local is None else ("local", local)
                     self.access("other", (root, tuple(steps)), tokens[index])
+                if local is not None and not steps:
+                    self.assigned(local, None, "a statement that was not understood", tokens[index][1])
                 index = step
             else:
                 index += 1
 
 
-NODES = frozenset("name member index unary assign step binary cond comma cast call list string number sizeof "
-                  "offsetof other".split())
+def parts(node):
+    """The expressions directly inside one."""
+    kind = node[0]
+    if kind in ("member", "sizeof", "name"):
+        return [node[1]] if kind == "member" else []
+    if kind in ("index", "comma"):
+        return [node[1], node[2]]
+    if kind in ("unary", "step", "cast"):
+        return [node[2]]
+    if kind in ("assign", "binary"):
+        return [node[2], node[3]]
+    if kind == "cond":
+        return [node[1], node[2], node[3]]
+    if kind == "call":
+        return [node[1], *node[2]]
+    if kind == "list":
+        return [value for _, value in node[1]]
+    return []
 
 
 def chain_root(chain):
@@ -2248,8 +2522,14 @@ def read(source, lookup, resolve, typedefs, built=None):
     That set of branches is read first.
     """
     facts = Facts(source.path)
-    branches = list(dict.fromkeys(item[2] for item in source.items if item[2]))
-    chosen, facts.missed_branches, facts.dead_branches = assignments(branches)
+    try:
+        source.meter.spend(sum(len(item[2]) for item in source.items))
+        branches = list(dict.fromkeys(item[2] for item in source.items if item[2]))
+        chosen, facts.missed_branches, facts.dead = assignments(branches, source.meter)
+    except TooMuch:
+        facts.over = True
+        return facts
+    facts.over = source.failed
     if built is not None:
         chosen.insert(0, built)
     covered, several, used = set(), {}, {}
@@ -2258,38 +2538,43 @@ def read(source, lookup, resolve, typedefs, built=None):
     def one(known, variant, fresh):
         part = Facts(source.path)
         expander = Expander(source, known, lookup, resolve, variant)
+        parts.append(part)
         tokens = expander.stream()
         if fresh is not None and not variant:
             # Read again where a macro now means something else, even with no #if on the spot.
             fresh += [(place, place) for place, found in expander.used.items() if not found <= used.get(place, set())]
         for place, found in expander.used.items():
             used.setdefault(place, set()).update(found)
+        part.unexpanded, part.stuck = expander.unexpanded, expander.stuck
+        part.inlined, part.replaced = expander.inlined, expander.replaced
+        part.used = {number for found in expander.used.values() for number in found}
         Parser(source, tokens, set(typedefs), part, fresh).file()
-        part.unexpanded = expander.unexpanded
         if variant:
             # Another definition of a macro may not fit here. The first reading already covers this code.
-            part.unread = []
+            part.unread, part.lost = [], []
             for function in part.functions:
                 function.unread = []
-        parts.append(part)
         return expander
 
-    for index, known in enumerate(chosen):
-        fresh = None
-        live = {item[2] for item in source.items if item[2] and holds(item[2], known)}
-        if index:
-            fresh = [(value[0][2], value[-1][3]) for kind, value, when, _ in source.items
-                     if kind == "text" and when in live - covered]
-        covered |= live
-        several.update(one(known, 0, fresh).several)
-    for variant in range(1, min(MAX_VARIANTS, max(several.values(), default=1))):
-        one(chosen[0], variant, [(place, place) for place, count in several.items() if count > variant])
+    try:
+        for index, known in enumerate(chosen):
+            fresh = None
+            live = {item[2] for item in source.items if item[2] and holds(item[2], known)}
+            if index:
+                fresh = [(value[0][2], value[-1][3]) for kind, value, when, _ in source.items
+                         if kind == "text" and when in live - covered]
+            covered |= live
+            several.update(one(known, 0, fresh).several)
+        for variant in range(1, min(MAX_VARIANTS, max(several.values(), default=1))):
+            one(chosen[0], variant, [(place, place) for place, count in several.items() if count > variant])
+    except TooMuch:
+        facts.over = True       # what was read so far still counts
     return merge(facts, parts)
 
 
 def merge(facts, parts):
-    functions, outside = {}, None
-    unread = {}
+    functions = {}
+    unread, unexpanded = {}, {}
     for part in parts:
         for name, struct in part.structs.items():
             known = facts.structs.setdefault(name, struct)
@@ -2307,19 +2592,16 @@ def merge(facts, parts):
         for function in part.functions:
             functions.setdefault((function.name, function.line), []).append(function)
         if part.outside:
-            if outside is None:
-                outside = part.outside
-            else:
-                known = {access.key() for access in outside.accesses}
-                outside.accesses += [a for a in part.outside.accesses if a.key() not in known]
-                known = set(outside.keys)
-                outside.keys += [key for key in part.outside.keys if key not in known]
+            facts.outsides.append(part.outside)
         for line, why in part.unread:
             unread[line, why] = unread.get((line, why), 0) + 1
-        facts.unexpanded += [entry for entry in part.unexpanded if entry not in facts.unexpanded]
+        facts.lost += part.lost
+        for name in ("named", "used", "stuck", "inlined", "replaced"):
+            getattr(facts, name).update(getattr(part, name))
+        unexpanded.update(dict.fromkeys(part.unexpanded))
     # A piece that one set of branches could not read may be fine in another.
     facts.unread = sorted(unread)
-    facts.outside = outside
+    facts.unexpanded = list(unexpanded)
     # The same function read under other branches stays a separate reading. Joining them
     # by hand would mix up variable numbers and conditions. Queries drop repeated sites.
     for readings in functions.values():

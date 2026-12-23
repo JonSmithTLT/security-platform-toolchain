@@ -22,7 +22,8 @@ TRACE = "trace_source"
 TRACE_DESCRIPTION = (
     "Trace C code at this commit, submodules included. It needs no build. Give exactly one of three. "
     "name: a global, a struct field or a key from a counter dump, to see every place that changes it (or reads it, "
-    "with kinds), the conditions around each place, and the calls that lead there. "
+    "with kinds), the conditions around each place, and the calls that lead there. A condition with bypassed does not "
+    "have to hold there; one with `if` is only in builds with those #if lines. "
     "at (path:line): every condition around one line, and where the values in each condition come from. "
     "function: its callers, calls, returns and field uses. "
     "Only `ambiguous` needs another name from candidates. `empty` means that no such use exists. `unknown` means "
@@ -81,7 +82,8 @@ def _trace_output():
     quote = _some(("at", "text"), at=text, text=text)
     origin = _some(("name",), name=text, note=text, sure={"const": False}, parameter=line,
                    **_lists(returns=quote, set_by=quote, passed_by=quote, fields=text))
-    condition = _some(("kind", "text", "line"), kind=text, text=text, line=line, **_lists(reads=origin))
+    condition = _some(("kind", "text", "line"), kind=text, text=text, line=line, bypassed=yes,
+                      **_lists(reads=origin, **{"if": text}))
     jump = _some(("line",), line=line, **_lists(when=condition, also_changes=text))
     # One shape serves the sites of a field and the points of a line.
     site = _some(("kind",), at=text, code=text, function=text, kind=text, op=text, step=number, value=text,

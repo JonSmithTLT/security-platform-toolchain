@@ -79,7 +79,7 @@ def score(index, config="all"):
             if row.kind == "rmw":
                 entry["op"] = {"++": "inc", "--": "dec"}.get(access.op, "compound")
             if guards:
-                kind, text, line, _ = row.function.guards[guards[-1]]
+                kind, text, line, _, _ = row.function.guards[guards[-1]]
                 entry["guard"] = {"kind": kind, "text": text, "line": line}
             rows.append(entry)
     for key, fields in index.keys.items():
@@ -451,6 +451,141 @@ def test_hostile_text_ends_quickly_and_does_not_hide_other_files(tmp_path, text)
     where = project(tmp_path / "app", {"a.c": "extern int g;\n" + text, "b.c": "int g;\nvoid h(void) { g = 7; }\n"})
     began = time.monotonic()
     assert "b.c:2" in places(result(where, name="g"))
+    assert time.monotonic() - began < source_trace.SECONDS
+
+
+# ---------------------------------------------------------------- one trap each
+
+START = "struct s { int x; int y; };\nstruct s g;\nint n;\n"     # so a trap begins on line 4
+
+
+def seen(site):
+    """A site in short: line, what it does, and its conditions. `?` marks one that is not sure."""
+    when = [("~" if part.get("bypassed") else "") + part["text"] + (" #" + "&".join(part["if"]) if "if" in part else "")
+            for part in site.get("when", ())]
+    return (site["at"].split(":")[1] + ("" if site.get("sure", True) else "?"), site.get("op") or site["kind"], when)
+
+
+@pytest.mark.parametrize("name,text,expected", [
+    # Conditions: what still holds at the line, and what a jump can go around.
+    ("g.x", "void f(int a, int b) {\n if (a) return;\n if (b) {\nL: g.y++;\n }\n g.x++;\n if (b == 2) goto L;\n}\n",
+     [("9", "++", [])]),
+    ("g.x", "void f(int a, int b) {\n if (a) goto L;\n if (b) {\nL: g.x++;\n }\n}\n", [("7", "++", ["L", "~b"])]),
+    ("g.x", "void f(int a) {\n do { if (a) continue; g.y++; } while (0);\n g.x++;\n}\n", [("6", "++", [])]),
+    ("g.x", "void f(int a, int b) {\n switch (a) { case 1: if (b) {\n case 2: g.x++; } }\n}\n",
+     [("6", "++", ["switch (a) case 2", "~b"])]),
+    ("n", "void f(int a) {\n switch (a) {\n case 1: g.y++;\n __attribute__((fallthrough));\n case 2: n++;\n }\n}\n",
+     [("8", "++", ["switch (a) case 1, case 2"])]),
+    ("n", "void f(int a, int b) {\n switch (a) {\n case 1: if (b) { break; } else { break; }\n case 2: n++;\n }\n}\n",
+     [("7", "++", ["switch (a) case 2"])]),
+    ("g.x", "void f(int a) {\n#ifdef Q\n if (a)\n#endif\n g.x++;\n}\n", [("8", "++", ["a #defined(Q)"])]),
+    ("g.x", "void f(int a) {\n#ifdef Q\n if (a) return;\n#endif\n g.x++;\n}\n", [("8", "++", ["!(a) #defined(Q)"])]),
+    # Every #if branch that can be built is read.
+    ("n", "#if A || B\n#if A\nvoid f(void) { g.y++; }\n#else\nvoid f(void) { n++; }\n#endif\n#endif\n", [("8", "++", [])]),
+    ("n", "#ifndef FOO\n#define FOO 3\n#if FOO\nvoid f(void) { n++; }\n#endif\n#endif\n", [("7", "++", [])]),
+    ("n", "#ifdef Q\n#undef Q\n#ifndef Q\nvoid f(void) { n++; }\n#endif\n#endif\n", [("7", "++", [])]),
+    # A step is only a step.
+    ("g.x", "void f(void) { g.x = g.x - 5 + 1; }\n", [("4", "write", [])]),
+    ("g.x", "void f(void) { g.x = (g.x + 1) * 2; }\n", [("4", "write", [])]),
+    # A pointer is only sure if nothing else can be behind it.
+    ("g.x", "void f(unsigned char *p) { struct s *q = (struct s *)p; q->x = 1; }\n", [("4?", "write", [])]),
+    ("g.x", "void *get(int);\nvoid f(void) { struct s *q = get(3); q->x = 1; }\n", [("5?", "write", [])]),
+    ("g.x", "struct s h;\nvoid pick(struct s **p) { *p = &h; }\nvoid f(void) { struct s *q = &g; pick(&q); q->x++; }\n",
+     [("6?", "++", [])]),
+    ("n", "void f(int a) { int *p = &g.x; if (a) p = &n; *p = 1; }\n", [("4?", "write", [])]),
+    ("n", "void f(int n) { n++; }\nvoid k(void) { int n = 0; n++; { extern int n; n--; } }\n", [("5", "--", [])]),
+    # A use of the whole object, of an array and of the other half of a union changes the field too.
+    ("g.x", "void f(void) { g = (struct s){ .x = 1 }; }\n", [("4", "write", [])]),
+    ("u.b", "union { int a; int b; } u;\nvoid f(void) { u.a = 1; }\n", [("5", "write", [])]),
+    ("t", "int t[4];\nvoid f(int i) { t[i]++; }\nvoid z(void) { memset(t, 0, sizeof t); }\n",
+     [("5", "++", []), ("6", "clear", [])]),
+    ("g", "void f(void) { g.x++; }\n", [("4", "++", [])]),
+    # Code that is not understood is a possible use, not silence.
+    ("n", 'void f(void) { __asm__("incl %0" : "+m"(n)); }\n', [("4?", "other", [])]),
+    ("n", "void f(void) { n++ @ 3; }\n", [("4?", "other", [])]),
+    ("n", "void f(int x) { _Generic(x, int: n++, default: 0); }\n", [("4?", "other", [])]),
+    ("g.x", "void f(void) {\u00a0g.x++; }\n", [("4", "++", [])]),
+    ("n", "int \u00e9 = 1;\n#if 0\n l\u2019\u00e9t\u00e9\n#endif\nvoid f(void) { n++; }\n", [("8", "++", [])]),
+])
+def test_one_trap(tmp_path, name, text, expected):
+    answer = result(project(tmp_path / "app", {"a.c": START + text}), name=name)
+    assert [seen(site) for site in answer["sites"]] == expected
+
+
+@pytest.mark.parametrize("name,files", [
+    ("g.x", {"a.c": "int *t[2] = { &g.x, &g.y };\nvoid f(int i) { (*t[i])++; }\n"}),
+    ("n", {"a.c": "void z(void *b) { struct w { void *p; } w; w.p = b; *(int *)w.p = 1; }\nvoid f(void) { z(&n); }\n"}),
+    ("n", {"a.c": "void f(int a) { n++; " + "if (a) { " * 160 + "g.y++;" + " }" * 160 + " }\n"}),
+    ("n", {"a.c": "void f(int a) { n++; " + "a @ 1;\n" * 60 + "}\n"}),
+    ("g.x", {"a.c": "#if Q == 0\n" + "".join(f"#elif Q == {k}\nvoid f{k}(void) {{ {'g.x' if k == 11 else 'n'}++; }}\n"
+                                               for k in range(1, 12)) + "#endif\n"}),
+    ("n", {"a.c": "", "b.y": "%%\nrule: { n++; }\n"}),
+    ("n", {"a.c": "", "b.C": "extern int n;\nvoid f() { n++; }\n"}),
+    ("n", {"a.c": "", "b.c": "extern int n; void f(void) { n++; }".encode("utf-16")}),
+], ids=["table", "lost", "deep", "unreadable", "branches", "grammar", "c++", "utf-16"])
+def test_a_use_that_was_not_followed_is_never_empty(tmp_path, name, files):
+    answer = trace(project(tmp_path / "app", {**files, "a.c": START + files["a.c"]}), name=name)
+    assert answer["status"] in ("ok", "unknown") and answer["result"]["gaps"], answer
+
+
+def test_a_use_of_a_function_that_was_not_followed_is_a_gap(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "int n;\nvoid f(int a) { n++; }\nvoid reg(void *);\nvoid m(void) { reg(f); }\n"})
+    answer = result(where, function="f")
+    assert answer["gaps"][0]["at"] == ["a.c:4"] and answer["paths"][0]["complete"] is False
+
+
+def test_every_change_of_a_local_variable_is_listed(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": "int n, get(int *);\nvoid f(void) {\n int i = 0, st = 0;\n i++;\n get(&st);\n { int st = 5; n = st; }\n"
+               " if (i && st) n++;\n}\n"})
+    reads = {read["name"]: [step["at"] for step in read["set_by"]]
+             for read in result(where, at="a.c:7")["points"][0]["when"][0]["reads"]}
+    assert reads == {"i": ["a.c:3", "a.c:4"], "st": ["a.c:3", "a.c:5"]}
+
+
+@pytest.mark.parametrize("text,command,built", [
+    ("#ifdef HAVE\nvoid f(void) { n++; }\n#endif\n", "gcc -include config.h -c a.c", [None]),
+    ("#ifdef HAVE\nvoid f(void) { n++; }\n#endif\n", "gcc @flags -c a.c", [None]),
+    ("#ifdef linux\nvoid f(void) { n++; }\n#endif\n", "gcc -c a.c", [None]),
+    ("#if -1 > 0u\nvoid f(void) { n++; }\n#endif\n", "gcc -c a.c", [None]),
+    ("#define Q (0-1)\n#if Q/2 == 0\nvoid f(void) { n++; }\n#endif\n", "gcc -c a.c", [True]),
+    ("#define Q 1\n#undef Q\n#ifdef Q\nvoid f(void) { n++; }\n#endif\n", "gcc -c a.c", [None]),
+    ('#include "c.h"\nvoid f(void) { INC(); }\n', "gcc -Itwo -c a.c", [True]),
+    ('#include "c.h"\nvoid f(void) {\n#ifdef ON\n n++;\n#else\n n--;\n#endif\n}\n', "gcc -Itwo -c a.c", [False, True]),
+])
+def test_a_build_adds_detail_and_never_a_wrong_no(tmp_path, text, command, built):
+    root, commit = project(tmp_path / "app", {
+        "a.c": START + text, "one/c.h": "#define ON 1\n#define INC() n++\n", "two/c.h": "#define INC()\n"})
+    without = result((root, commit), name="n")
+    (root / "compile_commands.json").write_text(
+        json.dumps([{"directory": str(root), "file": "a.c", "command": command}]))
+    source_trace._projects.clear()
+    answer = result((root, commit), name="n")
+    assert places(answer) == places(without) and [site.get("built") for site in answer["sites"]] == built
+
+
+def test_two_half_read_projects_both_finish(port, tmp_path, monkeypatch):
+    other = project(tmp_path / "other", {f"{n}.c": f"int g{n};\n" for n in range(9)})
+    monkeypatch.setattr(source_trace, "SECONDS", 0)
+    waiting = {"seen": port, "g1": other}
+    for _ in range(100):
+        waiting = {name: where for name, where in waiting.items() if trace(where, name=name)["error"]}
+    assert not waiting
+
+
+@pytest.mark.parametrize("text", [
+    "#define A(x) x x x x x x x x\n" + "void f(void) { " + "A(" * 9 + "g;" + ")" * 9 + " }\n",
+    "void f(int a) {\n" + "if (a) goto L; else return;\nL: g++;\n" * 3000 + "}\n",
+    "void f(int a) { switch (a) {\n" + "".join(f"case {n}: g++;\n" for n in range(9000)) + "} }\n",
+    "void f(int a) {\n" + "if (a) return;\ng++;\n" * 9000 + "}\n",
+    "void f(int a) { if (" + "&&".join(["a"] * 5000) + ") g++; }\n",
+], ids=["macro", "labels", "cases", "exits", "ands"])
+def test_a_file_that_is_too_complex_ends_quickly(tmp_path, text):
+    where = project(tmp_path / "app", {"a.c": "extern int g;\n" + text, "b.c": "int g;\nvoid h(void) { g = 7; }\n"})
+    began = time.monotonic()
+    answer = result(where, name="g")
+    assert "b.c:2" in places(answer) or answer["page"]["next_cursor"]
+    assert len(places(answer)) > 1 or answer["gaps"]
     assert time.monotonic() - began < source_trace.SECONDS
 
 

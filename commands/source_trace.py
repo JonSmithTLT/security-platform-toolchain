@@ -28,6 +28,7 @@ MAX_TEXT = 200
 MAX_LIST = 20
 MAX_NAMES = 50
 MAX_INDEXES = 2
+WAITING = 30        # seconds without a call before a half-read project makes room for another
 # Reading a large project takes longer than one call may. Each call goes on where the last one stopped.
 SECONDS = 12
 RECHECK = 60
@@ -66,6 +67,7 @@ class Project:
         self.coverage, self.modules, self.notes = {}, {}, []
         self.expires, self.problem = None, None
         self.broken = False
+        self.used = time.monotonic()
 
     def load(self):
         """Read the files. This part cannot be continued, so it has its own limit, whatever is left of the call."""
@@ -110,6 +112,11 @@ class Project:
         if links:
             self.notes.append({"why": f"{links} symbolic links or unreadable names were not followed"})
         self.index = source_index.Index(texts, build, wait=False)
+
+    def when(self, path, line):
+        """The #if condition of one line."""
+        source = self.index.sources.get(path)
+        return source.when_line(line) if source else ()
 
     def _build(self, texts):
         """Read the compile database if there is one. A bad one costs detail, never the answer."""
@@ -160,10 +167,16 @@ def _project(repo, commit, path, database, deadline):
     with _guard:
         known = _projects.get(key)
         if known is None or known.expires is not None and known.expires < time.monotonic() and known.names:
+            # Dropping a project that someone is still reading in would start it again and again.
+            busy = [other for other in _projects.values()
+                    if other.names is None and not other.broken and time.monotonic() - other.used < WAITING]
+            check(known is not None or len(busy) < MAX_INDEXES, "TRACE_NOT_READY")
             known = _projects[key] = Project(repo, commit, path, database)
+        known.used = time.monotonic()
         _projects.move_to_end(key)
         while len(_projects) > MAX_INDEXES:
-            _projects.popitem(last=False)
+            ready = next((one for one, other in _projects.items() if other.names is not None and other is not known), None)
+            del _projects[ready if ready is not None else next(iter(_projects))]
     try:
         known.ready(deadline)
     except SourceError as exc:
@@ -232,7 +245,11 @@ class Names:
     def find(self, name):
         """Return the field paths a name fits best. A name from an earlier answer means only itself."""
         if name in self.index.fields or name in self.index.rows:
-            return [name]
+            # An array and its elements have one name: g.a stands for g.a[*] as well.
+            same = [name]
+            while same[-1] + "[*]" in self.index.fields or same[-1] + "[*]" in self.index.rows:
+                same.append(same[-1] + "[*]")
+            return same
         if "@" in name:
             exact = [path for paths in self.paths.values() for path in paths
                      if path.replace("[*]", "") == tidy(name)]
@@ -267,8 +284,10 @@ class Names:
             for item, path in self.index.homes.get(id(struct), ()):
                 full = f"{item.shown}{path}" + (f".{field}" if field else "")
                 found += self.paths.get(bare(full), ())
-            tagged = f"{source_index.tag(struct)}.{field}"
+            tagged = source_index.tag(struct) + (f".{field}" if field else "")
             found += self.paths.get(tagged, ())
+            if not field and self.index.below(tagged):
+                found.append(tagged)
         return list(dict.fromkeys(found))
 
     def _from_dump(self, name):
@@ -311,13 +330,18 @@ def clip(text, size=MAX_TEXT):
     return text if len(text) <= size else text[:size - 1] + "\N{HORIZONTAL ELLIPSIS}"
 
 
+def leaf(path):
+    """The last name in a field path."""
+    return bare(path).split(".")[-1].split(" ")[-1]
+
+
 def place(path, line):
     return f"{path}:{line}"
 
 
 def doubtful(row):
     """A use of a type's field with no known object is a certain use of that field."""
-    return not row.sure and not row.field.startswith(("struct ", "union "))
+    return row.kind == "other" or not row.sure and not row.field.startswith(("struct ", "union "))
 
 
 class Answer:
@@ -333,13 +357,30 @@ class Answer:
 
     # -- one use of a field
 
-    def guard(self, function, number):
-        kind, text, line, _ = function.guards[number]
-        return {"kind": kind, "text": clip(text), "line": line}
+    def guards(self, function, guards, when, others=(), full=False):
+        """The nearest conditions first. All of them must hold, as far as the text shows.
 
-    def conditions(self, out, function, guards, most):
-        """The nearest conditions first. All of them must hold, as far as the text shows."""
-        cut(out, "when", (self.guard(function, number) for number in reversed(guards)), most)
+        A condition that only some builds have says so in `if`. One that a jump can go around has `bypassed`.
+        `others` are the same place, read with other #if branches on.
+        """
+        found = {}
+        for owner, held in [(function, guards), *((other, access.guards) for access, other in others)]:
+            skipped = {number for guard in held for number in owner.skips.get(guard, ())}
+            for number in reversed(held):
+                kind, text, line, reads, needs = owner.guards[number]
+                if (kind, text, line) in found:
+                    continue
+                entry = {"kind": kind, "text": clip(text), "line": line}
+                cut(entry, "if", dict.fromkeys(clip(part[2]) for part in needs if part not in when), 8)
+                if number in skipped:
+                    entry["bypassed"] = True
+                if full:
+                    cut(entry, "reads", self.origins(owner, reads))
+                found[kind, text, line] = entry
+        return sorted(found.values(), key=lambda entry: -entry["line"]) if others else list(found.values())
+
+    def conditions(self, out, function, guards, when, most, others=()):
+        cut(out, "when", self.guards(function, guards, when, others), most)
 
     def arrivals(self, function, guards, skip=None):
         """Where the gotos to the label above this code are, and what each one changed just before."""
@@ -348,7 +389,7 @@ class Answer:
         gotos = []
         for line, held, run in known["gotos"] if known else ():
             entry = {"line": line}
-            self.conditions(entry, function, held, 1)
+            self.conditions(entry, function, held, self.project.when(function.path, line), 1)
             cut(entry, "also_changes", self.together(function, run, skip), 8)
             gotos.append(entry)
         return gotos
@@ -387,10 +428,13 @@ class Answer:
                               "global-alias": "a global pointer", "join": "a pointer that callers pass"}[row.method]
         if access.macro:
             out["macro"] = access.macro
-        if doubtful(row):
+        if row.kind == "other":
+            out["sure"] = False
+            out["why"] = "this statement was not understood, so it may read or change it"
+        elif doubtful(row):
             out["sure"] = False
             out["why"] = row.why or "the target of the pointer is not known"
-        self.conditions(out, function, access.guards, MAX_NAMES if full else 2)
+        self.conditions(out, function, access.guards, access.when, MAX_NAMES if full else 2, row.others)
         cut(out, "from_goto", self.arrivals(function, access.guards, access), MAX_NAMES if full else 5)
         cut(out, "also_changes", self.together(function, access.run, access), MAX_LIST if full else 8)
         cut(out, "if", dict.fromkeys(clip(text) for _, _, text in access.when), 8)
@@ -425,7 +469,7 @@ class Answer:
             if known:
                 entry.update(type=known[0], declared=place(*known[1:]))
             if path not in self.index.fields:
-                entry["note"] = "Uses through pointers with no known object: on the heap or the stack, or not followed."
+                entry["note"] = "Uses of objects that are not globals: on the heap or the stack, or not followed."
             cut(entry, "printed_as", ({"key": key, "at": place(*at)} for key, at in
                                       self.names.labels.get(path, {}).items()), 5)
             inside = [other for other in self.index.fields if other.startswith((path + ".", path + "[*]."))]
@@ -435,45 +479,63 @@ class Answer:
             out["fields_total"] = len(found)
         rows, counts = self.uses(found)
         out["counts"] = counts
-        leaves = dict.fromkeys(bare(path).split(".")[-1] for path in found if "." in bare(path))
+        leaves = dict.fromkeys(leaf(path) for path in found if "." in bare(path))
         cut(out, "initializers", (place(*at) for name in leaves for at in self.index.unexplained(name)[1]))
         chosen = [group for group in rows if kinds == "all" or self.changing(group[0]) is (kinds == "changes")]
-        out["gaps"] = self.gaps(found)
-        if not chosen and kinds == "changes":
-            taken = [place(row.path, row.line) for path in found for row in self.index.rows.get(path, ())
-                     if row.kind in ("addr", "escape")]
-            if taken:
-                gap = {"why": "its address is taken here, and a change through that pointer may not have been followed"}
-                cut(gap, "at", dict.fromkeys(taken))
-                out["gaps"].append(gap)
+        out["gaps"] = self.gaps(found if chosen else [*found, *self.inside(found)])
+        taken = {place(row.path, row.line): None for path in found for row in self.index.rows.get(path, ())
+                 if self.escapes(row)}
+        if taken:
+            gap = {"why": "its address is taken here, and a use through that pointer may not have been followed"}
+            cut(gap, "at", taken)
+            out["gaps"].append(gap)
         return None, out, [(group, tuple(found)) for group in chosen]
+
+    def inside(self, found):
+        """The fields of a whole object. Nothing uses the object only if nothing uses them."""
+        paths = []
+        for path in found:
+            paths += [other for other in self.index.fields if other.startswith((path + ".", path + "[*]."))][:MAX_NAMES]
+        return paths[:MAX_NAMES]
+
+    def escapes(self, row):
+        """Whether the address of a field goes somewhere that is not followed."""
+        if row.kind == "addr":
+            return self.index.kept(row.function, row.access.chain, row.line)
+        return (self.index.effect(row) == "followed" and
+                self.index.keeps(row.access.callee, row.access.arg, row.path))
 
     def changing(self, row):
         return self.index.changes(row)
 
     def uses(self, found):
-        """Every use of these fields, or of a whole object around one, joined by place."""
+        """Every use of these fields, of what is inside them, or of a whole object around one, joined by place."""
         groups, counts = {}, Counter()
         for path in found:
-            rows = [(row, False) for row in self.index.rows.get(path, ())]
+            rows = [row for part in self.index.below(path) for row in self.index.rows[part]]
+            for other in self.index.overlaps(path):
+                # Another member of the same union. Writing it changes this one.
+                rows += [row for part in self.index.below(other) for row in self.index.rows[part] if self.changing(row)]
             above = path
             while True:
                 above = above[:-3] if above.endswith("[*]") else above.rpartition(".")[0]
                 if not above:
                     break
                 # Setting, clearing or copying a whole object also touches each field in it.
-                rows += [(row, True) for row in self.index.rows.get(above, ())
+                rows += [row for row in self.index.rows.get(above, ())
                          if self.index.changes(row) or row.kind == "read" or self.index.effect(row) == "reads"]
-            for row, _ in rows:
-                key = row.path, row.line, row.kind, row.expr, row.access.callee, row.access.arg, row.function.name
-                groups.setdefault(key, []).append(row)
+            for row in rows:
+                group = groups.setdefault(row.mark, [])
+                if row not in group:
+                    group.append(row)
         for rows in groups.values():
             rows.sort(key=lambda row: not row.sure)
             row = rows[0]
             counts["changes" if self.changing(row) else "reads"] += 1
             if doubtful(row):
                 counts["not_sure"] += 1
-        order = sorted(groups.values(), key=lambda rows: (not rows[0].sure, rows[0].path, rows[0].line))
+        order = sorted(groups.values(), key=lambda rows: (doubtful(rows[0]), rows[0].path, rows[0].line,
+                                                          rows[0].access.offset))
         return order, {key: counts[key] for key in ("changes", "reads", "not_sure")}
 
     def nothing(self, name):
@@ -482,24 +544,29 @@ class Answer:
             return "unknown", {"note": "This is a function. Ask again with function instead of name."}, []
         out = {"note": "No global, field or printed key has this name in the C code that was read."}
         cut(out, "similar", self.names.similar(name))
-        out["gaps"] = self.gaps([last])
+        out["gaps"] = self.gaps([last, f".{last}"])
         return "unknown", out, []
 
     def gaps(self, fields):
         """What was not read or not understood and could hold another use of these fields."""
         gaps = []
-        names = dict.fromkeys(bare(path).split(".")[-1].split(" ")[-1] for path in fields)
-        for name in names:
-            places, _ = self.index.unexplained(name)
+        names = {}
+        for name, member in dict.fromkeys((leaf(path), "." in bare(path)) for path in fields):
+            if not name or name in source_index.source_c.KEYWORDS:
+                continue
+            names[name] = None
+            places, _ = self.index.unexplained(name, member)
             if places:
-                gap = {"why": f"these lines use a field named {name}, but its owner is not known"}
+                gap = {"why": f"these lines use a field named {name}, but its owner is not known" if member else
+                       f"these lines mention {name}, but what they do with it was not understood"}
                 cut(gap, "at", (place(*where) for where in places))
                 gaps.append(gap)
+        for name in names:
             word = re.compile(rf"\b{re.escape(name)}\b")
             other = [place(path, number) for path, text in self.index.other.items() if name in text
                      for number, line in enumerate(text.split("\n"), 1) if word.search(line)]
             if other:
-                gap = {"why": f"C++ code is not traced, and it mentions {name}"}
+                gap = {"why": f"these files are not plain C, so they are not traced, and they mention {name}"}
                 cut(gap, "at", other)
                 gaps.append(gap)
             for path, facts in self.index.facts.items():
@@ -509,12 +576,18 @@ class Answer:
             if not module["searched"]:
                 gaps.append({"why": "this submodule could not be read" if module["reason"] == "unavailable"
                              else "this submodule is over the size limit", "at": [module["path"]]})
-        for path in self.index.unread:
-            if any(name in self.index.texts[path] for name in names):
-                gaps.append({"why": "this file is nested too deeply to read", "at": [path]})
+        gaps += self.unread(names)
+        if self.project.path is not None:
+            gaps.append({"why": "only this directory was read, so uses outside it are missing", "at": [self.project.path]})
         if self.index.truncated:
             gaps.append({"why": "the project has more fields than one trace can list"})
         return gaps
+
+    def unread(self, names):
+        found = [path for path in self.index.unread if any(name in self.index.texts[path] for name in names)]
+        gap = {"why": "these files could not be read in full, because their code is too deeply nested or too complex"}
+        cut(gap, "at", found)
+        return [gap] if found else []
 
     # -- calls
 
@@ -565,7 +638,7 @@ class Answer:
                     entry = {"function": call.name, "line": call.line}
                     if call.macro:
                         entry["macro"] = call.macro
-                    self.conditions(entry, reading, call.guards, 1)
+                    self.conditions(entry, reading, call.guards, call.when, 1)
                     calls.setdefault((call.name, call.line), entry)
         cut(out, "calls", calls.values(), MAX_NAMES)
         cut(out, "returns", self.returns(readings), MAX_LIST)
@@ -575,10 +648,17 @@ class Answer:
             gap = {"why": "these lines of the function were not understood"}
             cut(gap, "at", (place(first.path, line) for line in lines))
             out["gaps"].append(gap)
+        if self.index.hidden(key):
+            places = [*self.index.loose.get(wanted, ()),
+                      *(self.index.pointed_at.get(key, ()) if key not in self.index.indirect else ())]
+            gap = {"why": "these lines use the function in a way that was not followed, so callers may be missing"}
+            cut(gap, "at", dict.fromkeys(place(*where) for where in places))
+            out["gaps"].append(gap)
+        out["gaps"] += self.unread([wanted])
         rows = {}
         for row in self.index.by_function.get(key, ()):
-            rows.setdefault((row.line, row.kind, row.expr, row.access.callee, row.access.arg), []).append(row)
-        order = sorted(rows.values(), key=lambda group: group[0].line)
+            rows.setdefault(row.mark, []).append(row)
+        order = sorted(rows.values(), key=lambda group: (group[0].line, group[0].access.offset))
         return None, out, [(sorted(group, key=lambda row: not row.sure), ()) for group in order]
 
     def callers(self, key):
@@ -589,7 +669,7 @@ class Answer:
                 entry["function"] = caller.name
             if pointer:
                 entry["through_pointer"] = True
-            self.conditions(entry, caller, call.guards, 1)
+            self.conditions(entry, caller, call.guards, call.when, 1)
             found.append(entry)
         return found
 
@@ -621,24 +701,28 @@ class Answer:
             out["note"] = "This line is outside every function that was read."
         else:
             out["line"]["function"] = readings[0].name
+        if self.index._dead(path, self.project.when(path, line)):
+            out["gaps"].append({"why": "no build can turn this line on, by its #if lines", "at": [place(path, line)]})
+        out["gaps"] += self.unread([""]) if path in self.index.unread else []
         if any(line in reading.unread for reading in readings) or line in {at for at, _ in facts.unread}:
             out["gaps"].append({"why": "this line was not understood", "at": [place(path, line)]})
         rows = {}
-        for reading in [*readings, *[facts.outside] * (facts.outside is not None)]:
+        for reading in [*readings, *facts.outsides[:1]]:
             for row in self.index.by_function.get((reading.name, path), ()):
                 if row.line == line:
-                    key = row.kind, row.expr, row.access.callee, row.access.arg
-                    if row not in rows.setdefault(key, []):
-                        rows[key].append(row)
-        points = [self.point(row[0].function, row[0].access.guards, self.site(row, full=True)) for row in rows.values()]
+                    if row not in rows.setdefault(row.mark, []):
+                        rows[row.mark].append(row)
+        points = [self.point(row[0].function, row[0].access.guards, self.site(row, full=True), row[0].access.when,
+                             row[0].others) for row in rows.values()]
         seen = set()
         for reading in readings:
             for call in reading.calls:
-                if call.line == line and call.name and ("call", call.name) not in seen:
-                    seen.add(("call", call.name))
+                mark = "call", call.name, tuple(call.texts)
+                if call.line == line and call.name and mark not in seen:
+                    seen.add(mark)
                     entry = {"kind": "call", "function": call.name, "arguments": [clip(text) for text in call.texts]}
-                    points.append(self.point(reading, call.guards, entry))
-            for kind, text, at, reads in reading.guards:
+                    points.append(self.point(reading, call.guards, entry, call.when))
+            for kind, text, at, reads, _ in reading.guards:
                 if at == line and kind not in ("else", "early-exit", "label") and (kind, text) not in seen:
                     seen.add((kind, text))
                     entry = {"kind": "condition", "text": clip(text)}
@@ -651,7 +735,7 @@ class Answer:
                         seen.add(("set", name, text))
                         entry = {"kind": "sets a local", "name": name or "?", "value": clip(text)}
                         cut(entry, "reads", self.origins(reading, reads))
-                        points.append(self.point(reading, guards, entry))
+                        points.append(self.point(reading, guards, entry, self.project.when(path, line)))
         cut(out, "points", points)
         if readings and not points:
             out["note"] = "This line uses no field, call or condition that was understood."
@@ -659,15 +743,10 @@ class Answer:
             out["paths"] = self.routes([(readings[0].name, path)])
         return (None if points else "unknown"), out, []
 
-    def point(self, function, guards, entry):
+    def point(self, function, guards, entry, when, others=()):
         """Add every condition around a place, with where the values in each one come from."""
         entry.pop("when_total", None)
-        held = []
-        for number in reversed(guards):
-            guard = self.guard(function, number)
-            cut(guard, "reads", self.origins(function, function.guards[number][3]))
-            held.append(guard)
-        cut(entry, "when", held, MAX_NAMES)
+        cut(entry, "when", self.guards(function, guards, when, others, full=True), MAX_NAMES)
         return entry
 
     def origins(self, function, reads):
@@ -797,7 +876,8 @@ def trace_source(repo, commit, *, repository, name=None, function=None, at=None,
     except SourceError as exc:
         code = {"SEARCH_LIMIT": "TRACE_LIMIT", "SEARCH_TIMEOUT": "TRACE_LIMIT"}.get(str(exc), str(exc))
         return _error(code if code in MESSAGES else "SOURCE_READ_FAILED")
-    except (OSError, ValueError, RecursionError, MemoryError):
+    except Exception:
+        # The text of an unexpected failure can hold local paths, so it stays out of the answer.
         return _error("SOURCE_READ_FAILED")
 
 

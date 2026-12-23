@@ -1,6 +1,7 @@
 """Join what each C file says into one picture of a project: fields, pointers, calls and conditions."""
 
 import ast
+import bisect
 import json
 import posixpath
 import re
@@ -12,13 +13,14 @@ from commands import source_c
 
 C_FILES = (".c", ".h")
 TEXTUAL = (".def", ".inc", ".tbl", ".x")
-OTHER_C = (".cc", ".cpp", ".cxx", ".c++", ".C", ".hh", ".hpp", ".hxx", ".h++", ".ipp", ".inl", ".m", ".mm")
+OTHER_C = (".c.in", ".h.in", ".y", ".yy", ".l", ".ll", ".rl", ".cu", ".H", ".cc", ".cpp", ".cxx", ".c++", ".C", ".hh", ".hpp", ".hxx", ".h++", ".ipp", ".inl", ".m", ".mm")
 CHANGES = frozenset(("write", "rmw"))
 CLEARS = frozenset("memset bzero explicit_bzero __builtin_memset".split())
 COPIES = frozenset("memcpy memmove strcpy strncpy strlcpy strcat strncat strlcat sprintf snprintf vsnprintf "
                    "__builtin_memcpy __builtin_memmove".split())
 READERS = frozenset("printf fprintf dprintf syslog puts fputs strlen strcmp strncmp strcasecmp strncasecmp memcmp "
-                    "write send sendto fwrite strchr strrchr strstr strtol strtoul strtoull atoi free".split())
+                    "write send sendto fwrite strchr strrchr strstr atoi free".split())
+PARSERS = frozenset("strtol strtoul strtoll strtoull strtod strtof strtold strtoimax strtoumax".split())
 MAX_FIELDS = 400_000
 MAX_NEST = 10
 MAX_FOLLOW = 60
@@ -37,12 +39,15 @@ class Global:
 class Row:
     """One resolved use of one field."""
 
-    __slots__ = ("field", "kind", "method", "sure", "why", "index", "access", "function", "path", "expr", "built")
+    __slots__ = ("field", "kind", "method", "sure", "why", "index", "access", "function", "path", "expr", "built",
+                 "mark", "others")
 
     def __init__(self, field, kind, method, sure, why, index, access, function, expr):
         self.field, self.kind, self.method, self.sure, self.why = field, kind, method, sure, why
         self.index, self.access, self.function, self.expr = index, access, function, expr
         self.path, self.built = function.path, None
+        self.mark = None        # tells one use from another, whatever field it can mean
+        self.others = []        # (access, function) of the same use, read with other #if branches on
 
     @property
     def line(self):
@@ -50,13 +55,22 @@ class Row:
 
 
 class Spot:
-    """Where a chain leads so far: the objects it can be, and the type there."""
+    """Where a chain leads so far: the objects it can be, and the type there.
 
-    __slots__ = ("places", "type", "file", "method", "sure", "why", "owner", "index", "source")
+    `sure` means that it is each of these places. `full` means that it can be no other place.
+    """
 
-    def __init__(self, places, type_, file, method="direct", sure=True, why=None, owner=None, index=None, source=None):
+    __slots__ = ("places", "type", "file", "method", "sure", "why", "owner", "index", "source", "full")
+
+    def __init__(self, places, type_, file, method="direct", sure=True, why=None, owner=None, index=None, source=None,
+                 full=None):
         self.places, self.type, self.file, self.method = places, type_, file, method
         self.sure, self.why, self.owner, self.index, self.source = sure, why, owner, index, source
+        self.full = sure if full is None else full
+
+    def at(self, places, type_, file, owner=None, index=None, source=None):
+        """The same certainty at another place."""
+        return Spot(places, type_, file, self.method, self.sure, self.why, owner, index, source, self.full)
 
 
 class Index:
@@ -76,7 +90,11 @@ class Index:
         self.sources, self.unread = {}, []
         for path, text in self.texts.items():
             if path.endswith(C_FILES + TEXTUAL):
-                self.sources[path] = source_c.Source(path, text)
+                try:
+                    self.sources[path] = source_c.Source(path, text)
+                except Exception:       # whatever is wrong with one file, the others still count
+                    self.sources[path] = source_c.Source(path, "")
+                    self.unread.append(path)
                 yield
         self.includes = source_c.Includes(set(self.sources))
         self.missing, self.system = {}, set()
@@ -89,9 +107,11 @@ class Index:
                 try:
                     self.facts[path] = source_c.read(source, self._macro_lookup(path), self._resolver, typedefs,
                                                      self.build.truths(self, path) if self.build else None)
-                except RecursionError:
-                    # One file with absurd nesting must not take the answer about all others away.
+                except Exception:
+                    # One absurd file must not take the answer about all others away.
                     self.facts[path] = source_c.Facts(path)
+                    self.unread.append(path)
+                if self.facts[path].over and path not in self.unread:
                     self.unread.append(path)
                 yield
         self._names()
@@ -99,7 +119,10 @@ class Index:
         yield
         self._callers()
         yield
+        self._conversions()
+        yield
         yield from self._rows()
+        yield from self._mentions()
 
     # -- files and macros
 
@@ -112,12 +135,16 @@ class Index:
 
     def _closures(self):
         direct = {}
+        self.wide = {}          # path -> files it would include without the build's folders
         for path, source in self.sources.items():
             found = direct[path] = []
             for name, quoted, line, when in source.includes:
                 target = self.includes.resolve(path, name, self._folders(path))
                 if target:
                     found.append(target)
+                    other = self.includes.resolve(path, name) if self.build else target
+                    if other and other != target:
+                        self.wide.setdefault(path, set()).add(other)
                 elif quoted:
                     self.missing.setdefault(path, []).append((name, line, when))
                 else:
@@ -143,6 +170,10 @@ class Index:
 
     def _macro_lookup(self, path):
         closure, known = self.closure[path], {}
+        # A build says which of two headers it takes. The macros of the other one are still read.
+        extra = {other for one in closure for other in self.wide.get(one, ())}
+        if extra:
+            closure = closure.union(*(self.closure[other] for other in extra))
 
         def lookup(name, member=False):
             if member and not any(macro.path in closure for macro in self.macros.get(name, ())):
@@ -170,6 +201,8 @@ class Index:
     def _names(self):
         self.structs, self.typedefs, self.functions, self.prototypes = {}, {}, {}, {}
         self.enums, self.chosen = {}, {}
+        self.named = {}         # name -> {(path, line) that declares something with this name}
+        self.expanded, self.inlined, self.unexpanded = set(), {}, []
         shared, private = {}, {}
         for path, facts in self.facts.items():
             for name, struct in facts.structs.items():
@@ -179,6 +212,12 @@ class Index:
                 if type_[0][0] == "struct" and type_[0][1][0] == "@" and not type_[1] and type_[0][1] in facts.structs:
                     facts.structs[type_[0][1]].setdefault("alias", name)
             self.enums.update(facts.enums)
+            for name, line in facts.named:
+                self.named.setdefault(name, set()).add((path, line))
+            self.expanded |= facts.used
+            for file, line in facts.inlined:
+                self.inlined.setdefault(file, set()).add((path, line))
+            self.unexpanded += [(path, line, name) for line, name in facts.unexpanded]
             for name, (type_, line, _) in facts.prototypes.items():
                 self.prototypes.setdefault(name, []).append({"path": path, "type": type_, "line": line})
             for function in facts.functions:
@@ -311,7 +350,7 @@ class Index:
                 for name, type_, parameter, line in function.variables:
                     struct = self._element(type_, function.path) if "*" not in type_[1] else None
                     if struct:
-                        self.elsewhere.setdefault(id(struct), f"a local at {function.path}:{line}")
+                        self._other_home(struct, f"a local at {function.path}:{line}")
                 for call in function.calls:
                     if call.name and "alloc" in call.name.lower():
                         self._allocated(function, call)
@@ -333,7 +372,61 @@ class Index:
                 else:
                     struct = self.struct(found[2], function.path) or self.whole((("name", found[2]), ()), function.path)
                 if struct:
-                    self.elsewhere.setdefault(id(struct), f"allocated at {function.path}:{call.line}")
+                    self._other_home(struct, f"allocated at {function.path}:{call.line}")
+
+    def _other_home(self, struct, why, depth=0):
+        """Note that a struct, and every struct inside it, is not only in globals."""
+        if id(struct) in self.elsewhere or depth > MAX_NEST:
+            return
+        self.elsewhere[id(struct)] = why
+        for type_, _, _ in struct["fields"].values():
+            inner = self._element(type_, struct["path"])
+            if inner:
+                self._other_home(inner, why, depth + 1)
+
+    def _conversions(self):
+        """Find pointers to a struct that are made from something else, such as a packet or a pool."""
+        def target(type_, path):
+            type_, path = self.plain(type_, path)
+            return self._element((type_[0], type_[1][1:]), path) if type_[1][:1] == ("*",) else None
+
+        def compare(struct, function, value, line):
+            if struct is None or id(struct) in self.elsewhere:
+                return
+            if value is not None:
+                spot = self.follow(function, value[1], MAX_FOLLOW)
+                if spot:
+                    type_ = spot.type if value[0] == "=" else (spot.type[0], ("*",) + spot.type[1])
+                    type_, file = self.plain(type_, spot.file)
+                    if type_[1][:1] and (type_[1][0] == "*" or type_[1][0][0] == "["):
+                        if self._element((type_[0], type_[1][1:]), file) is struct:
+                            return
+            self._other_home(struct, f"set from something else at {function.path}:{line}")
+
+        for function in self.everything():
+            for type_, value, line in function.casts:
+                compare(target(type_, function.path), function, value, line)
+            for index, entries in function.assigns.items():
+                struct = target(function.variables[index][1], function.path)
+                for values, _, line, _, _ in entries if struct else ():
+                    for value in values:
+                        compare(struct, function, value, line)
+            for chain, values, line in function.stores:
+                spot = self.follow(function, chain, MAX_FOLLOW)
+                struct = target(spot.type, spot.file) if spot else None
+                for value in values if struct else ():
+                    compare(struct, function, value, line)
+            for values, _, line, _ in function.returns:
+                struct = target(function.type, function.path) if function.type else None
+                for value in values if struct else ():
+                    compare(struct, function, value, line)
+            for call in function.calls:
+                for callee in self.callee(call.name, function.path)[:1] if call.name else ():
+                    for index, values in enumerate(call.args[:callee.params]):
+                        struct = target(callee.variables[index][1], callee.path)
+                        for value in values if struct else ():
+                            compare(struct, function, value, call.line)
+        self.memo = {}          # what was worked out before did not know this
 
     def _expand(self, item, path, type_, file, at, line, depth):
         if len(self.fields) > MAX_FIELDS or depth > MAX_NEST:
@@ -398,10 +491,10 @@ class Index:
         if kind == "as":
             # A cast. Keep what is known about the target if the types agree.
             source = spot.source if spot.source and spot.source[0] != "cast" else ("cast",)
-            return Spot(spot.places, step[1], spot.file, spot.method, spot.sure, spot.why, None, spot.index, source)
+            return spot.at(spot.places, step[1], spot.file, None, spot.index, source)
         if kind == "&":
-            return Spot(spot.places, (spot.type[0], ("*",) + spot.type[1]), spot.file, spot.method, spot.sure, spot.why,
-                        spot.owner, spot.index, ("address", spot))
+            return spot.at(spot.places, (spot.type[0], ("*",) + spot.type[1]), spot.file, spot.owner, spot.index,
+                           ("address", spot))
         if kind == "()":
             # A call through a pointer. Only the type of its result is known.
             type_, file = self.plain(spot.type, spot.file)
@@ -430,7 +523,7 @@ class Index:
             return None
         places = [place if place is ELSEWHERE else (place[0], place[1] + "[*]") for place in spot.places]
         owner = spot.owner and (spot.owner[0], spot.owner[1] + "[*]")
-        return Spot(places, (type_[0], type_[1][1:]), file, spot.method, spot.sure, spot.why, owner, index)
+        return spot.at(places, (type_[0], type_[1][1:]), file, owner, index)
 
     def _field(self, spot, name):
         struct = self.whole(spot.type, spot.file)
@@ -439,8 +532,7 @@ class Index:
             return None
         places = [place if place is ELSEWHERE else (place[0], f"{place[1]}.{name}") for place in spot.places]
         owner = spot.owner or (struct, "")
-        return Spot(places, found[0], found[1], spot.method, spot.sure, spot.why, (owner[0], f"{owner[1]}.{name}"),
-                    spot.index)
+        return spot.at(places, found[0], found[1], (owner[0], f"{owner[1]}.{name}"), spot.index)
 
     def _deref(self, spot, depth):
         """Follow one pointer to what it can point at."""
@@ -458,25 +550,25 @@ class Index:
         homes = self.homes.get(id(struct), []) if struct else []
         doubt = self.elsewhere.get(id(struct)) if struct else None
 
-        def made(places, method, sure=True, why=None):
-            return Spot(places, target, file, method, sure, why, (struct, "") if struct else None)
+        def made(places, method, sure=True, why=None, full=None):
+            return Spot(places, target, file, method, sure, why, (struct, "") if struct else None, full=full)
 
-        known = whole = None
+        known, full = [], False
         kind = source[0] if source else None
-        if kind == "local" and source[1].variables[source[2]][2] is not None and len(homes) == 1 and not doubt:
+        parameter = kind == "local" and source[1].variables[source[2]][2] is not None
+        if parameter and len(homes) == 1 and not doubt and not source[1].assigns.get(source[2]):
             # A parameter whose type has one global. Looking at each caller would not say more.
-            if not source[1].assigns.get(source[2]):
-                return made(homes, "type")
+            return made(homes, "type")
         if kind in ("local", "global", "call"):
-            known, whole = self._pointees(source, depth)
-            if known and whole:
-                parameter = kind == "local" and source[1].variables[source[2]][2] is not None
-                return made(known, "join" if parameter or kind == "call" else "alias" if kind == "local" else "global-alias")
-        known = [place for place in known or () if place is not ELSEWHERE]
+            known, full, certain = self._pointees(source, depth)
+            if known and full:
+                method = "join" if parameter or kind == "call" else "alias" if kind == "local" else "global-alias"
+                return made(known, method, certain, None if certain else "this pointer is also set to something else", True)
+        known = [place for place in known if place is not ELSEWHERE]
         if len(homes) == 1 and not doubt:
             return made(homes, "type")
-        if known and set(map(place_key, known)) == set(map(place_key, homes)):
-            return made(known, "join")
+        if known and not doubt and set(map(place_key, known)) == set(map(place_key, homes)):
+            return made(known, "join", parameter, None if parameter else "this pointer is also set to something else", True)
         if homes:
             why = f"{len(homes)} globals have this type" if len(homes) > 1 else "one global has this type"
             if doubt:
@@ -484,27 +576,29 @@ class Index:
             # Call sites that name an object are certain. The rest of the list stays open.
             return made(homes, "type", False, why)
         if known:
-            return made(known, "join", False, "some callers pass something else")
+            return made(known, "join", False, "some callers pass something else" if parameter else
+                        "this pointer is also set to something that is not known")
         return made([ELSEWHERE], "type", False, "no global has this type" if struct else "unknown target")
 
     def _pointees(self, source, depth):
-        """What a variable or a call's result points at, worked out once for each."""
+        """What a variable or a call's result points at, worked out once for each.
+
+        Return (places, whether these are all, whether it is certainly each of them for some caller).
+        """
         key = source[0], *(id(part) if type(part) not in (int, str) else part for part in source[1:2]), *source[2:]
         if source[0] == "call":
             key = "call", source[1][0].name if source[1] else None, source[1][0].path if source[1] else None
         if key in self.memo:
             return self.memo[key]
         if depth >= MAX_FOLLOW:
-            return [], False
+            return [], False, False
         # Reached again while working it out: a cycle. Say "not sure" there, never more.
-        self.memo[key] = [], False
+        self.memo[key] = [], False, False
         if source[0] == "global":
             found = self._targets_of_global(source[1], depth)
         elif source[0] == "call":
-            found = [], bool(source[1])
-            for function in source[1]:
-                places, every = self._targets(function, [v for entry in function.returns for v in entry[0]], depth)
-                found = found[0] + [place for place in places if place not in found[0]], found[1] and every
+            found = self._joined([(function, [value for entry in function.returns for value in entry[0]])
+                                  for function in source[1]], depth)
         else:
             function, index = source[1], source[2]
             parameter = function.variables[index][2]
@@ -512,15 +606,15 @@ class Index:
             if parameter is None:
                 found = self._targets(function, values, depth)
             elif values:
-                found = [], False
+                found = [], False, False
             else:
                 found = self._passed(function, parameter, depth)
         self.memo[key] = found
         return found
 
     def _targets(self, function, values, depth):
-        """Resolve pointer values. Return (places, whether every value was understood)."""
-        places, every = [], bool(values)
+        """Resolve the values a pointer is set to. Return the same as `_pointees`."""
+        places, every, sure = [], bool(values), True
         for value in values:
             spot = value and self.follow(function, value[1], depth + 1)
             if spot and value[0] == "=":
@@ -529,47 +623,53 @@ class Index:
                     spot = self._element_of(spot, None)
                 else:
                     spot = self._deref(spot, depth + 1)
-            if not spot or not spot.sure:
+            if not spot or not (spot.sure or spot.full):
                 every = False
                 continue
+            sure = sure and spot.sure
             for place in spot.places:
                 if place not in places:
                     places.append(place)
-        return places, every
+        return places, every, sure and (len(values) == 1 or len(places) == 1)
 
-    def _targets_of_global(self, item, depth):
-        """What a file-scope pointer is ever set to, by its initializer and every assignment."""
-        places, every, some = [], True, False
-        holder = source_c.Function(None, item.path, item.line)
-        groups = [(holder, item.values)] if item.values else []
-        groups += self.stores.get(item.shown, [])
+    def _joined(self, groups, depth):
+        """The same for values from several functions, which one pointer can have in turn."""
+        places, every, sure, some = [], True, True, 0
         for function, values in groups:
             if not values:
                 continue
-            some = True
-            found, whole = self._targets(function, values, depth)
+            some += 1
+            found, whole, certain = self._targets(function, values, depth)
             places += [place for place in found if place not in places]
-            every = every and whole
-        return places, every and some
+            every, sure = every and whole, sure and certain
+        return places, every and some > 0, sure and (some == 1 or len(places) == 1)
+
+    def _targets_of_global(self, item, depth):
+        """What a file-scope pointer is ever set to, by its initializer and every assignment."""
+        holder = source_c.Function(None, item.path, item.line)
+        places, every, sure = self._joined([(holder, item.values), *self.stores.get(item.shown, [])], depth)
+        # Code that has the pointer's own address can set it to anything.
+        return places, every and item.shown not in self.taken, sure
 
     def _passed(self, function, parameter, depth):
-        """What callers pass for one parameter."""
-        places, every, some = [], True, False
+        """What callers pass for one parameter. Each caller's object is a certain target."""
+        places, every, sure, some = [], True, True, False
         for caller, call in self.callers.get((function.name, function.path), ()):
             some = True
             if parameter >= len(call.args):
                 every = False
                 continue
-            found, whole = self._targets(caller, call.args[parameter], depth)
-            if not call.args[parameter]:
+            values = call.args[parameter]
+            if not values:
                 continue
-            if call.args[parameter] == ((("=", (("local", self._own(function, parameter)), ()))),) and caller is function:
+            if values == ((("=", (("local", self._own(function, parameter)), ()))),) and caller is function:
                 continue        # recursion passes the same pointer on
+            found, whole, certain = self._targets(caller, values, depth)
             places += [place for place in found if place not in places]
-            every = every and whole
+            every, sure = every and whole, sure and certain
         if (function.name, function.path) in self.pointed_at:
             every = False
-        return places, every and some
+        return places, every and some, sure
 
     @staticmethod
     def _own(function, parameter):
@@ -581,11 +681,12 @@ class Index:
         """Every function reading, and each file's initializers as a function with no name."""
         for facts in self.facts.values():
             yield from facts.functions
-            if facts.outside:
-                yield facts.outside
+            yield from facts.outsides
 
     def _callers(self):
         self.callers, self.stores, self.pointed_at = {}, {}, {}
+        self.taken = set()      # globals whose own address is used
+        self.valued = {}        # function name -> {(path, line) that uses its address}
         slots, indirect = {}, []
         for function in self.everything():
             for call in function.calls:
@@ -597,6 +698,15 @@ class Index:
                         indirect.append((function, call, (("global", call.name), ())))
                 elif call.chain:
                     indirect.append((function, call, call.chain))
+            for access in function.accesses:
+                if access.kind in ("addr", "escape", "other") and access.chain[0][0] == "global" and not access.chain[1]:
+                    item = self.variable(access.chain[0][1], function.path)
+                    if item:
+                        self.taken.add(item.shown)
+            for entries in function.assigns.values():
+                for values, _, line, _, _ in entries:
+                    for name, _ in self._named(function, values):
+                        self.valued.setdefault(name, set()).add((function.path, line))
             for chain, values, line in function.stores:
                 if chain[0][0] == "global" and not chain[1]:
                     item = self.variable(chain[0][1], function.path)
@@ -708,6 +818,7 @@ class Index:
         while queue and len(chains) < limit:
             chain = queue.pop(0)
             top = chain[0][0]
+            complete = complete and not self.hidden(top)
             used += 1
             if used > budget:
                 return chains, False
@@ -735,6 +846,10 @@ class Index:
                 queue.append(((upper, None, None), (top, f"{caller.path}:{call.line}", pointer), *chain[1:]))
         return chains, complete and not queue
 
+    def hidden(self, key):
+        """Whether something may call this function where no call was found."""
+        return key[0] in self.loose or key in self.pointed_at and key not in self.indirect
+
     # -- rows
 
     def _rows(self):
@@ -742,9 +857,11 @@ class Index:
         self.typed = {}         # field path of a struct type -> (type text, declared path, declared line)
         self.keys = {}          # printed name -> {field path: (path, line)}
         self.by_function = {}
-        self.runs, self.marks = {}, set()
+        self.runs, self.marks = {}, {}
+        self.tags = {}          # name of a struct type -> the struct
         self.seen = {}          # field name -> {(path, line): {reading of the function: every use explained}}
         for function in self.everything():
+            self.counted = Counter()
             for access in function.accesses:
                 self._row(function, access)
             for key, chain, line, when in function.keys:
@@ -775,24 +892,32 @@ class Index:
         method = spot.method
         if method == "direct" and access.macro and not access.macro.startswith("#include"):
             method = "macro"
+        mark = (function.path, access.offset, kind, expr, access.callee, access.arg, function.name, access.op,
+                access.step, access.value)
+        self.counted[mark] += 1
+        mark = *mark, self.counted[mark]
         for place in spot.places:
             if place is ELSEWHERE:
-                if spot.owner and spot.owner[1] and not spot.sure:
+                if spot.owner and spot.owner[1]:
                     struct, inner = spot.owner
-                    row = Row(f"{tag(struct)}{inner}", kind, method, False, spot.why, spot.index, access, function, expr)
+                    self.tags.setdefault(tag(struct), struct)
+                    row = Row(f"{tag(struct)}{inner}", kind, method, spot.sure, spot.why, spot.index, access, function,
+                              expr)
                     if row.field not in self.typed:
                         found = self.member(struct, inner[1:])
                         self.typed[row.field] = spell(spot.type), struct["path"], found[2] if found else struct["line"]
-                    self._keep(row)
+                    self._keep(row, mark)
                 continue
             row = Row(place[0].shown + place[1], kind, method, spot.sure, spot.why, spot.index, access, function, expr)
-            self._keep(row)
+            self._keep(row, mark)
 
-    def _keep(self, row):
-        mark = (row.field, row.path, row.line, row.kind, row.expr, row.access.callee, row.access.arg, row.function.name)
-        if mark in self.marks:
+    def _keep(self, row, mark):
+        known = self.marks.setdefault((row.field, mark), row)
+        if known is not row:
+            if row.function is not known.function:
+                known.others.append((row.access, row.function))
             return
-        self.marks.add(mark)
+        row.mark = mark
         if self.build:
             row.built = self.build.state(self, row.path, row.access.when)
         self.rows.setdefault(row.field, []).append(row)
@@ -822,7 +947,9 @@ class Index:
             return "clears"
         if name in COPIES:
             return "overwrites" if arg == 0 else "reads"
-        if name in READERS:
+        if name in PARSERS and arg == 1:
+            return "overwrites"
+        if name in READERS or name in PARSERS:
             return "reads"
         if name and self.callee(name, row.path):
             return "followed"
@@ -831,29 +958,243 @@ class Index:
     def changes(self, row):
         return row.kind in CHANGES or row.kind == "other" or self.effect(row) in ("clears", "overwrites", "may change")
 
-    def unexplained(self, name):
-        """Lines of code that spell a field's name but that no resolved use accounts for.
+    def below(self, path):
+        """The path of a field and those of everything inside it that has a use."""
+        found = [path] if path in self.rows else []
+        for prefix in (path + ".", path + "["):
+            start = bisect.bisect_left(self.order, prefix)
+            while start < len(self.order) and self.order[start].startswith(prefix):
+                found.append(self.order[start])
+                start += 1
+        return found
 
-        Return those that use the field, and those that only give it a first value by name.
+    # -- unions
+
+    def overlaps(self, path):
+        """Other members of a union that share memory with this field or with an object around it."""
+        parts = path.split(".")
+        for size in range(1, len(parts) + 1):
+            head = ".".join(parts[:size])
+            item, struct = self.globals.get(head.replace("[*]", "")), self.tags.get(head)
+            if item or struct:
+                break
+        else:
+            return []
+        struct = struct or self._element(item.type, item.path)
+        found = []
+        for part in parts[size:]:
+            name = part.replace("[*]", "")
+            if not struct:
+                break
+            found += [f"{head}.{other}" for other in self._arms(struct, name)]
+            field = self.member(struct, name)
+            struct = self._element(field[0], field[1]) if field else None
+            head += "." + part
+        return found
+
+    def _arms(self, struct, name, depth=0):
+        """The names in a union that lie over this one. Those in one struct inside it lie side by side."""
+        arms = []
+        for key, value in struct["fields"].items():
+            inner = self.whole(value[0], struct["path"]) if key[0] == "@" and depth < MAX_NEST else None
+            arms.append((inner, self._flat(inner, depth) if inner else [key]))
+        mine = next((arm for arm in arms if name in arm[1]), None)
+        if mine is None:
+            return []
+        found = [other for arm in arms if arm is not mine for other in arm[1]] if struct["kind"] == "union" else []
+        return found + (self._arms(mine[0], name, depth + 1) if mine[0] else [])
+
+    def _flat(self, struct, depth):
+        found = []
+        for key, value in struct["fields"].items():
+            inner = self.whole(value[0], struct["path"]) if key[0] == "@" and depth < MAX_NEST else None
+            found += self._flat(inner, depth + 1) if inner else [] if key[0] == "@" else [key]
+        return found
+
+    # -- an address that is kept
+
+    def kept(self, function, chain, line):
+        """Whether an address taken here may live on where its uses are not followed."""
+        for index, entries in function.assigns.items():
+            if any(at == line and any(value and value[1] == chain for value in values) for values, _, at, _, _ in entries):
+                return self._passes_on(function, index, 0)
+        return True
+
+    def _passes_on(self, function, index, depth):
+        """Whether a local pointer is stored, returned or given to code that may keep it."""
+        key = id(function), index
+        if key in self.keepers:
+            return self.keepers[key]
+        if depth > MAX_NEST:
+            return True
+        self.keepers[key] = False       # reached again through a cycle: nothing new
+        mine = ("local", index)
+
+        def uses(values):
+            return any(value and value[1][0] == mine for value in values)
+
+        found = (any(uses(values) for _, values, _ in function.stores)
+                 or any(uses(values) for values, _, _, _ in function.returns)
+                 or any(access.kind in ("addr", "escape", "other") and access.chain == (mine, ())
+                        for access in function.accesses)
+                 or any(uses(values) and self._passes_on(function, other, depth + 1)
+                        for other, entries in function.assigns.items() if other != index for values, *_ in entries)
+                 or any(uses(values) and self.keeps(call.name, number, function.path, depth + 1)
+                        for call in function.calls for number, values in enumerate(call.args)))
+        self.keepers[key] = found
+        return found
+
+    def keeps(self, name, argument, path, depth=0):
+        """Whether a function may keep the pointer it gets as one argument."""
+        if name in CLEARS or name in COPIES or name in READERS or name in PARSERS:
+            return False
+        found = self.callee(name, path) if name else ()
+        if not found:
+            return True
+        return any(argument >= function.params or self._passes_on(function, self._own(function, argument), depth)
+                   for function in found)
+
+    # -- names that no answer accounts for
+
+    def _mentions(self):
+        """Prepare what `unexplained` needs, and find mentions of functions that are not understood."""
+        self.order = sorted(self.rows)
+        self.keepers, self.reached = {}, {}
+        self.bodies, self.loose = {}, {}
+        for macros in self.macros.values():
+            for macro in macros:
+                for word in {token[0] for token in macro.body}:
+                    self.bodies.setdefault(word, []).append(macro)
+        self.live = set()       # every word that code uses, macros that it expands included
+        used = {}               # function name -> places that are understood
+        for function in self.everything():
+            for call in function.calls:
+                if call.name in self.functions:
+                    used.setdefault(call.name, set()).update((function.path, line) for line in range(call.line, call.last + 1))
+            for access in function.accesses:
+                root = access.chain[0]
+                name = function.variables[root[1]][0] if root[0] == "local" else root[1]
+                if type(name) is str and name in self.functions and access.kind != "other":
+                    used.setdefault(name, set()).update((function.path, line)
+                                                        for line in range(access.line, access.last + 1))
+        for name, places in self.valued.items():
+            used.setdefault(name, set()).update(places)
+        for (name, _), places in self.pointed_at.items():
+            used.setdefault(name, set()).update(places)
+        yield
+        for path, source in self.sources.items():
+            for kind, tokens, when, _ in source.items:
+                if kind != "text" or self._dead(path, when):
+                    continue
+                self.live.update(token[0] for token in tokens)
+                for index, token in enumerate(tokens):
+                    name = token[0]
+                    if name in self.functions and (index == 0 or tokens[index - 1][0] not in (".", "->", "struct", "goto")):
+                        if not self._understood(name, path, token[1], used.get(name, ())):
+                            self.loose.setdefault(name, []).append((path, token[1]))
+            yield
+        queue = list(self.live)
+        while queue:
+            for macro in self.macros.get(queue.pop(), ()):
+                new = {token[0] for token in macro.body} - self.live
+                self.live |= new
+                queue += new
+        for name in self.functions:
+            places = self._in_macros(name, lambda before: before not in (".", "->"))
+            if places:
+                self.loose.setdefault(name, []).extend(places)
+
+    def _dead(self, path, when):
+        """Whether no build can turn this code on, such as #if 0."""
+        if not when:
+            return False
+        if path in self.facts:
+            return when in self.facts[path].dead
+        return source_c.reach(when, {}) is None
+
+    def _understood(self, name, path, line, known):
+        """Whether a line that spells a name is accounted for: resolved, a declaration, or dropped by a macro."""
+        facts = self.facts.get(path)
+        if facts is not None and line in facts.stuck:
+            return False
+        if (path, line) in known or (path, line) in self.named.get(name, ()):
+            return True
+        if any(place in known for place in self.inlined.get(path, ())):
+            return True         # a file read in place has the line of its #include
+        return facts is not None and line in facts.replaced and not any(a <= line <= b for a, b in facts.lost)
+
+    def _in_macros(self, name, fits):
+        """Definitions that spell a name but were never expanded, and uses of macros that could not be."""
+        found = {}
+        for macro in self.bodies.get(name, ()):
+            words = [token[0] for token in macro.body]
+            if name in (macro.params or ()) or macro.name == name:
+                continue
+            if not any(word == name and fits(words[at - 1] if at else "") for at, word in enumerate(words)):
+                continue
+            if id(macro) not in self.expanded and macro.name in self.live and not (
+                    macro.when and source_c.reach(macro.when, {}) is None):
+                found[macro.path, macro.line] = None
+        if self.unexpanded and name in self.bodies:
+            if name not in self.reached:
+                # Every macro that spells the name, itself or through another one.
+                reach, queue = set(), [name]
+                while queue:
+                    for macro in self.bodies.get(queue.pop(), ()):
+                        if macro.name not in reach:
+                            reach.add(macro.name)
+                            queue.append(macro.name)
+                self.reached[name] = reach
+            for path, line, macro in self.unexpanded:
+                if macro in self.reached[name]:
+                    found[path, line] = None
+        return list(found)
+
+    def unexplained(self, name, member=True):
+        """Lines of code that spell a name but that no resolved use accounts for.
+
+        `member` asks for a field. Otherwise it is a variable. Return the lines that use the
+        name, and those that only give a field its first value by name.
         """
-        known = {place for place, uses in self.seen.get(name, {}).items() if any(uses.values())}
         found, first = {}, {}
+        if not member and name in self.typedefs:
+            return [], []
+        known = {place for place, uses in self.seen.get(name, {}).items() if any(uses.values())}
         for path, source in self.sources.items():
             if name not in source.text:
                 continue
-            lines = {struct["fields"][name][1] for structs in self.structs.values() for struct in structs
-                     if struct["path"] == path and name in struct["fields"]}
             for kind, tokens, when, _ in source.items:
-                if kind != "text" or when and source_c.reach(when, {}) is None:
-                    continue        # never compiled, such as #if 0
+                if kind != "text" or self._dead(path, when):
+                    continue
                 for index, token in enumerate(tokens):
-                    if token[0] != name or not index or token[1] in lines or (path, token[1]) in known:
+                    if token[0] != name:
                         continue
-                    before = tokens[index - 1][0]
-                    if before == "." and tokens[max(0, index - 2)][0] in "{,]":
-                        first[path, token[1]] = None
-                    elif before in (".", "->") and not measured(tokens, index):
+                    before = tokens[index - 1][0] if index else ""
+                    after = tokens[index + 1][0] if index + 1 < len(tokens) else ""
+                    if member and before == "." and tokens[max(0, index - 2)][0] in "{,]":
+                        if (path, token[1]) not in known:
+                            first[path, token[1]] = None
+                        continue
+                    if (before in (".", "->")) is not member or before in ("goto", "struct", "union", "enum"):
+                        continue
+                    if not member and after == ":" and before in (";", "{", "}", ","):
+                        continue
+                    if not self._understood(name, path, token[1], known) and not measured(tokens, index):
                         found[path, token[1]] = None
+        if found and not member:
+            # A local variable or a function of the same name explains a line too.
+            for path in {path for path, _ in found}:
+                for function in self.facts[path].functions if path in self.facts else ():
+                    own = {number for number, variable in enumerate(function.variables) if variable[0] == name}
+                    for access in function.accesses if own else ():
+                        if access.chain[0][0] == "local" and access.chain[0][1] in own:
+                            for line in range(access.line, access.last + 1):
+                                found.pop((path, line), None)
+                    for call in function.calls:
+                        if call.name == name:
+                            for line in range(call.line, call.last + 1):
+                                found.pop((path, line), None)
+        found.update(dict.fromkeys(self._in_macros(name, lambda before: (before in (".", "->")) is member)))
         return list(found), list(first)
 
 
@@ -938,6 +1279,7 @@ class Build:
             words = list(map(str, words)) if type(words) is list else shlex.split(str(entry.get("command", "")))
             self.units.setdefault(path, []).append(self._flags(words, folder, root))
         self.known, self.names, self.gaps, self.opened = {}, {}, {}, {}
+        self.inside = None      # files that other files include
         self.families = None
         self.guess = False      # take a name that nothing defines as undefined, to choose what to read first
 
@@ -948,10 +1290,12 @@ class Build:
 
     @staticmethod
     def _flags(words, folder, root):
-        defines, undefined, folders = {}, set(), []
+        defines, undefined, folders, closed = {}, set(), [], True
         index = 0
         while index < len(words):
             word = words[index]
+            if word[:1] == "@" or word.startswith(("-include", "-imacros", "--include", "--imacros")):
+                closed = False      # more definitions come from a file that is not read
             for flag in ("-D", "-U", "-iquote", "-isystem", "-I"):
                 if word.startswith(flag):
                     value = word[len(flag):]
@@ -971,7 +1315,7 @@ class Build:
                             folders.append(full[len(root):])
                     break
             index += 1
-        return defines, undefined, tuple(folders)
+        return defines, undefined, tuple(folders), closed
 
     def folders(self, path):
         units = self.units.get(path)
@@ -982,7 +1326,9 @@ class Build:
         if not path.endswith(".c"):
             return None
         if path not in self.units:
-            return False
+            if self.inside is None:
+                self.inside = {target for targets in index.direct.values() for target in targets}
+            return None if path in self.inside else False
         key = path, when
         if key not in self.known:
             states = [self._holds(index, path, when, unit, 0) for unit in self.units[path]]
@@ -1019,6 +1365,8 @@ class Build:
         if type(tree) is bool:
             return tree
         if tree[0] == "atom":
+            if "\0" in tree[1]:
+                return None         # the file changes this name on the way
             if tree[1].startswith("D:"):
                 return self._defined(index, path, tree[1][2:], unit, depth)[0]
             if source_c.WORD.match(tree[1]) and depth <= 8:
@@ -1047,7 +1395,9 @@ class Build:
         return self.names[key]
 
     def _look(self, index, path, name, unit, depth):
-        defines, undefined, _ = unit
+        defines, undefined, _, closed = unit
+        if not self.guess and any(name in index.sources[other].undefs for other in index.closure[path]):
+            return None, None
         if name in defines:
             return True, defines[name]
         if name in undefined:
@@ -1058,6 +1408,9 @@ class Build:
                 when = [(source_c.without(tree, name), want, text) for tree, want, text in macro.when]
                 state = self._holds(index, path, when, unit, depth + 1)
                 default = any(part[0] != own[0] for part, own in zip(when, macro.when))
+                if state and not default and not self.guess and macro.path == path and (
+                        index.sources[path].tests.get(name, macro.line) < macro.line):
+                    return None, None       # an #if above the definition asks for it
                 if state:
                     found[default].append(" ".join(token[0] for token in macro.body))
                 unsure = unsure or state is None and not default
@@ -1067,6 +1420,8 @@ class Build:
         if found:
             return True, found[0] if len(set(found)) == 1 and not unsure else None
         # Compilers, system headers and generated headers define names the project does not.
+        if not self.guess and (not closed or name in ("linux", "unix", "i386")):
+            return None, None
         if (maybe or self._foreign(index, path, name) or name.startswith("_")
                 or self._incomplete(index, path, name, unit, depth)):
             return None, None
@@ -1116,6 +1471,8 @@ class Build:
                 raise ValueError(match[0])
             return str(number)
 
+        if re.search(r"\d[lL]*[uU]", text) and re.search(r"[-~]", text):
+            return None             # unsigned arithmetic wraps around
         try:
             text = re.sub(r"\b(0[xX][0-9a-fA-F]+|\d+)[uUlL]*\b", lambda m: str(source_c.number(m[1])), text)
             return arithmetic(re.sub(r"[A-Za-z_]\w*", replace, text))
@@ -1128,9 +1485,15 @@ SYSTEM_FAMILIES = frozenset("AF CLOCK E EPOLL EVFILT F FD FIONREAD IFF INADDR IN
                             "O PATH PF POLL PTHREAD RLIMIT S SA SCHED SIG SIZE SO SOCK SSIZE SYS TCP UDP UINT ULLONG "
                             "ULONG WCHAR WIN32".split())
 
+
+def divided(one, two):
+    """Division as C does it, toward zero."""
+    return abs(one) // abs(two) * (1 if (one < 0) == (two < 0) else -1)
+
+
 OPERATIONS = {
     ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b,
-    ast.FloorDiv: lambda a, b: a // b, ast.Mod: lambda a, b: a % b, ast.BitAnd: lambda a, b: a & b,
+    ast.FloorDiv: lambda a, b: divided(a, b), ast.Mod: lambda a, b: a - b * divided(a, b), ast.BitAnd: lambda a, b: a & b,
     ast.BitOr: lambda a, b: a | b, ast.BitXor: lambda a, b: a ^ b, ast.Lt: lambda a, b: a < b,
     ast.Gt: lambda a, b: a > b, ast.LtE: lambda a, b: a <= b, ast.GtE: lambda a, b: a >= b,
     ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b,
