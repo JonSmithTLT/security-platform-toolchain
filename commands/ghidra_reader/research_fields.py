@@ -13,13 +13,14 @@ access is to that one. Otherwise the row is marked possible and lists them.
 """
 
 import re
-from collections import Counter, defaultdict
+from bisect import bisect_left
+from collections import Counter, defaultdict, deque
 
 from . import pcode
 from .config import require
 from .research import CURSOR, Tool, page, row
-from .research_data import FIELDS, Field, Found, _find_path, _inside, _is_text, _layout, _place_in, _roots, _split, _types
-from .research_find import _asked, _ground, _left_out, _text
+from .research_data import Field, Found, _find_path, _inside, _is_text, _layout, _place_in, _roots, _split, _types
+from .research_find import _asked, _block, _ground, _left_out, _text
 from .research_read import (_CANDIDATES, _COUNTS, _FLAG, _ONE, _TEXTS, _behind, _data, _entry, _facts, _item_at, _kind, _refs,
                             _resolved, _useful, _users)
 from .research_routes import TYPE_USERS_SECONDS
@@ -31,6 +32,8 @@ from .wire import ProtocolError
 ROWS = 50
 # The most functions whose p-code one question reads.
 FUNCTIONS = 400
+# The most addresses that it follows into one function.
+JOINS = 32
 # The parts of the argument registers, by their number.
 _REGISTERS = {name: number for number, names in enumerate((
     ("RDI", "EDI", "DI", "DIL"), ("RSI", "ESI", "SI", "SIL"), ("RDX", "EDX", "DX", "DL"), ("RCX", "ECX", "CX", "CL"),
@@ -97,8 +100,10 @@ async def _code(call, handle, entry):
         if reply.value is not None and "basic_blocks" in reply.value:
             memory = [(int(block["start"], 16), int(block["end"], 16)) for block in (await call.blocks(handle)).loaded]
             used = [number for one in facts["parameters"] for number in _numbers(one["storage"])]
+            # Without types, "undefined f(void)" does not mean that the function has no parameters.
+            guessed = not facts["parameters"] and facts["signature"].startswith("undefined")
             try:
-                result = pcode.read(reply.value, memory, max(used, default=-1) + 1)
+                result = pcode.read(reply.value, memory, 6 if guessed else max(used, default=-1) + 1)
             except ProtocolError:
                 call.miss("basic_blocks", "match_limit", address=asked, program=label)
         kept[entry] = result, call.unknown[before:]
@@ -116,7 +121,7 @@ class _Bases:
     """Names the struct behind each base in the p-code of one function."""
 
     def __init__(self, call, handle, entry, given=None):
-        # `given` has the address that a caller passed, by the number of the register.
+        # `given` has the address that a caller passed, by the number of the register, and if an index adds to it.
         self.call, self.handle, self.entry, self.given = call, handle, entry, given or {}
         self.known = {}
 
@@ -133,7 +138,7 @@ class _Bases:
             return "direct", 0
         if base[0] == "register":
             if base[1] in self.given:
-                return "join", self.given[base[1]]
+                return "join", self.given[base[1]][0]
             functions = await call.functions(handle)
             facts = await _facts(call, handle, functions.entries[self.entry], False)
             name = next((one["type"] for one in (facts or {}).get("parameters", ()) if base[1] in _numbers(one["storage"])),
@@ -143,7 +148,7 @@ class _Bases:
         if base[0] == "loaded" and type(base[1]) is tuple:
             inner, offset = base[1]
             place = None if offset is None else await self.field(inner, offset)
-            target = place and _pointed(place[1].type)
+            target = place and not place[2] and _pointed(place[1].type)
             return target and ("global-alias" if inner == ("global",) else "alias", target)
         if base[0] == "result" and base[1] is not None:
             functions = await call.functions(handle)
@@ -156,50 +161,74 @@ class _Bases:
             return target and ("type", target)
         return None
 
+    def moves(self, base):
+        """True if the caller added an index to the address in this register."""
+        return base[0] == "register" and base[1] in self.given and self.given[base[1]][1]
+
     async def is_struct(self, base):
         """False if this is a parameter that is declared as a pointer to something else than a struct."""
         other = _Bases(self.call, self.handle, self.entry)
         known, types = await other.of(base), await _types(self.call, self.handle)
         return known is None or known[1] == "void" or types.struct(known[1]) is not None
 
-    async def field(self, base, offset):
-        """Return the method and the field at an offset from this base. Its path starts with a global or a type."""
+    async def field(self, base, offset, varying=False):
+        """Return the method and the field at an offset from this base, and if that is only possible.
+
+        The path starts with a global or a type. The offset of the field counts as `offset` does.
+        """
         known = await self.of(base)
         if known is None:
             return None
         method, root = known
         if type(root) is int:
             place = await _place_in(self.call, self.handle, root + offset)
-            return place and (method, place[1]._replace(offset=_entry(place[0]) + place[1].offset))
+            return place and (method, place[1]._replace(offset=_entry(place[0]) + place[1].offset - root), False)
         types = await _types(self.call, self.handle)
         name = types and types.struct(root)
         size = types.get(name)[0]["size"] if name else 0
         if size <= 0:
             return None
-        # A pointer can walk over an array of structs.
-        found = await _inside(self.call, self.handle, Field(name, 0, size, name, (), ()), offset % size)
-        return found and (method, found)
+        whole = Field(name, 0, size, name, (), ())
+        if 0 <= offset < size or offset >= size and await _open_ended(self.call, self.handle, name):
+            found = await _inside(self.call, self.handle, whole, offset)
+            return found and (method, found, False)
+        if not varying and offset < 0:
+            # This is before the struct, such as the struct around it.
+            return None
+        # A pointer can walk over an array of structs. Without an index, it can also be what follows the struct.
+        found = await _inside(self.call, self.handle, whole, offset % size)
+        return found and (method, found._replace(offset=found.offset + offset - offset % size), not varying)
+
+
+async def _open_ended(call, handle, name):
+    """True if the last member of this struct is an array without a number of elements."""
+    fields = await _layout(call, handle, name)
+    return bool(fields) and 0 in _split(fields[-1]["type"])[1]
 
 
 # Which functions to look at
 
 async def _around(call, handle, start, length, keep):
     """Return the entries of the functions with a reference to these addresses, if keep(address, kind) is true."""
-    found, blocks = await _refs(call, handle, range(start, start + length)), await call.blocks(handle)
+    found, blocks = await _refs(call, handle, range(start, min(start + length, 1 << 64))), await call.blocks(handle)
     rows = [one for address, all_ in found.items() for one in all_
-            if "from_function" in one and _useful(blocks, one) and keep(address, _kind(one["type"]))]
+            if _useful(blocks, one) and keep(address, _kind(one["type"]))]
+    for one in rows:
+        site = int(one["from_address"], 16)
+        if "from_function" not in one and _block(blocks, site).get("executable"):
+            # Code that Ghidra did not put into a function has no p-code.
+            call.miss("functions", "no_function_at_address", address=f"0x{site:x}", program=await call.program(handle))
+    rows = [one for one in rows if "from_function" in one]
     return {_entry(user) for user in (await _users(call, handle, rows)).values() if type(user) is dict}
 
 
 async def _type_users(call, handle, name, field):
     """Return the entries of the functions whose C uses the field of this type, or any field if it is None."""
-    kept, label = call.cache(handle).setdefault("type_users", {}), await call.program(handle)
+    kept = call.cache(handle).setdefault("type_users", {})
     if (name, field) not in kept:
-        if not call.may_start("find_type_users", subject=name, program=label):
-            return set()
         before = len(call.unknown)
-        reply = await call.read(handle, "find_type_users", type_name=name, timeout_seconds=TYPE_USERS_SECONDS,
-                                **({} if field is None else {"field": field}))
+        reply = await call.fresh(handle, "find_type_users", {"subject": name}, type_name=name,
+                                 timeout_seconds=TYPE_USERS_SECONDS, **({} if field is None else {"field": field}))
         if reply.value is None:
             return set()
         kept[name, field] = {_entry(item) for item in reply.value["functions"]}, call.unknown[before:]
@@ -215,9 +244,17 @@ async def _looked_at(call, handle, found):
     if data is None or functions is None:
         return []
     entries = set()
-    if found.item is not None:
+    low = found.address and found.address - _WIDEST
+    if found.address is not None and (found.item is None or found.item["type"].startswith("undefined")):
+        # Nobody knows where the struct around this address starts. It does not go over other data.
+        start = max(0, found.address - _NEAR)
+        for item in data[1][bisect_left(data[0], start):bisect_left(data[0], found.address)]:
+            if not item["type"].startswith("undefined"):
+                start = max(start, min(found.address, _entry(item) + item["size"]))
+        entries |= await _around(call, handle, start, found.address + field.size - start, lambda address, kind:
+                                 kind == "address" or low < address)
+    elif found.item is not None:
         start = _entry(found.item)
-        low = found.address - _WIDEST
         high = found.address + field.size + sum(step * (count - 1) for step, count in field.dims)
         # Code that takes an address in the global can reach the field from there.
         entries |= await _around(call, handle, start, found.item["size"], lambda address, kind:
@@ -235,26 +272,34 @@ async def _looked_at(call, handle, found):
 
 
 async def _instances(call, handle, field):
-    """Return the paths of the places in globals where each struct around the field lies, by its name."""
-    roots, found = await _roots(call, handle), defaultdict(list)
-    for item, name, dims in roots or ():
-        found[name].append(item["label"] + "[]" * len(dims))
+    """Return the places in globals where each struct around the field lies: their number and the first paths."""
+    roots, types, below = await _roots(call, handle), await _types(call, handle), {}
     wanted = {level[0] for level in field.levels}
-    types = await _types(call, handle)
 
-    async def walk(name, path, seen):
-        for one in await _layout(call, handle, name) or ():
-            base, counts = _split(one["type"])
-            inner = types.struct(base)
-            if inner is None or inner in seen or len(found) > FIELDS:
-                continue
-            below = f"{path}.{one.get('name') or 'field_0x%x' % one['offset']}{'[]' * len(counts)}"
-            if inner in wanted:
-                found[inner].append(below)
-            await walk(inner, below, (*seen, inner))
+    async def inside(name):
+        """Return the same for one struct, with the paths from there on."""
+        if name not in below:
+            below[name] = {}
+            found = {name: (1, [""])} if name in wanted else {}
+            for one in await _layout(call, handle, name) or ():
+                base, counts = _split(one["type"])
+                inner = types.struct(base)
+                if inner is not None:
+                    step = f".{one.get('name') or 'field_0x%x' % one['offset']}{'[]' * len(counts)}"
+                    _more(found, await inside(inner), step)
+            below[name] = found
+        return below[name]
+
+    places = {}
     for item, name, dims in roots or ():
-        await walk(name, item["label"] + "[]" * len(dims), (name,))
-    return {name: found[name] for name in wanted}
+        _more(places, await inside(name), item["label"] + "[]" * len(dims))
+    return places
+
+
+def _more(places, others, start):
+    for name, (count, paths) in others.items():
+        known, first = places.get(name, (0, []))
+        places[name] = known + count, [*first, *(start + path for path in paths)][:8]
 
 
 # The rows
@@ -266,20 +311,33 @@ class _Rows:
         self.rows = {}
 
     def add(self, entry, path, method, base, site, kind, **more):
-        key = entry, path, method, str(base), more.get("passed_to")
+        key = entry, path, method, str(base), more.get("passed_to"), more.get("possible", False)
         kept = self.rows.setdefault(key, {"entry": entry, "path": path, "method": method, "sites": {}, "kinds": set(), **more})
         kept["kinds"].add(kind)
         kept["sites"].setdefault(site, set()).add(kind)
-        for name in ("possible", "wide", "shares_bytes"):
-            # One sure access is enough for the row.
+        for name in ("wide", "shares_bytes"):
+            # One access to this field alone is enough for the row.
             if name in kept and not more.get(name):
                 del kept[name]
 
     def settle(self):
         """Keep one row for the same instructions: a known address is better than the type of the pointer."""
+        for key, one in list(self.rows.items()):
+            sure = self.rows.get((*key[:-1], False)) if key[-1] else None
+            if sure is not None:
+                # What is sure for one instruction needs no second row for another.
+                for site, kinds in one["sites"].items():
+                    if kinds & sure["kinds"]:
+                        sure["sites"].setdefault(site, set()).update(kinds & sure["kinds"])
+                        kinds -= sure["kinds"]
+                one["sites"] = {site: kinds for site, kinds in one["sites"].items() if kinds}
+                one["kinds"] -= sure["kinds"]
+                if not one["kinds"]:
+                    del self.rows[key]
         same = defaultdict(list)
         for key, one in self.rows.items():
-            same[one["entry"], one["path"], frozenset(one["sites"])].append(key)
+            # An instruction can read one place and write another.
+            same[one["entry"], one["path"], frozenset(one["sites"]), frozenset(one["kinds"])].append(key)
         for keys in same.values():
             best = min(keys, key=lambda key: ("possible" in self.rows[key], self.rows[key]["method"] == "join"))
             for key in keys:
@@ -295,58 +353,71 @@ def _join_kinds(kinds):
 
 async def _field_rows(call, handle, found, opened, rows):
     """Look for accesses to one field. `opened` is the field with every element of its arrays."""
-    field, waiting, done = found.field, await _looked_at(call, handle, found), set()
-    instances = await _instances(call, handle, field)
-    waiting = [(entry, None) for entry in waiting]
-    label, functions = await call.program(handle), await call.functions(handle)
+    field, label = found.field, await call.program(handle)
+    waiting = deque((entry, None) for entry in await _looked_at(call, handle, opened))
+    instances, functions = await _instances(call, handle, field), await call.functions(handle)
     if functions is None:
         return 0
+    types, done, looked, joins = await _types(call, handle), set(), set(), Counter()
     levels = {name: (offset, dims) for name, offset, dims in field.levels}
     wide = {name: (offset, dims) for name, offset, dims in opened.field.levels}
-    # The addresses of the structs around the field, the innermost last.
-    arounds, parts = {}, field.path.split(".")
-    for up, (_, offset, _) in enumerate(field.levels if found.item is not None else ()):
-        arounds[found.address - offset] = ".".join(parts[:len(parts) - len(field.levels) + up])
+    # The paths of the structs around the field, the outermost first, and the addresses of those in a global.
+    parts = field.path.split(".")
+    arounds = {name: ".".join(parts[:len(parts) - len(field.levels) + up]) for up, (name, *_) in enumerate(field.levels)}
+    starts = {found.address - offset: arounds[name] for name, offset, _ in field.levels} if found.item is not None else {}
+    open_ended = {name: await _open_ended(call, handle, name) for name in levels}
+
+    def places(name):
+        """Return the marks of a row for a pointer to this struct."""
+        count, paths = instances.get(name, (0, []))
+        if found.address is None or count == 1 and paths[0] == arounds[name]:
+            return {}
+        # The pointer can also point to another place, or to another element of the table.
+        return {"possible": True, "could_be": paths, "could_be_total": count} if count else {"possible": True}
+
     while waiting:
-        entry, passed = waiting.pop(0)
+        entry, passed = waiting.popleft()
         key = entry, str(passed)
         if key in done:
             continue
-        if len({one for one, _ in done} | {entry}) > FUNCTIONS:
+        if entry not in looked and len(looked) == FUNCTIONS:
             call.miss("functions", "match_limit", subject=f"more than {FUNCTIONS} functions", program=label)
             break
         done.add(key)
+        looked.add(entry)
         code = await _code(call, handle, entry)
         if code is None:
             if call.unfinished:
                 break
             continue
         bases = _Bases(call, handle, entry, passed)
-        types = await _types(call, handle)
 
         async def touched(base, offset, width, varying):
-            """Return (method, path, more) if these bytes are bytes of the field, else None."""
+            """Return (method, path, marks) if these bytes are bytes of the field, else None."""
             known = await bases.of(base)
             if known is None or offset is None:
                 return None
             method, root = known
+            varying = varying or bases.moves(base)
+            # An index can lead to the element that was asked for, or to another one.
+            loose = {"possible": True} if varying and field.dims != opened.field.dims else {}
             if type(root) is int:
                 if found.address is None or not _hits(opened.address if varying else found.address,
                                                       opened.field.dims if varying else field.dims, field.size,
                                                       root + offset, width):
                     return None
-                return method, field.path, {}
+                return method, field.path, loose
             name = types.struct(root)
             if name not in levels:
                 return None
-            size = types.get(name)[0]["size"]
-            at, dims = wide[name] if varying else levels[name]
-            if not _hits(at, dims, field.size, offset % size if size > 0 else offset, width):
-                return None
-            places = instances.get(name, [])
-            if found.address is None or len(places) == 1:
-                return method, field.path, {}
-            return method, field.path, {"possible": True, "could_be": places[:8], "could_be_total": len(places)}
+            size, (at, dims) = types.get(name)[0]["size"], wide[name] if varying else levels[name]
+            if not _hits(at, dims, field.size, offset, width):
+                # A pointer can walk over an array of structs. Without an index, that is only possible.
+                if size <= 0 or 0 <= offset < size or open_ended[name] or offset < 0 and not varying or not _hits(
+                        at, dims, field.size, offset % size, width):
+                    return None
+                loose = loose if varying else {"possible": True}
+            return method, field.path, {**loose, **places(name)}
 
         for one in code.accesses:
             hit = await touched(one.base, one.offset, one.width, one.varying)
@@ -361,6 +432,7 @@ async def _field_rows(call, handle, found, opened, rows):
                 more["wide"] = True
             rows.add(entry, path, method, one.base, one.site, one.kind, **more)
         for one in code.addresses:
+            varying = one.varying or bases.moves(one.base)
             hit = await touched(one.base, one.offset, 1, one.varying)
             known = await bases.of(one.base)
             if known is None or one.offset is None or passed and known[0] != "join":
@@ -377,23 +449,33 @@ async def _field_rows(call, handle, found, opened, rows):
             # Without a type, an address a little below the field can be the struct around it.
             low = None if found.address is None else _entry(found.item) if field.levels else found.address - _NEAR
             inside = at is not None and low is not None and low <= at < found.address + field.size
-            if one.use == "passed" and inside and callee is not None and not callee["is_thunk"]:
+            library = callee is None or callee["is_thunk"]
+            if one.use == "passed" and inside and not library:
                 # The callee does the access. Its parameter now has a known address.
-                registers = await _register_of(call, handle, callee, one.argument)
-                if registers is not None:
-                    waiting.append((_entry(callee), {registers: at}))
-            start = hit is not None and await _starts(call, handle, found, one, known, callee, levels, types)
+                register = await _register_of(call, handle, callee, one.argument)
+                if register is not None and joins[_entry(callee)] < JOINS:
+                    joins[_entry(callee)] += 1
+                    waiting.append((_entry(callee), {register: (at, varying)}))
+                elif register is not None:
+                    call.miss("accesses", "match_limit", subject=f"more than {JOINS} addresses passed to {callee['name']}",
+                              program=label)
+            start = hit is not None and await _starts(call, handle, opened if varying else found, one, known, callee,
+                                                      wide if varying else levels, types)
+            around = None
+            if start is False or hit is None:
+                around = starts.get(at) if at is not None else next(
+                    (path for name, path in arounds.items() if types.struct(known[1]) in levels
+                     and levels[types.struct(known[1])][0] - levels[name][0] == one.offset), None)
             if start is not False:
                 method, path, more = hit
                 if start is None:
                     more = {**more, "possible": True}
                 rows.add(entry, path, method, one.base, one.site, _handed(one, callee), **more, **named)
-            elif one.use == "passed" and at in arounds and (callee is None or callee["is_thunk"]) and (
-                    not passed or await bases.is_struct(one.base)):
+            elif one.use == "passed" and around and library and (not passed or await bases.is_struct(one.base)):
                 # Such as a copy of the struct around the field with memcpy.
-                rows.add(entry, arounds[at], known[0], one.base, one.site, _handed(one, callee), possible=True, **named)
+                rows.add(entry, around, known[0], one.base, one.site, _handed(one, callee), possible=True, **named)
     rows.settle()
-    return len({entry for entry, _ in done})
+    return len(looked)
 
 
 async def _starts(call, handle, found, one, known, callee, levels, types):
@@ -435,30 +517,79 @@ async def _function_rows(call, handle, entry, rows):
     code = await _code(call, handle, entry)
     if code is None:
         return
-    bases, unnamed = _Bases(call, handle, entry), 0
-    functions = await call.functions(handle)
+    bases, unnamed, handed = _Bases(call, handle, entry), 0, 0
+    functions, blocks, types = await call.functions(handle), await call.blocks(handle), await _types(call, handle)
+
+    def path_of(field, varying):
+        return re.sub(r"\[[0-9]+\]", "[]", field.path) if varying else field.path
+
     for one in code.accesses:
-        if one.base in (("stack",),):
+        if one.base == ("stack",):
             continue
-        place = None if one.offset is None else await bases.field(one.base, one.offset)
-        if place is None:
-            unnamed += one.base != ("global",)
-            continue
-        method, field = place
-        path = re.sub(r"\[[0-9]+\]", "[]", field.path) if one.varying else field.path
-        rows.add(entry, path, method, one.base, one.site, one.kind, **({} if one.certain else {"possible": True}),
-                 **({"shares_bytes": True} if ":" in field.type else {"wide": True} if one.width > field.size
-                    and not _is_text(*_split(field.type)) else {}))
+        at, end, named = one.offset, None if one.offset is None else one.offset + one.width, False
+        while at is not None and at < end:
+            place = await bases.field(one.base, at, one.varying)
+            if place is None:
+                break
+            method, field, loose = place
+            whole = _split(field.type)
+            if types is not None and types.struct(whole[0]) is not None and named:
+                # The bytes between two members.
+                at += 1
+                continue
+            named = True
+            rows.add(entry, path_of(field, one.varying), method, one.base, one.site, one.kind,
+                     **({} if one.certain and not loose else {"possible": True}),
+                     **({"shares_bytes": True} if ":" in field.type else {"wide": True} if one.width > field.size
+                        and not _is_text(*whole) else {}))
+            at = max(at + 1, field.offset + field.size)
+        if not named and one.base == ("global",) and one.offset is not None:
+            # Ghidra has no data there, so nobody gave it a name or a type.
+            rows.add(entry, f"0x{one.offset:x}", "direct", one.base, one.site, one.kind,
+                     **({} if one.certain else {"possible": True}))
+        elif not named:
+            unnamed += 1
     for one in code.addresses:
-        if one.base != ("global",) or one.offset is None:
+        if one.offset is None or one.base == ("stack",):
             continue
-        place = await _place_in(call, handle, one.offset)
-        if place is None or one.offset in functions.entries or "string" in place[0]["type"].lower():
-            continue
-        callee = functions.entries.get(one.callee)
-        path = place[1].path if one.offset != _entry(place[0]) else place[0]["label"]
-        rows.add(entry, path, "direct", one.base, one.site, _handed(one, callee),
-                 **({"passed_to": callee["name"] if callee else "(indirect)"} if one.use == "passed" else {}))
+        callee, marks = functions.entries.get(one.callee), {}
+        kind = _handed(one, callee)
+        if one.use == "passed":
+            marks["passed_to"] = callee["name"] if callee else "(indirect)"
+        if one.base == ("global",):
+            if one.offset in functions.entries:
+                continue
+            place = await _place_in(call, handle, one.offset)
+            if place is not None:
+                if "string" in place[0]["type"].lower():
+                    continue
+                path = path_of(place[1], one.varying) if one.offset != _entry(place[0]) else (
+                    place[0]["label"] + "[]" * (one.varying and bool(_split(place[0]["type"])[1])))
+            elif blocks is None or not blocks.loaded_at(one.offset) or _block(blocks, one.offset).get("executable"):
+                continue
+            else:
+                path = f"0x{one.offset:x}"
+                marks.update({} if one.certain else {"possible": True})
+            rows.add(entry, path, "direct", one.base, one.site, kind, **marks)
+        else:
+            known = await bases.of(one.base)
+            if known is None or types is None or types.struct(known[1]) is None:
+                continue
+            if one.offset == 0 and kind in ("addr", "escape"):
+                # The pointer itself goes on, and no field of it.
+                handed += kind == "addr"
+                continue
+            place = await bases.field(one.base, one.offset, one.varying)
+            if place is None:
+                continue
+            path = place[1].path if one.offset else types.struct(known[1])
+            rows.add(entry, re.sub(r"\[[0-9]+\]", "[]", path) if one.varying else path, known[0], one.base, one.site, kind,
+                     **({} if one.certain and not place[2] else {"possible": True}), **marks)
+        handed += kind == "addr"
+    rows.settle()
+    if handed:
+        call.miss("accesses", "helper_accesses_not_included", subject=f"{handed} addresses passed to other functions",
+                  address=f"0x{entry:x}", program=await call.program(handle))
     if unnamed:
         call.miss("accesses", "base_type_unclear", subject=f"{unnamed} accesses through pointers without a struct type",
                   address=f"0x{entry:x}", program=await call.program(handle))
@@ -472,7 +603,8 @@ async def _at_address(call, handle, address, length):
             call.miss("field", "outside_program", address=f"0x{address:x}", program=await call.program(handle))
         return None
     place = await _place_in(call, handle, address) if length is None else None
-    size = length or (place[1].size if place and _entry(place[0]) + place[1].offset == address else 4)
+    whole = place and _entry(place[0]) + place[1].offset == address
+    size = min(length or 0, (1 << 64) - address) or (place[1].size if whole else 4)
     return Found(Field(f"0x{address:x}", 0, size, f"undefined1[{size}]", (), ()), _item_at(data, address), address)
 
 

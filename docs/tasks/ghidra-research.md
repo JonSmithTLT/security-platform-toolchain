@@ -267,7 +267,8 @@ You get the C, the callers and the callees. `sections` picks other parts:
 ### calls
 
 One row is one caller and one callee. `depth` counts from your function.
-Without `max_depth`, `callers` goes 5 steps and `callees` 1 step.
+Without `max_depth`, `callers` goes 5 steps and `callees` 1 step. With
+`reach` both go 8 steps.
 
 ```json
 {"program": "relayd", "depth": 2, "kind": "call", "caller": "ingest_one", "caller_id": "function:00401760",
@@ -277,7 +278,11 @@ Without `max_depth`, `callers` goes 5 steps and `callees` 1 step.
 
 The walk goes through linker stubs and into the other open programs, so
 open the libraries too. **To see how one function reaches another, give
-`reach`.** Only the ways to that function stay.
+`reach`.** Only the ways to that function stay. It can also be an import,
+such as `recv`, or a function of another open program. If the name does
+not exist, `searched` has it in `not_found`. If the walk stopped before it
+saw everything, `unknown` has `not_searched` and tells you the number of
+steps. No row then does not mean that there is no way.
 
 | `kind` | Meaning |
 |---|---|

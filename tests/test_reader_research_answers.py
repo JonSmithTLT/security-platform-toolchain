@@ -1,0 +1,450 @@
+"""Answers of the research tools that must not look right or complete when they are not."""
+
+import struct
+import time
+
+import pytest
+
+from commands.ghidra_reader import research_data, research_fields, research_routes
+from test_reader_research_data import Typed, gaps, pair, session
+from test_reader_research_find import block, code, function
+from test_reader_research_read import app as calling
+from test_reader_research_read import listing, program
+from test_reader_research_read import session as reading
+
+
+def types(app, **structs):
+    """Add structs: a name with its size and its fields as (offset, size, type, name)."""
+    for name, (size, fields) in structs.items():
+        app.types.append({"name": name, "kind": "struct", "category": "/", "size": size, "path": "/" + name})
+        app.layouts[name] = size, fields
+    return app
+
+
+def about(app, start, name, signature, *parameters):
+    app.about[f"{start:08x}"] = [name, 16, signature, f"{start + 15:08x}", [list(one) for one in parameters]]
+
+
+def body(app, *lines, start=0x2000):
+    app.pcode[f"{start:08x}"] = [f"block {start:08x} {start + 8:08x}", *lines, f"{start + 8:08x} RETURN const:0:8"]
+
+
+def seen(record, *keys):
+    return {tuple(row.get(key) for key in keys) for row in record["rows"]}
+
+
+async def following(go, tool, record):
+    """Make the next call as it is."""
+    result = await go.reader.dispatch(tool, record["more"]["next"]["arguments"])
+    assert result["status"] == "ok", result["error"]
+    return result["records"][0]
+
+
+def refusing(lab, route, reason, when=lambda arguments: True):
+    """Let one route give nothing for this reason."""
+    real = lab.read
+
+    async def read(name, /, **arguments):
+        if name == route and when(arguments):
+            return research_routes.missing(name, {key: value for key, value in arguments.items() if key != "program"}, reason)
+        return await real(name, **arguments)
+    lab.read = read
+
+
+# An array without a number of elements, at the end of a struct.
+
+def message():
+    return types(pair([("g_box", 16, "box")], memory={0x5000: bytes(range(1, 65))}),
+                 box=(16, [(0, 4, "int", "len"), (16, 0, "node[0]", "items")]))
+
+
+def test_an_open_array_is_named_and_not_read_as_whole(monkeypatch):
+    async def work(go, lab):
+        whole = await go("read_data", target="g_box")
+        assert seen(whole, "path") == {("g_box.len",)} and ("data", "layout_incomplete") in gaps(whole)
+        none = await go("read_data", target="g_box.items")
+        assert none["rows"] == [] and none["answer"] == "unknown"
+        one = await go("read_data", target="g_box.items[1].count")
+        assert seen(one, "path", "value") == {("g_box.items[1].count", str(0x2C2B2A29) + " (0x2c2b2a29)")}
+        found, = (await go("find_field", query="count"))["rows"]
+        assert (found["path"], found["offset"]) == ("g_box.items[].count", 24) and "elements" not in found
+        assert seen(await go("find_field", query="items"), "path", "size") == {("g_box.items", 0)}
+    session(monkeypatch, work, app=message())
+
+
+def test_an_access_behind_the_struct_is_in_its_open_array(monkeypatch):
+    app = message()
+    about(app, 0x2000, "touch", "void touch(box * b)", ("b", "box *", "RDI:8"))
+    # The offset of items[1].count.
+    body(app, "00002000 uniq:100:8 = INT_ADD reg:38:8 const:28:8", "00002000 uniq:200:4 = LOAD const:1:8 uniq:100:8")
+    app.users = {"node|count": ["00002000"]}
+
+    async def work(go, lab):
+        assert seen(await go("field_accesses", function="touch"), "path", "possible") == {("box.items[1].count", None)}
+        row, = (await go("field_accesses", field="g_box.items[].count"))["rows"]
+        assert (row["function"], row["kind"]) == ("touch", "read") and "possible" not in row
+    session(monkeypatch, work, app=app)
+
+
+# What one function touches.
+
+def test_addresses_that_a_function_hands_on_are_listed(monkeypatch):
+    app = pair([("g_node", 16, "node")])
+    body(app, "00002000 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002000 CALL ram:2100:8 uniq:100:8")
+
+    async def work(go, lab):
+        record = await go("field_accesses", function="touch")
+        assert seen(record, "path", "kind", "passed_to") == {("node.count", "addr", "other")}
+        assert ("accesses", "helper_accesses_not_included") in gaps(record)
+    session(monkeypatch, work, app=app)
+    body(app, "00002000 CALL ram:2100:8 reg:38:8")
+
+    async def whole(go, lab):
+        # Only the pointer itself goes on. The answer says that the callee was not read.
+        record = await go("field_accesses", function="touch")
+        assert record["rows"] == [] and record["answer"] == "unknown"
+    session(monkeypatch, whole, app=app)
+
+
+def clearing():
+    app = pair([("g_node", 16, "node")])
+    app.functions.insert(0, {**function("memset", 0x1000), "is_thunk": True, "size": 16})
+    app.parts[0x1000] = []
+    app.segments.insert(0, code(".plt", 0x1000, 0x100))
+    body(app, "00002000 CALL ram:1000:8 reg:38:8 const:0:4 const:10:8")
+    return app
+
+
+def test_a_library_that_fills_the_whole_struct_can_write_each_field(monkeypatch):
+    async def work(go, lab):
+        assert seen(await go("field_accesses", function="touch"), "path", "kind", "passed_to") == {("node", "write", "memset")}
+        assert seen(await go("field_accesses", field="g_node.count"), "path", "kind", "passed_to", "possible") == {
+            ("g_node", "write", "memset", True)}
+    session(monkeypatch, work, app=clearing())
+
+
+def test_an_access_without_a_data_item_is_listed_by_its_address(monkeypatch):
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5800, "WRITE")])
+    body(app, "00002000 ram:5800:4 = COPY const:1:4")
+
+    async def work(go, lab):
+        for asked in ({"function": "touch"}, {"field": "0x5800"}):
+            assert seen(await go("field_accesses", **asked), "path", "kind", "method") == {("0x5800", "write", "direct")}
+    session(monkeypatch, work, app=app)
+
+
+def test_a_helper_without_types_is_followed_from_an_address_below(monkeypatch):
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5800, "DATA"), (0x3000, 0x5808, "READ")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    about(app, 0x2000, "touch", "undefined touch(void)")
+    about(app, 0x2100, "other", "undefined other(void)")
+    body(app, "00002000 uniq:100:8 = PTRSUB const:0:8 const:5800:8", "00002000 CALL ram:2100:8 uniq:100:8")
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:7:4", start=0x2100)
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="0x5808")
+        assert seen(record, "function", "kind", "method") == {("other", "write", "join")}
+        # The code at 0x3000 is in no function.
+        assert ("functions", "no_function_at_address") in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+def test_a_wide_access_names_every_field_that_it_covers(monkeypatch):
+    app = pair([("g_node", 16, "node")])
+    body(app, "00002000 STORE const:1:8 reg:38:8 reg:1200:10")
+
+    async def work(go, lab):
+        assert seen(await go("field_accesses", function="touch"), "path", "kind", "wide") == {
+            ("node.next", "write", True), ("node.count", "write", True)}
+    session(monkeypatch, work, app=app)
+
+
+def test_a_part_of_a_copied_struct_is_only_read(monkeypatch):
+    app = pair([("g_node", 16, "node"), ("g_other", 16, "node")], pointers=[(0x2000, 0x5008, "READ")])
+    body(app, "00002000 ram:5008:4 = SUBPIECE ram:5008:8 const:0:4", "00002000 ram:500c:4 = SUBPIECE ram:5008:8 const:4:4",
+         "00002000 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002000 STORE const:1:8 uniq:100:8 ram:5008:4")
+
+    async def work(go, lab):
+        # One instruction reads the global and writes through the pointer. Both rows stay.
+        assert seen(await go("field_accesses", field="g_node.count"), "kind", "method", "possible") == {
+            ("read", "direct", None), ("write", "type", True)}
+        assert seen(await go("field_accesses", field="g_node.count", kind="write"), "kind", "possible") == {("write", True)}
+    session(monkeypatch, work, app=app)
+
+
+# Sure or only possible.
+
+@pytest.mark.parametrize(("offset", "possible"), [("8", None), ("18", True), ("fffffffffffffff8", "not listed")])
+def test_an_access_outside_the_struct_is_not_sure(monkeypatch, offset, possible):
+    app = pair([("g_node", 16, "node")])
+    body(app, f"00002000 uniq:100:8 = INT_ADD reg:38:8 const:{offset}:8", "00002000 uniq:200:4 = LOAD const:1:8 uniq:100:8")
+
+    async def work(go, lab):
+        by_field, by_function = await go("field_accesses", field="g_node.count"), await go("field_accesses", function="touch")
+        wanted = set() if possible == "not listed" else {("read", possible)}
+        assert seen(by_field, "kind", "possible") == seen(by_function, "kind", "possible") == wanted
+        assert by_function["answer"] == ("found" if wanted else "unknown")
+    session(monkeypatch, work, app=app)
+
+
+def test_a_pointer_into_a_table_can_be_any_element(monkeypatch):
+    async def work(go, lab):
+        assert seen(await go("field_accesses", field="g_nodes[2].count"), "path", "possible") == {("g_nodes[2].count", True)}
+        assert seen(await go("field_accesses", field="g_nodes[].count"), "path", "possible") == {("g_nodes[].count", None)}
+    session(monkeypatch, work, app=pair([("g_nodes", 64, "node[4]")]))
+
+
+def test_an_index_goes_on_into_a_helper(monkeypatch):
+    app = pair([("g_nodes", 64, "node[4]")], pointers=[(0x2000, 0x5000, "DATA")])
+    about(app, 0x2000, "touch", "void touch(int i)", ("i", "int", "EDI:4"))
+    about(app, 0x2100, "other", "void other(void * p)", ("p", "void *", "RDI:8"))
+    body(app, "00002000 uniq:80:8 = INT_SEXT reg:38:4", "00002000 uniq:90:8 = INT_MULT uniq:80:8 const:10:8",
+         "00002000 uniq:a0:8 = PTRSUB const:0:8 const:5000:8", "00002000 uniq:100:8 = INT_ADD uniq:a0:8 uniq:90:8",
+         "00002000 CALL ram:2100:8 uniq:100:8")
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:5:4", start=0x2100)
+
+    async def work(go, lab):
+        for element, possible in (("", None), ("0", True), ("3", True)):
+            assert seen(await go("field_accesses", field=f"g_nodes[{element}].count"), "function", "kind", "possible") == {
+                ("other", "write", possible)}
+        assert seen(await go("field_accesses", function="touch"), "path") == {("g_nodes[]",)}
+    session(monkeypatch, work, app=app)
+
+
+def test_a_sure_read_does_not_make_a_possible_write_sure():
+    rows = research_fields._Rows()
+    rows.add(1, "g.x", "type", "base", 5, "read")
+    rows.add(1, "g.x", "type", "base", 9, "write", possible=True)
+    rows.add(1, "g.x", "type", "base", 13, "read", possible=True)
+    rows.settle()
+    assert [(sorted(one["kinds"]), sorted(one["sites"]), one.get("possible")) for one in rows.rows.values()] == [
+        (["read"], [5, 13], None), (["write"], [9], True)]
+
+
+# A next call works as it is, and says what the first one said.
+
+def many(count):
+    """Functions that each read g_node.count."""
+    app = pair([("g_node", 16, "node")], users={})
+    app.segments[0] = code(".text", 0x2000, 0x3000)
+    for number in range(count):
+        start = 0x3000 + 16 * number
+        app.functions.append({**function(f"user{number}", start), "size": 16})
+        app.parts[start] = []
+        about(app, start, f"user{number}", f"void user{number}(void)")
+        app.pointers.append((start, 0x5008, "READ"))
+        body(app, f"{start:08x} uniq:100:4 = COPY ram:5008:4", start=start)
+    return app
+
+
+def test_a_page_after_a_refused_search_for_users(monkeypatch):
+    async def work(go, lab):
+        refusing(lab, "find_type_users", "lookup_failed")
+        first = await go("field_accesses", field="g_node.count")
+        second = await following(go, "field_accesses", first)
+        assert len(first["rows"]) + len(second["rows"]) == 60 and gaps(first) == gaps(second)
+        assert ("functions", "lookup_failed") in gaps(first)
+    session(monkeypatch, work, app=many(60))
+
+
+def test_a_page_after_more_functions_than_the_reader_keeps_the_code_of(monkeypatch):
+    async def work(go, lab):
+        first = await go("field_accesses", field="g_node.count")
+        assert first["more"]["total"] == 310
+        assert len((await following(go, "field_accesses", first))["rows"]) == 50
+        before = len(lab.sent)
+        await go("field_accesses", field="g_node.count")
+        assert len(lab.sent) - before < 5
+    session(monkeypatch, work, app=many(310))
+
+
+def test_a_page_after_a_refused_layout(monkeypatch):
+    app = types(pair([("g_node", 16, "node")]), bad=(8, []),
+                **{f"s{number}": (8, [(0, 4, "int", "wanted")]) for number in range(60)})
+
+    async def work(go, lab):
+        refusing(lab, "get_struct_layout", "lookup_failed", lambda arguments: arguments["struct_name"] == "bad")
+        first = await go("find_field", query="wanted")
+        second = await following(go, "find_field", first)
+        assert len(second["rows"]) == 10 and gaps(first) == gaps(second) == {("fields", "lookup_failed")}
+    session(monkeypatch, work, app=app)
+
+
+def test_a_page_after_refused_instructions(monkeypatch):
+    async def work(go, lab, more):
+        lab.programs["/v2/app"].notes["main"] = {"lines": 900}
+        refusing(lab, "disassemble_function", "no_function_at_address", lambda arguments: arguments["address"] == "0x2100")
+        first = await go("read_function", functions=["main", "work"], sections=["c", "disassembly"])
+        second = await following(more, "read_function", first)
+        assert gaps(first) == gaps(second) == {("instructions", "no_function_at_address")}
+    reading(monkeypatch, work)
+
+
+def numbers(monkeypatch, app):
+    """60 instructions that use one number."""
+    app.functions[0]["size"], app.functions[1]["address"] = 0x80, "00002100"
+    app.parts[0x2000] = listing("\n".join(f"{0x2000 + at:x} MOV EAX, 0x1f901" for at in range(60)))
+    real = Typed.answer_search_instructions
+
+    def answer(self, program, limit, operand_pattern, function=None):
+        found = real(self, program, function or "0x2000", limit, operand_pattern=operand_pattern)
+        if function is None:
+            del found["resolved_function"]
+            found["scope"] = "program"
+        return found
+    monkeypatch.setattr(Typed, "answer_search_instructions", answer)
+    return app
+
+
+def test_the_second_page_of_numbers_names_the_functions(monkeypatch):
+    app = numbers(monkeypatch, pair([("g_node", 16, "node")]))
+    # A block that is too large for a byte search.
+    app.segments.append(block(".big", 0x10000000, 1 << 30))
+
+    async def work(go, lab):
+        first = await go("find_number", value="0x1f901")
+        second = await following(go, "find_number", first)
+        assert len(second["rows"]) == 10 and seen(first, "function") == seen(second, "function") == {("touch",)}
+        assert ("matches", "block_too_large") in gaps(first) & gaps(second)
+    session(monkeypatch, work, app=app)
+
+
+def test_the_second_page_of_strings_names_the_users(monkeypatch):
+    app = pair([("g_node", 16, "node")])
+    app.functions[1]["name"] = "touch"
+    app.segments.append(block(".rodata", 0x6000, 0x1000))
+    app.strings = [{"address": f"{0x6000 + 16 * at:08x}", "value": f"msg {at}", "encoding": "ascii"} for at in range(60)]
+    app.pointers = [(0x2000 + (0x100 if at >= 50 else 0), 0x6000 + 16 * at, "DATA") for at in range(60)]
+
+    async def work(go, lab):
+        arguments = {"program_ids": [go.first], "query": "msg"}
+        first = (await go.reader.dispatch("find_string", arguments))["records"][0]
+        second = await following(go, "find_string", first)
+        assert [row["users"] for row in second["rows"]] == [[{"id": "function:00002100", "name": "touch"}]] * 10
+    session(monkeypatch, work, app=app)
+
+
+def test_a_reference_whose_function_is_not_known_says_so(monkeypatch):
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5000, "READ"), (0x2100, 0x5000, "WRITE")])
+    app.functions[1]["name"] = "touch"
+
+    async def work(go, lab):
+        refusing(lab, "get_functions", "lookup_failed")
+        record = await go("references", target="g_node")
+        assert len(record["rows"]) == 2 and ("function", "lookup_failed") in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+# calls with reach
+
+def test_reach_goes_deep_enough_and_finds_an_import(monkeypatch):
+    async def work(go, lab, _):
+        for goal in ("send", "work.cold"):
+            record = await go("calls", function="main", direction="callees", reach=goal)
+            assert ("main", "work") in seen(record, "caller", "callee") and goal in {row["callee"] for row in record["rows"]}
+        short = await go("calls", function="main", direction="callees", reach="work.cold", max_depth=1)
+        assert short["rows"] == [] and ("calls", "not_searched") in gaps(short) and short["answer"] == "unknown"
+        absent = await go("calls", function="main", direction="callees", reach="no_such_name")
+        assert absent["rows"] == [] and absent["searched"][0]["not_found"] == ["no_such_name"]
+    reading(monkeypatch, work, app=calling())
+
+
+def test_reach_finds_an_import_that_is_called_without_a_stub(monkeypatch):
+    app = program([("main", 0x2000, 0x40, "2000 CALL qword ptr [0x00004000] -> 6000 COMPUTED_CALL\n2008 RET"),
+                   ("receive", 0x6000, 1, "")], imports=["receive"], segments=[
+        code(".text", 0x2000, 0x1000), block(".got", 0x4000, 0x100), block("EXTERNAL", 0x6000, 0x100, initialized=False)])
+
+    async def work(go, lab, _):
+        record = await go("calls", function="main", direction="callees", reach="receive")
+        assert seen(record, "caller", "callee", "is_import") == {("main", "receive", True)}
+    reading(monkeypatch, work, app=app)
+
+
+# Saved values
+
+def test_a_path_without_a_number_reads_every_element(monkeypatch):
+    async def work(go, lab):
+        assert seen(await go("read_data", target="g_nodes[].count"), "path", "value") == {
+            (f"g_nodes[{at}].count", str(at + 1)) for at in range(4)}
+    session(monkeypatch, work, app=pair([("g_nodes", 64, "node[4]")], memory={
+        0x5000: b"".join(struct.pack("<QII", 0, at + 1, 0) for at in range(4))}))
+
+
+def test_a_signed_bit_field_keeps_its_sign(monkeypatch):
+    app = types(pair([("g_bits", 4, "bits")], memory={0x5000: b"\x07\0\0\0"}),
+                bits=(4, [(0, 1, "int:3", "low"), (0, 1, "uint:2", "high")]))
+
+    async def work(go, lab):
+        assert seen(await go("read_data", target="g_bits"), "path", "value") == {("g_bits.low", "-1"), ("g_bits.high", "0")}
+    session(monkeypatch, work, app=app)
+
+
+def test_a_saved_number_is_searched_in_the_order_of_the_program(monkeypatch):
+    app = pair([("g_node", 16, "node")], memory={0x5000: struct.pack(">QIHH", 0, 0x12345678, 0, 0)})
+    app.metadata.update(endian="big", language="PowerPC:BE:32:default")
+
+    async def work(go, lab):
+        found = await go("find_number", value="0x12345678", scope="data")
+        assert seen(found, "path", "encoding") == {("g_node.count", "value")}
+        assert (await go("find_number", value="0x78563412", scope="data"))["rows"] == []
+    session(monkeypatch, work, app=app)
+
+
+# Limits and odd input
+
+def test_an_address_outside_the_program_keeps_the_session(monkeypatch):
+    async def work(go, lab):
+        for asked in ({"target": "0xfffffffffffffff8", "length": 16}, {"target": "0xffffffffffffffff", "length": 1 << 20}):
+            result = await go.reader.dispatch("references", {"program_id": go.first, **asked})
+            assert result["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+        for tool, arguments in (("references", {"target": "0x0"}), ("read_data", {"target": "0xffffffffffffffff", "length": 99}),
+                                ("field_accesses", {"field": "0xffffffffffffffff", "length": 99})):
+            record = await go(tool, **arguments)
+            assert record["rows"] == [] and "outside_program" in {gap["reason"] for gap in record["unknown"]}
+    session(monkeypatch, work, app=pair([("g_node", 16, "node")]))
+
+
+def test_a_helper_that_calls_itself_ends_soon(monkeypatch):
+    size = 1 << 16
+    app = pair([("g_buffer", size, f"char[{size}]")], pointers=[(0x2000, 0x5000, "DATA")])
+    app.segments[1] = block(".data", 0x5000, size)
+    about(app, 0x2000, "touch", "void touch(void)")
+    about(app, 0x2100, "other", "void other(char * p)", ("p", "char *", "RDI:8"))
+    body(app, "00002000 uniq:100:8 = PTRSUB const:0:8 const:5000:8", "00002000 CALL ram:2100:8 uniq:100:8")
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:1:8", "00002100 CALL ram:2100:8 uniq:100:8", start=0x2100)
+
+    async def work(go, lab):
+        start = time.monotonic()
+        record = await go("field_accesses", field="g_buffer")
+        assert ("accesses", "match_limit") in gaps(record) and time.monotonic() - start < 10
+    session(monkeypatch, work, app=app)
+
+
+def test_structs_in_structs_are_counted_and_not_listed_one_by_one(monkeypatch):
+    app = types(pair([("g_top", 16, "level0")]), **{f"level{at}": (8, [
+        (4 * number, 4, f"level{at + 1}" if at < 11 else "int", f"m{number}") for number in range(6)]) for at in range(12)})
+
+    async def work(go, lab):
+        start = time.monotonic()
+        record = await go("field_accesses", field="g_top.m0.m0")
+        assert record["rows"] == [] and time.monotonic() - start < 10
+    session(monkeypatch, work, app=app)
+
+
+def test_find_field_says_that_it_kept_only_a_part(monkeypatch):
+    monkeypatch.setattr(research_data, "FIELDS", 3)
+
+    async def work(go, lab):
+        for _ in range(2):
+            record = await go("find_field", query="id")
+            assert record["rows"] == [] and ("fields", "match_limit") in gaps(record)
+    session(monkeypatch, work, app=pair([("g_hub", 40, "hub")]))
+
+
+def test_two_structs_with_one_name_are_said_to_be_two(monkeypatch):
+    app = types(pair([("g_node", 16, "node")], memory={0x5000: bytes(16)}), Node=(16, [(0, 4, "int", "other")]))
+
+    async def work(go, lab):
+        assert ("fields", "ambiguous_name") in gaps(await go("read_data", target="g_node"))
+        assert ("fields", "ambiguous_name") in gaps(await go("field_accesses", field="g_node.count"))
+    session(monkeypatch, work, app=app)

@@ -7,15 +7,17 @@ struct that no global holds. [] stands for every element of an array.
 import re
 import struct
 from collections import Counter, namedtuple
+from itertools import product
 from math import prod
 
 from .config import require
 from .research import CURSOR, PROGRAMS, Tool, page, row
-from .research_find import _asked, _ground, _left_out, _named, _text
-from .research_read import (_CANDIDATES, _COUNTS, _FLAG, _ONE, _block, _data, _entry, _item_at, _new, SHOWN, _users)
-from .research_routes import MAX_BYTES
+from .research_find import _asked, _ground, _left_out, _look_up, _named, _text
+from .research_read import (_CANDIDATES, _COUNTS, _FLAG, _ONE, _block, _data, _entry, _item_at, _new, SHOWN)
+from .research_routes import MAX_BYTES, MAX_FUNCTIONS
 from .responses import _NUMBER, _POSITIVE, _TEXT, _optional
 from .routes import HANDLE
+from .wire import ProtocolError
 
 
 ROWS = 50
@@ -26,6 +28,8 @@ MATCHES = 50000
 # The most values that read_data shows of one item, and the most bytes it reads for them.
 VALUES = 5000
 READ = 1 << 18
+# The number of elements of an array that has none in its type, such as body[] at the end of a struct.
+OPEN = 1 << 24
 # The most bytes shown of one value without a type.
 RAW = 64
 _TABLES = (".eh_frame", ".gcc_except_table")
@@ -49,6 +53,8 @@ class Types:
         self.rows, self.named, self.behind = rows, {}, {}
         for item in rows:
             self.named.setdefault(item["name"], []).append(item)
+        # How many structs have one name, in any case.
+        self.alike = Counter(item["name"].casefold() for item in rows if item["kind"] == "struct")
 
     def get(self, name):
         return self.named.get(name, ())
@@ -90,6 +96,24 @@ def _split(name):
     return name[:match.start()].rstrip(), [int(count) for count in re.findall("[0-9]+", match[0])]
 
 
+def _element(types, size, base, counts):
+    """Return the size of one element of an array of this size, and the numbers of elements.
+
+    An array at the end of a struct can have the size 0: struct message { int length; char body[]; }.
+    """
+    if 0 not in counts:
+        return size // max(1, prod(counts)), counts
+    known = types.get(types.struct(base) or base)
+    size = known[0]["size"] if known else 8 if "*" in base else _SIZES.get(base, 1)
+    return max(0, size), [count or OPEN for count in counts]
+
+
+_SIZES = {name: size for size, names in (
+    (2, "short ushort word sword int16_t uint16_t"), (4, "int uint dword sdword float int32_t uint32_t undefined4"),
+    (8, "long ulong longlong ulonglong qword sqword double int64_t uint64_t size_t undefined8 pointer"))
+    for name in names.split()}
+
+
 def _is_text(base, counts):
     """True for an array of bytes, which is one value and not a list of them."""
     return len(counts) == 1 and base in ("char", "uchar", "byte", "undefined1", "undefined", "uint8_t")
@@ -103,23 +127,28 @@ async def _layout(call, handle, name):
     """Return the fields of one struct, or None. `unknown` then says why."""
     kept, label = call.cache(handle).setdefault("layouts", {}), await call.program(handle)
     if name not in kept:
-        if not call.may_start("get_struct_layout", subject=name, program=label):
-            return None
-        reply = await call.read(handle, "get_struct_layout", struct_name=name)
-        if reply.value is None:
-            return None
-        kept[name] = reply.value["fields"]
-    types = call.cache(handle)["types"]
-    if len({item["size"] for item in types.get(name) if item["kind"] == "struct"}) > 1:
-        # Upstream answers for the first one.
+        try:
+            reply = await call.fresh(handle, "get_struct_layout", {"subject": name}, struct_name=name)
+        except ProtocolError as exc:
+            if str(exc) != "IDENTITY_MISMATCH" or call.cache(handle)["types"].alike[name.casefold()] < 2:
+                raise
+            kept[name] = None
+        else:
+            if reply.value is None:
+                return None
+            kept[name] = reply.value["fields"]
+    # Upstream answers for the first struct that has this name in any case.
+    if call.cache(handle)["types"].alike[name.casefold()] > 1:
         call.miss("fields", "ambiguous_name", subject=name, program=label)
     return kept[name]
 
 
 async def _flat(call, handle, name, seen=()):
     """Return every field of a struct with the fields of the structs in it, or None if one was not read."""
-    kept = call.cache(handle).setdefault("flat", {})
+    kept, cut = (call.cache(handle).setdefault(key, start) for key, start in (("flat", {}), ("cut", set())))
     if name in kept:
+        if name in cut:
+            call.miss("fields", "match_limit", subject=name, program=await call.program(handle))
         return kept[name]
     fields = await _layout(call, handle, name)
     if fields is None or name in seen:
@@ -127,19 +156,27 @@ async def _flat(call, handle, name, seen=()):
     types, found = call.cache(handle)["types"], []
     for item in fields:
         base, counts = _split(item["type"])
-        size = item["size"] // max(1, prod(counts))
+        size, counts = _element(types, item["size"], base, counts)
         # Ghidra shows an unnamed member without a name.
         shown = item.get("name") or f"field_0x{item['offset']:x}"
         dims = tuple((size * prod(counts[at + 1:]), count) for at, count in enumerate(counts))
         found.append(Field(shown, item["offset"], item["size"], item["type"], (), ((name, item["offset"], ()),)))
         inner = types.struct(base)
-        if inner is None or len(found) > FIELDS:
+        if inner is None:
             continue
+        if len(found) > FIELDS:
+            break
         below = await _flat(call, handle, inner, (*seen, name))
         if below is None:
             return None
+        if inner in cut:
+            cut.add(name)
         found += [Field(f"{shown}{'[]' * len(dims)}.{one.path}", item["offset"] + one.offset, one.size, one.type,
                         dims + one.dims, ((name, item["offset"] + one.offset, dims + one.dims), *one.levels)) for one in below]
+    if len(found) > FIELDS:
+        cut.add(name)
+    if name in cut:
+        call.miss("fields", "match_limit", subject=name, program=await call.program(handle))
     kept[name] = found[:FIELDS]
     return kept[name]
 
@@ -192,7 +229,7 @@ async def _find_path(call, handle, text):
         inside = types.struct(base)
         if item is None and inside is None:
             continue
-        size = item["size"] // max(1, prod(counts)) if item else 0
+        size, counts = _element(types, item["size"], base, counts) if item else (0, counts)
         found = Field(name, 0, item["size"] if item else types.get(inside)[0]["size"], item["type"] if item else inside,
                       (), ())
         found = _indexed(found, counts, size, match[2])
@@ -207,11 +244,12 @@ async def _find_path(call, handle, text):
                 return None
             base, counts = _split(one["type"])
             # A step without its number means every element.
-            open_ = _opened(found)
+            open_ = _opened(types, found)
             levels = (*((name, at + one["offset"], dims) for name, at, dims in open_.levels), (inside, one["offset"], ()))
             found = Field(f"{open_.path}.{part[1]}", open_.offset + one["offset"], one["size"], one["type"], open_.dims,
                           levels)
-            found = _indexed(found, counts, one["size"] // max(1, prod(counts)), part[2])
+            size, counts = _element(types, one["size"], base, counts)
+            found = _indexed(found, counts, size, part[2])
             inside = types.struct(base)
         else:
             if found is not None:
@@ -225,10 +263,13 @@ async def _find_path(call, handle, text):
     return None
 
 
-def _opened(field):
+def _opened(types, field):
     """Return a field that is an array as each of its elements."""
     base, counts = _split(field.type)
-    return field if not counts else _indexed(field, counts, field.size // max(1, prod(counts)), "[]" * len(counts))
+    if not counts:
+        return field
+    size, counts = _element(types, field.size, base, counts)
+    return _indexed(field, counts, size, "[]" * len(counts))
 
 
 def _indexed(field, counts, size, text):
@@ -271,7 +312,15 @@ async def _inside(call, handle, field, offset):
         rest = offset - field.offset
         one = next((one for one in fields if one["offset"] <= rest < one["offset"] + one["size"]), None)
         if one is None:
-            break
+            one = next((one for one in fields if 0 in _split(one["type"])[1] and one["offset"] <= rest), None)
+            size, counts = _element(types, 0, *_split(one["type"])) if one else (0, ())
+            if len(counts) != 1 or size == 0:
+                break
+            # Behind the struct lies its last member, an array without a number of elements.
+            at = (rest - one["offset"]) // size
+            field = Field(f"{field.path}.{one.get('name') or 'field_0x%x' % one['offset']}[{at}]",
+                          field.offset + one["offset"] + at * size, size, _split(one["type"])[0], (), ())
+            continue
         field = Field(f"{field.path}.{one.get('name') or 'field_0x%x' % one['offset']}", field.offset + one["offset"],
                       one["size"], one["type"], (), ())
     return field
@@ -335,7 +384,8 @@ async def _find_field(call, *, program_ids, query, cursor=None):
             rows.append({"program": label, "path": field.path, "offset": field.offset, "size": field.size,
                          "type": field.type, "struct": field.levels[-1][0], "struct_offset": field.levels[-1][1],
                          **({"address": f"{one.address:08x}"} if one.item else {}),
-                         **({"elements": prod(count for _, count in field.dims)} if field.dims else {}),
+                         **({"elements": prod(count for _, count in field.dims)} if field.dims and all(
+                             0 < count < OPEN for _, count in field.dims) else {}),
                          **({"method": method} if method else {})})
     asked = _asked(cursor, program_ids=program_ids, query=query)
     shown, more = page("find_field", asked, rows, ROWS, call.unfinished)
@@ -395,15 +445,15 @@ async def _enum(call, handle, item):
     """Return the members of one enum, or None. Two enums with one name but other paths are told apart."""
     kept, label = call.cache(handle).setdefault("enums", {}), await call.program(handle)
     if item["name"] not in kept:
-        if not call.may_start("get_enum_values", subject=item["name"], program=label):
-            return None
-        reply = await call.read(handle, "get_enum_values", enum_name=item["name"])
+        reply = await call.fresh(handle, "get_enum_values", {"subject": item["name"]}, enum_name=item["name"])
         if reply.value is None:
             return None
         path = item["path"]
         same = [one for one in call.cache(handle)["types"].rows if one["name"].casefold() == item["name"].casefold()]
         if len(same) > 1:
-            size = await call.read(handle, "get_type_size", type_name=item["name"])
+            size = await call.fresh(handle, "get_type_size", {"subject": item["name"]}, type_name=item["name"])
+            if size.value is None and call.unfinished:
+                return None
             path = None if size.value is None else size.value["path"]
         kept[item["name"]] = path, reply.value["values"]
     path, members = kept[item["name"]]
@@ -522,10 +572,8 @@ async def _find_number(call, *, program_id, value, function=None, scope="all", c
     for text, kind, values in _forms(number) if scope != "data" and (function is None or entry is not None) else ():
         key = text, entry
         if key not in kept:
-            if not call.may_start("search_instructions", subject=text, program=label):
-                continue
-            reply = await call.read(program_id, "search_instructions", operand_pattern=text, limit=MATCHES,
-                                    **({} if entry is None else {"function": f"0x{entry:x}"}))
+            reply = await call.fresh(program_id, "search_instructions", {"subject": text}, operand_pattern=text,
+                                     limit=MATCHES, **({} if entry is None else {"function": f"0x{entry:x}"}))
             if reply.value is None:
                 continue
             kept[key] = [(_entry(one), f"{one['mnemonic']} {one['operands']}", use) for one in reply.value["matches"]
@@ -549,12 +597,18 @@ async def _find_number(call, *, program_id, value, function=None, scope="all", c
             call.miss("data", "not_searched", subject="values of 1 byte", program=label)
     searched["kinds"] = dict(kinds)
     functions = await call.functions(program_id)
+    places = [f"0x{int(one['address'], 16):x}" for one in rows if "instruction" in one]
 
     async def add(shown):
         at = int(shown["address"], 16)
         if "instruction" in shown and functions is not None:
-            users = await _users(call, program_id, [{"from_address": shown["address"], "from_function": ""}])
-            if type(user := users.get(at)) is dict:
+            asked = places.index(f"0x{at:x}")
+            user = (await _look_up(call, program_id, places[asked:asked + MAX_FUNCTIONS], True))[places[asked]]
+            user = functions.entries.get(_entry(user), "lookup_failed") if type(user) is dict else user
+            if type(user) is str and user != "no_function_at_address":
+                # Without a word there is no function, such as in a stub of the linker.
+                call.miss("function", user, address=places[asked], program=label)
+            if type(user) is dict:
                 shown.update(function=user["name"], **{f"function_{key}": known for key, known in
                                                        call.identity(program_id, "function", user).items()})
         elif "instruction" not in shown and (inside := await _place_in(call, program_id, at)):
@@ -569,12 +623,15 @@ async def _find_number(call, *, program_id, value, function=None, scope="all", c
 
 async def _in_data(call, handle, number, width, kinds):
     """Search the loaded data for the value in `width` bytes, at an address that fits."""
-    kept, label, blocks = call.cache(handle).setdefault("data_numbers", {}), await call.program(handle), await call.blocks(handle)
-    key = number, width
+    kept = call.cache(handle).setdefault("data_numbers", {})
+    label, blocks = await call.program(handle), await call.blocks(handle)
+    key, ground = (number, width), await _ground(call, handle)
+    if ground is None or blocks is None:
+        return []
     if key not in kept:
         reply = await _new(call, handle, "search_byte_patterns", "data", None,
-                           pattern=(number & (1 << 8 * width) - 1).to_bytes(width, "little").hex())
-        if reply is None or reply.value is None or blocks is None:
+                           pattern=(number & (1 << 8 * width) - 1).to_bytes(width, ground[0]["endian"]).hex())
+        if reply.value is None:
             return []
         kept[key] = [_entry(item) for item in reply.value["matches"] if blocks.holds(item)
                         and _entry(item) % width == 0 and not _block(blocks, _entry(item)).get("executable")
@@ -606,14 +663,14 @@ def _number(name, data, order):
 
 async def _bytes(call, handle, start, length, ahead=False):
     """Return the saved bytes from here on, as many as there are, or None. With `ahead` they are for a row of the page."""
-    kept, found = call.cache(handle).setdefault("bytes", {}), b""
+    kept, found, length = call.cache(handle).setdefault("bytes", {}), b"", min(length, (1 << 64) - start)
     while len(found) < length:
         at, size = start + len(found), min(MAX_BYTES, length - len(found))
         if (at, size) not in kept:
             given = {"address": f"0x{at:x}", "length": size}
             reply = await (call.read(handle, "read_memory", **given) if ahead else
                            _new(call, handle, "read_memory", "data", f"0x{at:x}", **given))
-            if reply is None or reply.value is None:
+            if reply.value is None:
                 return found or None
             kept[at, size] = reply.value
         found += kept[at, size]
@@ -631,6 +688,11 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
     if types is None or len(rows) >= VALUES:
         return
     if counts and not _is_text(base, counts):
+        if 0 in counts:
+            # The type does not say how many elements there are.
+            call.miss("data", "layout_incomplete", subject=f"the number of elements of {field.path}",
+                      program=await call.program(handle))
+            return
         step = field.size // counts[0]
         rest = base + "".join(f"[{count}]" for count in counts[1:])
         for at in range(counts[0]):
@@ -664,7 +726,10 @@ async def _values(call, handle, field, start, data, order, rows, bit=None):
         elif bits:
             width = int(bits[2])
             if order == "little" and bit is not None and bit < 8 and bit + width <= 8 * len(raw):
-                shown.update(value=str(int.from_bytes(raw, order) >> bit & (1 << width) - 1), bitfield=True)
+                number = int.from_bytes(raw, order) >> bit & (1 << width) - 1
+                if width and _SIGNED.fullmatch(bits[1]) and number >> width - 1:
+                    number -= 1 << width
+                shown.update(value=str(number), bitfield=True)
             else:
                 shown.update(value=f"0x{raw.hex()}", bitfield=True)
                 call.miss("bit_offset", "not_reported_by_bridge", subject=field.path, program=await call.program(handle))
@@ -717,19 +782,33 @@ async def _read_data(call, *, program_id, target, length=None, cursor=None):
             about["not_found"] = [target]
     if field is not None:
         block = _block(blocks, start)
-        about.update(address=f"{start:08x}", size=field.size, type=field.type, block=block.get("name", "?"))
-        if not block.get("initialized") or block["name"].startswith((".bss", ".tbss")):
+        # A path with [] means every element.
+        open_ = [(step, 1 if count == OPEN else count) for step, count in field.dims]
+        if any(count == OPEN for _, count in field.dims):
+            call.miss("data", "layout_incomplete", subject=f"the number of elements of {field.path}", program=label)
+        span = field.size + sum(step * (count - 1) for step, count in open_)
+        about.update(address=f"{start:08x}", size=span, type=field.type, block=block.get("name", "?"))
+        if not block:
+            call.miss("data", "outside_program", address=f"0x{start:x}", program=label)
+        elif not block.get("initialized") or block["name"].startswith((".bss", ".tbss")):
             # Upstream gives zeros for one such block and an error for another.
             call.miss("data", "uninitialized", address=f"0x{start:x}", program=label)
         else:
             ground = await _ground(call, program_id)
             if ground is not None:
-                saved = await _bytes(call, program_id, start, min(field.size, READ))
-                if saved is not None and len(saved) < field.size:
+                saved = await _bytes(call, program_id, start, min(span, READ))
+                if saved is not None and len(saved) < span:
                     call.miss("data", "match_limit" if len(saved) == READ else "not_read", address=f"0x{start + len(saved):x}",
                               program=label)
+                for indexes in product(*(range(count) for _, count in open_)) if saved or not span else ():
+                    if len(rows) >= VALUES:
+                        break
+                    at, path = sum(index * step for index, (step, _) in zip(indexes, open_)), field.path
+                    for index in indexes:
+                        path = path.replace("[]", f"[{index}]", 1)
+                    await _values(call, program_id, field._replace(path=path, offset=at), 0, saved or b"",
+                                  ground[0]["endian"], rows)
                 if saved:
-                    await _values(call, program_id, field._replace(offset=0), 0, saved, ground[0]["endian"], rows)
                     if len(rows) >= VALUES:
                         call.miss("data", "match_limit", subject=f"more than {VALUES} values", program=label)
     rows = [{"program": label, **one} for one in rows]
@@ -809,6 +888,6 @@ TOOLS = {
         row(["path", "offset", "type"], path=_TEXT, offset=_NUMBER, type=_TEXT, value={"type": "string"},
             length=_POSITIVE, bitfield=_FLAG,
             to=_optional([], id=_TEXT, name=_TEXT, text={"type": "string"}, offset=_POSITIVE, is_import=_FLAG)),
-        row([], address=_TEXT, size=_POSITIVE, type=_TEXT, block=_TEXT, not_found={"type": "array", "items": _TEXT}), {},
+        row([], address=_TEXT, size=_NUMBER, type=_TEXT, block=_TEXT, not_found={"type": "array", "items": _TEXT}), {},
         _read_data),
 }

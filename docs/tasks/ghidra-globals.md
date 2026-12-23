@@ -60,9 +60,15 @@ the table there is `alias`: a pointer that is saved in a field.
 **A row with `possible` needs a look at the code.** The pointer has the
 right type, but it can also point to another place. `could_be` lists the
 places of that type in the globals, and `could_be_total` counts them. The
-structure can also be on the heap or the stack. A copy of the whole
-structure around the field is `possible` too, and `path` then names that
-structure.
+structure can also be on the heap or the stack. These rows are `possible`
+too:
+
+- A copy of the whole structure around the field, or a library function
+  that gets its address. `path` then names that structure.
+- An access through a pointer to one element, when you ask about
+  `peers[2]` and the index is not known.
+- An access behind the end of the structure. The pointer is then probably
+  in an array.
 
 Other marks:
 
@@ -76,11 +82,16 @@ Other marks:
 For a table give an element, as `settings.peers[2].port`, or all of them,
 as `settings.peers[].port`. A type works in place of a global:
 `endpoint.port`. For a field without a type give its address, and `length`
-if it does not have 4 bytes.
+if it does not have 4 bytes. The tool then also follows code that takes an
+address up to 4,096 bytes below it and adds an offset.
 
 To turn the question around, give `function` in place of `field`. You get
-every field that this function touches. If the tool does not know which
-global a pointer points to, the path starts with the type.
+the fields that this function touches. If the tool does not know which
+global a pointer points to, the path starts with the type. An address
+where Ghidra has no data item is the path itself, such as `0x5800`. What
+the called functions do is not in this list. If the function passes
+addresses on, `unknown` has `helper_accesses_not_included`. Ask about the
+function in `passed_to` next.
 
 **The list is not a proof that nobody else uses the field.** Each answer
 says so with `pointer_accesses_not_complete`. These accesses are missing:
@@ -89,12 +100,16 @@ says so with `pointer_accesses_not_complete`. These accesses are missing:
 - in a function that the compiler put into its caller. The access is then
   in the row of the caller;
 - the initial value in the file. Use `read_data` for it;
-- in another program that gets the address.
+- in another program that gets the address;
+- in code that is in no function. If such code uses the address, `unknown`
+  has `no_function_at_address`.
 
 `base_type_unclear` counts the accesses of one function through pointers
 without a structure type. If it is large, give the parameters their types
 in Ghidra, save and open the new revision. The tool reads x86-64 programs
-only, and at most 400 functions for one question.
+only, at most 400 functions for one question, and follows at most 32
+different addresses into one function. `unknown` has `match_limit` if it
+reached one of these limits.
 
 ## Find globals and fields
 
@@ -121,6 +136,13 @@ What Ghidra's bridge does not report:
   `unknown` has `target_not_reported`.
 - **The place of a bit field.** The tool computes it for fields that
   follow each other. An unnamed gap between two bit fields makes it wrong.
+- **The length of an open array**, as `char body[]` at the end of a
+  structure. Its field has the size 0. Give an element, as
+  `packet.body[3]`. `unknown` has `layout_incomplete` if you ask for the
+  whole.
+- **Which of two structures with one name is meant.** The bridge ignores
+  upper and lower case and folders. `unknown` then has `ambiguous_name`,
+  and the fields can be those of the other structure.
 
 ## Read saved values: read_data
 
@@ -132,8 +154,9 @@ or an address. You get one row for each value:
 ```
 
 A pointer has `to`, with the function, the global or the text that it
-points to. So a table of commands shows names and handlers together. With
-`length` you get raw bytes from an address.
+points to. So a table of commands shows names and handlers together.
+`settings.peers[].port` reads that field of every element. With `length`
+you get raw bytes from an address.
 
 **These are the values in the file, not those at run time.** For data
 without a saved value, such as `.bss`, `unknown` has `uninitialized`. One

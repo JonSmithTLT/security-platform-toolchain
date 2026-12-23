@@ -5,6 +5,7 @@ in a data item, so these tools ask for the place itself and never guess what hol
 """
 
 import hashlib
+import json
 import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
@@ -12,7 +13,7 @@ from collections import Counter, defaultdict
 from .config import require
 from .research import CURSOR, LATER, PROGRAMS, Tool, page, place, row
 from .research_find import _asked, _block, _detail, _exports, _ground, _left_out, _listed, _look_up, _named, _text
-from .research_routes import MAX_ADDRESSES, MAX_BYTES, missing
+from .research_routes import MAX_ADDRESSES, MAX_BYTES, MAX_FUNCTIONS, Reply
 from .responses import _NUMBER, _POSITIVE, _TEXT, _optional
 from .routes import HANDLE
 
@@ -39,27 +40,34 @@ def _entry(item):
     return int(item["address"], 16)
 
 
+def _keep(call, kept, key, value, before):
+    """Keep a value with what `unknown` got since `before`. Keep that there is none only if it stays so."""
+    gaps = call.unknown[before:]
+    if value is not None or gaps and not any(gap["reason"] in LATER for gap in gaps):
+        kept[key] = value, gaps
+
+
 # References
 
 async def _refs(call, handle, addresses):
     """Return the references to each address, by address. One that is missing is in `unknown`."""
     kept = call.cache(handle).setdefault("refs", {})
     wanted = sorted({address for address in addresses if address not in kept})
-    if wanted and call.paging:
-        call.unknown += [{**gap, "program": await call.program(handle)} for gap in missing(
-            "get_xrefs_to", {"address": f"0x{wanted[0]:x}"}, "time_budget").unknown]
-        wanted = []
     for start in range(0, len(wanted), MAX_ADDRESSES):
         batch = wanted[start:start + MAX_ADDRESSES]
-        reply = await call.read(handle, "get_xrefs_to", addresses=",".join(f"0x{address:x}" for address in batch))
+        reply = await call.fresh(handle, "get_xrefs_to", {"address": f"0x{batch[0]:x}"},
+                                 addresses=",".join(f"0x{address:x}" for address in batch))
         if reply.value is None:
             break
         kept.update((address, reply.value[f"0x{address:x}"]) for address in batch)
     return {address: kept[address] for address in addresses if address in kept}
 
 
-async def _users(call, handle, rows):
-    """Return the function around each of these references, by its address, or why it is not known."""
+async def _users(call, handle, rows, fact="function", ahead=False):
+    """Return the function around each of these references, by its address, or why it is not known.
+
+    `unknown` says it too. With `ahead` the rows are for the page, so also a call with a cursor reads them.
+    """
     functions, found, unsure = await call.functions(handle), {}, []
     for item in rows:
         site = int(item["from_address"], 16)
@@ -71,11 +79,17 @@ async def _users(call, handle, rows):
             # Two functions can have one name, such as a function and the stub that jumps to it.
             unsure.append(site)
     if unsure:
-        looked = await _look_up(call, handle, [f"0x{site:x}" for site in unsure])
+        looked, places = {}, [f"0x{site:x}" for site in dict.fromkeys(unsure)]
+        for at in range(0, len(places), MAX_FUNCTIONS):
+            batch = places[at:at + MAX_FUNCTIONS]
+            while left := [text for text in batch if looked.get(text) is None]:
+                looked.update(await _look_up(call, handle, left, ahead))
         for site in unsure:
             user = looked[f"0x{site:x}"]
             # The row of the list also says if it is a stub.
             found[site] = functions.entries.get(_entry(user), "lookup_failed") if type(user) is dict and functions else user
+            if type(found[site]) is str:
+                call.miss(fact, found[site], address=f"0x{site:x}", program=await call.program(handle))
     return found
 
 
@@ -112,7 +126,8 @@ async def _callers(call, handle, entries):
         return {}
     refs = await _refs(call, handle, entries)
     rows = {entry: [item for item in found if _useful(blocks, item)] for entry, found in refs.items()}
-    around = await _users(call, handle, [item for found in rows.values() for item in found if "from_function" in item])
+    around = await _users(call, handle, [item for found in rows.values() for item in found if "from_function" in item],
+                          "caller")
     edges = {}
     for entry, found in rows.items():
         edges[entry] = []
@@ -120,8 +135,6 @@ async def _callers(call, handle, entries):
         for item in found:
             site, kind = int(item["from_address"], 16), _kind(item["type"])
             user = around.get(site)
-            if type(user) is str:
-                call.miss("caller", user, address=f"0x{site:x}", program=await call.program(handle))
             if type(user) is not dict:
                 # A table of pointers, or code that Ghidra did not put into a function.
                 edges[entry].append((None, "call" if kind == "call" else "address_taken", site, None))
@@ -204,8 +217,7 @@ async def _callees(call, handle, entry):
             edges = [(functions.entries[_entry(item)], "call", None, None)
                      for item in reply.value["functions"][asked]["callees"]
                      if "address_space" not in item and _entry(item) in functions.entries]
-    if edges is not None:
-        kept[entry] = edges, call.unknown[before:]
+    _keep(call, kept, entry, edges, before)
     return edges
 
 
@@ -349,10 +361,12 @@ def _side(call, prefix, handle, item):
 
 async def _calls(call, *, program_id, function, direction, max_depth=None, reach=None, detail="standard", cursor=None):
     label, up = await call.program(program_id), direction == "callers"
-    limit = max_depth or (5 if up else 1)
+    limit = max_depth or (5 if up else 1 if reach is None else 8)
     start, candidates = await _resolved(call, program_id, function)
     absent = [function] if start is None and not candidates and not call.unknown else []
-    goal, others = (None, []) if reach is None else await _resolved(call, program_id, reach)
+    goals, others = (set(), []) if reach is None else await _goals(call, program_id, reach)
+    if reach is not None and not goals and not others and not call.unknown:
+        absent.append(reach)
     asked = _asked(cursor, program_id=program_id, function=function, direction=direction, max_depth=limit,
                    detail=detail, **({} if reach is None else {"reach": reach}))
     if start is not None and start.get("is_import") and not up:
@@ -381,7 +395,9 @@ async def _calls(call, *, program_id, function, direction, max_depth=None, reach
     if full:
         call.miss("calls", "match_limit", subject=f"more than {NODES} functions", program=label)
     if reach is not None:
-        grouped = {} if goal is None or start is None else _between(grouped, first, (program_id, _entry(goal)))
+        if level and goals and start is not None:
+            call.miss("calls", "not_searched", subject=f"more than {limit} steps", program=label)
+        grouped = _between(grouped, first, goals) if goals and start is not None else {}
     rows, kinds = [], Counter()
     for (node, _, via, kind, text), edge in grouped.items():
         other = edge["other"]
@@ -406,18 +422,44 @@ async def _calls(call, *, program_id, function, direction, max_depth=None, reach
     return {"rows": shown, "searched": searched, "more": more, "candidates": candidates + others}
 
 
-def _between(edges, first, goal):
-    """Keep the edges on a way from the first function to the goal."""
+async def _goals(call, handle, text):
+    """Return what `reach` can mean, as the ends of edges, and the candidates if it is not one function."""
+    before, candidates = len(call.unknown), []
+    # An address or an id means this program. A name can also be that of a function in another one.
+    others = () if re.match("0x|function:", text) else [other for other in call.opened if other != handle]
+    for other in (handle, *others):
+        await call.program(other)
+        found = await (_resolved(call, other, text) if other == handle else call.attempt(other, _resolved, text))
+        item, more = found or (None, [])
+        candidates += more
+        if item is None:
+            continue
+        del call.unknown[before:]
+        goals = {(other, _entry(item)), (other, item["name"])} if item.get("is_import") else {(other, _entry(item))}
+        if item.get("is_import") or item["is_thunk"]:
+            real = await _behind(call, other, item["name"])
+            # The walk says itself which library is not open.
+            del call.unknown[before:]
+            goals |= {(real[0], _entry(real[1]))} if real is not None else {(other, item["name"])}
+        return goals, []
+    return set(), candidates
+
+
+def _between(edges, first, goals):
+    """Keep the edges on a way from the first function to one of the goals. An import has only a name."""
+    def end(edge):
+        return edge["step"] or edge["other"] and (edge["other"][0], edge["other"][1]["name"])
+
     back = defaultdict(set)
     for edge in edges.values():
-        back[edge["step"]].add(edge["node"])
-    leads, waiting = {goal}, [goal]
+        back[end(edge)].add(edge["node"])
+    leads, waiting = set(goals), list(goals)
     while waiting:
         new = back[waiting.pop()] - leads
         leads |= new
         waiting += new
     # Every function here was reached from the first one.
-    return {key: edge for key, edge in edges.items() if first in leads and edge["node"] in leads and edge["step"] in leads}
+    return {key: edge for key, edge in edges.items() if first in leads and edge["node"] in leads and end(edge) in leads}
 
 
 # One function
@@ -426,17 +468,13 @@ async def _facts(call, handle, item, code):
     """Return what upstream says about one function, with its C if `code` is set, or None."""
     kept, entry = call.cache(handle).setdefault("code" if code else "facts", {}), f"0x{_entry(item):x}"
     if entry not in kept:
-        fields = "signature,plate_comment,body_start,body_end,comments,parameters"
+        fields, before = "signature,plate_comment,body_start,body_end,comments,parameters", len(call.unknown)
         reply = await _new(call, handle, "get_functions", "function", entry, functions=entry,
                            fields=fields + ",decompiled_code,locals" if code else fields,
                            include_call_context=False, include_disasm=False)
-        if reply is None or reply.value is None:
-            return None
-        value = reply.value["functions"].get(entry)
-        if value is None:
-            return None
-        kept[entry] = value, reply.unknown
-        while len(kept) > KEPT:
+        value = None if reply.value is None else reply.value["functions"].get(entry)
+        _keep(call, kept, entry, value, before)
+        while code and len(kept) > KEPT:
             del kept[next(iter(kept))]
         return value
     value, gaps = kept[entry]
@@ -446,9 +484,9 @@ async def _facts(call, handle, item, code):
 
 async def _new(call, handle, route, fact, address, /, **arguments):
     """Read something that is not kept yet, or say in `unknown` that a call with a cursor does not."""
-    if call.paging:
+    if call.paging and (route, json.dumps(arguments, sort_keys=True)) not in call.refused(handle):
         call.miss(fact, "time_budget", address=address, program=await call.program(handle))
-        return None
+        return Reply(None, call.unknown[-1:])
     return await call.read(handle, route, **arguments)
 
 
@@ -465,7 +503,7 @@ async def _instructions(call, handle, facts):
         # The plain list has gaps for such a function, or holds the code of others. This one is exact up to 200.
         reply = await _new(call, handle, "get_functions", "disassembly", entry, function=entry, fields="disassembly",
                            include_disasm=True)
-        if reply is None:
+        if reply.value is None and call.unfinished:
             return None
         if reply.value is not None and not reply.unknown:
             lines = [(int(line["address"].rpartition(":")[2], 16), f"{line['mnemonic']} {line['operands']}".strip())
@@ -474,7 +512,8 @@ async def _instructions(call, handle, facts):
             del call.unknown[before:]
     if lines is None:
         reply = await _new(call, handle, "disassemble_function", "disassembly", entry, address=entry)
-        if reply is None or reply.value is None:
+        if reply.value is None:
+            _keep(call, kept, entry, None, before)
             return None
         lines = [(_entry(line), line["instruction"]) for line in reply.value["instructions"]]
         if not whole:
@@ -504,7 +543,7 @@ async def _digest(call, handle, facts):
             length = min(MAX_BYTES, entry + facts["size"] - start)
             reply = await _new(call, handle, "read_memory", "body_sha256", f"0x{entry:x}", address=f"0x{start:x}",
                                length=length)
-            if reply is None or reply.value is None or len(reply.value) != length:
+            if reply.value is None or len(reply.value) != length:
                 return None
             digest.update(reply.value)
         kept[entry] = digest.hexdigest()
@@ -644,6 +683,7 @@ async def _references(call, *, program_id, target, length=None, detail="standard
     label, functions = await call.program(program_id), await call.functions(program_id)
     blocks, match = await call.blocks(program_id), _TARGET.fullmatch(target)
     start = int(match[1], 16) if match else None
+    require(start is None or start + (length or 1) <= 1 << 64, "INVALID_ARGUMENT")
     if match is None and functions is not None:
         named = [item for item in functions.names.get(target, ()) if "address_space" not in item]
         start = _entry(named[0]) if len(named) == 1 else None
@@ -667,7 +707,10 @@ async def _references(call, *, program_id, target, length=None, detail="standard
         start = item and _entry(item)
         if start is None and not candidates and not call.unknown:
             about["not_found"] = [target]
-    if start is not None and blocks is not None and functions is not None:
+    if start is not None and blocks is not None and functions is not None and not (
+            blocks.loaded_at(start) or start in functions.placeholders):
+        call.miss("target", "outside_program", address=f"0x{start:x}", program=label)
+    elif start is not None and blocks is not None and functions is not None:
         item = None if data is None or start in functions.entries else _item_at(data, start)
         if length is None:
             length = 1
@@ -820,7 +863,7 @@ async def _find_string(call, *, program_ids, query, mode="contains", ignore_case
         if found is None:
             return shown
         refs = [one for all_ in found for one in all_ if _useful(blocks, one)]
-        around = await _users(call, handle, [one for one in refs if "from_function" in one])
+        around = await _users(call, handle, [one for one in refs if "from_function" in one], ahead=True)
         users = {}
         for one in refs:
             user = around.get(int(one["from_address"], 16))
@@ -860,7 +903,7 @@ async def _raw(call, handle, query):
     if query not in kept:
         blocks = await call.blocks(handle)
         reply = await _new(call, handle, "search_byte_patterns", "raw_bytes", None, pattern=data.hex())
-        if reply is None or reply.value is None:
+        if reply.value is None:
             return None
         kept[query] = [item for item in reply.value["matches"] if blocks.holds(item)]
     return kept[query]

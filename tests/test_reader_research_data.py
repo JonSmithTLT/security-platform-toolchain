@@ -158,7 +158,8 @@ def test_every_access_of_the_key_is_found_with_its_kind(monkeypatch):
                 assert user in rows, (path, user)
                 for kind in kinds:
                     # A write to a bit field also reads the byte that it is in. A returned address is an escape.
-                    same = {"write": {"write", "rmw"}, "addr": {"addr", "escape"}}.get(kind, {kind})
+                    bits = ":" in record["searched"][0]["type"]
+                    same = {"write": {"write", "rmw"} if bits else {"write"}, "addr": {"addr", "escape"}}.get(kind, {kind})
                     assert rows[user] & same, (path, user, kind, rows[user])
             # What is listed beside the key is another view of the same bytes, or marked as not sure.
             for row in record["rows"]:
