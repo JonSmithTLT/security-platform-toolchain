@@ -89,10 +89,11 @@ def _bound_to(host: str) -> tuple[str, ...]:
     return f"{0:08X}", word, f"{0:032X}", mapped + word, mapped + f"{0:08X}"
 
 
-def udp_unread(port: int, proc_net: Path | None = None, host: str = "127.0.0.1") -> int | None:
+def udp_unread(port: int, proc_net: Path | None = None, host: str = "127.0.0.1", peer: int = 0) -> int | None:
     """The bytes that wait in the UDP sockets at this address of this network namespace. None: no socket is open there.
 
-    A socket that is tied to one peer does not count: it takes nothing from others. 0 when the kernel does not tell.
+    A socket that is tied to one peer does not count, because it takes nothing from others, unless that is at the port peer.
+    0 when the kernel does not tell.
     """
     want, bound, found = f"{port:04X}", _bound_to(host), None
     for name in ("udp", "udp6"):
@@ -102,7 +103,7 @@ def udp_unread(port: int, proc_net: Path | None = None, host: str = "127.0.0.1")
                 for line in lines:
                     fields = line.split(None, 5)
                     address, _, at = fields[1].partition(":")
-                    if at == want and (not bound or address in bound) and fields[2].endswith(":0000"):
+                    if at == want and (not bound or address in bound) and fields[2].endswith((":0000", f":{peer:04X}")):
                         found = (found or 0) + int(fields[4].partition(":")[2], 16)
         except FileNotFoundError:
             if name == "udp":
@@ -404,32 +405,33 @@ class UDPConnection(_Connection):
         self._local = False
         # The last datagram that is known of did not reach a socket of the target.
         self.refused = False
-        # Only a datagram can tell whether the target takes any.
-        self._ask = is_this_host(self.host)
+        # Only a datagram can tell whether the target takes any again.
+        self._ask = False
+        self._own_port = 0
 
-    def _open_here(self) -> bool:
-        return is_this_host(self.host) and udp_unread(self.port, host=self.host) is not None
+    def _open_here(self, peer: int = 0) -> bool:
+        return is_this_host(self.host) and udp_unread(self.port, host=self.host, peer=peer) is not None
 
     def gone(self) -> bool:
-        """Whether the target is known to be gone, for the end of a session."""
-        return self.refused or (self._local and not self._open_here())
+        """Whether the target is known to be gone, for the end of a session. It can have tied its socket to this connection."""
+        return self.refused or (self._local and not self._open_here(self._own_port))
 
     def open(self) -> None:
         """Fails while the target is known to be gone, as with TCP. boofuzz then tries again until its time is up."""
-        seen = self._open_here()
-        if seen and not self._local:
-            self._local, self._ask = True, False
-        self._connect(self._send_timeout, may_be_elsewhere=not self._local)
+        self._local = self._local or self._open_here()
         if self._ask:
-            # No socket is seen, or it refuses although one is. So ask with an empty datagram whether it is refused.
+            # No socket is seen, or it refuses although one is. So ask with an empty datagram whether it still refuses, from a
+            # socket of its own: the case must not get the answer.
             try:
-                self._sock.send(b"")
-                self._sock.settimeout(REMOTE_REFUSAL_SECONDS)
-                self._sock.recv(RECV_BYTES)
+                with self._transport.connect(self.host, self.port, REMOTE_REFUSAL_SECONDS, may_be_elsewhere=True) as sock:
+                    sock.send(b"")
+                    sock.recv(RECV_BYTES)
             except TimeoutError:
                 pass
             except OSError as exc:
                 raise self._lost(exc, self._errors.BoofuzzTargetConnectionFailedError) from exc
+        self._connect(self._send_timeout, may_be_elsewhere=not self._local)
+        self._own_port = self._sock.getsockname()[1]
         self.refused = self._ask = False
 
     def _refused(self) -> None:

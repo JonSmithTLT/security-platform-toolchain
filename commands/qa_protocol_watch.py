@@ -663,7 +663,7 @@ class TargetWatch:
             if reads.caught_up or reads.read == last:  # it read all that came before this one, answered or not
                 basis, end["first_case"] = "in_flight" if last[0] == open_case else "silent", last[0]
             else:
-                basis, end["first_case"] = "silent", reads.read[0]
+                basis, end["first_case"] = "silent", max(reads.read[0], silent[0][0])
         elif silent is not None:
             first, last = silent[0][0], silent[1][0]
             if not self._answered_ever:
@@ -698,7 +698,9 @@ class TargetWatch:
         cases = [*((index, port) for index, _, port in self._silent), *[(0, 0)] * self._handshakes]
         still_open = qa_protocol_hangs.open_connections(self._port, PROC_NET)
         of_cases = [port for port in still_open if port not in qa_protocol_state.OWN_PORTS]
-        stuck = qa_protocol_hangs.stuck_case(cases, of_cases, len(still_open) - len(of_cases))
+        # Only when the checks have no answer either. Else these are connections that the target closes late, or never.
+        own = len(still_open) - len(of_cases) if self._mute else 0
+        stuck = qa_protocol_hangs.stuck_case(cases, of_cases, own)
         if stuck is not None:
             name = next(name for index, name, _ in self._silent if index == stuck)
             before = None
