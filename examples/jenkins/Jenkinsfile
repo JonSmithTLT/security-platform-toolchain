@@ -12,6 +12,7 @@ pipeline {
         string(name: 'REGISTRY',        defaultValue: 'registry.internal/security-platform', description: 'Image registry prefix')
         string(name: 'TAG',             defaultValue: 'latest',  description: 'Image tag')
         string(name: 'CODEQL_LANGUAGE', defaultValue: 'cpp',     description: 'CodeQL language pack')
+        string(name: 'FUZZ_TARGET',     defaultValue: '',        description: 'Path of the fuzz target in the container, such as /workspace/fuzz/target')
         booleanParam(name: 'RUN_FUZZING', defaultValue: false,   description: 'Enable fuzzing stage (slow)')
     }
 
@@ -160,6 +161,7 @@ pipeline {
                 // the registry first. The job needs an empty folder, so it has its own.
                 // FUZZ_TARGET is a path in the container, built with afl-clang-fast there.
                 sh '''
+                    rm -rf "${ARTIFACTS}/fuzzing"
                     mkdir -p "${ARTIFACTS}/fuzzing"
                     docker run --rm --network none --user "$(id -u):$(id -g)" \
                         -e JOB_ID="${JOB_ID}" \

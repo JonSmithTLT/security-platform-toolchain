@@ -2,7 +2,7 @@
 
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
-replaced by file jobs, three images replaced by `qa-native`, three Ghidra
+replaced by file jobs, four images replaced by `qa-native`, three Ghidra
 images replaced by `ghidra-reader`, GitNexus's
 removal with no replacement, Python 3.12 in the wheelhouse,
 `python-runtime` and Rocky 8 build images, and the Ghidra reader's changed
@@ -358,8 +358,9 @@ source file, `--build-source FILE` in place of `--target` does both steps.
 `afl-gcc-fast`, `gcc` and `make` are there too. `cmake`, `ninja` and `git`
 are not.
 
-To fuzz for longer than an hour, give `--state-dir DIR`, a writable folder,
-and run the job again with `--resume`. To use AFL++ options that `fuzz` does
+To fuzz for longer than an hour, mount a second folder that you can write to
+and give its path as `--state-dir`. Then run the job again with `--resume`, the
+same state folder and a new empty `ARTIFACTS_DIR`. To use AFL++ options that `fuzz` does
 not have, such as a dictionary, or to set variables for your program, start
 AFL++ directly. It then writes no SPT reports:
 
@@ -385,7 +386,7 @@ longer builds the images that it starts from, so keep those too.
 
 | v0.1.2 command | 1.0 command |
 |---|---|
-| `analyzeHeadless` in `spt-ghidra-base` | [Run Ghidra directly](#run-your-own-ghidra-script) in `ghidra-reader` |
+| `analyzeHeadless` in `spt-ghidra-base` or `spt-ghidra-mcp` | [Run Ghidra directly](#run-your-own-ghidra-script) in `ghidra-reader` |
 | `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=headless-basic` | `analyze FILE --output DIR` |
 | `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=direct-script` and `GHIDRA_POST_SCRIPT` | `run-script FILE --output DIR --script-dir DIR --post-script NAME.java` |
 | `run-ghidra-exporter` with `GHIDRA_EXPORT_MODE=mcp-scripted` | `export`. The old mode only checked that a port answered, and exported nothing |
@@ -406,10 +407,32 @@ What changes for `ghidra-exporter`:
 
 - Name one file. The old image also took a folder and used the first
   executable file in it.
-- The analysis limit is 300 seconds, not 120. Set it with `--timeout-seconds`.
+- The time limit is 300 seconds, not 120. Set it with `--timeout-seconds`, up
+  to 7200. It now also covers your script: the import, the analysis and the
+  script together get 30 seconds more, and then the job stops with an error.
+  For longer runs, [start Ghidra directly](#run-your-own-ghidra-script).
+- A file over 128 MiB is refused unless you give `--max-file-mib`, up to 1024.
+- `--script-dir` must hold the script. To run one of Ghidra's own scripts,
+  copy it there first.
 - A failed run exits 1. A script that fails is the exception: see below.
 - Results are directly in the output folder, not in
   `results/ghidra-exporter/`. Ghidra's log is `raw/analyzeHeadless.log`.
+
+What changes for `ghidra-mcp`:
+
+- `headless` always needs a token. It writes one to `.spt-headless-token` in
+  the project folder unless you give `--auth-token-file`.
+- `--bind` and `--port` replace `GHIDRA_MCP_BIND_ADDRESS` and
+  `GHIDRA_MCP_PORT`. An address outside the host needs `--allow-non-loopback`.
+- Scripts need `--allow-scripts`. The variable `GHIDRA_MCP_ALLOW_SCRIPTS` has
+  no effect.
+- Java gets 2 GiB, not 4. Set it with `--heap-mb`. `JAVA_OPTS` has no effect.
+- `bridge` speaks MCP over standard input and output only, not HTTP or SSE.
+
+The Make targets and Compose services of the three images are removed. So are
+the Make variables `GHIDRA_VERSION`, `GHIDRA_DATE`, `GHIDRA_MCP_REPO` and
+`GHIDRA_MCP_REF`, and the `--smoke` name `ghidra-mcp` of
+`"${jobs[@]}" validate`.
 
 ### Run your own Ghidra script
 
@@ -447,6 +470,15 @@ docker run --rm --pull=never --network=none --read-only --user "$(id -u):$(id -g
 This way writes no SPT reports. With rootless Podman, use `podman` and
 `--userns=keep-id:uid=1001,gid=1001` in place of `docker` and `--user`, and
 add `,Z` to each `-v`.
+
+To go on with a project that an old image saved, work on a copy, because
+Ghidra 12.2 changes it. Ghidra opens a project only for the user who made it,
+and in the old images that was `spt`. In the command above, use
+`JAVA_TOOL_OPTIONS="-Duser.home=/tmp -Duser.name=spt"`, mount the folder of
+the project with `-v "$PWD/projects:/projects"`, and replace
+`/tmp project -import /sample/program` with
+`/projects NAME -process PROGRAM`. **Leave out `-deleteProject`.**
+To keep the saved analysis as it is, add `-noanalysis`.
 
 - **Python scripts do not run** in either way, although `run-script` accepts
   a `.py` name. They need PyGhidra, which the image does not have. The old
@@ -491,7 +523,7 @@ Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
 components from a later build, `source-search` is now revision 4 and
-the `report-directory` file job is revision 4.
+the `report-directory` file job is revision 5.
 
 ## Python 3.12
 

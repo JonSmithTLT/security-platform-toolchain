@@ -68,7 +68,7 @@ finalize_artifacts() {
         -v "${dir}:/artifacts" \
         "$(image base)" \
         emit-artifact-manifest --artifacts-dir /artifacts --job-id "functional-${name}"
-    # The images run as spt, and AFL++ keeps private folders. Let the host user check every file.
+    # The images run as spt. Let the host user check every file.
     docker run --rm --network none --user 0 -v "${dir}:/artifacts" "$(image base)" \
         chmod -R a+rX /artifacts
 }
