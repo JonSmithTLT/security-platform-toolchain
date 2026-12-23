@@ -44,4 +44,15 @@ USER 1001:1001
 
 `seccomp=unconfined` is for gdb and for `setarch -R`, which GCC 8.5's ThreadSanitizer needs. New logs have new
 addresses and process numbers, so the checksum of the old hashes in the test file changes with them. The crash keys must
-not change.
+not change, with two exceptions. The `stripped-*` logs have no function names, so their keys go by offsets, and any
+change of `values.c` moves those. And an endless recursion can stop in either of its two functions, which changes the
+key of `valgrind/mutual-item` and `names-gdb/turn` from one run to the next.
+
+## CodeQL
+
+CodeQL reads `src/` too, and a planted bug that it recognizes fails the check of a pull request. Write the bug so that
+CodeQL does not follow it, for example through the volatile global `keep` in `values.c`, and check that the crash keys
+stay the same. Do not leave the folder out of the scan.
+
+Four lines were changed for this after the logs were written: `parse_item`, `parse_list` and `print_name` in `bugs.cc`,
+and `read_freed` in `values.c`. The saved logs are from before.
