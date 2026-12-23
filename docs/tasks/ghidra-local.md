@@ -29,8 +29,9 @@ write-capable session.
 
 | Legacy mode | Replacement command | Notes |
 |---|---|---|
+| `ghidra-base` `analyzeHeadless` | [Ghidra itself](../../MIGRATING-1.0.md#run-your-own-ghidra-script) | For several scripts, helper classes or a script before the analysis. Emits no SPT artifacts. |
 | `ghidra-exporter` `headless-basic` | `analyze` | Local binary with analysis enabled by default; emits SPT artifacts. |
-| `ghidra-exporter` `direct-script` | `run-script` | Requires `--script-dir` and a leaf `.java`/`.py` `--post-script` name. |
+| `ghidra-exporter` `direct-script` | `run-script` | Requires `--script-dir` and a leaf `.java` `--post-script` name. A `.py` name is accepted, but does not run. |
 | none | `export-verbose` | Experimental. Resumable JSON Lines export of every function, type, string and global. It can also export a [saved server program](ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server). See [verbose export](ghidra-verbose-export.md). |
 | `ghidra-exporter` `mcp-scripted` | `export` | Existing read-only server export replaces the legacy port-check stub. |
 | `ghidra-mcp` `headless` | `headless` | Local project directory only; token auth enabled by default. |
@@ -83,10 +84,15 @@ podman run --rm --pull=never --network=none --read-only \
 
 Only leaf `.java` or `.py` regular non-symlink files inside `--script-dir` are
 accepted. The script SHA-256 is recorded in `normalized/ghidra-export.json`.
-A script that throws, does not compile or cannot be loaded ends the command
-with exit status 1 and `batch_failed`. The reason is in
-`raw/analyzeHeadless.log`. This image has no PyGhidra, so a `.py` script
-always fails that way. Port it to Java.
+Pass each argument of the script with `--script-arg`.
+
+- **A script that fails ends the command with exit status 1** and
+  `batch_failed`: one that throws, does not compile or cannot be loaded.
+  The reason is in `raw/analyzeHeadless.log`.
+- **Use Java.** A `.py` script always fails that way, because the image
+  does not have PyGhidra.
+- Only the named file is copied. For helper classes or several scripts,
+  [run Ghidra directly](../../MIGRATING-1.0.md#run-your-own-ghidra-script).
 
 ## Local-only `headless` and `bridge`
 

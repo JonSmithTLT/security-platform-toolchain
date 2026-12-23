@@ -1,7 +1,7 @@
 # images/image-scanner/Dockerfile
 # Offline container image scanning with Grype.
 
-ARG BASE_IMAGE=registry.internal/security-platform/spt-base:latest
+ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.description="SPT image scanner image"

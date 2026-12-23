@@ -27,8 +27,6 @@ PINNED = {
     "AFL++ (QA native image)": "dbaf11913c1b2702dee5b4d3dcfffd52f1defe50",
     "Ghidra (reader)": "12.2",
     "GhidraMCP (reader)": "7.1.0",
-    "Ghidra (legacy image)": "12.0.4",
-    "GhidraMCP (legacy image)": "5.5.0",
     "boofuzz (QA protocol image)": "0.4.2",
     "boofuzz (legacy protocol image)": "0.4.2",
     "scapy (QA protocol image)": "2.8.0",
@@ -36,10 +34,10 @@ PINNED = {
     "mcp (Ghidra reader bridge)": "1.30.0",
     "mcp (CI checks)": "1.30.0",
     "Playwright (frontend npm lock)": "1.59.1",
-    "Playwright (browser image)": "1.59.1",
     "TypeScript (frontend npm lock)": "5.9.3",
     "ESLint (frontend npm lock)": "9.39.4",
     "Node (frontend toolchain)": "22",
+    "Node (browser image)": "22",
 }
 
 
@@ -105,8 +103,6 @@ def test_report_on_recorded_answers():
         "AFL++ (QA native image)": vc.CURRENT,
         "Ghidra (reader)": vc.CURRENT,
         "GhidraMCP (reader)": vc.BEHIND,
-        "Ghidra (legacy image)": vc.BEHIND,
-        "GhidraMCP (legacy image)": vc.BEHIND,
         "boofuzz (QA protocol image)": vc.CURRENT,
         "boofuzz (legacy protocol image)": vc.CURRENT,
         "scapy (QA protocol image)": vc.CURRENT,
@@ -114,12 +110,11 @@ def test_report_on_recorded_answers():
         "mcp (Ghidra reader bridge)": vc.HELD,
         "mcp (CI checks)": vc.HELD,
         "Playwright (frontend npm lock)": vc.BEHIND,
-        "Playwright (browser image)": vc.BEHIND,
         "TypeScript (frontend npm lock)": vc.HELD,
         "ESLint (frontend npm lock)": vc.HELD,
         "Node (frontend toolchain)": vc.BEHIND,
+        "Node (browser image)": vc.BEHIND,
     }
-    assert rows["Ghidra (legacy image)"]["newest"] == "12.2"
     assert rows["mcp (CI checks)"]["newest"] == "2.4.0"
     assert "detail" not in rows["mcp (CI checks)"]
     assert rows["TypeScript (frontend npm lock)"]["detail"] == "newer versions below 6 are not checked"
@@ -128,7 +123,7 @@ def test_report_on_recorded_answers():
     assert all(url.startswith("https://") for url in fetch.calls)
 
     text, findings = vc.report(list(rows.values()), holds, DAY)
-    assert findings == 7
+    assert findings == 5
     assert "- Node (frontend toolchain): behind" in text
     # Every row shows its notes, including the limits of rows that need no attention.
     lock = "`requirements/frontend/package-lock.json`"
@@ -140,8 +135,6 @@ def test_report_on_recorded_answers():
         "newer versions below 10 are not checked |",
         "| Node (frontend toolchain) | `images/frontend-node-toolchain/Dockerfile` | 22 | 26.15.1 | behind | "
         "newest LTS, compared by major version |",
-        "| Playwright (browser image) | `.github/ci/qualify-frontend.sh` | 1.59.1 | 1.66.1 | behind | "
-        "read from the comment above the image digest; update both together |",
     ):
         assert f"\n{line}\n" in text
     assert "(expired)" not in text

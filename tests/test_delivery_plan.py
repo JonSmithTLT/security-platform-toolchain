@@ -42,17 +42,17 @@ def test_pilot_contract_and_existing_sender_examples():
 def test_compare_inventory_with_separate_build_test_and_transfer_roles():
     plan = delivery.plan(["saved-jobs", "source-search"])
     old = plan["comparison"]
-    assert len(old["make_images"]) == len(set(old["make_images"])) == 21
+    assert len(old["make_images"]) == len(set(old["make_images"])) == 17
     assert set(old["make_images"]) == {p.parent.name for p in ROOT.glob("images/*/Dockerfile")}
-    assert old["make_prerequisites"]["ghidra-mcp"] == ["ghidra-base"]
-    assert old["make_prerequisites"]["python-runtime"] == ["base", "python-wheelhouse-image"]
+    assert old["make_prerequisites"]["symbolic"] == ["python-runtime"]
+    assert old["make_prerequisites"]["python-runtime"] == ["tools-base", "python-wheelhouse-image"]
     assert old["alternate_recipes"] == ["images/base/Dockerfile.rocky8",
                                         "images/c-cpp-analysis/Dockerfile.rocky8",
+                                        "images/frontend-browser/Dockerfile.rocky8",
                                         "images/fuzzing/Dockerfile.rocky8",
                                         "images/ghidra-mcp/Dockerfile.reader",
                                         "images/protocol-fuzzing/Dockerfile.rocky8",
                                         "images/python-runtime/Dockerfile.offline"]
-    assert re.fullmatch(r"mcr\.microsoft\.com/playwright@sha256:[a-f0-9]{64}", old["external_browser"])
     assert set(old["release_evidence_tools"]) == {"sbom", "image-scanner", "secrets", "osv-scanner"}
     assert "make verify-offline" in old["existing_checks"]
     assert plan["sender"]["image_recipes"] == plan["recipient"]["images"] == []
@@ -140,7 +140,7 @@ def test_cli_is_offline_read_only_and_deterministic(tree):
     human = cli(tree, *args)
     assert human.returncode == 0 and not human.stderr
     assert "preview only" in human.stdout
-    assert "Selected image roles: 0 | Make inventory: 21" in human.stdout
+    assert "Selected image roles: 0 | Make inventory: 17" in human.stdout
     assert "Combined media still carries all five components" in human.stdout
     assert "Requires reporting 2" in human.stdout
     assert snapshot() == before
@@ -166,9 +166,9 @@ def test_cli_does_not_fall_back_to_another_selection(args, code):
     ("Makefile", "base python-wheelhouse-py312", "other python-wheelhouse-py312"),
     ("Makefile", "base python-wheelhouse-py312", "python-wheelhouse-py312 base"),
     ("Makefile", "IMAGES     :=", "IMAGES += foo\nIMAGES     :="),
-    ("Makefile", "ghidra-mcp: ghidra-base", "ghidra-mcp: $(PARENT)"),
-    ("Makefile", "ghidra-mcp: ghidra-base", "ghidra-mcp: base\nghidra-mcp: ghidra-base"),
-    (".github/ci/qualify-frontend.sh", "playwright@sha256:", "playwright:"),
+    ("Makefile", "symbolic: python-runtime", "symbolic: $(PARENT)"),
+    ("Makefile", "symbolic: python-runtime", "symbolic: base\nsymbolic: python-runtime"),
+    (".github/ci/qualify-frontend.sh", "images/frontend-browser/", "images/other/"),
     ("scripts/collect-release-evidence.sh", "/spt-sbom:", "/spt-other:"),
 ])
 def test_drift_requires_review(tree, path, old, new):

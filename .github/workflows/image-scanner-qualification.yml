@@ -11,8 +11,8 @@ on:
       - .github/ci/qualify-image-scanner.sh
       - .github/workflows/image-scanner-qualification.yml
       - common/**
-      - images/base/**
       - images/image-scanner/**
+      - images/tools-base/**
       - schemas/**
 
 permissions: {}

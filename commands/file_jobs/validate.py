@@ -12,10 +12,10 @@ from types import SimpleNamespace
 
 SMOKE = (
     "semgrep", "normalizers", "sbom", "secrets", "osv-scanner", "image-scanner", "c-cpp-analysis",
-    "harness-builder-afl", "harness-builder-libfuzzer", "fuzz-afl", "fuzz-libfuzzer",
+    "harness-builder-afl", "harness-builder-libfuzzer",
     "protocol-fuzzing", "coverage-tools", "yara",
     "re-lightweight", "intel-ingest", "rag-indexer", "diff-impact", "dependency-review",
-    "eval-runner", "ghidra-mcp", "symbolic",
+    "eval-runner", "symbolic",
 )
 
 

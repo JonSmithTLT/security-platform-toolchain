@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 UBUNTU = "images/base/Dockerfile"
 TOOLS = "images/tools-base/Dockerfile"
@@ -42,3 +44,20 @@ def test_tools_base_python_pins_match_the_core_wheels():
     assert {"jsonschema", "rpds-py"} <= names
     install, = [line for line in instructions(TOOLS) if "pip install" in line]
     assert "python3.12 -m pip install" in install and "--require-hashes" in install and "--no-deps" in install
+
+
+@pytest.mark.parametrize("image", ["secrets", "osv-scanner", "image-scanner"])
+def test_scanner_images_build_and_qualify_on_the_tools_base(image):
+    """Every way to build a scanner starts from the same Rocky 8 base."""
+    assert "ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest" in instructions(
+        f"images/{image}/Dockerfile")
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert re.search(rf"^{image}: tools-base ## .*\n\t\$\(DOCKER_BUILD\) --build-arg BASE_IMAGE=\$\(TOOLS_BASE_IMAGE\) ",
+                     makefile, re.M)
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    service = compose.split(f"dockerfile: images/{image}/Dockerfile\n", 1)[1].split("\n\n", 1)[0]
+    assert "/spt-tools-base:${TAG:-latest}" in service and "/spt-base:" not in service
+    script = (ROOT / f".github/ci/qualify-{image}.sh").read_text(encoding="utf-8")
+    assert '-f "$stage/images/tools-base/Dockerfile" -t "$base"' in script and "images/base/" not in script
+    workflow = (ROOT / f".github/workflows/{image}-qualification.yml").read_text(encoding="utf-8")
+    assert "      - images/tools-base/**\n" in workflow and "images/base/**" not in workflow

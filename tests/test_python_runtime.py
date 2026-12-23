@@ -34,15 +34,15 @@ def commands(path):
     ]
 
 
-def test_one_pinned_interpreter_for_runtime_fetch_and_smoke():
-    images = [m[1] for line in commands(RUNTIME) if (m := re.match(rf"FROM (\S+) AS {STAGE}$", line))]
+def test_one_pinned_interpreter_for_fetch_and_smoke():
+    images = [m[1] for line in commands(CARRIER) if (m := re.match(rf"FROM (\S+) AS {STAGE}$", line))]
     assert len(images) == 1 and re.fullmatch(
         rf"python:{re.escape(PYTHON_MINOR)}-slim@sha256:[a-f0-9]{{64}}", images[0])
     for path in (FETCH, SMOKE):
-        # Both scripts read the image from the recipe, so an update of its digest reaches all three.
+        # Both scripts read the image from the recipe, so an update of its digest reaches both.
         lines = commands(path)
         source, = [line for line in lines if line.startswith("PYTHON_IMAGE=")]
-        assert f'$NF == "{STAGE}"' in source and f"/{RUNTIME}" in source
+        assert f'$NF == "{STAGE}"' in source and f"/{CARRIER}" in source
         assert "python:" not in " ".join(line for line in lines if "docker run" in line)
         assert len([line for line in lines if "docker run" in line and '"${PYTHON_IMAGE}"' in line]) == 1
 
@@ -54,7 +54,11 @@ def test_connected_runtime_inputs():
         for line in runtime
     )
     assert "FROM ${WHEELHOUSE_IMAGE} AS wheelhouse" in runtime
-    assert f"COPY --from={STAGE} /usr/local/ /usr/local/" in runtime
+    # The interpreter is Rocky's own, from the tools base, and the packages have an environment that -I finds.
+    assert any(re.fullmatch(r"ARG BASE_IMAGE=\S*/spt-tools-base:\S+", line) for line in runtime)
+    assert [line for line in runtime if line.startswith("FROM ")] == [
+        "FROM ${WHEELHOUSE_IMAGE} AS wheelhouse", "FROM ${BASE_IMAGE}"]
+    assert "ENV VIRTUAL_ENV=/opt/spt/python PATH=/opt/spt/python/bin:$PATH" in runtime
     assert f"COPY --from=wheelhouse /wheelhouse/{STAGE}/core-python/ /tmp/spt-wheels/" in runtime
     assert f"COPY --from=wheelhouse /requirements/{STAGE}/core-python.lock /tmp/spt-wheels/" in runtime
     carrier = commands(CARRIER)
@@ -69,6 +73,7 @@ def test_connected_build_default():
     assert f"WHEELHOUSE_IMAGE ?= $(REGISTRY)/spt-python-wheelhouse-{STAGE}:$(TAG)" in makefile
     assert any(
         "--build-arg WHEELHOUSE_IMAGE=$(WHEELHOUSE_IMAGE)" in line
+        and "--build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE)" in line
         and "-f images/python-runtime/Dockerfile" in line
         for line in makefile
     )
@@ -160,3 +165,12 @@ def test_offline_runtime_integrity_before_install(tmp_path, case):
     elif case in {"missing", "extra", "empty"}:
         count = len(list(wheel.parent.glob("*.whl")))
         assert f"Expected {len(pins)} wheels, found {count}." in result.stderr
+
+
+def test_symbolic_is_built_on_the_runtime_everywhere():
+    recipe = commands("images/symbolic/Dockerfile")
+    assert re.fullmatch(r"ARG BASE_IMAGE=\S*/spt-python-runtime:\S+", recipe[0])
+    assert any("--build-arg BASE_IMAGE=$(PYTHON_RUNTIME_IMAGE)" in line and "-f images/symbolic/Dockerfile" in line
+               for line in commands("Makefile"))
+    service = (ROOT / "docker-compose.yml").read_text(encoding="utf-8").partition("\n  symbolic:\n")[2]
+    assert "/spt-python-runtime:" in re.search(r"^ +BASE_IMAGE: (\S+)$", service, re.M)[1]

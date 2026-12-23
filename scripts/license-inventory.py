@@ -19,7 +19,6 @@ KNOWN_LICENSES = {
     "ghidra": "Apache-2.0",
     "gitleaks": "MIT",
     "grype": "Apache-2.0",
-    "honggfuzz": "Apache-2.0",
     "osv-scanner": "Apache-2.0",
     "semgrep": "LGPL-2.1-only",
     "syft": "Apache-2.0",

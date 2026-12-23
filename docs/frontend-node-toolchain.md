@@ -57,8 +57,13 @@ data-bundles/sources/frontend-npm/node22/
 
 `make frontend-npm-fetch` uses `npm ci` with lifecycle scripts disabled. It
 requires both files in `requirements/frontend/` and mounts copies read-only.
-The fetch and build use the same multi-platform Node 22 digest from
-`images/frontend-node-toolchain/Dockerfile`. Refetch and rebuild when it changes.
+The fetch and build use the Node 22 stage of
+`images/frontend-node-toolchain/Dockerfile`: Rocky Linux 8.10 with Rocky's
+own `nodejs` and `npm` packages. To take those packages from your site's
+repository, set `SITE_REPOS` to the folder with the `.repo` files for the
+fetch and for `make frontend-node-toolchain`. A direct build needs
+`--build-context site-repos=DIR`. See
+[Maintain the images offline](tasks/offline-image-maintenance.md).
 It stages a fresh cache and replaces the generated `node22/` directory only
 after the fetch succeeds. Keep personal files outside that directory.
 
@@ -126,8 +131,8 @@ Resolve the difference on the connected side before transfer.
 - Validation must use the internal npm registry/cache only.
 - Do not allow public npm fallback in CI.
 - Commit and enforce the lockfile in the real frontend app.
-- Playwright package dependencies are included, but browser binaries require a
-  separate offline cache/import strategy.
+- Playwright package dependencies are included, but the browsers are in a
+  separate [browser image](../images/frontend-browser/README.md).
   Use the [offline release selector](tasks/frontend-browser-smoke.md)
   to verify a staged package and browser pair and detect a stale UI result.
 - Raw artifact HTML should never be rendered directly; markdown/code/JSON

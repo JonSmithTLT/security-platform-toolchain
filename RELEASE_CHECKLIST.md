@@ -110,7 +110,7 @@ make release-smoke REGISTRY=$REGISTRY TAG=$TAG DATA_DIR=$DATA_DIR RESUME_FROM=fu
 ```
 
 Supported resume aliases include `fetch`, `data-smoke`, `build`,
-`verify-offline`, `functional-smoke`, `honggfuzz-smoke`, `image-bundle`,
+`verify-offline`, `functional-smoke`, `image-bundle`,
 `data-bundle`, `data-verify`, `split`, `verify-split`, `verify-data`, and
 `upload`.
 
@@ -144,15 +144,14 @@ Expected result:
 make build-all REGISTRY=$REGISTRY TAG=$TAG
 make verify-offline REGISTRY=$REGISTRY TAG=$TAG
 make functional-smoke REGISTRY=$REGISTRY TAG=$TAG DATA_DIR=$DATA_DIR
-make smoke-honggfuzz REGISTRY=$REGISTRY TAG=$TAG || true
 ```
 
 Expected result:
 
 - `verify-offline` starts every image with `--network none`.
 - `functional-smoke` passes schema validation and fixture assertions.
-- AFL++ and libFuzzer run real tiny fuzz campaigns.
-- honggfuzz is installed and reports `engine_status=experimental`.
+- `functional-smoke` does not fuzz. AFL++ and libFuzzer are in `qa-native`, and
+  the [QA qualification](docs/tasks/qa-rocky8.md) runs real campaigns with both.
 
 ## 4. Export Bundles
 

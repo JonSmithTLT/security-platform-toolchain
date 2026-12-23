@@ -124,11 +124,12 @@ follow the [offline procedure](tasks/offline-python-runtime.md).
 
 The [secrets workflow](../.github/workflows/secrets-qualification.yml) runs on
 manual dispatch, [nightly](#nightly-qualification) and on pull requests that
-change the [secrets image](../images/secrets/README.md), the base image, the
+change the [secrets image](../images/secrets/README.md), its
+[base](../images/tools-base/README.md), the
 shared scripts or the schemas. Check **Secrets image build and offline scans**
 alongside the required SPT CI gate.
 
-The [script](../.github/ci/qualify-secrets.sh) builds the base and secrets
+The [script](../.github/ci/qualify-secrets.sh) builds the Rocky 8 base and secrets
 images from the pull request's files and checks that gitleaks is installed
 and TruffleHog is not. It then runs the image without network
 access, as the runner's user, with a read-only container and target, and
@@ -154,7 +155,7 @@ internet access for the build. It removes its images and files when it ends.
 
 Two workflows check the two dependency scanner images in the same way as the
 secrets image. They run on manual dispatch, [nightly](#nightly-qualification)
-and on pull requests that change their image, the base image, the shared
+and on pull requests that change their image, its base, the shared
 scripts or the schemas. Check their jobs alongside the required SPT CI gate.
 Each script builds the base image and the scanner image from the pull
 request's files, then runs the image without network access, as the runner's
@@ -310,7 +311,6 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 - [Evidence export tests](../tests/test_evidence_export.py) cover the [draft snapshot contract](contributing/evidence-export.md). Recompute the inventory when testing a semantic error so a stale checksum cannot mask it.
 - [Task catalog checks](../tests/test_task_catalog.py) validate explicit definitions, a sample definition and generated coverage. [Job report examples](../tests/test_schema_validator_example.py) exercise the source validator, including the zero-file case. Follow the [task guide for contributors](architecture/repository.md#add-one-offline-batch-task) for new commands.
 - The [entrypoint test](../tests/test_entrypoint.py) exercises Bash directly. Keep command arguments intact, startup diagnostics on stderr and the child's exit status visible. See the [runtime conventions](contributing/image-runtime.md).
-- Review [Ghidra version inputs](contributing/version-inputs.md) together. The static check compares the reviewed version record with the Make, Compose and Dockerfile defaults, including the archive URL template and Java major.
 - The [Python runtime contract](../tests/test_python_runtime.py) checks that the wheelhouse, the connected runtime and the offline parent are for CPython 3.12. It reads the current Dockerfile, Makefile and script syntax without running them. The [wheelhouse tests](../tests/test_fetch_wheelhouse.py) run the fetch and the smoke with stand-ins for pip and Docker. Keep the declarations and the checks together when migrating Python. Verify the rebuilt runtime on Linux and run `make python-wheelhouse-smoke` for the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
