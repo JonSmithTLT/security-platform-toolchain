@@ -1,6 +1,7 @@
 """Links between programs, source and documents in one index."""
 
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -258,14 +259,127 @@ def test_the_command_indexes_folders_too(world, tmp_path, capsys):
     assert program_search.main(["--index", str(index), "import-files", "--projects", str(world.projects),
                                 "--documents", str(world.documents)]) == 0
     capsys.readouterr()
-    assert [row["collection"] for row in search_index.collections(index)] == ["documents", "meter"]
+    assert [row["collection"] for row in search_index.collections(index)] == ["documents/", "meter"]
 
 
-def test_an_index_of_the_first_version_is_made_again(world):
-    with search_index.sqlite3.connect(world.index) as db:
-        db.execute("PRAGMA user_version = 1")
+def test_an_index_of_the_first_version_keeps_programs_without_an_export(world, tmp_path):
+    index = tmp_path / "old/index.sqlite"
+    index.parent.mkdir()
+    search_index.add(index, world.exports / "station")
+    with search_index.sqlite3.connect(index) as db:
+        # What the first version wrote.
+        for statement in ("DROP TABLE term", "DROP TABLE file", "DROP INDEX record_file", "ALTER TABLE record DROP COLUMN file",
+                          "ALTER TABLE program DROP COLUMN type", "PRAGMA user_version = 1"):
+            db.execute(statement)
+        (details,), = db.execute("SELECT details FROM program")
+        details = search_index.json.loads(details)
+        db.execute("UPDATE program SET details = ?", (search_index.json.dumps({"program": details.pop("collection"), **details}),))
+    world.index = index
+    shutil.rmtree(world.exports / "station")
     world.look()
-    assert len(search_index.collections(world.index)) == 3
+    assert [row["collection"] for row in search_index.collections(index)] == ["documents/", "station@" + "a" * 12, "meter"]
+    assert world.links("FUN_00101300", kind="function")["source_function", "check_battery"]["certainty"] == "likely"
+
+
+def test_one_odd_file_does_not_keep_out_the_others(world, monkeypatch):
+    real = search_index.search_text.records
+
+    def records(path, raw, **options):
+        if path == "slow.md":
+            while True:
+                pass
+        return real(path, raw, **options)
+
+    monkeypatch.setattr(search_index.search_text, "records", records)
+    monkeypatch.setattr(search_index, "FILE_SECONDS", 0.2)
+    (world.documents / "slow.md").write_text("# Slow\n")
+    (world.documents / "many.md").write_text("# a\n" * 30_000)
+    (world.documents / "z.md").write_text("# Zebra\n")
+    world.look()
+    (row,) = [row for row in search_index.collections(world.index) if row["type"] == "documents"]
+    assert row["missing"]["not_understood"] == ["many.md: too many parts", "slow.md: too slow to read"]
+    assert search_index.search(world.index, "zebra")["hits"] and world.links("station_report", kind="function")["document", "Alarms"]
+
+
+def test_a_projects_folder_that_is_empty_or_unreadable_removes_nothing(world, tmp_path, monkeypatch):
+    names = [row["collection"] for row in search_index.collections(world.index)]
+    monkeypatch.setattr(search_files.source_http, "MAX_FOLDERS", 0)
+    world.look()
+    assert [row["collection"] for row in search_index.collections(world.index)] == names
+    monkeypatch.undo()
+    (world.projects / "meter").rename(tmp_path / "meter")
+    world.look()
+    assert [row["collection"] for row in search_index.collections(world.index)] == names
+
+
+def test_a_repository_named_documents_and_a_submodule_that_arrives_later(world, tmp_path):
+    commit(world.projects / "documents", {"a.md": "# Own\n"})
+    inner = tmp_path / "inner"
+    commit(inner, {"inner.c": "int inner_step(void)\n{\n  return 1;\n}\n"})
+    git = ["git", "-c", "protocol.file.allow=always", "-C", str(world.projects / "meter")]
+    subprocess.run([*git, "submodule", "add", "-q", str(inner), "lib"], check=True, capture_output=True)
+    commit(world.projects / "meter", {})
+    subprocess.run([*git, "submodule", "deinit", "-f", "lib"], check=True, capture_output=True)
+    shutil.rmtree(world.projects / "meter/.git/modules")
+    world.look()
+    assert {"documents", "documents/"} <= {row["collection"] for row in search_index.collections(world.index)}
+    assert not search_index.search(world.index, "inner_step", kind="source")["hits"]
+    subprocess.run([*git, "submodule", "update", "--init", "-q"], check=True, capture_output=True)
+    world.look()
+    assert search_index.search(world.index, "inner_step", kind="source")["hits"][0]["path"] == "lib/inner.c"
+
+
+def test_too_many_documents_do_not_stop_the_repositories(world, monkeypatch):
+    now = commit(world.projects / "meter", {"b.md": "text\n"})
+    (world.documents / "b.md").write_text("b\n")
+    monkeypatch.setattr(search_files, "LIMITS", search_files.LIMITS._replace(entries=4))
+    monkeypatch.setattr(search_files.source_http, "MAX_FOLDERS", 9)
+    for number in range(5):
+        (world.documents / f"{number}.md").write_text("text\n")
+    world.look()
+    states = {job["source"]: job["state"] for job in search_jobs.jobs(world.index) if job["type"] != "program"}
+    assert states == {"meter": "done", "documents/": "failed"}
+    assert now in {row.get("commit") for row in search_index.collections(world.index)}
+
+
+def test_a_folder_that_becomes_a_link_is_not_followed(world, tmp_path):
+    (world.documents / "part").mkdir()
+    (world.documents / "part/a.md").write_text("# Mine\n")
+    folder = search_files.Documents(world.documents)
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other/a.md").write_text("# Secret\n")
+    shutil.rmtree(world.documents / "part")
+    (world.documents / "part").symlink_to(tmp_path / "other")
+    with pytest.raises(search_index.Problem, match="SOURCE_UNREADABLE"):
+        list(folder.read(["part/a.md"]))
+
+
+def test_links_that_take_too_long_do_not_hold_up_the_hits(world, monkeypatch):
+    monkeypatch.setattr(search_index, "LINK_SECONDS", -1)
+    reply = search_index.search(world.index, "station_report")
+    assert reply["links_incomplete"] and reply["hits"] and reply["hits"][0]["links_total"] is None
+
+
+def test_the_sides_take_turns_for_names_too(world):
+    export(world.exports / "many", [function(f"battery_{number}", f"{0x100000 + 64 * number:08x}") for number in range(60)], name="many", sha="e" * 64)
+    world.look()
+    hits, cursor = [], None
+    while True:
+        page = search_index.search(world.index, "battery", limit=7, cursor=cursor)
+        hits += page["hits"]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert {hit["kind"] for hit in hits[:3]} == {"function", "source_function", "document"}
+    assert len(hits) == len({hit["evidence"] for hit in hits}) >= 62
+
+
+def test_shared_names_and_different_strings_are_never_strong(world):
+    export(world.exports / "two", [function("check_battery", "00101000"), function("check_battery", "00102000")], name="two", sha="f" * 64)
+    world.look()
+    (hit, *_) = search_index.search(world.index, "check_battery", collection="two")["hits"]
+    link = search_index.evidence(world.index, hit["evidence"])["record"]["links"][0]
+    assert link["certainty"] == "possible" and "2 functions with this name" in link["because"][-1]
 
 
 def test_a_repository_that_is_too_large_is_a_failed_job(world, monkeypatch):

@@ -1,8 +1,11 @@
 """Cutting source files and documents into records."""
 
+import json
+import time
+
 import pytest
 
-from commands import search_text
+from commands import search_links, search_text
 
 
 def cut(text, path="src/a.c", **options):
@@ -111,14 +114,51 @@ def test_other_files_are_cut_into_pieces_and_binary_ones_are_left_out():
     assert cut('{"a": 1}', "a.json")[0]["kind"] == "source_text" and cut('{"a": 1}', "a.json", documents=True)[0]["kind"] == "document"
 
 
-@pytest.mark.parametrize("text", ["{" * 200_000, "(" * 200_000, "a " * 200_000, '"' * 200_001, "int f(" + "a," * 100_000 + ") { }",
-                                  "#define A \\\n" * 20_000, "x = {" * 40_000, "struct a { " * 30_000 + "}" * 30_000, "/*" * 100_000,
-                                  "f(){}" * 30_000, "[1]" * 60_000 + ";", "a::" * 60_000 + "f() {}", "\\" * 200_000, "'" * 200_001,
-                                  " struct a" * 40_000 + " { }", "\n" * 200_000 + "a"])
-def test_hostile_files_take_time_in_proportion(text):
-    import time
-    begin = time.process_time()
-    cut(text)
-    cut(text, "a.md")
-    cut("<p>" + text, "a.html")
-    assert time.process_time() - begin < 15
+@pytest.mark.parametrize("text", [
+    "{" * 200_000, "(" * 200_000, "a " * 200_000, '"' * 200_001, "int f(" + "a," * 100_000 + ") { }", "#define A \\\n" * 20_000,
+    "x = {" * 40_000, "struct a { " * 30_000 + "}" * 30_000, "/*" * 100_000, "f(){}" * 30_000, "[1]" * 60_000 + ";", "a::" * 60_000 + "f() {}",
+    "\\" * 200_000, "'" * 200_001, " struct a" * 40_000 + " { }", "\n" * 200_000 + "a", "struct a : " + "b::c<d>, " * 40_000 + "e {",
+    "/*" + "x" * 300_000 + "*/ int f(void)\n{\n}", "a" * 200_000 + "{}", "operator" + " " * 200_000 + "{", "{}" * 100_000, "={}\n" * 60_000,
+    "# a" + " " * 200_000 + "b", "# a" + "#" * 200_000 + "b", "X" * 300_000, "`" * 200_000, "\u201c" * 100_000, "_" * 200_000, "aA" * 100_000,
+    "int a;" * 15_000, "struct a {}" * 15_000, "1" * 300_000, "0x" + "f" * 300_000, "a\n=\n" * 40_000, "&amp;<b>" * 40_000, 'R"(' * 15_000,
+    ".a" * 100_000, "a()" * 60_000, "a <" * 60_000, "enum { A }" * 15_000])
+def test_hostile_files_take_time_and_space_in_proportion(text):
+    begin, size = time.process_time(), 0
+    for name in ("a.c", "a.md", "a.rst", "a.html", "a.txt", "a.py"):
+        try:
+            for record in search_text.records(name, text.encode()):
+                size += len(json.dumps(record))
+                search_links.terms(record)
+        except search_text.TooMuch:
+            pass
+    assert time.process_time() - begin < 12 and size < 6 * 12 * len(text) + 40_000_000
+
+
+def test_several_things_on_one_line_each_have_their_part():
+    records = cut("int a; int b; void f(void) { g(); } void h(void) { }\n")
+    assert [(row["name"], row["text"]) for row in records] == [
+        ("a", ["int a;"]), ("b", ["int b;"]), ("f", ["void f(void) { g(); }"]), ("h", ["void h(void) { }"])]
+
+
+@pytest.mark.parametrize("text, kind, name", [
+    ("void (*signal(int s, void (*f)(int)))(int) {\n}\n", "source_function", "signal"),
+    ("struct is_foo : std::is_same<T, char*> {\n};\n", "source_type", "is_foo"),
+    ("template<class T> class Foo final : public std::tuple<int, const char*> {\n};\n", "source_type", "Foo"),
+    ("struct __attribute__((packed)) EXPORT foo {\n int a;\n};\n", "source_type", "foo"),
+    ("struct foo *make(int a) {\n}\n", "source_function", "make"), ("static const struct foo table[] = { {1}, {2} };\n", "source_variable", "table"),
+    ("std::map<int, char> names;\n", "source_variable", "names"), ("bool Foo::operator==(const Foo &o) const {\n}\n", "source_function", "operator=="),
+    ("Foo::Foo(int a) : x(a), y(1) {\n}\n", "source_function", "Foo"), ("enum { RED, BLUE };\n", "source_type", "RED"),
+    ("struct foo;\nint only(void);\nextern int there;\n", None, None),
+    ("int main(argc, argv) int argc; char **argv;\n{\n}\n", "source_function", "main"),
+])
+def test_declarations_get_their_own_name(text, kind, name):
+    assert [(row["kind"], row["name"]) for row in cut(text, "a.cpp") if row["kind"] != "source_text"] == ([(kind, name)] if kind else [])
+
+
+def test_odd_headings_and_numbers_are_no_problem():
+    names = [row["id"] for row in cut("# T\n\n# T\n\n# T~2\n\n# T\n", "a.md")]
+    assert len(set(names)) == 4
+    assert cut("int a = " + "1" * 5_000 + ";\nint b = 0x" + "f" * 5_000 + ";\n")
+    text = "<p>one</p>\n\n\n<p>two\nthree</p>\n"
+    record, = cut(text, "a.html")
+    assert dict(zip(record["text_lines"], record["text"])) == {1: "one", 4: "two", 5: "three"}

@@ -110,13 +110,17 @@ def configure(home, args):
     write(home / "compose.yml", compose)
 
 
-def start(home):
+def start(home, image):
     command = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml"), "up",
                "--detach", "--wait", "--remove-orphans"]
     # Compose prefers these variables to the settings file. COMPOSE_PROJECT_NAME would even make it remove the
     # containers of another project.
     env = {name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "SPT_"))}
     if subprocess.run(command, env=env).returncode:
+        found = subprocess.run(["docker", "image", "inspect", image], capture_output=True)
+        if found.returncode:
+            raise Failure(f"There is no image {image} on this machine. Build it with 'make search', load it from a bundle, "
+                          "or name the one that you have with --image.")
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
                       "another person's servers, choose others with --source-port and --search-port. If a server "
                       "ended at once, the image can be older than this checkout: build it again.")

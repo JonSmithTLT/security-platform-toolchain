@@ -8,11 +8,14 @@ time. Searches go on meanwhile and see the last complete state.
 
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
+import signal
 import sqlite3
 import stat
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -36,8 +39,12 @@ IMPORTANCE = ("CASE r.kind WHEN 'function' THEN 1.0 WHEN 'global' THEN 0.6 WHEN 
               "WHEN 'source_function' THEN 1.0 WHEN 'source_type' THEN 0.8 WHEN 'document' THEN 1.0 ELSE 0.5 END")
 # A search shows results from each side in turn, because their scores cannot be compared.
 SIDE = "CASE WHEN r.kind = 'document' THEN 2 WHEN r.kind LIKE 'source_%' THEN 1 ELSE 0 END"
+SIDES = 3
 VERSION = 2
 SEARCH_SECONDS = 15
+# Links are an addition. A search shows its hits without them rather than late.
+LINK_SECONDS = 4
+FILE_SECONDS = 20
 WRITE_SECONDS = 60
 MAX_QUERY = 500
 MAX_TERMS = 16
@@ -82,7 +89,8 @@ CREATE TABLE record (
     id INTEGER PRIMARY KEY, program INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
     folded TEXT NOT NULL, address TEXT, digest BLOB NOT NULL, body BLOB NOT NULL, file INTEGER, UNIQUE (program, kind, key));
 CREATE INDEX record_file ON record (file);
-CREATE TABLE file (id INTEGER PRIMARY KEY, program INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL, UNIQUE (program, path));
+CREATE TABLE file (id INTEGER PRIMARY KEY, program INTEGER NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+    problem TEXT, UNIQUE (program, path));
 CREATE TABLE term (hash INTEGER NOT NULL, record INTEGER NOT NULL, PRIMARY KEY (hash, record)) WITHOUT ROWID;
 CREATE INDEX record_name ON record (folded, program, kind);
 CREATE INDEX record_address ON record (address);
@@ -219,12 +227,8 @@ def opened(path, *, write=False):
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("PRAGMA cache_size = -200000")
             with transaction(db):
-                if 0 < _version(db) < VERSION:
-                    # Everything in the index can be read again from where it came.
-                    for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
-                                            "('state', 'program', 'record', 'file', 'term', 'span', 'words')").fetchall():
-                        db.execute(f"DROP TABLE {name}")
-                    db.execute("PRAGMA user_version = 0")
+                if _version(db) == 1:
+                    _upgrade(db)
                 if not _version(db):
                     for statement in TABLES.split(";\n"):
                         db.execute(statement)
@@ -242,6 +246,22 @@ def opened(path, *, write=False):
     finally:
         if db is not None:
             db.close()
+
+
+def _upgrade(db):
+    """Bring an index of the first version, which had only programs, up to date. Their exports can be gone."""
+    db.execute("ALTER TABLE program ADD COLUMN type TEXT NOT NULL DEFAULT 'program'")
+    db.execute("ALTER TABLE record ADD COLUMN file INTEGER")
+    for statement in TABLES.split(";\n"):
+        if re.match(r"\s*CREATE (?:TABLE (?:file|term)|INDEX record_file)\b", statement):
+            db.execute(statement)
+    for number, details in db.execute("SELECT id, details FROM program").fetchall():
+        details = json.loads(details)
+        details = {"collection": details.pop("program"), "type": "program", **details}
+        db.execute("UPDATE program SET details = ? WHERE id = ?", (json.dumps(details), number))
+    for number, body in db.execute("SELECT id, body FROM record"):
+        db.executemany("INSERT INTO term VALUES (?, ?)", ((value, number) for value in search_links.terms(load(zlib.decompress(body)))))
+    db.execute(f"PRAGMA user_version = {VERSION}")
 
 
 def _version(db):
@@ -414,10 +434,47 @@ def add(path, folder, progress=lambda done: None):
                 "state": "updated" if old else "added", **changes, "removed": len(known)}
 
 
-def files_known(path, name):
-    """The digest of each indexed file of a repository or folder, by path."""
-    with opened(path) as db:
-        return dict(db.execute("SELECT f.path, f.digest FROM file f JOIN program p ON p.id = f.program WHERE p.name = ?", (name,)))
+class _Late(Exception):
+    """Reading one file took too long."""
+
+
+@contextlib.contextmanager
+def _limited(seconds):
+    """Stop work on one file that takes far longer than any real one."""
+    if threading.current_thread() is not threading.main_thread():
+        yield   # Only the main thread can be interrupted. The server indexes in one.
+        return
+
+    def late(*_):
+        raise _Late
+
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def _add_file(db, program, name, place, digest, raw, documents):
+    """Add the records of one file, or note why it has none. One odd file must not keep out the others."""
+    db.execute("SAVEPOINT file")
+    try:
+        with _limited(FILE_SECONDS):
+            file = db.execute("INSERT INTO file (program, path, digest) VALUES (?, ?, ?)", (program, place, digest)).lastrowid
+            added = 0
+            for record in search_text.records(place, raw, documents=documents):
+                line = json.dumps(_clean(record), ensure_ascii=False, separators=(",", ":")).encode()
+                _add(db, program, load(line), line, hashlib.sha256(name.encode() + b"\0" + line).digest(), file)
+                added += 1
+    except (_Late, search_text.TooMuch, ValueError, RecursionError, AssertionError, sqlite3.IntegrityError) as exc:
+        db.execute("ROLLBACK TO file")
+        db.execute("INSERT INTO file (program, path, digest, problem) VALUES (?, ?, ?, ?)", (
+            program, place, digest, {_Late: "too slow to read", search_text.TooMuch: "too many parts"}.get(type(exc), "not readable as text")))
+        added = 0
+    db.execute("RELEASE file")
+    return added
 
 
 def add_files(path, details, digest, listed, read, progress=lambda done: None):
@@ -442,11 +499,10 @@ def add_files(path, details, digest, listed, read, progress=lambda done: None):
         for done, (place, raw) in enumerate(read(new)):
             if done % 50 == 0:
                 progress(done)
-            file = db.execute("INSERT INTO file (program, path, digest) VALUES (?, ?, ?)", (number, place, listed[place])).lastrowid
-            for record in search_text.records(place, raw, documents=details["type"] == "documents"):
-                line = json.dumps(_clean(record), ensure_ascii=False, separators=(",", ":")).encode()
-                _add(db, number, load(line), line, hashlib.sha256(name.encode() + b"\0" + line).digest(), file)
-                added += 1
+            added += _add_file(db, number, name, place, listed[place], raw, details["type"] == "documents")
+        left_out = db.execute("SELECT path, problem FROM file WHERE program = ? AND problem IS NOT NULL ORDER BY path", (number,)).fetchall()
+        details["missing"] = dict(details["missing"], not_understood=[f"{place}: {problem}" for place, problem in left_out[:20]],
+                                  not_understood_count=len(left_out))
         counts = dict(db.execute("SELECT kind, count(*) FROM record WHERE program = ? GROUP BY kind", (number,)))
         db.execute("UPDATE program SET manifest = ?, details = ? WHERE id = ?",
                    (digest, json.dumps(dict(details, records=counts)), number))
@@ -517,7 +573,7 @@ def _terms(query):
 
 
 def _by_name(db, text, where, values):
-    """Records whose name holds the text, or that hold this address, best first."""
+    """Records whose name holds the text, or that hold this address, best first, as {record: how it matches}."""
     found = {}
     exact = address(text)
     order = "CASE r.kind WHEN 'function' THEN 0 WHEN 'global' THEN 1 WHEN 'data_type' THEN 2 "
@@ -564,7 +620,7 @@ def _excerpts(record, terms, fields):
                 line = line.strip()
                 row = {"field": field, "text": line if len(line) <= LINE_CHARS else line[:LINE_CHARS] + "…"}
                 if field == "code" and record["format"] == search_text.FORMAT:
-                    row["line"] = record["first"] + number - 1
+                    row["line"] = record["text_lines"][number - 1] if "text_lines" in record else record["first"] + number - 1
                 elif field == "code" and record["decompiled"]["c"]:
                     row["line"] = number
                 found.append((-hits, FIELDS.index(field), number, row))
@@ -603,37 +659,46 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         # So many names contain the text that the rest is left out. The answer says so.
         cut = len(named) > MAX_NAMES
         named = dict(list(named.items())[:MAX_NAMES])
-        rows = list(named.items())[offset:offset + limit + 1]
-        skip = max(0, offset - len(named))
+        sides = dict(db.execute(f"SELECT r.id, {SIDE} FROM record r WHERE r.id IN (SELECT value FROM json_each(?))", (json.dumps(list(named)),)))
+        first = [[number for number in named if sides[number] == side] for side in range(SIDES)]
+        wanted = offset + limit + 1
         for matched, joint in ways:
             expression = joint.join(expression for _, expression, _ in terms)
             if field:
                 expression = f"{{{field}}} : ({expression})"
             more = db.execute(
-                "SELECT id FROM (SELECT id, score, row_number() OVER (PARTITION BY side ORDER BY score, id) AS place FROM ("
+                "SELECT id, side FROM (SELECT id, score, row_number() OVER (PARTITION BY side ORDER BY score, id) AS place, side FROM ("
                 f"SELECT r.id AS id, {SIDE} AS side, bm25(words, {', '.join(map(str, WEIGHTS))}) * {IMPORTANCE} AS score "
                 f"FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} "
-                "AND r.id NOT IN (SELECT value FROM json_each(?)))) ORDER BY place, score, id LIMIT ? OFFSET ?",
-                (expression, *values, json.dumps(list(named)), limit + 1 - len(rows), skip)).fetchall() if len(rows) <= limit else []
-            if more or rows or len(terms) == 1:
+                "AND r.id NOT IN (SELECT value FROM json_each(?)))) WHERE place <= ? ORDER BY place, score, id",
+                (expression, *values, json.dumps(list(named)), wanted)).fetchall()
+            if more or named or len(terms) == 1:
                 break
-        rows += [(number, "words") for number, in more]
-        hits, links = [], search_links.Links(db, load)
-        for number, match in rows[:limit]:
+        # The names of each side come before its other hits, and the sides take turns.
+        turns = itertools.zip_longest(*(first[side] + [number for number, where_ in more if where_ == side] for side in range(SIDES)))
+        rows = [number for turn in turns for number in turn if number is not None][offset:wanted]
+        hits, links = [], search_links.Links(db, load, LINK_SECONDS)
+        late = False
+        for number in rows[:limit]:
             name, details, key, where_, digest, body = db.execute(
                 "SELECT p.name, p.details, r.key, r.address, r.digest, r.body FROM record r "
                 "JOIN program p ON p.id = r.program WHERE r.id = ?", (number,)).fetchone()
             record = load(zlib.decompress(body))
-            found, details = links.of(number), json.loads(details)
+            found, details = None, json.loads(details)
+            if not late:
+                try:
+                    found = links.of(number)
+                except search_links.Late:
+                    late = True
             hits.append({
                 "collection": name, **{part: details[part] for part in ("revision", "commit") if part in details}, "kind": record["kind"],
                 "name": record.get("qualified_name") or record["name"] or key,
                 **({"path": record["path"], "line": record["line"]} if "path" in record and "line" in record else {"address": record.get("address")}),
-                "match": match, "links": _best(found), "links_total": len(found), "excerpts": _excerpts(record, terms, [field] if field else FIELDS),
+                "match": named.get(number, "words"), "links": _best(found or []), "links_total": None if found is None else len(found), "excerpts": _excerpts(record, terms, [field] if field else FIELDS),
                 "evidence": f"{name}#{digest.hex()[:16]}"})
         following = offset + limit
         more = len(rows) > limit
-        return {"matched": matched, "hits": hits,
+        return {"matched": matched, "hits": hits, "links_incomplete": late,
                 "next_cursor": f"{generation}-{matched[:3]}-{following}" if more and following <= MAX_OFFSET else None,
                 "incomplete": cut or more and following > MAX_OFFSET}
 
@@ -662,7 +727,10 @@ def evidence(path, reference, *, field=None, offset=0):
             (match[1], first, first + b"\xff" * 24)).fetchone()
         require(row, "EVIDENCE_UNKNOWN")
         _deadline(db, SEARCH_SECONDS)
-        links = search_links.Links(db, load).of(row[3])
+        try:
+            links = search_links.Links(db, load, SEARCH_SECONDS / 2).of(row[3])
+        except search_links.Late:
+            links = None
     details, record = json.loads(row[0]), load(zlib.decompress(row[1]))
     source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")
               if key in details}
@@ -672,6 +740,7 @@ def evidence(path, reference, *, field=None, offset=0):
         record["decompiled"]["c"] = (record["decompiled"]["c"] or "").splitlines()
     parts = {key: value for key, value in record.items() if key not in ("format", "decompiled")}
     parts |= {f"decompiled.{key}": value for key, value in (record.get("decompiled") or {}).items()}
+    # null: it took too long to work them out.
     parts["links"] = links
     for key, value in list(parts.items()):
         # Only texts and lists can be read in parts, so take a long object apart.

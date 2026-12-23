@@ -42,7 +42,7 @@ def run(args):
         for source in sources:
             listed, details = source.list()
             done.append(search_index.add_files(index, details, source.digest, listed, source.read))
-        return {"collections": done, "not_readable_repositories": skipped}
+        return {"collections": done, "not_readable_repositories": skipped or []}
     if args.command == "remove":
         search_index.require(index.is_file(), "INDEX_UNAVAILABLE")
         return search_index.remove(index, args.collection)

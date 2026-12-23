@@ -223,15 +223,18 @@ def look(index, projects=None, documents=None):
     sources, skipped = search_files.found(projects, documents)
     for source in sources:
         _offer(index, source)
-    kept = {source.name for source in sources} | {row["folder"] for row in skipped}
+    kept = {type_: {source.name for source in sources if source.type == type_} for type_ in ("repository", "documents")}
+    kept["repository"] |= {row["folder"] for row in skipped or ()}
+    # An empty projects folder is more likely a drive that is missing.
+    known = {"repository": projects is not None and skipped is not None and kept["repository"],
+             "documents": documents is not None and Path(documents).is_dir()}
     for row in search_index.collections(index):
-        name = row["collection"]
-        folder = {"repository": projects, "documents": documents}.get(row["type"])
-        # An empty projects folder is more likely a drive that is missing.
-        if folder is not None and name not in kept and Path(folder).is_dir() and (row["type"] != "repository" or kept):
-            search_index.remove(index, name)
-            with _opened(index) as db:
-                db.execute("DELETE FROM job WHERE type = ? AND source = ?", (row["type"], name))
+        if known.get(row["type"]) and row["collection"] not in kept[row["type"]]:
+            search_index.remove(index, row["collection"])
+    with _opened(index) as db:
+        for number, type_, name in db.execute("SELECT id, type, source FROM job WHERE type != 'program'").fetchall():
+            if known[type_] and name not in kept[type_]:
+                db.execute("DELETE FROM job WHERE id = ?", (number,))
 
 
 def _import(index, root, projects, documents, number, type_, source, progress):

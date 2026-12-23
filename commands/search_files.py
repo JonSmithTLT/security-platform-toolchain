@@ -8,6 +8,7 @@ plain files in one folder.
 import hashlib
 import json
 import os
+import re
 import stat
 import time
 from pathlib import Path
@@ -17,6 +18,8 @@ from commands.search_index import Problem, require
 
 
 DOCUMENTS = "documents"
+# No repository can have this name.
+DOCUMENTS_NAME = "documents/"
 LIMITS = source_git.Limits(entries=200_000, tree=64 << 20, bytes=512 << 20)
 SECONDS = 120
 MAX_FILE = source_git.MAX_BLOB
@@ -33,6 +36,17 @@ def _digest(*values):
     return hashlib.sha256(json.dumps(values, ensure_ascii=True).encode()).hexdigest()
 
 
+def _submodules(folder):
+    """Which submodules are there. This only tells when to look again, so it need not be exact."""
+    try:
+        with open(os.open(folder / ".gitmodules", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            text = stream.read(1 << 20).decode("utf-8", "replace")
+    except OSError:
+        return []
+    return [path for path in re.findall(r"^[ \t]*path[ \t]*=[ \t]*(\S.*)$", text, re.MULTILINE)[:1000]
+            if "\0" not in path and os.path.lexists(folder / path / ".git")]
+
+
 class Repository:
     """One checkout below the projects folder."""
 
@@ -40,8 +54,8 @@ class Repository:
 
     def __init__(self, folder, name, commit, branch=None):
         self.folder, self.name, self.commit, self.branch = Path(folder), name, commit, branch
-        self.key = f"{self.type}:{name}"
-        self.digest = _digest(self.type, name, commit)
+        # The files of a submodule can arrive later, at the same commit.
+        self.digest = _digest(self.type, name, commit, branch, _submodules(self.folder))
         self._rows = None
 
     def list(self):
@@ -80,13 +94,14 @@ class Documents:
     """The folder for documents, with all folders in it."""
 
     type = DOCUMENTS
-    key = DOCUMENTS
-    commit = None
 
     def __init__(self, folder):
-        self.folder, self.name = Path(folder), DOCUMENTS
+        self.folder, self.name, self._many = Path(folder), DOCUMENTS_NAME, False
         self._files, self._other, self._large, self._closed = {}, [], [], []
         for place, names, files in os.walk(folder, onerror=lambda exc: self._closed.append(exc.filename)):
+            # os.walk() does not follow links to folders.
+            self._other += [os.path.relpath(Path(place) / name, folder).encode("utf-8", "replace").decode() + "/" for name in sorted(names)
+                            if name.startswith(".") or os.path.islink(Path(place) / name)]
             names[:] = sorted(name for name in names if not name.startswith("."))
             for name in sorted(files):
                 path = Path(place) / name
@@ -97,9 +112,7 @@ class Documents:
                 except (OSError, UnicodeEncodeError):
                     self._closed.append(str(path))
                     continue
-                if name.startswith("."):
-                    continue
-                if not stat.S_ISREG(status.st_mode) or not _wanted(name):
+                if name.startswith(".") or not stat.S_ISREG(status.st_mode) or not _wanted(name):
                     self._other.append(text)
                 elif status.st_size > MAX_FILE:
                     self._large.append(text)
@@ -107,19 +120,31 @@ class Documents:
                     self._closed.append(str(path))
                 else:
                     self._files[text] = status.st_size, status.st_mtime_ns
-            require(len(self._files) <= LIMITS.entries, "SOURCE_TOO_LARGE")
+            if len(self._files) + len(self._other) > LIMITS.entries:
+                self._files, self._many = {}, True
+                break
         shown = [os.path.relpath(path, folder).encode("utf-8", "replace").decode() for path in self._closed]
         self._missing = {"other_files": len(self._other), "examples": self._other[:MAX_SHOWN], "too_large": self._large[:MAX_SHOWN],
                          "too_large_count": len(self._large), "unreadable": shown[:MAX_SHOWN], "unreadable_count": len(shown)}
-        self.digest = _digest(self.type, self._files, self._missing)
+        self.digest = _digest(self.type, self._files, self._missing, self._many)
 
     def empty(self):
-        return not self._files and not any(self._missing.values())
+        return not self._files and not self._many and not any(self._missing.values())
 
     def _bytes(self, path):
         try:
-            # Never through a link that somebody put there since.
-            with open(os.open(self.folder / path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            # Never through a link that somebody put there since, on any part of the way.
+            *folders, name = Path(path).parts
+            place = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                for folder in folders:
+                    inner = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=place)
+                    os.close(place)
+                    place = inner
+                file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=place)
+            finally:
+                os.close(place)
+            with open(file, "rb") as stream:
                 raw = stream.read(MAX_FILE + 1)
             require(len(raw) <= MAX_FILE, "SOURCE_UNREADABLE")
             return raw
@@ -127,6 +152,7 @@ class Documents:
             raise Problem("SOURCE_UNREADABLE") from None
 
     def list(self):
+        require(not self._many, "SOURCE_TOO_LARGE")
         return ({path: f"{size}-{changed}" for path, (size, changed) in self._files.items()},
                 {"collection": self.name, "type": self.type, "missing": self._missing})
 
@@ -136,13 +162,16 @@ class Documents:
 
 
 def found(projects=None, documents=None):
-    """The repositories and the documents folder as they are now, and the checkouts that cannot be read."""
+    """The repositories and the documents folder as they are now, and the checkouts that cannot be read.
+
+    The second one is None if the projects folder itself cannot be read.
+    """
     sources, skipped = [], []
     if projects is not None:
         reply = source_http.list_repositories(projects)
         sources += [Repository(Path(projects) / row["repository"], row["repository"], row["commit"], row["branch"])
                     for row in reply["repositories"]]
-        skipped = reply["skipped"]
+        skipped = None if reply["status"] == "error" else reply["skipped"]
     if documents is not None and Path(documents).is_dir():
         folder = Documents(documents)
         if not folder.empty():

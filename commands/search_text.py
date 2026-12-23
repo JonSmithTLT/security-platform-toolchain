@@ -27,18 +27,30 @@ NAMES = {"makefile": "code", "gnumakefile": "code", "dockerfile": "code", "cmake
 PIECE = 60
 SECTION = 120
 MAX_STRINGS = 2_000
+# A file with more records than this holds data and no code or text.
+MAX_RECORDS = 20_000
+MAX_NAME = 200
+MAX_LEVELS = 6
+# Enough for any real declaration. What is longer is cut, so that no file takes time beyond its size.
+MAX_HEADER = 8_000
 KEYWORDS = set("if for while switch return sizeof do else case goto break continue typeof __typeof__ alignof _Alignof "
                "defined catch throw new delete static_assert _Static_assert decltype noexcept alignas _Alignas operator "
                "__attribute__ __declspec __asm__ asm __asm _Pragma _Generic and or not".split())
+TYPES = set("void char short int long float double signed unsigned bool _Bool auto const volatile static inline extern".split())
 # Comments and literals. A comment without an end reaches to the end of the file.
-TOKEN = re.compile(r'''//(?:[^\\\n]|\\\n|\\.)*|/\*.*?(?:\*/|\Z)|(?:\b(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.*?\)\1")'''
+TOKEN = re.compile(r'''//(?:[^\\\n]|\\\n|\\.)*|/\*.*?(?:\*/|\Z)|(?:\b(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.{0,20000}?\)\1")'''
                    r'''|(?:\b(?:u8|[uUL]))?"(?:\\.|\\\n|[^"\\\n])*"|(?<![0-9a-fA-F])'(?:\\.|[^'\\\n])*\'''', re.DOTALL)
 DIRECTIVE = re.compile(r"^[ \t]*#(?:[^\\\n]|\\\n|\\.)*", re.MULTILINE)
 DEFINE = re.compile(r"[ \t]*#[ \t]*define[ \t]+(\w+)")
-NUMBER = re.compile(r"(?<![\w.])(0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*(?![\w.])")
+NUMBER = re.compile(r"(?<![\w.])(0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})[uUlL]{0,3}(?![\w.])")
+WORD = re.compile(r"[A-Za-z_~$][\w$]*|\d[\w.]*|::|\S")
 # In old C the types of the parameters stand between the parameters and the body: int f(a) int a; { }
 OLD_STYLE = re.compile(r"\s*[A-Za-z_][\w\s*]*\([\w\s,]*\)\s*[A-Za-z_][^()]*")
 CALLED = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+
+
+class TooMuch(ValueError):
+    """The file has more parts than a file with code or text has."""
 
 
 def kind_of(path):
@@ -75,20 +87,24 @@ def records(path, raw, documents=False):
     text, kind = decode(raw), kind_of(path)
     if text is None or kind is None or not text.strip():
         return
-    seen = {}
     if kind == "c":
         found = _c(text)
     elif kind == "document":
         found = _document(text, PurePosixPath(path).suffix.lower())
     else:
         found = _pieces(text.split("\n"), 1, DOCUMENT if documents and kind == "data" else "source_text", "")
-    for record in found:
+    used, last = set(), {}
+    for count, record in enumerate(found):
+        if count >= MAX_RECORDS:
+            raise TooMuch
         name = record["name"] or PurePosixPath(path).name
         # Two versions of a function can stand in one file, under #if.
-        key = f"{path}#{record['kind']}:{name}"
-        seen[key] = seen.get(key, 0) + 1
-        yield {"format": FORMAT, "status": "complete", **record, "name": name, "path": path,
-               "id": key if seen[key] == 1 else f"{key}~{seen[key]}"}
+        key = first = f"{path}#{record['kind']}:{name}"
+        while key in used:
+            last[first] = last.get(first, 1) + 1
+            key = f"{first}~{last[first]}"
+        used.add(key)
+        yield {"format": FORMAT, "status": "complete", **record, "name": name, "path": path, "id": key}
 
 
 def _pieces(lines, first, kind, name, size=PIECE):
@@ -139,116 +155,208 @@ def _literals(text):
         else:
             value = _unescape(token[token.index('"') + 1:-1])
         if found and not text[end:match.start()].strip():
-            found[-1][1] += value
+            found[-1][1].append(value)
         else:
-            found.append([match.start(), value])
+            found.append((match.start(), [value]))
         end = match.end()
-    return [(start, value) for start, value in found]
+    return [(start, "".join(values)) for start, values in found]
 
 
-def _function_name(header):
+def _name(word):
+    return word[0].isalpha() or word[0] in "_~$"
+
+
+def _qualified(words, end):
+    """The name that ends at this place, with the classes before it."""
+    start = end
+    while start >= 2 and words[start - 1] == "::" and _name(words[start - 2]):
+        start -= 2
+    return "".join(words[start:end + 1])
+
+
+def _function_name(words):
     """The name in front of the parameters, or None. Attributes and macros in capitals can stand before it."""
-    depth, names = 0, []
-    for match in re.finditer(r"([A-Za-z_~][\w~]*(?:\s*::\s*[A-Za-z_~][\w~]*)*|operator\s*[^\s\w(]{1,3}|operator\s*\(\s*\))?\s*\(|\)", header):
-        if match[0] == ")":
-            depth -= 1
-            continue
-        if depth == 0 and match[1] and match[1] not in KEYWORDS:
-            names.append(re.sub(r"\s+", "", match[1]))
-        depth += 1
-    return next((name for name in names if not name.isupper()), names[0] if names else None)
-
-
-def _declared(header):
-    """What a statement or block between functions declares, as (kind, name), or None."""
-    words = header.split()
-    if not words or words[0] in ("using", "template", "return", "friend"):
+    depth, names, inner = 0, [], None
+    if words[-1:] and words[-1] in ("=", "]"):
         return None
-    left = re.split(r"(?<![=!<>])=(?!=)", header, maxsplit=1)
-    if words[0] not in ("typedef", "extern") and (len(left) == 2 or "(" not in header) and len(words) > 1:
-        match = re.search(r"([A-Za-z_][\w:]*)\s*(?:\[[^\]]*\]\s*)*$", left[0].split(",")[0].rstrip())
-        if match and not re.fullmatch(r"(?:struct|union|enum|class)\s+\w+", left[0].strip()):
-            return "source_variable", match[1]
-    return None
+    for at, word in enumerate(words):
+        if word == "(":
+            before = words[at - 1] if at else ""
+            if before and _name(before) and before not in KEYWORDS and before not in TYPES:
+                if depth == 0:
+                    names.append(_qualified(words, at - 1))
+                elif depth == 1 and inner is None and words[at - 2] == "*" and words[at - 3] == "(":
+                    inner = before   # A function that returns a pointer to a function: void (*name(int))(int)
+            elif depth == 0 and "operator" in words[max(0, at - 4):at]:
+                place = max(number for number in range(max(0, at - 4), at) if words[number] == "operator")
+                names.append(_qualified(words, place) + "".join(words[place + 1:at]))
+            depth += 1
+        elif word == ")":
+            depth -= 1
+    return next((name for name in names if not name.isupper()), names[0] if names else inner)
+
+
+def _tag(words):
+    """What a struct, union, enum or class in front of its body is called, as (word, name or None), or None."""
+    start = 0
+    while words[start:start + 2] == ["template", "<"]:
+        start, depth = start + 2, 1
+        while start < len(words) and depth:
+            depth += (words[start] == "<") - (words[start] == ">")
+            start += 1
+    key = next((at for at in range(start, len(words)) if words[at] in ("struct", "union", "enum", "class") or words[at] in "(="), None)
+    if key is None or words[key] in "(=":
+        return None
+    names, at = [], key + 1
+    while at < len(words) and words[at] != ":":
+        word = words[at]
+        if word in ("(", "["):
+            # Only an attribute has these before the body. Else it is a function or a variable of this type.
+            if word == "(" and words[at - 1] not in ("__attribute__", "__declspec", "alignas", "_Alignas") or word == "[" and words[at + 1:at + 2] != ["["]:
+                return None
+            if word == "(":
+                names.pop()
+            depth = 0
+            while at < len(words):
+                depth += (words[at] in "([") - (words[at] in ")]")
+                if not depth:
+                    break
+                at += 1
+        elif word in ("*", "&", "=", ")", ","):
+            return None
+        elif _name(word) and word not in ("class", "struct", "final"):
+            names.append(word)
+        at += 1
+    plain = [name for name in names if not name.isupper()] or names
+    return words[key], plain[-1] if plain else None
+
+
+def _declared(words):
+    """The variable that a statement declares, or None."""
+    if len(words) < 2 or words[0] in ("using", "template", "return", "friend", "typedef", "extern", "namespace"):
+        return None
+    depth, end, parts = 0, len(words), False
+    for at, word in enumerate(words):
+        depth += (word in "<[") - (word in ">]")
+        if word == "=" or word == "," and depth <= 0:
+            end = at
+            break
+        parts = parts or word == "("
+    if parts and words[end:end + 1] != ["="] or not _name(words[0]):
+        return None
+    while end > 1 and words[end - 1] == "]":
+        while end > 1 and words[end - 1] != "[":
+            end -= 1
+        end -= 1
+    if end < 2 or not _name(words[end - 1]) or end == 2 and words[0] in ("struct", "union", "enum", "class"):
+        return None
+    name = _qualified(words, end - 1)
+    # Something must stand in front of it: the type.
+    return None if name in TYPES or name == "".join(words[:end]) else name
+
+
+def _definitions(plain):
+    """Find what C or C++ text defines outside of functions, as (kind, name, start, end, signature). Comments, literals
+    and directives are blank in it."""
+    found = []
+    # Blocks that are open: None for one whose content counts as the outside, such as a namespace, then the others.
+    blocks, start, fresh, old = [], 0, 0, None
+
+    def outside():
+        return not blocks or blocks[-1] is None
+
+    outer = 0
+    for match in re.finditer(r"[{};]", plain):
+        at, sign = match.start(), match[0]
+        if sign == "}" and plain[at - 1:at] in ("\n", "") and not outside():
+            # #if and #else can each open a block that only one of them closes. This brace ends the definition.
+            del blocks[outer + 1:]
+        if sign == "{" and not outside():
+            blocks.append(True)
+        elif sign == "{":
+            begin = max(start, fresh)
+            words = WORD.findall(plain, max(begin, at - MAX_HEADER), at)
+            if old is not None and not words:
+                # The declarations in between were its parameters.
+                begin, words = old[0], WORD.findall(plain, old[0], min(at, old[0] + MAX_HEADER))[:-1]
+                del found[old[1]:]
+            old = None
+            if words[:1] == ["namespace"] or words[:2] == ["inline", "namespace"] or words == ["extern"]:
+                blocks.append(None)
+                outer, start = len(blocks), at + 1
+            else:
+                blocks.append((begin, at, words))
+        elif sign == "}":
+            block = blocks.pop() if blocks else None
+            if not isinstance(block, tuple):
+                if outside():
+                    outer, start = len(blocks), at + 1
+                continue
+            begin, brace, words = block
+            tag, name = _tag(words), None
+            fresh = at + 1
+            if tag:
+                end = plain.find(";", at, at + MAX_HEADER)
+                end = at if end < 0 else end
+                after = WORD.findall(plain, at + 1, end)
+                name = tag[1] or _declared(["struct", *after]) or (after[0] if len(after) == 1 and _name(after[0]) else None)
+                name = name or next(iter(_members(plain, begin, end)), None)
+                if name:
+                    found.append(("source_type", name, begin, end, f"{tag[0]} {name}"))
+                start = end + 1
+            elif name := _function_name(words):
+                found.append(("source_function", name, begin, at + 1, " ".join(plain[max(begin, brace - MAX_HEADER):brace].split())[:1000]))
+                start = at + 1
+            elif words[-1:] != ["="] and words[-1:] != ["]"]:
+                start = at + 1
+            # Anything else is a variable with its values. The semicolon ends it.
+        elif outside():
+            if at >= start:
+                stop = min(at, start + MAX_HEADER)
+                name = _declared(WORD.findall(plain, start, stop))
+                if OLD_STYLE.match(plain, start, stop):
+                    old = start, len(found)
+                elif old is not None and "(" in plain[start:stop]:
+                    old = None
+                if name:
+                    found.append(("source_variable", name, start, at + 1, " ".join(plain[start:stop].split())[:300]))
+                start = at + 1
+    return found
 
 
 def _c(text):
     code = TOKEN.sub(_blank, text)
-    macros = [(match.start(), match.end(), name[1]) for match in DIRECTIVE.finditer(code)
-              if (name := DEFINE.match(match[0])) and not re.search(r"_H_*$|_INCLUDED$", name[1])]
+    found = [("source_macro", name[1], match.start(), match.end(), "") for match in DIRECTIVE.finditer(code)
+             if (name := DEFINE.match(match[0])) and not re.search(r"_H_*$|_INCLUDED$", name[1])]
     plain = DIRECTIVE.sub(_blank, code)
     literals = _literals(text)
     places = [start for start, _ in literals]
-    starts = [0, *(match.end() for match in re.finditer("\n", text))]
+    starts = [0, *(match.end() for match in re.finditer("\n", text)), len(text) + 1]
     lines = text.split("\n")
 
     def line(at):
         return bisect.bisect_right(starts, at)
 
-    found = [("source_macro", name, start, end, "") for start, end, name in macros]
-    # Blocks that are open: None for one whose content counts as the outside, such as a namespace.
-    start, blocks, old = 0, [], None
-    for match in re.finditer(r"[{};]", plain):
-        at, sign = match.start(), match[0]
-        if sign == "}" and plain[at - 1:at] in ("\n", "") and any(blocks):
-            # #if and #else can each open a block that only one of them closes. This brace ends the definition.
-            del blocks[next(number for number, block in enumerate(blocks) if block) + 1:]
-        if sign == "{":
-            if not any(blocks):
-                if old is not None and not plain[start:at].strip():
-                    start = old
-                old = None
-                header = plain[start:at]
-                if re.match(r"\s*(?:inline\s+)?namespace\b", header) or re.fullmatch(r"\s*extern\s*", header):
-                    blocks.append(None)
-                    start = at + 1
-                    continue
-                blocks.append((start, at))
-            else:
-                blocks.append(True)
-        elif sign == "}":
-            block = blocks.pop() if blocks else None
-            if not isinstance(block, tuple):
-                if not any(blocks):
-                    start = at + 1
-                continue
-            begin, brace = block
-            header = plain[begin:brace]
-            tag = re.search(r"\b(struct|union|enum|class)\b(?:\s+class\b)?((?:\s+\w+|\s*:\s*[\w:<>, ]+)*)\s*$", header)
-            name = None if tag or re.search(r"(?<![=!<>])=\s*$|\]\s*$", header) else _function_name(header)
-            if name:
-                found.append(("source_function", name, begin, at + 1, " ".join(header.split())))
-                start = at + 1
-            elif tag:
-                end = plain.find(";", at)
-                end = len(plain) if end < 0 else end
-                after = re.search(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*$", plain[at + 1:end].split(",")[0])
-                names = [word for word in re.findall(r"\w+", tag[2].split(":")[0]) if not word.isupper() or len(tag[2].split()) == 1]
-                name = names[-1] if names else after[1] if after else None
-                if name:
-                    found.append(("source_type", name, begin, end, f"{tag[1]} {name}"))
-                    start = min(end + 1, len(plain))
-            # Anything else is a variable with its values. The semicolon ends it.
-        elif not any(blocks):
-            if at >= start:
-                declared = _declared(plain[start:at])
-                if OLD_STYLE.match(plain, start, at):
-                    old = start
-                elif old is not None and "(" in plain[start:at]:
-                    old = None
-                if declared:
-                    found.append((*declared, start, at + 1, " ".join(plain[start:at].split())[:300]))
-                start = at + 1
+    found = [(plain.find(plain[begin:end].lstrip()[:1], begin) if kind != "source_macro" else begin, end, kind, name, signature)
+             for kind, name, begin, end, signature in found + _definitions(plain)]
+    found.sort()
     covered = [False] * (len(lines) + 2)
-    for kind, name, begin, end, signature in sorted(found, key=lambda item: item[2]):
-        begin += len(plain[begin:end]) - len(plain[begin:end].lstrip()) if kind != "source_macro" else 0
+    for place, (begin, end, kind, name, signature) in enumerate(found):
+        if len(name) > MAX_NAME:
+            continue
         here, last = line(begin), line(max(begin, end - 1))
-        first = here
+        first, left, right = here, starts[here - 1], starts[last] - 1
         # The comment right above belongs to it.
         while first > 1 and not covered[first - 1] and lines[first - 2].strip() and not code[starts[first - 2]:starts[first - 1]].strip():
             first -= 1
+            left = starts[first - 1]
+        # Several things can stand on one line. Then each has its own part of it.
+        if code[starts[here - 1]:begin].strip():
+            first, left = here, begin
+        if place + 1 < len(found) and found[place + 1][0] < right:
+            right = max(end, begin)
         body = code[begin:end]
-        record = {"kind": kind, "name": name.split("::")[-1], "first": first, "line": here, "last": last, "text": lines[first - 1:last]}
+        record = {"kind": kind, "name": name.split("::")[-1], "first": first, "line": here, "last": last, "text": text[left:right].split("\n")}
         if "::" in name:
             record["qualified_name"] = name
         if signature:
@@ -259,7 +367,7 @@ def _c(text):
         if kind == "source_function":
             record["calls"] = sorted({call for call in CALLED.findall(plain[begin:end]) if call not in KEYWORDS} - {record["name"]})
         if kind == "source_type":
-            record["members"] = _members(plain[begin:end])
+            record["members"] = _members(plain, begin, end)
         yield record
         for number in range(first, last + 1):
             covered[number] = True
@@ -284,19 +392,37 @@ def _number(text):
         return int(text)
 
 
-def _members(text):
+def _members(plain, begin, end):
     """The names of the fields of a struct, or of the values of an enum."""
-    body = text[text.index("{") + 1:text.rindex("}")]
-    if re.match(r"[^{]*\benum\b", text):
-        return re.findall(r"(?:^|,)\s*([A-Za-z_]\w*)", body)
-    found = []
-    for part in re.split(r"[;{}]", body):
-        for piece in part.split(","):
-            match = (re.search(r"\(\s*\*\s*(\w+)\s*\)\s*\(", piece)
-                     or re.search(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*(?::\s*\w+\s*)?$", piece))
-            if match and match[1] not in ("struct", "union", "enum"):
-                found.append(match[1])
-    return list(dict.fromkeys(found))
+    first, last = plain.find("{", begin, end), plain.rfind("}", begin, end)
+    found = {}
+    if first < 0 or last < first:
+        return []
+    if "enum" in WORD.findall(plain, max(begin, first - MAX_HEADER), first):
+        for part in plain[first + 1:last].split(","):
+            words = WORD.match(part.lstrip())
+            if words and _name(words[0]):
+                found[words[0]] = None
+        return list(found)
+    for part in re.split(r"[;{},]", plain[first + 1:last]):
+        words = WORD.findall(part[-MAX_HEADER:])
+        name = None
+        for at in range(len(words) - 4):
+            if words[at] == "(" and words[at + 1] == "*" and words[at + 3] == ")" and words[at + 4] == "(":
+                name = words[at + 2]
+                break
+        else:
+            if words[-2:-1] == [":"]:
+                words = words[:-2]
+            stop = len(words)
+            while stop and words[stop - 1] == "]":
+                while stop and words[stop - 1] != "[":
+                    stop -= 1
+                stop -= 1
+            name = words[stop - 1] if stop > 0 else None
+        if name and _name(name) and name not in ("struct", "union", "enum", *TYPES):
+            found[name] = None
+    return list(found)
 
 
 # --- Documents ---
@@ -315,7 +441,7 @@ class _Page(HTMLParser):
         if tag in ("script", "style"):
             self.hidden += 1
         elif tag in self.BLOCKS:
-            self.rows.append([self.getpos()[0], 0, ""])
+            self.rows.append([self.getpos()[0], 0, []])
             if re.fullmatch("h[1-6]", tag):
                 self.rows[-1][1] = int(tag[1])
         elif tag in ("code", "tt", "kbd"):
@@ -327,7 +453,7 @@ class _Page(HTMLParser):
         if tag in ("script", "style"):
             self.hidden = max(0, self.hidden - 1)
         elif tag in self.BLOCKS:
-            self.rows.append([self.getpos()[0], 0, ""])
+            self.rows.append([self.getpos()[0], 0, []])
         elif tag in ("code", "tt", "kbd"):
             self.handle_data("`")
 
@@ -335,15 +461,15 @@ class _Page(HTMLParser):
         if self.hidden:
             return
         if not self.rows:
-            self.rows.append([self.getpos()[0], 0, ""])
+            self.rows.append([self.getpos()[0], 0, []])
         head, *rest = data.split("\n")
-        self.rows[-1][2] += head
+        self.rows[-1][2].append(head)
         for number, text in enumerate(rest, 1):
             # A line break inside a heading does not end it.
             if self.rows[-1][1]:
-                self.rows[-1][2] += " " + text
+                self.rows[-1][2].append(" " + text)
             else:
-                self.rows.append([self.getpos()[0] + number, 0, text])
+                self.rows.append([self.getpos()[0] + number, 0, [text]])
 
 
 def _document(text, suffix):
@@ -352,7 +478,8 @@ def _document(text, suffix):
         page = _Page()
         page.feed(text)
         page.close()
-        rows = [(line, level, " ".join(part.split()) if level else part.rstrip()) for line, level, part in page.rows if part.strip()]
+        rows = [(line, level, " ".join("".join(part).split()) if level else "".join(part).rstrip()) for line, level, part in page.rows]
+        rows = [row for row in rows if row[2]]
     else:
         lines = text.split("\n")
         levels = _headings(lines, suffix)
@@ -364,15 +491,23 @@ def _document(text, suffix):
             piece = section[start:start + SECTION]
             full = [row for row in piece if row[2].strip()]
             if full:
-                yield {"kind": DOCUMENT, "name": " > ".join(title for _, title in trail), "first": full[0][0], "line": full[0][0],
-                       "last": full[-1][0], "text": [line for number, _, line in piece if full[0][0] <= number <= full[-1][0]]}
+                shown = [row for row in piece if full[0][0] <= row[0] <= full[-1][0]]
+                numbers = [number for number, _, _ in shown]
+                record = {"kind": DOCUMENT, "name": " > ".join(title for _, title in trail), "first": full[0][0], "line": full[0][0],
+                          "last": full[-1][0], "text": [line for _, _, line in shown]}
+                if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+                    # In HTML the lines of the text are not those of the file.
+                    record["text_lines"] = numbers
+                yield record
 
     for number, level, line in rows:
         if level:
             yield from finish()
             section = []
             trail = [item for item in trail if item[0] < level]
-            trail.append((level, re.sub(r"^#+\s*|\s*#+$|^=+\s+", "", line.strip())[:200]))
+            title = line.strip()
+            title = title.lstrip("#").rstrip("#") if title[0] == "#" else title.lstrip("=") if title.startswith(("= ", "==")) else title
+            trail.append((level, title.strip()[:MAX_NAME // 2]))
         section.append((number, level, line))
     yield from finish()
 
@@ -399,7 +534,7 @@ def _headings(lines, suffix):
                 # The first style that a document uses is its highest level.
                 if line[0] not in styles:
                     styles.append(line[0])
-                found[number - 1] = styles.index(line[0]) + 1
+                found[number - 1] = min(styles.index(line[0]) + 1, MAX_LEVELS)
             elif not re.match(r"\s*[-|>]", above):
                 found[number - 1] = 1 if line[0] == "=" else 2
     return found

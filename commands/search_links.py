@@ -13,21 +13,22 @@ import hashlib
 import json
 import math
 import re
+import time
 import zlib
 
 
 CERTAINTY = ("strong", "likely", "possible")
 PROGRAM = ("function", "data_type", "string", "global")
 # What Ghidra calls a thing whose name it does not know.
-DEFAULT = re.compile(r"(?:thunk_)?(?:FUN|SUB|LAB|DAT|PTR|UNK|EXT|BYTE|switchD|caseD)_[\w]*[0-9a-f]{4,}\w*|entry|_?DT_\w+")
+DEFAULT = re.compile(r"(?:thunk_)?(?:FUN|SUB|LAB|DAT|PTR|UNK|EXT|BYTE|switchD|caseD)_\w*|entry|_?DT_\w+")
 # The compiler's copies of a function keep its name and add this.
-COPY = re.compile(r"(?:\.(?:constprop|isra|part|cold|lto_priv|localalias|llvm|clone)(?:\.\d+)*)+$|\.\d+$")
-IDENTIFIER = re.compile(r"[A-Za-z_]\w{2,}")
-# A word like this in a text is a name from code: it has an underscore, a digit or a capital inside.
-CODELIKE = re.compile(r"[A-Za-z]\w*(?:_\w|[a-z0-9][A-Z]|\d)\w*|_\w+")
-MARKED = re.compile(r"`+([^`\n]+)`+|\b([A-Za-z_]\w*)\s?\(\)|\b([A-Za-z_]\w{2,})\([^\s()]")
-QUOTED = re.compile(r"`+([^`\n]{8,})`+|\"([^\"\n]{8,})\"|“([^”\n]{8,})”")
+COPY = re.compile(r"(?:\.(?:constprop|isra|part|cold|lto_priv|localalias|llvm|clone|\d+))+$")
+WORD = re.compile(r"\w+")
+CALL = re.compile(r"\b([A-Za-z_]\w{2,200})(?:\s?\(\)|\([^\s()])")
+QUOTED = re.compile(r"\"([^\"\n]{8,})\"|\u201c([^\u201c\u201d\n]{8,})\u201d")
 ADDRESS = re.compile(r"\b0x([0-9a-fA-F]{5,16})\b")
+MAX_WORD = 200
+MAX_NAME = 1_000
 MAX_TERMS = 4_000
 MIN_STRING = 4
 # A term that so many records of one collection share says nothing.
@@ -46,11 +47,34 @@ def key(role, value):
 
 def plain(name):
     """The name as the source has it."""
-    return COPY.sub("", name or "")
+    return COPY.sub("", name) if name and len(name) <= MAX_NAME else name or ""
 
 
 def named(name):
-    return bool(name) and not DEFAULT.fullmatch(name)
+    return bool(name) and len(name) <= MAX_NAME and not (
+        DEFAULT.fullmatch(name) and (not name.startswith(("FUN", "thunk", "SUB", "LAB", "DAT", "PTR", "UNK", "EXT", "BYTE")) or re.search("[0-9a-f]{4}", name)))
+
+
+def codelike(word):
+    """Whether a word in a text is a name from code: it has an underscore, a digit or a capital inside."""
+    return 2 < len(word) <= MAX_WORD and not word[0].isdigit() and re.search("[A-Za-z]", word) and (
+        "_" in word or re.search(r"\d|[a-z][A-Z]", word) is not None)
+
+
+def _in_text(text):
+    """The names, calls, quotes and addresses in a document."""
+    found = {("mention", word) for word in WORD.findall(text) if codelike(word)}
+    for word in CALL.findall(text):
+        found |= {("mention", word), ("written as a call", word)}
+    for line in text.split("\n"):
+        # What stands between backticks. RST uses two of them.
+        for marked in re.sub("`+", "`", line).split("`")[1::2]:
+            found |= {("mention", word) for word in WORD.findall(marked) if 2 < len(word) <= MAX_WORD and not word[0].isdigit()}
+            if len(marked) >= 8:
+                found.add(("string", _string(marked)))
+    for groups in QUOTED.findall(text):
+        found.add(("string", _string("".join(groups))))
+    return found | {("address", value.lower().zfill(16)) for value in ADDRESS.findall(text)}
 
 
 def _string(value):
@@ -71,31 +95,30 @@ def facts(record):
     elif kind == "string":
         found.add(("string", _string(record["value"] or "")))
     elif kind == "document":
-        text = "\n".join(record["text"])
-        found |= {("mention", word) for word in CODELIKE.findall(text)}
-        for groups in MARKED.findall(text):
-            found |= {("mention", word) for word in IDENTIFIER.findall(" ".join(groups))}
-        for groups in QUOTED.findall(text):
-            found.add(("string", _string("".join(groups))))
-        found |= {("address", value.lower().zfill(16)) for value in ADDRESS.findall(text)}
+        found = _in_text("\n".join(record["text"]))
     elif kind.startswith("source_"):
         found |= {("string", _string(value)) for value in record.get("strings", ())}
         found |= {("number", value) for value in record.get("numbers", ())}
         found |= {("call", name) for name in record.get("calls", ())}
     return {(role, value) for role, value in found
-            if (role != "string" or len(value) >= MIN_STRING) and (role != "number" or value > 255)}
+            if (role != "string" or len(value) >= MIN_STRING) and (
+                role != "number" or value > 255 and value & (value - 1) and value & (value + 1))}
 
 
 def terms(record):
     """The numbers that stand for the facts in the index."""
-    return sorted(key(role, value) for role, value in facts(record))[:MAX_TERMS]
+    return sorted(key(role, value) for role, value in facts(record) if role != "written as a call")[:MAX_TERMS]
+
+
+class Late(Exception):
+    """Working out the links took longer than it may."""
 
 
 class Links:
     """Answers for one state of the index. Keep it only as long as one transaction."""
 
-    def __init__(self, db, load):
-        self._db, self._load = db, load
+    def __init__(self, db, load, seconds):
+        self._db, self._load, self._end = db, load, time.monotonic() + seconds
         self._records, self._facts, self._matches, self._shares, self._gaps = {}, {}, {}, {}, {}
         self._programs = {number: (name, type_, json.loads(details)) for number, name, type_, details in db.execute(
             "SELECT id, name, type, details FROM program")}
@@ -103,6 +126,8 @@ class Links:
     # --- Reading ---
 
     def record(self, number):
+        if time.monotonic() > self._end:
+            raise Late
         if number not in self._records:
             program, digest, body = self._db.execute("SELECT program, digest, body FROM record WHERE id = ?", (number,)).fetchone()
             self._records[number] = program, digest, self._load(zlib.decompress(body))
@@ -164,7 +189,7 @@ class Links:
         if calls:
             reasons.append(f"{len(calls)} call{'s' * (len(calls) > 1)} in common: {', '.join(calls[:4])}")
         if numbers:
-            reasons.append(f"{len(numbers)} number{'s' * (len(numbers) > 1)} above 255 in common, such as {numbers[0]:#x}")
+            reasons.append(f"{len(numbers)} unusual number{'s' * (len(numbers) > 1)} in common, such as {numbers[0]:#x}")
         return reasons, 3 * len(strings) + 2 * len(numbers) + len(calls)
 
     def _source_of(self, number, repository):
@@ -178,15 +203,23 @@ class Links:
             rows = [(self._agreement(number, other), other) for other in self._by_name(name, ("source_function",), repository)]
             rows.sort(key=lambda row: (-row[0][1], row[1]))
             has = {role for role, _ in self._known(number)}
+            program = self.record(number)[0]
+            twins = sum(not self.record(other)[2].get("is_thunk") and not self.record(other)[2].get("is_external")
+                        for other in self._by_name(name, ("function",), program)[:20]) if rows else 0
             for place, ((reasons, score), other) in enumerate(rows):
                 alone = len(rows) == 1
                 first = f"same name, and {'the only' if alone else f'one of {len(rows)}'} definition{'s' * (not alone)} in {where}"
                 if alone or place == 0 and score > AHEAD * rows[1][0][1]:
                     certainty = "strong" if score >= 2 else "likely"
-                    if not score and "string" in has and any(role == "string" for role, _ in self._known(other)):
-                        certainty, reasons = "possible", ["both have strings, but none in common"]
+                    if "string" in has and any(role == "string" for role, _ in self._known(other)) and not self._common(number, other, "string"):
+                        certainty = "likely" if len(self._common(number, other, "call")) >= 3 else "possible"
+                        reasons = [*reasons, "both have strings, but none in common"]
+                    if twins > 1 and score < 3:
+                        certainty = "possible"
                 else:
                     certainty = "possible"
+                if twins > 1:
+                    reasons = [*reasons, f"the program has {twins} functions with this name"]
                 found[other] = certainty, [first, *reasons], "name"
         elif not record.get("is_thunk") and not record.get("is_external"):
             found = self._by_content(number, repository)
@@ -336,7 +369,7 @@ class Links:
             for other in self._sharing("string", value, kinds) or ():
                 groups.setdefault((self.record(other)[0], self.record(other)[2]["kind"] == "document"), []).append(other)
             for (place, _), others in groups.items():
-                certainty = CERTAINTY[(len(others) > 1) + (len(value) < 8)]
+                certainty = "possible" if len(others) > 1 else "likely" if len(value) < 8 else "strong"
                 shown = json.dumps(value[:80], ensure_ascii=False)
                 for other in others:
                     found[other] = certainty, [f"the same text, {shown}, which {'only this record' if len(others) == 1 else f'{len(others)} records'} "
@@ -346,7 +379,7 @@ class Links:
     def _mention(self, document, number, name, alike):
         """How sure it is that a document means this record when it uses its name."""
         place, target = self.record(document)[0], self.record(number)[0]
-        if not CODELIKE.fullmatch(name) and not re.search(rf"\b{re.escape(name)}\s?\(", "\n".join(self.record(document)[2]["text"])):
+        if not codelike(name) and ("written as a call", name) not in self._known(document):
             return "possible", [f"the text has {name} as code, but that is also an ordinary word"]
         reasons = [f"the text names {name}"]
         near = place == target or self._programs[target][1] == "program" and self._programs[place][1] == "repository" and self._share(target, place) >= 0.3
