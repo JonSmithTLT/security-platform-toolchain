@@ -472,8 +472,11 @@ class Reader:
                     return await self._invoke(tool, arguments, started)
             except ReaderError as exc:
                 if str(exc) in _SOFT:
-                    about = (research_tools.wrong(tool, arguments)
-                             if investigates and str(exc) == "INVALID_ARGUMENT" else {})
+                    about = {}
+                    if isinstance(exc, research_tools.WrongArgument):
+                        about = {"argument": exc.argument}
+                    elif investigates and str(exc) == "INVALID_ARGUMENT":
+                        about = research_tools.wrong(tool, arguments)
                     return failed(tool, error=str(exc), session="ended" if self.stopped else "open", **about)
                 failure = exc
             except asyncio.CancelledError:

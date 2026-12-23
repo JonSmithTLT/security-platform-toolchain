@@ -298,9 +298,12 @@ steps. No row then does not mean that there is no way.
 
 **A walk up ends where a function is called only through a pointer.**
 `unknown` then has `indirect_target`. If a table holds the function, ask
-`references` who uses the table, and go on from there. A walk down from
-`main` with `reach` is often shorter. One call follows at most 200
-functions.
+`references` who uses the table, and go on from there. Or walk down from
+`main` with `reach`.
+
+One call follows at most 200 functions. In a large program a walk down
+from `main` reaches that limit early, and then has no rows. Start from the
+other end: walk up from the function that you want to reach.
 
 ### references
 

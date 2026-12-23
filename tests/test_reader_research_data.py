@@ -202,11 +202,14 @@ def test_what_one_function_touches(monkeypatch):
     session(monkeypatch, work)
 
 
-@pytest.mark.parametrize("given", [{}, {"field": "g_cfg.magic", "function": "main"}, {"field": "g_cfg.magic", "length": 4}])
-def test_field_accesses_refuses_what_it_cannot_mean(given, monkeypatch):
+@pytest.mark.parametrize("given, named", [
+    ({}, None), ({"field": "g_cfg.magic", "function": "main"}, None),
+    ({"field": "g_cfg.magic", "length": 4}, "length"), ({"function": "main", "length": 4}, "length")])
+def test_field_accesses_refuses_what_it_cannot_mean(given, named, monkeypatch):
     async def work(go, lab):
         result = await go.reader.dispatch("field_accesses", {"program_id": go.first, **given})
         assert result["error"]["code"] == "INVALID_ARGUMENT"
+        assert result["error"].get("argument") == named
     session(monkeypatch, work)
 
 

@@ -155,6 +155,12 @@ behind it have a path such as `g_state->0x18`.
   has its address. Read its instructions with `read_function` and
   `"sections":["disassembly"]`.
 
+If a use seems to be missing and the program is
+[exported and indexed](program-search.md), search for the text that Ghidra's
+C has for it, with the quotes: `"DAT_004655b0 + 0x94"`. That finds functions
+that write the place in just this way, so it is a second look and not a full
+list.
+
 ## Find globals and fields
 
 **`find_global`** sorts by size, the largest first, because large tables and

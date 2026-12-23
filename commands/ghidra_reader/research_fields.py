@@ -18,7 +18,7 @@ from collections import Counter, defaultdict, deque
 
 from . import pcode
 from .config import require
-from .research import CURSOR, Tool, page, row
+from .research import CURSOR, Tool, WrongArgument, page, row
 from .research_data import (Field, Found, _find_path, _inside, _is_string, _is_text, _layout, _place_in, _roots, _split,
                             _types)
 from .research_find import _asked, _block, _ground, _left_out, _text
@@ -816,7 +816,9 @@ async def _field_accesses(call, *, program_id, field=None, function=None, length
     label, rows, about, candidates = await call.program(program_id), _Rows(), {"program": await call.program(program_id)}, []
     ground, functions = await _ground(call, program_id), await call.functions(program_id)
     behind = field and _BEHIND.fullmatch(field)
-    require(length is None or field is not None and (behind or _ADDRESS.fullmatch(field)), "INVALID_ARGUMENT")
+    if length is not None and not (field and (behind or _ADDRESS.fullmatch(field))):
+        # A field with a name has the size of its type.
+        raise WrongArgument("length")
     if ground is not None and not ground[0]["language"].startswith("x86:LE:64"):
         call.miss("accesses", "not_searched", subject="only x86-64 programs", program=label)
     elif ground is not None and functions is not None and function is not None:

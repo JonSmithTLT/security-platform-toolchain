@@ -17,7 +17,7 @@ from copy import deepcopy
 from posixpath import basename
 from typing import NamedTuple
 
-from .config import require
+from .config import ReaderError, require
 from .definitions import _failed
 from .research_routes import ROUTES, Reply, about, missing, whole
 from .responses import (_CURSOR, _ERROR, _NULL, _NUMBER, _POSITIVE, _TEXT, _object, _optional, _Validator,
@@ -97,6 +97,14 @@ def input_schema(name):
 
 # The arguments that name something in a program.
 _WRITTEN = ("function", "functions", "target", "reach", "field")
+
+
+class WrongArgument(ReaderError):
+    """An argument that is valid alone, but not with the others."""
+
+    def __init__(self, argument):
+        super().__init__("INVALID_ARGUMENT")
+        self.argument = argument
 
 
 def validate(name, arguments):
