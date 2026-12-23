@@ -1023,7 +1023,8 @@ def _refused(bench, code):
 
 @pytest.mark.parametrize("extra, code", [
     (["--host", "10.0.0.1"], "LOCAL_TARGET_ONLY"), (["--builtin-benign"], "TARGET_OPTION_CONFLICT"), (["--resume"], "RESUME_REQUIRES_STATE_DIR"),
-    (["--state-dir", "/nowhere"], "STATE_DIR_INVALID"), (["--target-container", "/x"], "TARGET_OPTION_CONFLICT"),
+    (["--state-dir", "/nowhere/state"], "STATE_DIR_INVALID"),
+    (["--state-dir", "/nowhere", "--resume"], "STATE_DIR_INVALID"), (["--target-container", "/x"], "TARGET_OPTION_CONFLICT"),
     (["--max-cases", "-1"], "BAD_MAX_CASES"), (["--pcap"], "TARGET_OPTION_CONFLICT"), (["--require-pcap"], "TARGET_OPTION_CONFLICT"),
 ])
 def test_the_fuzzers_options_are_checked_first(bench, extra, code):

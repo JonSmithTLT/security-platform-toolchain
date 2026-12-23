@@ -396,6 +396,18 @@ def run_bounded(
     return rc, False, sig
 
 
+def prepare_state_dir(state_dir: Path, *, resume: bool) -> None:
+    """Make the state directory of a new campaign if it is not there. To resume, it must exist: a wrong path would
+    otherwise look like an empty campaign."""
+    if not resume and not state_dir.is_symlink() and not state_dir.exists():
+        try:
+            state_dir.mkdir(mode=0o700)
+        except OSError as exc:
+            raise QAToolError("STATE_DIR_INVALID", f"--state-dir cannot be made: {state_dir}: {exc.strerror}") from exc
+    if state_dir.is_symlink() or not state_dir.is_dir():
+        raise QAToolError("STATE_DIR_INVALID", f"--state-dir must be a directory and no symlink{', and --resume needs an existing one' if resume else ''}: {state_dir}")
+
+
 def write_json(path: Path, data: Any, *, exclusive: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = "x" if exclusive else "w"
@@ -1187,8 +1199,7 @@ def run_fuzz_native(
         if state_dir is not None and state_dir.resolve() == from_campaign.resolve():
             raise QAToolError("BAD_ARGS", "Give the new campaign its own empty --state-dir, not that of --from-campaign")
     if state_dir is not None:
-        if state_dir.is_symlink() or not state_dir.is_dir():
-            raise QAToolError("STATE_DIR_INVALID", f"--state-dir must be an existing non-symlink directory: {state_dir}")
+        prepare_state_dir(state_dir, resume=resume)
     if heartbeat_file is not None and heartbeat_file.is_symlink():
         raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink heartbeat file: {heartbeat_file}")
 

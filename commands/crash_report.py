@@ -71,6 +71,9 @@ LOC_RE = re.compile(r"(?<!\S)(\S+:\d+:\d+|\S+:\d+)")
 SIGNAL_RE = re.compile(r"\b(SIGSEGV|SIGABRT|SIGILL|SIGFPE|SIGBUS|SIGTRAP|SIGTERM|SIGKILL)\b")
 HEADER_RE = re.compile(r"(ERROR|WARNING): ?(\w*Sanitizer|libFuzzer)\b(:?) ?(.*)")
 SUMMARY_RE = re.compile(r"SUMMARY: (\w*Sanitizer|libFuzzer): (.*)")
+# GCC 8's sanitizers have no "ERROR:" line for a malloc() that they refuse. The stack follows. Newer ones say why they
+# refuse it, for example "requested allocation size 0x... exceeds maximum supported size", so their kinds differ.
+REFUSED_RE = re.compile(r"==\d+==(\w*Sanitizer)'s (allocator is terminating the process instead of returning 0)$")
 DEADLY_RE = re.compile(r"\b(\w*Sanitizer):DEADLYSIGNAL")
 UBSAN_MARK = ": runtime error: "
 VALGRIND_RE = re.compile(r"==\d+== ?(.*)")
@@ -130,6 +133,7 @@ KINDS = tuple(
         (r"misaligned address", "misaligned"),
         (r"^Invalid (?:read|write) of size|^Jump to the invalid address", "invalid-access"),
         (r"^timeout after ", "timeout"),
+        (r"^allocator is terminating the process", "allocation-refused"),
     )
 )
 # Of the other kinds, one tool's words can stand for a failure that another tool names exactly.
@@ -882,6 +886,11 @@ class _Reader:
                     self._skip = True
                     return True
                 self._start(Event(number, tool, crash_type, text, fatal))
+                return True
+            match = REFUSED_RE.search(line.rstrip())
+            if match:
+                name, text = match.groups()
+                self._start(Event(number, TOOLS.get(name, name.lower()), "allocation-refused", text, True))
                 return True
             match = SUMMARY_RE.search(line) or DEADLY_RE.search(line)
             if match:
