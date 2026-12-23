@@ -7,7 +7,7 @@ test that distinguishes the two versions.
 
 ## Start a pinned session
 
-Use Linux, Bash, system Git, CPython 3.11, a trusted standalone checkout
+Use Linux, Bash, system Git, CPython 3.11, a trusted local checkout
 and private scratch space under `/tmp`. Run the server from trusted SPT
 code outside the searched checkout. The operator grants the agent access
 to **all searchable text at one commit**. A path filter narrows a request.
