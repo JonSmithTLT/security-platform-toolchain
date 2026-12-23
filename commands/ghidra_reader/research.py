@@ -95,9 +95,13 @@ def input_schema(name):
             "required": [key for key in tool.inputs if key not in tool.optional]}
 
 
+# The arguments that name something in a program.
+_WRITTEN = ("function", "functions", "target", "reach", "field")
+
+
 def validate(name, arguments):
     require(_Validator(input_schema(name)).is_valid(arguments), "INVALID_ARGUMENT")
-    for key in ("function", "functions", "target", "reach", "field"):
+    for key in _WRITTEN:
         value = arguments.get(key, [])
         # Upstream cannot find what has no visible character, and it refuses a control character.
         require(all(text.strip() and min(text) >= " " for text in ([value] if type(value) is str else value)),
@@ -116,7 +120,7 @@ def wrong(name, arguments):
     for key, value in arguments.items():
         alone = {**schema, "properties": {key: known[key]}, "required": []}
         texts = [text for text in (value if type(value) is list else [value]) if type(text) is str]
-        if not _Validator(alone).is_valid({key: value}) or any(
+        if not _Validator(alone).is_valid({key: value}) or key in _WRITTEN and any(
                 not text.strip() or min(text) < " " for text in texts):
             return {"argument": key}
     return {}

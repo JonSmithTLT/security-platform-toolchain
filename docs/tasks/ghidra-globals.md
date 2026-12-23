@@ -140,11 +140,17 @@ behind it have a path such as `g_state->0x18`.
 - `possible` means that the pointer or the offset is not certain on every
   way through the function.
 - Memory that a function fills before it saves the pointer counts too, and
-  so does a struct in its own frame, such as the settings in `main`. The
-  end of such a struct is not known, so those rows are `possible`.
+  so do an argument that it saves there and a struct in its own frame,
+  such as the settings in `main`. Those rows are `possible`: the function
+  does not always save the pointer, and nothing says where a struct in a
+  frame ends.
 - Loops over memory and library functions such as `memset` can start
   before the field and reach it. They are not rows. `unknown` counts them,
-  with `not_read`.
+  with `not_read`. It also counts the calls outside the program that get
+  such an address, with `helper_accesses_not_included`.
+- At most three pointers in a row are followed, and no list in which the
+  same offset leads on. For an array of pointers, ask for one element:
+  `g_table[2]->0x8`.
 - A very long function can be too much for the decompiler. `unknown` then
   has its address. Read its instructions with `read_function` and
   `"sections":["disassembly"]`.

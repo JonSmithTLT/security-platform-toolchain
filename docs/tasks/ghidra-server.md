@@ -300,7 +300,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
 | `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
-| `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
+| `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. Without either, two arguments do not go together. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
 | `BUSY` | Only for research tools. Another call was still running after 5 seconds. Nothing was read. Ask again. |

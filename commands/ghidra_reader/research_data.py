@@ -919,10 +919,12 @@ async def _read_data(call, *, program_id, target, length=None, cursor=None):
                     before = len(rows)
                     await _values(call, program_id, field._replace(path=path, offset=at), 0, saved or b"",
                                   ground[0]["endian"], rows)
-                    if length is not None and match and saved and len(rows) == before + 1 and "length" in rows[before]:
-                        # These bytes were asked for, so show all of them.
-                        del rows[before]["length"]
-                        rows[before]["value"] = saved.hex()
+                    if length is not None and match and saved and len(rows) == before + 1:
+                        # These bytes were asked for, so show all of them. A text such as "beef" looks like bytes.
+                        shown = rows[before].pop("value", "")
+                        rows[before].pop("length", None)
+                        rows[before].update({"value": saved.hex()} | ({"text": shown} if shown and not saved.hex().startswith(
+                            shown) else {}))
                 if saved:
                     if len(rows) >= VALUES:
                         call.miss("data", "match_limit", subject=f"more than {VALUES} values", program=label)
@@ -1003,7 +1005,7 @@ TOOLS = {
                  "length": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Raw bytes from an address"},
                  "cursor": CURSOR}, ("length", "cursor"),
         row(["path", "offset", "type"], path=_TEXT, offset=_NUMBER, type=_TEXT, value={"type": "string"},
-            length=_POSITIVE, bitfield=_FLAG,
+            text=_TEXT, length=_POSITIVE, bitfield=_FLAG,
             to=_optional([], id=_TEXT, name=_TEXT, text={"type": "string"}, offset=_POSITIVE, is_import=_FLAG)),
         row([], address=_TEXT, size=_NUMBER, type=_TEXT, block=_TEXT, not_found={"type": "array", "items": _TEXT}), {},
         _read_data),

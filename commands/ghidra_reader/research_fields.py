@@ -47,7 +47,7 @@ _WIDEST = 64
 _NEAR = 4096
 _ADDRESS = re.compile("0x[0-9a-fA-F]{1,16}")
 # A place behind a saved pointer, such as g_state->0x390 or 0x161c48->0x10->0x8.
-_BEHIND = re.compile("(.+?)((?:->0x[0-9a-fA-F]{1,8})+)")
+_BEHIND = re.compile("(.+?)((?:->-?0x[0-9a-fA-F]{1,8})+)")
 
 
 # What some functions of the C library do with the pointers that they get, by the number of the argument.
@@ -526,9 +526,11 @@ def _way(base, given):
     """Return the saved pointers that lead to a base, as places: in the program, then in each struct. Or None.
 
     `given` has the way and the offset that a caller passed, by the number of the register, and those of the other
-    bases that this function saves in a pointer. The result also says how
-    far the base is behind the last pointer, if an index was added, and if it is certain.
+    bases that this function saves in a pointer. The result also says how far the base is behind the last pointer,
+    if an index was added, and if it is certain. The way to the program itself is empty.
     """
+    if base == ("global",):
+        return (), 0, False, True
     if base[0] == "register":
         return given.get(base[1])
     if base in given:
@@ -536,118 +538,153 @@ def _way(base, given):
     if base[0] != "loaded" or type(base[1]) is not tuple or base[1][1] is None:
         return None
     inner, offset = base[1]
-    if inner == ("global",):
-        return (offset,), 0, False, True
     way = _way(inner, given)
     return way and not way[2] and ((*way[0], way[1] + offset), 0, False, way[3]) or None
 
 
 def _saved(code, given, way):
-    """Return what this function saves in one of the pointers of a way: new memory, or a struct in its own frame.
+    """Return `given` with what this function saves in one of the pointers of a way.
 
-    The function can fill that memory before it saves the pointer, or give it to a helper. It is then the same memory.
+    That is new memory, an argument, or a struct in its own frame. The function can fill that memory before it saves
+    the pointer, or give it to a helper. It is probably the same memory: nothing here says that the function always
+    saves the pointer, or how large a struct in the frame is.
     """
-    owned, stored = {}, {}
+    given, stored = dict(given), {}
     for one in code.addresses:
-        if one.use == "stored" and one.offset is not None and not one.varying and one.base[0] in ("stack", "result"):
+        if one.use == "stored" and one.offset is not None and not one.varying and one.base[0] in (
+                "stack", "result", "register"):
             stored.setdefault(one.site, []).append(one)
-    for one in code.accesses:
-        if one.kind != "write" or one.width != 8 or one.varying or one.offset is None or one.site not in stored:
-            continue
-        place = ((), 0, False, True) if one.base == ("global",) else _way(one.base, given)
-        if place and not place[2] and (full := (*place[0], place[1] + one.offset)) == way[:len(full)]:
-            for value in stored[one.site]:
-                # Nothing says how large a struct in the frame is.
-                certain = (one.certain and value.certain and place[3] and value.base != ("stack",)
-                           and len(stored[one.site]) == 1)
-                owned.setdefault(value.base, (full, -value.offset, False, certain))
-    return owned
+    # Each turn can name the memory that the next one needs, as in p->next = q; g_state = p;
+    for _ in way:
+        before = len(given)
+        for one in code.accesses:
+            if one.kind != "write" or one.width != 8 or one.varying or one.offset is None or one.site not in stored:
+                continue
+            place = _way(one.base, given)
+            if place and not place[2] and (full := (*place[0], place[1] + one.offset)) == way[:len(full)]:
+                for value in stored[one.site]:
+                    key = value.base[1] if value.base[0] == "register" else value.base
+                    given.setdefault(key, (full, -value.offset, False, False))
+        if len(given) == before:
+            break
+    return given
 
 
-async def _behind_rows(call, handle, way, offset, size, text, rows):
+def _root(base):
+    while base[0] == "loaded" and type(base[1]) is tuple:
+        base = base[1][0]
+    return base
+
+
+async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
     """Look for uses of the bytes at an offset behind saved pointers. No type is needed for it."""
-    label, functions = await call.program(handle), await call.functions(handle)
-    waiting = deque((entry, ()) for entry in sorted(await _around(call, handle, way[0], 8, lambda *_: True)))
-    done, looked, joins, before = set(), set(), Counter(), 0
+    label, functions, data = await call.program(handle), await call.functions(handle), await _data(call, handle)
+    # A function can also get the address of the first pointer, or of the struct that has it.
+    item = data and _item_at(data, way[0])
+    first = _entry(item) if item and way[0] - _entry(item) < _NEAR else way[0]
+    starts = await _around(call, handle, first, way[0] + 8 - first, lambda *_: True)
+    waiting = deque((entry, ()) for entry in sorted(starts))
+    done, looked, joins, before, outside, targets = set(waiting), set(), Counter(), 0, 0, (*way, offset)
     while waiting:
         entry, passed = waiting.popleft()
-        if (entry, passed) in done or entry not in functions.entries:
+        if entry not in functions.entries:
             continue
         if entry not in looked and len(looked) == FUNCTIONS:
             call.miss("functions", "match_limit", subject=f"more than {FUNCTIONS} functions", program=label)
             break
-        done.add((entry, passed))
         looked.add(entry)
         code = await _code(call, handle, entry)
         if code is None:
             if call.unfinished:
                 break
             continue
-        given = dict(passed)
-        # In a function that got an address, only what comes from that address counts.
-        given.update({} if passed else _saved(code, given, way))
+        given = _saved(code, dict(passed), way)
         method = "join" if passed else "global-alias"
+
+        def place_of(one):
+            """Where an access or an address is: its way, the offset, if it varies, and if it is certain. Or None."""
+            # In a function that got an address, only what comes from that address counts.
+            place = None if one.offset is None or passed and _root(one.base) == ("global",) else _way(one.base, given)
+            if not place or place[0] != way[:len(place[0])]:
+                return None
+            at = place[1] + one.offset
+            # Before the struct in the frame there is another variable.
+            return None if at < 0 and _root(one.base) == ("stack",) else (
+                place[0], at, one.varying or place[2], one.certain and place[3])
+
         for one in code.accesses:
-            place = one.offset is not None and _way(one.base, given)
-            if not place or place[0] != way or passed and one.base[0] != "register" and not _from_register(one.base):
+            place = place_of(one)
+            if not place or place[0] != way:
                 continue
-            at, varying = place[1] + one.offset, one.varying or place[2]
-            if at < 0 and one.base == ("stack",):
-                continue        # Another variable of the function.
+            _, at, varying, certain = place
             if varying and at <= offset - one.width:
                 before += 1
             elif at < offset + size and offset < at + one.width:
                 rows.add(entry, text, method, one.base, one.site, one.kind,
-                         **({} if one.certain and place[3] and not varying else {"possible": True}),
-                         **({"wide": True} if one.width > size else {}))
+                         **({} if certain and not varying else {"possible": True}),
+                         **({"wide": True} if sized and one.width > size else {}))
         for one in code.addresses:
-            place = one.offset is not None and _way(one.base, given)
-            if not place or place[0] != way[:len(place[0])] or passed and one.base[0] != "register" and not _from_register(
-                    one.base):
+            place = place_of(one)
+            if not place:
                 continue
-            at, varying, callee = place[1] + one.offset, one.varying or place[2], functions.entries.get(one.callee)
-            if at < 0 and one.base == ("stack",):
+            to, at, varying, certain = place
+            # The next pointer of the way, or the field itself. What starts behind it does not reach it.
+            target, callee = targets[len(to)], functions.entries.get(one.callee)
+            if at > target or not to and at < first:
                 continue
             kind = _handed(one, callee)
-            if place[0] == way and at < offset and kind in ("read", "write"):
+            if to == way and at < offset and kind in ("read", "write"):
                 before += 1
-            elif place[0] == way and at == offset and (offset or kind in ("read", "write")):
+            elif to == way and at == offset and (offset or kind in ("read", "write")):
                 rows.add(entry, text, method, one.base, one.site, kind,
-                         **({} if one.certain and place[3] and not varying else {"possible": True}),
+                         **({} if certain and not varying else {"possible": True}),
                          **({"passed_to": callee["name"] if callee else "(indirect)"} if one.use == "passed" else {}))
-            if one.use != "passed" or callee is None or callee["is_thunk"] or place[0] == way and at > offset:
+            if one.use != "passed":
+                continue
+            if callee is not None and callee["is_thunk"]:
+                gaps = len(call.unknown)
+                real = await _behind(call, handle, callee["name"])
+                del call.unknown[gaps:]
+                callee = real[1] if real is not None and real[0] == handle else callee
+            if callee is None or callee["is_thunk"]:
+                outside += kind == "addr" and (to != way or at < offset or not offset)
                 continue
             register = await _register_of(call, handle, callee, one.argument)
             if register is None:
                 continue
-            if joins[_entry(callee)] == JOINS:
-                call.miss("accesses", "match_limit", subject=f"more than {JOINS} addresses passed to {callee['name']}",
-                          program=label)
+            step = _entry(callee), ((register, (to, at, varying, certain)),)
+            if step in done:
                 continue
-            joins[_entry(callee)] += 1
-            waiting.append((_entry(callee), ((register, (place[0], at, varying, place[3] and one.certain)),)))
+            if joins[step[0]] == JOINS:
+                call.miss("accesses", "match_limit", program=label,
+                          subject=f"more than {JOINS} different addresses passed to {callee['name']}")
+                continue
+            joins[step[0]] += 1
+            done.add(step)
+            waiting.append(step)
     rows.settle()
     if before:
         # Such as a loop, or a memset whose length is not looked at.
         call.miss("accesses", "not_read", program=label,
                   subject=f"{before} loops and library calls start before this offset and can go over it")
+    if outside:
+        call.miss("accesses", "helper_accesses_not_included", program=label,
+                  subject=f"{outside} indirect or library calls get the pointer or an address before this offset")
     return len(looked)
 
 
-def _from_register(base):
-    while base[0] == "loaded" and type(base[1]) is tuple:
-        base = base[1][0]
-    return base[0] == "register"
-
-
 async def _pointer(call, handle, text):
-    """Return the address and the name of a saved pointer, given by its address or by its path. Or None."""
+    """Return the address of a saved pointer, given by its address or by its path. Or None."""
     if _ADDRESS.fullmatch(text):
         blocks, address = await call.blocks(handle), int(text, 16)
         if blocks is not None and not blocks.loaded_at(address):
             call.miss("field", "outside_program", address=f"0x{address:x}", program=await call.program(handle))
             return None
         return address
+    if "[]" in text:
+        call.miss("field", "not_searched", program=await call.program(handle),
+                  subject="which element: ask for one pointer, such as " + text.replace("[]", "[0]"))
+        return None
     found = await _find_path(call, handle, text)
     return found and found.address
 
@@ -662,6 +699,13 @@ async def _function_rows(call, handle, entry, rows):
 
     def path_of(field, varying):
         return re.sub(r"\[[0-9]+\]", "[]", field.path) if varying else field.path
+
+    async def behind(way, offset):
+        """Name the memory behind a saved pointer that has no type. This is also how to ask for it."""
+        data = await _data(call, handle)
+        item = data and _item_at(data, way[0])
+        start = item["label"] if item and _entry(item) == way[0] else f"0x{way[0]:x}"
+        return "->".join([start, *(f"0x{at:x}" if at >= 0 else f"-0x{-at:x}" for at in (*way[1:], offset))])
 
     for one in code.accesses:
         if one.base == ("stack",):
@@ -687,13 +731,8 @@ async def _function_rows(call, handle, entry, rows):
             # Ghidra has no data there, so nobody gave it a name or a type.
             rows.add(entry, f"0x{one.offset:x}", "direct", one.base, one.site, one.kind,
                      **({} if one.certain else {"possible": True}))
-        elif not named and one.offset is not None and (place := _way(one.base, {})):
-            # The memory behind a saved pointer that has no type. This is how to ask for it.
-            data = await _data(call, handle)
-            item = data and _item_at(data, place[0][0])
-            start = item["label"] if item and _entry(item) == place[0][0] else f"0x{place[0][0]:x}"
-            path = "->".join([start, *(f"0x{at:x}" if at >= 0 else f"-0x{-at:x}" for at in (*place[0][1:], one.offset))])
-            rows.add(entry, path, "global-alias" if len(place[0]) == 1 else "alias", one.base, one.site, one.kind,
+        elif not named and one.offset is not None and one.base != ("global",) and (place := _way(one.base, {})):
+            rows.add(entry, await behind(place[0], one.offset), "global-alias" if len(place[0]) == 1 else "alias", one.base, one.site, one.kind,
                      **({} if one.certain and not one.varying else {"possible": True}))
         elif not named:
             unnamed += 1
@@ -722,6 +761,13 @@ async def _function_rows(call, handle, entry, rows):
         else:
             known = await bases.of(one.base)
             if known is None or types is None or types.struct(known[1]) is None:
+                place = _way(one.base, {})
+                if place and kind in ("read", "write") or place and one.offset:
+                    rows.add(entry, await behind(place[0], one.offset), "global-alias" if len(place[0]) == 1 else "alias",
+                             one.base, one.site, kind, **({} if one.certain and not one.varying else {"possible": True}),
+                             **marks)
+                elif place:
+                    handed += kind == "addr"
                 continue
             if one.offset == 0 and kind in ("addr", "escape"):
                 # The pointer itself goes on, and no field of it.
@@ -786,7 +832,8 @@ async def _field_accesses(call, *, program_id, field=None, function=None, length
         else:
             hops, size = [int(one, 16) for one in behind[2].split("->")[1:]], length or 1
             about.update(path=field, size=size, address=f"{start:08x}")
-            about["functions"] = await _behind_rows(call, program_id, (start, *hops[:-1]), hops[-1], size, field, rows)
+            about["functions"] = await _behind_rows(call, program_id, (start, *hops[:-1]), hops[-1], size, field, rows,
+                                                    length is not None)
             # Such as a pointer that a function returns, or that is kept in another struct.
             call.miss("accesses", "pointer_accesses_not_complete", program=label)
     elif ground is not None and functions is not None:
