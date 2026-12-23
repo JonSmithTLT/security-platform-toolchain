@@ -24,6 +24,7 @@ python3.12 mcp-servers/setup.py --projects ~/code
 it shows up by itself. Agents can read every committed file in all of them,
 old commits included, so choose a folder that holds only what they may see.
 A search reads commits. It never reads changes that you have not committed.
+Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
 The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
 become searchable by themselves. `--exports` names another folder. In the same
