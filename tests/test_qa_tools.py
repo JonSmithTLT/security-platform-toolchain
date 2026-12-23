@@ -1814,7 +1814,10 @@ def test_a_seed_that_hangs_leaves_no_process(tmp_path):
     assert qa_tools._check_seed([str(target)], tmp_path, qa_tools.clean_env(tmp_path), 1, "afl") == "hang"
     status = Path("/proc") / (tmp_path / "pid").read_text().strip() / "status"
     for _ in range(50):
-        if not status.exists() or "State:\tZ" in status.read_text():
+        try:
+            if "State:\tZ" in status.read_text():
+                break
+        except (FileNotFoundError, ProcessLookupError):     # it can end at any moment, also while this reads
             break
         time.sleep(0.1)
     else:
