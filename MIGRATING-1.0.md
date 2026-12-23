@@ -421,7 +421,8 @@ What changes for `ghidra-exporter`:
 What changes for `ghidra-mcp`:
 
 - `headless` always needs a token. It writes one to `.spt-headless-token` in
-  the project folder unless you give `--auth-token-file`.
+  the project folder unless you give `--auth-token-file` or set
+  `GHIDRA_MCP_AUTH_TOKEN`.
 - `--bind` and `--port` replace `GHIDRA_MCP_BIND_ADDRESS` and
   `GHIDRA_MCP_PORT`. An address outside the host needs `--allow-non-loopback`.
 - Scripts need `--allow-scripts`. The variable `GHIDRA_MCP_ALLOW_SCRIPTS` has
