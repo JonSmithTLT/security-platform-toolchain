@@ -584,7 +584,7 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
     first = _entry(item) if item and way[0] - _entry(item) < _NEAR else way[0]
     starts = await _around(call, handle, first, way[0] + 8 - first, lambda *_: True)
     waiting = deque((entry, ()) for entry in sorted(starts))
-    done, looked, joins, before, outside, targets = set(waiting), set(), Counter(), 0, 0, (*way, offset)
+    done, looked, joins, before, outside, targets = set(waiting), set(), Counter(), set(), set(), (*way, offset)
     while waiting:
         entry, passed = waiting.popleft()
         if entry not in functions.entries:
@@ -618,7 +618,7 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
                 continue
             _, at, varying, certain = place
             if varying and at <= offset - one.width:
-                before += 1
+                before.add(one.site)
             elif at < offset + size and offset < at + one.width:
                 rows.add(entry, text, method, one.base, one.site, one.kind,
                          **({} if certain and not varying else {"possible": True}),
@@ -628,13 +628,14 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
             if not place:
                 continue
             to, at, varying, certain = place
-            # The next pointer of the way, or the field itself. What starts behind it does not reach it.
+            # The next pointer of the way, or the field itself. What starts behind it does not reach it, but a helper
+            # can go back from a list node to the struct around it.
             target, callee = targets[len(to)], functions.entries.get(one.callee)
-            if at > target or not to and at < first:
+            if at > target and to in ((), way) or not to and at < first:
                 continue
             kind = _handed(one, callee)
             if to == way and at < offset and kind in ("read", "write"):
-                before += 1
+                before.add(one.site)
             elif to == way and at == offset and (offset or kind in ("read", "write")):
                 rows.add(entry, text, method, one.base, one.site, kind,
                          **({} if certain and not varying else {"possible": True}),
@@ -647,7 +648,8 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
                 del call.unknown[gaps:]
                 callee = real[1] if real is not None and real[0] == handle else callee
             if callee is None or callee["is_thunk"]:
-                outside += kind == "addr" and (to != way or at < offset or not offset)
+                if kind == "addr" and (to != way or at < offset or not offset):
+                    outside.add(one.site)
                 continue
             register = await _register_of(call, handle, callee, one.argument)
             if register is None:
@@ -666,10 +668,10 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
     if before:
         # Such as a loop, or a memset whose length is not looked at.
         call.miss("accesses", "not_read", program=label,
-                  subject=f"{before} loops and library calls start before this offset and can go over it")
+                  subject=f"{len(before)} loops and library calls start before this offset and can go over it")
     if outside:
         call.miss("accesses", "helper_accesses_not_included", program=label,
-                  subject=f"{outside} indirect or library calls get the pointer or an address before this offset")
+                  subject=f"{len(outside)} indirect or library calls get the pointer or an address before this offset")
     return len(looked)
 
 
@@ -766,8 +768,7 @@ async def _function_rows(call, handle, entry, rows):
                     rows.add(entry, await behind(place[0], one.offset), "global-alias" if len(place[0]) == 1 else "alias",
                              one.base, one.site, kind, **({} if one.certain and not one.varying else {"possible": True}),
                              **marks)
-                elif place:
-                    handed += kind == "addr"
+                handed += bool(place) and kind == "addr"
                 continue
             if one.offset == 0 and kind in ("addr", "escape"):
                 # The pointer itself goes on, and no field of it.

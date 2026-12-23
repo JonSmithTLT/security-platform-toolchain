@@ -254,6 +254,11 @@ def state(*lines, helper=HELPER, item=("g_state", 8, "undefined8")):
     ("g_state->0x18", ["00002000 CALL ram:2100:8 const:5000:8"],
      ["00002100 uniq:100:8 = LOAD const:1:8 reg:38:8", "00002100 uniq:200:8 = INT_ADD uniq:100:8 const:18:8",
       "00002100 STORE const:1:8 uniq:200:8 const:7:4"], {("other", "write", True)}),
+    # other(&g_state->0x30), and other goes back to g_state->0x10, whose 0x8 it writes
+    ("g_state->0x10->0x8", ["00002000 uniq:200:8 = INT_ADD ram:5000:8 const:30:8", "00002000 CALL ram:2100:8 uniq:200:8"],
+     ["00002100 uniq:100:8 = INT_ADD reg:38:8 const:ffffffffffffffe0:8", "00002100 uniq:200:8 = LOAD const:1:8 uniq:100:8",
+      "00002100 uniq:300:8 = INT_ADD uniq:200:8 const:8:8", "00002100 STORE const:1:8 uniq:300:8 const:7:4"],
+     {("other", "write", None)}),
     # A field before the struct, as in a list node inside another struct.
     ("g_state->-0x8", ["00002000 uniq:200:8 = INT_ADD ram:5000:8 const:fffffffffffffff8:8",
                        "00002000 STORE const:1:8 uniq:200:8 const:7:4"], HELPER, {("touch", "write", None)}),
@@ -276,11 +281,14 @@ def test_the_same_address_passed_often_counts_once(monkeypatch):
 
 
 def test_a_call_that_is_not_followed_is_counted(monkeypatch):
-    app = state("00002000 uniq:200:8 = LOAD const:1:8 ram:5000:8", "00002002 CALLIND uniq:200:8 ram:5000:8")
+    app = state("00002000 uniq:200:8 = LOAD const:1:8 ram:5000:8", "00002001 uniq:300:8 = INT_ADD ram:5000:8 const:4:8",
+                "00002002 CALLIND uniq:200:8 ram:5000:8 uniq:300:8")
 
     async def work(go, lab):
         record = await go("field_accesses", field="g_state->0x8", length=4)
         assert record["rows"] == [] and ("accesses", "helper_accesses_not_included") in gaps(record)
+        # One call, although it gets two addresses.
+        assert [gap["subject"][:2] for gap in record["unknown"] if gap["reason"] == "helper_accesses_not_included"] == ["1 "]
     session(monkeypatch, work, app=app)
 
 
@@ -312,21 +320,23 @@ def test_a_function_lists_the_memory_that_it_hands_on(monkeypatch):
     app = state("00002000 uniq:200:8 = INT_ADD ram:5000:8 const:18:8", "00002000 CALL ram:2100:8 uniq:200:8")
 
     async def work(go, lab):
-        assert ("g_state->0x18", "addr", "other") in seen(
-            await go("field_accesses", function="touch"), "path", "kind", "passed_to")
+        record = await go("field_accesses", function="touch")
+        assert ("g_state->0x18", "addr", "other") in seen(record, "path", "kind", "passed_to")
+        assert ("accesses", "helper_accesses_not_included") in gaps(record)
     session(monkeypatch, work, app=app)
 
 
 def test_all_of_the_raw_bytes_that_were_asked_for_are_shown(monkeypatch):
     app = pair([("g_node", 16, "node")], memory={
-        0x5000: bytes(range(200)) + b"deadbeef" + bytes.fromhex("deadbeef") + bytes(16)})
+        0x5000: bytes(range(200)) + b"deadbeef" + bytes.fromhex("deadbeef") + bytes(16) + b"3333"})
 
     async def work(go, lab):
         [shown] = (await go("read_data", target="0x5000", length=200))["rows"]
         assert shown["value"] == bytes(range(200)).hex() and "length" not in shown
         # Bytes that are also a text have both, so that neither is taken for the other.
         for start, saved, more in ((200, b"deadbeef", {"text": "deadbeef"}), (208, bytes.fromhex("deadbeef"), {}),
-                                   (212, bytes(16), {})):
+                                   (212, bytes(16), {}),
+                                   (228, b"3333", {"text": "3333"})):
             [shown] = (await go("read_data", target=f"0x{0x5000 + start:x}", length=len(saved)))["rows"]
             assert {key: shown[key] for key in ("value", "text") if key in shown} == {"value": saved.hex(), **more}
     session(monkeypatch, work, app=app)

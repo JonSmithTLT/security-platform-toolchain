@@ -923,8 +923,8 @@ async def _read_data(call, *, program_id, target, length=None, cursor=None):
                         # These bytes were asked for, so show all of them. A text such as "beef" looks like bytes.
                         shown = rows[before].pop("value", "")
                         rows[before].pop("length", None)
-                        rows[before].update({"value": saved.hex()} | ({"text": shown} if shown and not saved.hex().startswith(
-                            shown) else {}))
+                        is_text = shown and (not saved.hex().startswith(shown) or saved.startswith(shown.encode()))
+                        rows[before].update({"value": saved.hex()} | ({"text": shown} if is_text else {}))
                 if saved:
                     if len(rows) >= VALUES:
                         call.miss("data", "match_limit", subject=f"more than {VALUES} values", program=label)
