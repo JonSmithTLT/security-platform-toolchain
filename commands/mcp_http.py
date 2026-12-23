@@ -26,6 +26,7 @@ PROBE_SECONDS = 5
 PROBE_FAILURES = 3
 START_SECONDS = 60
 STUCK = 70
+MAX_BODY = 1 << 20
 
 
 # Set for each HTTP request: an event that says its client has disconnected.
@@ -129,8 +130,24 @@ def _named(scope, send, client):
     return named
 
 
-def application(server, token, healthy, hosts, background=None, client=None):
+async def _body(receive):
+    """Read a small request body, or return None if it is too long or the client has gone."""
+    data, more = b"", True
+    while more:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return None
+        data, more = data + message.get("body", b""), message.get("more_body", False)
+        if len(data) > MAX_BODY:
+            return None
+    return data
+
+
+def application(server, token, healthy, hosts, routes=None, background=None, client=None):
     """Build the ASGI application: a token check in front of stateless MCP requests.
+
+    `routes` maps other paths to async functions for programs that do not speak
+    MCP. Each takes the bytes of a JSON POST and returns a status and a reply.
 
     `background` is a coroutine function that runs beside the requests. `client` is a context variable that
     gets a name for the client of each request, or None if the client does not repeat the name that it got.
@@ -179,6 +196,17 @@ def application(server, token, healthy, hosts, background=None, client=None):
         if len(given) != 1 or not hmac.compare_digest(given[0], expected):
             await reply(send, 401, {"error": "Send the SPT token as a bearer token."},
                         (b"www-authenticate", b"Bearer"))
+        elif routes and path in routes:
+            # A browser page on this machine cannot send this type without asking first, which is refused.
+            kinds = [value.split(b";")[0].strip().lower() for name, value in scope["headers"] if name == b"content-type"]
+            if method != "POST":
+                await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
+            elif kinds != [b"application/json"]:
+                await reply(send, 415, {"error": "Send JSON, with Content-Type: application/json."})
+            elif (body := await _body(receive)) is None:
+                await reply(send, 413, {"error": "The request is too long."})
+            else:
+                await reply(send, *await routes[path](body))
         elif path != PATH:
             await reply(send, 404, {"error": f"The MCP endpoint is {PATH}."})
         elif method != "POST":
@@ -229,7 +257,7 @@ def supervise(command, port, *, start=START_SECONDS, interval=PROBE_SECONDS, fai
             return STUCK
 
 
-def run(server, *, token_file, healthy, host="0.0.0.0", port=8000, hosts=("127.0.0.1", "localhost"),
+def run(server, *, token_file, healthy, routes=None, host="0.0.0.0", port=8000, hosts=("127.0.0.1", "localhost"),
         background=None, client=None):
     """Serve until a stop signal. `healthy` says whether the server can still do its work.
 
@@ -238,7 +266,7 @@ def run(server, *, token_file, healthy, host="0.0.0.0", port=8000, hosts=("127.0
     """
     import uvicorn
 
-    app = application(server, read_token(token_file), healthy, hosts, background, client)
+    app = application(server, read_token(token_file), healthy, hosts, routes, background, client)
     config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False, ws="none",
                             lifespan="on", server_header=False, timeout_graceful_shutdown=5)
     uvicorn.Server(config).run()

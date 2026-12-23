@@ -17,7 +17,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 IMAGE = "registry.internal/security-platform/spt-search:latest"
 # Name in the clients: port setting and default port.
-SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-ghidra": ("SPT_GHIDRA_PORT", 8802)}
+SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-ghidra": ("SPT_GHIDRA_PORT", 8802),
+           "spt-search": ("SPT_SEARCH_PORT", 8803)}
 TARGET = "/projects"
 # Folders the image needs. A projects folder under one of them is mounted at TARGET.
 SYSTEM = ("artifacts", "bin", "dev", "etc", "lib", "lib64", "opt", "proc", "run", "sbin", "sys", "tmp", "usr", "var")
@@ -68,6 +69,18 @@ def ghidra_folder(value):
     return folder
 
 
+def exports_folder(value):
+    """The folder for finished Ghidra exports. The default one is made when it is missing, a mistyped one is not."""
+    folder = Path(value or Path.home() / "spt-exports").expanduser().resolve()
+    if value is None:
+        folder.mkdir(mode=0o700, exist_ok=True)
+    if not folder.is_dir():
+        raise Failure(f"There is no folder {folder}.")
+    if any(character in str(folder) for character in "\n\r'"):
+        raise Failure("The path of the exports folder cannot contain a quote or a line break.")
+    return folder
+
+
 def target(folder):
     # The same path as on the host keeps linked worktrees working: Git records their full path.
     parts = folder.parts
@@ -92,8 +105,11 @@ def configure(home, args):
     if ghidra and not args.ghidra_image:
         raise Failure("Give the image of the Ghidra reader with --ghidra-image.")
     uid, gid = owner()
+    exports = exports_folder(args.exports)
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Docker would make a missing folder as root.
+    (home / "index").mkdir(mode=0o700, exist_ok=True)
     path = home / "token"
     if args.new_token or not path.exists():
         write(path, secrets.token_urlsafe(32) + "\n")
@@ -106,6 +122,7 @@ def configure(home, args):
         "SPT_TOKEN_ID": hashlib.sha256(token.encode()).hexdigest()[:16],
         "SPT_PROJECTS": folder, "SPT_PROJECTS_TARGET": target(folder), "SPT_UID": uid, "SPT_GID": gid,
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
+        "SPT_EXPORTS": exports, "SPT_SEARCH_PORT": args.search_port,
         "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
         "SPT_GHIDRA_SETTINGS": ghidra or home, "COMPOSE_PROFILES": "ghidra" if ghidra else ""}
     # Single quotes: Compose takes the value as it is, without looking for variables.
@@ -126,8 +143,9 @@ def start(home, ghidra=False):
             subprocess.run([*old, "rm", "--stop", "--force", "ghidra"], env=env, capture_output=True)
             print("spt-ghidra was removed, because --ghidra was not given. Its entries in Codex and Claude Code are still there.")
     if subprocess.run(command, env=env).returncode:
-        raise Failure("The servers did not start. Docker's message is above. If the port is in use, for example by "
-                      "another person's servers, choose another one with --source-port or --ghidra-port.")
+        raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
+                      "another person's servers, choose others with --source-port, --search-port or --ghidra-port. If "
+                      "a server ended at once, the image can be older than this checkout: build it again.")
 
 
 def helper(home):
@@ -156,19 +174,6 @@ def ours(entry):
             and re.fullmatch(r"""(cat '|type ").*headers\.json['"]""", str(entry.get("headersHelper"))) is not None)
 
 
-def each(urls, update):
-    """Update every server, so that a problem with one leaves no other with an old token. Then say what went wrong."""
-    done, problems = [], []
-    for name, url in urls.items():
-        try:
-            update(name, url)
-            done.append(name)
-        except Failure as exc:
-            problems.append(str(exc))
-    if problems:
-        raise Failure(" ".join(problems) + (f" {' and '.join(done)} was set up." if done else ""))
-
-
 def claude(home, urls):
     """Register the servers for this user. The token stays in its file, which Claude Code reads when it connects."""
     program = shutil.which("claude")
@@ -184,43 +189,57 @@ def claude(home, urls):
             raise Failure("the claude command is not on your PATH, so the entry from an earlier setup was not updated. "
                           "Run this again from a shell that finds claude.")
         return False
+    return each(urls, lambda name, url: claude_entry(program, home, entries, name, url))
 
-    def update(name, url):
-        old = entries.get(name)
-        if name in entries and not ours(old):
-            raise Failure(f"it already has an entry of your own for {name}, which was not changed. "
-                          "Rename or remove it, then run this again.")
-        plain = {"type": "http", "url": url, "headersHelper": helper(home)}
-        # Keep what you added to the entry, such as a timeout.
-        config = (old or {}) | plain
-        # Header names ignore case, so a second one would send an old token too.
-        if type(config.get("headers")) is dict:
-            config["headers"] = {key: value for key, value in config["headers"].items() if key.lower() != "authorization"}
-        if old == config:
-            return
-        if old:
-            done = subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True, text=True)
-            if done.returncode:
-                raise Failure(f"its entry for {name} could not be replaced and is still the old one: "
-                              f"{done.stderr.strip() or done.stdout.strip()}")
-        problem = None
-        # Name what is gone, but not its value, which can be a secret.
-        added = ", ".join(key for key in config if key not in plain)
-        for attempt in (config, plain) if config != plain else (plain,):
-            done = subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(attempt)],
-                                  capture_output=True, text=True)
-            if done.returncode == 0:
-                break
-            problem = problem or done.stderr.strip() or done.stdout.strip()
-        else:
-            raise Failure(f"it has no entry for {name} now, because it did not accept one: {problem}"
-                          + (f" The old entry also had these settings of yours: {added}." if added else ""))
-        if attempt != config:
-            print(f"Claude Code did not accept its entry for {name} with these settings of yours, so they are gone: {added}. "
-                  f"Its message: {problem or 'none'}")
 
-    each(urls, update)
+def each(urls, register):
+    """Register every server, also when one of them cannot be. Then say what went wrong."""
+    problems = []
+    for name, url in urls.items():
+        try:
+            register(name, url)
+        except Failure as exc:
+            problems.append(str(exc))
+    if problems:
+        done = [name for name in urls if name not in " ".join(problems)]
+        raise Failure(" Also: ".join(problems) + (f" It does have {', '.join(done)}." if done else ""))
     return True
+
+
+def claude_entry(program, home, entries, name, url):
+    """Add or update one server in Claude Code."""
+    old = entries.get(name)
+    if name in entries and not ours(old):
+        raise Failure(f"it already has an entry of your own for {name}, which was not changed. "
+                      "Rename or remove it, then run this again.")
+    plain = {"type": "http", "url": url, "headersHelper": helper(home)}
+    # Keep what you added to the entry, such as a timeout.
+    config = (old or {}) | plain
+    # Header names ignore case, so a second one would send an old token too.
+    if type(config.get("headers")) is dict:
+        config["headers"] = {key: value for key, value in config["headers"].items() if key.lower() != "authorization"}
+    if old == config:
+        return
+    if old:
+        done = subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True, text=True)
+        if done.returncode:
+            raise Failure(f"its entry for {name} could not be replaced and is still the old one: "
+                          f"{done.stderr.strip() or done.stdout.strip()}")
+    problem = None
+    # Name what is gone, but not its value, which can be a secret.
+    added = ", ".join(key for key in config if key not in plain)
+    for attempt in (config, plain) if config != plain else (plain,):
+        done = subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(attempt)],
+                              capture_output=True, text=True)
+        if done.returncode == 0:
+            break
+        problem = problem or done.stderr.strip() or done.stdout.strip()
+    else:
+        raise Failure(f"it has no entry for {name} now, because it did not accept one: {problem}"
+                      + (f" The old entry also had these settings of yours: {added}." if added else ""))
+    if attempt != config:
+        print(f"Claude Code did not accept its entry for {name} with these settings of yours, so they are gone: {added}. "
+              f"Its message: {problem or 'none'}")
 
 
 def codex_text(text, name, url, header):
@@ -269,7 +288,7 @@ def codex(home, urls):
     path = folder / "config.toml"
     header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
 
-    def update(name, url):
+    def register(name, url):
         try:
             data = path.read_bytes() if path.exists() else b""
             original = data.decode("utf-8").replace("\r\n", "\n")
@@ -283,26 +302,29 @@ def codex(home, urls):
             windows = b"\r\n" in data and data.count(b"\r\n") == data.count(b"\n")
             write(path.resolve(), text.replace("\n", "\r\n") if windows else text)
 
-    each(urls, update)
-    return True
+    return each(urls, register)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--projects", required=True, help="folder that contains your Git checkouts; agents can read "
                         "every committed file in all of them, including old commits")
+    parser.add_argument("--exports", help="folder for finished Ghidra exports, which spt-search indexes by itself; "
+                        "default: ~/spt-exports, which is made if needed")
     parser.add_argument("--image", default=IMAGE, help="default: %(default)s")
     parser.add_argument("--source-port", type=int, default=SERVERS["spt-source"][1], help="default: %(default)s")
-    parser.add_argument("--ghidra", metavar="FOLDER", help="also run spt-ghidra, with the Ghidra Server settings in this "
-                        "folder: server.json, password and ca.crt")
-    parser.add_argument("--ghidra-image", help="the image of the Ghidra reader, needed with --ghidra")
+    parser.add_argument("--search-port", type=int, default=SERVERS["spt-search"][1], help="default: %(default)s")
+    parser.add_argument("--ghidra", metavar="FOLDER", help="also run spt-ghidra, with the server.json, password and ca.crt "
+                        "of your Ghidra Server in this folder")
+    parser.add_argument("--ghidra-image", metavar="TAG", help="image of the Ghidra reader, for --ghidra")
     parser.add_argument("--ghidra-port", type=int, default=SERVERS["spt-ghidra"][1], help="default: %(default)s")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
     parser.add_argument("--no-clients", action="store_true", help="do not change the Codex and Claude Code settings")
     args = parser.parse_args(argv)
-    urls = {"spt-source": f"http://127.0.0.1:{args.source_port}/mcp"}
+    urls = {"spt-source": f"http://127.0.0.1:{args.source_port}/mcp",
+            "spt-search": f"http://127.0.0.1:{args.search_port}/mcp"}
     if args.ghidra:
         urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
     home = args.home.expanduser().resolve()

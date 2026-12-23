@@ -44,6 +44,14 @@
       "minimum": 1,
       "maximum": 65535
     },
+    "transport": {
+      "enum": [
+        "tcp",
+        "udp",
+        "tls"
+      ],
+      "description": "How the target was reached: as in the job that found them."
+    },
     "attempts_wanted": {
       "type": "integer",
       "minimum": 1,
@@ -200,6 +208,27 @@
           "gaps": {
             "type": "integer",
             "minimum": 0
+          },
+          "damaged_by": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Only for a reproduced finding of a state check: the case after which the answer was wrong for the first time, on one more target. null when that target did not give the wrong answer.",
+            "required": [
+              "index",
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "name": {
+                "type": "string"
+              }
+            }
           },
           "attempts": {
             "type": "array",

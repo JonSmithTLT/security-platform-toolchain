@@ -10,6 +10,8 @@
     "protocol": { "type": "string", "minLength": 1 },
     "target_host": { "type": "string", "minLength": 1 },
     "target_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "transport": { "type": "string", "enum": ["tcp", "udp", "tls"], "description": "How the target was reached. Missing in a job from before UDP and TLS: tcp." },
+    "tls_server_name": { "type": "string", "description": "The server name that TLS asked for. Empty when it asked for none." },
     "boofuzz_script": { "type": "string" },
     "boofuzz_version": { "type": "string" },
     "target_startup_command": { "type": "string" },
@@ -27,7 +29,7 @@
         "properties": {
           "id": { "type": "string" },
           "name": { "type": "string" },
-          "target_end": { "type": "string", "enum": ["silent", "later"], "description": "The target container ended and this was the last case that it got. The case need not be the cause: see the finding." },
+          "target_end": { "type": "string", "enum": ["silent", "later", "since_check"], "description": "The target container ended, or a state check had a wrong answer (since_check), and this was the last case that it got. The case need not be the cause: see the finding." },
           "evidence": { "$ref": "#/definitions/Evidence" }
         }
       }
@@ -165,6 +167,33 @@
     "replay_command": { "type": "string" },
     "target_container": { "$ref": "#/definitions/TargetContainer" },
     "cases_skipped": { "type": "integer", "minimum": 0, "description": "Cases of this job that did not run, because a value in them kept hanging the target. Not in test_case_count." },
+    "state_checks": {
+      "type": "object",
+      "description": "The STATE_CHECKS of the campaign script, for this job. Only when the script has some.",
+      "required": ["active", "messages_untried", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "active": { "type": "boolean", "description": "false: they were not asked, because the target had no container of its own." },
+        "messages_untried": { "type": "integer", "minimum": 0, "description": "Messages of the campaign that were not tried before the first case, for lack of time or because there are more than 300. 100 stands for 100 or more. If one of them changes an answer, a finding of a state check can be wrong." },
+        "checks": {
+          "type": "object",
+          "description": "By the name of the check.",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["asked", "found", "recovered", "starts_differ", "bad_starts", "given_up"],
+            "additionalProperties": false,
+            "properties": {
+              "asked": { "type": "integer", "minimum": 0, "description": "How often it was asked between cases." },
+              "found": { "type": "integer", "minimum": 0, "description": "How often its answer stayed wrong and that counted as damage." },
+              "recovered": { "type": "integer", "minimum": 0, "description": "How often a wrong answer was right when it was asked again." },
+              "starts_differ": { "type": "integer", "minimum": 0, "description": "How often a new target gave another answer than the one before it did when it was new." },
+              "bad_starts": { "type": "integer", "minimum": 0, "description": "How many new targets gave no usable answer to it. It was not asked of them." },
+              "given_up": { "type": "string", "description": "Why it was not asked any more, or empty." }
+            }
+          }
+        }
+      }
+    },
     "given_up": {
       "type": "array",
       "description": "What the campaign goes on without, because it kept hanging the target. The counts are of the whole campaign.",
@@ -201,7 +230,7 @@
         "ends": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "How often the target ended by itself, by rule ID." },
         "resets": {
           "type": "object",
-          "propertyNames": { "enum": ["first_start", "start_failed", "target_died", "not_answering", "schedule", "replay"] },
+          "propertyNames": { "enum": ["first_start", "start_failed", "target_died", "not_answering", "schedule", "replay", "state_changed"] },
           "additionalProperties": { "type": "integer", "minimum": 1 },
           "description": "How often the target was replaced, by reason."
         },

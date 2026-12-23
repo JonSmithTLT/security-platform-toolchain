@@ -7,10 +7,11 @@ stops one server. People set them up with the
 
 | Item | Notes |
 |---|---|
-| Default command | The [source search server](../../commands/source_http.py) |
+| Default command | The [source search server](../../commands/source_http.py). `commands.search_http` is the [program search server](../../commands/search_http.py) |
 | Address | Port 8000, path `/mcp`. `GET /healthz` needs no token and says only `ok` or `stuck` |
 | `/run/secrets/spt_mcp_token` | The shared token, 32 to 256 letters, digits, `-` or `_`. The server does not start without it |
 | `/projects` | Folder with the Git checkouts, mounted read-only. Change it with `--root` |
+| `/exports`, `/index` | For program search: finished Ghidra exports, mounted read-only, and a writable folder for the index |
 | `/tmp` | Writable scratch space |
 | `/opt/spt/python` | Python 3.12 environment with the [core-python packages](../../requirements/py312/core-python.lock), the MCP SDK included |
 

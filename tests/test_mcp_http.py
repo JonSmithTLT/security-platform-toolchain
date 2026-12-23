@@ -318,7 +318,7 @@ def test_work_beside_the_requests_starts_and_stops_with_the_server():
 
     async def main():
         messages = asyncio.Queue()
-        app = mcp_http.application(Server("test"), TOKEN, lambda: True, ("127.0.0.1",), beside)
+        app = mcp_http.application(Server("test"), TOKEN, lambda: True, ("127.0.0.1",), background=beside)
 
         async def send(message):
             steps.append(message["type"])
