@@ -78,7 +78,7 @@ def is_this_host(host: str) -> bool:
         # The source address of a route does not tell: a second address of an interface is reached from the first.
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind((address, 0))
-    except OSError:
+    except (OSError, UnicodeError):  # the second: not a possible name
         return False
     return True
 
@@ -88,7 +88,7 @@ def _bound_to(host: str) -> tuple[str, ...]:
     """How the kernel writes the addresses of the sockets that get what is sent to this host. Empty: not known."""
     try:
         address = socket.inet_aton(socket.gethostbyname(host))
-    except OSError:
+    except (OSError, UnicodeError):
         return ()
     word = f"{int.from_bytes(address if any(address) else socket.inet_aton('127.0.0.1'), sys.byteorder):08X}"
     mapped = f"{0:016X}{int.from_bytes(bytes((0, 0, 255, 255)), sys.byteorder):08X}"

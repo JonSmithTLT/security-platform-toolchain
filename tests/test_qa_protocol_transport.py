@@ -206,6 +206,7 @@ def test_a_second_address_of_an_interface_is_one_of_this_host(monkeypatch):
         assert sock.getsockname()[0] == "127.0.0.1"  # as with any second address, the first one is the source
     assert qpx.is_this_host.__wrapped__("127.0.0.2")
     assert not qpx.is_this_host.__wrapped__("203.0.113.1")
+    assert not qpx.is_this_host.__wrapped__("a..b") and not qpx._bound_to("a..b")
 
 
 def test_an_address_of_this_host_that_is_not_loopback_can_be_looked_at(udp):
