@@ -50,6 +50,21 @@ KEYWORDS = BASIC | STORAGE | QUALIFIERS | ATTRIBUTES | TAGGED | TYPEOF | SIZEOF 
 TYPE_START = BASIC | STORAGE | QUALIFIERS | TAGGED | TYPEOF | {"__attribute__", "_Alignas", "alignas"}
 NO_RETURN = frozenset("exit _exit _Exit abort longjmp siglongjmp __builtin_unreachable __builtin_trap "
                       "__assert_fail quick_exit unreachable".split())
+# Library functions, by what they do with the memory behind their pointers.
+CLEARS = frozenset("memset bzero explicit_bzero __builtin_memset".split())
+COPIES = frozenset("memcpy memmove strcpy strncpy strlcpy strcat strncat strlcat stpcpy sprintf snprintf vsprintf "
+                   "vsnprintf __builtin_memcpy __builtin_memmove".split())
+READERS = frozenset("printf fprintf dprintf syslog puts fputs perror strlen strnlen strcmp strncmp strcasecmp "
+                    "strncasecmp memcmp strspn strcspn strdup strndup write send sendto fwrite strchr strrchr strstr "
+                    "strcasestr strpbrk memchr memrchr atoi atol atoll atof".split())
+PARSERS = frozenset("strtol strtoul strtoll strtoull strtod strtof strtold strtoimax strtoumax".split())
+WRITERS = frozenset("read pread recv recvfrom recvmsg readv fread fgets gets getline scanf fscanf sscanf ioctl fcntl poll "
+                    "stat fstat lstat time gettimeofday clock_gettime getsockopt getsockname getpeername accept readlink "
+                    "getcwd qsort wait waitpid copy_from_user".split())
+# Their result points into, or is, their first argument.
+INTO = CLEARS | frozenset("memcpy memmove strcpy strncpy strcat strncat stpcpy strchr strrchr strstr strcasestr strpbrk "
+                          "memchr memrchr rawmemchr strchrnul strtok index rindex __builtin_memcpy "
+                          "__builtin_memmove".split())
 OFFSETOF = frozenset(("offsetof", "__builtin_offsetof"))
 ASSIGN = frozenset("= += -= *= /= %= &= |= ^= <<= >>=".split())
 BINARY = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, ">": 7, "<=": 7, ">=": 7,
@@ -418,6 +433,8 @@ class Source:
             else:
                 target, quoted = "".join(word[0] for word in rest).strip("<>"), False
             self.includes.append((target, quoted, line, when))
+            for name in {name for entry in stack for name in entry["asks"]}:
+                self._change(name)      # the file can define what the #if around it asks for
             self.items.append(("include", (target, line, start, end), when, start))
         return when
 
@@ -849,6 +866,7 @@ class Function:
         self.labels = {}            # name -> {"line", "run", "falls", "gotos": [(line, guards, run)]}
         self.keys = []              # (key, chain, line, when)
         self.stores = []            # (chain, values, line)
+        self.sets = []              # (chain inside a local, text, line)
         self.casts = []             # (pointer type, value or None, line)
         self.runs = 0
         self.when = ()
@@ -856,11 +874,12 @@ class Function:
 
 
 class Variable:
-    __slots__ = ("name", "type", "path", "line", "static", "extern", "values", "when", "init")
+    __slots__ = ("name", "type", "path", "line", "static", "extern", "values", "when", "init", "given")
 
-    def __init__(self, name, type_, path, line, static, extern, values, when, init):
+    def __init__(self, name, type_, path, line, static, extern, values, when, init, given=False):
         self.name, self.type, self.path, self.line = name, type_, path, line
         self.static, self.extern, self.values, self.when, self.init = static, extern, values, when, init
+        self.given = given      # whether it has an initializer
 
 
 class Facts:
@@ -898,6 +917,7 @@ class Parser:
         self.fresh = fresh      # (start, end) spans worth reading again, or None for everything
         self.i, self.n = 0, len(tokens)
         self.function = None
+        self.nameless = {}      # name of a struct with no tag -> token numbers that got it
         self.depth = 0
         self.meter = source.meter
 
@@ -1043,7 +1063,7 @@ class Parser:
         return UNKNOWN, ()
 
     def tagged(self):
-        kind, line, start = self.word(), self.t[self.i][1], self.t[self.i][2]
+        kind, line, start, index = self.word(), self.t[self.i][1], self.t[self.i][2], self.i
         self.i += 1
         self.attributes()
         tag = self.name()
@@ -1051,6 +1071,12 @@ class Parser:
             self.i += 1
         self.attributes()
         name = tag or f"@{self.source.path}:{line}:{start}"
+        if not tag:
+            # Everything from one macro, or from a file read in place, has the same offset.
+            same = self.nameless.setdefault(name, [])
+            if index not in same:
+                same.append(index)
+            name += f":{same.index(index)}" if same.index(index) else ""
         if self.word() == ":" and kind == "enum":
             self.i += 1
             self.specifiers()
@@ -1331,7 +1357,8 @@ class Parser:
             self.facts.prototypes.setdefault(name, ((full[0], full[1][1:]), line, "static" in flags))
             return
         values, init = [], []
-        if self.take("="):
+        given = self.take("=")
+        if given:
             if self.facts.outside is None:
                 self.facts.outside = Function(None, self.source.path, 0)
             self.function = self.facts.outside
@@ -1343,7 +1370,7 @@ class Parser:
             self.function = None
         self.facts.variables.append(
             Variable(name, full, self.source.path, line, "static" in flags, "extern" in flags and not values,
-                     values, when, init))
+                     values, when, init, given))
 
     def definition(self, name, full, params, flags, start):
         if not name:
@@ -1870,6 +1897,7 @@ class Walker:
         self.p, self.f = parser, parser.function
         self.switches = []      # (text, tested expression, guards outside)
         self.left = None        # line of the last statement that never goes on
+        self.entries = 0        # labels and nested cases so far
 
     # -- guards and runs
 
@@ -1927,6 +1955,8 @@ class Walker:
             _, index, value, text, line = node
             self.visit(value)
             self.assigned(index, value, text, line)
+            if value[0] == "list":
+                self.spread(("local", index), (), value, line)
             return False
         if kind == "if":
             return self.branch(node)
@@ -1950,9 +1980,12 @@ class Walker:
         if kind == "label":
             # A goto can arrive here, so earlier exits no longer guard what follows.
             before = self.p.run
+            above = next((self.f.guards[number][1] for number in reversed(self.p.stack)
+                          if number is not None and self.f.guards[number][0] == "label"), None)
             self.forget()
             self.split()
-            self.label(node[1]).update(line=node[2], run=self.p.run, before=before, number=len(self.f.guards),
+            self.entries += 1
+            self.label(node[1]).update(line=node[2], run=self.p.run, before=before, above=above, number=len(self.f.guards),
                                        held=self.held())
             self.push("label", node[1], node[2])
             return False
@@ -1960,6 +1993,7 @@ class Walker:
             if self.switches:
                 # A case inside a block of the switch. The jump goes around the conditions of that block.
                 text, test, size = self.switches[-1]
+                self.entries += 1
                 self.forget(size)
                 self.split()
                 self.f.skips[len(self.f.guards)] = frozenset(self.held(size))
@@ -2000,21 +2034,27 @@ class Walker:
 
     def branch(self, node):
         size = len(self.p.stack)
-        exits, all_leave = [], node[2] is not None
+        exits, all_leave, entered = [], node[2] is not None, False
         for test, text, line, arm in node[1]:
             self.visit(test)
             self.push("if", text, line, test)
             self.split()
+            entries = self.entries
             leaves = self.body(arm)
+            entered = entered or not leaves and self.entries > entries
             self.cut(len(self.p.stack) - 1)
             exits.append((leaves, f"!({text})", line, test, self.left))
             all_leave = all_leave and leaves
             self.split()
             self.push("else", f"!({text})", line, test)
+        entries = self.entries
         last = self.body(node[2]) if node[2] is not None else False
+        entered = entered or not last and self.entries > entries
         self.cut(size)
         self.split()
-        if last and node[2] is not None:
+        if entered:
+            pass        # a jump into an arm goes on after it without passing any of these tests
+        elif last and node[2] is not None:
             if len(node[1]) == 1 and not exits[0][0]:
                 test, text, line, _ = node[1][0]
                 self.push("early-exit", text, line, test, self.left)
@@ -2185,6 +2225,11 @@ class Walker:
             if node[1][1][:1] == ("*",):
                 line = self.line(node)
                 self.f.casts += [(node[1], value, line) for value in self.values(node[2])]
+            if node[2][0] == "list":
+                # A nameless object of this type.
+                line = self.line(node)
+                self.f.casts.append(((node[1][0], ("*",) + node[1][1]), None, line))
+                self.spread(("type", node[1]), (), node[2], line)
             self.visit(node[2], role, **more)
         elif kind == "call":
             self.call(node)
@@ -2226,8 +2271,11 @@ class Walker:
             elif inner[0] == "cast":
                 inner = inner[2]
             elif inner[0] == "name":
-                if inner is not node and inner[2] is None and inner[1] != chain_root(chain):
-                    self.access("read", (("global", inner[1]), ()), inner[3])
+                if inner is not node and inner[2] is None:
+                    if inner[1] != chain_root(chain):
+                        self.access("read", (("global", inner[1]), ()), inner[3])
+                    elif chain[1] and chain[1][0][0] in ("->", "*", "[]"):
+                        self.access("load", (("global", inner[1]), ()), inner[3])
                 return
             else:
                 self.visit(inner)
@@ -2249,6 +2297,8 @@ class Walker:
             self.visit(right)
             for index in [target[0][1]] if target and target[0][0] == "local" and not target[1] else []:
                 self.assigned(index, right, text, token[1])
+            if target and target[0][0] == "local" and target[1]:
+                self.f.sets.append((target, text, token[1]))
             if target and not (target[0][0] == "local" and not target[1]):
                 self.f.stores.append((target, tuple(self.values(right)), token[1]))
             return
@@ -2256,6 +2306,18 @@ class Walker:
         self.visit(right)
         if target and target[0][0] == "local" and not target[1]:
             self.assigned(target[0][1], right, f"{op} {text}", token[1], add=True)
+
+    def spread(self, root, steps, node, line):
+        """Note what an initializer in braces puts in each part of an object."""
+        for where, value in node[1]:
+            inner = steps + tuple(("#", at) if type(at) is int else (".", at[1:]) if at[0] == "." else ("[]", at[1:-1])
+                                  for at in where)
+            if value[0] == "list":
+                self.spread(root, inner, value, line)
+                continue
+            values = tuple(self.values(value))
+            if any(values):
+                self.f.stores.append(((root, inner), values, line))
 
     @staticmethod
     def exact(node):
@@ -2284,10 +2346,31 @@ class Walker:
         guards, run = self.held(), self.p.run
         for index, arg in enumerate(args):
             self.visit(arg, "arg", callee=name or "a function pointer", arg=index)
+            self.passed(arg, name, index)
         self.f.calls.append(Call(name, chain, tuple(tuple(self.values(arg)) for arg in args), texts, token[1], token[4],
                                  guards, run, self.p.source.when(token[2])))
         self.f.calls[-1].last = self.last(token)
         self.call_keys(args, token)
+
+    def passed(self, arg, name, index):
+        """Note that a call gets a pointer, and so whatever it points at."""
+        if arg[0] == "cond":
+            self.passed(arg[2], name, index)
+            self.passed(arg[3], name, index)
+            return
+        if arg[0] in ("string", "number", "list") or name == "free":
+            return
+        chain, token = self.chain(arg), self.token(arg)
+        if chain is None:
+            return
+        root, steps = chain
+        kinds = [step[0] for step in steps if step[0] != "as"]
+        if kinds[-1:] != ["&"]:
+            self.access("pass", (root, steps + (("*",),)), token, callee=name or "a function pointer", arg=index)
+        if root[0] == "local" and not steps and name not in READERS and not (name in COPIES and index):
+            variable = self.f.variables[root[1]]
+            if variable[1][1][:1] and variable[1][1][0][0] == "[":
+                self.assigned(root[1], None, f"{variable[0]} passed to {name or 'a function pointer'}()", token[1])
 
     # -- names printed beside values
 
@@ -2391,8 +2474,12 @@ class Walker:
             if node[1][1][:1] != ("*",):
                 return base
             return base[0], base[1] + (("as", node[1]),)
+        if kind == "step":
+            return self.chain(node[2])
         if kind == "call":
             target = node[1]
+            if target[0] == "name" and target[1] in INTO and node[2]:
+                return self.chain(node[2][0])
             if target[0] == "name" and target[2] is None:
                 return ("call", target[1]), ()
             base = self.chain(target)
@@ -2421,7 +2508,7 @@ class Walker:
         if kind == "unary" and node[1] == "&":
             chain = self.chain(node[2])
             return [("&", chain) if chain else None]
-        if kind in ("name", "member", "index", "unary", "call", "binary"):
+        if kind in ("name", "member", "index", "unary", "call", "binary", "step"):
             chain = self.chain(node)
             return [("=", chain) if chain else None]
         return [None]
@@ -2532,7 +2619,7 @@ def read(source, lookup, resolve, typedefs, built=None):
     facts.over = source.failed
     if built is not None:
         chosen.insert(0, built)
-    covered, several, used = set(), {}, {}
+    covered, several, used = set(), [], {}
     parts = []
 
     def one(known, variant, fresh):
@@ -2564,9 +2651,12 @@ def read(source, lookup, resolve, typedefs, built=None):
                 fresh = [(value[0][2], value[-1][3]) for kind, value, when, _ in source.items
                          if kind == "text" and when in live - covered]
             covered |= live
-            several.update(one(known, 0, fresh).several)
-        for variant in range(1, min(MAX_VARIANTS, max(several.values(), default=1))):
-            one(chosen[0], variant, [(place, place) for place, count in several.items() if count > variant])
+            known_places = {place for places in several for place in places}
+            several.append({place: count for place, count in one(known, 0, fresh).several.items()
+                            if place not in known_places})
+        for known, places in zip(chosen, several):
+            for variant in range(1, min(MAX_VARIANTS, max(places.values(), default=1))):
+                one(known, variant, [(place, place) for place, count in places.items() if count > variant])
     except TooMuch:
         facts.over = True       # what was read so far still counts
     return merge(facts, parts)

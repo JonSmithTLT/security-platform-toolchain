@@ -22,8 +22,9 @@ distribution.
   data bundles.
 - For exact text, use [source-search](docs/tasks/source-search.md).
 - For C code, [source tracing](docs/tasks/source-trace.md) lists the callers
-  of a function, the calls that lead to a line and every use of a field. It
-  reads the text of one commit, so it does not prove that a call ran.
+  of a function, the calls that lead to a line and the uses of a field. It
+  names the lines that it could not follow. It reads the text of one commit, so
+  it does not prove that a call ran.
 - Nothing replaces it for other languages, C++ included, or for the impact of
   a change. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command

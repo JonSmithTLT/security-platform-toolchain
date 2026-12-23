@@ -26,8 +26,8 @@ TRACE_DESCRIPTION = (
     "have to hold there; one with `if` is only in builds with those #if lines. "
     "at (path:line): every condition around one line, and where the values in each condition come from. "
     "function: its callers, calls, returns and field uses. "
-    "Only `ambiguous` needs another name from candidates. `empty` means that no such use exists. `unknown` means "
-    "that gaps could hide one. sure=false is a possible use, with the reason in why. A list that was cut has its "
+    "Only `ambiguous` needs another name from candidates. `empty` means that everything was read and no use was "
+    "found. `unknown` means that gaps could hide one. sure=false is a possible use, with the reason in why. A list that was cut has its "
     "full size in the same key plus _total. For more sites, repeat the same arguments with page.next_cursor. "
     "On TRACE_NOT_READY send the same call again. Conditions come from the text and do not prove that code ran."
 )

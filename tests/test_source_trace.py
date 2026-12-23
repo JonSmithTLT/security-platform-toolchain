@@ -512,6 +512,114 @@ def test_one_trap(tmp_path, name, text, expected):
     assert [seen(site) for site in answer["sites"]] == expected
 
 
+CONN = "struct st { int drop; };\nstruct conn { int state; int cnt; char nm[8]; struct st st; };\n"     # lines 4 and 5
+
+
+@pytest.mark.parametrize("name,text,expected", [
+    # A change of what a pointer points at, by a library function or as a whole.
+    ("g.x", "void reset(struct s *p) { memset(p, 0, sizeof *p); }\nvoid f(void) { reset(&g); }\n", [("6", "clear")]),
+    ("g.x", "void f(int fd) { struct s *p = &g; read(fd, p, sizeof *p); }\n", [("6", "escape")]),
+    ("struct conn.state", "void f(struct conn *c) { memset(c, 0, sizeof *c); }\n", [("6", "clear")]),
+    ("struct conn.state", "void f(struct conn *a, struct conn *b) {\n *a = *b;\n memcpy(a, b, sizeof *a);\n}\n",
+     [("7", "write"), ("8", "overwrite")]),
+    ("struct conn.nm", "void f(struct conn *c) { char *q = c->nm; q[0] = 1; }\n", [("6", "write")]),
+    ("struct conn.nm", "void f(struct conn *c) { char *q = strchr(c->nm, 10); if (q) *q = 0; }\n", [("6", "write")]),
+    ("struct conn.cnt", "void inc(int *p) { (*p)++; }\nvoid f(struct conn *c) { inc(&c->cnt); }\n", [("6", "++")]),
+    ("struct conn.st.drop", "void f(struct st *p) { p->drop++; }\n", [("6?", "++")]),
+    ("struct st.drop", "void f(struct conn *c) { c->st.drop++; }\n", [("6", "++")]),
+    ("n", "void f(int *p) { if (!p) p = &n; (*p)++; }\n", [("6?", "++")]),
+    # A pointer that walks.
+    ("tx", "char tx[8];\nvoid put(char *p) { *p++ = 1; }\nvoid f(void) { char *p = tx + 8; put(tx); *--p = 2; }\n",
+     [("7", "write"), ("8", "write")]),
+    # A nameless object is another object of the type.
+    ("g.x", "void h(struct s *p) { p->x++; }\nvoid f(void) { h(&(struct s){ .y = 1 }); }\n", []),
+    # The answer for memory that code uses as another type has both names.
+    ("struct st.drop", "void f(struct conn *c) { ((struct st *)c->nm)->drop = 1; }\n", [("6", "write")]),
+])
+def test_one_trap_behind_a_pointer(tmp_path, name, text, expected):
+    answer = result(project(tmp_path / "app", {"a.c": START + CONN + text}), name=name)
+    assert [seen(site)[:2] for site in answer["sites"]] == expected
+
+
+def test_a_name_that_two_types_share_is_ambiguous(tmp_path):
+    where = project(tmp_path / "app", {
+        "srv.c": "struct opt { int port, n; } opt;\nstruct ctx { int n, a; };\n"
+                 "void f(struct ctx *c) { opt.port = 1; opt.n = 2; c->n = 3; }\n",
+        "cli.c": "struct copt { int host, port; } opt;\nstruct ctx { int n, b; };\nvoid g(struct ctx *c) { opt.port = 4; c->n = 5; }\n"})
+    for name in ("opt.port", "struct ctx.n"):
+        reply = trace(where, name=name)
+        assert reply["status"] == "ambiguous" and len(reply["result"]["candidates"]) == 2
+        for option in reply["result"]["candidates"]:
+            assert option["changes"] == 1 and len(result(where, name=option["name"])["sites"]) == 1
+    assert places(result(where, name="opt.n")) == ["srv.c:3"]
+
+
+HOOKS = "int n;\ntypedef void (*fn)(int);\nstruct ops { fn x, y; };\nvoid a(int k) { n++; }\nvoid b(int k) { n--; }\n"
+
+
+@pytest.mark.parametrize("text,callers,complete", [
+    ("void run(int i) { static const fn t[] = { a, b }; t[i](1); }\n", ["run"], True),
+    ("void run(void) { struct ops o = { a, b }; o.x(1); }\n", ["run"], True),
+    ("void run(void) { struct ops o = { b, a }; o.x(1); }\n", [], False),
+    ("void in(fn p) { p(1); }\nvoid mid(fn p) { in(p); }\nvoid run(void) { mid(a); }\n", ["in"], True),
+    ("fn pick(void) { return a; }\nvoid run(void) { fn p = pick(); p(1); }\n", ["run"], True),
+    ("fn pick(void) { return a; }\n", [], False),
+    ("void run(int i) { (i ? a : b)(1); }\n", [], False),
+    ("void run(struct ops *o) { o->x = a; o->x(1); }\nvoid m(void) { signal(2, a); }\n", ["run"], False),
+    ("void z(int) __attribute__((alias(\"a\")));\n", [], False),
+    ("void m(void *h) { dlsym(h, \"a\"); }\n", [], False),
+    ("void m(void) { __asm__(\"bl a\"); }\n", [], False),
+])
+def test_callers_through_a_pointer_and_what_hides_one(tmp_path, text, callers, complete):
+    answer = result(project(tmp_path / "app", {"a.c": HOOKS + text}), function="a")
+    assert [caller["function"] for caller in answer.get("callers", ())] == callers
+    assert answer["paths"][0]["complete"] is complete and bool(answer["gaps"]) is not complete
+
+
+@pytest.mark.parametrize("files,name,callers,complete", [
+    ({"hal.c": "__weak void cb(int x) {}\nvoid irq(void) { cb(1); }\n", "main.c": "void cb(int x) {}\n"}, "cb@main.c",
+     ["irq"], True),
+    ({"a.c": "void a(void) {}\n", "b.cpp": "extern \"C\" void a();\nvoid g() { a(); }\n"}, "a", [], False),
+    ({"a.c": "void a(void) {}\n", "start.S": "  bl a\n"}, "a", [], False),
+    # Another program's table has the same name.
+    ({"a.c": "struct cmd { void (*p)(int); } tbl[] = { { a } };\nvoid a(int x) {}\n"
+             "struct cl { struct cmd *c; };\nvoid run(struct cl *c) { c->c->p(1); }\n",
+      "b.c": "struct doc { char *t; int k; } tbl[] = { { \"a\", 1 } };\n"}, "a", ["run"], True),
+], ids=["weak", "c++", "assembler", "two-tables"])
+def test_callers_in_other_files(tmp_path, files, name, callers, complete):
+    answer = result(project(tmp_path / "app", files), function=name)
+    assert [caller["function"] for caller in answer.get("callers", ())] == callers
+    assert answer["paths"][0]["complete"] is complete
+
+
+def test_a_goto_to_a_label_above_arrives_too(tmp_path):
+    where = project(tmp_path / "app", {
+        "a.c": "int n;\nvoid f(int a) {\n if (a == 1) goto one;\n if (a == 2) goto two;\n return;\none: done();\ntwo: n++;\n}\n"})
+    assert [jump["line"] for jump in result(where, name="n")["sites"][0]["from_goto"]] == [3, 4]
+
+
+def test_first_values_and_second_definitions_are_named(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "int n = 5;\nvoid f(void) { n++; }\n", "b.c": "int n;\n"})
+    answer = result(where, name="n")
+    assert answer["initializers"] == ["a.c:1"] and "b.c:1" in answer["fields"][0]["note"]
+
+
+def test_a_huge_file_does_not_hide_the_others(tmp_path):
+    where = project(tmp_path / "app", {"a.c": "int n;\nvoid f(void) { n++; }\n", "big.c": "/*" + "x" * (4 << 20) + "*/\n"})
+    answer = result(where, name="n")
+    assert places(answer) == ["a.c:2"] and answer["gaps"][0]["at"] == ["big.c"]
+
+
+def test_many_objects_of_one_type_stay_cheap(tmp_path):
+    text = "struct s { int x; };\n" + "".join(f"struct s g{k};\n" for k in range(3000))
+    text += "".join(f"void f{k}(struct s *p) {{ p->x = {k}; }}\n" for k in range(1000)) + "void run(void) { f1(&g1); }\n"
+    where = project(tmp_path / "app", {"a.c": text})
+    answer = result(where, name="g7.x")
+    assert answer["counts"]["not_sure"] == answer["counts"]["changes"] == 999
+    assert "3000 globals have this type" in answer["sites"][0]["why"]
+    assert result(where, name="g1.x")["counts"] == {"changes": 1000, "reads": 0, "not_sure": 999}
+
+
 @pytest.mark.parametrize("name,files", [
     ("g.x", {"a.c": "int *t[2] = { &g.x, &g.y };\nvoid f(int i) { (*t[i])++; }\n"}),
     ("n", {"a.c": "void z(void *b) { struct w { void *p; } w; w.p = b; *(int *)w.p = 1; }\nvoid f(void) { z(&n); }\n"}),
@@ -520,9 +628,13 @@ def test_one_trap(tmp_path, name, text, expected):
     ("g.x", {"a.c": "#if Q == 0\n" + "".join(f"#elif Q == {k}\nvoid f{k}(void) {{ {'g.x' if k == 11 else 'n'}++; }}\n"
                                                for k in range(1, 12)) + "#endif\n"}),
     ("n", {"a.c": "", "b.y": "%%\nrule: { n++; }\n"}),
+    ("n", {"a.c": "", "port.S": "  ldr r0, =n\n"}),
+    ("n", {"a.c": "void f(void) { __asm__(\"ldr r3, =n\"); }\n"}),
+    ("g.x", {"a.c": "void f(int fd) { struct s *p = &g; struct iovec v = { p, 4 }; readv(fd, &v, 1); }\n"}),
+    ("g.x", {"a.c": "void f(struct s *p) { lib_fill(p); }\n"}),
     ("n", {"a.c": "", "b.C": "extern int n;\nvoid f() { n++; }\n"}),
     ("n", {"a.c": "", "b.c": "extern int n; void f(void) { n++; }".encode("utf-16")}),
-], ids=["table", "lost", "deep", "unreadable", "branches", "grammar", "c++", "utf-16"])
+], ids=["table", "lost", "deep", "unreadable", "branches", "grammar", "assembler", "asm", "iovec", "library", "c++", "utf-16"])
 def test_a_use_that_was_not_followed_is_never_empty(tmp_path, name, files):
     answer = trace(project(tmp_path / "app", {**files, "a.c": START + files["a.c"]}), name=name)
     assert answer["status"] in ("ok", "unknown") and answer["result"]["gaps"], answer

@@ -33,6 +33,7 @@ WAITING = 30        # seconds without a call before a half-read project makes ro
 SECONDS = 12
 RECHECK = 60
 RECURSION = 6_000
+TYPES = ("struct ", "union ")
 ROUTES = 3
 KINDS = ("changes", "reads", "all")
 SUFFIXES = tuple(suffix.encode() for suffix in
@@ -74,13 +75,13 @@ class Project:
         deadline = time.monotonic() + source_git.SECONDS
         skipped = dict(symlink=0, gitlink=0, path_encoding=0)
         coverage = dict(entries=0, bytes=0, skipped=skipped)
-        texts, binary, size = {}, [], 0
+        texts, binary, large, size = {}, [], [], 0
         scope = self.path.encode() if self.path is not None else None
 
         def wanted(name):
             return name.endswith(SUFFIXES)
 
-        with closing(source_git.blobs(self.repo, self.commit, scope, coverage, deadline, wanted)) as files:
+        with closing(source_git.blobs(self.repo, self.commit, scope, coverage, deadline, wanted, large)) as files:
             for source, name, blob, raw in files:
                 if b"\0" in raw:
                     binary.append(name)
@@ -108,6 +109,8 @@ class Project:
                 self.expires = time.monotonic() + RECHECK
         for name in binary:
             self.notes.append({"why": "not text", "at": [name]})
+        for name in large:
+            self.notes.append({"why": f"over {source_git.MAX_BLOB >> 20} MiB, so it was not read", "at": [name]})
         links = skipped["symlink"] + skipped["path_encoding"]
         if links:
             self.notes.append({"why": f"{links} symbolic links or unreadable names were not followed"})
@@ -244,6 +247,8 @@ class Names:
 
     def find(self, name):
         """Return the field paths a name fits best. A name from an earlier answer means only itself."""
+        if name.startswith(TYPES):
+            return self._of_type(tidy(name))
         if name in self.index.fields or name in self.index.rows:
             # An array and its elements have one name: g.a stands for g.a[*] as well.
             same = [name]
@@ -256,8 +261,6 @@ class Names:
             if exact:
                 return exact
         name = bare(tidy(name))
-        if name.startswith("struct ") or name.startswith("union "):
-            return self._of_type(name)
         lower = name.lower()
         for test in (lambda path: path == name, lambda path: path.lower() == lower,
                      lambda path: path.endswith("." + name), lambda path: path.lower().endswith("." + lower)):
@@ -268,27 +271,51 @@ class Names:
         return found or self._from_dump(lower)
 
     def _settle(self, found):
-        """Prefer a field of a known object to the same field of the bare type."""
-        named = [path for path in found if not path.startswith(("struct ", "union "))]
-        return named if len(named) == 1 else found
+        """Leave out a type's field that is only another name for the field of a known object."""
+        named = [path for path in found if not path.startswith(TYPES)]
+        if len(named) != 1:
+            return found
+        same = {bare(path) for path, _ in self.index.aliases(named[0])}
+        return named + [path for path in found if path not in named and bare(path) not in same]
 
     def _of_type(self, name):
         """Every object of a struct type that has this field, and uses with no known object."""
-        kind, _, rest = name.partition(" ")
-        type_, _, field = rest.partition(".")
-        found = [full for path in (name, f"{kind} {rest}") for full in self.paths.get(path, ())]
+        match = re.fullmatch(r"(?:struct|union) ([^.@]+)(?:@(.+?\.(?:c|h|def|inc|tbl|x)))?(?:\.(.+))?", name)
+        # An earlier answer can name a part that the type does not have, such as a header in a buffer.
+        exact = [full for full in self.paths.get(bare(name), ()) if full.replace("[*]", "") == name]
+        if not match:
+            return exact
+        type_, file, field = match.groups()
         structs = list(self.index.structs.get(type_, ()))
         structs += [struct for known in self.index.typedefs.get(type_, ())
                     if (struct := self.index.whole(known["type"], known["path"]))]
-        for struct in structs:
-            for item, path in self.index.homes.get(id(struct), ()):
-                full = f"{item.shown}{path}" + (f".{field}" if field else "")
-                found += self.paths.get(bare(full), ())
-            tagged = source_index.tag(struct) + (f".{field}" if field else "")
-            found += self.paths.get(tagged, ())
-            if not field and self.index.below(tagged):
-                found.append(tagged)
+        kinds = {}
+        for struct in {id(struct): struct for struct in structs}.values():
+            if struct["fields"] and file in (None, struct["path"]) and (not field or self._has(struct, field)):
+                kinds.setdefault(self.index.tag(struct), []).append(struct)
+        if len(kinds) > 1:
+            return [f"{tag}.{field}" if field else tag for tag in kinds]        # unrelated types of one name
+        found = [] if kinds else exact
+        for tag, same in kinds.items():
+            for struct in same:
+                self.index.some(struct, True)
+                homes = [f"{item.shown}{path}" for item, path in self.index.homes.get(id(struct), ())]
+                for path in [*homes, *self.index.inside(struct), tag]:
+                    full = f"{path}.{field}" if field else path
+                    found += [known for known in self.paths.get(bare(full), ()) if known.replace("[*]", "") ==
+                              full.replace("[*]", "")]
+                    if not field and self.index.below(path):
+                        found.append(path)
+            found = found or [f"{tag}.{field}" if field else tag]
         return list(dict.fromkeys(found))
+
+    def _has(self, struct, field):
+        for name in field.split("."):
+            found = struct and name[:1] != "#" and self.index.member(struct, name)
+            if not found:
+                return False
+            struct = self.index._element(found[0], found[1])
+        return True
 
     def _from_dump(self, name):
         """A printed key, such as TCP.drop: the last part is the key and the rest narrows it."""
@@ -340,8 +367,7 @@ def place(path, line):
 
 
 def doubtful(row):
-    """A use of a type's field with no known object is a certain use of that field."""
-    return row.kind == "other" or not row.sure and not row.field.startswith(("struct ", "union "))
+    return row.kind == "other" or not row.sure
 
 
 class Answer:
@@ -386,13 +412,17 @@ class Answer:
         """Where the gotos to the label above this code are, and what each one changed just before."""
         label = next((function.guards[n] for n in reversed(guards) if function.guards[n][0] == "label"), None)
         known = label and function.labels.get(label[1])
-        gotos = []
-        for line, held, run in known["gotos"] if known else ():
-            entry = {"line": line}
-            self.conditions(entry, function, held, self.project.when(function.path, line), 1)
-            cut(entry, "also_changes", self.together(function, run, skip), 8)
-            gotos.append(entry)
-        return gotos
+        gotos, seen = [], set()
+        while known and id(known) not in seen:
+            seen.add(id(known))
+            for line, held, run in known["gotos"]:
+                entry = {"line": line}
+                self.conditions(entry, function, held, self.project.when(function.path, line), 1)
+                cut(entry, "also_changes", self.together(function, run, skip), 8)
+                gotos.append(entry)
+            # The code under a label above goes on into this one.
+            known = function.labels.get(known.get("above")) if known["falls"] else None
+        return sorted(gotos, key=lambda entry: entry["line"])
 
     def together(self, function, run, skip=None):
         rows = self.index.runs.get((id(function), run), ())
@@ -418,7 +448,8 @@ class Answer:
                 out["effect"] = "may change it"
             elif effect == "followed":
                 out["effect"] = "see the uses inside that function"
-        fields = list(dict.fromkeys(row.field for row in rows))
+        # If it certainly is one of them, the others only say what else it can be.
+        fields = list(dict.fromkeys(row.field for row in rows if row.sure or not rows[0].sure))
         if len(asked) != 1 or fields != list(asked):
             cut(out, "fields", fields, MAX_LIST if full else 5)
         if row.index is not None:
@@ -452,11 +483,12 @@ class Answer:
         if not found:
             return self.nothing(name)
         families = {bare(path) for path in found}
-        typed = tidy(name).startswith(("struct ", "union "))
+        typed = tidy(name).startswith(TYPES) and not all("@" in path.partition(".")[0] and path.startswith(TYPES)
+                                                         and not path.startswith(("struct @", "union @")) for path in found)
         if len(found) > 1 and not typed and not (len(families) == 1 and not any("@" in path for path in found)):
             options = []
             for path in found:
-                _, counts = self.uses([path])
+                _, counts = self.uses(self.names.find(path) if path.startswith(TYPES) else [path])
                 options.append({"name": path, "changes": counts["changes"], "reads": counts["reads"]})
             options.sort(key=lambda option: (-option["changes"], -option["reads"], option["name"]))
             out = {"note": "Several fields fit this name. Ask again with one of these names."}
@@ -468,8 +500,12 @@ class Answer:
             known = self.index.fields.get(path) or self.index.typed.get(path)
             if known:
                 entry.update(type=known[0], declared=place(*known[1:]))
+            item = self.index.globals.get(path.replace("[*]", ""))
             if path not in self.index.fields:
-                entry["note"] = "Uses of objects that are not globals: on the heap or the stack, or not followed."
+                entry["note"] = "Uses of objects with no name of their own: on the heap or the stack, or behind a pointer."
+            elif item and item.also:
+                entry["note"] = clip("Also defined at " + ", ".join(place(*at) for at in item.also[:3]) +
+                                     ". Uses of all of them are listed.")
             cut(entry, "printed_as", ({"key": key, "at": place(*at)} for key, at in
                                       self.names.labels.get(path, {}).items()), 5)
             inside = [other for other in self.index.fields if other.startswith((path + ".", path + "[*]."))]
@@ -480,16 +516,42 @@ class Answer:
         rows, counts = self.uses(found)
         out["counts"] = counts
         leaves = dict.fromkeys(leaf(path) for path in found if "." in bare(path))
-        cut(out, "initializers", (place(*at) for name in leaves for at in self.index.unexplained(name)[1]))
+        first = [at for name in leaves for at in self.index.unexplained(name)[1]]
+        if len(families) == 1 and not typed:
+            # The first value of the object itself.
+            head = self.index.globals.get(self.index._head(found[0])[0].replace("[*]", ""))
+            first += head.given if head else ()
+        cut(out, "initializers", (place(*at) for at in dict.fromkeys(first)))
         chosen = [group for group in rows if kinds == "all" or self.changing(group[0]) is (kinds == "changes")]
         out["gaps"] = self.gaps(found if chosen else [*found, *self.inside(found)])
         taken = {place(row.path, row.line): None for path in found for row in self.index.rows.get(path, ())
                  if self.escapes(row)}
+        taken.update((place(row.path, row.line), None) for path in found for alias, _ in self.index.aliases(path)
+                     if "." in alias for row in self.index.rows.get(alias, ()) if row.open and self.escapes(row))
+        for path in found:
+            # The address of a whole object matters if it goes where its type is lost.
+            above = path
+            while above := above[:-3] if above.endswith("[*]") else above.rpartition(".")[0]:
+                taken.update((place(row.path, row.line), None) for row in self.index.rows.get(above, ())
+                             if self.escapes(row, True))
         if taken:
             gap = {"why": "its address is taken here, and a use through that pointer may not have been followed"}
             cut(gap, "at", taken)
             out["gaps"].append(gap)
+        given = {place(row.path, row.line): None for path in found for row in self.given(path)}
+        if given:
+            gap = {"why": "a pointer to it, or to an object that can hold it, is given to code outside the project here"}
+            cut(gap, "at", given)
+            out["gaps"].append(gap)
         return None, out, [(group, tuple(found)) for group in chosen]
+
+    def given(self, path):
+        """Uses of a pointer to this field, or to an object around it, by functions that were not read."""
+        for part, _ in [(path, None), *self.index.aliases(path)]:
+            mine = part == path
+            while part:
+                yield from (row for row in self.index.rows.get(part, ()) if row.kind == "given" and (mine or row.open))
+                part = part[:-3] if part.endswith("[*]") else part.rpartition(".")[0]
 
     def inside(self, found):
         """The fields of a whole object. Nothing uses the object only if nothing uses them."""
@@ -498,12 +560,12 @@ class Answer:
             paths += [other for other in self.index.fields if other.startswith((path + ".", path + "[*]."))][:MAX_NAMES]
         return paths[:MAX_NAMES]
 
-    def escapes(self, row):
+    def escapes(self, row, typed=False):
         """Whether the address of a field goes somewhere that is not followed."""
         if row.kind == "addr":
-            return self.index.kept(row.function, row.access.chain, row.line)
+            return self.index.kept(row.function, row.access.chain, row.line, typed)
         return (self.index.effect(row) == "followed" and
-                self.index.keeps(row.access.callee, row.access.arg, row.path))
+                self.index.keeps(row.access.callee, row.access.arg, row.path, typed=typed))
 
     def changing(self, row):
         return self.index.changes(row)
@@ -511,25 +573,30 @@ class Answer:
     def uses(self, found):
         """Every use of these fields, of what is inside them, or of a whole object around one, joined by place."""
         groups, counts = {}, Counter()
+        asked = {bare(path) for path in found}
+        types = set(found)
         for path in found:
-            rows = [row for part in self.index.below(path) for row in self.index.rows[part]]
-            for other in self.index.overlaps(path):
-                # Another member of the same union. Writing it changes this one.
-                rows += [row for part in self.index.below(other) for row in self.index.rows[part] if self.changing(row)]
-            above = path
-            while True:
-                above = above[:-3] if above.endswith("[*]") else above.rpartition(".")[0]
-                if not above:
-                    break
-                # Setting, clearing or copying a whole object also touches each field in it.
-                rows += [row for row in self.index.rows.get(above, ())
-                         if self.index.changes(row) or row.kind == "read" or self.index.effect(row) == "reads"]
-            for row in rows:
+            for row in self.near(path):
                 group = groups.setdefault(row.mark, [])
                 if row not in group:
                     group.append(row)
-        for rows in groups.values():
+        guesses = {}
+        for path in found:
+            for alias, struct in self.index.aliases(path)[path.startswith(TYPES):]:
+                if bare(alias) in asked:
+                    continue
+                why = self.index.doubt(struct)
+                for row in self.near(alias):
+                    # A pointer that is only known by its type can be this object too.
+                    if row.open and row.mark not in groups:
+                        guesses.setdefault(row.mark, row.guess(path, why))
+        groups.update((mark, [row]) for mark, row in guesses.items())
+        for mark, rows in groups.items():
             rows.sort(key=lambda row: not row.sure)
+            if not rows[0].sure and rows[0].typed in types and rows[0].kind != "other":
+                # Which object it is does not matter for a question about the type.
+                groups[mark] = [row.certain() for row in rows]
+        for rows in groups.values():
             row = rows[0]
             counts["changes" if self.changing(row) else "reads"] += 1
             if doubtful(row):
@@ -537,6 +604,21 @@ class Answer:
         order = sorted(groups.values(), key=lambda rows: (doubtful(rows[0]), rows[0].path, rows[0].line,
                                                           rows[0].access.offset))
         return order, {key: counts[key] for key in ("changes", "reads", "not_sure")}
+
+    def near(self, path):
+        """The uses of one field path, of what is inside it or shares its memory, and of the objects around it."""
+        rows = [row for part in self.index.below(path) for row in self.index.rows[part] if row.kind != "given"]
+        for other in self.index.overlaps(path):
+            # Another member of the same union. Writing it changes this one.
+            rows += [row for part in self.index.below(other) for row in self.index.rows[part] if self.changing(row)]
+        above = path
+        while True:
+            above = above[:-3] if above.endswith("[*]") else above.rpartition(".")[0]
+            if not above:
+                return rows
+            # Setting, clearing or copying a whole object also touches each field in it.
+            rows += [row for row in self.index.rows.get(above, ())
+                     if self.index.changes(row) or row.kind == "read" or self.index.effect(row) == "reads"]
 
     def nothing(self, name):
         last = tidy(name).split(".")[-1]
@@ -648,9 +730,8 @@ class Answer:
             gap = {"why": "these lines of the function were not understood"}
             cut(gap, "at", (place(first.path, line) for line in lines))
             out["gaps"].append(gap)
-        if self.index.hidden(key):
-            places = [*self.index.loose.get(wanted, ()),
-                      *(self.index.pointed_at.get(key, ()) if key not in self.index.indirect else ())]
+        places = self.index.unfollowed(key)
+        if places:
             gap = {"why": "these lines use the function in a way that was not followed, so callers may be missing"}
             cut(gap, "at", dict.fromkeys(place(*where) for where in places))
             out["gaps"].append(gap)
@@ -774,15 +855,21 @@ class Answer:
                     if parameter < len(call.texts):
                         passed.append({"at": place(caller.path, call.line), "text": clip(call.texts[parameter])})
                 cut(out, "passed_by", passed, 8)
+                if self.index.hidden((function.name, function.path)):
+                    out["note"] = "This function is also used in a way that was not followed, so callers may be missing."
             return out
         if root[0] == "global" and not steps and root[1] in self.index.enums:
             out["note"] = "an enum constant"
             return out
+        if root[0] == "local":
+            sets = [{"at": place(function.path, line), "text": clip(text)} for known, text, line in function.sets
+                    if known[0] == root and spell_chain(function, known) == out["name"]]
+            sets += [{"at": place(function.path, line), "text": clip(text)}
+                     for _, text, line, _, _ in function.assigns.get(root[1], ())]
+            cut(out, "set_by", sets, 8)
         spot = self.index.follow(function, chain)
         if spot:
             fields = [where[0].shown + where[1] for where in spot.places if where is not ELSEWHERE]
-            if not fields and spot.owner and spot.owner[1]:
-                fields = [source_index.tag(spot.owner[0]) + spot.owner[1]]
             cut(out, "fields", fields, 5)
             if fields and not spot.sure:
                 out["sure"] = False
