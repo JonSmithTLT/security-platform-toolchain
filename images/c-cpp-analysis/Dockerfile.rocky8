@@ -122,6 +122,10 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         gcc-plugin-devel \
         gcc-toolset-16-gcc-plugin-devel \
         make \
+    && if rpm -q gcc gcc-toolset-16-gcc | grep -vxFf /opt/spt/native-rpms.txt; then \
+        echo "The repositories have a newer GCC than the cached first stage. Build again with --no-cache" >&2; \
+        exit 1; \
+    fi \
     && found=$(ls -A /run/aflpp-source) \
     && if [ -n "$found" ]; then \
         cp /run/aflpp-source/aflpp.tar.gz /tmp/aflpp.tar.gz; \

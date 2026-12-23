@@ -263,6 +263,83 @@ def test_afl_gets_the_libraries_for_the_target_alone(packed, tmp_path, monkeypat
     assert campaign["target_libraries"]["libparse.so.1"] == fuzz_package.sha256(packed / "lib/libparse.so.1")
 
 
+def repack(build, output, *more):
+    """Pack the target again. A program that no build step changed stays byte-identical."""
+    fuzz_package.create(build / "target", output, list(more))
+    return output
+
+
+def test_a_package_is_checked_without_loading_its_libraries_into_a_shell(build, tmp_path, monkeypatch):
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    # bash needs libtinfo, and with this one it does not start.
+    gcc(build, "-shared", "-fPIC", "mark.c", "-Wl,-soname,libtinfo.so.6", "-o", "libtinfo.so.6")
+    package = repack(build, tmp_path / "package", build / "libtinfo.so.6")
+    monkeypatch.delenv("LD_LIBRARY_PATH")
+    assert fuzz_package.verify(package).target == package / "bin/target"
+
+
+def test_a_static_program_needs_no_libraries_and_libnsl_is_packed(tmp_path):
+    (tmp_path / "start.s").write_text(".globl _start\n_start: mov $60, %eax\n syscall\n")
+    gcc(tmp_path, "-nostdlib", "-static", "start.s", "-o", "static")
+    assert fuzz_package.loaded_libraries(tmp_path / "static") == {}
+    assert fuzz_package.is_glibc("libc.so.6") and fuzz_package.is_glibc("/lib64/ld-linux-x86-64.so.2")
+    # Rocky has these in packages of their own.
+    assert not fuzz_package.is_glibc("libnsl.so.1") and not fuzz_package.is_glibc("libnsl.so.2")
+
+
+def test_a_resume_notices_a_changed_library_that_the_program_opens_later(build, tmp_path, monkeypatch):
+    def engine(cmd, *, stdout_path, **_kwargs):
+        stdout_path.write_text("Entering queue cycle 1\n")
+        out = Path(cmd[cmd.index("-o") + 1]) / "default"
+        (out / "queue").mkdir(parents=True, exist_ok=True)
+        (out / "queue/id:000000").write_text("A")
+        (out / "fuzzer_stats").write_text("execs_done : 5\n")
+        return 0, True, "", False
+
+    monkeypatch.setattr(qa_tools, "run_managed", engine)
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, **more: "/afl-fuzz" if name == "afl-fuzz" else which(name, **more))
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    gcc(build, "-shared", "-fPIC", "mark.c", "-o", "plugin.so")
+    first = repack(build, tmp_path / "one", build / "plugin.so")
+    gcc(build, "-shared", "-fPIC", "-DOTHER", "-O2", "-g", "mark.c", "parse.c", "-o", "plugin.so")
+    second = repack(build, tmp_path / "two", build / "plugin.so")
+    monkeypatch.delenv("LD_LIBRARY_PATH")
+    assert fuzz_package.sha256(first / "bin/target") == fuzz_package.sha256(second / "bin/target")
+
+    state = tmp_path / "state"
+    state.mkdir()
+    fuzz = ["fuzz", "--engine", "afl", "--timeout", "1", "--state-dir", state, "--package"]
+    code, report = job(monkeypatch, tmp_path / "start", *fuzz, first, "--allow-default-seed")
+    assert code == 0, report
+    code, report = job(monkeypatch, tmp_path / "same", *fuzz, first, "--resume")
+    assert code == 0, report
+    code, report = job(monkeypatch, tmp_path / "other", *fuzz, second, "--resume")
+    assert (code, report["error_code"]) == (1, "RESUME_MISMATCH") and "plugin.so changed" in report["message"]
+
+
+def test_triage_notices_that_only_a_library_differs_from_the_campaign(packed, build, tmp_path, monkeypatch):
+    libraries = {"libc.so.6": "of another image", **qa_tools.package_libraries(packed / "lib")}
+    campaign = tmp_path / "campaign"
+    campaign.mkdir()
+    (campaign / "crashes.json").write_text(json.dumps({"crashes": []}))
+    log = tmp_path / "crash.log"
+    log.write_text("==1==ERROR: AddressSanitizer: ABRT on unknown address\n    #0 0x1 in parse parse.c:3\n")
+
+    def match(name, recorded):
+        (campaign / "fuzz-campaign.json").write_text(json.dumps(
+            {"target_sha256": fuzz_package.sha256(packed / "bin/target"), "target_libraries": recorded}))
+        _, report = job(monkeypatch, tmp_path / name, "triage-log", "--log", log, "--package", packed,
+                        "--campaign", campaign)
+        triage = report["triage"]
+        return triage["identity"]["campaign"]["target_match"], " ".join(triage["limitations"])
+
+    assert match("same", libraries)[0] == "match"
+    state, limits = match("fixed", {**libraries, "libparse.so.1": "0" * 64})
+    assert state == "mismatch" and "libparse.so.1 changed" in limits
+    assert match("unknown", None)[0] == "unknown"
+
+
 def test_both_recipes_pin_the_same_afl():
     pins = [re.findall(r"^ARG (AFLPP_\w+)=(\S+)$", (ROOT / recipe).read_text(), re.MULTILINE) for recipe in RECIPES]
     assert pins[0] == pins[1] and [name for name, _ in pins[0]] == ["AFLPP_COMMIT", "AFLPP_SHA256"]

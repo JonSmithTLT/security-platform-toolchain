@@ -29,9 +29,11 @@ ROOT = Path(__file__).resolve().parents[1]
 AFL_COMMIT = ROOT / "afl/commit.txt"  # the same path in native-rocky8 and qa-native
 RPM_LIST = ROOT / "native-rpms.txt"
 
-# glibc must match the loader that starts the program, so its parts always come from the image that runs it.
+LOADER = "/lib64/ld-linux-x86-64.so.2"
+# glibc must match the loader that starts the program, so its parts always come from the image that runs it. libnsl
+# is not one of them: Rocky has it in packages of its own, which qa-native may lack.
 GLIBC = re.compile(
-    r"(?:ld-linux-x86-64|libBrokenLocale|libanl|libc|libdl|libm|libmvec|libnsl|libnss_[a-z]+|libpthread|libresolv"
+    r"(?:ld-linux-x86-64|libBrokenLocale|libanl|libc|libdl|libm|libmvec|libnss_[a-z]+|libpthread|libresolv"
     r"|librt|libthread_db|libutil)\.so\.\d+"
 )
 # "libx.so => /dir/libx.so (0x...)", "libx.so => not found" or "/lib64/ld-linux-x86-64.so.2 (0x...)". The path is
@@ -74,14 +76,21 @@ def loaded_libraries(program: Path, library_path: str | None = None) -> dict[str
     """Where the loader finds each shared library that starts with the program, "" for one it does not find.
 
     With library_path, it searches there first, like the target's LD_LIBRARY_PATH in qa-native.
+    This asks the loader as ldd does, but without ldd: that is a bash script, and bash would load the libraries of
+    library_path too.
     """
     env = {**os.environ, "LC_ALL": "C"}
     if library_path is not None:
         env["LD_LIBRARY_PATH"] = library_path
-    run = subprocess.run(["ldd", os.path.abspath(program)], env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                         text=True, errors="replace", timeout=60, check=False)
-    output = run.stdout + run.stderr
-    if run.returncode != 0 and "not a dynamic executable" not in output:
+    options: dict[str, Any] = {"stdin": subprocess.DEVNULL, "capture_output": True, "text": True, "errors": "replace",
+                               "timeout": 60, "check": False}
+    path = os.path.abspath(program)
+    # 0 and 2 mean a dynamic program or library, 2 one that names no loader. A static program loads nothing.
+    if subprocess.run([LOADER, "--verify", path], env=env, **options).returncode not in (0, 2):
+        return {}
+    run = subprocess.run([LOADER, path], env={**env, "LD_TRACE_LOADED_OBJECTS": "1", "LD_WARN": "yes"}, **options)
+    if run.returncode != 0:
+        output = run.stdout + run.stderr
         raise PackageError("LIBRARIES_NOT_LISTED", f"The loader cannot start {program.name}: {output.strip()[-600:]}")
     # A symbol version that a library lacks is only a line on stderr, and the program does not start.
     if missing := re.findall(r"version `[^']+' not found[^\n]*", run.stderr):

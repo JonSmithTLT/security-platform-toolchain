@@ -805,6 +805,22 @@ def shared_libraries(binary: Path, work_dir: Path, env: dict[str, str]) -> dict[
     return dict(sorted(libraries.items()))
 
 
+def package_libraries(library_dir: Path) -> dict[str, str]:
+    """The SHA-256 of each library in a package, with those that the program opens later with dlopen."""
+    return {item.name: hash_regular_file(item) for item in sorted(library_dir.iterdir())}
+
+
+def _package_target_libraries(binary: Path, library_dir: Path) -> dict[str, str]:
+    """shared_libraries for a target from a package, with every library of the package."""
+    import fuzz_package  # the qa-protocol image does not have this file
+
+    libraries = {
+        os.path.basename(name): hash_regular_file(Path(os.path.realpath(path))) if path else ""
+        for name, path in fuzz_package.loaded_libraries(binary, str(library_dir)).items()
+    }
+    return dict(sorted({**libraries, **package_libraries(library_dir)}.items()))
+
+
 NEW_BUILD_HINT = (
     "Another build is another campaign: start it with an empty --state-dir, and with --from-campaign to reuse the "
     "inputs of this one."
@@ -1253,7 +1269,10 @@ def run_fuzz_native(
 
         program = crash_report.binary_identity(binary)
         target_sha, target_build_id = program["sha256"], program["build_id"]
-        target_libraries = shared_libraries(binary, work_dir, {**env, **library_env(library_dir)})
+        target_libraries = (
+            shared_libraries(binary, work_dir, env) if library_dir is None
+            else _package_target_libraries(binary, library_dir)
+        )
         unverified = ""
         if prev_state:
             if prev_state.get("engine") != spec.name or prev_state.get("target_sha256") != target_sha:
@@ -2024,8 +2043,13 @@ def _debugger_backtrace(
     return result
 
 
-def _campaign_of(campaign_dir: Path, input_sha: str, binary_sha: str, limitations: list[str]) -> dict[str, Any]:
-    """The campaign and the crash file that a crash input came from, found by its SHA-256."""
+def _campaign_of(
+    campaign_dir: Path, input_sha: str, binary_sha: str, limitations: list[str], library_dir: Path | None = None
+) -> dict[str, Any]:
+    """The campaign and the crash file that a crash input came from, found by its SHA-256.
+
+    With the library_dir of a package, the target matches only if its libraries are the campaign's too.
+    """
     folder = next(
         (
             folder
@@ -2053,6 +2077,24 @@ def _campaign_of(campaign_dir: Path, input_sha: str, binary_sha: str, limitation
         target_match = "match" if target_sha == binary_sha else "mismatch"
     if target_match == "mismatch":
         limitations.append("The binary is not the one that the campaign ran: their SHA-256 differ")
+    elif target_match == "match" and library_dir is not None:
+        import fuzz_package  # the qa-protocol image does not have this file
+
+        before = campaign.get("target_libraries")
+        if isinstance(before, dict):
+            # glibc comes from the image, not from the package.
+            changes = _library_changes(
+                {name: sha for name, sha in before.items() if not fuzz_package.is_glibc(name)},
+                package_libraries(library_dir),
+            )
+            if changes:
+                target_match = "mismatch"
+                limitations.append(
+                    "The program is the one that the campaign ran, but not its shared libraries: " + "; ".join(changes)
+                )
+        else:
+            target_match = "unknown"
+            limitations.append("The campaign did not record the shared libraries of its target")
     return {
         "job_id": campaign.get("job_id", ""),
         "started_at": campaign.get("started_at", ""),
@@ -2159,7 +2201,9 @@ def triage_crash_log(
         parsed["limitations"].append(truncated)
     identity = crash_report.identity(parsed, binary, job_id=job_id, triaged_at=utc_now())
     if campaign_dir is not None:
-        identity["campaign"] = _campaign_of(campaign_dir, input_sha, binary_sha, parsed["limitations"])
+        identity["campaign"] = _campaign_of(
+            campaign_dir, input_sha, binary_sha, parsed["limitations"], library_dir
+        )
 
     if not explained:
         confidence = "low"
