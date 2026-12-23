@@ -11,7 +11,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[1]
 # Compare literal inputs. Do not ask Make to evaluate a checkout or local overrides.
 MAKE_IMAGES = tuple("""
-    base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime
+    base tools-base python-wheelhouse-py312 frontend-node-toolchain python-runtime search
     c-cpp-analysis coverage-tools harness-builder protocol-fuzzing
     sbom osv-scanner secrets image-scanner yara
     semgrep codeql symbolic
@@ -88,7 +88,7 @@ def pilot_ids() -> tuple[str, ...]:
 def pilot_versions(*, verify_version: int = 1, reader_version: int = 1) -> dict[str, int]:
     """Component revisions, distinct from tool versions and content digests."""
     versions = {"verify": verify_version, "reporting": 2, "saved-jobs": 5,
-                "source-search": 5, "ghidra-reader": reader_version}
+                "source-search": 6, "ghidra-reader": reader_version}
     for name, value in versions.items():
         if type(value) is not int or not 0 < value < 2**31:
             raise PlanError("VERSION", f"Choose a {name} revision from 1 through 2147483647.")

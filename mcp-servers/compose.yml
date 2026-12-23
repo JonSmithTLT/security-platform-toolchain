@@ -1,0 +1,49 @@
+# SPT's MCP servers, always running. setup.py copies this file next to the token and the settings
+# and starts it. Do not start it from here.
+#
+# Each server listens on this machine only, needs the token, and is started again by Docker when it
+# exits or when Docker itself starts. A server that cannot answer any more exits by itself.
+name: ${SPT_NAME:?Run setup.py}
+
+x-server: &server
+  image: ${SPT_MCP_IMAGE:?Run setup.py}
+  # tini stays process 1. When the server exits, tini exits with it, and Docker starts the container again.
+  entrypoint: [/usr/bin/tini, --, /opt/spt/python/bin/python3, -E, -s, -B, -m]
+  restart: unless-stopped
+  user: "${SPT_UID:?Run setup.py}:${SPT_GID:?Run setup.py}"
+  secrets: [spt_mcp_token]
+  labels: {spt.token-id: "${SPT_TOKEN_ID:?Run setup.py}"}   # A new token makes new containers.
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777,size=512m
+    - /artifacts:mode=0755,size=1m   # The base image declares this volume. No server uses it.
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+  healthcheck:
+    test: [CMD, curl, --noproxy, "*", --fail, --silent, --max-time, "5", --output, /dev/null, "http://127.0.0.1:8000/healthz"]
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 60s
+    start_interval: 1s
+
+services:
+  source:
+    <<: *server
+    command: [commands.source_http, --root, "${SPT_PROJECTS_TARGET:?Run setup.py}"]
+    mem_limit: 3g   # Two searches at once, each with at most 1 GiB for Git's pattern matching.
+    ports: ["127.0.0.1:${SPT_SOURCE_PORT:-8801}:8000"]
+    volumes:
+      - type: bind
+        source: ${SPT_PROJECTS:?Run setup.py}
+        target: ${SPT_PROJECTS_TARGET:?Run setup.py}
+        read_only: true
+        bind: {create_host_path: false}
+
+secrets:
+  spt_mcp_token:
+    file: ./token
