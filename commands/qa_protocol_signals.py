@@ -164,7 +164,8 @@ class _Lines:
             self._keep_open(data, since, at)
             return
         block = self._open + whole
-        began = (self._open_since, self._open_at) if self._open else (since, at)
+        # What was open keeps its own time only if it said it all: the telling part can have come now.
+        began = (self._open_since, self._open_at) if self._plan.name_of(self._open) else (since, at)
         self._open = b""
         self._keep_open(rest, since, at)
         if self._stamped or self._plan.can_match(block):
@@ -179,7 +180,7 @@ class _Lines:
         self._open += data[:max(0, OPEN_LINE_BYTES - len(self._open))]
 
     def _take(self, lines: list[bytes], since: str, at: str, skip_to: str, began: tuple[str, str] | None = None) -> None:
-        """began: the times of the first line, when an earlier read had its begin. Some programs write the newline first."""
+        """began: the times of the first line, when an earlier read had it. Some programs write the newline first."""
         if self._stamped:
             # The last time in the block, and lines only one by one when one of them can count.
             for line in reversed(lines):
@@ -298,7 +299,7 @@ class Signals:
         self._threads: list[threading.Thread] = []
         self._file_thread: threading.Thread | None = None
         # The last read of the file before the first case. What came later can be the work of a case.
-        self._ready_at = ""
+        self._ready_at, self._reads = "", 0
         self._first: dict[str, list[dict[str, Any]]] = {}
         self._last: dict[str, collections.deque[dict[str, Any]]] = {}
         self.counts: dict[str, int] = {}
@@ -365,8 +366,8 @@ class Signals:
 
     def ready(self) -> None:
         """The target is ready and has got no case yet: read the log file, so that what it said until now is known."""
-        before = self._file_at
-        if self.look() and self._file_at != before:  # else it could not be read
+        before = self._reads
+        if self.look() and self._reads > before:  # else it could not be read
             self._ready_at = self._file_at
 
     def finish(self) -> None:
@@ -489,12 +490,12 @@ class Signals:
                     del source["gaps"][:-100]
                     lines.end()  # what was open belongs to the old file
                     self._read_file(lines)
-                source["unread"], read, self._file_at = "", True, at
+                source["unread"], read, self._file_at, self._reads = "", True, at, self._reads + 1
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 if not read:
                     source["unread"] = qa_protocol_findings.plain_text(str(exc), 300)
                     if any(text in str(exc) for text in NO_FILE):
-                        self._file_at = at  # its first line comes later
+                        self._file_at, self._reads = at, self._reads + 1  # its first line comes later
             source["bytes"] = max(source["bytes"], self._offset)
             took = time.monotonic() - began
             wait = (max(FIRST_FILE_SECONDS, FIRST_SHARE * took) if began - first < FIRST_SECONDS
