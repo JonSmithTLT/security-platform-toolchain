@@ -17,7 +17,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 IMAGE = "registry.internal/security-platform/spt-search:latest"
 # Name in the clients: port setting and default port.
-SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-search": ("SPT_SEARCH_PORT", 8803)}
+SERVERS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-ghidra": ("SPT_GHIDRA_PORT", 8802),
+           "spt-search": ("SPT_SEARCH_PORT", 8803)}
 TARGET = "/projects"
 # Folders the image needs. A projects folder under one of them is mounted at TARGET.
 SYSTEM = ("artifacts", "bin", "dev", "etc", "lib", "lib64", "opt", "proc", "run", "sbin", "sys", "tmp", "usr", "var")
@@ -54,6 +55,20 @@ def projects_folder(value):
     return folder
 
 
+def ghidra_folder(value):
+    """Return the folder with the settings of the Ghidra Server, as the reader takes them."""
+    folder = Path(value).expanduser().resolve()
+    missing = [name for name in ("server.json", "password") if not (folder / name).is_file()]
+    if missing:
+        raise Failure(f"{folder} has no {' and no '.join(missing)}. The guide docs/tasks/ghidra-server.md says what belongs there.")
+    linked = [name for name in ("server.json", "password", "ca.crt") if (folder / name).is_symlink()]
+    if linked:
+        raise Failure(f"{' and '.join(linked)} in {folder} must be a file and not a link.")
+    if any(character in str(folder) for character in "\n\r'"):
+        raise Failure("The path of the Ghidra settings cannot contain a quote or a line break.")
+    return folder
+
+
 def exports_folder(value):
     """The folder for finished Ghidra exports. The default one is made when it is missing, a mistyped one is not."""
     folder = Path(value or Path.home() / "spt-exports").expanduser().resolve()
@@ -86,6 +101,9 @@ def owner():
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
+    ghidra = ghidra_folder(args.ghidra) if args.ghidra else None
+    if ghidra and not args.ghidra_image:
+        raise Failure("Give the image of the Ghidra reader with --ghidra-image.")
     uid, gid = owner()
     exports = exports_folder(args.exports)
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
@@ -104,22 +122,30 @@ def configure(home, args):
         "SPT_TOKEN_ID": hashlib.sha256(token.encode()).hexdigest()[:16],
         "SPT_PROJECTS": folder, "SPT_PROJECTS_TARGET": target(folder), "SPT_UID": uid, "SPT_GID": gid,
         "SPT_MCP_IMAGE": args.image, "SPT_SOURCE_PORT": args.source_port,
-        "SPT_EXPORTS": exports, "SPT_SEARCH_PORT": args.search_port}
+        "SPT_EXPORTS": exports, "SPT_SEARCH_PORT": args.search_port,
+        "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
+        "SPT_GHIDRA_SETTINGS": ghidra or home, "COMPOSE_PROFILES": "ghidra" if ghidra else ""}
     # Single quotes: Compose takes the value as it is, without looking for variables.
     write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
     write(home / "compose.yml", compose)
 
 
-def start(home):
-    command = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml"), "up",
-               "--detach", "--wait", "--remove-orphans"]
+def start(home, ghidra=False):
+    compose = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml")]
+    command = [*compose, "up", "--detach", "--wait", "--remove-orphans"]
     # Compose prefers these variables to the settings file. COMPOSE_PROJECT_NAME would even make it remove the
     # containers of another project.
     env = {name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "SPT_"))}
+    if not ghidra:
+        # Compose leaves a server of an earlier setup running when it is no longer asked for.
+        old = [*compose, "--profile", "ghidra"]
+        if subprocess.run([*old, "ps", "--all", "--quiet", "ghidra"], env=env, capture_output=True, text=True).stdout:
+            subprocess.run([*old, "rm", "--stop", "--force", "ghidra"], env=env, capture_output=True)
+            print("spt-ghidra was removed, because --ghidra was not given. Its entries in Codex and Claude Code are still there.")
     if subprocess.run(command, env=env).returncode:
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
-                      "another person's servers, choose others with --source-port and --search-port. If a server "
-                      "ended at once, the image can be older than this checkout: build it again.")
+                      "another person's servers, choose others with --source-port, --search-port or --ghidra-port. If "
+                      "a server ended at once, the image can be older than this checkout: build it again.")
 
 
 def helper(home):
@@ -288,6 +314,10 @@ def main(argv=None):
     parser.add_argument("--image", default=IMAGE, help="default: %(default)s")
     parser.add_argument("--source-port", type=int, default=SERVERS["spt-source"][1], help="default: %(default)s")
     parser.add_argument("--search-port", type=int, default=SERVERS["spt-search"][1], help="default: %(default)s")
+    parser.add_argument("--ghidra", metavar="FOLDER", help="also run spt-ghidra, with the server.json, password and ca.crt "
+                        "of your Ghidra Server in this folder")
+    parser.add_argument("--ghidra-image", metavar="TAG", help="image of the Ghidra reader, for --ghidra")
+    parser.add_argument("--ghidra-port", type=int, default=SERVERS["spt-ghidra"][1], help="default: %(default)s")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="folder for the token and settings, default: %(default)s")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
@@ -295,12 +325,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     urls = {"spt-source": f"http://127.0.0.1:{args.source_port}/mcp",
             "spt-search": f"http://127.0.0.1:{args.search_port}/mcp"}
+    if args.ghidra:
+        urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
     home = args.home.expanduser().resolve()
     try:
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
         configure(home, args)
-        start(home)
+        start(home, bool(args.ghidra))
         print("Running, and started again by Docker when needed:")
         for name, url in urls.items():
             print(f"  {name}  {url}")
