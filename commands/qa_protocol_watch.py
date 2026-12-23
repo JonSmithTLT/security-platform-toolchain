@@ -553,6 +553,8 @@ class TargetWatch:
 
     def _count_silence(self) -> None:
         """Count a target that no longer answers. One that has ended is silent too, and the engine can say so late."""
+        if self._mute:
+            self._clear_answered_case()
         try:
             self._client.check_end(self._stopping)
             self._count_exit(0.0)
@@ -606,8 +608,9 @@ class TargetWatch:
     def _blame(self) -> None:
         """Find the case where the target got stuck, and count it against the values that this case changed."""
         assert self.hangs is not None
-        stuck = qa_protocol_hangs.stuck_case([(index, port) for index, _, port in self._silent],
-                                             qa_protocol_hangs.open_connections(self._port, PROC_NET))
+        cases = [(index, port) for index, _, port in self._silent]
+        own = set(qa_protocol_state.OWN_PORTS) - {port for _, port in cases}  # the kernel can give a port again
+        stuck = qa_protocol_hangs.stuck_case(cases, [port for port in qa_protocol_hangs.open_connections(self._port, PROC_NET) if port not in own])
         if stuck is not None:
             name = next(name for index, name, _ in self._silent if index == stuck)
             before = None

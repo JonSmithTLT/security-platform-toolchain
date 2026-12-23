@@ -483,6 +483,34 @@ def test_an_answered_case_is_a_suspect_unless_the_checks_went_silent_only_after_
     assert [before and before[0] for before in blamed] == [None if whole else 1]
 
 
+def test_connections_of_spt_do_not_count_for_a_stuck_case(tmp_path, monkeypatch, target):
+    job, seen = Checked(tmp_path, target, silence_seconds=30), []
+    own = list(qps.OWN_PORTS)[-3:]
+    assert len(own) == 3
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda *_args: [*own, 7, 8])
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda _silent, still_open: seen.append(still_open))
+    job.watch._silent = [(1, "a", own[0])]  # a case can have got the port of an old request
+    job.watch._blame()
+    assert seen == [[own[0], 7, 8]]
+
+
+def test_a_cleared_case_is_no_suspect_also_when_the_engine_does_not_answer(tmp_path, monkeypatch, target):
+    job, blamed = Checked(tmp_path, target, silence_seconds=30), []
+    monkeypatch.setattr(qpw.qa_protocol_hangs, "stuck_case", lambda silent, _open: silent[0][0])
+    monkeypatch.setattr(job.watch.hangs, "blame", lambda _case, _values, before: blamed.append(before))
+
+    def gone(_cancelled):
+        if job.watch._silent_cases >= qpw.SILENT_CASES:
+            raise qa_tools.QAToolError("TARGET_RUNNER_GONE", "gone")
+
+    monkeypatch.setattr(job.client, "check_end", gone)
+    job.fuzz()
+    with pytest.raises(qa_tools.QAToolError):
+        for _ in range(14):
+            job.fuzz(reply=b"", during=lambda: setattr(target, "answer", lambda _: None))
+    assert blamed == [None]
+
+
 def test_an_end_that_a_later_check_of_the_round_showed_keeps_its_cases(tmp_path, monkeypatch, target):
     job = Checked(tmp_path, target, FLAG, {**FLAG, "name": "other"})
     for _ in range(3):
