@@ -388,7 +388,10 @@ class Signals:
         self.close()
 
     def close(self) -> None:
-        """Watch no more, whatever the container does. A command that hangs would else stay until the job ends."""
+        """Watch no more, whatever the container does. A docker logs that hangs would else stay until the job ends.
+
+        A read of the log file that is going on ends within FILE_LIMIT.
+        """
         self._over.set()
         self._wake.set()
         with self._lock:

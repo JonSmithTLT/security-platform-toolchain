@@ -756,6 +756,14 @@ report()
     assert bench.report()["starts"] == 1
 
 
+def test_an_engine_that_fails_while_the_signals_are_read_leaves_no_follower(bench, monkeypatch):
+    def _away(self, signals, start, why):
+        raise qpt.EngineError("ENGINE_FAILED", "away")
+    monkeypatch.setattr(qpt.Runner, "_read_signals", _away)
+    # The bench fails the test when a thread is left.
+    assert bench.run('ask("reset", "first_start")\nask("stop", "session_ended")\nreport()\n') == 1
+
+
 def test_a_stop_before_the_fuzzer_runs_starts_nothing_more(bench, monkeypatch):
     start = qpt.Runner.start_holder
     monkeypatch.setattr(qpt.Runner, "start_holder", lambda self: (start(self), self.cancel(signal.SIGTERM, None)))

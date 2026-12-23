@@ -570,6 +570,12 @@ class Runner:
         signals, self.signals = self.signals, None
         if signals is None:
             return
+        try:
+            self._read_signals(signals, start, why)
+        finally:
+            signals.close()  # the engine can fail before their end was read
+
+    def _read_signals(self, signals: qa_protocol_signals.Signals, start: int, why: str) -> None:
         if self._look()["Running"]:
             # Its removal is a SIGKILL anyway. Now the stream of its output ends by itself, with the last line in it.
             if not self.stop_at:
