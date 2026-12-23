@@ -341,6 +341,8 @@ class Runner:
         self.artifacts = args.artifacts_dir.resolve()
         # Before the campaign's script can make a symlink there.
         self.beats = args.heartbeat_file and args.heartbeat_file.parent.resolve() / args.heartbeat_file.name
+        # Where the fuzzer can write, as the paths are now: later it can have put a link there.
+        self.shared = tuple(path.resolve() for path in (args.artifacts_dir, args.state_dir) if path is not None)
         self.private = self.artifacts.with_name(self.artifacts.name + ".target")
         self.dir = self.private / handshake.RUNNER_DIR
         self.token = secrets.token_hex(4)
@@ -701,8 +703,7 @@ class Runner:
             message += (f". Times that the target container ended by itself: {deaths}. No finding is reported here"
                         + ("; a job with --resume reports what this one found" if self.args.state_dir is not None else ""))
         beats = self.beats
-        shared = (self.artifacts, *([self.args.state_dir] if self.args.state_dir is not None else []))  # the fuzzer can write there
-        if beats is not None and any(path.is_symlink() for path in beats.parents if any(map(path.is_relative_to, shared))):
+        if beats is not None and any(path.is_symlink() for path in beats.parents if any(map(path.is_relative_to, self.shared))):
             beats = None  # as below: the link can lead anywhere. The file itself is checked where it is opened.
         qa_tools.HeartbeatWriter(beats, {
             "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
