@@ -35,7 +35,10 @@ log_info "  Target : ${YARA_TARGET}"
 RULES=()
 RULE_LIST="$(mktemp)"
 trap 'rm -f "${RULE_LIST}"' EXIT
-find "${YARA_RULES}" \( -name '*.yar' -o -name '*.yara' \) -type f -print0 2>> "${LOG_FILE}" \
+names=(\( -name '*.yar' -o -name '*.yara' \))
+[[ ! -f "${YARA_RULES}" ]] || names=()
+# -H: YARA_RULES itself can be a link.
+find -H "${YARA_RULES}" "${names[@]}" -type f -print0 2>> "${LOG_FILE}" \
     | sort -z > "${RULE_LIST}" || incomplete "Could not read all of ${YARA_RULES}"
 while IFS= read -r -d '' file; do
     RULES+=("r${#RULES[@]}:${file}")
@@ -53,7 +56,12 @@ else
     if grep -q '^error scanning ' "${LOG_FILE}"; then
         incomplete "yara could not scan every file"
     fi
-    find "${YARA_TARGET}" > /dev/null 2>> "${LOG_FILE}" || incomplete "Could not read all of ${YARA_TARGET}"
+    # yara follows links, so look behind them too. find also fails on a link loop, which yara handles.
+    closed="$(find -L "${YARA_TARGET}" -type d \( ! -readable -o ! -executable \) -printf 'cannot read folder %p\n' 2> /dev/null || true)"
+    if [[ -n "${closed}" ]]; then
+        printf '%s\n' "${closed}" >> "${LOG_FILE}"
+        incomplete "Could not read all of ${YARA_TARGET}"
+    fi
 fi
 cat "${LOG_FILE}" >&2
 

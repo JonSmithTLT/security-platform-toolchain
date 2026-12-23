@@ -90,11 +90,13 @@ def test_a_file_that_yara_cannot_open_fails_the_job(scan):
 
 
 @pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="root can read every folder")
-@pytest.mark.parametrize("name", ["rules", "target"])
-def test_a_folder_that_cannot_be_read_fails_the_job(scan, tmp_path, name):
+@pytest.mark.parametrize("name,mode", [("rules", 0), ("target", 0), ("target", 0o444), ("linked", 0)])
+def test_a_folder_that_cannot_be_read_fails_the_job(scan, tmp_path, name, mode):
     closed = tmp_path / name / "closed"
-    closed.mkdir()
-    closed.chmod(0)
+    closed.mkdir(parents=True)
+    if name == "linked":
+        (tmp_path / "target/link").symlink_to(tmp_path / name)
+    closed.chmod(mode)
     try:
         report, log = scan(a_yar="rule Match {}\n")
     finally:
@@ -103,8 +105,22 @@ def test_a_folder_that_cannot_be_read_fails_the_job(scan, tmp_path, name):
     assert "closed" in log.read_text(encoding="utf-8")
 
 
-def test_a_missing_rules_folder_fails_and_one_rule_file_works(scan, tmp_path):
+def test_links_in_the_target_do_not_fail_a_scan(scan, tmp_path):
+    (tmp_path / "target/loop").symlink_to(tmp_path / "target")
+    (tmp_path / "target/dangling").symlink_to(tmp_path / "absent")
+    report, _ = scan(a_yar="rule Match {}\n")
+    assert report["status"] == "success" and report["finding_count"] == 1
+
+
+@pytest.mark.parametrize("source", ["rules", "rules/a.yar", "rules/plain.txt"])
+def test_the_rules_path_can_be_a_link_or_one_file(scan, tmp_path, source):
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / source)
+    for path in (tmp_path / source, link):
+        report, _ = scan({"YARA_RULES": str(path)}, a_yar="rule Match {}\n", plain_txt="rule Match {}\n")
+        assert report["status"] == "success" and report["finding_count"] == 1
+
+
+def test_a_missing_rules_folder_fails(scan, tmp_path):
     report, _ = scan({"YARA_RULES": str(tmp_path / "absent")})
     assert report["status"] == "failure" and report["finding_count"] == 0
-    report, _ = scan({"YARA_RULES": str(tmp_path / "rules/a.yar")}, a_yar="rule Match {}\n")
-    assert report["status"] == "success" and report["finding_count"] == 1
