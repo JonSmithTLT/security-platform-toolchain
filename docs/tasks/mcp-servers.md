@@ -7,6 +7,7 @@ crash and after a reboot. Agents need no access to Docker.
 | Server | Address | What agents can do |
 |---|---|---|
 | `spt-source` | `http://127.0.0.1:8801/mcp` | Find exact text in your Git repositories, with commit, file and line |
+| `spt-search` | `http://127.0.0.1:8803/mcp` | [Search every program that you exported from Ghidra](program-search.md), with revision and address |
 
 To [trace a C field or function](source-trace.md), use
 [one pinned session](source-agent.md). This server does not have that tool yet.
@@ -27,19 +28,22 @@ it shows up by itself. Agents can read every committed file in all of them,
 old commits included, so choose a folder that holds only what they may see.
 A search reads commits. It never reads changes that you have not committed.
 
+The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
+become searchable by themselves. `--exports` names another folder.
+
 The setup:
 
 1. makes a token and keeps it with the settings in `~/.config/spt-mcp`, which
-   only you can read;
-2. starts the servers as your own user, with the projects folder read-only;
+   only you can read. The search index is there too, in `index`;
+2. starts the servers as your own user, with both folders read-only;
 3. adds the servers to Claude Code and Codex, if they are installed. Claude
    Code reads the token from its file. Codex keeps a copy in
    `~/.codex/config.toml`, which becomes readable by you alone. If you keep
    that file in a repository, such as your dotfiles, do not commit the token.
 
-Start a new Codex or Claude Code session and ask it to list the repositories.
+Start a new Codex or Claude Code session and ask it to list the repositories and the Ghidra programs.
 With `--no-clients` the setup leaves both clients alone. If a client already
-has an entry of your own named `spt-source`, the setup does not change it and
+has an entry of your own named `spt-source` or `spt-search`, the setup does not change it and
 says so. The servers and the other client are still set up, but the exit status
 is 1. What you add to the entries of the setup, such as a timeout, stays, unless
 Claude Code refuses it. Then the setup says so and writes the entry without
@@ -56,14 +60,19 @@ starts when you sign in.
 
 ## What agents see
 
+In `spt-source`:
+
 - `list_repositories` gives each repository with its branch and commit, and
   names the folders that it cannot search, with the reason.
 - `search_source` searches one repository. Without `commit` it reads the
   commit that is checked out at that moment. The
   [reader guide](source-search.md) explains the search modes and limits.
 
-Several agents can search at once. Two searches run together and the others
-wait their turn. A call that waits longer than 30 seconds gets `SEARCH_BUSY`,
+The three tools of `spt-search` have [their own guide](program-search.md).
+
+Several agents can search at once. Two source searches and four program
+searches run together, and the others wait their turn. A call that waits longer
+than 30 seconds gets `SEARCH_BUSY`,
 and the agent can send it again.
 
 When a server goes away in the middle of a call, that call fails. The next ones
@@ -78,14 +87,14 @@ Run these in the settings folder: `cd ~/.config/spt-mcp`.
 | To | Run |
 |---|---|
 | See whether the servers are healthy | `docker compose ps` |
-| Read the messages of a server | `docker compose logs source` |
+| Read the messages of a server | `docker compose logs source` or `search` |
 | Stop the servers until you start them again | `docker compose stop` |
 | Start them again | `docker compose up -d` |
 | Remove the containers | `docker compose down` |
 
 A server that you stop yourself stays stopped, also after a reboot.
 
-To use a new image, or to change the projects folder, the image or the port,
+To use a new image, or to change a folder, the image or a port,
 run `setup.py` again. Give every option that is not at its default. The token stays
 the same. `--new-token` replaces it, for example after it was shared by
 mistake.
@@ -97,8 +106,9 @@ mistake.
 | `401` or a failed connection in the client | Run `setup.py` again. It writes the current token into both clients. |
 | A repository is missing | Ask the agent for `list_repositories` and read `skipped`. Only folders directly in the projects folder count. |
 | A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
-| The server does not come back after a reboot | The projects folder must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
-| `permission denied` on a host with SELinux enforcing | Docker needs a label on the projects folder. See the [container access guide](linux-container-access.md). |
+| A Ghidra program is missing | Ask the agent for `collection_status`. It names exports that are unfinished, unreadable or failed. |
+| The server does not come back after a reboot | The projects folder and the exports folder must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
+| `permission denied` on a host with SELinux enforcing | Docker needs a label on the projects folder, the exports folder and `~/.config/spt-mcp/index`. See the [container access guide](linux-container-access.md). |
 
 ## Who can reach it
 
@@ -106,7 +116,7 @@ Each server listens on `127.0.0.1` only, so other machines cannot connect.
 Other users of the same machine can reach the address but not use it without
 the token. The token gives access to all servers in this setup. Treat it as a
 password, and give each person their own setup. The second person on one
-machine needs another port, such as `--source-port 8811`.
+machine needs other ports, such as `--source-port 8811 --search-port 8813`.
 
 ## Not checked yet
 

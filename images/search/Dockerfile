@@ -35,8 +35,9 @@ RUN --mount=type=bind,from=wheels,target=/run/wheels \
         --no-index --no-deps --only-binary=:all: --find-links=/run/wheels -r /usr/local/share/spt/search/core-python.lock; \
     python3 -I -m pip --isolated --disable-pip-version-check check
 
-COPY commands/mcp_http.py commands/source_git.py commands/source_http.py commands/source_mcp.py \
-     commands/source_search.py commands/source_c.py commands/source_index.py commands/source_trace.py \
+COPY commands/mcp_http.py commands/program_search.py commands/search_http.py commands/search_index.py \
+     commands/search_jobs.py commands/source_c.py commands/source_git.py commands/source_http.py \
+     commands/source_index.py commands/source_mcp.py commands/source_search.py commands/source_trace.py \
      /opt/spt/app/commands/
 RUN chmod -R u=rwX,go=rX /opt/spt/app /usr/local/share/spt/search
 

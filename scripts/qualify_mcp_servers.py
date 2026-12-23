@@ -24,7 +24,7 @@ import httpx  # noqa: E402
 from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
-from scripts import source_sample  # noqa: E402
+from scripts import export_sample, source_sample  # noqa: E402
 
 CLIENTS, CALLS = 6, 5
 
@@ -57,7 +57,17 @@ async def search(client, commit, query="meter_report"):
         ("src/decoy.c", 2), ("src/meter.c", 10)], body
 
 
-async def recovered(client, name, url, commit, before, limit):
+async def look_up(client):
+    """Ask spt-search for the function that the sample export holds, and open it."""
+    reply = (await client.call_tool("search", {"query": "readSensorValue"})).structuredContent
+    assert reply["status"] == "ok" and reply["result"]["hits"], reply
+    hit = reply["result"]["hits"][0]
+    assert (hit["name"], hit["address"]) == ("readSensorValue", "00101000"), hit
+    record = (await client.call_tool("get_evidence", {"evidence": hit["evidence"]})).structuredContent
+    assert record["result"]["record"]["entry"] == "00101000", record
+
+
+async def recovered(client, work, name, url, before, limit):
     """Wait for a new container start that answers, then use the client that was open the whole time."""
     begin = time.monotonic()
     health = url.removesuffix("/mcp") + "/healthz"
@@ -67,26 +77,26 @@ async def recovered(client, name, url, commit, before, limit):
                 now = await asyncio.to_thread(state, name)
                 if now["started"] != before["started"] and (await probe.get(health)).status_code == 200:
                     seconds = time.monotonic() - begin
-                    await search(client, commit)
+                    await work(client)
                     return f"answers again after {seconds:.1f} seconds, also to a client that stayed open"
             await asyncio.sleep(0.5)
     raise SystemExit(f"FAIL: no answer within {limit} seconds. Container: {state(name)}")
 
 
-async def check(name, url, token, commit, restart):
+async def check(name, url, token, work, restart):
     headers = {"Authorization": f"Bearer {token}"}
 
-    async def session(work):
+    async def session(step):
         async with streamablehttp_client(url, headers=headers) as (rx, tx, _), ClientSession(rx, tx) as client:
             await client.initialize()
-            return await work(client)
+            return await step(client)
 
     async def many(client):
-        await asyncio.gather(*[search(client, commit) for _ in range(CALLS)])
+        await asyncio.gather(*[work(client) for _ in range(CALLS)])
 
     begin = time.monotonic()
     await asyncio.gather(*[session(many) for _ in range(CLIENTS)])
-    print(f"PASS {CLIENTS} clients at once: {CLIENTS * CALLS} searches, none refused, "
+    print(f"PASS {CLIENTS} clients at once: {CLIENTS * CALLS} questions, none refused, "
           f"{time.monotonic() - begin:.1f} seconds")
 
     async def crash(client):
@@ -94,7 +104,7 @@ async def check(name, url, token, commit, restart):
         watcher, = children(before["pid"])
         server, = children(watcher)
         signal(server, "KILL")
-        print("PASS crash:", await recovered(client, name, url, commit, before, 60))
+        print("PASS crash:", await recovered(client, work, name, url, before, 60))
 
     async def hang(client):
         await asyncio.sleep(3)  # Let the watching process see one good answer after the last start.
@@ -102,12 +112,12 @@ async def check(name, url, token, commit, restart):
         watcher, = children(before["pid"])
         server, = children(watcher)
         signal(server, "STOP")
-        print("PASS hang:", await recovered(client, name, url, commit, before, 180))
+        print("PASS hang:", await recovered(client, work, name, url, before, 180))
 
     async def docker(client):
         before = await asyncio.to_thread(state, name)
         await asyncio.to_thread(subprocess.run, restart, check=True)
-        print("PASS Docker restart:", await recovered(client, name, url, commit, before, 120))
+        print("PASS Docker restart:", await recovered(client, work, name, url, before, 120))
 
     for step in (crash, hang, *[docker] * bool(restart)):
         await session(step)
@@ -124,21 +134,35 @@ def main():
     if os.getuid() == 0:
         raise SystemExit("Run as a normal user.")
     work = Path(tempfile.mkdtemp(prefix="spt-mcp-check-", dir=Path.home()))
-    home, projects = work / "settings", work / "projects"
+    home, projects, exports = work / "settings", work / "projects", work / "exports"
     compose = ["docker", "compose", "--project-directory", str(home)]
     try:
         projects.mkdir()
+        exports.mkdir()
         _, commit = source_sample.history(projects)
         (projects / "original").rename(projects / "meter")
         run(sys.executable, str(ROOT / "mcp-servers/setup.py"), "--projects", str(projects), "--image", args.image,
-            "--home", str(home), "--source-port", str(args.port), "--no-clients")
-        print("PASS setup: the server is up and healthy")
-        url = f"http://127.0.0.1:{args.port}/mcp"
-        name = run(*compose, "ps", "--quiet", "source")
-        ports = json.loads(run("docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", name))
-        assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
-        print("PASS address: published on 127.0.0.1 only")
-        asyncio.run(check(name, url, (home / "token").read_text().strip(), commit, args.restart_docker))
+            "--home", str(home), "--source-port", str(args.port), "--search-port", str(args.port + 2),
+            "--exports", str(exports), "--no-clients")
+        print("PASS setup: the servers are up and healthy")
+        token = (home / "token").read_text().strip()
+        # The export arrives while the server runs, as a new one will.
+        export_sample.export(exports / "station")
+        address = f"http://127.0.0.1:{args.port + 2}"
+        end = time.monotonic() + 60
+        while not httpx.post(address + "/v1/status", json={}, headers={"Authorization": f"Bearer {token}"},
+                             trust_env=False).json()["result"]["programs"]:
+            assert time.monotonic() < end, "the export was not indexed"
+            time.sleep(1)
+        print("PASS index: a new export is searchable without a command")
+        for service, port, ask in (("source", args.port, lambda client: search(client, commit)),
+                                     ("search", args.port + 2, look_up)):
+            print(f"{service}:")
+            name = run(*compose, "ps", "--quiet", service)
+            ports = json.loads(run("docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", name))
+            assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
+            print("PASS address: published on 127.0.0.1 only")
+            asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, args.restart_docker))
     except BaseException:
         subprocess.run([*compose, "logs", "--tail", "40"], check=False)
         raise
