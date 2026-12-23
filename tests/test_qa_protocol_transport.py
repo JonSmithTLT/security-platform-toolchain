@@ -566,6 +566,30 @@ def test_a_udp_target_that_ends_with_several_cases_unread_leaves_the_range(world
     assert end[:3] == ("silent", known, last)
 
 
+def test_what_a_udp_target_can_have_read_while_nobody_looked_is_not_called_unread(monkeypatch):
+    clock, waits = types.SimpleNamespace(monotonic=lambda: clock.now, now=100.0), types.SimpleNamespace(left=700)
+    monkeypatch.setattr(qpx, "time", clock)
+    monkeypatch.setattr(qpx, "udp_unread", lambda _port: waits.left)
+    for pause, unread in ((0.02, True), (2.0, False)):
+        reads, waits.left = qpx.UdpReads(9), 700
+        reads.sent((10, "m"))
+        clock.now += 0.5
+        reads.look()
+        clock.now += pause  # such as the time that a case waits for an answer
+        waits.left = None
+        assert not reads.look() and not reads.look() and reads.unread == unread
+
+
+def test_a_udp_target_that_ends_in_a_lead_message_leaves_its_case_as_the_last(world):
+    world.case()
+    last = world.case()
+    world.job.watch._follow()
+    world.job.watch._reads.read, world.job.watch._reads.caught_up = (last + 1, "kv:[kv.key:3]"), False
+    world.job.watch._count("target-died", 134)
+    end, = world.job.ends()
+    assert end[:3] == ("silent", last, last + 1)
+
+
 def test_what_a_udp_target_read_is_noted_before_each_message_of_a_case(world):
     world.case()
     seen, look = [], world.job.watch._reads.look
@@ -870,7 +894,8 @@ def test_the_first_reason_for_no_connection_is_shown_once(tcp, capsys):
 def test_a_state_check_whose_handshake_failed_is_known_as_a_connection_of_spt(tcp, monkeypatch):
     monkeypatch.setattr(qpx, "HANDSHAKE_SECONDS", 0.2)
     check, = qps.checked([{"name": "echo", "ask": [b"A"]}])
-    assert qps.exchange(check, check.ask, port_of(tcp), 0.2, transport=TLS) is None
+    # It took the connection, so it is silent as a TCP server that hangs is, and not gone.
+    assert qps.exchange(check, check.ask, port_of(tcp), 0.2, transport=TLS) == (b"",)
     conn, peer = tcp.accept()
     conn.close()
     assert peer[1] in qps.OWN_PORTS  # so it is not taken for that of a case
@@ -881,6 +906,14 @@ def test_a_udp_target_that_hangs_in_the_last_case_is_found_at_the_end(checked):
     stuck = checked.case(during=lambda: setattr(checked.keeper, "hung", True))
     checked.job.watch.finish(False)
     assert [end[:2] for end in checked.job.ends()] == [("silent", stuck)]
+
+
+def test_a_stop_does_not_wait_for_a_udp_target_to_read_each_message(udp):
+    check, = qps.checked([{"name": "quiet", "ask": [b"SET a"] * 8 + [b"GET a"]}])
+    began = time.monotonic()
+    known = (b"",) * 8 + (b"a",)
+    qps.exchange(check, check.ask, port_of(udp), 2, known, until=began + 0.3, transport=UDP)
+    assert time.monotonic() - began < 0.6
 
 
 def test_a_slow_handshake_is_waited_for_by_a_state_check(tcp, server_context):

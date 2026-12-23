@@ -681,6 +681,10 @@ class TargetWatch:
                 basis = "silent"
             if basis != "later":
                 end["first_case"] = first
+        if reads is not None and reads.read is not None and reads.read[0] > end["last_case"]:
+            # It read a message that only leads to the changed one of a later case, so that case can have ended it too.
+            basis, end["first_case"] = "silent", min(end["first_case"], end["last_case"])
+            end["last_case"], end["last_name"] = reads.read[0], reads.read[1][: tracker.NAME_CHARS]
         self._ended = "not_answering" if rule_id == qa_protocol_findings.NOT_ANSWERING_RULE else "target_died"
         self._idle_ends += not self._cases
         if self._ended == "not_answering" and self.hangs is not None:

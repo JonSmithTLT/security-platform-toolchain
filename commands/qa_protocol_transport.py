@@ -44,6 +44,8 @@ REFUSAL_SECONDS = 0.05
 REMOTE_REFUSAL_SECONDS = 0.5
 # What waits for less time than this can still be on its way: a target that crashes at once can read it unseen.
 UNREAD_SECONDS = 0.01
+# What waited when a port closed is known when somebody looked at most this long before.
+BLIND_SECONDS = 0.1
 # How long the target may take to read a case before the next one is sent. Else a target that is slower than the campaign
 # would lose messages, because the kernel drops what does not fit.
 READ_SECONDS = 0.5
@@ -130,6 +132,10 @@ class _TlsSocket(ssl.SSLSocket):
             return b""
 
 
+class HandshakeTimeoutError(TimeoutError):
+    """The target took the connection and then did not finish the TLS handshake in time."""
+
+
 def _tls_context() -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.sslsocket_class = _TlsSocket
@@ -175,6 +181,8 @@ class Transport(NamedTuple):
         try:
             # On an error it closes the socket itself.
             return _tls_context().wrap_socket(sock, server_hostname=self.server_name or None, suppress_ragged_eofs=False)
+        except TimeoutError as exc:
+            raise HandshakeTimeoutError(str(exc)) from exc
         except ValueError as exc:  # a name that is none
             sock.close()
             raise OSError(f"the TLS connection cannot be made: {exc}") from exc
@@ -279,6 +287,8 @@ class UdpReads:
         self.left = 0
         # When something began to wait, and when that was seen last.
         self._waits_since = self._looked = 0.0
+        # How long nobody had looked when the port was seen to be closed.
+        self._blind = 0.0
         self._asked: Case | None = None
         # Since when nothing was read although something waits, and how many cases were sent since then.
         self._since, self._cases = 0.0, 0
@@ -294,6 +304,8 @@ class UdpReads:
     def look(self) -> bool:
         """Note what waits now. False when the port is closed: what waited is then what it was when last looked at."""
         left = udp_unread(self._port)
+        if left is None and not self._blind:
+            self._blind = time.monotonic() - self._looked
         self._note(left)
         return left is not None
 
@@ -301,7 +313,7 @@ class UdpReads:
         """arrived: the last message has had the time to get into the socket, so when nothing waits it was read."""
         if left is None:
             return
-        self._looked = time.monotonic()
+        self._looked, self._blind = time.monotonic(), 0.0
         if left < self.left:
             self._since, self._cases, self.exact, self.any, self.at = 0.0, 0, False, True, self._looked
         if not left and arrived and self._last is not None and (self.read != self._last or not self.exact):
@@ -325,8 +337,9 @@ class UdpReads:
 
     @property
     def unread(self) -> bool:
-        """The target did not take the last messages, although it had the time. Also true once its port is closed."""
-        return self.left > 0 and self._looked - self._waits_since >= UNREAD_SECONDS
+        """The target did not take the last messages, although it had the time. Also true once its port is closed, unless it can
+        have read them since the last look."""
+        return self.left > 0 and self._blind < BLIND_SECONDS and self._looked - self._waits_since >= UNREAD_SECONDS
 
     @property
     def stuck(self) -> bool:

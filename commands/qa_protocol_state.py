@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 
 import qa_tools
 from qa_protocol_record import OPEN, PROBE, SEND, open_regular
-from qa_protocol_transport import CONNECTION_CLASSES, TCP, Transport, hang_up, refused, wait_until_read
+from qa_protocol_transport import CONNECTION_CLASSES, READ_SECONDS, TCP, HandshakeTimeoutError, Transport, hang_up, refused, wait_until_read
 
 HOST = "127.0.0.1"
 # What a job keeps of its checks, next to the boofuzz database: the messages, and each answer that was another one.
@@ -206,7 +206,7 @@ class _Line:
 
     def send(self, message: bytes) -> None:
         if self._udp:
-            wait_until_read(self._port)  # else it could be lost behind the cases
+            wait_until_read(self._port, self._left(READ_SECONDS))  # else it could be lost behind the cases
         began = time.monotonic_ns()
         if self._store is not None:
             self._store.before(SEND, self._conn, message)
@@ -264,9 +264,13 @@ def exchange(check: Check, messages: tuple[bytes, ...], port: int, seconds: floa
             store.traffic = PROBE
         try:
             line = _Line(port, seconds, store, until, transport)
+        except HandshakeTimeoutError:  # it took the connection, as a TCP server that hangs does
+            return (b"",) * len(messages)
         except OSError:
             return None
         for number, message in enumerate(messages):
+            if time.monotonic() >= until:
+                break
             try:
                 line.send(message)
             except OSError:
