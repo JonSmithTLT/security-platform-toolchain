@@ -469,6 +469,26 @@ def _recipes():
             for name in ("images/c-cpp-analysis/Dockerfile.rocky8", "examples/native-project-image/Dockerfile")}
 
 
+def test_commands_inside_the_rocky8_images_name_the_installed_python():
+    root = SCHEMAS.parent
+    text = {name: (root / name).read_text(encoding="utf-8") for name in (
+        "images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8",
+        # These start Python only inside native-rocky8, or in an image built on it.
+        "examples/native-project-image/Dockerfile", "examples/sample-multimodule-project/docker/new/Dockerfile",
+        "scripts/qualify_native_build.py", "commands/trace_bench.py", "docs/tasks/source-census.md",
+        "docs/tasks/offline-image-maintenance.md", "docs/tasks/native-build.md")}
+    # In the build guide, a command that starts a script of the checkout runs on the host.
+    text["docs/tasks/native-build.md"] = re.sub(r"(?m)^python3\.\d+ scripts/", "", text["docs/tasks/native-build.md"])
+    python = re.search(r'\nENTRYPOINT \["/usr/bin/(python3\.\d+)"', text["images/c-cpp-analysis/Dockerfile.rocky8"])[1]
+    for name in ("images/c-cpp-analysis/Dockerfile.rocky8", "images/fuzzing/Dockerfile.rocky8"):
+        assert f"\n        {python} \\\n" in text[name], f"{name} does not install {python}"
+    for name, content in text.items():
+        assert set(re.findall(r"python3\.\d+", content)) == {python}, name
+    version = python.removeprefix("python")
+    assert f"Python {version} in the image has no `pip` module" in text["docs/tasks/native-build.md"]
+    assert f"must suit CPython {version} on Linux" in text["docs/tasks/offline-image-maintenance.md"]
+
+
 def test_rocky8_recipes_read_only_the_site_repositories_when_given():
     for name, recipe in _recipes().items():
         # A syntax line makes BuildKit fetch a frontend image, which an offline builder cannot.
@@ -503,7 +523,7 @@ def _runs(recipe):
 def _choice(run):
     """The shell lines of a RUN that choose the options, followed by a line that prints them."""
     start = run.index("set -- --enablerepo=powertools") if "set -- --enablerepo" in run else run.index("found=")
-    body = run[start:].split("\n    && dnf ")[0].split("\n    && python3.11 ")[0].removesuffix(" \\")
+    body = run[start:].split("\n    && dnf ")[0].split("\n    && python3.12 ")[0].removesuffix(" \\")
     return body.replace("\\\n", "") + ' && printf "%s\\n" "$@"'
 
 

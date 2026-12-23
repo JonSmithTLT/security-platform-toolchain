@@ -3,9 +3,10 @@
 This guide lists what changes for users of v0.1.2 on `main` so far:
 scanner exit codes, TruffleHog's removal from `secrets`, eight images
 replaced by file jobs, GitNexus's removal with no replacement, Python 3.12
-in the wheelhouse and `python-runtime` images, and the Ghidra reader's
-changed results. A file job is a command that runs on ordinary files with
-CPython 3.11 and the reporting wheels. It needs no container.
+in the wheelhouse, `python-runtime` and Rocky 8 build images, and the
+Ghidra reader's changed results. A file job is a command that runs on
+ordinary files with CPython 3.11 and the reporting wheels. It needs no
+container.
 
 The guide grows as more changes land on `main`.
 
@@ -269,14 +270,20 @@ the `report-directory` file job is revision 3.
 
 ## Python 3.12
 
+**Later rows go here.** Add a row, or a section, when another
+part of `main` moves to Python 3.12, and not before.
+
+The file jobs, the wheel components and the
+[offline Python parent](docs/tasks/offline-python-runtime.md) still use
+CPython 3.11. Host commands in the guides still use `python3.11`.
+
+### Wheelhouse and `python-runtime`
+
 | Subject | v0.1.2 | 1.0 |
 |---|---|---|
 | Wheelhouse image | `spt-python-wheelhouse-py311`, CPython 3.11 wheels under `/wheelhouse/py311` | `spt-python-wheelhouse-py312`, CPython 3.12 wheels under `/wheelhouse/py312`. Wheels tagged `cp311-cp311` do not install on 3.12, and wheels tagged `cp312` do not install on 3.11 |
 | `python-runtime` image | CPython 3.11 | CPython 3.12 |
 | `orjson` in the wheelhouse | In `api-future-fastapi`. Later builds from `main` also had it in `large-artifact-compression` and `security-parsers` | Removed until a release without open advisories exists. Use `pydantic_core.to_json` and `from_json`, which `api-future-fastapi` and `core-python` hold. If you still need `orjson`, install `orjson<3.12` from your own index, because 3.12 and 3.13 add a second heap overflow |
-
-**Later rows go here.** Add a row when another part of `main` moves to
-Python 3.12, and not before.
 
 - **Change the names in your scripts.** The Make target is
   `python-wheelhouse-py312`. The locks in the image are under
@@ -289,9 +296,35 @@ Python 3.12, and not before.
   `symbolic`. Python 3.12 has no `distutils` module, and `python-runtime`
   no longer has `setuptools` or `wheel`.
 
-The file jobs, the wheel components and the
-[offline Python parent](docs/tasks/offline-python-runtime.md) still use
-CPython 3.11.
+### `native-rocky8` and `qa-native`
+
+v0.1.2 had no Rocky 8 images. For them, "Before" is an earlier build from
+`main`.
+
+| Subject | Before | 1.0 |
+|---|---|---|
+| Project images built on `native-rocky8` | Call `python3.11` | Call `python3.12` |
+| Type of `.md` and `.markdown` files in the `manifest.json` that `qa-native` writes | `application/octet-stream` | `text/markdown` |
+| Type of `.rst` files in that `manifest.json` | `application/octet-stream` | `text/x-rst` |
+| Type of `.js` and `.mjs` files in that `manifest.json` | `application/javascript` | `text/javascript` |
+
+`native-rocky8` and `qa-native` no longer contain `python3.11`. In a
+[project image](docs/tasks/native-build.md#make-a-project-image), and in
+scripts that run inside one of these images:
+
+- **Change the command name.** The image build stops with
+  `python3.11: command not found` if a `RUN` line still calls it. Build
+  mode ends with exit 127 when it cannot find its command. A shell script
+  without `set -e` prints `python3.11: command not found` and goes on, so
+  it can still end with exit 0.
+- **Create tool environments again** with `python3.12 -m venv`. Get
+  compiled wheels for CPython 3.12: a `cp311-cp311` wheel does not
+  install.
+- **Name `setuptools` if a tool needs it.** An environment made with
+  `python3.12 -m venv` has only `pip`. Python 3.12 also has no
+  `distutils` module.
+- **To stay on 3.11 for now,** install the `python3.11` package with `dnf`
+  in your project image, in each stage that uses it.
 
 ## Ghidra reader results
 
