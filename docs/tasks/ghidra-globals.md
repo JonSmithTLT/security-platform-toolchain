@@ -17,7 +17,9 @@ explain `answer`, `unknown` and `more`. Open the program first with
 
 **Fields need types.** Without debug data, or types that somebody applied
 in Ghidra, there are no field names. `field_accesses` and `read_data` then
-take an address.
+take an address. For memory behind a pointer that a global holds, such as
+`g_state` of a program without types, see
+[below](#a-field-behind-a-pointer-without-types).
 
 ## Try them on the sample
 
@@ -116,6 +118,33 @@ in Ghidra, save and open the new revision. The tool reads x86-64 programs
 only, at most 400 functions for one question, and follows at most 32
 different addresses into one function. `unknown` has `match_limit` if it
 reached one of these limits.
+
+### A field behind a pointer without types
+
+A stripped program often keeps its state in memory from `malloc`, with one
+global that points to it. Ask for an offset behind that global. A name or
+an address both work, and `length` is the size of the field in bytes:
+
+```json
+{"program_id": "HANDLE", "field": "g_state->0x390", "length": 4}
+{"program_id": "HANDLE", "field": "0x161c48->0x10->0x8"}
+```
+
+The offset counts bytes. Ghidra's C often shows another number, because it
+counts elements: `*(int *)(g_state + 0x390)` and `piVar1[0xe4]` are the
+same place if `piVar1` is an `int *`.
+
+If you do not know the offset, ask for the accesses of the pointer. Those
+behind it have a path such as `g_state->0x18`.
+
+- `possible` means that the pointer or the offset is not certain on every
+  way through the function.
+- Loops over memory and library functions such as `memset` can start
+  before the field and reach it. They are not rows. `unknown` counts them,
+  with `not_read`.
+- A very long function can be too much for the decompiler. `unknown` then
+  has its address. Read its instructions with `read_function` and
+  `"sections":["disassembly"]`.
 
 ## Find globals and fields
 

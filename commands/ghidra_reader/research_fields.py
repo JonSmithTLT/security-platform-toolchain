@@ -46,6 +46,8 @@ _WIDEST = 64
 # How far the start of a struct without a type can be from its field.
 _NEAR = 4096
 _ADDRESS = re.compile("0x[0-9a-fA-F]{1,16}")
+# A place behind a saved pointer, such as g_state->0x390 or 0x161c48->0x10->0x8.
+_BEHIND = re.compile("(.+?)((?:->0x[0-9a-fA-F]{1,8})+)")
 
 
 # What some functions of the C library do with the pointers that they get, by the number of the argument.
@@ -520,6 +522,104 @@ async def _register_of(call, handle, callee, argument):
     return argument if not facts["parameters"] and argument < 6 else None
 
 
+def _way(base, given):
+    """Return the saved pointers that lead to a base, as places: in the program, then in each struct. Or None.
+
+    `given` has the way and the offset that a caller passed, by the number of the register. The result also says how
+    far the base is behind the last pointer, if an index was added, and if it is certain.
+    """
+    if base[0] == "register":
+        return given.get(base[1])
+    if base[0] != "loaded" or type(base[1]) is not tuple or base[1][1] is None:
+        return None
+    inner, offset = base[1]
+    if inner == ("global",):
+        return (offset,), 0, False, True
+    way = _way(inner, given)
+    return way and not way[2] and ((*way[0], way[1] + offset), 0, False, way[3]) or None
+
+
+async def _behind_rows(call, handle, way, offset, size, text, rows):
+    """Look for uses of the bytes at an offset behind saved pointers. No type is needed for it."""
+    label, functions = await call.program(handle), await call.functions(handle)
+    waiting = deque((entry, ()) for entry in sorted(await _around(call, handle, way[0], 8, lambda *_: True)))
+    done, looked, joins, before = set(), set(), Counter(), 0
+    while waiting:
+        entry, passed = waiting.popleft()
+        if (entry, passed) in done or entry not in functions.entries:
+            continue
+        if entry not in looked and len(looked) == FUNCTIONS:
+            call.miss("functions", "match_limit", subject=f"more than {FUNCTIONS} functions", program=label)
+            break
+        done.add((entry, passed))
+        looked.add(entry)
+        code = await _code(call, handle, entry)
+        if code is None:
+            if call.unfinished:
+                break
+            continue
+        given = dict(passed)
+        method = "join" if passed else "global-alias"
+        for one in code.accesses:
+            place = one.offset is not None and _way(one.base, given)
+            if not place or place[0] != way or passed and one.base[0] != "register" and not _from_register(one.base):
+                continue
+            at, varying = place[1] + one.offset, one.varying or place[2]
+            if varying and at <= offset - one.width:
+                before += 1
+            elif at < offset + size and offset < at + one.width:
+                rows.add(entry, text, method, one.base, one.site, one.kind,
+                         **({} if one.certain and place[3] and not varying else {"possible": True}),
+                         **({"wide": True} if one.width > size else {}))
+        for one in code.addresses:
+            place = one.offset is not None and _way(one.base, given)
+            if not place or place[0] != way[:len(place[0])] or passed and one.base[0] != "register" and not _from_register(
+                    one.base):
+                continue
+            at, varying, callee = place[1] + one.offset, one.varying or place[2], functions.entries.get(one.callee)
+            kind = _handed(one, callee)
+            if place[0] == way and at < offset and kind in ("read", "write"):
+                before += 1
+            elif place[0] == way and at == offset and (offset or kind in ("read", "write")):
+                rows.add(entry, text, method, one.base, one.site, kind, **({} if one.certain and place[3] and not varying else {"possible": True}),
+                         **({"passed_to": callee["name"] if callee else "(indirect)"} if one.use == "passed" else {}))
+            if one.use != "passed" or callee is None or callee["is_thunk"] or place[0] == way and at > offset:
+                continue
+            register = await _register_of(call, handle, callee, one.argument)
+            if register is None:
+                continue
+            if joins[_entry(callee)] == JOINS:
+                call.miss("accesses", "match_limit", subject=f"more than {JOINS} addresses passed to {callee['name']}",
+                          program=label)
+                continue
+            joins[_entry(callee)] += 1
+            waiting.append((_entry(callee), ((register, (place[0], at, varying, place[3] and one.certain)),)))
+    rows.settle()
+    if before:
+        # Such as a loop, or a memset whose length is not looked at.
+        call.miss("accesses", "not_read", program=label,
+                  subject=f"{before} loops and library calls start before this offset and can go over it")
+    return len(looked)
+
+
+def _from_register(base):
+    while base[0] == "loaded" and type(base[1]) is tuple:
+        base = base[1][0]
+    return base[0] == "register"
+
+
+async def _pointer(call, handle, text):
+    """Return the address and the name of a saved pointer, given by its address or by its path. Or None."""
+    if _ADDRESS.fullmatch(text):
+        blocks, address = await call.blocks(handle), int(text, 16)
+        if blocks is not None and not blocks.loaded_at(address):
+            call.miss("field", "outside_program", address=f"0x{address:x}", program=await call.program(handle))
+            return None
+        return address
+    found = await _find_path(call, handle, text)
+    return found and found.address
+
+
 async def _function_rows(call, handle, entry, rows):
     """List every field that one function touches, by the path from a global or from a type."""
     code = await _code(call, handle, entry)
@@ -555,6 +655,14 @@ async def _function_rows(call, handle, entry, rows):
             # Ghidra has no data there, so nobody gave it a name or a type.
             rows.add(entry, f"0x{one.offset:x}", "direct", one.base, one.site, one.kind,
                      **({} if one.certain else {"possible": True}))
+        elif not named and one.offset is not None and (place := _way(one.base, {})):
+            # The memory behind a saved pointer that has no type. This is how to ask for it.
+            data = await _data(call, handle)
+            item = data and _item_at(data, place[0][0])
+            start = item["label"] if item and _entry(item) == place[0][0] else f"0x{place[0][0]:x}"
+            path = "->".join([start, *(f"0x{at:x}" if at >= 0 else f"-0x{-at:x}" for at in (*place[0][1:], one.offset))])
+            rows.add(entry, path, "global-alias" if len(place[0]) == 1 else "alias", one.base, one.site, one.kind,
+                     **({} if one.certain and not one.varying else {"possible": True}))
         elif not named:
             unnamed += 1
     for one in code.addresses:
@@ -628,7 +736,8 @@ async def _field_accesses(call, *, program_id, field=None, function=None, length
     require((field is None) != (function is None), "INVALID_ARGUMENT")
     label, rows, about, candidates = await call.program(program_id), _Rows(), {"program": await call.program(program_id)}, []
     ground, functions = await _ground(call, program_id), await call.functions(program_id)
-    require(length is None or field is not None and _ADDRESS.fullmatch(field), "INVALID_ARGUMENT")
+    behind = field and _BEHIND.fullmatch(field)
+    require(length is None or field is not None and (behind or _ADDRESS.fullmatch(field)), "INVALID_ARGUMENT")
     if ground is not None and not ground[0]["language"].startswith("x86:LE:64"):
         call.miss("accesses", "not_searched", subject="only x86-64 programs", program=label)
     elif ground is not None and functions is not None and function is not None:
@@ -638,6 +747,16 @@ async def _field_accesses(call, *, program_id, field=None, function=None, length
         else:
             about["functions"] = 1
             await _function_rows(call, program_id, _entry(item), rows)
+    elif ground is not None and functions is not None and behind:
+        before, start = len(call.unknown), await _pointer(call, program_id, behind[1])
+        if start is None:
+            about.update({"not_found": [behind[1]]} if len(call.unknown) == before else {})
+        else:
+            hops, size = [int(one, 16) for one in behind[2].split("->")[1:]], length or 1
+            about.update(path=field, size=size, address=f"{start:08x}")
+            about["functions"] = await _behind_rows(call, program_id, (start, *hops[:-1]), hops[-1], size, field, rows)
+            # Such as a pointer that a function returns, or that is kept in another struct.
+            call.miss("accesses", "pointer_accesses_not_complete", program=label)
     elif ground is not None and functions is not None:
         before = len(call.unknown)
         if _ADDRESS.fullmatch(field):
@@ -685,11 +804,12 @@ TOOLS = {
     "field_accesses": Tool(
         "Who reads and writes one field of a global struct, also through pointers and in helpers that get its address. "
         "With function in place of field: every field that this function touches. possible: the pointer can also point "
-        "to the other places in could_be. The list can miss accesses through untyped pointers.",
+        "to the other places in could_be. For memory behind a saved pointer without a type, give the byte offset: "
+        "g_state->0x390. The list can miss accesses through untyped pointers.",
         "field_access", {
             "program_id": HANDLE, "field": _text(
-                "Path from find_field, such as g_cfg.net.peers[].port or a_type.port, or an address"),
-            "length": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Bytes, if field is an address"},
+                "Path from find_field, such as g_cfg.net.peers[].port or a_type.port, an address, or 0x161c48->0x390"),
+            "length": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Bytes, if field is an address or an offset"},
             "function": _text(_ONE), "kind": {"enum": ["all", "read", "write"], "default": "all"}, "cursor": CURSOR},
         ("field", "function", "length", "kind", "cursor"),
         row(["function", "path", "kind", "method", "sites"], function=_TEXT, function_id=_TEXT, path=_TEXT,

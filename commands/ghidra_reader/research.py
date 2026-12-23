@@ -104,6 +104,24 @@ def validate(name, arguments):
                 "INVALID_ARGUMENT")
 
 
+def wrong(name, arguments):
+    """Say what is wrong with a refused call: the first bad `argument`, or all `arguments` that the tool takes.
+
+    A name that the tool does not have comes from the caller, so it is not repeated.
+    """
+    schema = input_schema(name)
+    known = schema["properties"]
+    if set(arguments) - set(known) or set(schema.get("required", ())) - set(arguments):
+        return {"arguments": list(known)}
+    for key, value in arguments.items():
+        alone = {**schema, "properties": {key: known[key]}, "required": []}
+        texts = [text for text in (value if type(value) is list else [value]) if type(text) is str]
+        if not _Validator(alone).is_valid({key: value}) or any(
+                not text.strip() or min(text) < " " for text in texts):
+            return {"argument": key}
+    return {}
+
+
 def output_schema():
     """Return the one small schema advertised for every tool. Each strict reply satisfies it.
 
@@ -130,7 +148,9 @@ def strict_schema(name, local=False):
     schema = _object(schema={"const": "spt.tool-result/2"}, tool={"const": name}, kind={"const": tool.kind},
                      status={"enum": ["ok", "error"]}, source={"anyOf": [_NULL, source]},
                      records={"type": "array", "items": record, "maxItems": 1}, page=_NULL,
-                     error={"anyOf": [_NULL, _ERROR]})
+                     error={"anyOf": [_NULL, {**_ERROR, "properties": {
+                         **_ERROR["properties"], "argument": {"enum": sorted(TOOLS[name].inputs)},
+                         "arguments": {"type": "array", "items": _TEXT, "minItems": 1}}}]})
     schema["$schema"] = "http://json-schema.org/draft-07/schema#"
     schema["oneOf"] = [
         {"properties": {"status": {"const": "ok"}, "records": {"minItems": 1}, "error": _NULL}},
@@ -659,8 +679,8 @@ def response(name, call, query, *, rows, searched, more=None, **lists):
     return _checked(name, status="ok", source=source, records=[record], error=None, local=call.place.local)
 
 
-def failure(name, *, error, reason=None, session=None):
-    detail = {"code": error, "reason": reason, "session": session}
+def failure(name, *, error, reason=None, session=None, **about):
+    detail = {"code": error, "reason": reason, "session": session, **about}
     return _checked(name, status="error", source=None, records=[],
                     error={key: value for key, value in detail.items() if value is not None})
 

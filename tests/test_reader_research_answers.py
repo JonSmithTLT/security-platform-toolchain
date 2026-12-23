@@ -7,6 +7,7 @@ import pytest
 
 from commands.ghidra_reader import research_data, research_fields, research_routes
 from commands.ghidra_reader.wire import ProtocolError
+from test_reader_research import refused
 from test_reader_research_data import Typed, gaps, pair, session
 from test_reader_research_find import block, code, function
 from test_reader_research_read import app as calling
@@ -147,6 +148,45 @@ def test_a_helper_without_types_is_followed_from_an_address_below(monkeypatch):
         assert seen(record, "function", "kind", "method") == {("other", "write", "join")}
         # The code at 0x3000 is in no function.
         assert ("functions", "no_function_at_address") in gaps(record)
+    session(monkeypatch, work, app=app)
+
+
+def test_the_memory_behind_a_pointer_without_a_type_is_asked_for_by_its_offset(monkeypatch):
+    app = pair([("g_state", 8, "undefined8")], pointers=[(0x2000, 0x5000, "READ")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name in ((0x2000, "touch"), (0x2100, "other")):
+        about(app, start, name, f"undefined {name}(void)")
+    # g_state->0x18 = 7; other(g_state + 0x10)
+    body(app, "00002000 uniq:200:8 = INT_ADD ram:5000:8 const:18:8", "00002000 STORE const:1:8 uniq:200:8 const:7:4",
+         "00002004 uniq:300:8 = INT_ADD ram:5000:8 const:10:8", "00002004 CALL ram:2100:8 uniq:300:8",
+         # g_state->0x30->0x4 = 7
+         "00002006 uniq:400:8 = INT_ADD ram:5000:8 const:30:8", "00002006 uniq:500:8 = LOAD const:1:8 uniq:400:8",
+         "00002006 uniq:600:8 = INT_ADD uniq:500:8 const:4:8", "00002006 STORE const:1:8 uniq:600:8 const:7:4")
+    # other(p): p->0x8 = 7
+    body(app, "00002100 uniq:100:8 = INT_ADD reg:38:8 const:8:8", "00002100 STORE const:1:8 uniq:100:8 const:7:4", start=0x2100)
+
+    async def work(go, lab):
+        for field in ("0x5000->0x18", "g_state->0x18"):
+            record = await go("field_accesses", field=field, length=4)
+            assert seen(record, "function", "path", "kind", "method", "possible") == {
+                ("touch", field, "write", "global-alias", None), ("other", field, "write", "join", None)}
+            # A pointer that is kept elsewhere is not followed.
+            assert ("accesses", "pointer_accesses_not_complete") in gaps(record)
+        assert seen(await go("field_accesses", field="g_state->0x30->0x4"), "function", "kind") == {("touch", "write")}
+        assert (await go("field_accesses", field="g_state->0x20"))["rows"] == []
+        assert ("field", "outside_program") in gaps(await go("field_accesses", field="0x99999->0x20"))
+        # The answer for a function says how to ask for the others.
+        assert seen(await go("field_accesses", function="touch"), "path", "kind") >= {
+            ("g_state->0x18", "write"), ("g_state->0x30", "read"), ("g_state->0x30->0x4", "write")}
+    session(monkeypatch, work, app=app)
+
+
+def test_all_of_the_raw_bytes_that_were_asked_for_are_shown(monkeypatch):
+    app = pair([("g_node", 16, "node")], memory={0x5000: bytes(range(200))})
+
+    async def work(go, lab):
+        [shown] = (await go("read_data", target="0x5000", length=200))["rows"]
+        assert shown["value"] == bytes(range(200)).hex() and "length" not in shown
     session(monkeypatch, work, app=app)
 
 
@@ -398,7 +438,7 @@ def test_an_address_outside_the_program_keeps_the_session(monkeypatch):
     async def work(go, lab):
         for asked in ({"target": "0xfffffffffffffff8", "length": 16}, {"target": "0xffffffffffffffff", "length": 1 << 20}):
             result = await go.reader.dispatch("references", {"program_id": go.first, **asked})
-            assert result["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+            assert refused(result)
         for tool, arguments in (("references", {"target": "0x0"}), ("read_data", {"target": "0xffffffffffffffff", "length": 99}),
                                 ("field_accesses", {"field": "0xffffffffffffffff", "length": 99})):
             record = await go(tool, **arguments)
@@ -610,7 +650,7 @@ def test_an_odd_place_of_a_saved_number(monkeypatch):
         assert short["rows"] == [] and any("packed" in gap.get("subject", "") for gap in short["unknown"])
         assert any("1 byte" in gap.get("subject", "") for gap in short["unknown"])
         large = await go.reader.dispatch("find_number", {"program_id": go.first, "value": "18446744073709551625"})
-        assert large["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+        assert refused(large)
     session(monkeypatch, work, app=app)
 
 

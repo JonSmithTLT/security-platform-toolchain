@@ -20,7 +20,7 @@ from commands.ghidra_reader import config, research, research_routes, responses,
 from commands.ghidra_reader.config import ReaderError
 from commands.ghidra_reader.session import Reader
 from test_reader_layout import Catalog, request
-from test_reader_research import SAMPLE, TEXT, WITHHELD, Lab, ask, running, sample  # noqa: F401
+from test_reader_research import SAMPLE, TEXT, WITHHELD, Lab, ask, refused, running, sample  # noqa: F401
 from test_reader_session import ALIAS, FIRST, SECOND, page, selector
 from test_reader_transport import settings
 
@@ -965,7 +965,7 @@ def test_an_id_of_another_kind_is_refused(text, bench, sample):  # noqa: F811
     async def work(reader, lab):
         handle = await opened(reader, lab)
         resolving(sample)
-        assert (await ask(reader, [handle], text))["error"] == {"code": "INVALID_ARGUMENT", "session": "open"}
+        assert refused(await ask(reader, [handle], text))
         assert (await ask(reader, [handle], "main"))["records"][0]["answer"] == "found"
     running(work, bench)
 

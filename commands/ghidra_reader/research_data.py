@@ -916,8 +916,13 @@ async def _read_data(call, *, program_id, target, length=None, cursor=None):
                     at, path = sum(index * step for index, (step, _) in zip(indexes, open_)), field.path
                     for index in indexes:
                         path = path.replace("[]", f"[{index}]", 1)
+                    before = len(rows)
                     await _values(call, program_id, field._replace(path=path, offset=at), 0, saved or b"",
                                   ground[0]["endian"], rows)
+                    if length is not None and match and saved and len(rows) == before + 1 and "length" in rows[before]:
+                        # These bytes were asked for, so show all of them.
+                        del rows[before]["length"]
+                        rows[before]["value"] = saved.hex()
                 if saved:
                     if len(rows) >= VALUES:
                         call.miss("data", "match_limit", subject=f"more than {VALUES} values", program=label)
