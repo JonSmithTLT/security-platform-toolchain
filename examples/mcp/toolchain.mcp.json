@@ -5,7 +5,8 @@
     {
       "id": "spt-secrets",
       "description": "Scan source code and its git history for hardcoded secrets with Gitleaks. Values are redacted. Exit code 0 is clean, 10 secrets found, 20 did not scan.",
-      "image": "${REGISTRY}/spt-secrets:${TAG}",
+      "image": "${REGISTRY}/spt-scanners:${TAG}",
+      "command": ["run-secrets"],
       "network_mode": "none",
       "user": "${SPT_UID}:${SPT_GID}",
       "exit_codes": { "0": "clean", "10": "secrets found", "20": "did not scan or error" },
@@ -25,53 +26,10 @@
       }
     },
     {
-      "id": "spt-semgrep",
-      "description": "Run Semgrep SAST with custom security rules.",
-      "image": "${REGISTRY}/spt-semgrep:${TAG}",
-      "environment": {
-        "JOB_ID":        "${JOB_ID}",
-        "TARGET_REPO":   "/workspace",
-        "SEMGREP_RULES": "/rules",
-        "ARTIFACTS_DIR": "/artifacts",
-        "LOG_LEVEL":     "${LOG_LEVEL:-info}"
-      },
-      "volumes": {
-        "${WORKSPACE}":        { "bind": "/workspace", "mode": "ro" },
-        "${RULES_DIR}":        { "bind": "/rules",     "mode": "ro" },
-        "${ARTIFACTS}":        { "bind": "/artifacts", "mode": "rw" }
-      },
-      "output": {
-        "job_report":    "artifacts/job-report.json",
-        "tool_result":   "artifacts/results/semgrep/tool-result.json",
-        "raw_results":   "artifacts/results/semgrep/raw/"
-      }
-    },
-    {
-      "id": "spt-codeql",
-      "description": "Build a CodeQL database and run security queries.",
-      "image": "${REGISTRY}/spt-codeql:${TAG}",
-      "environment": {
-        "JOB_ID":           "${JOB_ID}",
-        "TARGET_REPO":      "/workspace",
-        "CODEQL_LANGUAGE":  "${CODEQL_LANGUAGE:-cpp}",
-        "CODEQL_QUERIES":   "/queries",
-        "ARTIFACTS_DIR":    "/artifacts",
-        "LOG_LEVEL":        "${LOG_LEVEL:-info}"
-      },
-      "volumes": {
-        "${WORKSPACE}":    { "bind": "/workspace", "mode": "ro" },
-        "${QUERIES_DIR}":  { "bind": "/queries",   "mode": "ro" },
-        "${ARTIFACTS}":    { "bind": "/artifacts", "mode": "rw" }
-      },
-      "output": {
-        "job_report":  "artifacts/job-report.json",
-        "sarif":       "artifacts/results/codeql/raw/codeql.sarif"
-      }
-    },
-    {
       "id": "spt-sbom",
       "description": "Generate a Software Bill of Materials (CycloneDX or SPDX).",
-      "image": "${REGISTRY}/spt-sbom:${TAG}",
+      "image": "${REGISTRY}/spt-scanners:${TAG}",
+      "command": ["run-sbom"],
       "environment": {
         "JOB_ID":        "${JOB_ID}",
         "TARGET_REPO":   "/workspace",
@@ -126,27 +84,6 @@
       "output": {
         "job_report": "artifacts/job-report.json",
         "crashes":    "artifacts/results/fuzzing/evidence/crashes/"
-      }
-    },
-    {
-      "id": "spt-symbolic",
-      "description": "Symbolic execution (angr / KLEE) to find deep vulnerability paths.",
-      "image": "${REGISTRY}/spt-symbolic:${TAG}",
-      "environment": {
-        "JOB_ID":            "${JOB_ID}",
-        "TARGET_BINARY":     "${TARGET_BINARY}",
-        "SYMBOLIC_ENGINE":   "${SYMBOLIC_ENGINE:-angr}",
-        "SYMBOLIC_TIMEOUT":  "${SYMBOLIC_TIMEOUT:-600}",
-        "ARTIFACTS_DIR":     "/artifacts",
-        "LOG_LEVEL":         "${LOG_LEVEL:-info}"
-      },
-      "volumes": {
-        "${WORKSPACE}": { "bind": "/workspace", "mode": "ro" },
-        "${ARTIFACTS}": { "bind": "/artifacts", "mode": "rw" }
-      },
-      "output": {
-        "job_report": "artifacts/job-report.json",
-        "raw":        "artifacts/results/symbolic/raw/"
       }
     }
   ]

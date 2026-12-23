@@ -1232,6 +1232,63 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
             "seed_count_in": [c["seed_count_in"] for c in built],
             "seed_count_out": [c["seed_count_out"] for c in built],
         }
+
+    # P7. The code under test is in a shared library. A rebuilt library is another campaign, which can start from the
+    # inputs of the first one.
+    (ws / "shared_lib.c").write_bytes(
+        b"int shared(const unsigned char *d, unsigned long n) {\n"
+        b"  if (n > 2 && d[0] == 'a' && d[1] == 'b') return SPT_VALUE;\n  return 0;\n}\n")
+    (ws / "shared_main.c").write_bytes(
+        b"#include <stdio.h>\n#include <string.h>\nint shared(const unsigned char *, unsigned long);\n"
+        b"int main(int argc, char **argv) {\n  unsigned char data[64];\n"
+        b"  if (argc != 3 || strcmp(argv[1], \"--read\")) return 2;\n"
+        b"  FILE *file = fopen(argv[2], \"rb\");\n  if (!file) return 2;\n"
+        b"  unsigned long size = fread(data, 1, sizeof data, file);\n  fclose(file);\n"
+        b"  return shared(data, size);\n}\n")
+
+    def build_library(value: int) -> None:
+        _compile_in_image(
+            engine, image, ws, bin_dir, "afl-clang-fast",
+            ["-O1", "-shared", "-fPIC", "-Wl,-soname,libshared.so", f"-DSPT_VALUE={value}", "/workspace/shared_lib.c"], "libshared.so",
+        )
+
+    build_library(1)
+    _compile_in_image(
+        engine, image, ws, bin_dir, "afl-clang-fast",
+        ["-O1", "/workspace/shared_main.c", "/workspace/bin/libshared.so", "-Wl,-rpath,$ORIGIN"], "shared_target",
+    )
+    states = [ws.parent / name for name in ("shared-state-dir", "shared-state-dir-2")]
+    for folder in states:
+        folder.mkdir(mode=0o700)
+
+    def shared_job(label: str, expect_exit: int, state: Path, *options: str) -> tuple[Path, dict]:
+        job_out, job_report, _ = _run_case(
+            f"planted-shared-library-{label}", engine, image, out_root,
+            [*mounts, "-v", f"{state}:/state:rw,Z",
+             *(["-v", f"{states[0]}:/earlier:ro,Z"] if state is states[1] else [])],
+            ["fuzz", "--engine", "afl", "--target", "bin/shared_target", "--target-arg=--read", "--timeout", "4",
+             "--state-dir", "/state", *options],
+            expect_exit=expect_exit,
+        )
+        return job_out, job_report
+
+    corpus = ["--corpus", "planted/seeds"]
+    _out, first_job = shared_job("first", 0, states[0], *corpus)
+    libraries = first_job["campaign"]["target_libraries"]
+    require("libshared.so" in libraries and any(name.startswith("libc.so") for name in libraries),
+            f"the campaign did not record its shared libraries: {libraries}")
+    _out, same = shared_job("resume", 0, states[0], "--resume")
+    require(same["campaign"]["resumed"] is True, "an unchanged shared library did not resume")
+    build_library(2)
+    _out, refused = shared_job("changed", 1, states[0], "--resume")
+    require(refused.get("error_code") == "RESUME_MISMATCH" and "libshared.so changed" in refused["message"],
+            f"a changed shared library was not refused: {refused.get('error_code')} {refused.get('message')}")
+    _out, fresh = shared_job("new-campaign", 0, states[1], "--from-campaign", "/earlier")
+    seeded = fresh["campaign"]["from_campaign"]
+    require(fresh["campaign"]["resumed"] is False and seeded["used_count"] == seeded["input_count"] > 0
+            and fresh["campaign"]["target_libraries"]["libshared.so"] != libraries["libshared.so"],
+            f"the new campaign did not start from the earlier inputs: {seeded}")
+    report["shared_library"] = {"refused": refused["error_code"], "inputs_reused": seeded["used_count"]}
     summary["planted_bugs"] = report
     print(f"planted-bug results: {json.dumps(report, sort_keys=True)}", flush=True)
 

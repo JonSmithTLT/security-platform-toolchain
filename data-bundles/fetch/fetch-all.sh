@@ -6,10 +6,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_ROOT="${1:-data-bundles/sources}"
 
-: "${SEMGREP_RULES_REPO_URL:=https://github.com/semgrep/semgrep-rules.git}"
-: "${CODEQL_PACKS:=codeql/cpp-queries codeql/python-queries codeql/rust-queries}"
-export SEMGREP_RULES_REPO_URL CODEQL_PACKS
-
 FETCHERS=(
     fetch-cisa-kev.sh
     fetch-cwe.sh
@@ -18,9 +14,6 @@ FETCHERS=(
     fetch-epss.sh
     fetch-nvd.sh
     fetch-osv-db.sh
-    fetch-yara-rules.sh
-    fetch-semgrep-rules.sh
-    fetch-codeql-packs.sh
     fetch-vendor-advisories.sh
     fetch-python-wheels.sh
     fetch-frontend-npm-cache.sh
@@ -39,7 +32,7 @@ else
 fi
 
 # The Grype database is about 244 MB. Fetch it once a month for the image scanner.
-if [[ "${INCLUDE_GRYPE_DB:-0}" != "0" ]]; then
+if [[ "${INCLUDE_GRYPE_DB:-1}" != "0" ]]; then
     bash "${SCRIPT_DIR}/fetch-grype-db.sh" "${OUT_ROOT}"
 else
     printf '==> Skipping the Grype database (INCLUDE_GRYPE_DB=0)\n'

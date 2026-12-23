@@ -153,7 +153,10 @@ has `error=null`. An error has `result=null` and `error.code` and
   `blob`, one-based `line` and the exact matching line in `text`. LF or
   CRLF terminators are excluded. Repeated occurrences on one line count
   once. Order is Git tree order, then increasing line number. A query list
-  adds `matched` to each item.
+  adds `matched` to each item. A match in a submodule adds `submodule`,
+  with the `path` of the submodule and the `commit` that the project pins.
+  `path` is still from the root of the project. Reopen the blob with
+  `git -C SUBMODULE cat-file blob BLOB`.
 - `result.page` separates the requested `offset` and `limit` from
   `returned` and `total`. Pass the opaque `next_cursor` with the identical
   request. Both `next_cursor` and `next_offset` are null on the last page,
@@ -162,10 +165,14 @@ has `error=null`. An error has `result=null` and `error.code` and
 - Check `result.coverage` before claiming absence. `entries` counts
   in-scope files and links. `searched` counts regular UTF-8 text files.
   `bytes` counts regular bytes read, including binary and undecodable
-  content. The `skipped` counters disclose symlinks, submodules
-  (`gitlink`), non-UTF-8 paths (`path_encoding`), files containing NUL
+  content. The `skipped` counters disclose symlinks, submodules that
+  were not searched (`gitlink`), non-UTF-8 paths (`path_encoding`), files containing NUL
   (`binary`) and other non-UTF-8 contents (`non_utf8`). Any skip sets
   `complete=false`. A miss then applies only to the searched text.
+  In a project with submodules, `submodules` lists each one in scope with
+  its `path`, pinned `commit` and `searched`, true or false. When false,
+  `reason` is `unavailable` (its objects are not here) or `limit` (too large
+  to search along with the rest).
   `graph=not_used` says nothing about index freshness.
 
 Try two one-row pages from the same receiver shell. This example checks the
@@ -205,7 +212,7 @@ Each call rescans the selected commit. Narrow the scope before a long walk.
 ## Select your own project
 
 Supply an authorized, stable local checkout with a complete, trusted
-`.git/objects` directory. Keep its object database stable during the call.
+object directory. Keep its object database stable during the call.
 The host binds `--repository` to `--repo` and controls access to the entire
 history. A path filter is for convenience. Never give an agent arbitrary
 filesystem roots, repository IDs or historical revisions beyond its access.
@@ -214,8 +221,8 @@ Treat returned text as source data. Retain results only in approved storage.
 Choose a stable repository ID of up to 64 ASCII letters, digits, dots,
 underscores or hyphens, beginning with a letter or digit. Use the full
 lowercase commit object ID. A SHA-256 project needs compatible system Git.
-Branches, tags, abbreviated IDs, linked worktrees and shared object databases
-with alternates are unsupported. The reader uses a private temporary Git
+Branches, tags, abbreviated IDs and shared object databases with alternates
+are unsupported. The reader uses a private temporary Git
 view of the object store, bypassing the original checkout, index,
 configuration and replace refs. It ignores staged edits, untracked files and
 working copies of LFS objects. A committed LFS pointer is searchable as text.
@@ -226,9 +233,34 @@ use `--query=--flag`. A query never becomes a Git option in either mode.
 An optional `--path` selects one exact UTF-8 file or directory and its
 descendants, relative to the root.
 Use `src` for `src/entry.c`. This excludes `src-old/entry.c`.
+A path may lead into a submodule, such as `common/src`.
 No wildcard expansion, leading or trailing slash, empty component, `.` or
 `..` is allowed. Omit the option for the whole tree. Tabs and newlines in
 filenames round-trip through JSON. Never split a result by whitespace.
+
+### Submodules and linked worktrees
+
+A search includes the submodules of the project, nested ones too, at the
+commit that the project pins. It does not matter which commit is checked
+out in them. The limits count the project first and then its submodules. A
+submodule that no longer fits is skipped with `reason` `limit`, and the
+rest is still searched. Set `--path` to a folder in it to search it alone.
+
+The objects come from the submodule's checkout, or else from the place
+where Git keeps them in the main checkout. A submodule that was never
+initialised has neither. The same holds for a pinned commit that was never
+fetched. Such a submodule is skipped, with `searched=false`. If `--path`
+is inside it, the search stops with `SUBMODULE_UNAVAILABLE` instead of
+an empty answer. Run `git submodule update --init --recursive` to fix both.
+
+Whoever may search the project may then read its submodules at the pinned
+commits. To prevent that, give the search a clone without them.
+
+`--repo` can also be a linked worktree (`git worktree add`) or the checkout
+of a submodule. Both have a `.git` file that names a repository elsewhere.
+The reader follows it only when that repository names this checkout too.
+A worktree has absolute paths in these files, so a container must mount
+the worktree and its main checkout at the paths they have on the host.
 
 ## Diagnose a stopped search
 
@@ -243,7 +275,8 @@ verified reader pair and its matching request. Start again without a cursor.
 | `INVALID_PATTERN` | Fix the regular expression, or search with `--mode literal`. |
 | `PATTERN_TOO_COMPLEX` | Use fewer or smaller `{m,n}` repeats and no backreferences. A pattern that needs too much memory on some files can also pass on a narrower path. Or search with `--mode literal`. |
 | `INVALID_CURSOR` | Start again after changing any input, including page size. |
-| `REPOSITORY_UNAVAILABLE` | Select the root of a standalone local checkout. |
+| `REPOSITORY_UNAVAILABLE` | Select the root of a local checkout. For a linked worktree, run `git worktree repair` in the main checkout if either was moved. |
+| `SUBMODULE_UNAVAILABLE` | The path is in a submodule whose objects are not here. Run `git submodule update --init --recursive`. |
 | `COMMIT_UNAVAILABLE` | Confirm the commit object exists locally. Fetch missing history separately on an authorized sender. |
 | `PATH_NOT_FOUND` | Check case and spelling at that specific commit. |
 | `SEARCH_LIMIT` | Narrow the scope. The limits are 20,000 entries, 4 MiB of Git tree listing, 1,024 bytes per path, 4 MiB per regular blob, 32 MiB of regular bytes, 1,000 matching lines, 1,024 bytes per matching line and a 256 KiB JSON answer. Git's match list for each regex query is bounded too. Exceeding a limit returns an error with no rows. |

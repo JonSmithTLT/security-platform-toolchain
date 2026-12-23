@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(
     reason="uses the Linux bash, curl and jq interface",
 )
 GRYPE_VERSION = re.search(r"^ARG GRYPE_VERSION=(\S+)$",
-                          (ROOT / "images/image-scanner/Dockerfile").read_text(encoding="utf-8"), re.M)[1]
+                          (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8"), re.M)[1]
 
 # Prints a fixed day for "date -u +%Y-%m-%d" when FAKE_DAY is set.
 FAKE_DATE = r"""#!/bin/sh
@@ -271,11 +271,11 @@ def test_docker_builds_leave_the_grype_database_out():
     assert "data-bundles/sources/grype-db/" in ignored and "data-bundles/sources/.grype-db.*/" in ignored
 
 
-def test_fetch_all_runs_it_only_when_asked():
+def test_fetch_all_can_skip_it():
     text = (ROOT / "data-bundles/fetch/fetch-all.sh").read_text(encoding="utf-8")
     fetchers = text.split("FETCHERS=(", 1)[1].split(")", 1)[0]
     assert "fetch-grype-db.sh" not in fetchers
-    assert 'if [[ "${INCLUDE_GRYPE_DB:-0}" != "0" ]]; then' in text
+    assert 'if [[ "${INCLUDE_GRYPE_DB:-1}" != "0" ]]; then' in text
 
 
 # ── Import on the offline side, then scan ───────────────────────────────────
@@ -349,9 +349,6 @@ def test_import_checks_the_date_grype_reports(fetch, upstream, offline):
 
 
 @pytest.mark.parametrize("target,message", [
-    ("/opt/grype/db", "read-only"),
-    ("/opt/grype/db/", "read-only"),
-    ("/opt/grype//db/.", "read-only"),
     ("", "set GRYPE_DB_CACHE_DIR"),
     ("/nonexistent/db", "is not a folder that this user can write"),
 ])

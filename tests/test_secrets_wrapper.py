@@ -209,12 +209,12 @@ def test_source_gitleaksignore_is_named(scan):
 
 
 def test_image_pins_match_the_repository_check():
-    dockerfile = (ROOT / "images/secrets/Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8")
     check = (ROOT / ".github/ci/check.sh").read_text(encoding="utf-8")
     version = re.search(r"^ARG GITLEAKS_VERSION=(\S+)$", dockerfile, re.M)[1]
     digest = re.search(r"^ARG GITLEAKS_SHA256=([0-9a-f]{64})$", dockerfile, re.M)[1]
     assert f"/v{version}/gitleaks_{version}_linux_x64.tar.gz" in check and f"'{digest}'" in check
-    assert re.search(r"^\s+SECRETS_TOOLS=gitleaks$", dockerfile, re.M)
+    assert re.search(r"^\s+SECRETS_TOOLS=gitleaks \\$", dockerfile, re.M)
     wrapper = (ROOT / "images/secrets/run-secrets.sh").read_text(encoding="utf-8")
     assert ': "${SECRETS_TOOLS:=gitleaks}"' in wrapper
 
