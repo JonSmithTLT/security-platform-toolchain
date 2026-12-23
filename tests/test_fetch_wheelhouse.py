@@ -206,7 +206,7 @@ done
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
-    for path in ("Makefile", FETCH, "scripts/artifact-cache.sh", "images/python-runtime/Dockerfile"):
+    for path in ("Makefile", FETCH, "scripts/artifact-cache.sh", "images/python-wheelhouse-py312/Dockerfile"):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, repo / path)
     write_locks(repo / "requirements" / "py312")
@@ -245,7 +245,7 @@ def test_shell_fetch_uses_the_pinned_image_and_read_only_inputs(checkout):
     data = checkout.parent / "data"
     result = fetch(checkout, data)
     assert result.returncode == 0, result.stderr
-    image = re.search(r"^FROM (\S+) AS py312$", (ROOT / "images/python-runtime/Dockerfile").read_text(), re.M)[1]
+    image = re.search(r"^FROM (\S+) AS py312$", (ROOT / "images/python-wheelhouse-py312/Dockerfile").read_text(), re.M)[1]
     call, = docker_calls(checkout)
     assert f" {image} python3 -I -B /src/scripts/fetch_wheelhouse.py /out/wheels" in call
     mounts = re.findall(r"-v (\S+)", call)
@@ -302,7 +302,7 @@ def test_failed_shell_fetch_keeps_the_last_good_wheels_and_caches_nothing(checko
 
 @linux
 def test_shell_fetch_needs_a_pinned_image(checkout):
-    recipe = checkout / "images/python-runtime/Dockerfile"
+    recipe = checkout / "images/python-wheelhouse-py312/Dockerfile"
     recipe.write_text(re.sub(r"@sha256:[0-9a-f]{64}", "", recipe.read_text()))
     result = fetch(checkout, checkout.parent / "data")
     assert result.returncode == 2 and "pinned python:3.12-slim" in result.stderr and not docker_calls(checkout)
@@ -468,7 +468,7 @@ esac
 def image(tmp_path, monkeypatch):
     """An image with the real 25 groups and one synthetic wheel in each. A wheel's bytes are its own name."""
     repo, image, tools = tmp_path / "repo", tmp_path / "image", tmp_path / "tools"
-    for path in (SMOKE, FETCH, "images/python-runtime/Dockerfile"):
+    for path in (SMOKE, FETCH, "images/python-wheelhouse-py312/Dockerfile"):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, repo / path)
     shutil.copytree(ROOT / "requirements/py312", image / "locks")
