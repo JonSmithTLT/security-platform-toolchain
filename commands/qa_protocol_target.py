@@ -54,7 +54,7 @@ QUICK_SECONDS, REMOVE_SECONDS, START_SECONDS = 30, 60, 60
 AWAY_SECONDS = 60
 LOG_BYTES, LOG_LINES, MAX_LOGS = 256 << 10, 5000, 200
 STUCK_MARGIN_SECONDS = 15 * 60
-CANCEL_MARGIN_SECONDS = 30
+CANCEL_MARGIN_SECONDS = 45
 POLL_SECONDS = 0.02
 # Where the engine and containerd listen, next to the address that the CLI uses.
 ENGINE_SOCKETS = ("/var/run/docker.sock", "/run/containerd/containerd.sock", "/run/docker/containerd/containerd.sock",
@@ -340,6 +340,8 @@ class Runner:
     def __init__(self, args: argparse.Namespace, fuzzer: argparse.Namespace, fuzzer_words: list[str]) -> None:
         self.args, self.fuzzer, self.words = args, fuzzer, fuzzer_words
         self.artifacts = args.artifacts_dir.resolve()
+        # Before the campaign's script can make a symlink there.
+        self.beats = args.heartbeat_file and args.heartbeat_file.parent.resolve() / args.heartbeat_file.name
         self.private = self.artifacts.with_name(self.artifacts.name + ".target")
         self.dir = self.private / handshake.RUNNER_DIR
         self.token = secrets.token_hex(4)
@@ -349,7 +351,7 @@ class Runner:
         self.logs = 0
         self.plan = qa_protocol_signals.Plan(args.target_log_text, args.target_log_file, args.target_signal_off)
         self.signals: qa_protocol_signals.Signals | None = None
-        self.marked_bytes = 0
+        self.marked_bytes = self.word_bytes = 0
         self.stop_at = ""
         self.end_due = False  # the start of now has no end line yet
         self.kill_at = float("inf")
@@ -530,8 +532,11 @@ class Runner:
         if self.end_due and (self.state["end"] or {}).get("start") != self.state["start"]:
             before = after = self._look()
             if before["Running"] and why == "session_ended":
+                if self.signals is not None:
+                    self.signals.look()
                 seconds, self.stop_at = self.args.target_stop_seconds, qa_protocol_signals.now()
-                docker("stop", "-t", str(seconds), self.ids["target"], limit=seconds + QUICK_SECONDS)
+                with contextlib.suppress(EngineError):  # it is killed below, and what it said so far is kept
+                    docker("stop", "-t", str(seconds), self.ids["target"], limit=seconds + QUICK_SECONDS)
                 after = self._look()
             # After a stop these are normal; anything else is a crash on the way out. The engine's mark for "out of memory"
             # stays when only a child was killed, so it counts when it is new.
@@ -564,11 +569,14 @@ class Runner:
             return
         if self._look()["Running"]:
             # Its removal is a SIGKILL anyway. Now the stream of its output ends by itself, with the last line in it.
-            self.stop_at = self.stop_at or qa_protocol_signals.now()
+            if not self.stop_at:
+                signals.look()
+                self.stop_at = qa_protocol_signals.now()
             docker("kill", self.ids["target"], ok=False)
         signals.finish()
         found = signals.facts(self.dir / qa_protocol_findings.marked_name(start))
         self.marked_bytes += signals.kept_bytes
+        self.word_bytes += signals.word_bytes
         total = self.facts["signals"]
         total["log_lines"] += sum(found["counts"].values())
         for name, source in found["sources"].items():
@@ -607,7 +615,8 @@ class Runner:
             self.end_due = True
             _add_line(self.dir / handshake.STARTS_NAME, event="start", start=number, why=request["why"], container=self.ids["target"])
             self.stop_at = ""
-            signals = qa_protocol_signals.Signals(self.plan, self.ids["target"], qa_protocol_signals.KEPT_BYTES - self.marked_bytes)
+            signals = qa_protocol_signals.Signals(self.plan, self.ids["target"], qa_protocol_signals.KEPT_BYTES - self.marked_bytes,
+                                                  qa_protocol_signals.WORD_BYTES - self.word_bytes)
             signals.before_start()
             # When the engine cannot run its command, that is an end like others, and its facts say why.
             docker("start", self.ids["target"], limit=START_SECONDS, ok=False)
@@ -746,7 +755,10 @@ class Runner:
         if "fuzzer" in self.waits:
             message += (f". Times that the target container ended by itself: {deaths}. No finding is reported here"
                         + ("; a job with --resume reports what this one found" if self.args.state_dir is not None else ""))
-        qa_tools.HeartbeatWriter(self.args.heartbeat_file, {
+        beats = self.beats
+        if beats is not None and any(path.is_symlink() for path in beats.parents if path.is_relative_to(self.artifacts)):
+            beats = None  # as below: the link can lead anywhere. The file itself is checked where it is opened.
+        qa_tools.HeartbeatWriter(beats, {
             "job_id": self.fuzzer.job_id, "tool": "protocol-fuzzing", "protocol": self.fuzzer.protocol,
         }).emit(state="error", error_code=error.code, message=message[:300], target_deaths=deaths)
         results = self.artifacts / "results/protocol-fuzzing"

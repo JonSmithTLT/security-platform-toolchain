@@ -5,7 +5,7 @@ last, and it only knows the case in which the hang was noticed, which is a later
 
 A hang is blamed on the first case whose connection the client closed and the target did not: there the target got stuck
 (open_connections). A server that only gives no answer to wrong messages closes them. HangRule counts these cases for each
-value that they changed. It holds nothing but its document, which the campaign's state keeps from job to job.
+value that they changed. A value that was answered before is innocent while the case has another one. It holds nothing but its document, which the campaign's state keeps from job to job.
 """
 
 from __future__ import annotations
@@ -20,10 +20,13 @@ LEAST_OPEN = 5
 # So many blamed hangs give a value up. More when the value was only in the case that was answered just before: a server
 # can answer first and hang then, but most often that case is innocent.
 HANGS, HANGS_AFTER_ANSWER = 2, 3
-# So many values of a field give the field up, unless this many of its cases were answered between one and the next.
+# So many values of a field give the field up, unless this many of its cases were answered between one and the next, or it
+# has as many values that did not hang the target.
 FIELD_VALUES, FIELD_ANSWERS = 3, 10
 # Of what is not given up, only the latest stay.
 MAX_OPEN_ENTRIES = 200
+# So many values that did not hang the target are remembered, those of the latest cases.
+MAX_GOOD = 5000
 
 Value = tuple[str, int]
 
@@ -68,6 +71,10 @@ def checked(doc: Any) -> dict[str, Any]:
             and all(_count(entry.get("answers")) and isinstance(entry.get("values"), list) and all(map(_count, entry["values"]))
                     for entry in fields)):
         raise ValueError("a hang of the campaign is malformed")
+    good = doc.get("good", [])
+    if not (isinstance(good, list) and all(isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and _count(item[1])
+                                           for item in good)):
+        raise ValueError("the good values of the campaign are malformed")
     return doc
 
 
@@ -76,14 +83,11 @@ class HangRule:
         doc = doc or {"values": [], "fields": []}
         self._values: dict[Value, dict[str, Any]] = {(entry["field"], entry["value"]): dict(entry) for entry in doc["values"]}
         self._fields: dict[str, dict[str, Any]] = {entry["field"]: dict(entry) for entry in doc["fields"]}
+        self._good: dict[Value, None] = {(field, number): None for field, number in doc.get("good", [])}
 
     def export(self) -> dict[str, Any]:
-        return {"values": [dict(entry) for entry in self._values.values()], "fields": [dict(entry) for entry in self._fields.values()]}
-
-    @property
-    def active(self) -> bool:
-        """Whether any case was blamed yet. Until then, answers say nothing new."""
-        return bool(self._values or self._fields)
+        return {"values": [dict(entry) for entry in self._values.values()], "fields": [dict(entry) for entry in self._fields.values()],
+                "good": [list(value) for value in self._good]}
 
     def answered(self, values: list[Value]) -> None:
         """A case with these values was answered."""
@@ -96,14 +100,20 @@ class HangRule:
         for value in values:
             if value in self._values and not self._values[value]["given_up"]:
                 del self._values[value]
+            self._good.pop(value, None)
+            self._good[value] = None  # the latest is the last
+        while len(self._good) > MAX_GOOD:
+            del self._good[next(iter(self._good))]
 
     def blame(self, case: int, values: list[Value], before: tuple[int, list[Value]] | None) -> None:
         """The target got stuck in this case. before: the answered case just before it, if nothing came between."""
-        for value in values:
+        earlier = [value for value in before[1] if value not in values and value not in self._good] if before is not None else []
+        # With only good values, it is what they do together, unless the case before is a better reason.
+        suspects = [value for value in values if value not in self._good] or ([] if earlier else values)
+        for value in suspects:
             self._hang(value, case, direct=True, alone=len(values) == 1)
-        for value in before[1] if before is not None else []:
-            if value not in values:
-                self._hang(value, before[0], direct=False, alone=False)
+        for value in earlier:
+            self._hang(value, before[0], direct=False, alone=False)
         for entries in (self._values, self._fields):
             waiting = [key for key, entry in entries.items() if not entry["given_up"]]
             for key in waiting[:max(0, len(waiting) - MAX_OPEN_ENTRIES)]:
@@ -130,7 +140,8 @@ class HangRule:
         if number not in entry["values"]:
             entry["values"].append(number)
         entry["hangs"] = sum(self._values[field, item]["hangs"] for item in entry["values"] if (field, item) in self._values)
-        entry["given_up"] = entry["given_up"] or len(entry["values"]) >= FIELD_VALUES
+        entry["given_up"] = entry["given_up"] or len(entry["values"]) >= max(
+            FIELD_VALUES, 1 + sum(name == field for name, _ in self._good))
 
     def skips(self, values: list[Value]) -> bool:
         """Whether a case with these values is not to run. It is counted then."""

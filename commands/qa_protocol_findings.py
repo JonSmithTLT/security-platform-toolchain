@@ -780,23 +780,27 @@ class SignalReport:
             closing = times["answer"]
         elif end.get("by_itself") and end.get("ended_at"):
             closing = seconds_of(end["ended_at"]) - END_WINDOW_SECONDS
-        left = dict(item["counts"])
+        by_name: dict[str, list[dict[str, Any]]] = {}
         for mark in item["marks"]:
-            name, since, at = mark["name"], seconds_of(mark["since"]), seconds_of(mark["at"])
-            left[name] -= 1
-            place = {"start": start, "line": mark["line"], "at": mark["at"], "source": mark["source"]}
-            if at < began:
-                self._add(name, "before_first_case")
-            elif at >= closing:
-                self._add(name, "at_end")
-                self._at_end.setdefault(start, {}).setdefault(name, {**place, "count": 0})["count"] += 1
-            elif since >= stopped:
-                self._add(name, "after_stop")
-            else:
-                self._count(name, place, since, at, 1)
-        for name, count in left.items():
-            if count:  # too many to keep: only their number is known
-                self._count(name, None, 0, 0, count)
+            by_name.setdefault(mark["name"], []).append(mark)
+        for name, marks in by_name.items():
+            reasons = []
+            for mark in marks:
+                since, at = seconds_of(mark["since"]), seconds_of(mark["at"])
+                # A line of a file was written at some time between these two. Where that leaves open whether a case ran, it
+                # is not counted.
+                reasons.append("before_first_case" if since < began else "at_end" if at >= closing else
+                               "after_stop" if at >= stopped else "counted")
+                self._put(name, reasons[-1], mark, start, since, at, 1)
+            more = item["counts"][name] - len(marks)
+            if more:  # Too many to keep. They came between the first and the last ones, so between the two in the middle.
+                one, two = marks[len(marks) // 2 - 1], marks[len(marks) // 2]
+                same = reasons[len(marks) // 2 - 1] == reasons[len(marks) // 2]
+                self._put(name, reasons[len(marks) // 2] if same else "counted", {**one, "line": 0}, start,
+                          seconds_of(one["since"]), seconds_of(two["at"]), more)
+        for name, count in item["counts"].items():
+            if name not in by_name:
+                self._add(name, "counted", count)
         threads = item.get("threads")
         if threads is not None and threads["low"]:
             low, every = threads["low"], threads["every"]
@@ -805,11 +809,15 @@ class SignalReport:
                 if found is not None:
                     self._threads.setdefault(rule, []).append((start, found))
 
-    def _count(self, name: str, place: dict[str, Any] | None, since: float, at: float, count: int) -> None:
-        self._add(name, "counted", count)
-        if place is None:
+    def _put(self, name: str, reason: str, mark: dict[str, Any], start: int, since: float, at: float, count: int) -> None:
+        self._add(name, reason, count)
+        if reason not in ("counted", "at_end") or not self._times.get(start, {}).get("cases"):
             return
-        self._found.setdefault(name, {**place, "cases": self._cases(place["start"], since, at)})
+        place = {"start": start, "line": mark["line"], "at": mark["at"], "source": mark["source"], "cases": self._cases(start, since, at)}
+        if reason == "counted":
+            self._found.setdefault(name, place)
+        else:
+            self._at_end.setdefault(start, {}).setdefault(name, {**place, "count": 0})["count"] += count
 
     def _cases(self, start: int, since: float, at: float) -> tuple[int, int]:
         """The cases that ran when a line was written, as far as the times of the cases tell."""
@@ -838,17 +846,7 @@ class SignalReport:
 
     def findings(self, protocol: str) -> list[dict[str, Any]]:
         """Findings of their own, apart from the failing cases: nothing here failed a check."""
-        found = []
-        for name, first in sorted(self._found.items()):
-            cases, word, count = first["cases"], name in WORD_NAMES, self.lines[name]["counted"]
-            place = {"file": f"raw/target/{marked_name(first['start'])}" if first["line"] else "", "line": first["line"]}
-            found.append(self._finding(
-                protocol, f"{LOG_RULE}{name}", f"The target's log had a line of {name}", "low" if word else "medium", count,
-                f"The target's log had a line of {name} ({count} time{'s' if count > 1 else ''}). The first came at {first['at'][:19]}Z in "
-                f"start {first['start']}, while cases {cases[0]} to {cases[1]} ran. "
-                + (f"It is line {place['line']} of {place['file']}." if first["line"] else "Its text was not kept.")
-                + (" A target that buffers its output writes later, so an earlier case can be the cause." if first["source"] == "output" else ""),
-                attribution=self._attribution(first["start"], cases), target_log={"name": name, "count": count, **place}))
+        found = [self._log_finding(protocol, name, first, self.lines[name]["counted"]) for name, first in sorted(self._found.items())]
         for rule, starts in sorted(self._threads.items()):
             starts = [(start, facts) for start, facts in starts if self._times.get(start, {}).get("cases")]
             if not starts:
@@ -866,14 +864,29 @@ class SignalReport:
                 attribution=self._attribution(start, self._whole(start)), target_threads=facts))
         return found
 
+    def _log_finding(self, protocol: str, name: str, first: dict[str, Any], count: int, more: str = "") -> dict[str, Any]:
+        cases = first["cases"]
+        place = {"file": f"raw/target/{marked_name(first['start'])}" if first["line"] else "", "line": first["line"]}
+        return self._finding(
+            protocol, f"{LOG_RULE}{name}", f"The target's log had a line of {name}", "low" if name in WORD_NAMES else "medium", count,
+            f"The target's log had a line of {name} ({count} time{'s' if count > 1 else ''}). The first came at {first['at'][:19]}Z in "
+            f"start {first['start']}, while cases {cases[0]} to {cases[1]} ran. "
+            + (f"It is line {place['line']} of {place['file']}." if first["line"] else "Its text was not kept.")
+            + (" A target that buffers its output writes later, so an earlier case can be the cause." if first["source"] == "output" else "")
+            + more, attribution=self._attribution(first["start"], cases), target_log={"name": name, "count": count, **place})
+
     @staticmethod
     def _finding(protocol: str, rule: str, title: str, level: str, count: int, message: str, **more: Any) -> dict[str, Any]:
         return {"id": rule, "title": title, "severity": level, "confidence": level, "rule_id": rule,
                 "message": f"{message} This is a lead: nothing was replayed.", "occurrences": count, **more,
                 "partial_fingerprints": {FINGERPRINT_NAME: fingerprint(protocol, rule)}}
 
-    def explain_ends(self, findings: list[dict[str, Any]]) -> None:
-        """Say in the finding of a target's end what its log said just before, so that one crash is one finding."""
+    def explain_ends(self, protocol: str, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Say in the finding of a target's end what its log said just before, so that one crash is one finding.
+
+        A finding stands for all ends of its kind and tells of the first. Returns findings of their own for the exact texts
+        that only a later end had: that can be another bug.
+        """
         for finding in findings:
             start = finding.get("attribution", {}).get("start")
             if start is None or "carried_from" in finding or finding["attribution"]["basis"] not in END_BASES:
@@ -890,6 +903,13 @@ class SignalReport:
                 if threads["last"] < threads["steady"]:
                     finding["message"] += (f" It had up to {threads['steady']} threads and processes in its quiet moments, and "
                                            f"{threads['last']} at the end.")
+        told = {item["name"] for finding in findings for item in finding.get("target_log_at_end", [])} | {*self._found, *WORD_NAMES}
+        missed: dict[str, dict[str, Any]] = {}
+        for _start, names in sorted(self._at_end.items()):
+            for name in names.keys() - told:
+                missed.setdefault(name, names[name])
+        return [self._log_finding(protocol, name, first, self.lines[name]["at_end"], " It came just before that start ended.")
+                for name, first in sorted(missed.items())]
 
 
 def marked_name(start: int) -> str:

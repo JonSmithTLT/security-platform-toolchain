@@ -1133,6 +1133,19 @@ def test_a_job_whose_cases_are_all_skipped_is_a_success(tmp_path, monkeypatch, f
         assert list(Draft7Validator(schema).iter_errors(camp)) == []
 
 
+def test_a_job_that_runs_all_values_says_that_none_is_given_up(tmp_path, monkeypatch, fake_child, host):
+    one = host()
+    one.container["signals"]["off"] = ["hang-skip"]
+    one.put()
+    fake_child.behavior = "clean"
+    (tmp_path / "state").mkdir()
+    read = qa_protocol._read_summary
+    monkeypatch.setattr(qa_protocol, "_read_summary", lambda path: {**read(path), "hangs": HANGS})
+    rc, _job_report, camp, _beats = _job(tmp_path, monkeypatch, one, "--state-dir", str(tmp_path / "state"))
+    assert rc == 0 and camp["given_up"] == []
+    assert json.loads((tmp_path / "state/protocol-state.json").read_bytes())["hangs"] == HANGS
+
+
 @pytest.mark.parametrize("name", [handshake.SIGNALS_NAME, handshake.STARTS_NAME])
 def test_malformed_signals_end_the_job_with_an_error_that_names_them(tmp_path, monkeypatch, fake_child, host, name):
     one = host()

@@ -111,6 +111,77 @@ def test_a_field_with_only_bad_values_is_given_up(tmp_path, monkeypatch):
     assert (INNER, None) in job.given and len(job.client.asked) <= 5 and all(field == INNER for field, _ in job.given)
 
 
+@pytest.mark.parametrize("bad, lost", [
+    ((5, 6), 1), ((5, 7), 0), ((5, 20), 0), ((5, 21), 0), ((5, 20, 21), 0), (range(5, 31), 1), (range(5, 45), 1)])
+def test_values_that_are_neighbours_or_a_silence_apart_take_no_good_ones_with_them(tmp_path, monkeypatch, bad, lost):
+    job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if values.get(INNER) in bad else ""), monkeypatch, outer=12, inner=100).go()
+    # The value just before two bad ones looks like one that is answered and hangs the target then.
+    assert len([value for field, value in job.given if field != INNER or value not in bad]) <= lost
+    assert (INNER, None) not in job.given and len(job.client.asked) <= 2 * len(bad)
+    good = [values for values in job.all if values.get(INNER) not in (*bad, 4)]
+    assert [values for values in good if values not in job.ran and values != {INNER: values.get(INNER)}] == []
+
+
+def test_neighbours_of_the_outer_field_go_alone(tmp_path, monkeypatch):
+    job = Campaign(tmp_path, "a", Server(lambda values, _n: "hang" if values.get(OUTER) in (2, 3) else ""), monkeypatch, outer=6).go()
+    assert job.given == {(OUTER, 2), (OUTER, 3)}
+
+
+def test_two_good_values_that_hang_the_target_together_are_blamed_both():
+    rule = qph.HangRule()
+    rule.clear([("kv.verb", 2), ("kv.arg", 5)])
+    rule.blame(9, [("kv.verb", 2), ("kv.arg", 5)], (8, [("kv.arg", 5)]))
+    assert [(item["field"], item["hangs"]) for item in rule.export()["values"]] == [("kv.verb", 1), ("kv.arg", 1)]
+    # But not when the case before had a value that nobody knows.
+    rule = qph.HangRule()
+    rule.clear([("kv.verb", 2), ("kv.arg", 5)])
+    rule.blame(9, [("kv.verb", 2), ("kv.arg", 5)], (8, [("kv.arg", 4)]))
+    assert [(item["field"], item["value"]) for item in rule.export()["values"]] == [("kv.arg", 4)]
+
+
+def test_the_good_values_are_kept_for_the_next_job_and_do_not_grow_without_end(monkeypatch):
+    monkeypatch.setattr(qph, "MAX_GOOD", 3)
+    rule = qph.HangRule()
+    for number in (1, 2, 3, 1, 4):
+        rule.clear([("kv.arg", number)])
+    doc = json.loads(json.dumps(rule.export()))
+    assert doc["good"] == [["kv.arg", 3], ["kv.arg", 1], ["kv.arg", 4]] and qph.HangRule(qph.checked(doc)).export() == doc
+    for good in (1, [1], [["kv.arg"]], [["kv.arg", -1]], [[1, 1]]):
+        with pytest.raises(ValueError, match="good"):
+            qph.checked({**doc, "good": good})
+
+
+def test_an_answer_after_a_silence_does_not_clear_the_case_before_it(tmp_path, monkeypatch):
+    job = Campaign(tmp_path, "a", Server(lambda _values, _n: ""), monkeypatch)
+    job.fuzz(values={INNER: 1})
+    job.fuzz(b"", values={INNER: 2})
+    job.fuzz(values={INNER: 3})
+    assert job.watch.hangs.export()["good"] == []
+    job.fuzz(values={INNER: 4})
+    assert job.watch.hangs.export()["good"] == [[INNER, 3]]
+
+
+def test_the_case_before_is_blamed_only_when_nothing_came_between(tmp_path, monkeypatch):
+    job = Campaign(tmp_path, "a", Server(lambda _values, _n: ""), monkeypatch)
+    blamed = []
+    monkeypatch.setattr(job.watch.hangs, "blame", lambda *args: blamed.append(args))
+    job.watch._answered_case, job.watch._silent = (4, "kv:[kv.arg:4]"), [(number, f"kv:[kv.arg:{number}]", number) for number in range(5, 15)]
+    for first in (5, 6):  # the first case since the answer closed its connection, or did not
+        monkeypatch.setattr(qpw.qa_protocol_hangs, "open_connections", lambda _port, _proc, first=first: list(range(first, 15)))
+        job.watch._blame()
+    assert blamed == [(5, [(INNER, 5)], (4, [(INNER, 4)])), (6, [(INNER, 6)], None)]
+
+
+def test_a_last_case_that_sent_nothing_leaves_the_skipped_ones_done(tmp_path, monkeypatch):
+    job = Campaign(tmp_path, "a", Server(lambda _values, _n: ""), monkeypatch)
+    job.fuzz(values={INNER: 1})
+    job.tracker.open_test_case("", "kv:[kv.arg:2]", 2)
+    job.tracker.close_test_case()
+    job.watch.cases_skipped = 1
+    job.tracker.skip_case(3)
+    assert job.tracker.finished_counts(job.session) == (1, 3)
+
+
 def test_hangs_that_no_value_explains_skip_nothing(tmp_path, monkeypatch):
     job = Campaign(tmp_path, "a", Server(lambda _values, count: "" if count % 40 else "hang"), monkeypatch, outer=6, inner=60).go()
     assert len(job.client.asked) >= 5 and job.given == set() and job.watch.cases_skipped == 0
@@ -126,7 +197,7 @@ def test_a_long_field_survives_a_target_that_hangs_now_and_then(tmp_path, monkey
 def test_without_a_clear_sign_nobody_is_blamed(tmp_path, monkeypatch, server):
     # A server that gives no answer to wrong messages closes them. One that never closes says nothing either.
     job = Campaign(tmp_path, "a", Server(when(arg=5), **server), monkeypatch).go()
-    assert len(job.client.asked) >= 3 and not job.watch.hangs.active and len(job.ran) == len(job.all)
+    assert len(job.client.asked) >= 3 and job.watch.hangs.export()["values"] == [] and len(job.ran) == len(job.all)
 
 
 def test_a_first_hang_skips_nothing_and_an_answer_forgives_it(tmp_path, monkeypatch):

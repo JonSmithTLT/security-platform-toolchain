@@ -176,7 +176,7 @@
           "value": { "type": ["integer", "null"], "minimum": 0, "description": "Its number, as in the names of cases. null: all values of the field." },
           "hangs": { "type": "integer", "minimum": 1 },
           "cases_skipped": { "type": "integer", "minimum": 0 },
-          "first_case": { "type": "integer", "minimum": 0, "description": "The first case where the target got stuck." }
+          "first_case": { "type": "integer", "minimum": 0, "description": "The first case that was blamed: where the target got stuck, or the answered case just before it." }
         }
       }
     }

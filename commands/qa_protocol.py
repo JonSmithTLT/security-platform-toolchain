@@ -36,6 +36,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_hangs  # noqa: E402
+from qa_protocol_handshake import HANG_SKIP  # noqa: E402
 import qa_protocol_record  # noqa: E402
 import qa_protocol_watch  # noqa: E402
 import qa_tools  # noqa: E402
@@ -1795,7 +1796,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 cases_skipped = int(summary_data.get("cases_skipped", 0))
             except (TypeError, ValueError) as exc:
                 raise qa_tools.QAToolError("BOOFUZZ_FAILED", f"{SUMMARY_NAME} is malformed: {exc}") from exc
-            given_up = qa_protocol_hangs.given_up(hangs)
+            # With hang-skip off, the job left no value out. The state keeps them for a later job.
+            off = container.summary().get("signals", {}).get("off", []) if container is not None else []
+            given_up = [] if HANG_SKIP in off else qa_protocol_hangs.given_up(hangs)
             # A resume that finds no case left is the end of the campaign, not an error. Nor is a job in which each case has
             # a value that hangs the target.
             if not cancelled and test_case_count <= 0 and not cases_skipped and not (resumed and exhausted):
@@ -1832,7 +1835,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 *qa_protocol_findings.carried_findings(state.carried, args.protocol),
             ]
             if signals is not None:
-                signals.explain_ends(findings)
+                signal_findings = [*signals.explain_ends(args.protocol, findings), *signal_findings]
                 qa_protocol_hangs.explain(findings, given_up)
             findings += signal_findings
             tool_result.update(summary=writer["summarize"](findings), findings=findings)

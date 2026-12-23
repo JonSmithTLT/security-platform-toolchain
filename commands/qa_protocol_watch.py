@@ -23,7 +23,8 @@ import qa_tools
 HOST = "127.0.0.1"
 # A reset takes about a second. This is for an engine that hangs: the session ends then.
 RESET_LIMIT_SECONDS = 300
-STOP_MARGIN_SECONDS = 15
+# The last read of the log and its file can take 15 of these.
+STOP_MARGIN_SECONDS = 30
 # A first start fails at once, so that a wrong command line is not tried again and again.
 LATER_START_TRIES = 3
 # A new target that ends before it got a case, this often in a row, is a target that does not start.
@@ -34,7 +35,7 @@ SETTLE_SECONDS = 0.5
 END_AFTER_LISTENER_SECONDS = 5.0
 END_AFTER_REFUSAL_SECONDS = 1.0
 # The listener of a crashed server can outlive its connection by some ms, while a thread of it still waits in accept().
-# How long to look for that after a case without an answer, and how much of this a job may spend on targets that live.
+# How long to look for that after a case without an answer, and how much of this may be spent on one target that lives.
 LISTENER_GONE_SECONDS, LISTENER_GONE_BUDGET = 0.02, 2.0
 NO_CONNECT_SECONDS = 10.0
 SILENT_CASES = 10
@@ -299,7 +300,7 @@ class TargetWatch:
         self._stopping = stopping
         self._idle_ends = 0
         self._look = 0.0
-        self._sending = False
+        self._sending, self._sent_at = False, 0.0
         # Whether any target of this session answered. After a hang, the next value often hangs the new target at once.
         self._answers = False
         state = client.state()
@@ -356,7 +357,8 @@ class TargetWatch:
         self._first, self._last = self._first or case, case
         now = time.monotonic()
         if now >= self._next_time:
-            self._client.note_time("case", self._start, case[0])
+            # The target can have written about it before the send came back.
+            self._client.note_time("case", self._start, case[0], now - self._sent_at)
             self._next_time = now + CASE_TIME_SECONDS
         self._unanswered = (self._unanswered[0] if self._unanswered is not None else case, case)
 
@@ -369,10 +371,9 @@ class TargetWatch:
     def answered(self) -> None:
         case = (self._tracker.current_index or 0, self._tracker.current_name)
         if self.hangs is not None and self._answered_case != case:
-            if self.hangs.active:
-                if self._answered_case is not None and (self._unanswered is None or self._unanswered[0][0] == case[0]):
-                    self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
-                self.hangs.answered(qa_protocol_findings.changed_values(case[1]))
+            if self._answered_case is not None and (self._unanswered is None or self._unanswered[0][0] == case[0]):
+                self.hangs.clear(qa_protocol_findings.changed_values(self._answered_case[1]))
+            self.hangs.answered(qa_protocol_findings.changed_values(case[1]))
             self._answered_case = case
         self._silent.clear()
         self._answers = self._answered_ever = True
@@ -410,7 +411,7 @@ class TargetWatch:
 
     def _around_send(self, send: Callable[..., Any]) -> Callable[..., Any]:
         def _send(*args: Any, **kwargs: Any) -> Any:
-            self._sending = True
+            self._sending, self._sent_at = True, time.monotonic()
             try:
                 return send(*args, **kwargs)
             finally:
