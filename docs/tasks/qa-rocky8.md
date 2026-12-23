@@ -233,7 +233,7 @@ With Compose, only the last part changes: `-- docker compose -f compose.yaml up 
   - `later`: the traffic does not show the cause. Every case had an answer, or the target gave none since it started. The finding names no field. Look at the cases since the target started (`cases_since_start`): `sequence: complete` in `evidence` means that the records have them all.
 
   The case in `failing_cases` is then the last one that sent data. A target that crashes while it is being stopped is `later` too. Severity is `high` for a crash and `medium` for an end that can have another reason. The job still exits 0.
-- **Signals of a target that lives.** A server can be damaged and go on. SPT follows the target's output, reads the file of `--target-log-file` every 2 seconds or more (every half second at first), and counts the target's threads and processes twice a second. What it finds is a lead with the rule ID below. It fails no check, so it changes neither `failure_count` nor the exit code, and it does not replace the target.
+- **Signals of a target that lives.** A server can be damaged and go on. SPT follows the target's output, reads the file of `--target-log-file` every 2 seconds or more (every half second or more in the first 20 seconds of a start), and counts the target's threads and processes twice a second. What it finds is a lead with the rule ID below. It fails no check, so it changes neither `failure_count` nor the exit code, and it does not replace the target.
 
   | Rule ID | A line of the log that holds | Severity |
   |---|---|---|
