@@ -49,7 +49,7 @@ head -4 packages.txt
 ```
 
 The table gives name, version and type. On the build image it took about 10 s
-and listed 234 RPM rows, one for each line of `native-rpms.txt`. Versions show
+and listed 230 RPM rows, one for each line of `native-rpms.txt`. Versions show
 the epoch where a package has one, and no architecture. It also listed 7
 `python` rows, such as `setuptools 39.2.0`, which belong to RPMs already in the
 list. Check the TYPE column: the same name can belong to a Python package with
@@ -67,7 +67,7 @@ grep -E '"status"|component_count' "$out/job-report.json"
 
 Expect `"status": "success"` and `"component_count": 0`, with the full table
 in `$out/sbom/sbom.syft-table`. The wrapper counts components only for the
-default `cyclonedx-json` format, which gave 242 for the same archive. Read the
+default `cyclonedx-json` format, which gave 238 for the same archive. Read the
 table, not the count.
 
 ## Compare two builds
