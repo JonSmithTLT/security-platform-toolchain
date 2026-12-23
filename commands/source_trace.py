@@ -1,0 +1,815 @@
+"""Trace where C code reads and changes a field, under which conditions and through which calls, without a build."""
+
+import argparse
+import copy
+import difflib
+import gc
+import hashlib
+import os
+import re
+import stat
+import sys
+import threading
+import time
+from collections import Counter, OrderedDict
+from contextlib import closing
+from pathlib import Path
+
+from commands import source_git, source_index, source_search
+from commands.source_git import SourceError, check
+from commands.source_index import ELSEWHERE, spell_chain
+
+
+MAX_BYTES = 16 * 1024 * 1024
+MAX_BUILD = 32 * 1024 * 1024
+MAX_RESPONSE = 256 * 1024
+MAX_NAME = 256
+MAX_TEXT = 200
+MAX_LIST = 20
+MAX_NAMES = 50
+MAX_INDEXES = 2
+# Reading a large project takes longer than one call may. Each call goes on where the last one stopped.
+SECONDS = 12
+RECHECK = 60
+RECURSION = 6_000
+ROUTES = 3
+KINDS = ("changes", "reads", "all")
+SUFFIXES = tuple(suffix.encode() for suffix in
+                 (*source_index.C_FILES, *source_index.TEXTUAL, *source_index.OTHER_C))
+# Folders of tests. How a test reaches a function says little about the product, so product code goes first.
+TESTS = re.compile(r"(?:^|/)(?:tests?|unit[-_]?tests?|fuzz(?:ing)?)/")
+DATABASES = ("compile_commands.json", "build/compile_commands.json")
+MESSAGES = {
+    "INVALID_REQUEST": "Give exactly one of name, function or at. Check the repository ID, full commit ID, kinds, "
+                       "path and limit.",
+    "INVALID_CURSOR": source_search.MESSAGES["INVALID_CURSOR"],
+    "REPOSITORY_UNAVAILABLE": source_search.MESSAGES["REPOSITORY_UNAVAILABLE"],
+    "SUBMODULE_UNAVAILABLE": source_search.MESSAGES["SUBMODULE_UNAVAILABLE"],
+    "COMMIT_UNAVAILABLE": source_search.MESSAGES["COMMIT_UNAVAILABLE"],
+    "PATH_NOT_FOUND": source_search.MESSAGES["PATH_NOT_FOUND"],
+    "SOURCE_READ_FAILED": source_search.MESSAGES["SOURCE_READ_FAILED"],
+    "TRACE_LIMIT": "The project has more C code than one trace can read. Set path to the directory that matters.",
+    "TRACE_NOT_READY": "The project is still being read for the first time. Send the same call again to go on.",
+}
+
+
+# ---------------------------------------------------------------- reading a project once
+
+
+class Project:
+    """The index of one commit, read in parts."""
+
+    def __init__(self, repo, commit, path, database):
+        self.repo, self.commit, self.path, self.database = repo, commit, path, database
+        self.lock = threading.Lock()
+        self.index = self.names = None
+        self.coverage, self.modules, self.notes = {}, {}, []
+        self.expires = None
+
+    def load(self):
+        """Read the files. This part cannot be continued, so it has its own limit, whatever is left of the call."""
+        deadline = time.monotonic() + source_git.SECONDS
+        skipped = dict(symlink=0, gitlink=0, path_encoding=0)
+        coverage = dict(entries=0, bytes=0, skipped=skipped)
+        texts, binary, size = {}, [], 0
+        scope = self.path.encode() if self.path is not None else None
+
+        def wanted(name):
+            return name.endswith(SUFFIXES)
+
+        with closing(source_git.blobs(self.repo, self.commit, scope, coverage, deadline, wanted)) as files:
+            for source, name, blob, raw in files:
+                if b"\0" in raw:
+                    binary.append(name)
+                    continue
+                size += len(raw)
+                check(size <= MAX_BYTES, "TRACE_LIMIT")
+                # Old comments are often in another encoding. That must not hide the code around them.
+                texts[name] = raw.decode("utf-8", "replace")
+                if source.path:
+                    self.modules[name] = {"path": source.path, "commit": source.commit}
+        build = self._build(texts)
+        self.coverage = {"files": 0, "lines": 0}
+        for name, text in texts.items():
+            if not name.endswith(source_index.OTHER_C):
+                self.coverage["files"] += 1
+                self.coverage["lines"] += text.count("\n") + (text[-1:] not in ("", "\n"))
+        if self.path is not None:
+            self.coverage["path"] = self.path
+        modules = coverage.get("submodules", [])
+        if modules:
+            self.coverage["submodules"] = modules
+            if not all(module["searched"] for module in modules):
+                self.expires = time.monotonic() + RECHECK
+        for name in binary:
+            self.notes.append({"why": "not text", "at": [name]})
+        links = skipped["symlink"] + skipped["path_encoding"]
+        if links:
+            self.notes.append({"why": f"{links} symbolic links or unreadable names were not followed"})
+        self.index = source_index.Index(texts, build, wait=False)
+
+    def _build(self, texts):
+        """Read the compile database if there is one. A bad one costs detail, never the answer."""
+        if self.database is None:
+            return None
+        try:
+            build = source_index.Build(self.database.decode("utf-8"), list(texts))
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            self.notes.append({"why": "compile_commands.json could not be read, so it was not used"})
+            return None
+        if not build.units:
+            self.notes.append({"why": "compile_commands.json names no file of this commit, so it was not used"})
+            return None
+        return build
+
+    def ready(self, deadline):
+        """Go on reading until the index is complete or the time is up."""
+        check(self.lock.acquire(timeout=max(0, deadline - time.monotonic())), "TRACE_NOT_READY")
+        try:
+            if self.index is None:
+                self.load()
+            if self.names is None:
+                # Reading makes millions of small objects and no cycles worth collecting on the way.
+                collecting = gc.isenabled()
+                gc.disable()
+                try:
+                    for _ in self.index.work:
+                        check(time.monotonic() < deadline, "TRACE_NOT_READY")
+                finally:
+                    if collecting:
+                        gc.enable()
+                self.names = Names(self.index)
+        finally:
+            self.lock.release()
+
+
+_projects, _guard = OrderedDict(), threading.Lock()
+
+
+def _project(repo, commit, path, database, deadline):
+    root = str(source_git.open_store(repo, deadline).objects)
+    key = root, commit, path, database and hashlib.sha256(database).hexdigest()
+    with _guard:
+        known = _projects.get(key)
+        if known is None or known.expires is not None and known.expires < time.monotonic() and known.names:
+            known = _projects[key] = Project(repo, commit, path, database)
+        _projects.move_to_end(key)
+        while len(_projects) > MAX_INDEXES:
+            _projects.popitem(last=False)
+    try:
+        known.ready(deadline)
+    except SourceError as exc:
+        if str(exc) != "TRACE_NOT_READY":
+            _forget(key, known)
+        raise
+    except BaseException:
+        _forget(key, known)
+        raise
+    return known
+
+
+def _forget(key, known):
+    with _guard:
+        if _projects.get(key) is known:
+            del _projects[key]
+
+
+def _database(repo, chosen):
+    """Return the compile database's bytes, or None. Only the checkout can hold one, never the commit."""
+    root = Path(repo).resolve()
+    for name in [chosen] if chosen is not None else DATABASES:
+        try:
+            path = (root / name).resolve(strict=True)
+            if chosen is None and not path.is_relative_to(root):
+                continue
+            with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as file:
+                info = os.fstat(file.fileno())
+                if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_BUILD:
+                    return file.read(MAX_BUILD + 1)
+        except (OSError, RuntimeError, ValueError):
+            pass
+        check(chosen is None, "INVALID_REQUEST")
+    return None
+
+
+# ---------------------------------------------------------------- names
+
+
+def bare(name):
+    """A field path as people compare it: no array marks and no file name after a static variable."""
+    return re.sub(r"@.*?\.(?:c|h|def|inc|tbl|x)(?=[.\[]|$)", "", name).replace("[*]", "")
+
+
+def tidy(name):
+    name = re.sub(r"\s*(->|\.)\s*", ".", name.strip()).lstrip("&*( ").replace(")", "")
+    return re.sub(r"\s*\[[^\]]*\]", "", name)
+
+
+class Names:
+    """Find the fields a person or a dump means by a name."""
+
+    def __init__(self, index):
+        self.index = index
+        self.paths = {}
+        for path in [*index.fields, *index.rows]:
+            self.paths.setdefault(bare(path), {})[path] = None
+        self.printed = {}
+        for key, fields in index.keys.items():
+            self.printed.setdefault(key.lower(), []).extend((field, key, at) for field, at in fields.items())
+        self.labels = {}
+        for key, fields in index.keys.items():
+            for field, at in fields.items():
+                self.labels.setdefault(field, {}).setdefault(key, at)
+
+    def find(self, name):
+        """Return the field paths a name fits best. A name from an earlier answer means only itself."""
+        if name in self.index.fields or name in self.index.rows:
+            return [name]
+        if "@" in name:
+            exact = [path for paths in self.paths.values() for path in paths
+                     if path.replace("[*]", "") == tidy(name)]
+            if exact:
+                return exact
+        name = bare(tidy(name))
+        if name.startswith("struct ") or name.startswith("union "):
+            return self._of_type(name)
+        lower = name.lower()
+        for test in (lambda path: path == name, lambda path: path.lower() == lower,
+                     lambda path: path.endswith("." + name), lambda path: path.lower().endswith("." + lower)):
+            found = [full for path, paths in self.paths.items() if test(path) for full in paths]
+            if found:
+                return self._settle(found)
+        found = self._of_type("struct " + name) if "." in name else []
+        return found or self._from_dump(lower)
+
+    def _settle(self, found):
+        """Prefer a field of a known object to the same field of the bare type."""
+        named = [path for path in found if not path.startswith(("struct ", "union "))]
+        return named if len(named) == 1 else found
+
+    def _of_type(self, name):
+        """Every object of a struct type that has this field, and uses with no known object."""
+        kind, _, rest = name.partition(" ")
+        type_, _, field = rest.partition(".")
+        found = [full for path in (name, f"{kind} {rest}") for full in self.paths.get(path, ())]
+        structs = list(self.index.structs.get(type_, ()))
+        structs += [struct for known in self.index.typedefs.get(type_, ())
+                    if (struct := self.index.whole(known["type"], known["path"]))]
+        for struct in structs:
+            for item, path in self.index.homes.get(id(struct), ()):
+                full = f"{item.shown}{path}" + (f".{field}" if field else "")
+                found += self.paths.get(bare(full), ())
+            tagged = f"{source_index.tag(struct)}.{field}"
+            found += self.paths.get(tagged, ())
+        return list(dict.fromkeys(found))
+
+    def _from_dump(self, name):
+        """A printed key, such as TCP.drop: the last part is the key and the rest narrows it."""
+        if name in self.printed:
+            return list(dict.fromkeys(field for field, _, _ in self.printed[name]))
+        *groups, key = name.split(".")
+        found = list(dict.fromkeys(field for field, _, _ in self.printed.get(key, ())))
+        narrow = [field for field in found if all(group in bare(field).lower() for group in groups)]
+        if groups and not narrow:
+            # The dump may print a table that the source does not spell out. Its group is often part of a name.
+            narrow = [full for path, paths in self.paths.items() if path.lower().endswith("." + key)
+                      and all(group in path.lower() for group in groups) for full in paths]
+        return narrow or found
+
+    def similar(self, name):
+        last = bare(tidy(name)).lower().split(".")[-1]
+        leaves = {}
+        for path in self.paths:
+            leaves.setdefault(path.lower().split(".")[-1], []).append(path)
+        close = difflib.get_close_matches(last, leaves, n=5, cutoff=0.6) if len(leaves) < 50_000 else []
+        close += [leaf for leaf in leaves if last and last in leaf and leaf not in close][:5]
+        return [path for leaf in close for path in leaves[leaf][:3]][:10]
+
+
+# ---------------------------------------------------------------- answers
+
+
+def cut(out, key, items, most=MAX_LIST):
+    """Put a list in an answer. If some do not fit, say how many there are."""
+    items = list(items)
+    if items:
+        out[key] = items[:most]
+        if len(items) > most:
+            out[key + "_total"] = len(items)
+
+
+def clip(text, size=MAX_TEXT):
+    text = " ".join(str(text).split())
+    return text if len(text) <= size else text[:size - 1] + "\N{HORIZONTAL ELLIPSIS}"
+
+
+def place(path, line):
+    return f"{path}:{line}"
+
+
+def doubtful(row):
+    """A use of a type's field with no known object is a certain use of that field."""
+    return not row.sure and not row.field.startswith(("struct ", "union "))
+
+
+class Answer:
+    def __init__(self, project):
+        self.project, self.index, self.names = project, project.index, project.names
+        self.lines = {}
+
+    def code(self, path, line):
+        if path not in self.lines:
+            self.lines[path] = self.index.texts[path].split("\n")
+        lines = self.lines[path]
+        return clip(lines[line - 1]) if 0 < line <= len(lines) else ""
+
+    # -- one use of a field
+
+    def guard(self, function, number):
+        kind, text, line, _ = function.guards[number]
+        return {"kind": kind, "text": clip(text), "line": line}
+
+    def conditions(self, out, function, guards, most):
+        """The nearest conditions first. All of them must hold, as far as the text shows."""
+        cut(out, "when", (self.guard(function, number) for number in reversed(guards)), most)
+
+    def arrivals(self, function, guards, skip=None):
+        """Where the gotos to the label above this code are, and what each one changed just before."""
+        label = next((function.guards[n] for n in reversed(guards) if function.guards[n][0] == "label"), None)
+        known = label and function.labels.get(label[1])
+        gotos = []
+        for line, held, run in known["gotos"] if known else ():
+            entry = {"line": line}
+            self.conditions(entry, function, held, 1)
+            cut(entry, "also_changes", self.together(function, run, skip), 8)
+            gotos.append(entry)
+        return gotos
+
+    def together(self, function, run, skip=None):
+        rows = self.index.runs.get((id(function), run), ())
+        return dict.fromkeys(row.field for row in rows if row.access is not skip)
+
+    def site(self, rows, asked=(), full=False):
+        """Describe one place. `rows` are the fields it can mean, all from the same expression."""
+        row, access, function = rows[0], rows[0].access, rows[0].function
+        out = {"at": place(row.path, row.line), "code": self.code(row.path, row.line)}
+        if function.name:
+            out["function"] = function.name
+        effect = self.index.effect(row)
+        out["kind"] = {"clears": "clear", "overwrites": "overwrite", "reads": "read"}.get(effect, row.kind)
+        if access.op:
+            out["op"] = access.op
+        if access.step is not None:
+            out["step"] = access.step
+        if access.value is not None and row.kind in ("write", "rmw") and access.op not in ("++", "--"):
+            out["value"] = clip(access.value)
+        if row.kind == "escape":
+            out["passed_to"] = access.callee
+            if effect == "may change":
+                out["effect"] = "may change it"
+            elif effect == "followed":
+                out["effect"] = "see the uses inside that function"
+        fields = list(dict.fromkeys(row.field for row in rows))
+        if len(asked) != 1 or fields != list(asked):
+            cut(out, "fields", fields, MAX_LIST if full else 5)
+        if row.index is not None:
+            out["index"] = clip(row.index)
+        if row.method != "direct":
+            out["through"] = {"type": "a pointer, by its type", "alias": "a local pointer", "macro": "a macro",
+                              "global-alias": "a global pointer", "join": "a pointer that callers pass"}[row.method]
+        if access.macro:
+            out["macro"] = access.macro
+        if doubtful(row):
+            out["sure"] = False
+            out["why"] = row.why or "the target of the pointer is not known"
+        self.conditions(out, function, access.guards, MAX_NAMES if full else 2)
+        cut(out, "from_goto", self.arrivals(function, access.guards, access), MAX_NAMES if full else 5)
+        cut(out, "also_changes", self.together(function, access.run, access), MAX_LIST if full else 8)
+        cut(out, "if", dict.fromkeys(clip(text) for _, _, text in access.when), 8)
+        if row.built is not None:
+            out["built"] = row.built
+        module = self.project.modules.get(row.path)
+        if module:
+            out["submodule"] = module["path"]
+        return out
+
+    # -- a field
+
+    def field(self, name, kinds):
+        found = self.names.find(name)
+        if not found:
+            return self.nothing(name)
+        families = {bare(path) for path in found}
+        typed = tidy(name).startswith(("struct ", "union "))
+        if len(found) > 1 and not typed and not (len(families) == 1 and not any("@" in path for path in found)):
+            options = []
+            for path in found:
+                _, counts = self.uses([path])
+                options.append({"name": path, "changes": counts["changes"], "reads": counts["reads"]})
+            options.sort(key=lambda option: (-option["changes"], -option["reads"], option["name"]))
+            out = {"note": "Several fields fit this name. Ask again with one of these names."}
+            cut(out, "candidates", options, MAX_NAMES)
+            return "ambiguous", out, []
+        out = {"fields": []}
+        for path in found[:MAX_LIST]:
+            entry = {"name": path}
+            known = self.index.fields.get(path) or self.index.typed.get(path)
+            if known:
+                entry.update(type=known[0], declared=place(*known[1:]))
+            if path not in self.index.fields:
+                entry["note"] = "Uses through pointers with no known object: on the heap or the stack, or not followed."
+            cut(entry, "printed_as", ({"key": key, "at": place(*at)} for key, at in
+                                      self.names.labels.get(path, {}).items()), 5)
+            inside = [other for other in self.index.fields if other.startswith((path + ".", path + "[*]."))]
+            cut(entry, "members", inside, MAX_LIST)
+            out["fields"].append(entry)
+        if len(found) > MAX_LIST:
+            out["fields_total"] = len(found)
+        rows, counts = self.uses(found)
+        out["counts"] = counts
+        leaves = dict.fromkeys(bare(path).split(".")[-1] for path in found if "." in bare(path))
+        cut(out, "initializers", (place(*at) for name in leaves for at in self.index.unexplained(name)[1]))
+        chosen = [group for group in rows if kinds == "all" or self.changing(group[0]) is (kinds == "changes")]
+        out["gaps"] = self.gaps(found)
+        return None, out, [(group, tuple(found)) for group in chosen]
+
+    def changing(self, row):
+        return self.index.changes(row)
+
+    def uses(self, found):
+        """Every use of these fields, or of a whole object around one, joined by place."""
+        groups, counts = {}, Counter()
+        for path in found:
+            rows = [(row, False) for row in self.index.rows.get(path, ())]
+            above = path
+            while True:
+                above = above[:-3] if above.endswith("[*]") else above.rpartition(".")[0]
+                if not above:
+                    break
+                # Setting, clearing or copying a whole object also touches each field in it.
+                rows += [(row, True) for row in self.index.rows.get(above, ())
+                         if self.index.changes(row) or row.kind == "read" or self.index.effect(row) == "reads"]
+            for row, _ in rows:
+                key = row.path, row.line, row.kind, row.expr, row.access.callee, row.access.arg, row.function.name
+                groups.setdefault(key, []).append(row)
+        for rows in groups.values():
+            rows.sort(key=lambda row: not row.sure)
+            row = rows[0]
+            counts["changes" if self.changing(row) else "reads"] += 1
+            if doubtful(row):
+                counts["not_sure"] += 1
+        order = sorted(groups.values(), key=lambda rows: (not rows[0].sure, rows[0].path, rows[0].line))
+        return order, {key: counts[key] for key in ("changes", "reads", "not_sure")}
+
+    def nothing(self, name):
+        last = tidy(name).split(".")[-1]
+        if last in self.index.functions:
+            return "unknown", {"note": "This is a function. Ask again with function instead of name."}, []
+        out = {"note": "No global, field or printed key has this name in the C code that was read."}
+        cut(out, "similar", self.names.similar(name))
+        out["gaps"] = self.gaps([last])
+        return "unknown", out, []
+
+    def gaps(self, fields):
+        """What was not read or not understood and could hold another use of these fields."""
+        gaps = []
+        names = dict.fromkeys(bare(path).split(".")[-1].split(" ")[-1] for path in fields)
+        for name in names:
+            places, _ = self.index.unexplained(name)
+            if places:
+                gap = {"why": f"these lines use a field named {name}, but its owner is not known"}
+                cut(gap, "at", (place(*where) for where in places))
+                gaps.append(gap)
+            word = re.compile(rf"\b{re.escape(name)}\b")
+            other = [place(path, number) for path, text in self.index.other.items() if name in text
+                     for number, line in enumerate(text.split("\n"), 1) if word.search(line)]
+            if other:
+                gap = {"why": f"C++ code is not traced, and it mentions {name}"}
+                cut(gap, "at", other)
+                gaps.append(gap)
+            for path, facts in self.index.facts.items():
+                if facts.missed_branches and word.search(self.index.texts[path]):
+                    gaps.append({"why": "some combinations of #if branches in this file were not read", "at": [path]})
+        for module in self.project.coverage.get("submodules", ()):
+            if not module["searched"]:
+                gaps.append({"why": "this submodule could not be read" if module["reason"] == "unavailable"
+                             else "this submodule is over the size limit", "at": [module["path"]]})
+        if self.index.truncated:
+            gaps.append({"why": "the project has more fields than one trace can list"})
+        return gaps
+
+    # -- calls
+
+    def routes(self, functions):
+        """How execution gets to each function, from the nearest entry points."""
+        out = []
+        for name, path in functions:
+            chains, complete = self.index.routes((name, path), ROUTES, skip=TESTS.search)
+            entry = {"function": name, "file": path, "complete": complete, "chains": []}
+            if not chains:
+                chains, _ = self.index.routes((name, path), ROUTES)
+                entry["only_from_tests"] = True
+            for chain in chains:
+                hops = []
+                for number, ((hop, file), _, _) in enumerate(chain):
+                    step = {"function": hop, "file": file}
+                    if number + 1 < len(chain):
+                        _, at, pointer = chain[number + 1]
+                        step["calls_at"] = at
+                        if pointer:
+                            step["through_pointer"] = True
+                    hops.append(step)
+                entry["chains"].append(hops)
+            out.append(entry)
+        return out
+
+    def function(self, name):
+        wanted, _, file = name.partition("@")
+        wanted = wanted.strip().removesuffix("()")
+        found = {(f.name, f.path): f for f in self.index.functions.get(wanted, ()) if not file or f.path == file}
+        if not found:
+            out = {"note": "No C function with this name has a body in the code that was read."}
+            cut(out, "similar", difflib.get_close_matches(wanted, self.index.functions, n=5))
+            return "unknown", out, []
+        if len(found) > 1:
+            out = {"note": "Several functions have this name. Ask again with one of these names."}
+            cut(out, "candidates", ({"name": f"{wanted}@{path}"} for _, path in found), MAX_NAMES)
+            return "ambiguous", out, []
+        (key, first), = found.items()
+        readings = [f for f in self.index.functions[wanted] if f.path == first.path]
+        out = {"function": {"name": first.name, "file": first.path, "line": first.line, "end": first.end,
+                            "static": first.static}}
+        cut(out, "callers", self.callers(key), MAX_NAMES)
+        calls = {}
+        for reading in readings:
+            for call in reading.calls:
+                if call.name and not call.name.startswith("__builtin_"):
+                    entry = {"function": call.name, "line": call.line}
+                    if call.macro:
+                        entry["macro"] = call.macro
+                    self.conditions(entry, reading, call.guards, 1)
+                    calls.setdefault((call.name, call.line), entry)
+        cut(out, "calls", calls.values(), MAX_NAMES)
+        cut(out, "returns", self.returns(readings), MAX_LIST)
+        out["gaps"] = []
+        lines = sorted({line for reading in readings for line in reading.unread})
+        if lines:
+            gap = {"why": "these lines of the function were not understood"}
+            cut(gap, "at", (place(first.path, line) for line in lines))
+            out["gaps"].append(gap)
+        rows = {}
+        for row in self.index.by_function.get(key, ()):
+            rows.setdefault((row.line, row.kind, row.expr, row.access.callee, row.access.arg), []).append(row)
+        order = sorted(rows.values(), key=lambda group: group[0].line)
+        return None, out, [(sorted(group, key=lambda row: not row.sure), ()) for group in order]
+
+    def callers(self, key):
+        found = []
+        for caller, call, pointer in self.index.edges(key):
+            entry = {"at": place(caller.path, call.line), "arguments": [clip(text) for text in call.texts]}
+            if caller.name:
+                entry["function"] = caller.name
+            if pointer:
+                entry["through_pointer"] = True
+            self.conditions(entry, caller, call.guards, 1)
+            found.append(entry)
+        return found
+
+    def returns(self, readings):
+        found = {}
+        for reading in readings:
+            for _, text, line, _ in reading.returns:
+                found[line, text] = {"at": place(reading.path, line), "text": clip(text)}
+        return list(found.values())
+
+    # -- one line in full
+
+    def at(self, where):
+        path, _, line = where.rpartition(":")
+        line = int(line)
+        paths = [known for known in self.index.facts if known == path or known.endswith("/" + path)]
+        if path in paths:
+            paths = [path]
+        if len(paths) != 1:
+            out = {"note": "Several files end with this path. Ask again with one of these."
+                   if paths else "No C file with this path was read."}
+            cut(out, "candidates", ({"name": place(known, line)} for known in paths), MAX_NAMES)
+            return "ambiguous" if paths else "unknown", out, []
+        path, = paths
+        out = {"line": {"at": place(path, line), "code": self.code(path, line)}, "gaps": []}
+        facts = self.index.facts[path]
+        readings = [f for f in facts.functions if f.line <= line <= f.end]
+        if not readings:
+            out["note"] = "This line is outside every function that was read."
+        else:
+            out["line"]["function"] = readings[0].name
+        if any(line in reading.unread for reading in readings) or line in {at for at, _ in facts.unread}:
+            out["gaps"].append({"why": "this line was not understood", "at": [place(path, line)]})
+        rows = {}
+        for reading in [*readings, *[facts.outside] * (facts.outside is not None)]:
+            for row in self.index.by_function.get((reading.name, path), ()):
+                if row.line == line:
+                    key = row.kind, row.expr, row.access.callee, row.access.arg
+                    if row not in rows.setdefault(key, []):
+                        rows[key].append(row)
+        points = [self.point(row[0].function, row[0].access.guards, self.site(row, full=True)) for row in rows.values()]
+        seen = set()
+        for reading in readings:
+            for call in reading.calls:
+                if call.line == line and call.name and ("call", call.name) not in seen:
+                    seen.add(("call", call.name))
+                    entry = {"kind": "call", "function": call.name, "arguments": [clip(text) for text in call.texts]}
+                    points.append(self.point(reading, call.guards, entry))
+            for kind, text, at, reads in reading.guards:
+                if at == line and kind not in ("else", "early-exit", "label") and (kind, text) not in seen:
+                    seen.add((kind, text))
+                    entry = {"kind": "condition", "text": clip(text)}
+                    cut(entry, "reads", self.origins(reading, reads))
+                    points.append(entry)
+            for index, entries in reading.assigns.items():
+                for _, text, at, reads, guards in entries:
+                    name = reading.variables[index][0]
+                    if at == line and ("set", name, text) not in seen:
+                        seen.add(("set", name, text))
+                        entry = {"kind": "sets a local", "name": name or "?", "value": clip(text)}
+                        cut(entry, "reads", self.origins(reading, reads))
+                        points.append(self.point(reading, guards, entry))
+        cut(out, "points", points)
+        if readings and not points:
+            out["note"] = "This line uses no field, call or condition that was understood."
+        if readings:
+            out["paths"] = self.routes([(readings[0].name, path)])
+        return (None if points else "unknown"), out, []
+
+    def point(self, function, guards, entry):
+        """Add every condition around a place, with where the values in each one come from."""
+        entry.pop("when_total", None)
+        held = []
+        for number in reversed(guards):
+            guard = self.guard(function, number)
+            cut(guard, "reads", self.origins(function, function.guards[number][3]))
+            held.append(guard)
+        cut(entry, "when", held, MAX_NAMES)
+        return entry
+
+    def origins(self, function, reads):
+        return [self.origin(function, chain) for chain in dict.fromkeys(reads)]
+
+    def origin(self, function, chain):
+        """Where a value in a condition comes from, one step back."""
+        root, steps = chain
+        out = {"name": clip(spell_chain(function, chain))}
+        if root[0] == "call" and not steps:
+            found = self.index.callee(root[1], function.path)
+            cut(out, "returns", self.returns(found), 8)
+            if not found:
+                out["note"] = "This function has no body in the code that was read."
+            return out
+        if root[0] == "local" and not steps:
+            _, _, parameter, _ = function.variables[root[1]]
+            sets = [{"at": place(function.path, line), "text": clip(text)}
+                    for _, text, line, _, _ in function.assigns.get(root[1], ())]
+            cut(out, "set_by", sets, 8)
+            if parameter is not None:
+                out["parameter"] = parameter + 1
+                passed = []
+                for caller, call, _ in self.index.edges((function.name, function.path)):
+                    if parameter < len(call.texts):
+                        passed.append({"at": place(caller.path, call.line), "text": clip(call.texts[parameter])})
+                cut(out, "passed_by", passed, 8)
+            return out
+        if root[0] == "global" and not steps and root[1] in self.index.enums:
+            out["note"] = "an enum constant"
+            return out
+        spot = self.index.follow(function, chain)
+        if spot:
+            fields = [where[0].shown + where[1] for where in spot.places if where is not ELSEWHERE]
+            if not fields and spot.owner and spot.owner[1]:
+                fields = [source_index.tag(spot.owner[0]) + spot.owner[1]]
+            cut(out, "fields", fields, 5)
+            if fields and not spot.sure:
+                out["sure"] = False
+        return out
+
+
+# ---------------------------------------------------------------- the call
+
+
+def _request(repo, repository, commit, name, function, at, kinds, path, limit):
+    source_search._request(repo, repository, commit, "x", path, limit)
+    given = {key: value for key, value in (("name", name), ("function", function), ("at", at)) if value is not None}
+    check(len(given) == 1 and (kinds is None or type(kinds) is str and kinds in KINDS), "INVALID_REQUEST")
+    (key, value), = given.items()
+    check(type(value) is str and value.strip() and len(value) <= (source_git.MAX_PATH if key == "at" else MAX_NAME)
+          and value.isprintable(), "INVALID_REQUEST")
+    if key == "at":
+        check(re.fullmatch(r"[^:]+:[1-9][0-9]{0,8}", value) and kinds is None, "INVALID_REQUEST")
+    if key == "function":
+        check(kinds is None, "INVALID_REQUEST")
+    request = {"source": {"repository": repository, "commit": commit}, key: value}
+    if key == "name":
+        request["kinds"] = kinds or KINDS[0]
+    return request
+
+
+def _cursor(request, limit, offset, path):
+    key = source_search._json(["source-trace/1", request, path, limit, offset]).encode("ascii")
+    return f"{offset}.{hashlib.sha256(key).hexdigest()}"
+
+
+def _start(request, limit, cursor, path):
+    if cursor is None:
+        return 0
+    check(type(cursor) is str and re.fullmatch(r"[1-9][0-9]{0,6}\.[0-9a-f]{64}", cursor), "INVALID_CURSOR")
+    offset = int(cursor.split(".")[0])
+    check(offset % limit == 0 and cursor == _cursor(request, limit, offset, path), "INVALID_CURSOR")
+    return offset
+
+
+def _trace(project, request, offset, limit, path):
+    answer = Answer(project)
+    if "name" in request:
+        status, out, groups = answer.field(request["name"], request["kinds"])
+    elif "function" in request:
+        status, out, groups = answer.function(request["function"])
+    else:
+        status, out, groups = answer.at(request["at"])
+    check(offset == 0 or offset < len(groups), "INVALID_CURSOR")
+    page = groups[offset:offset + limit]
+    result = {**request, **out}
+    if status is None and "at" not in request:
+        result["sites"] = [answer.site(rows, asked) for rows, asked in page]
+        end = offset + len(page)
+        result["page"] = {"offset": offset, "returned": len(page), "total": len(groups),
+                          "next_cursor": _cursor(request, limit, end, path) if end < len(groups) else None}
+        if "function" in request:
+            key = out["function"]["name"], out["function"]["file"]
+            result["paths"] = answer.routes([key])
+        else:
+            where = dict.fromkeys((rows[0].function.name, rows[0].path) for rows, _ in page if rows[0].function.name)
+            result["paths"] = answer.routes(where)
+    result["coverage"] = {**project.coverage, "build": "used" if project.index.build else "not used"}
+    result["gaps"] = [*out.get("gaps", ()), *project.notes]
+    if status is None:
+        status = "ok" if groups or "name" not in request else "unknown" if result["gaps"] else "empty"
+    return status, result
+
+
+def _error(code):
+    return {"status": "error", "result": None, "error": {"code": code, "message": MESSAGES[code]}}
+
+
+def trace_source(repo, commit, *, repository, name=None, function=None, at=None, kinds=None, path=None,
+                 limit=10, cursor=None, compile_commands=None):
+    """Return one JSON-compatible answer. The caller binds the ID to an authorized root.
+
+    `compile_commands` names a compile database. Without it, one in the checkout is used if it is there.
+    """
+    try:
+        request = _request(repo, repository, commit, name, function, at, kinds, path, limit)
+        offset = _start(request, limit, cursor, path)
+        deadline = time.monotonic() + SECONDS
+        if sys.getrecursionlimit() < RECURSION:
+            sys.setrecursionlimit(RECURSION)
+        project = _project(repo, commit, path, _database(repo, compile_commands), deadline)
+        status, result = _trace(project, request, offset, limit, path)
+        response = {"status": status, "result": result, "error": None}
+        check(len(source_search._json(response)) <= MAX_RESPONSE, "TRACE_LIMIT")
+        return copy.deepcopy(response)
+    except SourceError as exc:
+        code = {"SEARCH_LIMIT": "TRACE_LIMIT", "SEARCH_TIMEOUT": "TRACE_LIMIT"}.get(str(exc), str(exc))
+        return _error(code if code in MESSAGES else "SOURCE_READ_FAILED")
+    except (OSError, ValueError, RecursionError):
+        return _error("SOURCE_READ_FAILED")
+
+
+def main():
+    once = source_search.Once
+    parser = source_search.Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
+    parser.add_argument("--repo", required=True, action=once, help="root of the selected local checkout")
+    parser.add_argument("--repository", required=True, action=once, help="stable repository ID")
+    parser.add_argument("--commit", required=True, action=once, help="full lowercase commit object ID")
+    parser.add_argument("--name", action=once, help="a field or global, such as g_stats.tcp.drop, or a printed key")
+    parser.add_argument("--function", action=once, help="a function: its callers, calls and field uses")
+    parser.add_argument("--at", action=once, help="path:line, for every condition there and where its values come from")
+    parser.add_argument("--kinds", action=once, help="with --name: changes (default), reads or all")
+    parser.add_argument("--path", action=once, help="read only the C code in this directory")
+    parser.add_argument("--limit", type=int, action=once, help="1 to 20 places, default 10")
+    parser.add_argument("--cursor", action=once, help="next_cursor from the previous page")
+    parser.add_argument("--compile-commands", action=once,
+                        help="a compile_commands.json; one in the checkout or its build folder is found without this")
+    try:
+        args = vars(parser.parse_args())
+        reply = trace_source(**args)
+        while reply["status"] == "error" and reply["error"]["code"] == "TRACE_NOT_READY":
+            # One process answers one question here, so read on instead of asking for another call.
+            reply = trace_source(**args)
+    except SourceError as exc:
+        reply = _error(str(exc))
+    print(source_search._json(reply))
+    return int(reply["status"] == "error")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    raise SystemExit(main())

@@ -360,7 +360,9 @@ search extensions it needs can no longer be fetched. SPT has
 Instead:
 
 - For exact text, use [source-search](docs/tasks/source-search.md).
-- For callers and impact, search names with the `search_source` agent
+- For the callers of a C function and the uses of a field, use
+  [source tracing](docs/tasks/source-trace.md).
+- For other languages and for impact, search names with the `search_source` agent
   tool, follow a function with `git log -L`, and compare two commits
   with the `diff` command of the
   [`source-diff`](docs/tasks/file-diff.md) file job
@@ -370,7 +372,7 @@ Instead:
 Later builds added the call checks `source_calls`, `source_readiness`
 and `source_prepared`, and the `--smoke gitnexus` option of
 `"${jobs[@]}" validate`. They are removed too. If you installed
-components from a later build, `source-search` is now revision 6 and
+components from a later build, `source-search` is now revision 7 and
 the `report-directory` file job is revision 6.
 
 ## Python 3.12
